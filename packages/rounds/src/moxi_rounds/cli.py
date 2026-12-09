@@ -1973,8 +1973,8 @@ def _render(args, out) -> int:
     print(f"ran: {shlex.join(ran.argv)}", file=out)
     print(f"output: {ran.output}", file=out)
     if ran.has_set:
-        print(f"set: {ran.folder}", file=out)
-        print(f"index: {ran.folder / render_step.INDEX_FILE}", file=out)
+        print(f"set: {ran.shots_dir}", file=out)
+        print(f"index: {ran.shots_dir / render_step.INDEX_FILE}", file=out)
         print(f"copy: {ran.copy}", file=out)
         for one in ran.missing:
             print(f"missing: {one.get('page')} ({one.get('why')})", file=out)
@@ -1995,10 +1995,10 @@ def _render(args, out) -> int:
 def _last_lines(path: os.PathLike, count: int) -> list[str]:
     """The last `count` lines of the file at `path`, none when it can't be read."""
     try:
-        with open(path, "rb") as file:
-            file.seek(0, os.SEEK_END)
-            file.seek(max(0, file.tell() - 64 * 1024))
-            text = file.read().decode(errors="replace")
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - 64 * 1024))
+            text = fh.read().decode(errors="replace")
     except OSError:
         return []
     return text.splitlines()[-count:]

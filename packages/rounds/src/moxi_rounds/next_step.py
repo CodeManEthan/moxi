@@ -424,10 +424,10 @@ RENDER_CRITERIA = (
 
 def _set_read(run: Mapping) -> str:
     """What the judge reads of the set a `render.ran` took."""
-    folder = places.expand_home(str(run.get("folder")))
+    shots_dir = places.expand_home(str(run.get("folder")))
     base = run.get(render_step.SHOT_AT) == render_step.AT_BASE
     at = " at the build's merge base" if base else ""
-    return (f"the set{at} in {folder}: {folder}/{render_step.INDEX_FILE} and the images it "
+    return (f"the set{at} in {shots_dir}: {shots_dir}/{render_step.INDEX_FILE} and the images it "
             "names")
 
 
@@ -476,8 +476,8 @@ def _render_then(group: dict, found: showing.Shown, step: steps.Step, seen) -> N
     tip = read.tip or read.head
     move = render_step.move(found.state, build, owed, tip)
     if move.what == render_step.JUDGE:
-        folder = places.expand_home(str(move.run.get("folder")))
-        group["then"] = [f"the judge reads the set in {folder} and writes "
+        shots_dir = places.expand_home(str(move.run.get("folder")))
+        group["then"] = [f"the judge reads the set in {shots_dir} and writes "
                          f"render-{stage}.md, then: moxi rounds verdict {name} "
                          f"{found.round_dir}/render-{stage}.md"]
     elif move.what == render_step.BASE_RUN:

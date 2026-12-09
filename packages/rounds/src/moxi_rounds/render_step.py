@@ -554,7 +554,7 @@ class Expected:
     pages: tuple[str, ...]
 
 
-def _file_problem(folder: Path, name: object) -> str | None:
+def _file_problem(shots_dir: Path, name: object) -> str | None:
     if not isinstance(name, str) or not name:
         return f"names a file that is {name!r}, not a file's name"
     path = PurePosixPath(name)
@@ -562,7 +562,7 @@ def _file_problem(folder: Path, name: object) -> str | None:
         return f"names {name}, which is not a relative path in the set's folder"
     if not name.endswith(".png"):
         return f"names {name}, which does not end .png"
-    if not (folder / name).is_file():
+    if not (shots_dir / name).is_file():
         return f"names {name}, which is not in the set's folder"
     return None
 
@@ -573,7 +573,7 @@ def _word(where: str, key: str, value: object, words: Sequence[str]) -> str | No
     return None
 
 
-def _shot_problems(folder: Path, where: str, shot: object, expected: Expected,
+def _shot_problems(shots_dir: Path, where: str, shot: object, expected: Expected,
                    *, clipped: bool = False) -> list[str]:
     if not isinstance(shot, Mapping):
         return [f"{where} is not an object"]
@@ -595,24 +595,24 @@ def _shot_problems(folder: Path, where: str, shot: object, expected: Expected,
         if not isinstance(files, list) or not 1 <= len(files) <= MAX_TILES:
             said.append(f"{where} has files that are not a list of 1 to {MAX_TILES} names")
         else:
-            said += [f"{where} {one}" for one in (_file_problem(folder, name)
+            said += [f"{where} {one}" for one in (_file_problem(shots_dir, name)
                                                   for name in files) if one is not None]
     else:
-        problem = _file_problem(folder, shot.get("same_as"))
+        problem = _file_problem(shots_dir, shot.get("same_as"))
         if problem is not None:
             said.append(f"{where}'s same_as {problem}")
     return said
 
 
-def index_problems(folder: Path, expected: Expected) -> tuple[dict | None, list[str]]:
-    """Read the index in the set's folder `folder` and check it against `expected`:
+def index_problems(shots_dir: Path, expected: Expected) -> tuple[dict | None, list[str]]:
+    """Read the index in the set's folder `shots_dir` and check it against `expected`:
     the index as read (None when it is not a JSON object) and what is wrong with it,
     empty for a valid one. Keys the checks don't name are kept and not read."""
-    path = folder / INDEX_FILE
+    path = shots_dir / INDEX_FILE
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
-        return None, [f"the command wrote no {INDEX_FILE} in {folder}"]
+        return None, [f"the command wrote no {INDEX_FILE} in {shots_dir}"]
     except (OSError, UnicodeDecodeError) as exc:
         return None, [f"{path} can't be read: {exc}"]
     try:
@@ -664,13 +664,13 @@ def index_problems(folder: Path, expected: Expected) -> tuple[dict | None, list[
             said.append(f"{where} has shots that are not a list")
             shots = []
         for n, shot in enumerate(shots, 1):
-            said += _shot_problems(folder, f"{where}'s shot {n}", shot, expected)
+            said += _shot_problems(shots_dir, f"{where}'s shot {n}", shot, expected)
         clipped = page.get("clipped", [])
         if not isinstance(clipped, list):
             said.append(f"{where} has clipped that is not a list")
             clipped = []
         for n, one in enumerate(clipped, 1):
-            said += _shot_problems(folder, f"{where}'s clipped read {n}", one, expected,
+            said += _shot_problems(shots_dir, f"{where}'s clipped read {n}", one, expected,
                                    clipped=True)
     gone = []
     for k, one in enumerate(missing, 1):
@@ -692,7 +692,7 @@ class Rendered:
     """What a run of the render command did: the round `name` and `stage`, where it
     was shot (`shot_at`), the build's tip `tip` and the commit it ran at (`head`, the
     merge base for a base run), the argv, its exit code (None when ended at its time
-    limit), duration and output file, the set's `folder`, the `copy` of its index in
+    limit), duration and output file, the set's folder `shots_dir`, the `copy` of its index in
     the round's folder (None with no set), the `pages` its index lists (None with no
     set), its `missing` and the index's `problems`, whether it is an `empty` set, the
     folders it `removed` and those it `kept` though they were to go, the `event`
@@ -707,7 +707,7 @@ class Rendered:
     exit_code: int | None
     duration_s: float
     output: Path
-    folder: Path
+    shots_dir: Path
     copy: Path | None
     pages: int | None
     missing: tuple = ()
@@ -918,19 +918,19 @@ def render(name: str, stage: str, *, by: str, at_base: bool = False,
         build = found.build
         head = found.base if at_base else found.tip
         tip_dir = set_dir(home.project, slug, stage, found.tip, env)
-        folder = tip_dir / BASE_DIR if at_base else tip_dir
-        if folder.exists():
+        shots_dir = tip_dir / BASE_DIR if at_base else tip_dir
+        if shots_dir.exists():
             if at_base:
-                shutil.rmtree(folder)
+                shutil.rmtree(shots_dir)
             else:
-                for one in folder.iterdir():
+                for one in shots_dir.iterdir():
                     if one.name == BASE_DIR:
                         continue
                     if one.is_dir():
                         shutil.rmtree(one)
                     else:
                         one.unlink()
-        folder.mkdir(parents=True, exist_ok=True)
+        shots_dir.mkdir(parents=True, exist_ok=True)
         cwd = found.worktree
         if at_base:
             cwd = found.scratch / BASE_WORKTREE
@@ -946,7 +946,7 @@ def render(name: str, stage: str, *, by: str, at_base: bool = False,
         cap = max_pages if max_pages is not None else recorded_render.get(
             "max_pages", own.render_settings(settings, build.repo)["max_pages"])
         values = {**checking.values(name, build, root=cwd, tip=head),
-                  "shots": str(folder),
+                  "shots": str(shots_dir),
                   "widths": ",".join(str(one) for one in _widths(found, "widths", settings)),
                   "dark_widths": ",".join(str(one) for one in
                                           _widths(found, "dark_widths", settings)),
@@ -970,11 +970,11 @@ def render(name: str, stage: str, *, by: str, at_base: bool = False,
         finally:
             if at_base:
                 _drop_worktree(found.root, cwd)
-        return argv, code, duration_s, output, folder, head
+        return argv, code, duration_s, output, shots_dir, head
 
     def event(view, result):
         found = first[0]
-        argv, code, duration_s, output, folder, head = result
+        argv, code, duration_s, output, shots_dir, head = result
         try:
             now = checking.read_tip(found.worktree, found.build.branch)
         except GitError as exc:
@@ -1004,7 +1004,7 @@ def render(name: str, stage: str, *, by: str, at_base: bool = False,
                                 widths=_widths(found, "widths", settings),
                                 dark_widths=_widths(found, "dark_widths", settings),
                                 pages=found.pages)
-            data, problems = index_problems(folder, expected)
+            data, problems = index_problems(shots_dir, expected)
             if data is not None and not problems:
                 pages = len(data.get("pages") or ())
                 missing = [dict(one) for one in data.get("missing") or ()]
@@ -1012,14 +1012,14 @@ def render(name: str, stage: str, *, by: str, at_base: bool = False,
                 from moxi import files
 
                 files.atomic_write(copy, json.dumps(
-                    {**data, "folder": places.contract_home(folder)}, indent=2) + "\n",
+                    {**data, "folder": places.contract_home(shots_dir)}, indent=2) + "\n",
                     mode=0o644)
         empty = (not at_base and pages == 0 and not missing
                  and not open_findings(view.state, found.build))
         done.append((copy, empty, duration_s, output))
         return write.Entry(RAN, {
             "stage": stage, SHOT_AT: shot_at, "argv": checking.recorded_argv(argv),
-            "tip": found.tip, "exit_code": code, "folder": places.contract_home(folder),
+            "tip": found.tip, "exit_code": code, "folder": places.contract_home(shots_dir),
             "pages": pages, "missing": missing, "problems": problems})
 
     done: list = []
@@ -1029,15 +1029,15 @@ def render(name: str, stage: str, *, by: str, at_base: bool = False,
     found = first[0]
     one = written.events[-1]
     copy, empty, duration_s, output = done[-1]
-    folder = Path(places.expand_home(str(one["folder"])))
+    shots_dir = Path(places.expand_home(str(one["folder"])))
     removed, kept = (), ()
     if not at_base:
         removed, kept = _prune(states.fold(list(written.round_events)), found.build,
-                               folder, env=env)
+                               shots_dir, env=env)
     return Rendered(name=name, stage=stage, shot_at=shot_at, tip=found.tip,
                     head=found.base if at_base else found.tip,
                     argv=tuple(one["argv"]), exit_code=one["exit_code"],
-                    duration_s=duration_s, output=output, folder=folder, copy=copy,
+                    duration_s=duration_s, output=output, shots_dir=shots_dir, copy=copy,
                     pages=one["pages"], missing=tuple(one["missing"] or ()),
                     problems=tuple(one["problems"] or ()), empty=empty, removed=removed,
                     kept=kept, event=one, failed=written.failed)

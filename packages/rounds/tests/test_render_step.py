@@ -200,15 +200,15 @@ def test_a_command_that_writes_a_set_records_it_and_copies_its_index(opened, wor
     tip = work.rev()
     assert rendered.has_set and not rendered.empty
     assert (rendered.tip, rendered.head, rendered.pages) == (tip, tip, 1)
-    assert rendered.folder == render_step.set_dir("proj-a", "a-round", "B1", tip)
-    assert (rendered.folder / "rounds-390-shown.png").is_file()
+    assert rendered.shots_dir == render_step.set_dir("proj-a", "a-round", "B1", tip)
+    assert (rendered.shots_dir / "rounds-390-shown.png").is_file()
     event = ran(opened)[-1]
     assert (event["shot_at"], event["tip"], event["exit_code"], event["pages"],
             event["missing"], event["problems"]) == ("tip", tip, 0, 1, [], [])
     assert rendered.copy == opened.parent / f"shots-B1-{tip[:12]}.json"
     copied = json.loads(rendered.copy.read_text())
     assert copied["made_by"] == "stand-in"
-    assert Path(copied["folder"]).expanduser() == rendered.folder
+    assert Path(copied["folder"]).expanduser() == rendered.shots_dir
     assert rendered.output.name == "render-1.log"
     assert "{" not in " ".join(rendered.argv)
     # The set waits for its judge: the step is still owed.
@@ -219,7 +219,7 @@ def test_the_placeholders_are_filled_for_the_build(opened, work):
     rendered = shoot()
 
     words = rendered.argv[2:]
-    assert words[:4] == (str(rendered.folder), ROUND, "B1", work.rev())
+    assert words[:4] == (str(rendered.shots_dir), ROUND, "B1", work.rev())
     state = folded(opened)
     assert words[4] == state.history[[e["type"] for e in state.history].index(
         "build.commissioned")]["base"]
@@ -345,7 +345,7 @@ def test_a_run_at_base_shoots_the_before_pages_at_the_merge_base(opened, work, r
 
     tip = work.rev()
     assert rendered.has_set and (rendered.tip, rendered.head) == (tip, base)
-    assert rendered.folder == render_step.set_dir("proj-a", "a-round", "B1", tip) / "base"
+    assert rendered.shots_dir == render_step.set_dir("proj-a", "a-round", "B1", tip) / "base"
     assert rendered.argv[4:6] == ("B1", base) and rendered.argv[7] == "answers"
     assert rendered.argv[10] == "base"
     assert rendered.copy == opened.parent / f"shots-B1-{tip[:12]}-base.json"
@@ -364,23 +364,23 @@ def test_a_run_at_base_is_refused_with_no_before_finding(opened, work):
 
 
 def test_a_build_keeps_its_two_newest_sets(opened, work):
-    first = shoot().folder
+    first = shoot().shots_dir
     work.commit("two.html", "<p>two</p>")
-    second = shoot().folder
+    second = shoot().shots_dir
     work.commit("three.html", "<p>three</p>")
     third = shoot()
 
     assert third.removed == (first,)
-    assert not first.exists() and second.is_dir() and third.folder.is_dir()
+    assert not first.exists() and second.is_dir() and third.shots_dir.is_dir()
 
 
-def test_remove_sets_removes_the_builds_folder(opened, work):
-    folder = shoot().folder
+def test_remove_sets_removes_the_builds_shots(opened, work):
+    shots_dir = shoot().shots_dir
 
     removed, kept = render_step.remove_sets("proj-a", "a-round", "B1")
 
-    assert removed == (folder.parent,) and kept == ()
-    assert not folder.parent.exists()
+    assert removed == (shots_dir.parent,) and kept == ()
+    assert not shots_dir.parent.exists()
     assert render_step.remove_sets("proj-a", "a-round", "B1") == ((), ())
 
 
@@ -391,10 +391,10 @@ def test_the_command_says_where_the_set_is(opened, work, capsys):
 
     tip = work.rev()
     said = capsys.readouterr().out
-    folder = render_step.set_dir("proj-a", "a-round", "B1", tip)
+    shots_dir = render_step.set_dir("proj-a", "a-round", "B1", tip)
     assert f"render {ROUND} B1 at {tip[:12]}: 1 page shot" in said
-    assert f"set: {folder}\n" in said
-    assert f"index: {folder / 'index.json'}\n" in said
+    assert f"set: {shots_dir}\n" in said
+    assert f"index: {shots_dir / 'index.json'}\n" in said
     assert f"copy: {opened.parent / f'shots-B1-{tip[:12]}.json'}\n" in said
 
 
@@ -446,13 +446,13 @@ def test_next_names_the_verb_the_judges_report_and_its_criteria(opened, work):
 
 
 def test_next_sends_a_set_that_waits_to_its_judge(opened, work):
-    folder = shoot().folder
+    shots_dir = shoot().shots_dir
 
     group = render_group()
 
-    assert group["reads"][0] == (f"the set in {folder}: {folder}/index.json and the "
+    assert group["reads"][0] == (f"the set in {shots_dir}: {shots_dir}/index.json and the "
                                  "images it names")
-    assert group["then"] == [f"the judge reads the set in {folder} and writes "
+    assert group["then"] == [f"the judge reads the set in {shots_dir} and writes "
                              f"render-B1.md, then: moxi rounds verdict {ROUND} "
                              f"{opened.parent}/render-B1.md"]
 
@@ -479,7 +479,7 @@ def test_next_names_the_base_run_for_a_finding_marked_before(opened, work):
 def test_next_sends_a_base_set_to_the_judge(opened, work):
     shoot()
     judged(opened, work.rev(), before=True)
-    base = shoot(at_base=True).folder
+    base = shoot(at_base=True).shots_dir
 
     group = render_group()
 
@@ -532,7 +532,7 @@ def test_a_finish_removes_the_builds_shots_and_keeps_the_index_copies(opened, wo
     done = finishing.finish(ROUND, "B1", by="coder")
 
     assert done.event is not None
-    assert rendered.folder.parent in done.removed
+    assert rendered.shots_dir.parent in done.removed
     assert not render_step.build_dir("proj-a", "a-round", "B1").exists()
     assert rendered.copy.is_file()
 
@@ -547,7 +547,7 @@ def test_a_drop_removes_the_builds_shots_and_keeps_the_index_copies(opened, work
         dropped = dropping.drop_build(ROUND, "B1", by="operator", record="comms:7654321",
                                       run_by="lead")
 
-    assert rendered.folder.parent in dropped.removed
+    assert rendered.shots_dir.parent in dropped.removed
     assert not render_step.build_dir("proj-a", "a-round", "B1").exists()
     assert rendered.copy.is_file()
 
