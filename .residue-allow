@@ -75,4 +75,5 @@ packages/rounds/web/test/model.test.mjs	0a1b2c3d@2026-01-02	data: a made-up sess
 packages/cloud/tests/test_guard.py	round acme/gate	data: the trigger gate's tests feed a made-up commission line to the guard they test
 packages/cloud/tests/test_ledger.py	round acme/gate	data: the trigger ledger's tests feed a made-up commission line to the briefs the ledger reads
 packages/cloud/tests/test_start.py	round acme/gate	data: the start's tests feed a made-up commission line to the task the trigger gate judges
+packages/cloud/tests/test_trigger_check.py	round acme/gate	data: the trigger check's tests feed a made-up commission line to the briefs the ledger and the admissions hold
 packages/cloud/tests/test_triggers.py	round acme/gate	data: the trigger judge's tests feed a made-up commission line to the brief reader they test
