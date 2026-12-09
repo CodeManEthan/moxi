@@ -50,8 +50,9 @@ set from O too: O's host as the one allowed host and O as the one allowed `Origi
 - writes one row of the request to the call log (`moxi_connector.calllog`): time, id,
   method, route class, JSON-RPC method, tool and provider, status, milliseconds, grant
   and client, the first 64 characters of the user agent, the `X-Forwarded-For` value as an
-  untrusted hint, `dropped` when the caller hung up, and the fields the tool added
-  through `ctx.log`.
+  untrusted hint, `dropped` when the caller hung up, `facilitate` (`on` or `off`) for a
+  call of the switch that was saved, `reminded` when the answer carried the facilitate
+  reminder, and the fields the tool added through `ctx.log`.
 
 The tool learns its call through a context variable set just before the SDK's app runs.
 """
@@ -330,6 +331,8 @@ class Tools:
             return to_mcp(result)
         switches = self.host.registry.facilitate.switches
         reminded = call.grant is not None and switches.is_on(call.grant.id)
+        if reminded:
+            call.fields["reminded"] = True
         return to_mcp(result, reminder=facilitate.REMINDER if reminded else None)
 
     async def _no_context(self, name: str) -> types.CallToolResult:
@@ -382,6 +385,8 @@ class Tools:
             # An error answer is never the tool's work done: what it registered runs
             # with False, whatever becomes of the answer's bytes.
             await _settle(call, written=False)
+        elif module == facilitate.OWNER and name == facilitate.TOOL_NAME:
+            call.fields[facilitate.TOOL_NAME] = "on" if args["on"] else "off"
         return result
 
     async def _failed(self, call: Call, module: str, name: str, why: str) -> Result:
