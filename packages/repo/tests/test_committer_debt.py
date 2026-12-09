@@ -1,5 +1,8 @@
 """What a committer pass owes the shared index, and the ref transaction it lands and
-settles with: `RefTransaction`, `own_index_env` and `changes()` on an index of its own."""
+settles with: `RefTransaction`, `own_index_env` and `changes()` on an index of its own;
+the debt a landing writes, the catch-up that pays it, the settling that clears one whose
+commit never landed, and the old stranded record released once. The repo shapes at the
+end (unborn, split index, linked worktree) run on every system."""
 
 from __future__ import annotations
 
@@ -12,8 +15,11 @@ from pathlib import Path
 
 import pytest
 
-from moxi_repo import gitrun
+import moxi_repo
+from moxi_repo import catchup, committer, gitrun
 from tests.conftest import git, head
+from tests.test_commit_records import OPEN, commit_key, doctor_records, is_open, text
+from tests.test_committer import in_head, last_files, spec, staged, write
 
 
 @pytest.fixture
@@ -104,6 +110,10 @@ print("prepared", flush=True)
 if what == "die":
     import os
     os._exit(9)
+if what == "hold":
+    sys.stdin.read()
+    txn.abort()
+    raise SystemExit(0)
 time.sleep(0.5)
 txn.commit()
 txn.close()
@@ -112,7 +122,7 @@ txn.close()
 
 def _holder(repo: Path, new: str, old: str, what: str) -> subprocess.Popen:
     proc = subprocess.Popen([sys.executable, "-c", HOLDER, str(repo), new, old, what],
-                            stdout=subprocess.PIPE, text=True)
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     assert proc.stdout.readline().strip() == "prepared"
     return proc
 
@@ -241,3 +251,321 @@ def test_a_thread_holding_a_transaction_does_not_block_another_ref(repo):
         assert done.is_set()
         txn.commit()
     assert head(repo) == c
+
+
+# -- the debt ------------------------------------------------------------------------------
+
+@pytest.fixture
+def short_wait(monkeypatch):
+    """A pass waits for git's index lock 0.2 s, not 30 s."""
+    monkeypatch.setattr(catchup, "INDEX_WAIT_S", 0.2)
+
+
+def index_lock(repo: Path) -> Path:
+    return repo / ".git" / "index.lock"
+
+
+def owed(repo: Path) -> dict | None:
+    return committer.read_state(repo / ".git").get(committer.OWED)
+
+
+def entry(repo: Path, name: str = "demo/snap") -> dict:
+    return committer.read_state(repo / ".git")["specs"].get(name, {})
+
+
+def entries(repo: Path) -> str:
+    return git(repo, "ls-files", "-s").stdout
+
+
+def lock_at_catch_up(monkeypatch, repo: Path, before=None):
+    """git's index lock is taken just as the landing pass starts its catch-up (after
+    `before`, when given); the returned call puts the real catch-up back."""
+    real = catchup.pay
+
+    def pay(*args, **kw):
+        if before is not None:
+            before()
+        index_lock(repo).write_text("", encoding="utf-8")
+        return real(*args, **kw)
+
+    monkeypatch.setattr(catchup, "pay", pay)
+    return lambda: monkeypatch.setattr(catchup, "pay", real)
+
+
+def made_by_hand(repo: Path, name: str, content: str = "by hand\n") -> tuple[str, str]:
+    """The parent B (HEAD) and a commit C of `name` made in an index of its own, as a
+    pass makes it; the shared index and every ref are left as they were."""
+    b = head(repo)
+    write(repo, name, content)
+    own = {"GIT_INDEX_FILE": str(repo / ".git" / "by-hand-index")}
+    git(repo, "read-tree", b, env=own)
+    git(repo, "add", name, env=own)
+    tree = git(repo, "write-tree", env=own).stdout.strip()
+    (repo / ".git" / "by-hand-index").unlink()
+    return b, git(repo, "commit-tree", tree, "-p", b, "-m", "by hand").stdout.strip()
+
+
+def owe(repo: Path, b: str | None, c: str, spec_name: str = "demo/snap") -> None:
+    debt = {"commit": c, "parent": b, "ref": "refs/heads/main", "spec": spec_name, "at": 1.0}
+    committer._change_data(repo / ".git", lambda data: data.__setitem__(committer.OWED, debt))
+
+
+def test_a_catch_up_that_meets_the_lock_stays_owed_until_a_later_pass_pays(
+        repo, monkeypatch, short_wait):
+    b = head(repo)
+    write(repo, "notes/a.md")
+    restore = lock_at_catch_up(monkeypatch, repo)
+    result = moxi_repo.commit(spec(repo))
+    restore()
+    sha = result.sha
+    assert result.status == "committed" and sha == head(repo), result
+    assert result.detail == ("the index of 1 committed path is owed: git's index lock was "
+                             "held for 0.2 s")
+    assert result.detail in result.line()
+    debt = owed(repo)
+    assert (debt["commit"], debt["parent"], debt["ref"], debt["spec"]) == (
+        sha, b, "refs/heads/main", "demo/snap")
+    key = commit_key(repo)
+    assert is_open(key) == OPEN
+    assert (f"commit {sha[:7]}'s 1 path is behind in the index; a plain git commit now "
+            "would undo it") in text(key)
+    assert doctor_records()[key]["fix"].endswith("the next pass catches the index up")
+    # Owed: every later pass, throttled or not, ends index-busy and commits nothing.
+    write(repo, "notes/b.md")
+    want = f"git's index lock is held; the index of 1 path commit {sha[:7]} changed is owed"
+    for interval in (3600, 0):
+        busy = moxi_repo.commit(spec(repo, min_interval_s=interval))
+        assert (busy.status, busy.detail, head(repo)) == ("index-busy", want, sha)
+    assert entry(repo)["index_busy_passes"] == 2
+    index_lock(repo).unlink()
+    paid = moxi_repo.commit(spec(repo, min_interval_s=3600))
+    assert paid.status == "throttled"
+    assert owed(repo) is None and is_open(key) == set()
+    assert staged(repo) == [] and head(repo) == sha
+
+
+def test_the_lock_held_before_landing_lands_nothing_and_owes_nothing(repo, short_wait):
+    b = head(repo)
+    write(repo, "notes/a.md")
+    index_lock(repo).write_text("", encoding="utf-8")
+    try:
+        result = moxi_repo.commit(spec(repo))
+    finally:
+        index_lock(repo).unlink()
+    assert result.status == "index-busy" and "nothing was committed" in result.detail
+    assert head(repo) == b and owed(repo) is None
+    assert entry(repo)["index_busy_passes"] == 1
+
+
+def test_a_path_staged_while_the_catch_up_waits_is_kept(repo, monkeypatch):
+    monkeypatch.setattr(catchup, "INDEX_WAIT_S", 10.0)
+    write(repo, "notes/a.md", "ours\n")
+    timers = []
+
+    def theirs():
+        write(repo, "notes/a.md", "theirs\n")
+        git(repo, "add", "notes/a.md")
+        timer = threading.Timer(0.3, index_lock(repo).unlink)
+        timers.append(timer)
+
+    restore = lock_at_catch_up(monkeypatch, repo, before=theirs)
+    # Free the lock 0.3 s into the catch-up's wait.
+    waits = catchup.held_index_lock
+
+    def held(git_dir, wait_s):
+        for timer in timers:
+            timer.start()
+        return waits(git_dir, wait_s)
+
+    monkeypatch.setattr(catchup, "held_index_lock", held)
+    result = moxi_repo.commit(spec(repo))
+    for timer in timers:
+        timer.join()
+    restore()
+    assert result.status == "committed" and result.detail == "", result
+    assert git(repo, "show", "HEAD:notes/a.md").stdout == "ours\n"
+    blob = git(repo, "hash-object", "notes/a.md").stdout.strip()
+    assert git(repo, "ls-files", "-s", "notes/a.md").stdout.split()[1] == blob
+    assert owed(repo) is None
+
+
+def test_a_debt_whose_commit_landed_is_paid_by_the_next_pass(repo):
+    b, c = made_by_hand(repo, "notes/a.md")
+    owe(repo, b, c)
+    git(repo, "update-ref", "refs/heads/main", c, b)
+    assert "notes/a.md" in git(repo, "status", "--porcelain").stdout
+    result = moxi_repo.commit(spec(repo))
+    assert result.status == "clean" and result.left == (), result
+    assert git(repo, "status", "--porcelain").stdout == "" and owed(repo) is None
+
+
+def test_a_debt_whose_commit_never_landed_is_cleared_and_the_index_left(repo):
+    b, c = made_by_hand(repo, "notes/a.md")
+    owe(repo, b, c)
+    before = entries(repo)
+    result = moxi_repo.commit(spec(repo, paths=("docs",)))
+    assert result.status == "clean", result
+    assert owed(repo) is None and head(repo) == b and entries(repo) == before
+
+
+def test_a_landing_in_flight_is_waited_out_then_paid(repo):
+    b, c = made_by_hand(repo, "notes/a.md")
+    proc = _holder(repo, c, b, "commit")
+    owe(repo, b, c)
+    result = moxi_repo.commit(spec(repo))
+    assert proc.wait(timeout=30) == 0
+    assert result.status == "clean", result
+    assert head(repo) == c and owed(repo) is None
+    assert git(repo, "status", "--porcelain").stdout == ""
+
+
+def test_a_ref_lock_held_through_the_settle_is_index_busy_and_not_counted(repo, monkeypatch):
+    monkeypatch.setattr(catchup, "SETTLE_LOCK_MS", 50)
+    b, c = made_by_hand(repo, "notes/a.md")
+    other = git(repo, "commit-tree", git(repo, "rev-parse", "HEAD^{tree}").stdout.strip(),
+                "-p", b, "-m", "other").stdout.strip()
+    owe(repo, b, c)
+    proc = _holder(repo, other, b, "hold")
+    try:
+        result = moxi_repo.commit(spec(repo))
+    finally:
+        proc.stdin.close()
+        assert proc.wait(timeout=30) == 0
+    assert result.status == "index-busy", result
+    assert result.detail.startswith("the lock of refs/heads/main was held through 3 tries; "
+                                    f"the index of 1 path commit {c[:7]} changed is owed")
+    assert "index_busy_passes" not in entry(repo)
+    assert owed(repo)["commit"] == c and head(repo) == b
+    # Freed, the next pass finds the commit absent and clears the debt.
+    assert moxi_repo.commit(spec(repo)).status == "committed"
+    assert owed(repo) is None and staged(repo) == []
+
+
+def test_one_specs_debt_is_paid_by_another_specs_pass(repo, monkeypatch, short_wait):
+    write(repo, "notes/a.md")
+    restore = lock_at_catch_up(monkeypatch, repo)
+    first = moxi_repo.commit(spec(repo))
+    restore()
+    index_lock(repo).unlink()
+    assert first.status == "committed" and owed(repo)["spec"] == "demo/snap"
+    assert is_open(commit_key(repo)) == OPEN
+    write(repo, "docs/b.md")
+    other = moxi_repo.commit(spec(repo, name="demo/other", paths=("notes", "docs")))
+    assert other.status == "committed" and other.files == ("docs/b.md",), other
+    assert other.left == ()
+    assert owed(repo) is None and is_open(commit_key(repo)) == set()
+    assert staged(repo) == []
+
+
+def test_a_debt_the_lock_blocks_counts_toward_the_stale_run(repo, monkeypatch, short_wait):
+    write(repo, "notes/a.md")
+    restore = lock_at_catch_up(monkeypatch, repo)
+    moxi_repo.commit(spec(repo))
+    restore()
+    key = commit_key(repo, "demo/other")
+    try:
+        for n in range(1, committer.STALE_INDEX_PASSES + 1):
+            busy = moxi_repo.commit(spec(repo, name="demo/other", min_interval_s=3600))
+            assert busy.status == "index-busy"
+            assert entry(repo, "demo/other")["index_busy_passes"] == n
+            assert is_open(key) == (OPEN if n == committer.STALE_INDEX_PASSES else set())
+        assert "index.lock" in text(key)
+    finally:
+        index_lock(repo).unlink()
+    assert moxi_repo.commit(spec(repo, name="demo/other")).status == "clean"
+    assert is_open(key) == set() and owed(repo) is None
+
+
+def test_a_debt_that_cannot_be_written_aborts_the_landing(repo, monkeypatch):
+    b = head(repo)
+    write(repo, "notes/a.md")
+
+    def fails(*args, **kw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(committer, "_owe", fails)
+    result = moxi_repo.commit(spec(repo))
+    assert result.status == "error" and "nothing landed" in result.detail, result
+    assert head(repo) == b and owed(repo) is None
+    assert not (repo / ".git" / "refs" / "heads" / "main.lock").exists()
+    assert staged(repo) == []
+
+
+def test_a_head_detached_mid_pass_moves_no_branch(repo):
+    b = head(repo)
+    write(repo, "notes/a.md")
+    seen = []
+
+    def prepare(ctx):
+        if not seen:
+            git(repo, "checkout", "-q", "--detach")
+        seen.append(True)
+        return moxi_repo.Prepared()
+
+    result = moxi_repo.commit(spec(repo, prepare=prepare))
+    assert result.status == "committed" and len(seen) == 2, result
+    assert git(repo, "rev-parse", "refs/heads/main").stdout.strip() == b
+    assert head(repo) == result.sha and owed(repo) is None
+
+
+def test_a_legacy_stranded_record_is_released_once_and_its_paths_committed(repo):
+    write(repo, "notes/x.md", "x\n")
+    write(repo, "notes/y.md", "y\n")
+    git(repo, "add", "notes/x.md", "notes/y.md")
+    git(repo, "rm", "-q", "--cached", "a.md")
+    blobs = {line.split("\t")[1]: line.split()[1]
+             for line in git(repo, "ls-files", "-s", "notes").stdout.splitlines()}
+    write(repo, "notes/y.md", "y edited since\n")
+
+    def seed(specs):
+        specs["demo/snap"] = {"stranded": blobs}
+        specs["demo/other"] = {"stranded": {"a.md": None}}
+
+    committer._change_state(repo / ".git", seed)
+    result = moxi_repo.commit(spec(repo))
+    assert result.status == "committed" and result.left == (), result
+    assert result.files == ("notes/x.md", "notes/y.md")
+    assert git(repo, "show", "HEAD:notes/y.md").stdout == "y edited since\n"
+    assert "a.md" in in_head(repo)
+    assert staged(repo) == [] and git(repo, "status", "--porcelain").stdout == ""
+    specs = committer.read_state(repo / ".git")["specs"]
+    assert not any("stranded" in e for e in specs.values())
+    write(repo, "notes/z.md")
+    assert moxi_repo.commit(spec(repo)).status == "committed"
+    assert "stranded" not in entry(repo)
+
+
+# -- repo shapes, on every system ----------------------------------------------------------
+
+def test_an_unborn_branch_lands_once_with_no_parent(repo):
+    git(repo.parent, "init", "-q", "unborn")
+    fresh = repo.parent / "unborn"
+    write(fresh, "notes/a.md")
+    result = moxi_repo.commit(spec(fresh))
+    assert result.status == "committed" and result.files == ("notes/a.md",), result
+    assert git(fresh, "rev-list", "--parents", "-1", "HEAD").stdout.split() == [result.sha]
+    assert staged(fresh) == [] and git(fresh, "status", "--porcelain").stdout == ""
+    reflog = git(fresh, "reflog", "-1", "--format=%gs", "refs/heads/main").stdout.strip()
+    assert reflog == "commit (initial): demo/snap: 1 path"
+
+
+def test_a_split_index_is_read_and_written_whole(repo):
+    git(repo, "config", "core.splitIndex", "true")
+    git(repo, "update-index", "--split-index")
+    write(repo, "notes/a.md")
+    result = moxi_repo.commit(spec(repo))
+    assert result.status == "committed", result
+    assert staged(repo) == [] and git(repo, "status", "--porcelain").stdout == ""
+
+
+def test_a_linked_worktree_commits_on_its_own_branch(repo):
+    linked = repo.parent / "linked"
+    git(repo, "worktree", "add", "-q", "-b", "side", str(linked))
+    main_head = head(repo)
+    write(linked, "notes/a.md")
+    result = moxi_repo.commit(spec(linked))
+    assert result.status == "committed", result
+    assert git(repo, "rev-parse", "side").stdout.strip() == result.sha
+    assert head(repo) == main_head and last_files(linked) == ["notes/a.md"]
+    assert staged(linked) == [] and git(linked, "status", "--porcelain").stdout == ""
+    assert not list((repo / ".git" / "moxi-repo").glob("index.*"))

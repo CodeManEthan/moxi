@@ -299,42 +299,7 @@ def test_renames_and_deletions_commit_and_leave_the_index_in_step(demo):
     assert git(repo, "status", "--porcelain").stdout == ""
 
 
-# -- odd repos -----------------------------------------------------------------------------
-
-def test_an_unborn_branch_lands_once_with_no_parent(demo):
-    repo = demo.repo(commit=False)
-    write(repo, "notes/a.md")
-    result = moxi_repo.commit(spec(repo))
-    assert result.status == "committed" and result.files == ("notes/a.md",)
-    assert git(repo, "rev-list", "--parents", "-1", "HEAD").stdout.split() == [result.sha]
-    assert staged(repo) == [] and git(repo, "status", "--porcelain").stdout == ""
-    reflog = git(repo, "reflog", "-1", "--format=%gs", "refs/heads/main").stdout.strip()
-    assert reflog == "commit (initial): demo/snap: 1 path"
-
-
-def test_a_split_index_is_read_and_written_whole(demo):
-    repo = demo.repo()
-    git(repo, "config", "core.splitIndex", "true")
-    git(repo, "update-index", "--split-index")
-    write(repo, "notes/a.md")
-    result = moxi_repo.commit(spec(repo))
-    assert result.status == "committed", result
-    assert staged(repo) == [] and git(repo, "status", "--porcelain").stdout == ""
-
-
-def test_a_linked_worktree_commits_on_its_own_branch(demo):
-    repo = demo.repo()
-    linked = demo.tmp / "linked"
-    git(repo, "worktree", "add", "-q", "-b", "side", str(linked))
-    main_head = head(repo)
-    write(linked, "notes/a.md")
-    result = moxi_repo.commit(spec(linked))
-    assert result.status == "committed"
-    assert git(repo, "rev-parse", "side").stdout.strip() == result.sha
-    assert head(repo) == main_head
-    assert staged(linked) == [] and git(linked, "status", "--porcelain").stdout == ""
-    assert not list((repo / ".git" / "moxi-repo").glob("index.*"))
-
+# -- odd repos (unborn, split index and linked worktree: test_committer_debt.py) ------
 
 def test_a_detached_head_moves_and_no_branch_does(demo):
     repo = demo.repo()

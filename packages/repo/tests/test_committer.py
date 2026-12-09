@@ -16,7 +16,7 @@ import pytest
 
 import moxi_repo
 from moxi import files
-from moxi_repo import api, cli, committer, gitrun
+from moxi_repo import api, catchup, cli, committer, gitrun
 from tests.conftest import POSIX_ONLY, git, head
 
 pytestmark = POSIX_ONLY
@@ -594,6 +594,7 @@ def test_a_busy_pass_never_pushes_and_an_index_busy_pass_does(demo, clock):
         busy = moxi_repo.commit(s)
     assert busy.status == "busy" and busy.pushed == () and remote_head(bare) is None
     write(repo, "notes/b.md")
+    demo.mp.setattr(catchup, "INDEX_WAIT_S", 0.2)
     (repo / ".git" / "index.lock").write_text("", encoding="utf-8")
     try:
         held = moxi_repo.commit(s)
@@ -686,6 +687,7 @@ def test_moxi_repo_commit_runs_saved_specs_and_gives_exit_codes(demo, capsys):
         assert cli.main(["commit", str(repo), "--spec", "demo/snap"]) == 0
         assert "busy" in capsys.readouterr().out
         assert cli.main(["commit", str(repo), "--spec", "demo/snap", "--wait-s", "0.2"]) == 75
+    demo.mp.setattr(catchup, "INDEX_WAIT_S", 0.2)
     (repo / ".git" / "index.lock").write_text("", encoding="utf-8")
     write(repo, "notes/c.md")
     try:

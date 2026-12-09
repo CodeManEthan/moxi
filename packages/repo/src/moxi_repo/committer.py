@@ -5,8 +5,8 @@ push, and leave a doctor record whoever called.
 has three parts under one lock, the lock file `<common git dir>/moxi-repo/lock`, shared by
 every committer on that repo:
 
-- the commit part: cadence, what changed, what to leave out, stage, prepare, the git
-  hooks, commit, land;
+- the commit part: settle the repo's debt to the work tree's index, cadence, what
+  changed, what to leave out, stage, prepare, the git hooks, commit, land;
 - the push part, which runs on every pass that holds the lock, whatever the commit part
   returned, so a failed push is retried by the first pass after `push_backoff_s`;
 - the record part: the repo's state file, then the doctor records, then the sweep.
@@ -27,10 +27,20 @@ base and lands it with one `update-ref --stdin` transaction from the base, so it
 only when the branch hasn't moved: when it has, the commit is thrown away and the pass
 starts again once from the new `HEAD`, then ends `index-busy`. Before landing it waits up
 to `catchup.INDEX_WAIT_S` for git's index lock to be free (held: `index-busy`, nothing
-landed). After landing, `catchup.pay` catches the work tree's index up with the commit,
-then post-commit runs with that index and git's upkeep (`maintenance run --auto`) runs.
-The work tree's index is never written but by that catch-up, so a pass that ends any other
-way leaves it as it found it.
+landed). While the landing transaction holds the branch's ref lock it writes the debt
+(`OWED` in the state file: the commit, its parent, the ref, the spec), and only then
+commits the transaction; when the debt can't be written the transaction is aborted. After
+landing, `catchup.pay` catches the work tree's index up with the commit and the debt is
+cleared; then post-commit runs with that index and git's upkeep (`maintenance run
+--auto`) runs. When git's index lock stays held, the pass still ends `committed`, its
+line says the index is owed, and the spec's commit record opens.
+
+Every pass that holds the lock, a throttled one too, first settles a debt it finds
+(`catchup.settle`: due once the ref holds the commit, cleared once the pass held the ref's
+lock itself and found it absent) and pays it, releasing in the same hold any `stranded`
+record an older committer left. When it can't, the pass ends `index-busy` and commits
+nothing. The work tree's index is never written but by that catch-up, so a pass that ends
+any other way leaves it as it found it.
 
 Every path the committer hands git is literal by its own form (`:(literal)<path>`). A list
 of changed paths goes on stdin (`--pathspec-from-file=- --pathspec-file-nul`); the only
@@ -44,6 +54,7 @@ The git calls of a pass (`own` marks a call on the own index):
 | step | call |
 |---|---|
 | before the lock | `rev-parse --path-format=absolute --git-common-dir --show-toplevel --git-dir` |
+| settle | with a debt: `catchup.settle`'s calls, then the catch-up's (`catchup`) |
 | cadence | `log --all -1 --basic-regexp --author=<anchored> --format=%ct` |
 | base | `rev-parse -q --verify HEAD^{commit}` (on an unborn branch, `hash-object -t tree --stdin` for the empty tree); `symbolic-ref -q HEAD` |
 | dirty | `status --porcelain -z --untracked-files=all --no-renames -- <spec paths>` |
@@ -91,6 +102,8 @@ OWN_DIR = "moxi-repo"
 LOCK = "lock"
 STATE = "state.json"
 MESSAGE = "message"
+#: The state file's key for the repo's debt to the work tree's index.
+OWED = "owed"
 #: A pass's own index file is `<own dir>/index.<pid>.<n>`.
 OWN_INDEX = "index"
 #: The git config section prefix of a saved spec: `[moxi-repo "spec.<name>"]`.
@@ -419,7 +432,8 @@ def _state_path(cgd) -> Path:
 
 
 def read_state(cgd) -> dict:
-    """The repo's state file: {"specs": {name: entry}}."""
+    """The repo's state file: {"specs": {name: entry}}, and while a pass's commit is owed
+    to the work tree's index, its debt under `OWED`."""
     try:
         data = json.loads(_state_path(cgd).read_bytes())
     except (OSError, ValueError):
@@ -429,7 +443,8 @@ def read_state(cgd) -> dict:
     return data
 
 
-def _change_state(cgd, fn: Callable[[dict], None]) -> None:
+def _change_data(cgd, fn: Callable[[dict], None]) -> None:
+    """Edit the whole state file under its lock."""
     from moxi import files
 
     def edit(old: bytes | None) -> bytes:
@@ -439,11 +454,37 @@ def _change_state(cgd, fn: Callable[[dict], None]) -> None:
             data = {}
         if not isinstance(data, dict) or not isinstance(data.get("specs"), dict):
             data = {"specs": {}}
-        fn(data["specs"])
+        fn(data)
         return (json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False)
                 + "\n").encode("utf-8", "surrogateescape")
 
     files.update(_state_path(cgd), edit)
+
+
+def _change_state(cgd, fn: Callable[[dict], None]) -> None:
+    _change_data(cgd, lambda data: fn(data["specs"]))
+
+
+def _debt(data: dict) -> dict | None:
+    """The state file's debt, when it is whole."""
+    debt = data.get(OWED)
+    if not isinstance(debt, dict):
+        return None
+    if not all(isinstance(debt.get(k), str) and debt.get(k) for k in ("commit", "ref")):
+        return None
+    if not (debt.get("parent") is None or isinstance(debt.get("parent"), str)):
+        return None
+    return debt
+
+
+def _clear_debt(cgd, commit: str | None) -> None:
+    """Drop the debt naming `commit` (None: whatever the state file holds)."""
+    def edit(data: dict) -> None:
+        debt = data.get(OWED)
+        if commit is None or (isinstance(debt, dict) and debt.get("commit") == commit):
+            data.pop(OWED, None)
+
+    _change_data(cgd, edit)
 
 
 # -- saved specs --------------------------------------------------------------------------
@@ -643,6 +684,12 @@ class _Pass:
         self.pushed_sha: dict[str, str | None] = {}
         #: True once the pass's commit has landed
         self.landed = False
+        #: why the pass's landed commit is still owed to the work tree's index
+        self.owed: str | None = None
+        #: the spec whose debt the pass paid
+        self.paid_spec: str | None = None
+        #: True once the pass released the old stranded records
+        self.released = False
 
     def end(self, status: str, detail: str = "") -> None:
         self.status, self.detail = status, detail
@@ -821,6 +868,77 @@ def _head_ref(p: _Pass) -> str:
     return ref if done.returncode == 0 and ref else "HEAD"
 
 
+def _owed_words(p: _Pass, debt: dict) -> str:
+    """"the index of N paths commit <sha> changed is owed"."""
+    try:
+        n = len(catchup.changed_paths(p.where.top, debt.get("parent"), debt["commit"]))
+        what = f"{n} path{'s' if n != 1 else ''}"
+    except (GitFailed, OSError, subprocess.SubprocessError):
+        what = "the paths"
+    return f"the index of {what} commit {debt['commit'][:7]} changed is owed"
+
+
+def _settle(p: _Pass) -> bool:
+    """Pay the repo's debt to the work tree's index, if it owes one, and release any old
+    stranded record, before anything else the commit part does; False when the pass
+    ended `index-busy` because it couldn't."""
+    where = p.where
+    data = read_state(where.cgd)
+    debt = _debt(data)
+    if debt is None and OWED in data:
+        _clear_debt(where.cgd, None)
+    # The stranded records passes kept before they staged in an index of their own:
+    # path -> the blob left staged (None: a deletion). Released once, never written again.
+    entries = [e for e in data["specs"].values() if isinstance(e, dict)]
+    legacy = any("stranded" in e for e in entries)
+    stranded: dict[str, str | None] = {}
+    for entry in entries:
+        record = entry.get("stranded")
+        if isinstance(record, dict):
+            stranded.update({k: v for k, v in record.items()
+                             if k and (v is None or isinstance(v, str))})
+    if debt is None and not legacy:
+        return True
+    due = False
+    if debt is not None:
+        found = catchup.settle(where.top, debt["ref"], debt["commit"])
+        if found is None:
+            p.end("index-busy", f"the lock of {debt['ref']} was held through "
+                                f"{catchup.SETTLE_TRIES} tries; " + _owed_words(p, debt))
+            return False
+        due = found == "due"
+        if not due:
+            _clear_debt(where.cgd, debt["commit"])
+    owed = (debt.get("parent"), debt["commit"]) if due else None
+    if not catchup.catch_up(where.top, where.git_dir, where.own, owed=owed,
+                            stranded=stranded):
+        p.lock_busy = True
+        why = (_owed_words(p, debt) if due else
+               f"{len(stranded)} path{'s' if len(stranded) != 1 else ''} of an old "
+               "stranded record are still staged")
+        p.end("index-busy", "git's index lock is held; " + why)
+        return False
+    if due:
+        _clear_debt(where.cgd, debt["commit"])
+        p.paid_spec = debt.get("spec") if isinstance(debt.get("spec"), str) else None
+    if legacy:
+        def drop(specs: dict) -> None:
+            for entry in specs.values():
+                if isinstance(entry, dict):
+                    entry.pop("stranded", None)
+
+        _change_state(where.cgd, drop)
+        p.released = True
+    return True
+
+
+def _owe(p: _Pass, spec: Spec, base: _Base, new: str) -> None:
+    """Write the debt of a landing: `new`, its parent and the ref it moves."""
+    debt = {"commit": new, "parent": base.commit, "ref": base.ref, "spec": spec.name,
+            "at": _now()}
+    _change_data(p.where.cgd, lambda data: data.__setitem__(OWED, debt))
+
+
 class _Again(Exception):
     """The branch moved, or HEAD now names another ref: the pass starts again."""
 
@@ -836,6 +954,8 @@ class _Base:
 
 
 def _commit_part(spec: Spec, p: _Pass, state: dict) -> None:
+    if not _settle(p):
+        return
     now = _now()
     since = _last_commit(p, spec.author)
     if spec.min_interval_s and since is not None and now - since < spec.min_interval_s:
@@ -1060,8 +1180,8 @@ def _commit_and_land(spec: Spec, p: _Pass, index: Path, base: _Base, ours: list[
 
     if not catchup.wait_index_free(p.where.git_dir, catchup.INDEX_WAIT_S):
         p.lock_busy = True
-        p.end("index-busy", f"git's index lock was held for {int(catchup.INDEX_WAIT_S)} s; "
-                            "nothing was committed")
+        p.end("index-busy", f"git's index lock was held for {_plain(catchup.INDEX_WAIT_S)} "
+                            "s; nothing was committed")
         return
     if _head_ref(p) != base.ref:
         raise _Again
@@ -1072,6 +1192,14 @@ def _commit_and_land(spec: Spec, p: _Pass, index: Path, base: _Base, ours: list[
                   no_deref=base.ref == "HEAD")
         if not tx.prepare():
             raise _Again
+        # git holds the branch's ref lock: the debt is on disk before the commit lands.
+        try:
+            _owe(p, spec, base, new)
+        except Exception as exc:  # noqa: BLE001 - nothing lands without its debt
+            tx.abort()
+            p.end("error", f"the debt to the index could not be written, so nothing "
+                           f"landed: {_describe(exc)}")
+            return
         if not tx.commit():
             raise GitFailed(("update-ref",), 1, tx.error or "")
     p.landed = True
@@ -1088,9 +1216,14 @@ def _after_landing(spec: Spec, p: _Pass, base: _Base, new: str) -> None:
     try:
         owed = None if catchup.pay(p.where.top, p.where.git_dir, p.where.own, base.commit,
                                    new) else (f"git's index lock was held for "
-                                              f"{int(catchup.INDEX_WAIT_S)} s")
+                                              f"{_plain(catchup.INDEX_WAIT_S)} s")
     except Exception as exc:  # noqa: BLE001 - the commit stands; the index is owed
         owed = _describe(exc)
+    if owed is None:
+        with contextlib.suppress(Exception):
+            # Paid: a debt left behind is settled and cleared by the next pass.
+            _clear_debt(p.where.cgd, new)
+    p.owed = owed
     _hook(spec, p, "post-commit", env={COMMITTER_ENV: spec.name},
           deadline=time.monotonic() + COMMIT_TIMEOUT)
     with contextlib.suppress(Exception):
@@ -1319,6 +1452,8 @@ def _record_part(p: _Pass, spec: Spec | None, old: dict) -> None:
     status = p.status or "error"
     conclusive = status in CONCLUSIVE
     entry = json.loads(json.dumps(old)) if old else {}
+    if p.released:
+        entry.pop("stranded", None)
     entry["last"] = {"status": status, "detail": p.detail, "time": now, "sha": p.sha,
                      "line": p.result().line()}
     if status == "refused":
@@ -1377,6 +1512,11 @@ def _record_part(p: _Pass, spec: Spec | None, old: dict) -> None:
                                  fix=_commit_fix(p, stale=stale))
         elif key in ledger:
             _records.close_record(key)
+    if p.paid_spec and not (p.paid_spec == p.name and (conclusive or stale or p.push_lines)):
+        # The pass paid a debt: the open record of the spec whose commit it was closes.
+        paid = _records.commit_key(p.where.cgd, p.paid_spec)
+        if paid in ledger:
+            _records.close_record(paid)
     for branch, value in sorted(p.push_records.items()):
         pkey = _records.push_key(p.where.cgd, p.name, branch)
         if value is None:
@@ -1402,6 +1542,12 @@ def _commit_text(p: _Pass, entry: dict, *, stale: bool) -> str | None:
         return (f"repo: {p.name}: git's index lock {p.where.git_dir / 'index.lock'} has "
                 f"been held for {_passes(int(entry['index_busy_passes']))} in a row, since "
                 f"{times.near(since, now=_now()) if since else 'unknown'}")
+    if p.owed is not None:
+        n = len(p.files)
+        text = (f"repo: {p.name}: commit {(p.sha or '')[:7]}'s {n} path{'s' if n != 1 else ''} "
+                f"{'are' if n != 1 else 'is'} behind in the index; a plain git commit now "
+                f"would undo {'them' if n != 1 else 'it'} ({p.owed})")
+        return text + "".join(f"\n  {x}" for x in p.hook_lines[:40])
     if not (p.status in ("refused", "error") or p.dropped or p.unjudged or p.hook_lines):
         return None
     text = p.result().line()
@@ -1417,6 +1563,9 @@ def _commit_text(p: _Pass, entry: dict, *, stale: bool) -> str | None:
 
 
 def _commit_fix(p: _Pass, *, stale: bool) -> str:
+    if p.owed is not None and not stale:
+        return (f"if no git is running in {p.where.top}, remove "
+                f"{p.where.git_dir / 'index.lock'}; the next pass catches the index up")
     if stale:
         return (f"if no git is running in {p.where.top}, remove "
                 f"{p.where.git_dir / 'index.lock'}")
