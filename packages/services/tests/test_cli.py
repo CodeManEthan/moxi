@@ -299,6 +299,17 @@ def test_adopting_with_a_schedule_out_of_place_exits_2(fake, capsys, argv, said)
     assert store.read_rows() == []
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="systemd takes a unit's kind from its suffix")
+def test_adopting_a_systemd_service_with_a_schedule_does_not_send_the_user_to_timer(
+        fake, capsys):
+    fake.foreign["web.service"] = Unit("daemon", enabled=True, active=True)
+    code, _, err = run(capsys, "add", "web", "--unit", "web.service", "--enable",
+                       "--every", "5m")
+    assert code == 2 and "adopt the .timer that starts it" in err
+    assert "--timer" not in err
+    assert store.read_rows() == []
+
+
 # --- the acts ---------------------------------------------------------------------------
 
 def test_several_ids_act_on_each_and_exit_with_the_worst(fake, capsys):

@@ -163,6 +163,27 @@ def test_an_adopted_rows_schedule_out_of_place_is_a_usage_error(fields, said):
     assert said in caught.value.reason
 
 
+def test_a_systemd_service_with_a_schedule_is_pointed_at_its_timer_not_at_timer():
+    # --timer on a .service is refused by check_ref, so the hint can't send the user there.
+    with pytest.raises(Usage) as caught:
+        rows.check_fields(_adopted(kind="daemon", unit="web.service", every="5m"))
+    assert "--timer" not in caught.value.reason
+    assert "web.service is a service; adopt the .timer that starts it" in caught.value.reason
+    with pytest.raises(Usage) as caught:
+        rows.check_ref("web.service", "systemd", is_timer=True)
+    assert "leave out --timer" in caught.value.reason
+
+
+@pytest.mark.parametrize("platform", ["darwin", "win32"])
+def test_a_daemon_with_a_schedule_elsewhere_is_told_to_add_timer(platform):
+    fields = _adopted(kind="daemon", unit="web", every="5m", platform=platform)
+    with pytest.raises(Usage) as caught:
+        rows.check_fields(fields)
+    assert caught.value.reason == "a daemon takes no schedule; add --timer for a timer"
+    assert rows.check_ref("web", "launchd" if platform == "darwin" else "schtasks",
+                          is_timer=True) == "timer"
+
+
 # --- module rows ------------------------------------------------------------------------
 
 JOTTER = '''

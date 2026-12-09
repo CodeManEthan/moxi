@@ -251,7 +251,11 @@ def check_fields(fields: Mapping[str, object]) -> None:
         if kind == "timer" and any(v is not None for v in schedule.values()):
             check_schedule(**schedule)
         elif kind == "daemon" and any(v is not None for v in schedule.values()):
-            raise Usage("a daemon takes no schedule; add --timer for a timer", None)
+            # On systemd the kind comes from the unit's suffix, so --timer can't make a
+            # .service a timer: the schedule is its .timer's.
+            hint = (f"{unit} is a service; adopt the .timer that starts it to record its "
+                    "schedule" if get("platform") == "linux" else "add --timer for a timer")
+            raise Usage(f"a daemon takes no schedule; {hint}", None)
     health = get("health")
     if health is not None and (not _str_list(health) or not health or not health[0]):
         raise Usage(f"health {health!r}: a health command is a non-empty list", None)

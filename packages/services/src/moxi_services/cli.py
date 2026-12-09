@@ -5,7 +5,8 @@
     moxi services add NAME [--timer (--every N | --at TIME[,TIME...] [--days mon,...])]
                            [--cwd DIR] [--health "CMD ARGS"] [--project KEY]
                            [--launches-session] [--doc TEXT] [--enable] -- ARGV...
-    moxi services add NAME --unit REF (--enable | --disable) [--timer]
+    moxi services add NAME --unit REF (--enable | --disable)
+                           [--timer [--every N | --at TIME[,TIME...] [--days mon,...]]]
                            [--health "CMD ARGS"] [--project KEY] [--launches-session]
                            [--doc TEXT]
     moxi services remove ID
