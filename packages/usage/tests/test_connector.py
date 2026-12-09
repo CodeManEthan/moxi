@@ -455,8 +455,9 @@ def test_an_unpriced_model_makes_today_incomplete(env):
             today["requests"]) == (2.0, False, 500, 2)
 
 
-@pytest.mark.parametrize("version, state", [(-1, "old-version"), (999, "too-new")])
-def test_an_index_another_usage_wrote_gives_its_state(env, version, state):
+@pytest.mark.parametrize("version, state, done", [(-1, "old-version", "old-version"),
+                                                  (999, "too-new", "not-run")])
+def test_an_index_another_usage_wrote_gives_its_state(env, version, state, done):
     index_rows([request("r1", NOW - 60)])
     conn = store.open_index()
     target = store.INDEX_VERSION - 1 if version < 0 else version
@@ -464,7 +465,7 @@ def test_an_index_another_usage_wrote_gives_its_state(env, version, state):
     conn.close()
     today = answer.today_part(env, NOW)
     assert today["index"]["state"] == state
-    assert (today["cost_usd"], today["index"]["pass"]) == (None, "not-run")
+    assert (today["cost_usd"], today["index"]["pass"]) == (None, done)
 
 
 def test_a_daily_read_that_raises_gives_read_failed(env, monkeypatch, caplog):
@@ -1453,23 +1454,27 @@ def test_the_child_refuses_an_argument_that_is_not_seconds(child_out, args):
     assert child_out.calls == []
 
 
-@pytest.mark.parametrize("older", [False, True])
-def test_no_index_or_an_older_one_gives_not_run_and_builds_nothing(env, fake_run, older):
-    if older:
-        stale_index()
-        conn = store.open_index()
-        conn.execute(f"PRAGMA user_version = {store.INDEX_VERSION - 1}")
-        conn.close()
+def test_no_index_gives_not_run_and_builds_nothing(env, fake_run):
     _usage, provider = started(env, run_pass=fake_run)
     result, fields = call(provider)
     assert pass_of(result) == fields["index_pass"] == "not-run"
     assert fake_run.calls == []
-    if older:
-        conn = store.connect(env=env, create=False)
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == store.INDEX_VERSION - 1
-        conn.close()
-    else:
-        assert not store.index_path(env).exists()
+    assert not store.index_path(env).exists()
+
+
+def test_refresh_usage_names_an_old_version_index(env, fake_run):
+    stale_index()
+    conn = store.open_index()
+    conn.execute(f"PRAGMA user_version = {store.INDEX_VERSION - 1}")
+    conn.close()
+    _usage, provider = started(env, run_pass=fake_run)
+    result, fields = call(provider)
+    assert pass_of(result) == fields["index_pass"] == "old-version"
+    assert result.structured["today"]["index"]["state"] == "old-version"
+    assert fake_run.calls == []
+    conn = store.connect(env=env, create=False)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.INDEX_VERSION - 1
+    conn.close()
 
 
 # --- today's dearest sessions ---------------------------------------------------------

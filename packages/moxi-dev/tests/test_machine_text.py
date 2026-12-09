@@ -614,12 +614,13 @@ def steps(root: Path) -> tuple[check.Result, check._Steps]:
 def test_the_static_steps_run_the_machine_step_after_a_failed_pronoun_step(
         repo, names, monkeypatch, capsys):
     write(repo, "packages/a/README.md", "Ask " + "him.\n/home/bob/x\n")
-    for name in ("tags", "references", "names", "ruff", "renames", "release"):
+    for name in ("tags", "references", "names", "ruff", "renames", "release", "reads"):
         monkeypatch.setattr(check._Steps, name, lambda self: True)
     result, static = steps(repo)
     assert static.static() is False
     assert result.pronouns == "fail" and result.machine == "fail"
-    assert "| pronouns fail | machine fail | times pass | stamps not run |" in result.line()
+    assert ("| pronouns fail | machine fail | times pass | reads not run | stamps not run |"
+            in result.line())
     out = capsys.readouterr().out.splitlines()
     assert len(out) == 2 and "machine text" not in out[0]
     assert out[1] == f"moxi-dev check: {Hit('packages/a/README.md', 2, 'home', '/home/bob')}"
@@ -660,7 +661,7 @@ def test_a_list_secrets_can_t_read_exits_2_from_the_check(repo, monkeypatch, cap
     git(repo, "add", "-A")
     git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q",
         "-m", "start")
-    for name in ("tags", "references", "names", "ruff", "renames", "release"):
+    for name in ("tags", "references", "names", "ruff", "renames", "release", "reads"):
         monkeypatch.setattr(check._Steps, name, lambda self: True)
     unreadable_list(monkeypatch)
     result = check.check(repo, static=True)

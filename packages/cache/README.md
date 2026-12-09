@@ -34,6 +34,13 @@ and `moxi cache doctor` read it to say whether the watcher is reading, running b
 listing, or stopped, and when. A watcher started before cache 0.1.5 writes no reading
 until it restarts; until then the page and doctor judge it by the clock records alone.
 
+`moxi doctor` runs cache's health check for the watcher while its unit is active, the
+row `daemon watch health`. It fails when the watcher has stopped or can't list Claude
+Code's sessions, and when two or more live sessions whose process started 30 minutes ago
+or more all have no clock, so the timer asks nothing about any of them; one such session
+alone warns. It warns too when the watcher has been active over 10 minutes and has
+written no reading. It reads only the reading, the clock records and the unit's state.
+
 With the `ui` extra, cache's page in Moxi's browser shell lists each session that has a
 clock record. A row is named as the Sessions page names it, by its typed name, else its
 folder and when it started, and never by its id. The rows sit in two groups, `warm` and
@@ -78,6 +85,14 @@ drawn.
 
 Without launcher or usage, or while one of their reads fails, that module's pieces are not
 drawn, nothing stands in their place, and the page reads as it does without them.
+
+The clock reads a Claude session's main conversation only: a subagent writes its own
+file, so a subagent's work never moves it. A module that needs to know whether a subagent
+has made a request since reads `moxi_cache.api.last_requests(harness, session_id)`: the
+time of the main conversation's newest request and of each subagent's, or `unknown` with a
+reason when a transcript or the subagents' folder can't be read, or a file holds lines
+that will not parse and no request. A session with no subagents reads with none. It
+writes nothing.
 
 Its settings are `claude.ttl_s`, `lifetime` (your own lifetime table rows),
 `watch.tick_s`, `segment.warn_before_s` and `timer.subscriber`; `moxi config cache` shows

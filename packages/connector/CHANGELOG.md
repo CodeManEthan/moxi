@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Facilitate mode: the connector serves a tool of its own, `facilitate`, that the user
+  turns on and off by asking the app. While a sign-in's switch is on, every tool reply
+  under it carries a fixed reminder to pass the agents' and the user's words on as they
+  are, in the text and as the structured value's `facilitate`, a key the connector now
+  reserves. Listed output schemas admit that key, the call log marks reminded answers,
+  and `moxi connector status` names the sign-ins that are on.
+
+- Provider interface 6 lets a `startup` section of any kind be keyed on the call's
+  identifier, and adds `Provider.on_identified_session(identifier, session)`, which
+  `startup` calls in place of `on_chat_session` with the checked identifier and the
+  chat's session id. A keyed read joins only a read of the same module, kind and
+  identifier; only `last-handoff` goes in the Handoff block. `on_identified_session`
+  answering False counts as not taken, not as failed. Providers built for interfaces 1
+  to 5 work unchanged.
+
 - Provider interface 5 adds `filekit`, the one copy of the path rules, the safe read,
   the walk and the word search the chat's file tools use: notes' tools and projects' new
   `list_files`, `read_file` and `search_files`. A provider passes it secrets'

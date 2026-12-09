@@ -8,11 +8,14 @@ read-only.
 """
 
 #: Interface 3 adds the fork-parent stamp; interface 4 adds the Codex and OpenCode
-#: agent-shell command lookups used by wrappers that must compare a bare command.
+#: agent-shell command lookups used by wrappers that must compare a bare command;
+#: interface 5 adds the run limit's hand-off file in its stamp, `run_limit_reached` and
+#: `run_limit_covers`.
 INTERFACES = frozenset({
     2,
     3,
     4,
+    5,
 })
 API = "moxi_turns"
 CLI = "moxi_turns.cli:main"
@@ -114,6 +117,8 @@ STORES = {
     "hook-results": {"root": "state", "path": "hook-results", "kind": "dir",
                      "private": True, "retention": "128M", "rebuildable": False,
                      "lazy": True},
+    "run-limit": {"root": "state", "path": "run-limit", "kind": "dir",
+                  "retention": "30d", "rebuildable": False, "lazy": True},
     "reports": {"root": "state", "path": "reports.jsonl", "kind": "jsonl",
                 "retention": "30d", "rebuildable": False, "lazy": True},
     "guards-seen": {"root": "state", "path": "guards-seen.json", "kind": "file",

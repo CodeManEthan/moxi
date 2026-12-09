@@ -20,6 +20,8 @@ export interface HealthLine {
   time?: string;
   needs?: number;
   opens?: boolean;
+  /** The failing and warning counts, once a run that worked is read. */
+  figures?: Array<{ label: string; value: number }>;
 }
 
 /** One failing or warning check, as the opened row lists it. */
@@ -67,7 +69,9 @@ export function runFailed(value: Checks | null): boolean {
 /**
  * The Health row's line. A text the gateway cut is left out together with its ` · `, so
  * the phone reads the counts alone. `desk` is false on the phone, where a run that could
- * not run opens nothing: there is nothing to press.
+ * not run opens nothing: there is nothing to press. Once a run that worked is read, the
+ * line carries two count figures, `failing` and `warnings`; it sends no items, so while a
+ * check fails its line is what needs the user.
  */
 export function healthLine(value: Checks | null, desk: boolean, times: Times): HealthLine {
   if (value === null || value.at === null) return { parts: [{ text: "Checking…" }] };
@@ -81,13 +85,14 @@ export function healthLine(value: Checks | null, desk: boolean, times: Times): H
   const entries = healthEntries(value);
   const fails = entries.filter((entry) => entry.failing).length;
   const warns = entries.length - fails;
-  if (entries.length === 0) return { parts: [{ text: "All checks pass" }], ...time };
+  const figures = [{ label: "failing", value: fails }, { label: "warnings", value: warns }];
+  if (entries.length === 0) return { parts: [{ text: "All checks pass" }], ...time, figures };
   const warnings = count(warns, "warning", "warnings");
-  if (fails === 0) return { parts: [{ text: warnings }, ...tail(entries[0].detail)], ...time, opens: true };
+  if (fails === 0) return { parts: [{ text: warnings }, ...tail(entries[0].detail)], ...time, opens: true, figures };
   return {
     parts: [{ text: count(fails, "check failing", "checks failing"), heavy: true },
             ...(warns ? [{ text: `, ${warnings}` }] : []), ...tail(entries[0].detail)],
-    ...time, needs: BROKEN, opens: true,
+    ...time, needs: BROKEN, opens: true, figures,
   };
 }
 

@@ -41,6 +41,7 @@ SOURCE = "source"
 INSTALL_LOCK = "install.lock"
 MANIFEST_LOCK = "manifest.lock"
 LOCKS = "locks"
+KEPT = "kept.json"
 
 
 def _layout():
@@ -102,6 +103,11 @@ def backups_dir() -> Path:
     return data_dir() / BACKUPS
 
 
+def kept_path() -> Path:
+    """`STATE/loadout/kept.json`, the copies page jobs keep until dismissed."""
+    return state_dir() / KEPT
+
+
 def install_lock() -> Path:
     """`STATE/loadout/install.lock`, its folder made."""
     return state_dir(create=True) / INSTALL_LOCK
@@ -125,5 +131,5 @@ def harness_lock(path: str | os.PathLike) -> Path:
 
 
 __all__ = ["MODULE", "MANIFEST", "data_dir", "state_dir", "default_source", "source_dir",
-           "manifest_path", "ledger_path", "push_path", "generated_dir", "backups_dir", "install_lock",
+           "manifest_path", "ledger_path", "push_path", "generated_dir", "backups_dir", "kept_path", "install_lock",
            "manifest_lock", "harness_lock"]

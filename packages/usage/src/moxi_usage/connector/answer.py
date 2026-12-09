@@ -27,7 +27,8 @@ it.
   machine's own when None, as `reports` cuts days), with the index's state and age. A
   pass step, when one is given, runs before the read and names what it did; with none,
   `pass` is `not-needed` for an index brought up to date in the last `STALE_S` seconds,
-  else `not-run`.
+  else `not-run`. On an index an older usage wrote no pass runs and `pass` is
+  `old-version`, so the call log names why.
 * `pass_step(env, now, lock=..., run=...)` is the tool's pass step: on an index whose
   last pass is more than `STALE_S` seconds old it takes `lock` without blocking and
   calls `run(env)`, `run_pass` with the call's deadline, which runs usage's index pass
@@ -142,8 +143,10 @@ PASS_CUT = "cut"
 PASS_BUSY = "busy"
 PASS_NOT_NEEDED = "not-needed"
 PASS_NOT_RUN = "not-run"
+PASS_OLD_VERSION = "old-version"
 PASS_FAILED = "failed"
-PASSES = (PASS_RAN, PASS_CUT, PASS_BUSY, PASS_NOT_NEEDED, PASS_NOT_RUN, PASS_FAILED)
+PASSES = (PASS_RAN, PASS_CUT, PASS_BUSY, PASS_NOT_NEEDED, PASS_NOT_RUN, PASS_OLD_VERSION,
+          PASS_FAILED)
 #: The lines the pass's child may print, each its outcome.
 CHILD_LINES = (PASS_RAN, PASS_CUT, PASS_BUSY, PASS_FAILED)
 #: The module the pass's child runs.
@@ -604,7 +607,8 @@ def today_part(env: Mapping[str, str] | None, now: float, *,
     }
     state = index_state(env)
     index: dict[str, Any] = {"state": state, "last_pass_at": None, "age_s": None,
-                             "pass": PASS_NOT_RUN}
+                             "pass": PASS_OLD_VERSION if state == INDEX_OLD
+                             else PASS_NOT_RUN}
     out["index"] = index
     if state != INDEX_OK:
         return out
@@ -756,7 +760,8 @@ _INDEX_WORDS = {
     READ_FAILED: f"today's cost couldn't be read; {_DOCTOR}.",
 }
 #: What the pass step did, as today's line says it before the index's age; `ran`,
-#: `not-needed` and `not-run` need no sentence of their own.
+#: `not-needed`, `not-run` and `old-version` (the index's state says it) need no sentence
+#: of their own.
 _PASS_WORDS = {
     PASS_CUT: "The pass bringing the index up to date was cut off before it finished.",
     PASS_BUSY: "Another pass was bringing the index up to date, so it was read as it is.",
