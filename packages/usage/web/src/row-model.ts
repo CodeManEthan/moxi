@@ -164,7 +164,7 @@ export function usageLine(value: Summary | null, clock: Clock ): UsageLine | nul
   const tail = cost === null ? [] : [{ text: ` · ${cost}` }];
   const limits = value.limits;
   const today = clock.day(value.now);
-  const when = (iso: string): string => rowWhen(seconds(iso) as number, today, clock);
+  const word = (iso: string): string => rowWhen(seconds(iso) as number, today, clock);
   const read = (plan: SummaryLimits): string =>
     `read ${whenWord((seconds(plan.seen_at) ?? seconds(plan.observed_at)) as number, today, clock)}`;
   const full = (window: SummaryWindow): number => seconds(window.full_at) as number;
@@ -174,18 +174,18 @@ export function usageLine(value: Summary | null, clock: Clock ): UsageLine | nul
   if (filling.length) {
     const [lead, ...rest] = filling;
     return {
-      parts: [{ text: `${windowName(lead.plan.harness, lead.window.window)} limit fills ${when(lead.window.full_at as string)}`,
+      parts: [{ text: `${windowName(lead.plan.harness, lead.window.window)} limit fills ${word(lead.window.full_at as string)}`,
                 heavy: true },
-              { text: `, resets ${when(lead.window.resets_at)}` },
+              { text: `, resets ${word(lead.window.resets_at)}` },
               ...rest.map(({ plan, window }) => ({
                 text: `, ${plan.harness === lead.plan.harness ? WINDOWS[window.window] : windowName(plan.harness, window.window)}`
-                  + ` fills ${when(window.full_at as string)}` })),
+                  + ` fills ${word(window.full_at as string)}` })),
               ...tail],
       time: read(lead.plan), needs: RUNS_OUT,
       items: filling.map(({ plan, window }) => ({
         key: `${plan.harness}/${window.window}`, title: windowName(plan.harness, window.window),
-        words: `limit fills ${when(window.full_at as string)}`, harness: plan.harness,
-        detail: `resets ${when(window.resets_at)}`,
+        words: `limit fills ${word(window.full_at as string)}`, harness: plan.harness,
+        detail: `resets ${word(window.resets_at)}`,
       })),
       figures: usageFigures(value),
     };
@@ -193,7 +193,7 @@ export function usageLine(value: Summary | null, clock: Clock ): UsageLine | nul
   if (limits === null) return cost === null ? null : { parts: [{ text: cost }] };
   const name = harnessName(limits.harness);
   const clauses = limits.windows.map((window) => window.window === "5h"
-    ? `5-hour ${percentWords(window.used_percent)}, resets ${when(window.resets_at)}`
+    ? `5-hour ${percentWords(window.used_percent)}, resets ${word(window.resets_at)}`
     : `${WINDOWS[window.window]} ${percentWords(window.used_percent)}`);
   return {
     parts: [{ text: `${name} ${clauses[0]}` }, ...clauses.slice(1).map((text) => ({ text: ` · ${text}` })), ...tail],

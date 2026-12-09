@@ -18,10 +18,6 @@ packages/usage/web/src/prices.ts: <label>to <input type="date" name="until" .val
 packages/usage/web/src/projects-model.ts: return `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
 packages/usage/web/src/projects.ts: <label>${CUSTOM.split(" ")[0]} <input type="date" name="since" .value=${days.since} max=${today}></label>
 packages/usage/web/src/projects.ts: <label>to <input type="date" name="until" .value=${days.until} max=${today}></label>
-packages/usage/web/src/row-model.ts: parts: [{ text: `${name} ${WINDOWS[lead.window]} limit fills ${when(lead.full_at as string)}`, heavy: true },
-packages/usage/web/src/row-model.ts: { text: `, resets ${when(lead.resets_at)}` },
-packages/usage/web/src/row-model.ts: ...rest.map((window) => ({ text: `, ${WINDOWS[window.window]} fills ${when(window.full_at as string)}` })),
-packages/usage/web/src/row-model.ts: ? `5-hour ${percentWords(window.used_percent)}, resets ${when(window.resets_at)}`
 packages/usage/web/src/window-model.ts: text: opened === null ? `resets ${when(resets)}` : `opened ${when(opened)}, resets ${when(resets)}`,
 packages/usage/web/src/window-model.ts: text: found.map((reading) => `${percentWords(reading.percent)} at ${when(reading.at)}`).join(", "),
 packages/usage/web/src/windows.ts: ${draw.bars.map((bar) => svg`<g class=${bar.picked ? "wb picked" : "wb"} data-opened=${bar.opened} tabindex="0"
