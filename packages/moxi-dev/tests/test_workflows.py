@@ -29,11 +29,16 @@ pytestmark = pytest.mark.skipif(not (WORKFLOWS / "queue.yml").is_file(),
 #: A candidate's branch: main's head's first 12 hex digits, then the batch's number.
 CANDIDATE = "ci/queue-0123456789ab-1"
 
-#: The labels of the repository's self-hosted macOS runners: every macOS job runs there.
-MAC_LABELS = ("self-hosted", "macOS", "ARM64", "moxi-mac-1")
+#: The runner every macOS job runs on by default: GitHub's hosted macOS runner.
+MAC_RUNNER = "macos-latest"
 
-#: Those labels as a job's `runs-on` lists them.
-MAC_RUNNER = f"[{', '.join(MAC_LABELS)}]"
+#: The repository variable that moves every macOS job off GitHub's hosted runner, and
+#: the value that does it.
+MAC_SWITCH = ("MOXI_MAC_RUNNER", "mac-1")
+
+#: The labels of the repository's self-hosted macOS runners, where every macOS job runs
+#: while the switch is on.
+MAC_LABELS = ("self-hosted", "macOS", "ARM64", "moxi-mac-1")
 
 
 def text(name: str) -> str:
@@ -538,7 +543,7 @@ def test_rounds_jobs_run_on_other_s_terms_and_system_setup():
         block = ci[job]
         for key in ("if", "continue-on-error", "timeout-minutes"):
             assert setting(block, key) == setting(other, key)
-        assert setting(block, "runs-on") == system
+        assert runs_on(block, {})[0] == (system,)
         before_check = steps(block)[:next(
             at for at, step in enumerate(steps(block)) if check_args(step) is not None)]
         assert any("actions/checkout@" in step for step in before_check)
@@ -615,24 +620,25 @@ def test_the_release_gate_names_exactly_the_group_and_rounds_legs():
 
 # --- where each job's every leg runs ----------------------------------------------------
 
-#: The runs-on expression that sends a leg whose `matrix.os` is the named value to the
-#: listed labels and leaves every other leg on its `matrix.os`.
-OS_MAPPING = re.compile(r"\$\{\{ matrix\.os == '([^']+)' && fromJSON\('(\[[^']*\])'\) "
-                        r"\|\| matrix\.os \}\}")
+#: The runs-on expression that sends a leg to the listed labels while a repository
+#: variable holds the named value (and, with a `matrix.os` test first, only a leg whose
+#: `matrix.os` is that value), and every other leg to its fallback: its `matrix.os`, or
+#: a quoted literal.
+SWITCHED = re.compile(r"\$\{\{ (?:matrix\.os == '([^']+)' && )?vars\.([A-Za-z_]\w*) == "
+                      r"'([^']+)' && fromJSON\('(\[[^']*\])'\) "
+                      r"\|\| (matrix\.os|'[A-Za-z0-9._-]+') \}\}")
 
-#: A label GitHub gives its own hosted macOS runners: macos-latest, macos-15 and the like.
-HOSTED_MAC = re.compile(r"macos-\S+", re.IGNORECASE)
-
-#: The runners each job's legs resolve to where that isn't Linux on GitHub's runners
-#: alone; every leg of a job not named here runs on ubuntu-latest.
+#: The runners each job's legs resolve to, with no repository variable set, where that
+#: isn't Linux on GitHub's runners alone; every leg of a job not named here runs on
+#: ubuntu-latest.
 RUNNERS = {
-    ("ci.yml", "browser-other"): {("windows-latest",), MAC_LABELS},
-    ("ci.yml", "every-os"): {("windows-latest",), MAC_LABELS},
-    ("ci.yml", "other"): {("windows-latest",), MAC_LABELS},
-    ("ci.yml", "rounds-macos"): {MAC_LABELS},
+    ("ci.yml", "browser-other"): {("windows-latest",), (MAC_RUNNER,)},
+    ("ci.yml", "every-os"): {("windows-latest",), (MAC_RUNNER,)},
+    ("ci.yml", "other"): {("windows-latest",), (MAC_RUNNER,)},
+    ("ci.yml", "rounds-macos"): {(MAC_RUNNER,)},
     ("ci.yml", "rounds-windows"): {("windows-latest",)},
     ("ci.yml", "secrets-windows"): {("windows-latest",)},
-    ("ci.yml", "web"): {("ubuntu-latest",), ("windows-latest",), MAC_LABELS},
+    ("ci.yml", "web"): {("ubuntu-latest",), ("windows-latest",), (MAC_RUNNER,)},
 }
 
 
@@ -722,9 +728,11 @@ def legs(block: str) -> list[dict[str, object]]:
     return combined + added
 
 
-def runs_on(block: str, leg: dict[str, object]) -> tuple[tuple[str, ...], str | None]:
+def runs_on(block: str, leg: dict[str, object],
+            variables: dict[str, str] | None = None) -> tuple[tuple[str, ...], str | None]:
     """The labels a leg's runner is picked by, and the GitHub-hosted label the leg names
-    itself (its `matrix.os`, or a lone literal), if it names one. Each form the workflows
+    itself (its `matrix.os`, or a lone literal), if it names one. `variables` are the
+    repository's variables, none set by default, as on a fork. Each form the workflows
     use is read as GitHub reads it; any other fails, so a new one is taught here first."""
     value = re.search(r"^    runs-on: (.*)$", block, re.MULTILINE)
     assert value is not None, "a job with no runs-on this test can read"
@@ -733,65 +741,109 @@ def runs_on(block: str, leg: dict[str, object]) -> tuple[tuple[str, ...], str | 
     if listed:
         return tuple(scalar(one) for one in listed.group(1).split(",")), None
     value = scalar(value)
-    mapping = OS_MAPPING.fullmatch(value)
-    if value == "${{ matrix.os }}" or mapping:
+    switched = SWITCHED.fullmatch(value)
+    if switched and switched.group(5) != "matrix.os":
+        assert switched.group(1) is None, (
+            f"a runs-on form this test can't resolve: {value!r}")
+        literal = switched.group(5)[1:-1]
+        if (variables or {}).get(switched.group(2)) == switched.group(3):
+            return tuple(json.loads(switched.group(4))), None
+        return (literal,), literal
+    if value == "${{ matrix.os }}" or switched:
         system = leg.get("os")
         assert isinstance(system, str), ("a leg with no matrix.os", leg)
-        if mapping and system == mapping.group(1):
-            return tuple(json.loads(mapping.group(2))), system
+        if (switched and switched.group(1) in (None, system)
+                and (variables or {}).get(switched.group(2)) == switched.group(3)):
+            return tuple(json.loads(switched.group(4))), system
         return (system,), system
     assert re.fullmatch(r"[A-Za-z0-9._-]+", value), (
         f"a runs-on form this test can't resolve: {value!r}")
     return (value,), value
 
 
-def test_every_macos_leg_runs_on_the_self_hosted_mac_and_nothing_else_moves():
-    mac_legs = 0
+def every_leg(variables: dict[str, str]) -> dict[tuple[str, str, str], tuple[str, ...]]:
+    """Every leg of every workflow's every job, by workflow, job and leg, and the labels
+    its runner is picked by with the repository's variables set to `variables`."""
+    found = {}
     for name in workflow_names():
-        self_hosted = False
         for job, block in jobs(name).items():
-            runners = set()
             for leg in legs(block):
-                labels, named = runs_on(block, leg)
-                runners.add(labels)
-                where = (name, job, leg, labels)
-                assert not any(HOSTED_MAC.fullmatch(one) for one in labels), where
-                if "self-hosted" in labels:
-                    self_hosted = True
-                    assert sorted(labels) == sorted(MAC_LABELS), where
-                if leg.get("os") == "macos-latest" or job == "rounds-macos":
-                    mac_legs += 1
-                    assert sorted(labels) == sorted(MAC_LABELS), where
-                elif named is not None:
-                    assert labels == (named,), where
-                else:
-                    assert "self-hosted" not in labels, where
-            assert runners == RUNNERS.get((name, job), {("ubuntu-latest",)}), (name, job)
-        if self_hosted:
-            assert not re.search(r"\bpull_request(_target)?\b", on_push(name)), name
+                found[(name, job, json.dumps(leg, sort_keys=True))] = (
+                    runs_on(block, leg, variables)[0])
+    return found
+
+
+def is_mac(job: str, leg: str) -> bool:
+    return json.loads(leg).get("os") == MAC_RUNNER or job == "rounds-macos"
+
+
+def test_every_macos_leg_runs_hosted_by_default_and_no_job_names_self_hosted():
+    runners: dict[tuple[str, str], set[tuple[str, ...]]] = {}
+    mac_legs = 0
+    for (name, job, leg), labels in every_leg({}).items():
+        runners.setdefault((name, job), set()).add(labels)
+        assert "self-hosted" not in labels, (name, job, leg, labels)
+        if is_mac(job, leg):
+            mac_legs += 1
+            assert labels == (MAC_RUNNER,), (name, job, leg, labels)
     assert mac_legs
+    for key, found in runners.items():
+        assert found == RUNNERS.get(key, {("ubuntu-latest",)}), key
 
 
-@pytest.mark.parametrize(("value", "leg", "labels", "named"), [
-    ("ubuntu-latest", {}, ("ubuntu-latest",), "ubuntu-latest"),
-    ("[self-hosted, macOS]", {}, ("self-hosted", "macOS"), None),
-    ("${{ matrix.os }}", {"os": "macos-latest"}, ("macos-latest",), "macos-latest"),
-    ("${{ matrix.os == 'macos-latest' && fromJSON('[\"self-hosted\",\"x\"]') "
-     "|| matrix.os }}", {"os": "macos-latest"}, ("self-hosted", "x"), "macos-latest"),
-    ("${{ matrix.os == 'macos-latest' && fromJSON('[\"self-hosted\",\"x\"]') "
-     "|| matrix.os }}", {"os": "windows-latest"}, ("windows-latest",), "windows-latest"),
-    ('"macos-latest"', {}, ("macos-latest",), "macos-latest"),
-    ("[\"macos-latest\"]", {}, ("macos-latest",), None),
-    ("[\"self-hosted\", 'macOS']", {}, ("self-hosted", "macOS"), None),
-    ("'${{ matrix.os }}'", {"os": "macos-latest"}, ("macos-latest",), "macos-latest"),
+@pytest.mark.parametrize("value", [MAC_SWITCH[1], "", "yes", "mac-2"])
+def test_the_switch_moves_every_macos_leg_to_mac_1_and_nothing_else(value):
+    hosted = every_leg({})
+    switched = every_leg({MAC_SWITCH[0]: value})
+    assert switched.keys() == hosted.keys()
+    for (name, job, leg), labels in switched.items():
+        where = (name, job, leg, labels)
+        if value == MAC_SWITCH[1] and is_mac(job, leg):
+            assert labels == MAC_LABELS, where
+            assert not re.search(r"\bpull_request(_target)?\b", on_push(name)), name
+        else:
+            assert labels == hosted[(name, job, leg)], where
+
+
+#: The switch form's two shapes, as the tests below write them.
+ON_MATRIX = ("${{ matrix.os == 'macos-latest' && vars.SWITCH == 'on' && "
+             "fromJSON('[\"self-hosted\",\"x\"]') || matrix.os }}")
+ON_LITERAL = ("${{ vars.SWITCH == 'on' && fromJSON('[\"self-hosted\",\"x\"]') "
+              "|| 'macos-latest' }}")
+
+
+@pytest.mark.parametrize(("value", "leg", "variables", "labels", "named"), [
+    ("ubuntu-latest", {}, {}, ("ubuntu-latest",), "ubuntu-latest"),
+    ("[self-hosted, macOS]", {}, {}, ("self-hosted", "macOS"), None),
+    ("${{ matrix.os }}", {"os": "macos-latest"}, {}, ("macos-latest",), "macos-latest"),
+    (ON_MATRIX, {"os": "macos-latest"}, {}, ("macos-latest",), "macos-latest"),
+    (ON_MATRIX, {"os": "macos-latest"}, {"SWITCH": "off"}, ("macos-latest",),
+     "macos-latest"),
+    (ON_MATRIX, {"os": "macos-latest"}, {"SWITCH": "on"}, ("self-hosted", "x"),
+     "macos-latest"),
+    (ON_MATRIX, {"os": "windows-latest"}, {"SWITCH": "on"}, ("windows-latest",),
+     "windows-latest"),
+    ("${{ vars.SWITCH == 'on' && fromJSON('[\"self-hosted\",\"x\"]') "
+     "|| matrix.os }}", {"os": "windows-latest"}, {"SWITCH": "on"},
+     ("self-hosted", "x"), "windows-latest"),
+    (ON_LITERAL, {}, {}, ("macos-latest",), "macos-latest"),
+    (ON_LITERAL, {}, {"SWITCH": "on"}, ("self-hosted", "x"), None),
+    ('"macos-latest"', {}, {}, ("macos-latest",), "macos-latest"),
+    ("[\"macos-latest\"]", {}, {}, ("macos-latest",), None),
+    ("[\"self-hosted\", 'macOS']", {}, {}, ("self-hosted", "macOS"), None),
+    ("'${{ matrix.os }}'", {"os": "macos-latest"}, {}, ("macos-latest",), "macos-latest"),
 ])
-def test_runs_on_resolves_each_form_for_the_leg(value, leg, labels, named):
-    assert runs_on(f"    runs-on: {value}", leg) == (labels, named)
+def test_runs_on_resolves_each_form_for_the_leg(value, leg, variables, labels, named):
+    assert runs_on(f"    runs-on: {value}", leg, variables) == (labels, named)
 
 
 @pytest.mark.parametrize("value", [
     "${{ matrix.runner }}",
     "${{ matrix.os == 'macos-latest' && 'mac' || matrix.os }}",
+    "${{ matrix.os == 'macos-latest' && fromJSON('[\"self-hosted\",\"x\"]') "
+    "|| matrix.os }}",
+    "${{ matrix.os == 'macos-latest' && vars.SWITCH == 'on' && "
+    "fromJSON('[\"self-hosted\",\"x\"]') || 'macos-latest' }}",
     "${{ fromJSON(needs.pick.outputs.runner) }}",
 ])
 def test_runs_on_refuses_a_form_it_can_t_resolve(value):
