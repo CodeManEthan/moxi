@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 
 from moxi_loadout import convert
@@ -257,7 +258,7 @@ def _global_detail(done, git) -> dict:
             if key not in seen:
                 seen.add(key)
                 commits.append(commit)
-    commits.sort(key=lambda commit: commit["at"], reverse=True)
+    commits.sort(key=lambda commit: _instant(commit["at"]), reverse=True)
     files = list(files_by_path.values())
     return {"section": "user", "kind": "global", "name": "global",
             "description": None, "description_chars": 0, "text": None,
@@ -383,6 +384,15 @@ def _status_paths(text: str) -> list[str]:
             next(fields, None)
         out.append(path)
     return out
+
+
+def _instant(stamp: str) -> datetime:
+    """The moment git's `%cI` stamp names, so stamps in different zones compare as
+    instants; a stamp that doesn't parse is the earliest moment."""
+    try:
+        return datetime.fromisoformat(stamp)
+    except ValueError:
+        return datetime.min.replace(tzinfo=UTC)
 
 
 def _commits(text: str) -> list[tuple[dict, list[str]]]:

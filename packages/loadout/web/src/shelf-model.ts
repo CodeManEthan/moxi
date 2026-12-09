@@ -117,11 +117,21 @@ function matches(row: ShelfRow, find: string): boolean {
   return text.includes(find);
 }
 
+// A stamp's instant in ms, or -Infinity for none, so a row with no stamp sorts last.
+// Stamps carry their committer's zone (Z or an offset), so they compare as instants.
+function instantOf(stamp: string | null): number {
+  const at = stamp === null ? Number.NaN : Date.parse(stamp);
+  return Number.isNaN(at) ? -Infinity : at;
+}
+
 function ordered(rows: ShelfRow[], sort: ShelfSort): ShelfRow[] {
   const out = [...rows];
   if (sort === "changed") {
-    out.sort((a, b) => (b.changed_at ?? "").localeCompare(a.changed_at ?? "")
-      || a.name.localeCompare(b.name));
+    out.sort((a, b) => {
+      const newer = instantOf(b.changed_at);
+      const older = instantOf(a.changed_at);
+      return (newer === older ? 0 : newer > older ? 1 : -1) || a.name.localeCompare(b.name);
+    });
   } else {
     out.sort((a, b) => a.name.localeCompare(b.name));
   }

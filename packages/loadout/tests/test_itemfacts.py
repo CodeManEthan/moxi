@@ -161,6 +161,16 @@ def test_the_global_pane_gives_each_harness_its_parts_composed(monkeypatch, tmp_
     assert [call[4] for call in git.calls] == ["status", "log"]
 
 
+def test_the_global_pane_orders_commits_by_instant_across_zones(monkeypatch, tmp_path):
+    shared, codex_only = _tree(tmp_path, "global.md", "codex.md")
+    preview = {"files": [{"harness": "codex", "parts": [str(shared), str(codex_only)]}]}
+    monkeypatch.setattr(install, "global_preview_of", lambda plan, run: preview)
+    git = Git(b"", b"\x1e2026-12-08T21:40:56Z\x1fUTC\0global.md\0"
+                   b"\x1e2026-12-08T15:41:00-06:00\x1fChicago\0codex.md\0")
+    found = itemfacts._global_detail(SimpleNamespace(plan=None, run=None), git)
+    assert [commit["subject"] for commit in found["commits"]] == ["Chicago", "UTC"]
+
+
 def test_a_page_job_records_each_copy_its_run_kept(monkeypatch, tmp_path):
     from moxi_loadout import kept
 

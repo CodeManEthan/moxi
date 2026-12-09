@@ -43,6 +43,18 @@ test("find reads the name, description and project", () => {
   assert.deepEqual(shelf(data, facts, { find: "alpha" }).rows.map((row) => row.name), ["held"]);
 });
 
+test("the Changed sort orders stamps by instant across zones, and a row with none last", () => {
+  const data = fullView();
+  const base = data.items[0];
+  data.items = ["utc", "chicago", "never"].map((name) => ({ ...base, name }));
+  const stamps = { utc: "2026-12-08T21:40:56Z", chicago: "2026-12-08T15:41:00-06:00", never: null };
+  const facts = { problem: null, strays: [], items: data.items.map((item) => ({
+    scope: item.scope, kind: item.kind, name: item.name, description: null,
+    description_chars: 0, changed_at: stamps[item.name], uncommitted: false })) };
+  assert.deepEqual(shelf(data, facts, { sort: "changed" }).rows.map((row) => row.name),
+    ["chicago", "utc", "never"]);
+});
+
 test("an item turned off for a harness reads Off for it, not Not read by it", () => {
   const data = fullView();
   const note = (name) => shelf(data, null).rows.find((row) => row.name === name).note;
