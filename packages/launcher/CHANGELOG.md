@@ -3,8 +3,9 @@
 ## Unreleased
 
 - Every fired child's first turn holds the text that fired it: a `brief` or `brief_file`
-  brief gets it below, under `The text that fired you:`, and a builder's brief gets it
-  there when the builder left it out. A fresh child whose context copies the prompt gets
+  brief gets it below, under `The text that fired you:`, even when the brief happens to
+  contain it, and a builder's brief gets it there unless the builder quoted it on lines
+  of its own. A fresh child whose context copies the prompt gets
   nothing more, and an empty text adds nothing.
 - A child preset may turn on children of its own (`[child.A.child.B]`), resolved with the
   launch that turns A on and recorded on A's launch row, so `moxi launcher child B` works
@@ -13,6 +14,7 @@
   parent's children. Two levels at most: deeper is refused `child-key`.
 - A child preset's `slot` may be a list of slot numbers (`slot = [18, 19]`): the child
   runs in the first registered, free one, and its firing fails naming them when none is.
+  A caller's child (`caller.launch_child`) takes its slot the same way.
 - `moxi launcher child --wait [--wait-s SECONDS]` waits until each child the session
   fired by name has reported or ended, or the bound passes (300 s by default), and prints
   each child's state; it exits 1 when the bound passed first.

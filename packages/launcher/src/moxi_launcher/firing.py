@@ -672,6 +672,20 @@ def free_slot(numbers: Sequence[str], *, slots_api: Any = None) -> str:
     raise LaunchFailed(f"none of slots {listed} is free")
 
 
+def with_free_slot(rows: Mapping[str, object], target: str, *,
+                   slots_api: Any = None) -> dict[str, object]:
+    """A child's `rows` with a `slot` list made one slot: the first free one
+    (`free_slot`) when it launches into a slot (`target` "slot"), else dropped. Other
+    rows, and a single `slot`, are kept. Raises `LaunchFailed` when none is free."""
+    out = dict(rows)
+    if isinstance(out.get(children.SLOT), list):
+        if target == "slot":
+            out[children.SLOT] = free_slot(out[children.SLOT], slots_api=slots_api)
+        else:
+            out.pop(children.SLOT)
+    return out
+
+
 def launch_child(job: Job, brief: str, *, turns: Any = None, comms: Any = None,
                  start: Callable[..., Any] | None = None,
                  fresh_launch: Callable[..., Any] | None = None,
@@ -707,12 +721,7 @@ def launch_child(job: Job, brief: str, *, turns: Any = None, comms: Any = None,
     if parent_row is None:
         raise LaunchFailed(f"the parent's launch {job.parent_request} is not in the "
                            "launch log")
-    rows = dict(settings.get("rows") or {})
-    if isinstance(rows.get(children.SLOT), list):
-        if target == "slot":
-            rows[children.SLOT] = free_slot(rows[children.SLOT], slots_api=slots_api)
-        else:
-            rows.pop(children.SLOT)
+    rows = with_free_slot(dict(settings.get("rows") or {}), target, slots_api=slots_api)
     own_children = tuple(c for c in settings.get("children") or () if isinstance(c, Mapping))
     turns = _turns(turns)
     report = settings.get("report") or {}
@@ -1111,4 +1120,4 @@ __all__ = ["BY", "DECLINED", "FIRED", "GRANTS_INTERFACE", "JOBS", "Job", "LAUNCH
            "job_path", "context_text", "fire_one", "first_turn", "launch_child", "launch_subagent",
            "note_fired", "orphaned_children", "place",
            "process_env", "read_job", "revoke_grant", "run_log", "start", "start_end",
-           "tell", "wait_children", "write_job"]
+           "tell", "wait_children", "with_free_slot", "write_job"]

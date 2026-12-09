@@ -60,7 +60,9 @@ names children of its own is refused (`child-key`).
 
 **Every fired child's first turn holds its fire text** (`build_brief`): the text goes
 below the brief under `FIRE_HEADING`, unless it is empty or the first turn already holds
-it word for word (a builder that quoted it, or a fresh child whose context copies it).
+it: a fresh child whose context copies it, or a builder's brief that quotes it word for
+word on lines of its own (`quotes_fire_text`). A `brief` or `brief_file` brief always
+gets it.
 
 `resolve_on` is what a launch calls: the children on, each `Child` with its settings
 resolved and checked. The launch row records them under `children`.
@@ -929,15 +931,27 @@ def build_brief(child: Child, facts: BriefFacts, *, entries: Iterable | None = N
 
 def with_fire_text(brief: str, text: str, settings: Mapping[str, object]) -> str:
     """`brief` with the fire text `text` below it, after a blank line and `FIRE_HEADING`;
-    `brief` as it is when `text` is empty, when `brief` holds it word for word, or when
-    the child is a fresh one whose context puts it ahead of the brief (`first_turn`).
-    The test is a plain substring one: a builder that quoted the text with its spacing
-    changed gets it again below."""
-    if not text or text in brief:
+    `brief` as it is when `text` is empty, when the child is a fresh one whose context
+    puts it ahead of the brief (`first_turn`), or when the brief is a `brief_from`
+    builder's that quotes it (`quotes_fire_text`). A `brief` or `brief_file` brief that
+    happens to contain the text still gets it below."""
+    if not text:
         return brief
     if settings.get("start") == "fresh" and settings.get("context") in _CONTEXT_HOLDS_TEXT:
         return brief
+    from_builder = not settings.get("brief") and not settings.get("brief_file")
+    if from_builder and quotes_fire_text(brief, text):
+        return brief
     return f"{brief.rstrip()}\n\n{FIRE_HEADING}\n{text}"
+
+
+def quotes_fire_text(brief: str, text: str) -> bool:
+    """Whether `brief` quotes the fire text `text` word for word on lines of its own: it
+    starts a line of the brief and ends one, with only spaces or tabs beside it there.
+    Met inside a line (a short text that is a word of the brief), or with its spacing
+    changed, it is not quoted."""
+    return re.search(rf"(?:\A|\n)[ \t]*{re.escape(text)}[ \t]*(?:\r?\n|\Z)",
+                     brief) is not None
 
 
 def _brief(child: Child, facts: BriefFacts, *, entries: Iterable | None,
@@ -1057,7 +1071,7 @@ def resolve_on(cat: Catalogue, *, harness: str,
                             conditions=conditions, parent=parent,
                             has_parent_name=has_parent_name,
                             origin=saved.origin, briefs=briefs)
-        out.append(_with_own_children(
+        out.append(with_own_children(
             cat, child, nested(values), harness=harness, available=available,
             conditions=conditions,
             has_parent_name=has_parent_name, briefs=briefs) if nested(values) else child)
@@ -1075,7 +1089,7 @@ def _refuse_one_name(out: Sequence[Child]) -> None:
         seen[child.name] = child.preset
 
 
-def _with_own_children(cat: Catalogue, child: Child,
+def with_own_children(cat: Catalogue, child: Child,
                        tables: Mapping[str, Mapping[str, object]], *, harness: str,
                        available: Callable[[str], bool],
                        conditions: Callable[[str], bool],
@@ -1177,6 +1191,7 @@ __all__ = [
     "merge",
     "needs",
     "nested",
+    "quotes_fire_text",
     "registered",
     "reports_to_caller",
     "resolve_on",
@@ -1187,5 +1202,6 @@ __all__ = [
     "target_here",
     "tool_rows",
     "with_fire_text",
+    "with_own_children",
     # keep-sorted end
 ]

@@ -513,6 +513,45 @@ def test_presets_check_tells_a_saved_child_turned_on_nowhere(slots_run):
                and "start" in problem.problem for problem in found)
 
 
+NESTED = """
+[child.split]
+start = "fork"
+target = ["slot"]
+slot = [18]
+brief = "split it"
+
+[child.split.child.part]
+slot = [19]
+
+[child.part]
+start = "fork"
+target = ["slot"]
+trigger = "none"
+lifetime = "until-report"
+brief = "dig"
+
+[child.part.report]
+to = "parent"
+"""
+
+
+def test_presets_check_checks_a_childs_own_children(slots_run):
+    write(NESTED)
+    assert [p for p in presets.check(available=every) if p.code] == []
+    write(NESTED.replace("slot = [19]\n", "slot = [19]\nbogus_key = 1\n"))
+    found = [p for p in presets.check(available=every) if p.code]
+    assert [(p.where, p.code, p.child) for p in found] == [
+        ("child.split", "child-key", "part")]
+    assert "bogus_key" in found[0].problem
+
+
+def test_presets_check_refuses_a_child_of_a_child_naming_children(slots_run):
+    write(NESTED + '\n[child.part.child.deeper]\n\n[child.deeper]\nstart = "fork"\n'
+          'target = ["slot"]\nbrief = "d"\n')
+    found = [p for p in presets.check(available=every) if p.code == "child-key"]
+    assert any(p.where == "child.split" and "two levels" in p.problem for p in found)
+
+
 # -- the command line ----------------------------------------------------------------------
 
 def run(argv, capsys):
@@ -705,17 +744,49 @@ def test_a_subagent_accepts_its_tool_limit():
 
 # -- the fire text in the first turn -------------------------------------------------------
 
-def test_a_builder_that_quotes_the_fire_text_gets_it_once():
+@pytest.mark.parametrize("quoted", [
+    "Recall what bears on:\n<<<\n{}\n>>>",
+    "{}\nis what to recall.",
+    "Recall what bears on:\n  {}\t\n",
+    "Recall what bears on:\r\n{}\r\n"])
+def test_a_builder_that_quotes_the_fire_text_on_lines_of_its_own_gets_it_once(quoted):
     got = built({"brief_from": "memory.recall"},
-                builder("memory.recall", lambda f: f"Recall what bears on: {f.prompt}"))
-    assert got.text == "Recall what bears on: fix the build"
+                builder("memory.recall", lambda f: quoted.format(f.prompt)))
+    assert got.text == quoted.format("fix the build")
 
 
 def test_a_builder_that_quotes_it_with_changed_spacing_gets_it_a_second_time():
-    # The test is a plain substring one: the text below is harmless, and it is there.
+    # The whitespace case: only the text word for word counts as quoted.
     got = built({"brief_from": "memory.recall"},
                 builder("memory.recall", lambda f: "Recall: fix  the\nbuild"))
     assert got.text == f"Recall: fix  the\nbuild\n\n{HEADING}\nfix the build"
+
+
+def test_a_builder_whose_brief_holds_the_text_inside_a_line_gets_it_below():
+    # The substring case: met inside a line, the text is not quoted.
+    got = built({"brief_from": "memory.recall"},
+                builder("memory.recall", lambda f: f"Recall what bears on: {f.prompt}"))
+    assert got.text == (f"Recall what bears on: fix the build\n\n{HEADING}\n"
+                        "fix the build")
+
+
+def fired(values, text):
+    facts = children.BriefFacts(prompt=text, session="s-1", harness="claude", cwd="/work",
+                                child="probe")
+    return children.build_brief(check({**RUNS, **values}), facts).text
+
+
+@pytest.mark.parametrize("brief", [
+    "Recall what you can about the topic below.", "topic", "Read it.\ntopic\n"])
+def test_a_fixed_brief_that_holds_the_text_still_gets_it_below(brief):
+    assert fired({"brief": brief}, "topic") == f"{brief.rstrip()}\n\n{HEADING}\ntopic"
+
+
+def test_a_brief_file_that_holds_the_text_still_gets_it_below(tmp_path):
+    file = tmp_path / "brief.md"
+    file.write_text("Dig into the topic below.\n", encoding="utf-8")
+    assert fired({"brief_file": str(file)}, "topic") == (
+        f"Dig into the topic below.\n\n{HEADING}\ntopic")
 
 
 @pytest.mark.parametrize("context", ["prompt", "recent-turns"])

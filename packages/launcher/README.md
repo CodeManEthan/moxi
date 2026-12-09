@@ -703,8 +703,8 @@ bound passed first.
 
 Every fired child's first turn holds the text that fired it. A `brief` or `brief_file`
 brief gets it below, after a blank line and the line `The text that fired you:`; a
-`brief_from` builder's brief gets it there only when the builder left it out (a plain
-substring test, so a builder that quoted it with its spacing changed gets it a second
+`brief_from` builder's brief gets it there unless the builder quoted it word for word on
+lines of its own (met inside a line, or with its spacing changed, it gets it a second
 time); a fresh child whose `context` is `prompt` or `recent-turns` already has it ahead
 of its brief and gets nothing more. An empty text adds nothing.
 
@@ -718,14 +718,16 @@ slot = [18, 19]                  # the first free of these slots
 [child.split.child.part]         # on for each launch of split
 ```
 
-They are resolved and checked with the launch that turns `split` on, and recorded on
+They are resolved and checked with the launch that turns `split` on (`presets check`
+checks them the same way), and recorded on
 `split`'s own launch row, so inside `split`, `moxi launcher child part "<text>"` fires
 `part` as a fork of `split`, reporting to it. A child fork one of its own children
 reports to through comms takes a comms name of its own, its parent's with `-fork-` and a
 tag, as a fork made by hand does. Two levels at most: a child of a child that names
 children of its own is refused `child-key`. `slot` as a list of slot numbers takes the
 first that is registered and free (launchable, or gone with no hold) when the child
-fires, and the firing fails `launch-failed` naming them when none is; a list is given
+fires, whether the session or a caller fires it, and the firing fails `launch-failed`
+naming them when none is; a list is given
 in the presets file, since the presets page takes `slot` as one value.
 
 On the session route, a fork child runs from its parent's session and a fresh child runs
