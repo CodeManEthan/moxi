@@ -15,6 +15,7 @@
     moxi rounds check [ROUND STAGE] [--step NAME | --full] [--timeout-s N] [--no-wait]
                       [--urgent | --lane NAME] [--as NAME]
     moxi rounds precheck [ROUND STAGE] [--part ID | --wait] [--as NAME]
+    moxi rounds render [ROUND STAGE] [--max-pages N] [--at base] [--no-wait] [--as NAME]
     moxi rounds finish [ROUND STAGE] [--again ID | --urgent | --leave] [--as NAME]
     moxi rounds merge-target [ROUND STAGE] [--as NAME]
     moxi rounds ask ROUND|PROJECT TEXT --from PTR [--blocks LIST|none] [--record PTR]
@@ -228,6 +229,13 @@ and the settings fingerprint read now on stdin, and its output in `precheck-<n>.
 the scratch folder. It takes no place of the machine's check lock. A result is recorded
 only when it carries the run id rounds made for it; a part that runs on detached is
 recorded as started, and `--wait` records its result once it ends.
+`render` runs the project's `render.command` for a build at its tip, in its worktree,
+under the machine's check lock, and records the run as `render.ran`: the screenshots of
+the pages the build changes go to rounds' `shots` store with an `index.json`, which it
+checks (the rounds README's "The render index") and copies into the round's folder. It
+runs only while the build owes the render step; open findings don't refuse it. `--at
+base` shoots the pages of the open render findings marked `before` at the build's merge
+base instead. It keeps the build's two newest sets; finish and drop remove them all.
 `finish` finishes a build at its branch's tip once every gate of finish holds there:
 it takes the repo's finish lock (a ref, `refs/rounds/finishing/<into>` or the repo's
 `lock_ref`), reads the gates the target's moves can change again, runs the repo's

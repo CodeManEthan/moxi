@@ -67,6 +67,15 @@ and copied as `shots-B<n>-<head, 12 hex>-base.json`, and `render.ran` says `shot
 `render.ran` lines and the folder just written, and the rest of its folders go.
 `remove_sets` removes a build's whole folder when the build ends (finish and drop).
 A folder that can't be removed is named with why and stays.
+
+**What comes next** at an owed step (`move`), for `next` to say, first that holds: a set
+waits for the judge (the newest run at `T` took a set the judge reads and the newest
+render verdict did not read `T`, or a run at the base is newer than the newest render
+verdict); the base pictures are to be taken (an open finding is marked `before` and no
+run at the base was recorded since the newest render verdict), with a fix only for the
+open findings not so marked; a fix is to be committed first (only open findings owe the
+step and the newest render verdict read `T`, so shooting `T` again shows the same
+pages); else the verb is to run.
 """
 
 from __future__ import annotations
@@ -308,6 +317,61 @@ def logged(state: states.State, build: builds.Build) -> Owed:
         return Owed(owed=True, why=f"the set at {tip} waits for its judge", command=True)
     return Owed(owed=False, command=True,
                 why="no set waits for its judge and no render finding is open")
+
+
+# -- what comes next ------------------------------------------------------------------
+
+#: What comes next at an owed render step: the judge reads a set, the base pictures are
+#: taken, a fix is committed first, or the verb runs.
+JUDGE, BASE_RUN, FIX, RUN = "judge", "base", "fix", "run"
+
+
+@dataclass(frozen=True)
+class Move:
+    """What comes next at a build's owed render step (`what`, one of `JUDGE`,
+    `BASE_RUN`, `FIX` and `RUN`): for `JUDGE` the `render.ran` whose set the judge
+    reads; for `BASE_RUN` the keys of the open findings marked `before` (`before`) and
+    of those a fix is for (`fix`); for `FIX` the keys of the open findings (`fix`)."""
+
+    what: str
+    run: Mapping | None = None
+    before: tuple[str, ...] = ()
+    fix: tuple[str, ...] = ()
+
+
+def newest_set(state: states.State, build: builds.Build, *,
+               at: str = AT_TIP) -> Mapping | None:
+    """The newest `render.ran` of `build` shot `at` the tip or the base that took a
+    set, or None."""
+    return next((event for event in reversed(runs(state, build))
+                 if event.get(SHOT_AT) == at and made_set(event)), None)
+
+
+def move(state: states.State, build: builds.Build, owed_: Owed,
+         tip: str | None) -> Move:
+    """What comes next at `build`'s render step, owed as `owed_` reads it at `tip`
+    (the module's docstring says the order)."""
+    verdict = drift.newest_verdict(state, build, RENDER)
+    verdict_n = -1 if verdict is None or verdict.n is None else verdict.n
+    read_tip = verdict is not None and tip is not None and verdict.head == tip
+    every = runs(state, build)
+    at_tip = next((event for event in reversed(every)
+                   if event.get(SHOT_AT) == AT_TIP and event.get("tip") == tip), None)
+    if (at_tip is not None and made_set(at_tip) and not read_tip
+            and not (is_empty_set(at_tip)
+                     and not open_findings(state, build, before=at_tip["n"]))):
+        return Move(JUDGE, run=at_tip)
+    at_base = next((event for event in reversed(every)
+                    if event.get(SHOT_AT) == AT_BASE), None)
+    if at_base is not None and at_base["n"] > verdict_n:
+        return Move(JUDGE, run=at_base)
+    before = before_open(state, build)
+    if before:
+        return Move(BASE_RUN, before=before,
+                    fix=tuple(one for one in owed_.open if one not in before))
+    if owed_.open and not owed_.commits and read_tip:
+        return Move(FIX, fix=owed_.open)
+    return Move(RUN)
 
 
 # -- the pages a run asks for ----------------------------------------------------------
@@ -985,18 +1049,23 @@ __all__ = [
     "AT_TIP",
     "BAND_WORDS",
     "BASE_DIR",
+    "BASE_RUN",
     "BASE_WORKTREE",
     "DATA_WORDS",
     "Expected",
+    "FIX",
     "INDEX_FILE",
     "INDEX_VERSION",
+    "JUDGE",
     "KEPT_SETS",
     "MAX_TILES",
+    "Move",
     "OUTPUT",
     "Owed",
     "RAN",
     "RENDER",
     "RENDER_PLACEHOLDERS",
+    "RUN",
     "Rendered",
     "SHOTS",
     "SHOT_AT",
@@ -1015,6 +1084,8 @@ __all__ = [
     "last_verdict",
     "logged",
     "made_set",
+    "move",
+    "newest_set",
     "open_findings",
     "out_of_scope",
     "owed",

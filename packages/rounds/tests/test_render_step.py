@@ -12,8 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from moxi_rounds import (checking, commissioning, dropping, finishing, log, opening, paths,
-                         render_step, report_block, steps, verdicts)
+from moxi_rounds import (checking, commissioning, dropping, finishing, log, next_step,
+                         opening, paths, render_step, report_block, showing, steps,
+                         verdicts)
 from moxi_rounds import settings as own
 from moxi_rounds import state as states
 from moxi_rounds.errors import Refused
@@ -25,7 +26,8 @@ ROUND = "proj-a/a-round"
 STAND_IN = r'''
 import json, pathlib, sys
 
-(shots, round_, stage, tip, since, pages, widths, dark, at, mode) = sys.argv[1:11]
+(shots, round_, stage, tip, since, pages, widths, dark, at, mode_file) = sys.argv[1:11]
+mode = pathlib.Path(mode_file).read_text(encoding="utf-8").strip()
 folder = pathlib.Path(shots)
 if mode == "fail":
     print("the shot run broke")
@@ -105,28 +107,44 @@ def stand_in(tmp_path) -> Path:
     return path
 
 
+class Mode(dict):
+    """The stand-in's mode, kept in the file the command names: `mode["now"] = ...`
+    sets it for the next run."""
+
+    def __init__(self, path: Path, stand_in: Path):
+        super().__init__()
+        self.path, self.stand_in = path, stand_in
+        self["now"] = "set"
+
+    def __setitem__(self, key, value):
+        super().__setitem__(key, value)
+        self.path.write_text(value, encoding="utf-8")
+
+
 @pytest.fixture
-def command(monkeypatch, stand_in):
-    """Set the project's render command to the stand-in, in the mode the test gives
-    (`set` until it gives one)."""
-    mode = {"now": "set"}
+def command(stand_in, tmp_path) -> Mode:
+    """The stand-in's mode (`set` until the test gives one). `config(mode)` gives the
+    project's render table that runs the stand-in."""
+    return Mode(tmp_path / "stand_in_mode.txt", stand_in)
 
-    def words(_settings, _repo):
-        return [sys.executable, str(stand_in), "{shots}", "{round}", "{stage}", "{tip}",
-                "{since}", "{pages}", "{widths}", "{dark_widths}", "{shot_at}",
-                mode["now"]]
 
-    monkeypatch.setattr(own, "has_render_command", lambda _settings, _repo: True)
-    monkeypatch.setattr(render_step, "command_of", words)
-    return mode
+def config(mode: Mode, *, render: bool = True) -> str:
+    """proj-a's config: its check, and with `render` its render command, the stand-in."""
+    check = shlex.join([sys.executable, "-c", "print('the check passed')"])
+    text = f"[projects.proj-a]\ncheck = {{ command = {json.dumps(check)} }}\n"
+    if render:
+        words = [sys.executable, str(mode.stand_in), "{shots}",
+                 "{round}", "{stage}", "{tip}", "{since}", "{pages}", "{widths}",
+                 "{dark_widths}", "{shot_at}", str(mode.path)]
+        text += f"[projects.proj-a.render]\ncommand = {json.dumps(words)}\n"
+    return text
 
 
 @pytest.fixture
 def opened(repo, tmp_path, write_config, command):
-    """The round, in the `fix` flow, in a repo that declares a check, its stage B1
-    declared. Returns the round's log."""
-    check = shlex.join([sys.executable, "-c", "print('the check passed')"])
-    write_config(f"[projects.proj-a]\ncheck = {{ command = {json.dumps(check)} }}\n")
+    """The round, in the `fix` flow, in a repo that declares a check and a render
+    command, its stage B1 declared. Returns the round's log."""
+    write_config(config(command))
     opening.open_round(ROUND, description="a placeholder round", by="planner",
                        flow="fix")
     path = log.round_log(tmp_path / "notes" / "rounds" / "a-round")
@@ -303,8 +321,9 @@ def test_the_verb_refuses_a_build_that_owes_no_render_step(opened, repo):
     assert ran(opened) == []
 
 
-def test_the_verb_refuses_with_no_command(opened, work, monkeypatch):
-    monkeypatch.setattr(render_step, "command_of", lambda _settings, _repo: None)
+def test_the_verb_refuses_with_no_command(opened, work, command, write_config):
+    # Taken out of the config after the commission recorded it.
+    write_config(config(command, render=False))
 
     with pytest.raises(Refused, match=r"projects\.proj-a\.render\.command is not set"):
         shoot()
@@ -394,6 +413,97 @@ def test_the_command_exits_non_zero_with_no_set(opened, work, command, capsys, m
 
     out = capsys.readouterr().out
     assert said in out and "set: " not in out
+
+
+# -- what next says at the step ------------------------------------------------------
+
+def render_group() -> dict:
+    """The group `next` gives B1's render step."""
+    read = own.load()
+    found = showing.show(ROUND, settings=read, refresh=False)
+    seen = checking.seen_of(found.state, ROUND, settings=read)
+    every = steps.of(found.state, name=ROUND, on_closed=found.on_closed,
+                     register=found.register, seen=seen)
+    step = next(one for one in every if one.step == "render" and one.stage == "B1")
+    return next_step.group(found, step, read["models"], seen)
+
+
+RUN = f"moxi rounds render {ROUND} B1, or moxi rounds render in the build's worktree"
+
+
+def test_next_names_the_verb_the_judges_report_and_its_criteria(opened, work):
+    group = render_group()
+
+    assert group["then"] == [RUN]
+    assert (group["by"], group["claim"]) == ("judge", f"moxi rounds claim {ROUND} B1 "
+                                                      "--role judge")
+    assert group["write"].startswith(f"{opened.parent}/render-B1.md with the block from: "
+                                     "moxi rounds next --schema step")
+    assert group["criteria"] == list(next_step.RENDER_CRITERIA)
+    assert "brief" not in group
+    said = next_step._group_lines({"round": ROUND, "flow": "fix"}, group)
+    assert f"criteria: {next_step.RENDER_CRITERIA[0]}" in said
+
+
+def test_next_sends_a_set_that_waits_to_its_judge(opened, work):
+    folder = shoot().folder
+
+    group = render_group()
+
+    assert group["reads"][0] == (f"the set in {folder}: {folder}/index.json and the "
+                                 "images it names")
+    assert group["then"] == [f"the judge reads the set in {folder} and writes "
+                             f"render-B1.md, then: moxi rounds verdict {ROUND} "
+                             f"{opened.parent}/render-B1.md"]
+
+
+def test_next_gives_the_projects_render_brief(opened, work, command, write_config):
+    write_config(config(command) + 'brief = ["the tables hold long names"]\n')
+
+    assert render_group()["brief"] == ["the tables hold long names"]
+
+
+def test_next_names_the_base_run_for_a_finding_marked_before(opened, work):
+    shoot()
+    judged(opened, work.rev(), before=True)
+
+    group = render_group()
+
+    assert len(group["then"]) == 1
+    assert group["then"][0].startswith(f"moxi rounds render {ROUND} B1 --at base: the "
+                                       "pages of B1.")
+    # A render verdict is on record, so the re-check's tier holds.
+    assert group["tier"] == "third"
+
+
+def test_next_sends_a_base_set_to_the_judge(opened, work):
+    shoot()
+    judged(opened, work.rev(), before=True)
+    base = shoot(at_base=True).folder
+
+    group = render_group()
+
+    assert group["then"][0].startswith(f"the judge reads the set in {base} and writes")
+    assert any(one.startswith(f"the set at the build's merge base in {base}:")
+               for one in group["reads"])
+
+
+def test_next_asks_for_a_fix_first_when_the_last_verdict_read_the_tip(opened, work):
+    shoot()
+    judged(opened, work.rev())
+
+    [then] = render_group()["then"]
+
+    assert then.startswith("commit a fix of B1.")
+    assert f"the last render verdict read {work.rev()[:12]}" in then and RUN in then
+
+
+def test_next_names_the_verb_once_a_fix_is_committed(opened, work):
+    shoot()
+    judged(opened, work.rev())
+    work.commit("page.html", "<p>a page, fixed</p>")
+
+    assert render_group()["then"] == [RUN]
 
 
 def passed(path: Path, head: str) -> None:
