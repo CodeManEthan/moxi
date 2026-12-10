@@ -1,0 +1,20 @@
+{
+  "tip": "6a25ffafa042e36dd4878bd14976ad715cb04461",
+  "base": "aaf8f614e6a18c94e36aff04a23a085744914658",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base aaf8f614e6a18c94e36aff04a23a085744914658",
+  "exit": 1,
+  "packages": {
+    "moxi-dev": "passed",
+    "rounds": "failed"
+  },
+  "failed_ids": [
+    "packages/rounds/tests/test_unfenced.py::test_nothing_in_rounds_places_a_file_past_the_choke_points"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "duration_s": 988,
+  "failure_text": {
+    "packages/rounds/tests/test_unfenced.py::test_nothing_in_rounds_places_a_file_past_the_choke_points": "    def test_nothing_in_rounds_places_a_file_past_the_choke_points():\n        counted = _source_hits()\n        refused = {hit: count for hit, count in counted.items() if hit not in ALLOWED}\n>       assert refused == {}\nE       AssertionError: assert {('queue_ci.p...line 149'): 1} == {}\nE         \nE         Left contains 1 more item:\nE         {('queue_ci.py', '_run', 'a broad handler, line 149'): 1}\nE         Use -v to get more diff\n\ntests/test_unfenced.py:344: AssertionError"
+  },
+  "notes": "git 2.43.0 (PPA blocked, older than 2.54; no failures tied to it); web package skipped by scope; Playwright 1248 browsers symlinked to preinstalled 1243 (download blocked), launch verified. 1 failed / 6898 passed in rounds; failure reproduced on rerun alone."
+}
