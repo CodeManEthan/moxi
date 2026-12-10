@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- For module authors: a test that runs past a pytest-timeout bound of `method="thread"`
+  in a pytest-xdist worker has its threads' stacks written to the worker's standard
+  error, under a line naming the test and its bound, before pytest-timeout ends the
+  worker. pytest-timeout's own copy goes to the worker's terminal, which a run under
+  pytest-xdist never shows, so such a run printed only that the worker crashed. Under a
+  debugger nothing is written and the worker isn't ended, as with pytest-timeout alone.
+  With a pytest-timeout that lacks the internals this hands over to, pytest-timeout's own
+  timer keeps the bound, and one warning per worker says so.
+- The tab strip no longer fades its end edge in Safari when the last tab is in view.
+  Safari gives the strip's scroll position and widths in whole pixels, so their rounding
+  alone read as a pixel of tabs past the end. An edge now fades only with more than two
+  pixels of tabs out of sight past it, at either end.
+- In Safari, a tab the strip scrolls into view, by End or an arrow key or by being
+  selected, now shows whole. Safari keeps a scroll position in whole pixels and dropped
+  the fraction the strip asked for, which could leave under a pixel of the tab out of
+  sight. The strip now scrolls to a whole pixel, rounded up to show a tab's end and down
+  to show its start.
 - For module authors: a `ui_browser` whose browser has gone (it crashed, or something
   outside the run ended it) is launched again, with Playwright, before the next test that
   takes it. Before, Playwright's driver could close its whole connection when WebKit went
