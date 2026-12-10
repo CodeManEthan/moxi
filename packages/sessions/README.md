@@ -765,7 +765,8 @@ changed last, each with what it was asked, its type, when it ran and the newest 
 said; the `Session` line (the harness, the model, from the start to the last change); the
 `Cache` line, with cache's or launcher's fact (above); and `Resume`, the harness's own command for picking the session up again, with the folder to
 run it in where the harness needs one (Pi's is `pi --session <id>`, run in the session's
-folder), and `Copy`, which puts the command on the
+folder; a Pi session filed outside the folder Pi looks in for an id, such as one found only
+under `pi.root`, is given by its file, `pi --session <file>`), and `Copy`, which puts the command on the
 clipboard. A folder under your home folder is written with `~`, here and in the Folder
 menu; any other folder is written whole. A piece the record does not give is not drawn. Under them,
 where launcher can resume the session, `Resume` opens Home's box on it (`/m/ui/box/resume/<session

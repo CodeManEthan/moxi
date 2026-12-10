@@ -51,9 +51,11 @@ def seed(env: dict[str, str]) -> None:
 
 
 def seed_pi(env: dict[str, str]) -> None:
-    """One Pi session under the Pi root the shell's environment names."""
+    """One Pi session flat in the session folder the shell's environment sets, as Pi files
+    it there, so Pi finds it by its id."""
     session = PiSession(env["PI_CODING_AGENT_SESSION_DIR"], session_id=PI_SID, cwd="/work/proj-pi",
                         start=time.time() - 300)
+    session.path = Path(env["PI_CODING_AGENT_SESSION_DIR"]) / session.path.name
     session.user("Rename the flag.")
     session.assistant("Renamed it.")
     session.write()

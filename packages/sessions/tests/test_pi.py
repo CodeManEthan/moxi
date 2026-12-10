@@ -14,7 +14,7 @@ from moxi_sessions import find, pi, readguard
 from moxi_sessions.find import Listed
 from moxi_sessions.shape import (Malformed, Marker, Message, Other, Request, ToolCall,
                                  ToolResult, UNKNOWN)
-from moxi_sessions.source import Header, Source, pi_header, pi_root
+from moxi_sessions.source import Header, Source, pi_header, pi_root, pi_session_dir
 from moxi_sessions.testing import PiSession, fork, pi_usage, research_pair
 from moxi_sessions.testing.pi import FORK_OWN_COST, PARENT_COST, START
 
@@ -524,6 +524,18 @@ def test_a_session_dir_in_pis_settings_wins_over_the_default(monkeypatch, tmp_pa
     assert pi_root(env) == Path("/home/you/kept")
     pi_settings(agent, json.dumps({"sessionDir": "relative/kept"}))
     assert pi_root(env) == Path("relative/kept")
+
+
+def test_pi_looks_for_an_id_in_its_session_dir_else_under_the_work_dirs_name(
+        monkeypatch, tmp_path):
+    os_rules(monkeypatch, windows=False)
+    agent = tmp_path / "agent"
+    env = {"HOME": "/home/you", "PI_CODING_AGENT_DIR": str(agent)}
+    assert pi_session_dir("/work/site", env) == agent / "sessions" / "--work-site--"
+    pi_settings(agent, json.dumps({"sessionDir": str(tmp_path / "from-settings")}))
+    assert pi_session_dir("/work/site", env) == tmp_path / "from-settings"
+    named = {**env, "PI_CODING_AGENT_SESSION_DIR": str(tmp_path / "from-env")}
+    assert pi_session_dir("/work/site", named) == tmp_path / "from-env"
 
 
 @pytest.mark.parametrize("text", [

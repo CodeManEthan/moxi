@@ -6,6 +6,7 @@ from __future__ import annotations
 import calendar
 import dataclasses
 import os
+import shlex
 import time
 
 import pytest
@@ -963,8 +964,10 @@ def test_a_command_that_needs_the_sessions_dir_is_not_given_without_it(roots):
     assert thread["resume"] == {"command": f"codex resume {tid(1)}", "folder": None}
 
 
-def test_an_opened_pi_session_resumes_in_its_headers_work_dir(tmp_path):
-    root = tmp_path / "pi-sessions"
+def test_an_opened_pi_session_resumes_in_its_headers_work_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "agent"))
+    monkeypatch.delenv("PI_CODING_AGENT_SESSION_DIR", raising=False)
+    root = tmp_path / "agent" / "sessions"
     session = PiSession(root, session_id="pi-one", cwd="/work/proj-a", start=NOW - 60)
     session.user("Do the thing.")
     session.assistant("Done.")
@@ -980,6 +983,36 @@ def test_an_opened_pi_session_resumes_in_its_headers_work_dir(tmp_path):
                              "folder": "/work/proj-a"}
     row = opened(roots, "pi-two", PI)
     assert row["folder"] is None and row["resume"] is None
+
+
+def test_a_pi_session_pi_would_not_find_by_its_id_resumes_by_its_path(tmp_path, monkeypatch):
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "agent"))
+    monkeypatch.delenv("PI_CODING_AGENT_SESSION_DIR", raising=False)
+    # Under a root of sessions' own, where Pi doesn't look for an id.
+    elsewhere = tmp_path / "kept runs"
+    session = PiSession(elsewhere, session_id="pi-one", cwd="/work/proj-a", start=NOW - 60)
+    session.user("Do the thing.")
+    session.write()
+
+    row = opened({PI: elsewhere}, "pi-one", PI)
+    assert row["resume"] == {"command": f"pi --session {shlex.quote(str(session.path))}",
+                             "folder": "/work/proj-a"}
+
+
+def test_a_pi_session_in_the_session_dir_pi_is_set_to_resumes_by_its_id(
+        tmp_path, monkeypatch):
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "agent"))
+    session = PiSession(tmp_path / "set", session_id="pi-one", cwd="/work/proj-a",
+                        start=NOW - 60)
+    session.user("Do the thing.")
+    session.write()
+    flat = session.path.parent
+    monkeypatch.setenv("PI_CODING_AGENT_SESSION_DIR", str(flat))
+    assert opened({PI: flat}, "pi-one", PI)["resume"]["command"] == "pi --session pi-one"
+    # The same file, with Pi set to look in another folder, is picked up by its path.
+    monkeypatch.setenv("PI_CODING_AGENT_SESSION_DIR", str(tmp_path / "other"))
+    assert opened({PI: flat}, "pi-one", PI)["resume"]["command"] == (
+        f"pi --session {shlex.quote(str(session.path))}")
 
 
 def test_a_harness_left_out_of_the_table_is_rejected(roots, monkeypatch):

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A Pi session filed outside the folder Pi looks in for an id, such as one found only
+  under `pi.root`, resumes by its file, `pi --session <file>`, as Pi's own resume line
+  gives it; `pi --session <id>` alone answered that no session was found.
 - The connector's `read_session` shows a Pi message's file bodies (`pi @file`) as one
   `file` line each and a skill's body (`/skill:`) as one `skill` line, each with its size;
   only what the person typed after them shows.
