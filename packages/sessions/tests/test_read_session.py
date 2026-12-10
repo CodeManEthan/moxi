@@ -368,9 +368,8 @@ def test_a_pi_session_shows_only_what_the_rules_allow(pi):
     assert ("thoughts", "let me look") in [(row["kind"], row.get("text")) for row in thought]
 
 
-@pytest.mark.parametrize(("cwd", "folder"), [("/home/someone/work/site", "site"),
-                                             ("C:\\work\\proj", "proj")])
-def test_a_pi_sessions_header_names_pi_and_its_folders_last_part(tmp_path, cwd, folder):
+@pytest.mark.parametrize("cwd", ["/home/someone/work/site", "C:\\work\\site"])
+def test_a_pi_sessions_header_names_pi_and_its_work_dirs_last_part(tmp_path, cwd):
     session = PiSession(tmp_path / "pi", session_id="pi-head", cwd=cwd)
     session.user("go")
     session.add("session_info", {"name": "tidy the docs"})
@@ -378,7 +377,7 @@ def test_a_pi_sessions_header_names_pi_and_its_folders_last_part(tmp_path, cwd, 
     assert result.structured["harness"] == "pi"
     assert result.structured["harness_label"] == "Pi"
     assert result.structured["title"] == "tidy the docs"
-    assert result.structured["folder"] == folder
+    assert result.structured["folder"] == "site"
 
 
 def test_an_agent_on_a_pi_session_is_refused(pi):
@@ -773,8 +772,9 @@ def test_the_real_lookup_reads_a_pi_session_in_either_layout(tmp_path, monkeypat
     assert not result.is_error, result.text
     assert result.structured["harness"] == "pi"
     assert result.structured["rows"][0]["text"] == "hello pi"
+    assert result.structured["folder"] == "site"
     picked, _ = call_tool(provider, "read_session", {"session": "pi-real", "harness": "pi"})
-    assert picked.structured["folder"] == "site"
+    assert picked.structured["harness"] == "pi"
 
 
 def test_the_codex_reader_and_the_tool_agree_on_the_writer(rollout):

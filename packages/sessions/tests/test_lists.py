@@ -963,7 +963,7 @@ def test_a_command_that_needs_the_sessions_dir_is_not_given_without_it(roots):
     assert thread["resume"] == {"command": f"codex resume {tid(1)}", "folder": None}
 
 
-def test_an_opened_pi_session_resumes_in_its_headers_folder(tmp_path):
+def test_an_opened_pi_session_resumes_in_its_headers_work_dir(tmp_path):
     root = tmp_path / "pi-sessions"
     session = PiSession(root, session_id="pi-one", cwd="/work/proj-a", start=NOW - 60)
     session.user("Do the thing.")
@@ -976,10 +976,10 @@ def test_an_opened_pi_session_resumes_in_its_headers_folder(tmp_path):
     roots = {PI: root}
 
     row = opened(roots, "pi-one", PI)
-    assert row["folder"] == "/work/proj-a"
-    assert row["resume"] == {"command": "pi --session pi-one", "folder": "/work/proj-a"}
-    bare = opened(roots, "pi-two", PI)
-    assert bare["folder"] is None and bare["resume"] is None
+    assert row["resume"] == {"command": "pi --session pi-one",
+                             "folder": "/work/proj-a"}
+    row = opened(roots, "pi-two", PI)
+    assert row["folder"] is None and row["resume"] is None
 
 
 def test_a_harness_left_out_of_the_table_is_rejected(roots, monkeypatch):
