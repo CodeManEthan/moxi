@@ -59,14 +59,15 @@ def test_an_attempt_with_a_job_still_running_has_no_length_and_unstarted_jobs_no
 def test_the_read_names_the_repository_the_ci_commands_name_or_lets_gh_fill_it():
     assert ci_times.jobs_argv("42") == [
         "gh", "api", "--paginate",
-        "repos/{owner}/{repo}/actions/runs/42/jobs?filter=all&per_page=100"]
+        "repos/{owner}/{repo}/actions/runs/42/jobs?filter=all&per_page=50"]
     assert ci_times.jobs_argv("42", "o/r")[-1] == (
-        "repos/o/r/actions/runs/42/jobs?filter=all&per_page=100")
+        "repos/o/r/actions/runs/42/jobs?filter=all&per_page=50")
 
 
 def test_every_page_gh_prints_is_read():
     pages = (json.dumps({"total_count": 3, "jobs": [{"id": 1}, {"id": 2}]})
              + json.dumps({"total_count": 3, "jobs": [{"id": 3}]}) + "\n")
+    assert ci_times.parse_pages is ci.parse_job_pages
     assert [one["id"] for one in ci_times.parse_pages(pages)] == [1, 2, 3]
 
 

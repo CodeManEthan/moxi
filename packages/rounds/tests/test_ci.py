@@ -768,9 +768,11 @@ def test_a_setting_that_reads_named_jobs_and_pushes_to_a_ci_ref_is_taken():
         f'\n  "{OTHER}"] }}\n')
 
 
-def test_a_ci_with_the_defaults_is_read_with_gh():
-    settings.check_text(f'[projects.proj-a]\n{CHECK}ci = {{ workflows = ["{FLOW}"], '
-                        'local = "none" }\n')
+def test_a_ci_with_the_defaults_uses_the_builtin_jobs_read(write_config):
+    write_config(f'[projects.proj-a]\n{CHECK}ci = {{ workflows = ['
+                 f'{{ path = "{FLOW}", jobs = ["linux"] }}], local = "none" }}\n')
+
+    assert ci.declared(settings.load(), "proj-a").jobs is None
 
 
 # -- the build ---------------------------------------------------------------------------
@@ -815,6 +817,77 @@ class Stub:
 
     def exits(self, kind: str, code: int) -> None:
         (self.stub_dir / f"{kind}.exit").write_text(str(code))
+
+
+def api_job(name: str, number: int) -> dict:
+    """One job as GitHub's REST API prints it."""
+    return {"id": number, "name": name, "status": "completed",
+            "conclusion": "success", "html_url": f"https://ci.example/jobs/{number}"}
+
+
+def default_jobs_read(tmp_path, monkeypatch, pages: str, *, code: int = 0,
+                      said: str = "", slug: str | None = "owner/name"):
+    """Run the built-in jobs read against a stand-in for gh."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    endpoint = (f"repos/{slug or ci.OWN_SLUG}/actions/runs/77/jobs?"
+                "filter=latest&per_page=50")
+    source = ("import sys\n"
+              f"assert sys.argv[1:] == {['api', '--paginate', endpoint]!r}\n"
+              f"sys.stdout.write({pages!r})\n"
+              f"sys.stderr.write({said!r})\n"
+              f"raise SystemExit({code})\n")
+    console_script(bin_dir, "gh", source)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    status = ("status",) if slug is None else ("status", "--repo", slug)
+    found = ci.Declared(workflows=(), local=None, local_timeout_s=None, remote=None,
+                        status=status, ids=(), status_timeout_s=30)
+    return ci.run_jobs(found, "77", values={"tip": "a" * 40}, cwd=tmp_path)
+
+
+@pytest.mark.parametrize(("pages", "names"), [
+    (json.dumps({"total_count": 83,
+                 "jobs": [api_job(f"job {number}", number) for number in range(1, 51)]})
+     + json.dumps({"total_count": 83,
+                   "jobs": [api_job(f"job {number}", number)
+                            for number in range(51, 84)]}),
+     [f"job {number}" for number in range(1, 84)]),
+    (json.dumps({"total_count": 1, "jobs": [api_job("one", 1)]}), ["one"]),
+    (json.dumps({"total_count": 0, "jobs": []}), []),
+])
+def test_the_builtin_jobs_read_joins_every_page_and_maps_the_fields(
+        tmp_path, monkeypatch, pages, names):
+    argv, jobs = default_jobs_read(tmp_path, monkeypatch, pages)
+
+    assert argv[-1] == (
+        "repos/owner/name/actions/runs/77/jobs?filter=latest&per_page=50")
+    assert [one["name"] for one in jobs] == names
+    assert all(set(one) == {"name", "status", "conclusion", "databaseId", "url"}
+               for one in jobs)
+    if jobs:
+        assert jobs[0]["databaseId"] == 1
+        assert jobs[0]["url"] == "https://ci.example/jobs/1"
+
+
+def test_the_builtin_jobs_read_lets_gh_get_the_repo_from_the_remote(tmp_path,
+                                                                    monkeypatch):
+    pages = json.dumps({"total_count": 0, "jobs": []})
+    argv, jobs = default_jobs_read(tmp_path, monkeypatch, pages, slug=None)
+
+    assert argv[-1] == (
+        "repos/{owner}/{repo}/actions/runs/77/jobs?filter=latest&per_page=50")
+    assert jobs == []
+
+
+def test_a_failed_later_page_fails_the_whole_builtin_jobs_read(tmp_path, monkeypatch):
+    first = json.dumps({"total_count": 83, "jobs": [api_job("one", 1)]})
+
+    with pytest.raises(ci.ReadFailed) as caught:
+        default_jobs_read(tmp_path, monkeypatch, first, code=1,
+                          said="gh: HTTP 502 while reading the next page\n")
+
+    assert caught.value.is_server_error
+    assert caught.value.why == "exited 1: gh: HTTP 502 while reading the next page"
 
 
 @pytest.fixture
@@ -1435,6 +1508,19 @@ def test_the_doctor_warns_when_gh_is_not_on_path(repo, write_config, monkeypatch
 
     assert (row.name, row.state) == ("ci proj-a", "warn")
     assert "gh is not on PATH" in row.detail and "--full" in row.fix
+
+
+def test_the_doctor_requires_gh_for_the_builtin_jobs_read_with_other_commands(
+        repo, write_config, monkeypatch, tmp_path):
+    command = json.dumps([PY, "-c", "print('[]')"])
+    write_config(f'[projects.proj-a]\ncheck = {{ command = "make check" }}\n'
+                 f'ci = {{ workflows = [{{ path = "{FLOW}", jobs = ["linux"] }}], '
+                 f'local = "none", status = {command}, ids = {command} }}\n')
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+
+    [row] = ci_rows()
+
+    assert row.state == "warn" and "gh is not on PATH" in row.detail
 
 
 def test_the_doctor_warns_when_gh_is_not_logged_in(repo, write_config, monkeypatch,

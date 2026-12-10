@@ -2463,10 +2463,12 @@ builds of the project key itself, in the rounds folders it can find: an open bui
 project whose rounds folder can't be worked out, or under another project key whose
 remote is the same repository, is not seen, so its ref is not kept for it.
 
-CI is read with `status`, `ids` and `jobs`, commands printing JSON, by default `gh run
-list --commit {tip} --json ...`, `gh workflow list --all --json id,path` and `gh run
-view {run} --json jobs --jq .jobs` (`{run}` is the run's id), each bounded by
-`status_timeout_s` (60). A workflow reads `green`, `pending`, `red` or `absent` at the
+CI is read with `status`, `ids` and `jobs`, each bounded by `status_timeout_s` (60).
+`status` and `ids` default to `gh run list --commit {tip} --json ...` and `gh workflow
+list --all --json id,path`. With no `jobs` command, rounds reads every page of the
+run's latest-attempt jobs through `gh api`, at 50 jobs a page. A configured `jobs`
+command is run as written, with `{run}` replaced by the run's id, and prints one JSON
+array as before. A workflow reads `green`, `pending`, `red` or `absent` at the
 tip; one read by its jobs reads each job it names, and each its `matrix` patterns
 match, and is `green` only when each is `green` or `skipped`. A job the run lacks, or a
 pattern no job matches, reads `pending` until the run completes and `absent` after, and

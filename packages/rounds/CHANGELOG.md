@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The built-in read of a run's jobs asks GitHub for at most 50 jobs per page and joins
+  every page. A configured `ci.jobs` command still runs as written and prints one JSON
+  array.
 - A carry's check runs in the background, in a thread of the lander and a worktree of
   its own (`.queue-carry`), started at the carry's step, so the lander no longer stops
   for the whole check; the rest of that pass is short, so nothing it builds stands on the
