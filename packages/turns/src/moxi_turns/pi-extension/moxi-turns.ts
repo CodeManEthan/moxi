@@ -30,10 +30,22 @@
 //
 // The second copy registers nothing either. Pi names a command two extensions register
 // by occurrence (`moxi-turns-clear:1`, `:2`) and finds it only by that name, so two
-// copies would leave no `/moxi-turns-clear` to run. The first copy a load runs registers
-// the command (the holder keeps which); the owner's `session_shutdown` lets the next
-// load's first copy register it again, and a copy that takes the holder over with no
-// command of its load registered registers it then.
+// copies would leave no `/moxi-turns-clear` to run, and Pi refuses an MCP server whose
+// name another extension registered. The first copy a load runs registers the command
+// and the launch's MCP servers (the holder keeps which copy); the owner's
+// `session_shutdown` lets the next load's first copy register them again, and a copy
+// that takes the holder over with nothing of its load registered registers them then.
+//
+// A launch's MCP servers. MOXI_TURNS_PI_MCP, which turns' launch additions set, names
+// them as compact JSON, `{"<name>": {"url": "<url>", "token_env": "<VAR>" or null}}`.
+// Each is registered with `pi.registerMcpServer` as a `direct` server, its tools declared
+// to the model like Pi's own (Pi's default would reach them only from codemode scripts),
+// with the header `Authorization: Bearer ${VAR}` when it names a variable: Pi expands the
+// reference itself, and this extension never reads the token's value. A server whose
+// variable is not in Pi's environment, whose entry is malformed, or whose registration
+// Pi refuses is left out with one notice, as is every server of a value that is not a
+// JSON object. Pi forgets registrations when it loads its extensions again, so each load
+// registers them. Nothing is written to Pi's `mcp.json`.
 //
 // Pi's events and what each asks or reports:
 //   session_start      startup, resume, new, fork: the `ready` of source start, resume,
@@ -59,7 +71,8 @@
 //   tool_call          the guards (below).
 //   tool_result        after-tool, for a call the model made (no parentToolCallId), by
 //                      the floors rule of the leg; its answer and the guards' lines are
-//                      appended to the result's content. A nested result asks nothing.
+//                      appended to the result's content. A nested result asks nothing,
+//                      and its lines also go to the root call's result (below).
 //   agent_before_settle `/ask/stop`. A reason returns one more entry with it and
 //                      `continue: true`; Pi raises the boundary again after the run it
 //                      continues, so a refused stop is asked again, in the same turn and
@@ -127,6 +140,18 @@
 // read, the removal guard counts as on. REMOVAL_MATCH, SHELL_TOOLS and REMOVAL_DENY are
 // copies of the Python ones, which a test holds equal.
 //
+// Lines on a nested result. A codemode script's calls raise `tool_call` and `tool_result`
+// with `parentToolCallId`; a nested result reaches only the script. So every line the
+// guards add to a nested result (a judge's allow lines, the run limit's warning among
+// them, and a broken guard's notice) is also kept under the root of its parent chain, the
+// call the model made, while that call is open, at any depth, and appended to the root's
+// own result after its after-tool answer, each line once. A nested result that comes
+// after its root's result (Pi cancels calls still running when a script ends) gets no
+// lines, and what was kept for its chain is freed with the root's result (or, for a
+// call with no result, when the run settles). A refused
+// nested call's reason goes to the script as that call's error, as Pi makes it; the
+// model sees it only as the script lets it fail or prints it.
+//
 // Bounds: a report waits at most 1 s; a ready's context ask listen_wait_ms + 1 s; a
 // prompt's prompt_wait_ms + 1 s; the Stop ask stop_wait_ms + 1 s; a hold's ask the prompt
 // bound + 1 s; each ask waits at most 2 s for the hello. Reports go through one ordered
@@ -157,6 +182,12 @@ const SETTINGS_FILE = 'moxi-turns-pi.json'
 const ENDPOINT_ENV = 'MOXI_TURNS_ENDPOINT'
 const GUARDS_SEEN_ENV = 'MOXI_TURNS_GUARDS_SEEN'
 const COMPACTION_ENV = 'MOXI_TURNS_PI_COMPACTION'
+/** The launch's MCP servers, a copy of the Python `additions.PI_MCP_ENV`. */
+const PI_MCP_ENV = 'MOXI_TURNS_PI_MCP'
+/** How a launch's servers reach the model: declared like Pi's own tools. */
+const MCP_EXPOSURE = 'direct'
+/** A variable name Pi expands in `${NAME}`, as Pi's own rule reads it. */
+const VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 /** The harness name the endpoint's hello must carry, and the flag that asks for it. */
 const HARNESS = 'pi'
 const HEADLESS = '--headless'
@@ -240,8 +271,11 @@ type Instance = {
 type State = {
   owner: Instance | null
   released: boolean
-  /** The instance whose load registered the clear command, until its session ends. */
+  /** The instance whose load registered the clear command and the launch's MCP servers,
+   *  until its session ends. */
   command: Instance | null
+  /** Notices said before an instance had a context to show them in. */
+  notices: string[]
   spawned: boolean
   child: ChildProcess | null
   hello: Hello | null
@@ -277,19 +311,23 @@ type State = {
   guardLines: Map<string, string[]>
   blocked: Set<string>
   toolNames: Map<string, string>
+  /** Each open call the model made, with the lines kept from its nested results. */
+  roots: Map<string, string[]>
+  /** Each open nested call, with the root of its parent chain. */
+  chains: Map<string, string>
 }
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 
 function newState(): State {
   return {
-    owner: null, released: false, command: null, spawned: false, child: null, hello: null, ended: false,
+    owner: null, released: false, command: null, notices: [], spawned: false, child: null, hello: null, ended: false,
     quitting: false, waiters: [], early: [], stderr: [], said: new Set(), seq: 0, queue: [],
     pumping: false, table: [], tableSeen: false, guardsOk: true, standInRemoval: false,
     record: undefined, floors: {}, contextTokens: null, sessionId: null, sessionFile: null,
     window: null, steers: new Map(), holds: new Map(), holdOpen: false, kept: [],
     turnId: null, turns: 0, answer: null, input: null, stopRefused: false, compactions: 0,
-    guardLines: new Map(), blocked: new Set(), toolNames: new Map(),
+    guardLines: new Map(), blocked: new Set(), toolNames: new Map(), roots: new Map(), chains: new Map(),
   }
 }
 
@@ -372,6 +410,46 @@ function textOf(content: unknown): string {
     .filter((b): b is Json => b !== null && typeof b === 'object' && (b as Json).type === 'text')
     .map(b => String(b.text ?? ''))
     .join('')
+}
+
+// -- a launch's MCP servers -------------------------------------------------------------
+
+const leftOut = (name: string, why: string): string => `the MCP server ${JSON.stringify(name)} is left out: ${why}`
+
+/** The servers MOXI_TURNS_PI_MCP names in `env`, each with the config Pi's registration
+ *  takes, and a notice for each server left out. Only whether a token's variable is in
+ *  `env` is read, never its value. */
+function launchServers(env: Record<string, string | undefined>): { servers: [string, Json][]; left: string[] } {
+  const raw = env[PI_MCP_ENV]
+  const out: { servers: [string, Json][]; left: string[] } = { servers: [], left: [] }
+  if (raw === undefined || raw === '') return out
+  let doc: unknown = null
+  try {
+    doc = JSON.parse(raw)
+  } catch {}
+  if (doc === null || typeof doc !== 'object' || Array.isArray(doc)) {
+    out.left.push(`${PI_MCP_ENV} is not a JSON object of servers, so no server it names is registered`)
+    return out
+  }
+  for (const [name, entry] of Object.entries(doc as Json)) {
+    const spec = entry !== null && typeof entry === 'object' && !Array.isArray(entry) ? (entry as Json) : null
+    const url = str(spec?.url)
+    const token = spec?.token_env ?? null
+    if (spec === null || url === undefined || url === '' || (token !== null && (typeof token !== 'string' || !VARIABLE_NAME.test(token)))) {
+      out.left.push(leftOut(name, `its entry in ${PI_MCP_ENV} is not {"url": "<url>", "token_env": "<VAR>" or null}`))
+      continue
+    }
+    const config: Json = { url, exposure: MCP_EXPOSURE }
+    if (typeof token === 'string') {
+      if (!(token in env)) {
+        out.left.push(leftOut(name, `its token's variable ${token} is not in Pi's environment`))
+        continue
+      }
+      config.headers = { Authorization: `Bearer \${${token}}` }
+    }
+    out.servers.push([name, config])
+  }
+  return out
 }
 
 // -- the leg: requests on mod.sock ------------------------------------------------------
@@ -892,7 +970,10 @@ export default function moxiTurns(pi: ExtensionAPI): void {
     me.ctx = ctx
     // A registrant other than this claimant is a copy of a load whose session ended
     // without its shutdown reaching here: the first copy of a load claims.
-    if (S.command !== me) registerClear()
+    if (S.command !== me) registerLoad()
+    const notices = S.notices
+    S.notices = []
+    for (const text of notices) say(ctx, text)
     const early = S.early
     S.early = []
     for (const line of early) void onLine(line)
@@ -1162,13 +1243,30 @@ export default function moxiTurns(pi: ExtensionAPI): void {
     }
   }
 
-  /** Register the clear command as this load's one registrant. */
-  function registerClear(): void {
+  /** Register the clear command and the launch's MCP servers as this load's one
+   *  registrant. A server left out is said at the next session start. */
+  function registerLoad(): void {
     S.command = me
     try {
       pi.registerCommand(CLEAR_COMMAND, clearCommand as never)
     } catch (err) {
       log(`register ${CLEAR_COMMAND}: ${String(err)}`)
+    }
+    let found: { servers: [string, Json][]; left: string[] }
+    try {
+      found = launchServers(process.env)
+    } catch (err) {
+      found = { servers: [], left: [`${PI_MCP_ENV} could not be read (${String(err)}), so no server it names is registered`] }
+    }
+    S.notices.push(...found.left)
+    const register = (pi as unknown as { registerMcpServer?: (name: string, config: Json) => void }).registerMcpServer
+    for (const [name, config] of found.servers) {
+      try {
+        if (typeof register !== 'function') throw new Error('this Pi has no pi.registerMcpServer')
+        register.call(pi, name, config)
+      } catch (err) {
+        S.notices.push(leftOut(name, `Pi refused its registration (${err instanceof Error ? err.message : String(err)})`))
+      }
     }
   }
 
@@ -1189,8 +1287,8 @@ export default function moxiTurns(pi: ExtensionAPI): void {
     },
   }
 
-  // The first copy a load runs registers it; a second copy of the same load registers nothing.
-  if (S.command === null) registerClear()
+  // The first copy a load runs registers; a second copy of the same load registers nothing.
+  if (S.command === null) registerLoad()
 
   on('session_start', async (event: Json, ctx: ExtensionContext) => {
     const c = ctx as ExtensionContext
@@ -1209,7 +1307,7 @@ export default function moxiTurns(pi: ExtensionAPI): void {
 
   on('session_shutdown', async (event: Json) => {
     if (!active()) return
-    // The next load's first copy registers the clear command again.
+    // The next load's first copy registers the clear command and the servers again.
     S.command = null
     try {
       if (event.reason === 'quit') endEndpoint()
@@ -1328,20 +1426,58 @@ export default function moxiTurns(pi: ExtensionAPI): void {
 
   on('tool_call', async (event: Json, ctx: ExtensionContext) => {
     if (!active()) return undefined
-    return guardCall(event, remember(ctx))
+    const id = String(event.toolCallId ?? '')
+    const parent = str(event.parentToolCallId)
+    // A call the model made opens a root; a nested one joins its parent's chain.
+    if (parent === undefined || parent === '') S.roots.set(id, [])
+    else S.chains.set(id, S.chains.get(parent) ?? parent)
+    const verdict = await guardCall(event, remember(ctx))
+    if (verdict !== undefined) {
+      // Pi gives a refused call no result: nothing is kept for it.
+      S.roots.delete(id)
+      S.chains.delete(id)
+    }
+    return verdict
   })
+
+  /** A root's result: free every chain entry still kept for it, a nested call Pi
+   *  cancelled with no result included. */
+  function closeRoot(root: string): string[] {
+    const kept = S.roots.get(root) ?? []
+    S.roots.delete(root)
+    for (const [call, top] of S.chains) {
+      if (top !== root) continue
+      S.chains.delete(call)
+      S.guardLines.delete(call)
+      S.blocked.delete(call)
+      S.toolNames.delete(call)
+    }
+    return kept
+  }
 
   on('tool_result', async (event: Json, ctx: ExtensionContext) => {
     if (!active()) return undefined
     remember(ctx)
     try {
       const id = String(event.toolCallId ?? '')
+      const parent = str(event.parentToolCallId)
+      const nested = parent !== undefined && parent !== ''
       const extra = S.guardLines.get(id) ?? []
       S.guardLines.delete(id)
       const blocked = S.blocked.delete(id)
       const tool = S.toolNames.get(id) ?? String(event.toolName ?? '')
       S.toolNames.delete(id)
-      if (!event.parentToolCallId && !blocked) extra.push(...(await afterTool(event, tool)))
+      if (nested) {
+        const root = S.chains.get(id) ?? S.chains.get(parent) ?? parent
+        S.chains.delete(id)
+        const kept = S.roots.get(root)
+        // Its root has given its result already: the script has ended, and so have its lines.
+        if (kept === undefined) return undefined
+        kept.push(...extra)
+      } else {
+        if (!blocked) extra.push(...(await afterTool(event, tool)))
+        for (const line of closeRoot(id)) if (!extra.includes(line)) extra.push(line)
+      }
       if (extra.length === 0) return undefined
       const content = Array.isArray(event.content) ? event.content : []
       return { content: [...content, ...extra.map(text => ({ type: 'text', text }))] }
@@ -1393,6 +1529,9 @@ export default function moxiTurns(pi: ExtensionAPI): void {
       const held: Promise<void>[] = []
       for (const [delivery, done] of S.steers) if (aborted && !done) held.push(report('append.held', { delivery }))
       S.steers.clear()
+      // Every call of the run has ended: a root or chain still kept had no result.
+      for (const root of [...S.roots.keys()]) closeRoot(root)
+      S.chains.clear()
       const turnId = S.turnId
       S.turnId = null
       await Promise.all([...held, report('turn.complete', {
