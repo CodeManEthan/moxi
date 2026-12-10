@@ -112,6 +112,26 @@ output and reasoning token counts Grok wrote. It holds a prompt and any lines af
 until the next update names the prompt's turn. `summary.json` supplies the session's
 title, folder, start and whether Grok says it was headless.
 
+Pi keeps one JSONL file per session, in a folder named for the session's working
+directory: `--<cwd>--/<time>_<session id>.jsonl`. Line 1 is the header (the format
+version, the session id, the working directory, the start and, for a fork, the file it
+came from); every entry after it has an `id` and a `parentId`, so the file holds a tree,
+and the conversation is the branch from the root to the last entry. A user message maps
+to a `user` message; an assistant message to its reasoning, text and tool calls and then
+one `request`; a tool result to `tool_result`; a system message to a `system` message; a
+custom message, which an extension adds, to a `user` message with `injected` true and the
+extension's type as its `origin`. A `usage` entry is a `request`, a compaction its marker
+and summary (and a `request` when it names usage), `model_change` a `settings` marker,
+`session_info` a `title` marker, and any other entry `other`. A request is keyed by the
+provider's response id, else `<entry id>@<entry time>`, and carries its provider, model,
+usage and Pi's cost, with the API in its `extra` under `api`. A fork's file starts with a
+copy of its parent's entries: each record of a copied entry is marked carried
+(`is_carried`), so a count of what the fork spent leaves them out, and a `fork` marker
+stands where the fork's own entries begin, none on a read resumed past the copy. Versions
+1 and 2 are read as Pi migrates them; a newer version is unreadable. This is the reader
+module `moxi_sessions.pi`, with the test kit's `PiSession`, `fork`, `pi_usage` and
+`research_pair`; no listing, command or api call of sessions reads Pi's files.
+
 Nothing is dropped without its fact represented: a line sessions cannot map still comes
 back as `malformed` or `other`. A paginated Codex history's completed `HookPrompt` item
 is left out because the persisted user message gives the same Stop-hook record. Every
