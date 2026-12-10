@@ -1,0 +1,13 @@
+{"tip": "d1ff6b33a85a8e549f93e7d7043c03eb23af27d7",
+ "base": "a975758a3e274463be130d294297c9a28d658cde",
+ "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base a975758a3e274463be130d294297c9a28d658cde",
+ "exit": 1,
+ "packages": {"moxi": "failed", "turns": "passed", "usage": "passed", "moxi-dev": "passed"},
+ "failed_ids": [],
+ "flaky": [],
+ "environment_failures": [
+  {"id": "packages/moxi/tests/test_units_systemd.py::test_systemd_analyze_verifies_every_generated_file", "kind": "no-ipv6", "why": "systemd-analyze: 'Binding to IPv6 address not available since kernel does not support IPv6' leaves moxi-demo-relay-1.socket with no Listen setting (plus 'Failed to connect to system bus')", "rerun": "failed"},
+  {"id": "packages/moxi/tests/test_units_systemd.py::test_systemd_analyze_reads_the_path_line", "kind": "no-system-bus", "why": "only diff is systemd-analyze stderr 'Failed to connect to system bus: No such file or directory'", "rerun": "failed"}
+ ],
+ "duration_s": 858,
+ "notes": "Only failures are the 2 sandbox systemd-analyze tests (no IPv6 / no system bus); everything else passed, browser tests included (Chromium 1243 symlinked as 1248, CDN blocked). git 2.43.0 (git-core PPA blocked); no old-git failures seen."}
