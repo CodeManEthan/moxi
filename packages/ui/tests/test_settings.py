@@ -16,7 +16,7 @@ from pathlib import PurePosixPath, PureWindowsPath
 import pytest
 from moxi_ui.loopback.api import Conflict, Refused
 from moxi.paths import Layout, python
-from moxi_dev.testing import WINDOWS
+from moxi_dev.testing import WINDOWS, timed_slack
 from moxi_ui import settings
 from moxi_ui.page import PAGE
 from moxi_ui.settings import MARK_NEXT_START, MARK_NOW, MARK_SWITCH
@@ -451,192 +451,150 @@ def test_the_review_counts_drawn_unanswered_choices_and_names_the_first_module()
     assert settings.review_of(sections[:1]) == {"count": 0, "module": None}
 
 
-def _shown(done):
-    """A `run` that answers `done` without running anything."""
-    return lambda *_args, **_kwargs: done
+def _printed(*entries, tail=""):
+    """`_SHOWS`'s stdout holding `entries` as it prints them, one JSON line each, then
+    `tail`."""
+    return ("".join("\n" + json.dumps(entry) + "\n" for entry in entries) + tail).encode()
 
 
-def _written(path, *entries, partial=""):
-    """`_SHOWS`'s file at `path` holding `entries`, one JSON line each, then `partial`."""
-    with open(path, "a", encoding="utf-8") as shows_fh:
-        shows_fh.writelines(json.dumps(entry) + "\n" for entry in entries)
-        shows_fh.write(partial)
+def _answer(module, code=0, out=None, err=""):
+    return {"module": module, "returncode": code,
+            "stdout": json.dumps(ASKED) if out is None else out, "stderr": err}
 
 
-def test_the_review_reads_every_modules_show_in_one_process_and_each_reads_as_its_own_run(
-        tmp_path):
-    answer = {"module": "alpha", "returncode": 0, "stdout": json.dumps(ASKED), "stderr": ""}
-    beta = {"module": "beta", "returncode": 2, "stdout": "", "stderr": "moxi: beta is not installed\n"}
+def _alone(module, run):
+    return settings.read_section(module, cwd="/rt", env=None, run=run)
+
+
+def test_the_review_reads_every_modules_show_in_one_process_and_each_reads_as_its_own_run():
+    beta = _answer("beta", 2, "", "moxi: beta is not installed\n")
     calls = []
 
     def run(argv, **kwargs):
         calls.append((argv, kwargs))
-        _written(argv[4], {"start": "alpha"}, answer, {"start": "beta"}, beta,
-                 {"start": "gamma"}, {"module": "gamma", "returncode": "0", "stdout": "[]",
-                                      "stderr": ""},
-                 {"start": "delta"}, partial=json.dumps({"module": "delta"})[:9])
-        return subprocess.CompletedProcess(argv, 0, "", "")
+        return subprocess.CompletedProcess(argv, 0, _printed(
+            _answer("alpha"), beta, {**_answer("gamma"), "returncode": "0"}, "stray",
+            tail=json.dumps(_answer("delta"))[:9]), b"")
 
-    written = str(tmp_path / "shows")
-    done = settings.read_shows(["alpha", "beta", "gamma", "delta", "Not A Module"], cwd="/rt",
-                               env={"A": "1"}, written=written, run=run)
-    # A module the process gave no answer for, one of the wrong shape or a line it has not
-    # ended yet, is left out.
-    assert sorted(done) == ["alpha", "beta"]
+    done = settings.read_shows(["alpha", "beta", "gamma", "delta", "Not A Module"],
+                               cwd="/rt", env={"A": "1"}, run=run)
     [(argv, kwargs)] = calls
-    assert argv[:3] == [str(python()), "-P", "-c"]
-    assert argv[4:] == [written, "alpha", "beta", "gamma", "delta"]
+    assert argv[:4] == [str(python()), "-P", "-c", settings._SHOWS]
+    assert argv[4:] == ["alpha", "beta", "gamma", "delta"]
     assert kwargs == {"timeout_s": settings.CONFIG_TIMEOUT, "cwd": "/rt", "env": {"A": "1"}}
-    assert settings._shows_written(written, ["alpha", "beta", "gamma", "delta"])[1] == "delta"
-    alone = settings.read_section("alpha", cwd="/rt", env=None,
-                                  run=Run(stdout=json.dumps(ASKED).encode(), schema=None))
-    assert settings.read_section("alpha", cwd="/rt", env=None, run=_shown(done["alpha"])) == alone
-    gone = settings.read_section("beta", cwd="/rt", env=None, run=_shown(done["beta"]))
+    assert sorted(done) == ["alpha", "beta", "delta", "gamma"]
+    # An answer reads as the module's own run would.
+    alone = _alone("alpha", Run(stdout=json.dumps(ASKED).encode(), schema=None))
+    assert _alone("alpha", settings._given(done["alpha"])) == alone
+    gone = _alone("beta", settings._given(done["beta"]))
     assert gone["readonly"] and gone["error"] == "beta is not installed"
+    # One of the wrong shape, or a line not ended, is no answer: the process's end is.
+    for name in ("gamma", "delta"):
+        assert _alone(name, settings._given(done[name]))["error"] == \
+            f"moxi config {name} show exited 0 with no answer"
 
-    # What the process answered before it ran past its limit or failed is kept; one that
-    # could not run, or wrote nothing, gives none.
+    # What the process printed before it ran past its limit is kept; the rest ran past.
     def past(argv, **_kwargs):
-        _written(argv[4], {"start": "alpha"}, answer, {"start": "beta"})
-        raise subprocess.TimeoutExpired(argv, 10)
+        raise subprocess.TimeoutExpired(argv, 10, output=_printed(_answer("alpha")))
 
-    assert sorted(settings.read_shows(["alpha", "beta"], cwd="/rt", env=None, run=past)) == [
-        "alpha"]
-    for bad in (Run(raises=OSError("no python"), schema=None),
-                Run(code=1, stdout=b"Traceback", schema=None)):
-        assert settings.read_shows(["alpha"], cwd="/rt", env=None, run=bad) == {}
+    done = settings.read_shows(["alpha", "beta"], cwd="/rt", env=None, run=past)
+    assert _alone("alpha", settings._given(done["alpha"])) == alone
+    assert _alone("beta", settings._given(done["beta"]))["error"] == \
+        "moxi config beta show ran past 10 s"
+
+    def silent(argv, **_kwargs):
+        raise subprocess.TimeoutExpired(argv, 10, output=None)
+
+    done = settings.read_shows(["alpha"], cwd="/rt", env=None, run=silent)
+    assert _alone("alpha", settings._given(done["alpha"]))["error"] == \
+        "moxi config alpha show ran past 10 s"
+    # A process that could not run, or died, gives each module that end.
+    done = settings.read_shows(["alpha"], cwd="/rt", env=None,
+                               run=Run(raises=OSError("no python"), schema=None))
+    assert _alone("alpha", settings._given(done["alpha"]))["error"] == \
+        "moxi config could not run: no python"
+    done = settings.read_shows(["alpha"], cwd="/rt", env=None,
+                               run=Run(code=-11, stderr=b"Segmentation fault", schema=None))
+    assert _alone("alpha", settings._given(done["alpha"]))["error"] == "Segmentation fault"
     assert settings.read_shows(["Not A Module"], cwd="/rt", env=None, run=run) == {}
     assert len(calls) == 1
 
 
-#: A fake read's second, in real seconds.
-SCALE = 0.1
-
-
 class Shows:
-    """The review's runs, faked: the one process writes each module's start and answer to
-    its file as `_SHOWS` does and stops at its mark, and a module read alone answers as
-    its own `show`. A module in `hang` runs past the read's limit (`timeout_s` fake
-    seconds from the run's start), one in `fail` exits 2 at once, one in `crash` ends the
-    one process without an answer, and every other one answers `ASKED`."""
+    """The review's one process, faked: each module answers `ASKED`, one in `fail` exits
+    2, and one in `hang` gives no answer, so the process runs past its limit with what the
+    others printed. It records each run, so a second one shows."""
 
-    def __init__(self, *, hang=(), fail=(), crash=()):
-        self.hang, self.fail, self.crash = set(hang), set(fail), set(crash)
-        self.batches, self.alone = [], []
-
-    def _answer(self, module):
-        if module in self.fail:
-            return 2, "", f"moxi: {module} failed\n"
-        return 0, json.dumps(ASKED), ""
-
-    def _past(self, argv, timeout_s, started):
-        time.sleep(max(0.0, started + timeout_s * SCALE - time.monotonic()))
-        raise subprocess.TimeoutExpired(argv, timeout_s)
+    def __init__(self, *, hang=(), fail=()):
+        self.hang, self.fail = set(hang), set(fail)
+        self.runs = []
 
     def __call__(self, argv, *, timeout_s, cwd, env):
-        started = time.monotonic()
-        if argv[3] != settings._SHOWS:
-            self.alone.append(argv[5])
-            if argv[5] in self.hang:
-                self._past(argv, timeout_s, started)
-            return subprocess.CompletedProcess(argv, *self._answer(argv[5]))
-        written, modules = argv[4], argv[5:]
-        self.batches.append(modules)
-        for module in modules:
-            if os.path.exists(written + settings._SHOWS_STOP):
-                break
-            _written(written, {"start": module})
-            if module in self.hang:
-                self._past(argv, timeout_s, started)
-            if module in self.crash:
-                return subprocess.CompletedProcess(argv, 1, "", "Segmentation fault")
-            code, out, err = self._answer(module)
-            _written(written, {"module": module, "returncode": code, "stdout": out,
-                               "stderr": err})
-        return subprocess.CompletedProcess(argv, 0, "", "")
+        self.runs.append((argv, timeout_s))
+        modules = argv[4:]
+        printed = _printed(*(
+            _answer(module, 2, "", f"moxi: {module} failed\n") if module in self.fail
+            else _answer(module) for module in modules if module not in self.hang))
+        if self.hang & set(modules):
+            raise subprocess.TimeoutExpired(argv, timeout_s, output=printed)
+        return subprocess.CompletedProcess(argv, 0, printed, b"")
+
+    @property
+    def one(self):
+        """Whether the review ran the one process alone, with the one read limit."""
+        return [(argv[3], argv[4:], timeout_s) for argv, timeout_s in self.runs] == [
+            (settings._SHOWS, NAMES, settings.CONFIG_TIMEOUT)]
 
 
 NAMES = ["alpha", "beta", "gamma", "delta", "epsilon"]
 
 
 def _review(shows):
-    """The review's sections of `NAMES` read through `shows`, on the shell's own loop and
-    pool, and the real seconds they took."""
-    from moxi import aio
-    from moxi_ui.serve import WORKERS
-
-    async def read():
-        return await settings._review_sections(
-            NAMES, cwd="/rt", env=None, listing={}, locked=(),
-            alone_after=settings.REVIEW_ALONE_AFTER * SCALE, run=shows)
-
-    started = time.monotonic()
-    sections = aio.run(read, workers=WORKERS)
-    return sections, time.monotonic() - started
+    return settings.review_sections(NAMES, cwd="/rt", env=None, listing={}, locked=(),
+                                    run=shows)
 
 
 def _each():
     """The choices one module's `ASKED` leaves to review."""
-    return settings.review_of([settings.read_section(
-        "alpha", cwd="/rt", env=None, run=Run(stdout=json.dumps(ASKED).encode(),
-                                               schema=None))])["count"]
+    return settings.review_of([_alone("alpha", Run(stdout=json.dumps(ASKED).encode(),
+                                                   schema=None))])["count"]
 
 
-def test_one_hanging_module_costs_the_review_only_its_own_choices_and_its_own_read():
+def test_the_review_reads_every_module_in_one_process_and_nothing_else():
+    shows = Shows()
+    sections = _review(shows)
+    assert [section["module"] for section in sections] == NAMES
+    assert settings.review_of(sections) == {"count": 5 * _each(), "module": "alpha"}
+    assert shows.one
+
+
+def test_one_hanging_module_costs_the_review_only_its_own_choices():
     shows = Shows(hang={"beta"})
-    sections, took = _review(shows)
+    sections = _review(shows)
     # Every other module's choices are counted, and beta's read counts as ran past.
     assert [section["module"] for section in sections] == NAMES
     assert settings.review_of(sections) == {"count": 4 * _each(), "module": "alpha"}
-    assert sections[1]["readonly"] and sections[1]["error"] == "moxi config beta show ran past 10 s"
-    # One process, which stopped after beta; what it had not reached was read alone, and
-    # beta was not read a second time.
-    assert shows.batches == [NAMES]
-    assert sorted(shows.alone) == ["delta", "epsilon", "gamma"]
-    # The review ends when beta's one read would have ended alone, not a second limit later.
-    limit = settings.CONFIG_TIMEOUT * SCALE
-    assert limit <= took < limit + settings.REVIEW_ALONE_AFTER * SCALE + 0.5 < 2 * limit
+    assert sections[1]["readonly"] and \
+        sections[1]["error"] == "moxi config beta show ran past 10 s"
+    # The one process and its one limit, so the review ends with it; nothing read again.
+    assert shows.one
 
 
-def test_every_module_hanging_ends_the_review_no_later_than_reading_each_alone():
+def test_every_module_hanging_ends_the_review_with_its_one_process():
     shows = Shows(hang=set(NAMES))
-    sections, took = _review(shows)
-    assert all(section["readonly"] and "ran past 10 s" in section["error"]
-               for section in sections)
+    sections = _review(shows)
+    assert all(section["readonly"] and section["error"] ==
+               f"moxi config {section['module']} show ran past 10 s" for section in sections)
     assert settings.review_of(sections) == {"count": 0, "module": None}
-    assert shows.batches == [NAMES]
-    assert sorted(shows.alone) == sorted(NAMES[1:])
-    # Each module read alone, four at a time, took two limits for five modules.
-    limit = settings.CONFIG_TIMEOUT * SCALE
-    assert took < 2 * limit + 0.5
+    assert shows.one
 
 
 def test_one_module_failing_fast_costs_only_its_own_choices():
     shows = Shows(fail={"beta"})
-    sections, _ = _review(shows)
+    sections = _review(shows)
     assert settings.review_of(sections) == {"count": 4 * _each(), "module": "alpha"}
     assert sections[1]["readonly"] and sections[1]["error"] == "beta failed"
-    # The one process answered every module, so none was read alone.
-    assert shows.batches == [NAMES] and shows.alone == []
-
-    # No folder for the process's answers: every module is read alone.
-    def no_shows_dir():
-        raise OSError("no temp folder")
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(settings, "_shows_dir", no_shows_dir)
-        shows = Shows()
-        sections, _ = _review(shows)
-        assert settings.read_shows(["alpha"], cwd="/rt", env=None, run=shows) == {}
-    assert settings.review_of(sections) == {"count": 5 * _each(), "module": "alpha"}
-    assert shows.batches == [] and sorted(shows.alone) == sorted(NAMES)
-
-    # A process that dies at beta leaves beta and the modules after it to their own runs.
-    shows = Shows(crash={"beta"})
-    sections, _ = _review(shows)
-    assert settings.review_of(sections) == {"count": 5 * _each(), "module": "alpha"}
-    assert shows.batches == [NAMES]
-    assert sorted(shows.alone) == ["beta", "delta", "epsilon", "gamma"]
+    assert shows.one
 
 
 # --- a real `moxi config` ----------------------------------------------------------------
@@ -667,7 +625,7 @@ def test_a_write_runs_moxi_config_in_a_child_and_a_refused_value_carries_its_tex
     assert keys["idle_s"]["source"] == "default"
 
 
-def test_one_process_reads_each_question_modules_section_as_its_own_run_does(tmp_path):
+def test_one_process_reads_each_question_modules_section_as_its_own_run_does():
     from moxi import proc
 
     cwd = str(Layout("ui").runtime_dir(create=True))
@@ -679,21 +637,69 @@ def test_one_process_reads_each_question_modules_section_as_its_own_run_does(tmp
     # The core and ui are read as well, and a name no module has, so the row holds a key
     # with no question and a read that fails, whatever is installed.
     names = [*asked, *(name for name in ("moxi", "ui") if name not in asked), "nosuch"]
-    shows = settings.read_shows(names, cwd=cwd, env=None)
-    assert sorted(shows) == sorted(names)
-    sections = {}
-    # Each section equal, the review's count and first module are the separate runs'.
-    for name in names:
-        alone = settings.read_section(name, cwd=cwd, env=None, listing=by_name)
-        joined = settings.read_section(name, cwd=cwd, env=None, listing=by_name,
-                                       run=_shown(shows[name]))
-        assert joined == alone, name
-        sections[name] = joined
+    runs = []
+
+    def run(argv, **kwargs):
+        runs.append(argv[4:])
+        return proc.run(argv, **kwargs)
+
+    joined = settings.review_sections(names, cwd=cwd, env=None, listing=by_name, locked=(),
+                                      run=run)
+    # One process for them all, and nothing else.
+    assert runs == [names]
+    # Each section equal, error text included, so the review's count and first module are
+    # the separate runs'.
+    alone = [settings.read_section(name, cwd=cwd, env=None, listing=by_name)
+             for name in names]
+    for name, section, own in zip(names, joined, alone, strict=True):
+        assert section == own, name
+    assert settings.review_of(joined) == settings.review_of(alone)
+    sections = dict(zip(names, joined, strict=True))
     assert sections["nosuch"]["readonly"] and sections["ui"]["keys"]
-    # The stop mark there before it starts, the process reads no module.
-    written = str(tmp_path / "shows")
-    open(written + settings._SHOWS_STOP, "w").close()
-    assert settings.read_shows(names, cwd=cwd, env=None, written=written) == {}
+
+
+#: What one hanging module's show may cost the review past the read's limit: the
+#: process's end and the kill.
+HUNG_PAST_S = 2.0
+
+
+@pytest.mark.timed
+def test_a_hanging_modules_show_holds_up_no_other_in_the_one_process(timed_reading):
+    from moxi import proc
+
+    cwd = str(Layout("ui").runtime_dir(create=True))
+    done = proc.run([str(python()), "-P", "-m", "moxi", "modules", "--json"], timeout_s=60,
+                    cwd=cwd)
+    by_name = {item["name"]: item for item in json.loads(done.stdout)["modules"]}
+    # ui first: its show hangs, so a process that read the modules one after another
+    # would answer none of them.
+    names = ["ui", "moxi", "nosuch"]
+    hang = ("import moxi.cli, time\n"
+            "shown = moxi.cli._VERBS['config']\n"
+            "def hung(argv):\n"
+            "    if argv[:1] == ['ui']:\n"
+            "        time.sleep(3600)\n"
+            "    return shown(argv)\n"
+            "moxi.cli._VERBS['config'] = hung\n")
+    runs = []
+
+    def run(argv, **kwargs):
+        runs.append(argv[4:])
+        return proc.run([*argv[:3], hang + argv[3], *argv[4:]], **kwargs)
+
+    started = time.monotonic()
+    sections = settings.review_sections(names, cwd=cwd, env=None, listing=by_name,
+                                        locked=(), run=run)
+    took = time.monotonic() - started
+    assert runs == [names]
+    assert sections[0]["error"] == "moxi config ui show ran past 10 s"
+    for name, section in zip(names[1:], sections[1:], strict=True):
+        assert section == settings.read_section(name, cwd=cwd, env=None,
+                                                listing=by_name), name
+    assert sections[1]["keys"] and not sections[1]["readonly"]
+    budget = settings.CONFIG_TIMEOUT + HUNG_PAST_S
+    timed_reading(took, budget, "s")
+    assert settings.CONFIG_TIMEOUT <= took < budget * timed_slack(), took
 
 
 def test_the_settings_routes_are_on_the_shells_page():

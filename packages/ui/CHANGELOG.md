@@ -7,10 +7,9 @@
   review twice, because the push stream's first modules value, the same as the one just
   read, started a second read; a value the same as the one held no longer does. The
   review also reads every module with install questions in one `moxi config` process, not
-  one each. A module whose read hangs or fails costs only its own choices: a process that
-  has not ended after 2 s stops after the module it reads now, and the modules it has not
-  answered are read on their own, so the others' choices still show and the review ends
-  when the hung read's own limit ends, as before.
+  one each, side by side, and starts no other: a module whose read hangs or fails costs
+  only its own choices, the others' still show, and the review ends at the one read's
+  limit, even with every module hanging.
 - Settings reads the listed modules' sections four at a time, not two, so the full list
   is read about a fifth sooner on Windows, where each read's `moxi config` process is
   slow to start, and about a quarter sooner on Linux. The install review reads them the
