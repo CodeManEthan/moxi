@@ -42,11 +42,11 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from . import antigravity, claude, codex, cowork, grok, muse
+from . import antigravity, claude, codex, cowork, grok, muse, pi
 from .errors import Unreadable
 from .reader import LIMIT, START, read_back
-from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, MUSE, OPENCODE, UNKNOWN, Marker,
-                    Record, Request, known)
+from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, MUSE, OPENCODE, PI, UNKNOWN,
+                    Marker, Record, Request, known)
 from .source import Header, Source, file_header, opencode_header, sessions_root_of, unpack
 
 #: The cursor format this reader writes. A cursor with a newer version is refused, and
@@ -340,10 +340,10 @@ class Window:
 
 #: The file mapper each harness uses; OpenCode maps database rows in its snapshot.
 MAPPERS = {CLAUDE: claude.Mapper, CODEX: codex.Mapper, OPENCODE: None, MUSE: muse.Mapper,
-           GROK: grok.Mapper, ANTIGRAVITY: antigravity.Mapper}
+           GROK: grok.Mapper, ANTIGRAVITY: antigravity.Mapper, PI: pi.Mapper}
 #: The feed kind each harness uses; OpenCode feeds database rows rather than file lines.
 FEEDS = {CLAUDE: "file", CODEX: "file", OPENCODE: "database", MUSE: "file",
-         GROK: "file", ANTIGRAVITY: "file"}
+         GROK: "file", ANTIGRAVITY: "file", PI: "file"}
 
 def _mapper(source: Source, *, keep_raw: bool, wanted: frozenset[str] | None, prompt_id: str | None = None, open_key: str | None = None,
             state: codex.State | None = None, loads: claude.SkillLoads | None = None):
@@ -363,6 +363,10 @@ def _mapper(source: Source, *, keep_raw: bool, wanted: frozenset[str] | None, pr
     if mapper in (muse.Mapper, grok.Mapper, antigravity.Mapper):
         return mapper(session_id=source.session_id, agent_id=source.agent_id,
                       keep_raw=keep_raw)
+    if mapper is pi.Mapper:
+        # The path lets a read that starts past line 1 read the head a fork is read by.
+        return pi.Mapper(session_id=source.session_id, agent_id=source.agent_id,
+                         keep_raw=keep_raw, path=source.path)
     raise ValueError("OpenCode records come from database rows")
 
 
@@ -374,7 +378,7 @@ def _skipper(source: Source, mapper: Any,
         return None
     if source.harness == CLAUDE:
         return mapper.skip
-    if source.harness in (MUSE, GROK, ANTIGRAVITY):
+    if source.harness in (MUSE, GROK, ANTIGRAVITY, PI):
         return None
     return lambda raw: (not mapper.busy
                         and not codex.needs_decode(raw, wanted, legacy=mapper.state.legacy))
@@ -825,7 +829,7 @@ def _merged(loads: list[Record], others: Iterator[Record]) -> Iterator[Record]:
 
 def _file_back(src: Source, *, end: int | None, wanted: frozenset[str] | None,
                block: int, limit: int, read_head: bool, keep_raw: bool) -> Back:
-    if src.harness in (MUSE, GROK, ANTIGRAVITY):
+    if src.harness in (MUSE, GROK, ANTIGRAVITY, PI):
         try:
             reader = read_back(src.path, block=block, limit=limit, end=end, offsets=True)
         except OSError as read_exc:
@@ -841,8 +845,8 @@ def _file_back(src: Source, *, end: int | None, wanted: frozenset[str] | None,
                 mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted)
                 mapped: list[Record] = []
                 for raw, unterminated, offset in reversed(lines):
-                    mapped.extend(mapper.feed_line(raw, numbers.number(offset), offset,
-                                                   unterminated))
+                    mapped.extend(mapper.feed(raw, line=numbers.number(offset),
+                                              offset=offset, unterminated=unterminated))
                 mapped.extend(mapper.finish())
                 yield from _filtered(reversed(mapped), wanted)
                 back.ended = reader.ended
@@ -1092,7 +1096,7 @@ def _file_cursor(obj: dict, harness: str) -> dict | None:
         out = dict(obj)
         out["loads"] = claude.SkillLoads.from_json(obj.get("loads"))
         return out
-    if harness in (MUSE, GROK, ANTIGRAVITY):
+    if harness in (MUSE, GROK, ANTIGRAVITY, PI):
         return dict(obj)
     try:
         state = codex.State.from_json(obj.get("state"))

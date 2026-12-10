@@ -11,7 +11,7 @@ import {
 } from "../src/views.ts";
 
 setHarnessNames({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode",
-                  muse: "Muse Code", grok: "Grok Build", antigravity: "Antigravity" });
+                  muse: "Muse Code", grok: "Grok Build", antigravity: "Antigravity", pi: "Pi" });
 
 const state = (over) => ({ loading: false, gone: false, failure: null, refused: null, value: null, ...over });
 const at = (offset, line = null) => ({ line, offset });
@@ -44,7 +44,7 @@ test("a route names a session by harness and id, and a Claude subagent under it"
 });
 
 test("the added harnesses are named in the page's harness table", () => {
-  assert.deepEqual(HARNESSES.slice(3), ["muse", "grok", "antigravity"]);
+  assert.deepEqual(HARNESSES.slice(3), ["muse", "grok", "antigravity", "pi"]);
   assert.equal(HARNESS_LABELS.muse, "Muse Code");
   assert.equal(HARNESS_LABELS.grok, "Grok Build");
   assert.equal(HARNESS_LABELS.antigravity, "Antigravity");
@@ -94,6 +94,22 @@ test("counts, sizes, durations and times", () => {
   const two = (n) => String(n).padStart(2, "0");
   assert.equal(fmtTime(1_700_000_000), `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} `
     + `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`);
+});
+
+test("a Pi session's route opens its view, named by the core row's name for Pi", () => {
+  const id = "0198a7c2-1f3e-7a10-9b2d-3c4d5e6f7a8b";
+  const target = { harness: "pi", session: id, agent: null };
+  assert.equal(HARNESS_LABELS.pi, "Pi");
+  assert.deepEqual(parseRoute(`pi/${id}`), { view: "session", target });
+  assert.equal(routeOf(target), `pi/${id}`);
+  assert.deepEqual(parseRoute(`pi/${id}/a1`), { view: "unknown", line: AGENT_ONLY_CLAUDE });
+  assert.equal(windowPath(target), `api/window?harness=pi&session=${id}`);
+  const answer = { ...WINDOW, harness: "pi", session: id, header: { cwd: "/work/project", parent: "p1", unknown: [] } };
+  assert.equal(headerFields(answer)[0].value, "Pi");
+  assert.equal(headingOf(null, target), `Pi session ${id}`);
+  assert.deepEqual(parentOf(answer, target), { harness: "pi", session: "p1", agent: null });
+  assert.deepEqual(entryView({ agent_id: "c1", session: "c1", route: "pi/c1" }, "pi").target,
+                   { harness: "pi", session: "c1", agent: null });
 });
 
 // -- the header ---------------------------------------------------------------------------------
