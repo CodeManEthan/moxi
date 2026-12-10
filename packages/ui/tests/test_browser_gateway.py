@@ -937,6 +937,46 @@ def test_a_port_answer_waits_past_windows_delayed_refusal(monkeypatch):
         "neither took it nor refused it within 3.0 s (waited ")
 
 
+def test_a_failed_offline_wait_excludes_port_reads_from_its_elapsed_time(monkeypatch):
+    now = [10.0]
+    ended = []
+
+    class Page:
+        def on(self, *_args):
+            pass
+
+        def remove_listener(self, *_args):
+            pass
+
+        def goto(self, *_args, **_kwargs):
+            raise PlaywrightTimeoutError("timed out")
+
+    class Bridge:
+        _lock = threading.Lock()
+        _open = []
+        proxy_port = 41234
+        terminator_port = 41235
+
+    def port_answer(_port):
+        now[0] += 3.0
+        return "refused it"
+
+    def unloaded(_page, message, _loads, _started):
+        ended.append(message)
+        return message
+
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(sys.modules[__name__], "_port_answer", port_answer)
+    monkeypatch.setattr(sys.modules[__name__], "_unloaded", unloaded)
+
+    with pytest.raises(AssertionError):
+        _goto_with_nothing_answering(Page(), Bridge(), [])
+
+    assert ended == [
+        "the navigation to /m/ui/ after the bridge stopped neither committed nor failed "
+        f"within {WAIT_MS} ms, 0.0 s into the wait"]
+
+
 def _goto_with_nothing_answering(page, bridge: PhoneBridge, listeners) -> None:
     """Loads `/m/ui/` after `bridge` stopped, waiting on the page's own signals in turn:
     the navigation commits, since the worker answered it, or fails; then the offline page
@@ -978,12 +1018,13 @@ def _goto_with_nothing_answering(page, bridge: PhoneBridge, listeners) -> None:
         with bridge._lock:
             taken = len(bridge._open)
         still = [one for one in listeners if one.fileno() != -1]
+        elapsed = at()
         bridge_lines = [
             f"after its stop, {len(still)} of the bridge's {len(listeners)} listeners are open",
             f"its proxy port {_port_answer(bridge.proxy_port)}; its terminator port "
             f"{_port_answer(bridge.terminator_port)}",
             f"it took {taken} connections since the stop"]
-        page_lines = _unloaded(page, f"{ended}, {at()} into the wait", loads, started)
+        page_lines = _unloaded(page, f"{ended}, {elapsed} into the wait", loads, started)
         first, _, rest = page_lines.partition("\n")
         return AssertionError("\n".join([first, *bridge_lines, rest]))
 
