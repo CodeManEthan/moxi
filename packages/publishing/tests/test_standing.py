@@ -450,7 +450,31 @@ def test_main_moves_to_a_commit_whose_check_passed_on_a_standing_branch(
             "git push origin <commit>:refs/heads/main")
     served.green(tip, branch="ci/main")
     passed(run(mainline, "push", "-q", "origin", "main"))
-    assert served.queries[-1] == "per_page=100"   # the jobs of the run's latest attempt
+    assert served.queries[-1] == "per_page=50&page=1"  # jobs of the run's latest attempt
+    assert head(remote, "refs/heads/main") == tip
+
+
+@pytest.mark.parametrize(("other_jobs", "pages"), [(80, 2), (99, 2), (117, 3)])
+def test_main_reads_every_page_of_a_runs_jobs(mainline, remote, served, other_jobs, pages):
+    tip = head(mainline)
+    served.runs[tip] = [{
+        "event": "push",
+        "branch": "ci/main",
+        "jobs": [(f"other-{n}", "success") for n in range(other_jobs)]
+                + [("linux", "success")],
+    }]
+    passed(run(mainline, "push", "-q", "origin", "main"))
+    assert sum(query.startswith("per_page=50&page=") for query in served.queries) == pages
+    assert head(remote, "refs/heads/main") == tip
+
+
+def test_main_reads_a_run_on_the_second_page(mainline, remote, served):
+    tip = head(mainline)
+    served.runs[tip] = [
+        {"event": "push", "branch": "topic", "jobs": []} for _ in range(50)
+    ] + [{"event": "push", "branch": "ci/main", "jobs": [("linux", "success")]}]
+    passed(run(mainline, "push", "-q", "origin", "main"))
+    assert any(query.endswith("per_page=50&page=2") for query in served.queries)
     assert head(remote, "refs/heads/main") == tip
 
 
@@ -518,6 +542,20 @@ def test_a_failed_read_of_github_refuses_main(mainline, served, broken):
     served.broken.add(broken)
     refused(run(mainline, "push", "-q", "origin", "main"), "can't be read: HTTP 500",
             "can't be told")
+
+
+@pytest.mark.parametrize("status", [404, 500])
+def test_a_failed_later_jobs_page_refuses_main(mainline, served, status):
+    tip = head(mainline)
+    served.runs[tip] = [{
+        "event": "push",
+        "branch": "ci/main",
+        "jobs": [(f"other-{n}", "success") for n in range(50)]
+                + [("linux", "success")],
+    }]
+    served.page_errors[("/repos/operator/proj-a/actions/runs", 2)] = status
+    refused(run(mainline, "push", "-q", "origin", "main"),
+            f"the jobs of run {tip}-0 page 2 can't be read: HTTP {status}", "can't be told")
 
 
 def test_a_leftover_word_required_refuses_main_even_after_its_check(mainline, served):

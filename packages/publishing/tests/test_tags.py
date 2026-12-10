@@ -514,6 +514,43 @@ def test_check_3_counts_the_run_whose_full_jobs_passed(released_repo, fake):
            "other (windows-latest) concluded failure")
 
 
+@pytest.mark.parametrize(("other_jobs", "pages"), [(80, 2), (97, 2), (117, 3)])
+def test_check_3_reads_every_page_of_a_runs_jobs(released_repo, fake, other_jobs, pages):
+    jobs = [(f"other-{n}", "success") for n in range(other_jobs)] + [
+        ("linux", "success"),
+        ("other (windows-latest)", "success"),
+        ("secrets-windows", "success"),
+    ]
+    main_runs(fake, head(released_repo), jobs)
+    verdict = run_gate(released_repo, fake, "proj-a-v0.1.0")
+    assert verdict.passed, verdict.lines()
+    assert sum(query.startswith("per_page=50&page=") for query in fake.queries) == pages
+
+
+def test_check_3_reads_a_run_on_the_second_page(released_repo, fake):
+    passed = [("linux", "success"), ("other (windows-latest)", "success"),
+              ("secrets-windows", "success")]
+    wrong = [("linux", "failure")]
+    main_runs(fake, head(released_repo), *(wrong for _ in range(50)), passed)
+    verdict = run_gate(released_repo, fake, "proj-a-v0.1.0")
+    assert verdict.passed, verdict.lines()
+    assert any(query.endswith("per_page=50&page=2") for query in fake.queries)
+
+
+@pytest.mark.parametrize("status", [404, 500])
+def test_check_3_refuses_a_failed_later_jobs_page(released_repo, fake, status):
+    jobs = [(f"other-{n}", "success") for n in range(50)] + [
+        ("linux", "success"),
+        ("other (windows-latest)", "success"),
+        ("secrets-windows", "success"),
+    ]
+    main_runs(fake, head(released_repo), jobs)
+    prefix = f"/repos/operator/proj-a/actions/runs/{head(released_repo)}-0/jobs"
+    fake.page_errors[(prefix, 2)] = status
+    failed(run_gate(released_repo, fake, "proj-a-v0.1.0"), 3,
+           f"the jobs of run {head(released_repo)}-0 page 2 can't be read: HTTP {status}")
+
+
 @pytest.mark.parametrize("line, says", [
     (None, "has no full-jobs, so nothing says which jobs beside linux"),
     ("full-jobs = []\n", "has no full-jobs, so nothing says which jobs beside linux"),
@@ -702,4 +739,3 @@ def test_the_token_goes_only_to_githubs_own_api():
     Web(github_api="http://github.example.test", token="secret-value").github("/repos/o/r", "it")
     assert seen["https://api.github.com/repos/o/r"]["Authorization"] == "Bearer secret-value"
     assert "Authorization" not in seen["http://github.example.test/repos/o/r"]
-

@@ -89,6 +89,8 @@ PYPI = "https://pypi.org"
 #: Each read's bound, and the most one answer may hold.
 READ_TIMEOUT_S = 10.0
 READ_CAP_BYTES = 16 * 1024 * 1024
+#: The most runs or jobs asked for in one GitHub API answer.
+GITHUB_PAGE_ITEMS = 50
 #: The gate's checks, by number.
 CHECKS = {1: "shape", 2: "changelog", 3: "main and green", 4: "ready", 5: "siblings",
           6: "new", 7: "catalogue"}
@@ -552,6 +554,39 @@ class Web:
             headers["Authorization"] = f"Bearer {self.token}"
         return self._json(self.github_api + path, headers, what)
 
+    def github_pages(self, path: str, field: str, what: str) -> list:
+        """Every item under `field` in GitHub's paged answer at `path`.
+
+        A short page or the first answer's `total_count` ends the read. Any page that
+        cannot be read fails the whole read.
+        """
+        items = []
+        separator = "&" if "?" in path else "?"
+        page = 1
+        page_cap = None
+        total_count = None
+        while page_cap is None or page <= page_cap:
+            page_what = f"{what} page {page}"
+            data = self.github(
+                f"{path}{separator}per_page={GITHUB_PAGE_ITEMS}&page={page}", page_what)
+            if data is None:
+                raise ReleaseError(f"{page_what} can't be read: HTTP 404")
+            if not isinstance(data, dict):
+                raise ReleaseError(f"{page_what} is not an object")
+            found = data.get(field)
+            if not isinstance(found, list):
+                raise ReleaseError(f"{page_what} has no {field} list")
+            if total_count is None:
+                total_count = data.get("total_count")
+                if type(total_count) is not int or total_count < 0:
+                    raise ReleaseError(f"{page_what} has no nonnegative total_count")
+                page_cap = max(1, (total_count + GITHUB_PAGE_ITEMS - 1) // GITHUB_PAGE_ITEMS)
+            items.extend(found)
+            if len(found) < GITHUB_PAGE_ITEMS or len(items) >= total_count:
+                break
+            page += 1
+        return items
+
     def pypi(self, path: str, what: str):
         """The index's JSON answer at `path` (from `/pypi/...`), or None for a 404."""
         return self._json(self.pypi_url + path, {"Accept": "application/json",
@@ -798,20 +833,20 @@ def _main(*, git, ws, where, web, verdict, **_):
     from urllib.parse import quote
 
     short = ws.commit[:12]
-    runs = web.github(f"/repos/{where.github}/actions/workflows/{quote(workflow)}/runs"
-                      f"?head_sha={ws.commit}&event=push&branch={quote(where.main_branch)}"
-                      f"&per_page=100", f"{workflow}'s runs at {short}")
+    runs = web.github_pages(
+        f"/repos/{where.github}/actions/workflows/{quote(workflow)}/runs"
+        f"?head_sha={ws.commit}&event=push&branch={quote(where.main_branch)}",
+        "workflow_runs", f"{workflow}'s runs at {short}")
     first_refusal = None
-    for run in (runs or {}).get("workflow_runs", []) if isinstance(runs, dict) else []:
+    for run in runs:
         if not isinstance(run, dict) or run.get("head_sha") != ws.commit or run.get(
                 "event") != "push" or run.get("head_branch") != where.main_branch:
             continue
         # The jobs list's default filter is `latest`: the jobs of the run's latest
         # attempt, so a re-run reads as its last attempt went.
-        jobs = web.github(f"/repos/{where.github}/actions/runs/{run.get('id')}/jobs"
-                          f"?per_page=100", f"the jobs of run {run.get('id')}")
-        jobs = [one for one in ((jobs or {}).get("jobs", []) if isinstance(jobs, dict)
-                                else []) if isinstance(one, dict)]
+        jobs = web.github_pages(f"/repos/{where.github}/actions/runs/{run.get('id')}/jobs",
+                                "jobs", f"the jobs of run {run.get('id')}")
+        jobs = [one for one in jobs if isinstance(one, dict)]
         if not any(isinstance(name := one.get("name"), str) and (
                 name == job or name.startswith(job + " (")) and one.get(
                 "conclusion") == "success" for one in jobs):
