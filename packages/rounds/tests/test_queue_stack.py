@@ -8,7 +8,7 @@ import pytest
 from test_queue_batch import (  # noqa: F401 -- fixtures
     DEPARTURES, OTHER, ROUND, STEP_S, Killed, back_from, batch_of, beside_hunt, beside_ids,
     configure, depart, fake, join_round, lander_pass, queue, ready, repo, run_until,
-    running_in, state_of)
+    running_in, state_of, through)
 
 from moxi_rounds import batching, ci, queue_ci, queue_file, queue_view, write
 from moxi_rounds import settings as own
@@ -302,9 +302,10 @@ def test_a_green_stack_lands_through_the_lower_batchs_carry(
     fake.words[str(lower.candidate)] = ci.GREEN
     fake.words[str(upper.candidate)] = ci.GREEN
 
-    lander_pass()
-
+    through(fake, lander_pass)
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    through(fake, lander_pass)
+
     assert queue().member(OTHER, "B1").state == queue_file.LANDED
     lower_carry = next(one for one in queue().batch(lower.id).runs
                        if one.get("kind") == batching.CARRY and one.get("carried"))
@@ -329,7 +330,7 @@ def test_a_red_stack_ends_when_the_batch_below_lands_carried(
     fake.words[str(lower.candidate)] = ci.GREEN
     fake.words[str(upper.candidate)] = ci.RED
 
-    lander_pass(4.0)
+    through(fake, lander_pass, 4.0)
 
     assert queue().batch(lower.id).why == batching.LANDED_WHY
     assert queue().batch(upper.id).why == batching.MOVED_WHY
@@ -361,10 +362,18 @@ def test_a_beside_batch_the_hunt_landed_under_is_carried_or_rebuilt_and_no_hunt_
     assert not any(one.why == batching.MOVED_WHY or any(
         run.get("kind") == batching.CARRY for run in one.runs) for one in hunt)
     if carried:
+        # The beside batch's carry starts its check as the pass's last step, after the
+        # halves were built, so they stand on the head it was carried onto; the next
+        # pass lands it first.
+        built_on = repo.rev("main")
+        assert not ended.ended
+        lander_pass(now)
+        ended = queue().batch(beside.id)
         assert ended.why == batching.LANDED_WHY and state_of(fifth) == queue_file.LANDED
         (carry,) = [run for run in ended.runs if run.get("kind") == batching.CARRY]
         assert carry["carried"] is True and carry["check"]["kind"] == "scoped"
-        assert {one.main for one in halves} == {repo.rev("main")}
+        assert carry["onto"] == built_on
+        assert {one.main for one in halves} == {built_on}
     else:
         assert ended.why == batching.MOVED_WHY
         lander_pass(now)
