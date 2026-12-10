@@ -35,7 +35,15 @@ The kinds:
   `exit_code`, `ended`, `duration_s`, `output` and the check lock's place. A
   `carry wait` is a carry whose check the machine ended (the check line was not free in
   time, memory, the time limit, a signal or exit 75), so the next pass carries the
-  batch again: `onto`, `commit`, `reason` and `check`. A `reach` run, and a carry's
+  batch again: `onto`, `commit`, `reason` and `check`. A `carry check` records the start
+  of a carry's check, which runs in the background: `onto`, `commit`, `base`, the check's
+  kind (`check_kind`: `scoped` or `local`), its `argv`, `place` (the carry worktree) and
+  `tag`; the `carry` or `carry wait` the pass that reads its end writes follows it. A
+  check ended before its result is a `carry check ended`, which counts nothing: `onto`,
+  `commit`, `tag` and `why` (the target moved, a member left, the batch ended, or the
+  lander that started it ended), and `left`, the pids of an ended lander's check the
+  next lander could not end, which hold the batch's carry until a record without them
+  follows. A `reach` run, and a carry's
   `reach` and flat `ci.local` fields, are found only in records from before the carry
   took its check from the scoped check; they are read as before.
 - `landed`, `ejected`: a member's end in a batch, with its `landing` or `reason`. A

@@ -8,7 +8,7 @@ import pytest
 from test_queue_batch import (  # noqa: F401 -- fixtures
     DEPARTURES, OTHER, ROUND, STEP_S, Killed, back_from, batch_of, beside_hunt, beside_ids,
     configure, depart, fake, join_round, lander_pass, queue, ready, repo, run_until,
-    running_in, state_of)
+    running_in, state_of, through)
 
 from moxi_rounds import batching, ci, queue_ci, queue_file, queue_view, write
 from moxi_rounds import settings as own
@@ -302,9 +302,10 @@ def test_a_green_stack_lands_through_the_lower_batchs_carry(
     fake.words[str(lower.candidate)] = ci.GREEN
     fake.words[str(upper.candidate)] = ci.GREEN
 
-    lander_pass()
-
+    through(fake, lander_pass)
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    through(fake, lander_pass)
+
     assert queue().member(OTHER, "B1").state == queue_file.LANDED
     lower_carry = next(one for one in queue().batch(lower.id).runs
                        if one.get("kind") == batching.CARRY and one.get("carried"))
@@ -329,7 +330,7 @@ def test_a_red_stack_ends_when_the_batch_below_lands_carried(
     fake.words[str(lower.candidate)] = ci.GREEN
     fake.words[str(upper.candidate)] = ci.RED
 
-    lander_pass(4.0)
+    through(fake, lander_pass, 4.0)
 
     assert queue().batch(lower.id).why == batching.LANDED_WHY
     assert queue().batch(upper.id).why == batching.MOVED_WHY
@@ -352,7 +353,10 @@ def test_a_beside_batch_the_hunt_landed_under_is_carried_or_rebuilt_and_no_hunt_
     assert queue().batch(first.id).why == batching.LANDED_WHY
     assert not queue().batch(beside.id).ended
     fake.words[str(second.candidate)] = ci.RED
-    now = run_until(lander_pass, now + STEP_S, lambda: queue().batch(second.id).ended)
+    # A pass that starts the beside batch's carry builds nothing after it, so the
+    # halves are built at the pass that lands the carry, on the head it made.
+    now = run_until(lander_pass, now + STEP_S, lambda: queue().batch(second.id).ended
+                    and len(running_in(parent)) == 2)
     assert queue().batch(second.id).why == batching.HALVED_WHY
     ended = queue().batch(beside.id)
     halves = running_in(parent)

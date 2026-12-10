@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- A carry's check runs in the background, in a thread of the lander and a worktree of
+  its own (`.queue-carry`), started at the carry's step, so the lander no longer stops
+  for the whole check; the rest of that pass is short, so nothing it builds stands on the
+  head the carry moves. Each later pass reads the check's end
+  first: a passed carry lands at the start of that pass, a target that moved off the
+  carry's head or a member gone ends the check, and the batch is carried again with no
+  CI run, or ends. While the check runs a pass reads CI, tells, reads the target and takes
+  a red batch's path as far as it needs no local run, build, push or ranking, with a
+  rerun, a failure log and a ref's removal bounded by `ci.status_timeout_s` (a failure log
+  that runs out is read again at the next pass); it builds, merges, pushes, runs
+  `ci.local`, retests, ranks and lands nothing and takes no place of the check lock. A
+  new `carry check` run records the check's start (`onto`, `commit`, `base`,
+  `check_kind`, `argv`, `place`, `tag`). A lander that ends during the check leaves that
+  start with no end, and the next lander ends the processes carrying its tag, says so
+  once, records a `carry check ended` run and carries the batch again; one it can't end
+  holds the batch's carry. A check the lander ends (a moved target, a member gone) is a
+  `carry check ended` too. `moxi rounds queue` says `carry check at <merge> onto <head>
+  running for <time>` with the check's log for a batch whose check runs, `started <time>
+  ago by a lander that has ended` when no lander runs, and `carry held` while a process
+  of an ended check holds the carry.
 - Tests: the stage-build row that removes a build's `.git` clears each read-only bit
   git leaves on its object files before the removal, so it runs on Windows.
 - The lander's throughput alert counts a message on the UTC day of the check that sent
