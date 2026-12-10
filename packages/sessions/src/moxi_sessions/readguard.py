@@ -11,7 +11,9 @@ the call run) or turns' `Deny(reason)`, whose reason names `moxi sessions read <
   directory when it names none; `Glob` by its `pattern` joined to its `path` (or the
   working directory), up to the pattern's first wildcard.
 - Pi's `read` by its `path`; `grep`, `find` and `ls` by their `path`, or the call's
-  working directory when they name none (a `find`'s `pattern` is not joined). Pi's tool
+  working directory when they name none (a `find`'s `pattern` is not joined), each path
+  read as Pi reads it: one leading `@` dropped, a `file://` URL taken as its path and, on
+  Windows, a Git Bash or WSL drive path (`/c/...`, `/mnt/c/...`) as `C:\\...`. Pi's tool
   names are lower case and Claude Code's capitalised; each harness's tools are judged by
   the call's harness, so a `Read` under Pi, or a `read` under Claude Code, is not judged.
   A call a script of Pi's codemode tool makes is judged as a call of its own; the
@@ -256,22 +258,41 @@ def _named(harness: str, tool: str, tool_input: Mapping, cwd: str | None,
 #: What a refusal calls each of Pi's path tools' call.
 _PI_SAYS = {"read": "this read names", "grep": "this grep searches",
             "find": "this find searches", "ls": "this ls lists"}
+#: The spaces Pi's path tools read as a plain space.
+_PI_SPACES = dict.fromkeys((0xA0, *range(0x2000, 0x200B), 0x202F, 0x205F, 0x3000), " ")
+
+
+def _pi_tool_path(value: str) -> str | None:
+    """A Pi tool's `path` as Pi's tools read it before placing it: its odd spaces made
+    plain, one leading `@` dropped, then Pi's Windows drive and `file://` rules
+    (`source._pi_normalized`); a leading `~` is left for `_path`. None when Pi can't
+    make a path of it."""
+    from .source import _pi_normalized
+
+    value = value.translate(_PI_SPACES)
+    if value.startswith("@"):
+        value = value[1:]
+    return _pi_normalized(value, windows=_WINDOWS)
 
 
 def _pi_named(tool: str, tool_input: Mapping, cwd: str | None,
               home: str | None) -> Iterator[tuple[str, str, bool]]:
     """What a Pi call names: `read` its `path`; `grep`, `find` and `ls` their `path`, or
-    the working directory when they name none (a `find`'s `pattern` is not joined);
-    `bash` its `command` read as `sh`, `powershell` its `command` read as PowerShell."""
-    if tool == "read":
-        path = _path(tool_input.get("path"), cwd, home)
-        if path is not None:
-            yield _PI_SAYS[tool], path, False
-    elif tool in ("grep", "find", "ls"):
+    the working directory when they name none (a `find`'s `pattern` is not joined), each
+    path read as Pi reads it (`_pi_tool_path`); `bash` its `command` read as `sh`,
+    `powershell` its `command` read as PowerShell."""
+    if tool in _PI_SAYS:
         given = tool_input.get("path")
-        path = _path(given, cwd, home) if given else cwd
+        if isinstance(given, str) and given:
+            given = _pi_tool_path(given)
+            if given is None:
+                return
+        if tool == "read":
+            path = _path(given, cwd, home)
+        else:
+            path = _path(given, cwd, home) if given else cwd
         if path is not None:
-            yield _PI_SAYS[tool], path, True
+            yield _PI_SAYS[tool], path, tool != "read"
     elif tool == "bash":
         yield from _shell_named(tool_input.get("command"), "sh", cwd, home)
     elif tool == "powershell":

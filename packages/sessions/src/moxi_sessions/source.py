@@ -20,6 +20,7 @@ import json
 import os
 import re
 import sys
+import urllib.parse
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -518,6 +519,51 @@ def antigravity_root(env: Mapping[str, str] | None = None) -> Path:
     if base is not None:
         return base
     return Path(_home(env)) / ".gemini" / "antigravity-cli"
+
+
+#: A Git Bash, MSYS, Cygwin or WSL drive path, which Pi reads on Windows as the drive's.
+_PI_SHELL_DRIVE = re.compile(r"/(?:mnt/|cygdrive/)?([a-z])(?:/(.*))?", re.IGNORECASE)
+
+
+def _pi_normalized(value: str, *, windows: bool) -> str | None:
+    """`value` as Pi's `normalizePath` makes it, a leading `~` left for the caller: on
+    Windows a Git Bash, MSYS, Cygwin or WSL drive path (`/c/x`, `/mnt/c/x`,
+    `/cygdrive/c/x`) made `C:\\x`; a `file://` URL made its path. None for a URL Pi can't
+    make a path of."""
+    if windows and value.startswith("/") and not value.startswith("//") \
+            and "\\" not in value:
+        found = _PI_SHELL_DRIVE.fullmatch(value)
+        if found:
+            value = found[1].upper() + ":\\" + (found[2] or "").replace("/", "\\")
+    if value.startswith("file://"):
+        return _pi_file_path(value[len("file://"):], windows=windows)
+    return value
+
+
+def _pi_file_path(rest: str, *, windows: bool) -> str | None:
+    """The path a `file://` URL names, given what follows `file://`, as Node's
+    `fileURLToPath` gives it: percent escapes decoded, a host other than `localhost` a
+    share on Windows; None where Node refuses the URL (a host elsewhere, an escaped
+    separator or a bad escape, on Windows a path with no drive)."""
+    rest = re.split(r"[?#]", rest.replace("\\", "/"), maxsplit=1)[0]
+    host, _, path = rest.partition("/")
+    host, path = host.lower(), "/" + path
+    if host == "localhost":
+        host = ""
+    bad = r"%(?![0-9a-f]{2})|%2f|%5c" if windows else r"%(?![0-9a-f]{2})|%2f"
+    if re.search(bad, path, re.IGNORECASE):
+        return None
+    try:
+        path = urllib.parse.unquote(path, errors="strict")
+    except UnicodeDecodeError:
+        return None
+    if not windows:
+        return None if host else path
+    if host:
+        return "\\\\" + host + path.replace("/", "\\")
+    if not re.match(r"/[a-z]:", path, re.IGNORECASE):
+        return None
+    return path[1:].replace("/", "\\")
 
 
 def _pi_settings_dir(agent_dir: Path) -> str | None:

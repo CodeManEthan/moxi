@@ -576,7 +576,9 @@ When it is on, turns refuses, before it runs, an agent's call that names a path 
 transcript root: Claude Code's Read, Grep and Glob, and a shell command on Claude Code or
 Codex. Pi's tools are judged too, once turns runs Pi's calls through its guards: `read`,
 `grep`, `find` and `ls` by their `path` (`grep`, `find` and `ls` by the working directory
-when they name none), and the commands of `bash` (read as sh) and `powershell` (read as
+when they name none), each path read as Pi reads it (a leading `@` dropped, a `file://`
+URL taken as its path and, on Windows, `/c/...` or `/mnt/c/...` as `C:\...`), and the
+commands of `bash` (read as sh) and `powershell` (read as
 PowerShell). Each harness's tools are told apart by the call's harness, so Claude Code's
 capitalised names on Pi, or Pi's lower-case ones on Claude Code, are not judged. A call a
 script of Pi's codemode tool makes is judged as a call of its own. sessions declares Pi's

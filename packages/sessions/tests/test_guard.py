@@ -271,6 +271,38 @@ def test_pis_grep_find_and_ls_are_judged_by_path_or_work_dir(home, tool):
     assert pi_refusal(tool, {**tool_input, "path": str(home)}, home) is None
 
 
+@pytest.mark.parametrize("tool", ["read", "grep", "find", "ls"])
+def test_pis_path_tools_read_a_path_as_pi_does(home, tool):
+    named = Path(transcript(home))
+    if tool != "read":
+        named = named.parent
+    tilde = "~/" + named.relative_to(home).as_posix()
+    for given in ("@" + str(named), "@" + tilde, named.as_uri(), "@" + named.as_uri()):
+        assert pi_refusal(tool, {"path": given}, home) is not None, given
+    # A URL with a host is no file of this machine's (Pi refuses it, or on Windows reads
+    # a share).
+    assert pi_refusal(tool, {"path": "file://elsewhere" + named.as_uri()[len("file://"):]},
+                      home) is None
+    assert pi_refusal(tool, {"path": "@/work/project/README.md"}, home) is None
+    assert pi_refusal(tool, {"path": "@@" + str(named)}, home) is None  # only one @ goes
+    if tool != "read":  # a bare `@` is the working directory
+        assert pi_refusal(tool, {"path": "@"}, home, cwd=str(named)) is not None
+        assert pi_refusal(tool, {"path": "@"}, home) is None
+
+
+@pytest.mark.parametrize("tool", ["read", "grep", "find", "ls"])
+def test_pis_path_tools_read_odd_spaces_as_plain_ones(tmp_path, tool):
+    root = tmp_path / "Some One" / ".claude" / "projects"
+    for space in (" ", " ", " ", "　"):
+        given = str(root / "-p" / "a.jsonl").replace(" ", space)
+        got = readguard.decide(turns.ToolCall(harness="pi", session_id=SESSION,
+                                              agent_id=None, tool=tool,
+                                              tool_use_id="toolu_1", input={"path": given},
+                                              cwd=str(tmp_path), env={}),
+                               roots=[("claude", str(root))], archives=(), cowork_roots=())
+        assert got is not None, repr(space)
+
+
 def test_a_pi_find_is_judged_by_its_path_alone(home):
     assert pi_refusal("find", {"pattern": ".claude/projects/**/*.jsonl",
                                "path": str(home)}, home) is None
@@ -380,9 +412,10 @@ def windows_rules(monkeypatch):
     monkeypatch.setattr(readguard, "own_moxi", lambda: "C:\\venv\\Scripts\\moxi")
 
 
-def win_refused(tool, tool_input, *, env=None, cwd="C:\\work\\project", archives=()):
+def win_refused(tool, tool_input, *, env=None, cwd="C:\\work\\project", archives=(),
+                harness="claude"):
     env = {"USERPROFILE": WIN_HOME} if env is None else env
-    got = readguard.decide(turns.ToolCall(harness="claude", session_id=SESSION,
+    got = readguard.decide(turns.ToolCall(harness=harness, session_id=SESSION,
                                           agent_id=None, tool=tool, tool_use_id="toolu_1",
                                           input=tool_input, cwd=cwd, env=env),
                            roots=[("claude", WIN_ROOT)], archives=archives)
@@ -402,6 +435,18 @@ def test_windows_paths_under_a_root_are_refused_in_either_spelling_and_any_case(
     assert win_refused("Grep", {"pattern": "x"}, cwd=WIN_ROOT + "\\-p")
     assert win_refused("Glob", {"pattern": "**\\*.jsonl", "path": WIN_ROOT})
     assert not win_refused("Glob", {"pattern": "C:\\Users\\Some One\\*\\x.jsonl"})
+
+
+@pytest.mark.parametrize("tool", ["read", "grep", "find", "ls"])
+def test_pis_path_tools_read_shell_drive_paths_as_pi_does_on_windows(windows_rules, tool):
+    tail = "/Users/Some One/.claude/projects/-p" + ("/a.jsonl" if tool == "read" else "")
+    for given in ("/c" + tail, "/C" + tail, "/mnt/c" + tail, "/cygdrive/c" + tail,
+                  "@/c" + tail, "file:///C:" + tail.replace(" ", "%20"),
+                  "@file:///c:" + tail, "@~\\" + tail[len("/Users/Some One/"):]):
+        assert win_refused(tool, {"path": given}, harness="pi"), given
+    for given in ("/d" + tail, "//c" + tail, "/c" + tail.replace("/", "\\"),
+                  "file://server/C:" + tail, "file://" + tail):
+        assert not win_refused(tool, {"path": given}, harness="pi"), given
 
 
 def test_windows_shell_words_are_read_as_git_bash_reads_them(windows_rules):
