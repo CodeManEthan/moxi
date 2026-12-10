@@ -446,6 +446,12 @@ def _home(env: Mapping[str, str]) -> str:
     return env.get("HOME") or str(Path.home())
 
 
+def _os_home(env: Mapping[str, str]) -> str:
+    """The home as Grok and Pi find it: `USERPROFILE` on Windows, else `HOME`, from `env`;
+    else this account's."""
+    return env.get("USERPROFILE" if sys.platform == "win32" else "HOME") or str(Path.home())
+
+
 def _expand(value: str, home: str) -> Path:
     if value == "~" or value.startswith("~/"):
         value = home + value[1:]
@@ -489,8 +495,7 @@ def grok_root(env: Mapping[str, str] | None = None) -> Path:
         if configured is not None:
             return configured
         env = os.environ
-    home_key = "USERPROFILE" if sys.platform == "win32" else "HOME"
-    home = env.get(home_key) or str(Path.home())
+    home = _os_home(env)
     base = env.get("GROK_HOME")
     return (_expand(base, home) if base else Path(home) / ".grok") / "sessions"
 
@@ -566,12 +571,28 @@ def _pi_file_path(rest: str, *, windows: bool) -> str | None:
     return path[1:].replace("/", "\\")
 
 
+def _pi_placed(value: str, env: Mapping[str, str]) -> Path:
+    """A session folder as Pi places it (`_pi_normalized`), a leading `~` (`~/`, and `~\\`
+    on Windows) under the home `env` names as Pi finds it (`_os_home`); a URL Pi can't make
+    a path of is taken as given."""
+    windows = sys.platform == "win32"
+    normalized = _pi_normalized(value, windows=windows)
+    if normalized is not None:
+        value = normalized
+    if value == "~" or value.startswith(("~/", "~\\") if windows else "~/"):
+        home = _os_home(env)
+        if len(value) > 1 and home.endswith(("/", "\\")):
+            home = home[:-1]
+        value = home + value[1:]
+    return Path(value)
+
+
 def _pi_settings_dir(agent_dir: Path) -> str | None:
     """The `sessionDir` of `<agent_dir>/settings.json` when it is a non-empty string; None
     for a file that is missing, unreadable, not JSON or not an object, or for any other
-    `sessionDir`. Never raises."""
+    `sessionDir`. A byte-order mark is read past, as Pi reads it. Never raises."""
     try:
-        settings = json.loads((agent_dir / "settings.json").read_text(encoding="utf-8"))
+        settings = json.loads((agent_dir / "settings.json").read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return None
     if not isinstance(settings, dict):
@@ -584,9 +605,11 @@ def pi_root(env: Mapping[str, str] | None = None) -> Path:
     """Pi's sessions root: `PI_CODING_AGENT_SESSION_DIR` when it is set and not empty, else
     the `sessionDir` of the `settings.json` in Pi's agent folder (`moxi.harnesses.own_dir`
     of `pi`) when that is a non-empty string, else `<agent folder>/sessions`, over `env`;
-    a leading `~` is placed under `env`'s home. With None, config `pi.root` when it is set,
-    else the rule over this process's environment. A project's own Pi settings are not
-    read. Raises `moxi.config.ConfigError` when the config file cannot be read."""
+    the variable and `sessionDir` are placed as Pi places them (`_pi_placed`): a leading
+    `~` under `env`'s home, a `file://` URL as its path and, on Windows, a Git Bash or WSL
+    drive path as the drive's. With None, config `pi.root` when it is set, else the rule
+    over this process's environment. A project's own Pi settings are not read. Raises
+    `moxi.config.ConfigError` when the config file cannot be read."""
     if env is None:
         from .settings import configured
 
@@ -596,12 +619,12 @@ def pi_root(env: Mapping[str, str] | None = None) -> Path:
         env = os.environ
     named = env.get("PI_CODING_AGENT_SESSION_DIR")
     if named:
-        return pi.home_placed(named, env)
+        return _pi_placed(named, env)
     agent_dir = harness_table.own_dir(pi.PI, env)
     assert agent_dir is not None  # the core's row ships a default folder
     named = _pi_settings_dir(agent_dir)
     if named is not None:
-        return pi.home_placed(named, env)
+        return _pi_placed(named, env)
     return agent_dir / "sessions"
 
 

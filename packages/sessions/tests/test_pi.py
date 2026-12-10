@@ -482,8 +482,15 @@ def pi_settings(agent_dir: Path, text: str) -> None:
     (agent_dir / "settings.json").write_text(text, encoding="utf-8")
 
 
+def os_rules(monkeypatch, *, windows: bool) -> None:
+    """Pi's root found by Windows' rules, or by Linux's, on every system: the core's agent
+    folder and sessions' own placing of a named folder."""
+    monkeypatch.setattr("moxi.paths._WINDOWS", windows)
+    monkeypatch.setattr("moxi_sessions.source.sys.platform", "win32" if windows else "linux")
+
+
 def test_the_root_is_the_agent_dirs_sessions_by_default(monkeypatch, tmp_path):
-    monkeypatch.setattr("moxi.paths._WINDOWS", False)
+    os_rules(monkeypatch, windows=False)
     assert pi_root({"HOME": "/home/you"}) == Path("/home/you/.pi/agent/sessions")
     agent = tmp_path / "agent"
     assert pi_root({"HOME": "/home/you", "PI_CODING_AGENT_DIR": str(agent)}) == \
@@ -494,7 +501,7 @@ def test_the_root_is_the_agent_dirs_sessions_by_default(monkeypatch, tmp_path):
 
 def test_the_variable_wins_over_pis_settings_and_an_empty_one_reads_as_unset(
         monkeypatch, tmp_path):
-    monkeypatch.setattr("moxi.paths._WINDOWS", False)
+    os_rules(monkeypatch, windows=False)
     agent = tmp_path / "agent"
     pi_settings(agent, json.dumps({"sessionDir": str(tmp_path / "from-settings")}))
     env = {"HOME": "/home/you", "PI_CODING_AGENT_DIR": str(agent)}
@@ -507,7 +514,7 @@ def test_the_variable_wins_over_pis_settings_and_an_empty_one_reads_as_unset(
 
 
 def test_a_session_dir_in_pis_settings_wins_over_the_default(monkeypatch, tmp_path):
-    monkeypatch.setattr("moxi.paths._WINDOWS", False)
+    os_rules(monkeypatch, windows=False)
     agent = tmp_path / "agent"
     env = {"HOME": "/home/you", "PI_CODING_AGENT_DIR": str(agent)}
     pi_settings(agent, json.dumps({"theme": "dark", "sessionDir": "/srv/pi"}))
@@ -524,7 +531,7 @@ def test_a_session_dir_in_pis_settings_wins_over_the_default(monkeypatch, tmp_pa
     json.dumps({"sessionDir": ["/srv/pi"]}), json.dumps({"other": "/srv/pi"}),
 ])
 def test_a_bad_settings_file_falls_through_to_the_default(monkeypatch, tmp_path, text):
-    monkeypatch.setattr("moxi.paths._WINDOWS", False)
+    os_rules(monkeypatch, windows=False)
     agent = tmp_path / "agent"
     pi_settings(agent, text)
     assert pi_root({"HOME": "/home/you", "PI_CODING_AGENT_DIR": str(agent)}) == \
@@ -532,7 +539,7 @@ def test_a_bad_settings_file_falls_through_to_the_default(monkeypatch, tmp_path,
 
 
 def test_a_missing_or_unreadable_settings_file_falls_through(monkeypatch, tmp_path):
-    monkeypatch.setattr("moxi.paths._WINDOWS", False)
+    os_rules(monkeypatch, windows=False)
     agent = tmp_path / "agent"
     env = {"HOME": "/home/you", "PI_CODING_AGENT_DIR": str(agent)}
     assert pi_root(env) == agent / "sessions"
@@ -545,7 +552,7 @@ def test_a_missing_or_unreadable_settings_file_falls_through(monkeypatch, tmp_pa
 
 
 def test_a_projects_own_pi_settings_are_not_read(monkeypatch, tmp_path):
-    monkeypatch.setattr("moxi.paths._WINDOWS", False)
+    os_rules(monkeypatch, windows=False)
     project = tmp_path / "project"
     pi_settings(project / ".pi", json.dumps({"sessionDir": str(tmp_path / "project-set")}))
     monkeypatch.chdir(project)
@@ -567,7 +574,7 @@ def test_the_configured_root_wins_over_the_variable(own_config, monkeypatch, tmp
 
 
 def test_the_root_on_windows(monkeypatch, tmp_path):
-    monkeypatch.setattr("moxi.paths._WINDOWS", True)
+    os_rules(monkeypatch, windows=True)
     profile = r"C:\Users\you"
     env = {"HOME": "/home/wrong", "USERPROFILE": profile}
     assert pi_root(env) == Path(profile + "/.pi/agent") / "sessions"
@@ -582,6 +589,54 @@ def test_the_root_on_windows(monkeypatch, tmp_path):
         assert pi_root(agent_env) == Path(given)
     pi_settings(agent, json.dumps({"sessionDir": "~\\kept"}))
     assert pi_root(agent_env) == Path(r"C:\Users\you\kept")
+
+
+def test_a_settings_file_with_a_byte_order_mark_is_read_as_pi_reads_it(monkeypatch,
+                                                                       tmp_path):
+    os_rules(monkeypatch, windows=False)
+    agent = tmp_path / "agent"
+    agent.mkdir()
+    (agent / "settings.json").write_bytes(
+        b"\xef\xbb\xbf" + json.dumps({"sessionDir": "/srv/pi"}).encode())
+    assert pi_root({"HOME": "/home/you", "PI_CODING_AGENT_DIR": str(agent)}) == \
+        Path("/srv/pi")
+
+
+@pytest.mark.parametrize("given, placed", [
+    ("file:///srv/pi", "/srv/pi"), ("file://localhost/srv/pi", "/srv/pi"),
+    ("file:///srv/a%20b", "/srv/a b"),
+    ("/c/pi", "/c/pi"),  # a drive path only on Windows
+    ("file://elsewhere/srv/pi", "file://elsewhere/srv/pi"),  # Pi refuses: as given
+])
+def test_a_url_in_the_variable_or_pis_settings_is_placed_as_pi_does(monkeypatch, tmp_path,
+                                                                     given, placed):
+    os_rules(monkeypatch, windows=False)
+    agent = tmp_path / "agent"
+    env = {"HOME": "/home/you", "PI_CODING_AGENT_DIR": str(agent)}
+    assert pi_root({**env, "PI_CODING_AGENT_SESSION_DIR": given}) == Path(placed)
+    pi_settings(agent, json.dumps({"sessionDir": given}))
+    assert pi_root(env) == Path(placed)
+
+
+@pytest.mark.parametrize("given, placed", [
+    ("/c/Users/you/pi", r"C:\Users\you\pi"), ("/D/pi", "D:\\pi"),
+    ("/mnt/d/pi/sessions", r"D:\pi\sessions"), ("/cygdrive/e/pi", r"E:\pi"),
+    ("file:///C:/Users/you/pi", r"C:\Users\you\pi"),
+    ("file://server/share/pi", r"\\server\share\pi"),
+])
+def test_a_shell_drive_path_or_url_is_placed_as_pi_does_on_windows(monkeypatch, tmp_path,
+                                                                    given, placed):
+    os_rules(monkeypatch, windows=True)
+    agent = tmp_path / "agent"
+    env = {"USERPROFILE": r"C:\Users\you", "PI_CODING_AGENT_DIR": str(agent)}
+    assert pi_root({**env, "PI_CODING_AGENT_SESSION_DIR": given}) == Path(placed)
+    pi_settings(agent, json.dumps({"sessionDir": given}))
+    assert pi_root(env) == Path(placed)
+
+
+def test_the_readers_names_hold_no_root_helper():
+    assert not hasattr(pi, "home_placed")
+    assert "home_placed" not in pi.__all__
 
 
 # --- the header -------------------------------------------------------------------------------

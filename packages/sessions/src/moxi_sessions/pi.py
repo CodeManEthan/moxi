@@ -63,8 +63,6 @@ from dataclasses import dataclass
 from pathlib import Path, PurePath
 from typing import Any, BinaryIO
 
-from moxi import paths as core_paths
-
 from .shape import (BAD_STRUCTURE, NOT_OBJECT, UNDECODABLE, UNKNOWN, Malformed, Marker,
                     Message, Other, Record, Request, ToolCall, ToolResult, tool_summary)
 
@@ -92,19 +90,6 @@ def cwd_dir_name(cwd: str) -> str:
     """The folder Pi keeps a working directory's sessions in, under its sessions root."""
     trimmed = cwd[1:] if cwd[:1] in ("/", "\\") else cwd
     return "--" + re.sub(r"[/\\:]", "-", trimmed) + "--"
-
-
-def home_placed(value: str, env: Mapping[str, str]) -> Path:
-    """A session folder as Pi places it: a leading `~` (`~/`, and `~\\` on Windows) under
-    the home `env` names (`moxi.paths.home`), never this process's; any other value taken
-    as given. Raises `LookupError`, as `moxi.paths.home` does, when nothing places the
-    home."""
-    if not core_paths._home_relative(value):
-        return Path(value)
-    base = str(core_paths.home(env))
-    if len(value) > 1 and base.endswith(("/", "\\")):
-        base = base[:-1]
-    return Path(base + value[1:])
 
 
 def session_id_of(path: str | PurePath) -> str | None:
@@ -567,6 +552,6 @@ class Mapper:
 
 
 __all__ = ["PI", "CHECKED_VERSIONS", "SESSION_VERSION", "FILE_RE", "HEAD_BYTES",
-           "NO_HEADER", "NEWER_VERSION", "cwd_dir_name", "home_placed", "session_id_of",
+           "NO_HEADER", "NEWER_VERSION", "cwd_dir_name", "session_id_of",
            "parse_time", "Head", "head_of", "parse_line", "head", "migrated",
            "branch", "conversation", "request_api", "is_carried", "Mapper"]

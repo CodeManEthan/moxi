@@ -4,9 +4,11 @@
 
 - Pi's root: `source.pi_root` reads config `pi.root`, else
   `PI_CODING_AGENT_SESSION_DIR`, else the `sessionDir` of the `settings.json` in Pi's
-  agent folder, else `<agent dir>/sessions`, a leading `~` placed under the home of the
-  environment read. A settings file that can't be read gives no folder. A project's own
-  Pi settings are not read. Nothing lists from it yet.
+  agent folder, else `<agent dir>/sessions`, each placed as Pi places it: a leading `~`
+  under the home of the environment read, a `file://` URL as its path and, on Windows, a
+  Git Bash or WSL drive path as the drive's. A settings file that can't be read gives no
+  folder; one with a byte-order mark is read past it. A project's own Pi settings are not
+  read. Nothing lists from it yet.
 - Pi's header: `source.pi_header` reads a Pi file's session id, working directory, start
   and fork parent from its line 1, its format version in `extra`; a head that can't be
   read gives the harness and ids alone.
@@ -14,9 +16,10 @@
 - The api's `pi` is Pi's session-file reader (`moxi_sessions.pi`), one of interface 8's
   names; it reads a file it is handed and lists nothing.
 - The transcript-read guard has a Pi row: Pi's `read`, `grep`, `find` and `ls` by their
-  path and `bash` and `powershell` by their commands. It takes effect when turns' guard
-  table lists Pi; until then the guard declares only the harnesses turns lists, and
-  loads with no problem.
+  path, read as Pi reads it (a leading `@` dropped, a `file://` URL as its path and, on
+  Windows, `/c/...` as `C:\...`), and `bash` and `powershell` by their commands. It takes
+  effect when turns' guard table lists Pi; until then the guard declares only the
+  harnesses turns lists, and loads with no problem.
 - On Windows the transcript-read guard refuses what it refuses elsewhere. It read only
   POSIX paths, so a Windows path (`C:\...`) never matched a root and nothing was refused.
   There a path is absolute when it names a drive or a share, either separator divides it,

@@ -142,14 +142,19 @@ working directory, the start and, for a fork, the parent session's id from line 
 Pi's root (`source.pi_root`) is, in this order: sessions' `pi.root` setting;
 `PI_CODING_AGENT_SESSION_DIR` when it is set and not empty; the `sessionDir` key of the
 `settings.json` in Pi's agent folder (`PI_CODING_AGENT_DIR`, else `~/.pi/agent`) when it
-is a non-empty string; else `<agent dir>/sessions`. A leading `~` is placed under the
-home of the environment read. A settings file that is missing, can't be read or isn't a
-JSON object gives no folder, and the rule goes on.
+is a non-empty string; else `<agent dir>/sessions`. The variable and `sessionDir` are
+placed as Pi places them: a leading `~` under the home of the environment read (on
+Windows `USERPROFILE`), a `file://` URL as its path and, on Windows, a Git Bash or WSL
+drive path (`/c/...`, `/mnt/c/...`) as `C:\...`. A settings file that is missing, can't be
+read or isn't a JSON object gives no folder, and the rule goes on; one that starts with a
+byte-order mark is read past it, as Pi reads it.
 
 - A session folder set in a project's `<cwd>/.pi/settings.json` (Pi merges it over the
   agent folder's, the project's winning) is out of sessions' reach, as one set with Pi's
   session-dir flag is: sessions reads only the agent folder's settings. Such files are
-  read by path, or by setting `pi.root` to that folder.
+  read by path, or by setting `pi.root` to that folder. A relative `sessionDir` is the
+  same: Pi places it under each run's working directory, while sessions places it under
+  the working directory of the process reading.
 - The root is one folder. After a session folder is set, the files Pi wrote before in the
   other layout (under `<agent dir>/sessions/--<cwd>--/`) stay where they were, and are
   found only through `pi.root` or by path. Pi itself lists only the one folder too.
