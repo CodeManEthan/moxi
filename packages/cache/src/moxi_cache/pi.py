@@ -36,7 +36,7 @@ request that names one, at or before the clock request, the shorter when a reque
 wrote both; a request that only read the cache names none, and the read goes on past it
 within the same byte limit. With no tiered request it is five minutes, Pi's default
 (`ttl_source` `default`): a clock never counts an hour without a request that wrote one.
-cache can't see the session's environment, so `PI_CACHE_RETENTION` itself is never read.
+cache can't see the session's environment, so Pi's retention setting itself is never read.
 
 **The next pair.** Pi writes a `model_change` entry when the session's model changes. One
 newer than the last request that names another provider or model reads `cold`, code
@@ -72,7 +72,7 @@ HARNESS = "pi"
 API = "anthropic-messages"
 PROVIDER = "anthropic"
 
-#: Pi's default cache lifetime, with `PI_CACHE_RETENTION` unset: five minutes.
+#: Pi's default cache lifetime, with its long retention not asked for: five minutes.
 DEFAULT_TTL_S = 300
 
 #: Where a Pi read's lifetime came from when no request read named a tier.
