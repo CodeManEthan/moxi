@@ -1770,6 +1770,34 @@ def test_home_never_moves_when_the_install_choices_line_comes_or_stays_away(
             "document.querySelector('#moxi-pages').getBoundingClientRect().bottom")
 
 
+#: Resolves once the client has taken the push stream's first `ui.modules` value: a
+#: subscriber added after the client's own hears each value after it.
+_MODULES_TAKEN = """() => import("/m/ui/client.js").then((client) => new Promise((done) => {
+  const stop = client.subscribe("ui", "modules", () => { stop(); done(true); });
+}))"""
+
+
+def test_a_page_open_reads_the_install_choices_once(ui_shells, ui_contexts, asked_site):
+    shell = ui_shells(site=[asked_site])
+    page = ui_contexts(shell).pages[0]
+    reads = _Holder()
+    sent = []
+    page.route(f"**{_REVIEW}", reads)
+    page.on("request", lambda request: sent.append(request.url)
+            if request.url.endswith(_REVIEW) else None)
+    with page.expect_request(lambda request: request.url.endswith(_REVIEW)):
+        page.goto("/m/ui/")
+    # The push stream's modules value, the one the page has just read, comes while the
+    # read is out and starts no second read.
+    page.evaluate(_MODULES_TAKEN)
+    page.wait_for_function(_TWO_FRAMES)
+    with page.expect_response(lambda answer: answer.url.endswith(_REVIEW)):
+        reads.release()
+    expect(page.locator("#moxi-panel > moxi-ui-page moxi-ui-home")).to_be_attached()
+    page.wait_for_function(_TWO_FRAMES)
+    assert len(sent) == 1, sent
+
+
 def test_a_page_opened_from_the_shell_while_the_review_is_out_waits_for_the_line(
         ui_shells, ui_contexts, asked_site):
     shell = ui_shells(site=[asked_site])

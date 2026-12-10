@@ -19,6 +19,14 @@
   the fraction the strip asked for, which could leave under a pixel of the tab out of
   sight. The strip now scrolls to a whole pixel, rounded up to show a tab's end and down
   to show its start.
+- The shell's line of install choices to review costs a page open a quarter of what it
+  did, so the page waiting on it draws sooner on a busy machine. Opening a page read the
+  review twice, because the push stream's first modules value, the same as the one just
+  read, started a second read; a value the same as the one held no longer does. The
+  review also reads every module with install questions in one `moxi config` process, not
+  one each, side by side, and starts no other: a module whose read hangs or fails costs
+  only its own choices, the others' still show, and the review ends at the one read's
+  limit, even with every module hanging.
 - Settings reads the listed modules' sections four at a time, not two, so the full list
   is read about a fifth sooner on Windows, where each read's `moxi config` process is
   slow to start, and about a quarter sooner on Linux. The install review reads them the
