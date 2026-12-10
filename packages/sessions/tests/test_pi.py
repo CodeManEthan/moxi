@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 
 import pytest
-from moxi import paths as core_paths
 from moxi_dev.testing import toml_string
 
 from conftest import write_config
@@ -484,7 +483,7 @@ def pi_settings(agent_dir: Path, text: str) -> None:
 
 
 def test_the_root_is_the_agent_dirs_sessions_by_default(monkeypatch, tmp_path):
-    monkeypatch.setattr(core_paths, "_WINDOWS", False)
+    monkeypatch.setattr("moxi.paths._WINDOWS", False)
     assert pi_root({"HOME": "/home/you"}) == Path("/home/you/.pi/agent/sessions")
     agent = tmp_path / "agent"
     assert pi_root({"HOME": "/home/you", "PI_CODING_AGENT_DIR": str(agent)}) == \
@@ -495,7 +494,7 @@ def test_the_root_is_the_agent_dirs_sessions_by_default(monkeypatch, tmp_path):
 
 def test_the_variable_wins_over_pis_settings_and_an_empty_one_reads_as_unset(
         monkeypatch, tmp_path):
-    monkeypatch.setattr(core_paths, "_WINDOWS", False)
+    monkeypatch.setattr("moxi.paths._WINDOWS", False)
     agent = tmp_path / "agent"
     pi_settings(agent, json.dumps({"sessionDir": str(tmp_path / "from-settings")}))
     env = {"HOME": "/home/you", "PI_CODING_AGENT_DIR": str(agent)}
@@ -508,7 +507,7 @@ def test_the_variable_wins_over_pis_settings_and_an_empty_one_reads_as_unset(
 
 
 def test_a_session_dir_in_pis_settings_wins_over_the_default(monkeypatch, tmp_path):
-    monkeypatch.setattr(core_paths, "_WINDOWS", False)
+    monkeypatch.setattr("moxi.paths._WINDOWS", False)
     agent = tmp_path / "agent"
     env = {"HOME": "/home/you", "PI_CODING_AGENT_DIR": str(agent)}
     pi_settings(agent, json.dumps({"theme": "dark", "sessionDir": "/srv/pi"}))
@@ -525,7 +524,7 @@ def test_a_session_dir_in_pis_settings_wins_over_the_default(monkeypatch, tmp_pa
     json.dumps({"sessionDir": ["/srv/pi"]}), json.dumps({"other": "/srv/pi"}),
 ])
 def test_a_bad_settings_file_falls_through_to_the_default(monkeypatch, tmp_path, text):
-    monkeypatch.setattr(core_paths, "_WINDOWS", False)
+    monkeypatch.setattr("moxi.paths._WINDOWS", False)
     agent = tmp_path / "agent"
     pi_settings(agent, text)
     assert pi_root({"HOME": "/home/you", "PI_CODING_AGENT_DIR": str(agent)}) == \
@@ -533,7 +532,7 @@ def test_a_bad_settings_file_falls_through_to_the_default(monkeypatch, tmp_path,
 
 
 def test_a_missing_or_unreadable_settings_file_falls_through(monkeypatch, tmp_path):
-    monkeypatch.setattr(core_paths, "_WINDOWS", False)
+    monkeypatch.setattr("moxi.paths._WINDOWS", False)
     agent = tmp_path / "agent"
     env = {"HOME": "/home/you", "PI_CODING_AGENT_DIR": str(agent)}
     assert pi_root(env) == agent / "sessions"
@@ -546,7 +545,7 @@ def test_a_missing_or_unreadable_settings_file_falls_through(monkeypatch, tmp_pa
 
 
 def test_a_projects_own_pi_settings_are_not_read(monkeypatch, tmp_path):
-    monkeypatch.setattr(core_paths, "_WINDOWS", False)
+    monkeypatch.setattr("moxi.paths._WINDOWS", False)
     project = tmp_path / "project"
     pi_settings(project / ".pi", json.dumps({"sessionDir": str(tmp_path / "project-set")}))
     monkeypatch.chdir(project)
@@ -568,7 +567,7 @@ def test_the_configured_root_wins_over_the_variable(own_config, monkeypatch, tmp
 
 
 def test_the_root_on_windows(monkeypatch, tmp_path):
-    monkeypatch.setattr(core_paths, "_WINDOWS", True)
+    monkeypatch.setattr("moxi.paths._WINDOWS", True)
     profile = r"C:\Users\you"
     env = {"HOME": "/home/wrong", "USERPROFILE": profile}
     assert pi_root(env) == Path(profile + "/.pi/agent") / "sessions"

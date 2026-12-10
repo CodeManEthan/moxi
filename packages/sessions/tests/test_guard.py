@@ -258,7 +258,7 @@ def test_pis_read_under_any_root_is_refused_and_elsewhere_runs(home):
 
 
 @pytest.mark.parametrize("tool", ["grep", "find", "ls"])
-def test_pis_grep_find_and_ls_are_judged_by_path_or_working_directory(home, tool):
+def test_pis_grep_find_and_ls_are_judged_by_path_or_work_dir(home, tool):
     project = str(home / ".claude/projects/-work-project")
     tool_input = {"pattern": "x"} if tool != "ls" else {}
     assert pi_refusal(tool, {**tool_input, "path": project}, home) is not None
