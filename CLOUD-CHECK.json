@@ -1,0 +1,35 @@
+{
+ "tip": "97d9ba04fdc3deed1f150475f3b04ebe3d5859bb",
+ "base": "34c127d11e21bc48be7430b35b1f746ea12c302b",
+ "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 34c127d11e21bc48be7430b35b1f746ea12c302b ; MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 34c127d11e21bc48be7430b35b1f746ea12c302b --package statusline",
+ "exit": 1,
+ "packages": {
+  "moxi": "failed",
+  "turns": "passed",
+  "moxi-dev": "passed",
+  "statusline": "passed"
+ },
+ "failed_ids": [],
+ "flaky": [
+  "packages/turns/tests/test_claude_host.py::test_the_run_ends_an_hour_after_its_last_turn_whatever_it_holds"
+ ],
+ "environment_failures": [
+  {
+   "id": "packages/moxi/tests/test_units_systemd.py::test_systemd_analyze_verifies_every_generated_file",
+   "kind": "no-ipv6",
+   "why": "systemd-analyze refuses moxi-demo-relay-1.socket: 'Binding to IPv6 address not available since kernel does not support IPv6' (plus no system bus)",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/moxi/tests/test_units_systemd.py::test_systemd_analyze_reads_the_path_line",
+   "kind": "no-system-bus",
+   "why": "only stderr is 'Failed to connect to system bus: No such file or directory' from systemd-analyze; exit 0",
+   "rerun": "failed"
+  }
+ ],
+ "failure_text": {
+  "packages/turns/tests/test_claude_host.py::test_the_run_ends_an_hour_after_its_last_turn_whatever_it_holds": "_ ERROR at teardown of test_the_run_ends_an_hour_after_its_last_turn_whatever_it_holds _\n[gw1] linux -- Python 3.12.13 /home/user/moxi/.moxi-dev/env-3.12/bin/python\nthe test fence refused, outside the test's call:\n  os.remove /var/tmp/mx-ej92oo/l/n/mt4doadpg8/rt/turns/v2/claude-0ff8acd9eafa/run-1.in: outside the test's tmp"
+ },
+ "duration_s": 826,
+ "notes": "git 2.43.0 (git-core PPA blocked by proxy; no failure traced to repo fallback, repo not in scope). Browser tests ran (Chromium 1243 symlinked as 1248; turns 65 + statusline 6 browser tests also pass alone). Run 1 exit 1 (moxi: 2 env-only systemd failures; turns: 1 teardown fence error, passed alone); run 2 (statusline) exit 0."
+}
