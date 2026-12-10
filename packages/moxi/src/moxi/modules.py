@@ -81,7 +81,8 @@ A hook may import this module and call `available`, `announced` and `load`: neit
 nor the import load `importlib.metadata`, `dataclasses`, `inspect`, `typing`, `zipfile` or
 `json` (beyond what the announcement's own package imports). So the record types are plain
 frozen classes, not dataclasses, and `importlib.metadata` is imported only inside the
-functions off that path.
+functions off that path. The patterns that check an announcement's names compile on their
+first match, not at import, so a hook that loads an absent module compiles none of them.
 """
 
 from __future__ import annotations
@@ -145,24 +146,40 @@ KNOWN: Mapping[str, object] = MappingProxyType({
 _FIELD = {name: name.lower() for name in KNOWN}
 _FIELD["API"] = "api_name"
 
-_DOTTED = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*")
-_TARGET = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*:[A-Za-z_]\w*")
-_GROUP = re.compile(r"moxi\.[a-z0-9]+(\.[a-z0-9_]+)?")
+
+class _Deferred:
+    """A pattern compiled on its first `fullmatch`, not when the module is imported."""
+
+    __slots__ = ("_compiled", "pattern")
+
+    def __init__(self, pattern: str):
+        self.pattern = pattern
+        self._compiled: re.Pattern | None = None
+
+    def fullmatch(self, text: str) -> re.Match | None:
+        if self._compiled is None:
+            self._compiled = re.compile(self.pattern)
+        return self._compiled.fullmatch(text)
+
+
+_DOTTED = _Deferred(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*")
+_TARGET = _Deferred(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*:[A-Za-z_]\w*")
+_GROUP = _Deferred(r"moxi\.[a-z0-9]+(\.[a-z0-9_]+)?")
 #: A daemon, timer or command name: lower-case words joined by single hyphens.
-_UNIT_NAME = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
+_UNIT_NAME = _Deferred(r"[a-z0-9]+(-[a-z0-9]+)*")
 #: A store's name: lower-case words joined by single hyphens or underscores.
-_STORE_NAME = re.compile(r"[a-z0-9]+([-_][a-z0-9]+)*")
+_STORE_NAME = _Deferred(r"[a-z0-9]+([-_][a-z0-9]+)*")
 #: A settings key, dotted for a key inside a table.
-_KEY = re.compile(r"[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*")
+_KEY = _Deferred(r"[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*")
 #: A table's name in `CONFIG_TABLES`: a lower-case word, `_` joining more.
-_TABLE_NAME = re.compile(r"[a-z][a-z0-9]*(_[a-z0-9]+)*")
-_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_SIZE = re.compile(r"[0-9]+[KMG]?")
-_AGE = re.compile(r"[0-9]+d")
-_EVERY = re.compile(r"([0-9]+)([mh])")
-_AT = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
+_TABLE_NAME = _Deferred(r"[a-z][a-z0-9]*(_[a-z0-9]+)*")
+_ENV_NAME = _Deferred(r"[A-Za-z_][A-Za-z0-9_]*")
+_SIZE = _Deferred(r"[0-9]+[KMG]?")
+_AGE = _Deferred(r"[0-9]+d")
+_EVERY = _Deferred(r"([0-9]+)([mh])")
+_AT = _Deferred(r"([01][0-9]|2[0-3]):[0-5][0-9]")
 #: A daemon's `slice`: one of Moxi's slices, `moxi-<group>.slice`.
-_SLICE = re.compile(r"moxi-[a-z0-9]+\.slice")
+_SLICE = _Deferred(r"moxi-[a-z0-9]+\.slice")
 
 _PLATFORMS = ("linux", "darwin", "win32")
 _DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
@@ -995,7 +1012,7 @@ def _summary(value, name):
     return value
 
 
-def _pattern(pattern: re.Pattern | None, what: str):
+def _pattern(pattern: _Deferred | None, what: str):
     def check(value, name):
         if value is None:
             return None
