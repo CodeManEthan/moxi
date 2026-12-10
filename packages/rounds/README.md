@@ -2129,10 +2129,13 @@ are backed up and pushed with them.
 <dir>/<slug>/*.md            reports, written by checkers; rounds reads their data block
 ```
 
-A log is only appended to. The generated files are written again whole after every
-write to their log, so an edit to one is lost; keep your own notes on a round in another
-file of its folder. A folder of the rounds folder that holds a `round.jsonl` is a round,
-however it got there: one that arrived by git is listed as soon as it is there.
+A log is only appended to. Its lock is released before the generated files are written
+again whole under their own render locks, and the verb waits for its render before it
+returns. A failed render leaves the append in the log; the warning says that the next
+write rebuilds the files. An edit to a generated file is therefore lost; keep your own
+notes on a round in another file of its folder. A folder of the rounds folder that holds
+a `round.jsonl` is a round, however it got there: one that arrived by git is listed as
+soon as it is there.
 
 A rounds folder belongs to one project. Two projects whose folders are one folder, once
 every link on the way is followed, are both refused until one is given a folder of its
@@ -2147,10 +2150,11 @@ directories):
 - `index.db` in its data directory, a cache of what the logs say so that a listing need
   not read every log. Deleting it loses nothing: `moxi rounds list` builds it again from
   the logs.
-- Lock files in its state directory, `locks/projects/<key>.lock` for a project's log and
-  `locks/rounds/<key>/<slug>.lock` for a round's, and `locks/sweep.lock` for the sweep.
-  They hold nothing but the pid of the process writing, and are never in a rounds
-  folder, so none is backed up or pushed.
+- Lock files in its state directory, `locks/projects/<key>.lock` for a project's log,
+  `locks/rounds/<key>/<slug>.lock` for a round's, matching locks under
+  `locks/project-renders` and `locks/round-renders` for their generated files, and
+  `locks/sweep.lock` for the sweep. They hold nothing but the pid of the process writing,
+  and are never in a rounds folder, so none is backed up or pushed.
 - `sweep.jsonl` in its state directory: a line for each folder the sweep of leftover
   folders removed and each trash entry it, a finish or a drop moved or deleted, kept to
   about a megabyte and one older file. It is this machine's alone, and `sweep.started`

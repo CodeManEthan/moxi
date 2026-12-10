@@ -15,9 +15,9 @@ agents to read beside the logs.
     <rounds folder>/questions.md           the questions on the project's own list
 
 Each file is written whole, in one step, after every write to the log it is made from
-(`on_append`, one of the write path's after-append callbacks): the note, and once the
-round has ended its numbers, after a write to its round, the two project files after a
-write to the project's log. Nothing reads one back.
+(`on_append`, after the append lock is released): the note, and once the round has
+ended its numbers, after a write to its round, the two project files after a write to
+the project's log. Nothing reads one back.
 
 A file is made from its logs alone, and a note also from its project's lead as the
 projects record names it then, so a hand edit is lost at the next write, and the same
@@ -57,7 +57,7 @@ from . import questions as asked
 from . import answering, closing, folders, leads, log, ruling, showing
 from . import numbers as counted
 from . import state as states
-from .errors import RoundsError, UnfencedTest
+from .errors import NoLog, RoundsError, UnfencedTest
 
 #: The names of the four files.
 NOTE_FILE = "round-note.md"
@@ -87,41 +87,78 @@ class Part:
 
 # -- the write path's callback -----------------------------------------------------------
 
-def on_append(written) -> None:
-    """Write the generated files of the logs a write just touched. Called by the write
-    path with its `Written`, the lock still held. It appends to no log.
+def on_append(written, *, wait_s: float | None = None, env=None) -> None:
+    """Write the generated files of the logs a write just touched. Each group reads
+    its logs after taking its render lock. It appends to no log.
 
-    Each file is tried whatever became of the one before it; the first failure is
-    raised once all were tried."""
+    Each file and group is tried whatever became of the one before it; the first
+    failure is raised once all were tried."""
+    # Imported here: the write path imports this module only when it renders.
+    from . import write
+
     where = written.where
     rounds_dir = Path(where.rounds_dir)
     wrote_project = len(written.project_events) > len(written.view.project_events)
-    work: list[Callable[[], None]] = []
+    if wait_s is None:
+        wait_s = write.WAIT_S
+    failed = []
 
     def put(path: Path, text: Callable[[], str]) -> Callable[[], None]:
         # For people and agents to read, so not private as a log is.
         return lambda: files.atomic_write(path, text(), mode=0o644)
 
-    # A note is written only beside its log: a folder with none is not a round of
-    # ours, and a note there may be another tool's.
-    if where.slug is not None and log.exists(log.round_log(rounds_dir / where.slug)):
-        work.append(put(rounds_dir / where.slug / NOTE_FILE, lambda: note(
-            where.project, where.slug, written.round_events, written.project_events,
-            **_project_lead(where.project))))
-        if any(one.get("type") in _ENDINGS for one in written.round_events):
-            work.append(lambda: _put_retro(rounds_dir / where.slug, where.project,
-                                           where.slug, written.round_events))
-    # A round's verb that only read the project's log holds no lock on it, so that
-    # log's files are left for whoever writes it. A project with no log has no files.
-    if (where.slug is None or wrote_project) and written.project_events:
-        work.append(put(rounds_dir / RULINGS_FILE, lambda: rulings(
-            where.project, written.project_events)))
-        work.append(put(rounds_dir / QUESTIONS_FILE, lambda: questions(
-            where.project, written.project_events)))
-    failed = []
-    for step in work:
+    def run(work: Iterable[Callable[[], None]]) -> None:
+        for step in work:
+            try:
+                step()
+            except UnfencedTest:
+                raise
+            except Exception as exc:
+                failed.append(exc)
+
+    if where.slug is not None:
         try:
-            step()
+            with write._render_lock(
+                    write.round_render_lock(where.project, where.slug, env), wait_s):
+                round_log = log.round_log(rounds_dir / where.slug)
+                try:
+                    round_events = log.read_round(round_log)
+                except NoLog:
+                    round_events = None
+                if round_events is not None:
+                    try:
+                        project_events = log.read(where.project_log)
+                    except NoLog:
+                        project_events = []
+                    work = [put(rounds_dir / where.slug / NOTE_FILE, lambda: note(
+                        where.project, where.slug, round_events, project_events,
+                        **_project_lead(where.project)))]
+                    if any(one.get("type") in _ENDINGS for one in round_events):
+                        work.append(lambda: _put_retro(
+                            rounds_dir / where.slug, where.project, where.slug,
+                            round_events))
+                    run(work)
+        except UnfencedTest:
+            raise
+        except Exception as exc:
+            failed.append(exc)
+
+    # A round's verb that only read the project's log leaves its files for whoever
+    # writes that log. A project with no log has no files.
+    if where.slug is None or wrote_project:
+        try:
+            with write._render_lock(write.project_render_lock(where.project, env), wait_s):
+                try:
+                    project_events = log.read(where.project_log)
+                except NoLog:
+                    project_events = []
+                if project_events:
+                    run([
+                        put(rounds_dir / RULINGS_FILE, lambda: rulings(
+                            where.project, project_events)),
+                        put(rounds_dir / QUESTIONS_FILE, lambda: questions(
+                            where.project, project_events)),
+                    ])
         except UnfencedTest:
             raise
         except Exception as exc:

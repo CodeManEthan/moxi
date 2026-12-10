@@ -3,6 +3,8 @@ written whole after every write to the log each is made from."""
 
 from __future__ import annotations
 
+import threading
+
 import pytest
 
 from moxi_rounds import (asking, dropping, log, marking, opening, rendering, ruling, showing,
@@ -554,6 +556,55 @@ def test_every_write_to_a_projects_log_writes_its_two_files_again(rounds):
         seen.append(both)
     # The ruling recorded from the round wrote the round's log too, so its note.
     assert note(rounds).read_text(encoding="utf-8") == from_the_logs(rounds)[0]
+
+
+def test_two_rounds_queue_their_project_renders_and_the_latest_file_wins(
+        rounds, monkeypatch):
+    rendering_first = threading.Event()
+    release_first = threading.Event()
+    second_appended = threading.Event()
+    callbacks = 0
+    callback_lock = threading.Lock()
+    real_rulings = rendering.rulings
+    failed = []
+
+    def held_rulings(*args, **options):
+        if not rendering_first.is_set():
+            rendering_first.set()
+            assert release_first.wait(10)
+        return real_rulings(*args, **options)
+
+    def signal(written):
+        nonlocal callbacks
+        with callback_lock:
+            callbacks += 1
+            if callbacks == 2:
+                second_appended.set()
+
+    def run(target, text, at):
+        try:
+            rule(target, text=text, said="the operator's words", standing=True, at=at)
+        except BaseException as exc:  # surfaced in the test thread
+            failed.append(exc)
+
+    monkeypatch.setattr(rendering, "rulings", held_rulings)
+    monkeypatch.setattr(write, "ON_APPEND", (*write.ON_APPEND, signal))
+    first = threading.Thread(target=run, args=(A, LASTING, T2))
+    second = threading.Thread(target=run, args=(B, NEWER, T3))
+    first.start()
+    assert rendering_first.wait(10)
+    second.start()
+    assert second_appended.wait(10)
+    release_first.set()
+    first.join(10)
+    second.join(10)
+
+    assert not first.is_alive() and not second.is_alive()
+    assert failed == []
+    project_events = log.read(log.project_log(rounds))
+    text = (rounds / rendering.RULINGS_FILE).read_text(encoding="utf-8")
+    assert text == real_rulings("proj-a", project_events)
+    assert LASTING in text and NEWER in text
 
 
 def test_a_write_to_one_log_leaves_the_files_of_the_others_as_they_were(rounds):
