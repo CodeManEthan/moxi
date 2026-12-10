@@ -79,6 +79,13 @@ def test_interface_8_adds_skill_loads_and_their_version():
     assert api.SKILL_LOAD_VERSION == shape.SKILL_LOAD_VERSION == 1
 
 
+def test_interface_8_holds_pis_session_file_reader():
+    import moxi_sessions.pi
+
+    assert "pi" in api.__all__
+    assert api.pi is moxi_sessions.pi
+
+
 LIST_READS = ("sessions_list", "sessions_more", "sessions_newest", "session_dirs",
               "session_opened")
 
@@ -149,7 +156,7 @@ def test_the_schema_holds_the_roots_the_guards_switch_and_escapes_and_the_recent
     assert list(schema.keys) == ["claude.projects", "claude.account_dirs",
                                  "claude.archives", "codex.sessions", "codex.archives",
                                  "opencode.database", "muse.sessions", "grok.sessions",
-                                 "antigravity.sessions",
+                                 "antigravity.sessions", "pi.root",
                                  "archives.answer_wait_s", "guard.transcript_read",
                                  "guard.transcript_read_escapes", "list.recent_s",
                                  "cowork.enabled", "cowork.desktop_dirs"]
@@ -161,7 +168,7 @@ def test_the_schema_holds_the_roots_the_guards_switch_and_escapes_and_the_recent
     key = schema.keys["list.recent_s"]
     assert (key.type, key.default, key.read, key.env) == ("int", 3600, "use", None)
     for name in ("claude.projects", "codex.sessions", "opencode.database", "muse.sessions",
-                 "grok.sessions", "antigravity.sessions"):
+                 "grok.sessions", "antigravity.sessions", "pi.root"):
         key = schema.keys[name]
         assert (key.type, key.default, key.read, key.env) == ("path", "", "use", None)
     key = schema.keys["guard.transcript_read"]

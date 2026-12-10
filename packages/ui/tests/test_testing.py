@@ -5,11 +5,13 @@ tested in."""
 from __future__ import annotations
 
 import base64
+import importlib
 import os
 import re
 import subprocess
 import sys
 import textwrap
+import threading
 import warnings
 from pathlib import Path
 from typing import Any
@@ -1503,3 +1505,101 @@ def test_ui_render_without_ui_shots_runs_the_clipped_text_check_on_the_page(
         document.body.append(box("wrapper", "width: 200px; overflow: hidden", line("text"))); }}""")
     with pytest.raises(AssertionError, match=r"(?s)fixture's page cuts off .*span#text"):
         ui_render(ui_page, module="fixture")
+
+
+def _overrun_item() -> Any:
+    """An item and config enough for the plugin's overrun timer, in an xdist worker."""
+    from types import SimpleNamespace
+
+    plugins = SimpleNamespace(getplugin=lambda name: None)
+    config = SimpleNamespace(workerinput={}, pluginmanager=plugins)
+    return SimpleNamespace(config=config, nodeid="test_x.py::test_slow")
+
+
+def _bound(timeout_s: float, method: str = "thread", *, ignore_debugger: bool = False) -> Any:
+    """pytest-timeout's settings for a bound of `timeout_s` by `method`."""
+    pytest_timeout = importlib.import_module("pytest_timeout")
+
+    return pytest_timeout.Settings(timeout=timeout_s, method=method, func_only=False,
+                                   disable_debugger_detection=ignore_debugger)
+
+
+def test_a_thread_bound_in_a_worker_takes_the_plugins_timer_and_cancels_it():
+    import moxi_ui.testing as kit
+
+    item = _overrun_item()
+    assert kit.pytest_timeout_set_timer(item, _bound(3600)) is True
+    item.cancel_timeout()
+    assert not any(one.name == "moxi_ui.testing test_x.py::test_slow"
+                   for one in threading.enumerate())
+    signal_bound = _bound(3600, "signal")
+    assert kit.pytest_timeout_set_timer(_overrun_item(), signal_bound) is None
+
+def test_a_pytest_timeout_without_its_timer_ending_keeps_the_bound_and_says_so_once(
+        monkeypatch):
+    import moxi_ui.testing as kit
+    pytest_timeout = importlib.import_module("pytest_timeout")
+
+    monkeypatch.setattr(kit, "_said_no_ending", False)
+    monkeypatch.delattr(pytest_timeout, "timeout_timer")
+    settings = _bound(3600)
+    with pytest.warns(UserWarning, match="its own timer keeps the thread bounds") as said:
+        assert kit.pytest_timeout_set_timer(_overrun_item(), settings) is None
+        assert kit.pytest_timeout_set_timer(_overrun_item(), settings) is None
+    assert len(said) == 1
+
+
+def test_a_pytest_timeout_whose_timer_ending_takes_other_arguments_keeps_the_bound(
+        monkeypatch):
+    import moxi_ui.testing as kit
+    pytest_timeout = importlib.import_module("pytest_timeout")
+
+    monkeypatch.setattr(kit, "_said_no_ending", False)
+    monkeypatch.setattr(pytest_timeout, "timeout_timer", lambda item: None)
+    settings = _bound(3600)
+    with pytest.warns(UserWarning, match="has no is_debugging"):
+        assert kit.pytest_timeout_set_timer(_overrun_item(), settings) is None
+
+
+def test_an_overrun_writes_its_stacks_then_hands_the_ending_to_pytest_timeout(capsys):
+    import moxi_ui.testing as kit
+
+    item, ended = _overrun_item(), []
+    settings = _bound(7)
+    kit._overran(item, settings, lambda: False, lambda *args: ended.append(args))
+    assert ended == [(item, settings)]
+    err = capsys.readouterr().err
+    assert "test_x.py::test_slow ran past its 7 s bound" in err
+    assert "+++ end of test_x.py::test_slow's stacks" in err
+
+
+def test_an_overrun_under_a_debugger_writes_nothing_and_ends_nothing(capsys):
+    import moxi_ui.testing as kit
+
+    ended = []
+    settings = _bound(7)
+    kit._overran(_overrun_item(), settings, lambda: True, lambda *args: ended.append(args))
+    assert ended == []
+    assert capsys.readouterr().err == ""
+    ignoring = _bound(7, ignore_debugger=True)
+    kit._overran(_overrun_item(), ignoring, lambda: True, lambda *args: ended.append(args))
+    assert len(ended) == 1
+
+
+def test_an_overrun_whose_hand_over_fails_ends_the_worker_itself(monkeypatch, capsys):
+    import moxi_ui.testing as kit
+
+    class Ended(Exception):
+        pass
+
+    def exit_(code: int) -> None:
+        raise Ended(code)
+
+    def broken(item: Any, settings: Any) -> None:
+        raise RuntimeError("changed internals")
+
+    monkeypatch.setattr(kit.os, "_exit", exit_)
+    settings = _bound(7)
+    with pytest.raises(Ended, match="1"):
+        kit._overran(_overrun_item(), settings, lambda: False, broken)
+    assert "changed internals" in capsys.readouterr().err
