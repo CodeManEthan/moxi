@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The doctor treats a lander process that vanishes during its command-line read as no
+  lander running, including macOS's error for a process that ends during that read.
 - A carry's check runs in the background, in a thread of the lander and a worktree of
   its own (`.queue-carry`), started at the carry's step, so the lander no longer stops
   for the whole check; the rest of that pass is short, so nothing it builds stands on the
