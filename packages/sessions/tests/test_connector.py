@@ -428,6 +428,14 @@ def test_the_real_list_lists_a_pi_session_and_keeps_only_pi(tmp_path, monkeypatc
         "pi-bare", "pi-listed"]
 
 
-def test_both_tools_descriptions_name_pi():
-    assert "Grok Build, Pi)" in tools.LIST_DESCRIPTION
-    assert "Grok Build, Pi)" in reading.READ_DESCRIPTION
+def test_both_tools_descriptions_name_every_harness_their_choices_hold():
+    from moxi.harnesses import built_in
+
+    from moxi_sessions.shape import HARNESSES
+
+    rows = built_in()
+    names = ", ".join(rows[name].display_name for name in HARNESSES)
+    assert tools.LIST_INPUT["properties"]["harness"]["enum"] == list(HARNESSES)
+    assert reading.READ_INPUT["properties"]["harness"]["enum"] == list(HARNESSES)
+    assert f"({names})" in tools.LIST_DESCRIPTION
+    assert f"({names})" in reading.READ_DESCRIPTION

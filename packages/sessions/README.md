@@ -1136,7 +1136,8 @@ or one of its chat sets can't run, every tool refuses `redaction-off` and the
 `sessions redaction` row of `moxi doctor connector` says why.
 
 **`list_sessions`** lists recent sessions, newest change first. Inputs: `harness`
-(`claude`, `codex`, `opencode` or `pi`), `since` (an age such as `7d` or `12h`, or an ISO 8601
+(`claude`, `codex`, `opencode`, `muse`, `grok`, `antigravity` or `pi`), `since` (an age
+such as `7d` or `12h`, or an ISO 8601
 time) and `limit` (1 to 30, default 10). Each row gives `session`, `harness`, `kind`
 (`main`, or `program` for one a program started), `started` and `changed` in UTC, `name`
 and `folder`. `folder` is the last part of the session's folder only, never its full

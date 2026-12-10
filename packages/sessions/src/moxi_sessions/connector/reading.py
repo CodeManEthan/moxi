@@ -128,7 +128,8 @@ _LIMIT_REFUSALS = frozenset({"busy", "timeout"})
 
 READ_DESCRIPTION = (
     "Read part of one agent session's transcript on this machine (Claude Code, Codex, "
-    "OpenCode, Grok Build, Pi): the last turns, or the turns around a time. What the person "
+    "OpenCode, Muse Code, Grok Build, Antigravity, Pi): the last turns, or the turns "
+    "around a time. What the person "
     "typed, the "
     "model's own turns and mail from other agents' sessions show as redacted text; every "
     "other message, tool output included, shows only as its kind and size, and a tool "

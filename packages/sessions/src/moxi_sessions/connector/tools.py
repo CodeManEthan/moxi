@@ -97,8 +97,8 @@ def cut_work_dir(cwd: Any, redact: Callable[..., str]) -> str | None:
 # --- list_sessions ---------------------------------------------------------------------
 
 LIST_DESCRIPTION = (
-    "List recent agent sessions on this machine (Claude Code, Codex, OpenCode, Grok "
-    "Build, Pi), newest "
+    "List recent agent sessions on this machine (Claude Code, Codex, OpenCode, Muse "
+    "Code, Grok Build, Antigravity, Pi), newest "
     "change first: each session's id, harness, kind (main, or program for one a program "
     "started), start, last change, name and the last part of its folder. Use "
     "read_session to read one. A root in unlisted could not be listed whole, so its "

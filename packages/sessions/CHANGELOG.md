@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Both connector tools' descriptions name every harness sessions reads, Muse Code and
+  Antigravity with the rest, and the README's `list_sessions` harness choices list all
+  seven.
 - A Pi session filed outside the folder Pi looks in for an id, such as one found only
   under `pi.root`, resumes by its file, `pi --session <file>`, as Pi's own resume line
   gives it; `pi --session <id>` alone answered that no session was found.
