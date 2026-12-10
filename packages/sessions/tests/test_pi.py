@@ -301,6 +301,122 @@ def test_a_mapper_handed_the_head_marks_carried_lines_past_line_1(tmp_path):
     assert cost([r for r in out if pi.is_carried(r)]) == pytest.approx(PARENT_COST)
 
 
+def numbered_lines(path):
+    """A file's lines, each with its line number and byte offset."""
+    out = []
+    offset = 0
+    with open(path, "rb") as fh:
+        for number, line in enumerate(fh, start=1):
+            out.append((number, offset, line.rstrip(b"\n")))
+            offset += len(line)
+    return out
+
+
+def resumed(file, first_line, **how):
+    """A file's lines from `first_line` on through one mapper made with `how`."""
+    mapper = pi.Mapper(session_id=pi.session_id_of(file), **how)
+    out = []
+    for number, offset, line in numbered_lines(file):
+        if number >= first_line:
+            out.extend(mapper.feed(line, line=number, offset=offset))
+    return out + mapper.finish()
+
+
+def first_own_line(session):
+    """The line of a fork's first entry written at or after its header's time."""
+    with open(session.path, "rb") as fh:
+        found = pi.head(fh)
+    for number, _, line in numbered_lines(session.path)[1:]:
+        stamp = pi.parse_time(json.loads(line).get("timestamp"))
+        if stamp is not None and stamp >= found.started:
+            return number
+    raise AssertionError("no entry of the fork's own")
+
+
+def fork_markers(records):
+    return [n for n, r in enumerate(records) if isinstance(r, Marker) and r.marker == "fork"]
+
+
+def test_a_mapper_given_the_path_reads_the_head_for_lines_past_line_1(tmp_path):
+    _, child = research_pair(tmp_path)
+    out = resumed(child.path, 5, path=child.path)
+    assert cost([r for r in out if pi.is_carried(r)]) == pytest.approx(PARENT_COST)
+    own = [r for r in out if not pi.is_carried(r) and not isinstance(r, Marker)]
+    assert {r.at["line"] for r in own} == {first_own_line(child), first_own_line(child) + 1}
+    assert all(pi.is_carried(r) for r in out if r.at["line"] < first_own_line(child))
+    assert cost(own) == pytest.approx(FORK_OWN_COST)
+
+
+def test_a_read_resumed_past_the_copy_shows_no_fork_marker(tmp_path):
+    _, child = research_pair(tmp_path)
+    out = resumed(child.path, first_own_line(child), path=str(child.path))
+    assert out and fork_markers(out) == []
+    assert not any(pi.is_carried(r) for r in out)
+    assert cost(out) == pytest.approx(FORK_OWN_COST)
+
+
+def test_a_read_that_starts_inside_the_copy_shows_one_fork_marker(tmp_path):
+    _, child = research_pair(tmp_path)
+    own = first_own_line(child)
+    out = resumed(child.path, own - 2, path=child.path)
+    [at] = fork_markers(out)
+    assert out[at].parent == "parent1"
+    assert all(pi.is_carried(r) for r in out[:at])
+    assert out[at + 1].at["line"] == own and not pi.is_carried(out[at + 1])
+
+
+def test_a_fork_of_a_fork_shows_one_marker_before_its_own_entries(tmp_path):
+    _, child = research_pair(tmp_path)
+    grandchild = fork(child, session_id="fork2", at=1796867700.0)
+    grandchild.user("Again.")
+    grandchild.assistant("Again.", usage=pi_usage(cost_total=0.0002))
+    grandchild.write()
+    records = mapped(grandchild.path)
+    [at] = fork_markers(records)
+    assert records[at].parent == "fork1"
+    assert records[at + 1].at["line"] == first_own_line(grandchild)
+    assert isinstance(records[at + 1], Message) and records[at + 1].text == "Again."
+    assert all(pi.is_carried(r) for r in records[1:at])
+    assert not any(pi.is_carried(r) for r in records[at:])
+
+
+def test_a_mapper_given_a_missing_path_reads_on_without_a_head(tmp_path):
+    _, child = research_pair(tmp_path)
+    mapper = pi.Mapper(session_id="fork1", path=tmp_path / "gone.jsonl")
+    out = []
+    for number, offset, line in numbered_lines(child.path)[1:]:
+        out.extend(mapper.feed(line, line=number, offset=offset))
+    assert mapper.head.unreadable == pi.NO_HEADER
+    assert len(requests(out)) == 3
+    assert not any(pi.is_carried(r) for r in out) and fork_markers(out) == []
+
+
+def test_a_session_that_is_no_fork_read_from_its_path_has_no_marker(tmp_path):
+    parent, _ = research_pair(tmp_path)
+    out = resumed(parent.path, 3, path=parent.path)
+    assert len(requests(out)) == 2
+    assert not any(pi.is_carried(r) for r in out) and fork_markers(out) == []
+
+
+def test_an_entry_without_a_time_in_the_copy_does_not_move_the_fork_marker(tmp_path):
+    parent = PiSession(tmp_path, session_id="parent2")
+    parent.user("One.")
+    parent.assistant("Two.")
+    parent.user("Three.")
+    parent.assistant("Four.")
+    parent.write()
+    child = fork(parent, session_id="fork3", at=parent.clock + 60)
+    del child.entries[1]["timestamp"]
+    child.entries[2]["timestamp"] = "not a time"
+    child.user("Own.")
+    child.write()
+    records = mapped(child.path)
+    [at] = fork_markers(records)
+    assert isinstance(records[at + 1], Message) and records[at + 1].text == "Own."
+    assert records[at + 1].at["line"] == first_own_line(child)
+    assert {r.at["line"] for r in records[1:at] if not pi.is_carried(r)} == {3, 4}
+
+
 # --- names and the listing --------------------------------------------------------------------
 
 @pytest.mark.parametrize(("cwd", "cwd_dir"), [
