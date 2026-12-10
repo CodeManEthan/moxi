@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The harness table ships a row for Pi (`pi`, display name Pi): program `pi`, its own
+  folder `~/.pi/agent` moved by `PI_CODING_AGENT_DIR`, and tool marks `PI_CODING_AGENT`,
+  `PI_SESSION_ID` and `PI_SESSION_FILE`. The agent test names a run under Pi, the
+  terminal record keeps `PI_CODING_AGENT_DIR` as it keeps the other harness homes, and a
+  person's `harnesses` row may widen Pi's as it does any shipped row's.
 - The POSIX IPC client keeps its socket non-blocking after it connects. A timed call
   whose request fills the socket's write buffer now times out on macOS instead of
   hanging; untimed reads and writes wait for the socket to become ready.
