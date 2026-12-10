@@ -14,6 +14,8 @@
   for is let go at the session's prompt bound. A Claude request to either path is
   answered 400. `moxi doctor turns` has Pi rows. A prompt typed in Pi, or passed to
   `pi -p`, has the origin `composer`, so it counts as yours, as on Claude Code and Codex.
+  Where Python has no Unix socket server (Windows), Pi's endpoint refuses at its start,
+  naming the socket it could not listen on, and Pi runs on without turns.
 - turns ships its Pi extension, `pi-extension/moxi-turns.ts`, experimental until a real
   Pi run confirms it: one TypeScript file Pi loads with no build step, which spawns the
   endpoint (`MOXI_TURNS_ENDPOINT`, else `moxi-turns-pi.json` beside it) and runs every
