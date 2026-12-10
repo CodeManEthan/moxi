@@ -24,6 +24,19 @@
 - `moxi_turns.mcp_server_names(harness, cwd=, env=)` answers each MCP server name a launch
   of that harness registers through the launch additions, with the module that adds it.
 - Pi becomes a harness turns drives, experimental until a real Pi run confirms it.
+- turns' guards cover Pi. `moxi_turns.guards.HARNESSES` lists `pi`, so a guard may name
+  Pi's tools in `calls.pi` (Pi has no ask step, so an ask-step guard naming a Pi pattern
+  is refused). The removal guard covers Pi's `bash` and `powershell` by `command`, with
+  the reason for a harness nobody watches, and the tool-list and run-limit guards cover
+  every Pi call, so each call a `codemode` script makes is judged and counted as its own.
+  `touched_files` reads Pi's `write` and `edit`. `tool_map("pi")` is live: `read` admits
+  `read`, `search` `grep`, `find` and `ls`, `edit` `write` and `edit` inside the starting
+  folder with each path read as Pi reads it, every list `tool_search`, a new `codemode`
+  entry Pi's `codemode` (whose scripts can also make model calls no guard sees), and only
+  a command entry reaches Pi's `bash`. `run_limit_covers("pi")` is true and the run
+  limit marks Pi sessions. `/api/shells` takes `harness=pi` (it answers no shells), and
+  the page names Pi among the sessions started by hand that don't show.
+- Pi becomes a harness turns drives.
   `moxi-turns-endpoint --harness pi` (with `--headless` for a session nobody attends)
   runs Pi's endpoint half, which speaks the Claude runner's leg (version 6, unchanged)
   to a Pi extension: submits tied at the run's start by their delivery, steers, held
@@ -37,8 +50,7 @@
   `pi -p`, has the origin `composer`, so it counts as yours, as on Claude Code and Codex.
   Where Python has no Unix socket server (Windows), Pi's endpoint refuses at its start,
   naming the socket it could not listen on, and Pi runs on without turns.
-- turns ships its Pi extension, `pi-extension/moxi-turns.ts`, experimental until a real
-  Pi run confirms it: one TypeScript file Pi loads with no build step, which spawns the
+- turns ships its Pi extension, `pi-extension/moxi-turns.ts`: one TypeScript file Pi loads with no build step, which spawns the
   endpoint (`MOXI_TURNS_ENDPOINT`, else `moxi-turns-pi.json` beside it) and runs every
   part of the leg from inside Pi, one endpoint per process. It places the prompt's hold
   after Pi wrote the session's file and sends the child's report as the first steer,

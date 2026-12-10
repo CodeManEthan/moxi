@@ -10,10 +10,9 @@ itself does on any error.
 
 The guard declares the rows of `readguard.CALLS` whose harness turns' guard table
 (`moxi_turns.guards.HARNESSES`) lists when this module is imported, since turns' loader
-refuses a guard that names a harness it doesn't know. A row turns' table doesn't list
-(Pi's, while turns doesn't list Pi) is left out of the declaration, so it isn't judged,
-and comes on by itself once turns lists its harness; `readguard.decide` judges by every
-row.
+refuses a guard that names a harness it doesn't know. A row whose harness turns' table
+doesn't list is left out of the declaration, so it isn't judged, and comes on by itself
+once turns lists its harness; `readguard.decide` judges by every row.
 
 turns is reached through `moxi.modules.load`, since sessions installs it only as an extra;
 turns' loader is the only importer of this module, so turns is there when it runs.

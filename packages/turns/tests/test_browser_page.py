@@ -32,7 +32,7 @@ SID2 = "bbbbbbbb-2222-4222-8222-222222222222"
 SID3 = "cccccccc-3333-4333-8333-333333333333"
 SID4 = "eeeeeeee-5555-4555-8555-555555555555"
 #: The reach line for `start` with launcher left out.
-START_SMALL = ("Interactive Claude Code sessions show here from their start. Codex and OpenCode "
+START_SMALL = ("Interactive Claude Code sessions show here from their start. Codex, OpenCode and Pi "
                "sessions started by hand don't.")
 
 
@@ -358,7 +358,7 @@ def test_the_reach_line_asks_for_the_install_then_reads_start_with_no_reload(
     reach = root.locator('[data-part="foot"] [data-line="reach"]')
     expect(reach).to_have_text(re.compile(
         r"^Interactive Claude Code sessions can't show here yet: run moxi install turns ?Copy\. "
-        r"Codex and OpenCode sessions started by hand don't\.$"))
+        r"Codex, OpenCode and Pi sessions started by hand don't\.$"))
     expect(reach.locator("code")).to_have_text("moxi install turns")
     copy = reach.locator('[data-action="copy-command"]')
     copy.click()
