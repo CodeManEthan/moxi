@@ -41,6 +41,18 @@ own lander, which finds the lock free. So while a member waits, a lander
 runs, or the next command that reads the queue starts one.
 
 Each pass of its loop is `step`, run every `POLL_S` while it holds the lock.
+
+**A carry's check** runs in a thread of the lander, beside its passes
+(`batching._Pass.start_carry`), in the carry worktree `batching.CARRY_PLACE`, its tag in that
+worktree's git folder; each pass reads its end first. When the lander ends while the
+check runs (a crash, a kill, a restart), the thread ends with it. In a transient unit
+systemd ends the check's processes with the unit; started detached, they run on with no
+limit, holding their place in the machine's check line. The next lander's first pass
+finds the `carry check` with no end and no check of its own (`batching._Pass.sweep_carry`):
+it ends every process carrying the tag and says so once in `lander.log`, records
+nothing for the killed run, and the batch is carried again as if it had not been. A
+process it can't end holds that batch's carry, said once, and no check starts until it
+has ended.
 """
 
 from __future__ import annotations

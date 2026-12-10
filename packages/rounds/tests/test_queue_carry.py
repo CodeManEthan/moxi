@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -16,6 +17,8 @@ from pathlib import Path
 
 import psutil
 import pytest
+from moxi import proc
+from moxi_dev.testing import PROC_WAIT_S, wait_for
 from test_queue_batch import (  # noqa: F401 -- fixtures
     OTHER, ROUND, configure, events, fake, lander_pass, queue, ready, repo, through)
 from test_queue_local import VALUES, local_ci, recorded
@@ -1150,6 +1153,91 @@ def test_a_member_that_leaves_while_the_check_runs_ends_it_and_the_batch(
     assert queue().batch(batch.id).why == "a member left"
     assert carry_events() == [] and wait_events() == []
     gate.set()
+
+
+def a_new_lander(fake, gate) -> dict:
+    """The carry's check `fake` started let go and ended, then forgotten as a lander
+    that ended forgets it: its `carry check` start, with no end after it."""
+    (first,) = fake.started
+    gate.set()
+    assert first.wait(fake.GATE_S)
+    gate.clear()
+    batching._CARRYING.clear()
+    batching._KNOWN_TAGS.clear()
+    (started,) = carry_checks()
+    return started
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="Windows ends a run's processes with its job, not by its tag")
+def test_a_check_an_ended_lander_left_running_is_ended_and_the_batch_carried_again(
+        repo, ready, fake, lander_pass):
+    gate = gated(fake)
+    _base, _candidate, _branch, head = moved(repo, ready, lander_pass)
+    lander_pass()
+    started = a_new_lander(fake, gate)
+    place = batching.carry_place_of(settings.load(), "proj-a")
+    tag_file = rebuilding.git_dir(place) / rebuilding.TAG_FILE
+    tag_file.write_text(started["tag"] + "\n", encoding="utf-8")
+    stray = place / "stray.txt"
+    stray.write_text("left by the killed check", encoding="utf-8")
+    left = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"],
+                            env={**os.environ, proc.RUN_TAG_ENV: started["tag"]})
+    try:
+        wait_for(lambda: (proc.process_env(left.pid) or {}).get(proc.RUN_TAG_ENV)
+                 == started["tag"], PROC_WAIT_S, what="the left check's environment")
+
+        said = lander_pass()
+
+        assert left.wait(timeout=PROC_WAIT_S) is not None
+    finally:
+        if left.poll() is None:
+            left.kill()
+            left.wait()
+    assert sum("has no end recorded" in line for line in said) == 1
+    assert carry_events() == [] and wait_events() == []
+    again = carry_checks()
+    assert len(again) == 2 and again[-1]["tag"] != started["tag"]
+    assert again[-1]["onto"] == head
+    assert not stray.exists()
+    assert not fake.started[-1].ended()
+    assert not any("has no end recorded" in line for line in lander_pass())
+    gate.set()
+    assert fake.started[-1].wait(fake.GATE_S)
+    lander_pass()
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert [one["carried"] for one in carry_events()] == [True]
+
+
+def test_a_process_an_ended_landers_check_left_that_cant_be_ended_holds_the_carry(
+        repo, ready, fake, lander_pass, monkeypatch):
+    gate = gated(fake)
+    moved(repo, ready, lander_pass)
+    lander_pass()
+    started = a_new_lander(fake, gate)
+    gate.set()
+    left = [4321]
+    monkeypatch.setattr(rebuilding, "end_tagged",
+                        lambda tag: list(left) if tag == started["tag"] else [])
+    merges: list[str] = []
+    recording(monkeypatch, merges, batching._Pass, "merge_onto", "merge")
+
+    said = lander_pass() + lander_pass()
+
+    assert sum("could not be ended (pid 4321)" in line for line in said) == 1
+    assert merges == [] and len(fake.started) == 1 and len(carry_checks()) == 1
+    assert carry_events() == [] and wait_events() == []
+    assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
+
+    left.clear()
+    said = lander_pass()
+
+    assert sum("has no end recorded" in line for line in said) == 1
+    assert merges == ["merge"] and len(carry_checks()) == 2
+    assert fake.started[-1].wait(fake.GATE_S)
+    lander_pass()
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert wait_events() == []
 
 
 def test_a_background_check_runs_todays_held_run_under_its_tag(fenced, git_repo, tmp_path):

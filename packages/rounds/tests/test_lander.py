@@ -4,6 +4,7 @@ what `moxi rounds queue` and the doctor say."""
 
 from __future__ import annotations
 
+import calendar
 import subprocess
 import sys
 import time
@@ -13,7 +14,7 @@ from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S
 from test_queue_join import ROUND, configure, ready, repo, round_log  # noqa: F401 -- fixtures
 
-from moxi_rounds import doctor, joining, lander, queue_file
+from moxi_rounds import doctor, joining, lander, queue_file, queue_view
 from moxi_rounds.cli import main
 
 REPO = "proj-a"
@@ -206,6 +207,34 @@ def test_queue_resume_lifts_a_pause(repo, configure, capsys, started):
     assert "resumed proj-a's queue, paused for: a run cancelled twice" in (
         capsys.readouterr().out)
     assert queue_file.read(REPO).paused is None
+
+
+def test_the_queue_names_a_carrys_check_in_flight_and_then_the_carry_that_passed():
+    head, merge = "h" * 40, "k" * 40
+    batch = {"event": queue_file.BATCH, "state": queue_file.BUILT, "id": "hhh-1", "n": 1,
+             "main": "b" * 40, "branch": "queue-hhh-1", "candidate": "c" * 40,
+             "members": [{"round": ROUND, "stage": "B1", "tip": "t" * 40}]}
+    read = {"event": queue_file.RUN, "batch": "hhh-1", "kind": "read",
+            "reading": "green", "runs": ["101"]}
+    check = {"event": queue_file.RUN, "batch": "hhh-1", "kind": "carry check",
+             "at": "2026-12-10T05:00:00Z", "onto": head, "commit": merge,
+             "base": "b" * 40, "check_kind": "scoped", "argv": ["check"],
+             "place": "/q/.queue-carry", "tag": "rounds-check-1"}
+    now_s = calendar.timegm((2026, 12, 10, 5, 14, 30, 0, 0, 0))
+
+    said = queue_view.lines(queue_file.fold(REPO, [batch, read, check]),
+                            lander_runs=True, now_s=now_s)
+
+    log = queue_file.queue_dir(REPO) / "carry.log"
+    assert (f"batch hhh-1 on {'b' * 12}: 1 member(s), CI green, carry check at "
+            f"{merge[:12]} onto {head[:12]} running for 14m ({log})") in said
+    carry = {"event": queue_file.RUN, "batch": "hhh-1", "kind": "carry",
+             "carried": True, "onto": head, "commit": merge}
+    said = queue_view.lines(queue_file.fold(REPO, [batch, read, check, carry]),
+                            lander_runs=True, now_s=now_s)
+    assert (f"batch hhh-1 on {'b' * 12}: 1 member(s), CI green, "
+            f"carrying onto {head[:12]}") in said
+    assert not any("carry check at" in line for line in said)
 
 
 def test_queue_without_a_repo_shows_every_queue_project(repo, configure, capsys):

@@ -271,7 +271,8 @@ def ready(repo, configure, capsys, tmp_path):
 @pytest.fixture
 def fake():
     """A `FakeCi`; afterwards every check it started in the background is let go and
-    waited for, and the lander forgets the carry's checks it holds."""
+    waited for, and the lander forgets the carry's checks it holds and the tags it
+    knows."""
     made = FakeCi()
     yield made
     if made.check_gate is not None:
@@ -279,6 +280,8 @@ def fake():
     for started in made.started:
         started.wait(FakeCi.GATE_S)
     batching._CARRYING.clear()
+    batching._KNOWN_TAGS.clear()
+    batching._HELD_TAGS.clear()
 
 
 @pytest.fixture

@@ -155,8 +155,14 @@ start), and the checkout is fast-forwarded to `K`. Each member's landing is its 
 again. A red batch is never carried. A lander killed after the `carry` event lands that
 `K` on the next pass when the target is still at its `onto` and `K` is in git; one
 killed after the fast-forward resumes the member finishes, as it does when `C` is
-already on the target; one killed during the check records nothing, and the next pass
-starts over.
+already on the target. A lander that ends while the check runs leaves its `carry
+check` with no end: under a systemd unit the unit's end ends the check, and started
+detached the check runs on, holding its place in the line. The next lander's first pass,
+with no check of its own, finds that start (`sweep_carry`), ends every process carrying
+its tag and the tag file it left, says so once, records nothing for the killed run and
+counts nothing; the batch's step starts over (a new merge, the carry worktree reset, a
+new check). A process it can't end holds the batch's carry, said once: the batch waits,
+no check starts, and the pass is not short.
 
 **Red** (`red`): a candidate whose CI reads red, or whose `ci.local` failed, has its
 failed jobs rerun once (`ci.local` run again for `local`); green then lands. Still red,
@@ -443,6 +449,11 @@ class _Carrying:
 
 #: The carry's checks running in this process, by the carry worktree's path.
 _CARRYING: dict[str, _Carrying] = {}
+#: The tags of the carry's checks this process started or swept, and of those a
+#: process it could not end holds: a `carry check` with no end whose tag is in neither
+#: was left by a lander that ended.
+_KNOWN_TAGS: set[str] = set()
+_HELD_TAGS: set[str] = set()
 
 
 def carrying(place: Path) -> _Carrying | None:
@@ -506,6 +517,8 @@ class _Pass:
         self.short = False
         self.to_start: _Carrying | None = None
         self.waited: set[str] = set()
+        #: The batches whose carry a process of a check an ended lander left holds.
+        self.carry_held: set[str] = set()
         found = ci.declared(settings, repo)
         self.ci = candidate_ci
         if self.ci is None and found is not None:
@@ -2360,6 +2373,8 @@ class _Pass:
         """One carry of `batch` onto `head`: the merge `K` when nothing but bookkeeping
         meets, the merge goes through and its check passes, else None after the batch has
         been ended or left for the next pass."""
+        if batch.id in self.carry_held:
+            return None
         left = rebuilding.end_leftovers(self.place)
         if left:
             self.say_leftovers(left, "carried")
@@ -2432,7 +2447,10 @@ class _Pass:
         off the carry's `onto` or a member gone ends the check, and the batch's own step
         goes on as today. Otherwise the pass is short."""
         held = carrying(self.carry_place)
-        if held is None or held.handle is None:
+        if held is None:
+            self.sweep_carry()
+            return
+        if held.handle is None:
             return
         batch = queue_file.read(self.repo, self.env).batch(held.batch)
         if batch is None or batch.ended:
@@ -2462,6 +2480,40 @@ class _Pass:
             self.departed(batch)
             return
         self.short = True
+
+    def sweep_carry(self) -> None:
+        """With no carry's check of its own running, end what a lander that ended left
+        of one: for each running batch whose newest carry record is a `carry check`
+        whose tag this process neither started nor swept, every process carrying that
+        tag, and the tag file it left in the carry worktree. Said once; nothing is
+        recorded and nothing counted, and the batch's own step starts over as today. A
+        process that can't be ended holds the batch's carry (`carry_held`), said once."""
+        queue = queue_file.read(self.repo, self.env)
+        for batch in queue.running_batches():
+            started = next((one for one in reversed(batch.runs)
+                            if one.get("kind") in (CARRY, CARRY_WAIT, CARRY_CHECK)), None)
+            tag = None if started is None else started.get("tag")
+            if (started is None or started.get("kind") != CARRY_CHECK
+                    or not isinstance(tag, str) or tag in _KNOWN_TAGS):
+                continue
+            left = rebuilding.end_tagged(tag)
+            if not left and places.worktree_git_dir(self.carry_place) is not None:
+                left = rebuilding.end_leftovers(self.carry_place)
+            commit = str(started.get("commit") or "")[:12]
+            if left:
+                self.carry_held.add(batch.id)
+                if tag not in _HELD_TAGS:
+                    _HELD_TAGS.add(tag)
+                    self.say(f"lander of {self.repo}: batch {batch.id}: a process of the "
+                             f"check at {commit} a lander before this one started still "
+                             f"runs and could not be ended (pid {', '.join(map(str, left))}"
+                             "); the batch waits and no check starts until it ends")
+                continue
+            _KNOWN_TAGS.add(tag)
+            _HELD_TAGS.discard(tag)
+            self.say(f"lander of {self.repo}: batch {batch.id}: the check at {commit} a "
+                     "lander before this one started has no end recorded; ended what "
+                     "was left of it, and the batch is carried again")
 
     def end_carry(self, held: _Carrying, why: str) -> None:
         """End the carry's check `held` (`queue_ci.Background.end`), saying once why."""
@@ -2518,6 +2570,7 @@ class _Pass:
                      f"{pending.commit[:12]} could not start: {exc}")
             return
         _CARRYING[str(self.carry_place)] = dataclasses.replace(pending, handle=handle)
+        _KNOWN_TAGS.add(handle.tag)
         self.run_event(batch, CARRY_CHECK, onto=pending.onto, commit=pending.commit,
                        base=batch.main, check_kind=plan.kind, argv=list(handle.argv),
                        place=str(self.carry_place), tag=handle.tag)
