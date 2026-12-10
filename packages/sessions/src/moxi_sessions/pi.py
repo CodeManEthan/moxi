@@ -42,7 +42,10 @@ fork's. In a file whose header names `parentSession`, every record mapped from a
 written before the header's time is carried from the parent: its `extra` holds `carried`,
 `{"parentSession": <the parent's file>}`, read by `is_carried`. A caller that counts what a
 session spent leaves carried requests out, as it does Claude's `forkedFrom` lines. A `fork`
-marker stands before the first record of the fork's own, naming the parent.
+marker, naming the parent, stands before the first entry of the fork's own that follows a
+carried entry in the same read: a whole read shows it where the copy ends, and a read
+resumed past the copy shows none. A `Mapper` whose read starts past line 1 reads the head
+from the file's `path` when it is not handed one.
 """
 
 from __future__ import annotations
@@ -333,18 +336,25 @@ class Mapper:
     """Maps a Pi session file's lines into sessions' shared shape, line by line.
 
     Line 1, the header, gives the head the rest is read against (which entries a fork
-    carried); a read that starts past line 1 hands the head in as `head`. A turn is keyed by
+    carried). A read that starts past line 1 hands the head in as `head`, or the file's
+    `path`, from which the mapper reads it when its first line is past line 1. The fork
+    marker stands before the first entry of the fork's own that follows a carried one in
+    the same read, so a read that starts past the copy shows none; an entry without a
+    readable time is neither carried nor the fork's own for the marker. A turn is keyed by
     the id of the user or custom message that began it, so `turn_id` is that id on every
     record after it and `UNKNOWN` before the first one this mapper meets."""
 
     def __init__(self, *, session_id: str | None, agent_id: str | None = None,
-                 keep_raw: bool = False, head: Head | None = None, **_: Any):
+                 keep_raw: bool = False, head: Head | None = None,
+                 path: str | Path | None = None, **_: Any):
         self.session_id = session_id
         self.agent_id = agent_id
         self.keep_raw = keep_raw
         self.head = head
+        self.path = path
         self.turn_id: Any = UNKNOWN
         self.closed: tuple[str, ...] = ()
+        self._after_carried = False
         self._fork_marked = False
 
     @property
@@ -359,6 +369,8 @@ class Mapper:
             return [self._malformed(at, data, unterminated=unterminated, why=UNDECODABLE)]
         if not isinstance(entry, dict):
             return [self._malformed(at, data, unterminated=unterminated, why=NOT_OBJECT)]
+        if self.head is None and line > 1 and self.path is not None:
+            self.head = self._read_head()
         if entry.get("type") == "session":
             found = head_of(entry)
             if line == 1 or self.head is None:
@@ -376,12 +388,20 @@ class Mapper:
     def finish(self) -> list[Record]:
         return []
 
+    def _read_head(self) -> Head:
+        try:
+            with open(self.path, "rb") as fh:
+                return head(fh)
+        except OSError:
+            return Head(unreadable=NO_HEADER)
+
     # -- one entry -------------------------------------------------------------------------
 
     def map_entry(self, entry: dict, *, line: int, offset: int,
                   unterminated: bool = False) -> list[Record]:
         """One decoded entry after line 1 as records, the fork marker first when it is the
-        first entry of the fork's own."""
+        fork's own and this mapper has mapped a carried entry and no marker yet. An entry
+        without a readable time neither sets nor takes the marker."""
         at = {"line": line, "offset": offset}
         if not isinstance(entry, dict):
             return [self._malformed(at, entry, unterminated=unterminated, why=NOT_OBJECT)]
@@ -389,7 +409,12 @@ class Mapper:
         if not isinstance(kind, str):
             return [self._malformed(at, entry, unterminated=unterminated, why=BAD_STRUCTURE)]
         records = self._map(entry, kind, at, unterminated=unterminated)
-        if not self._carried(entry) and self._forked():
+        if parse_time(entry.get("timestamp")) is None:
+            return records
+        if self._carried(entry):
+            self._after_carried = True
+            return records
+        if self._after_carried and not self._fork_marked:
             self._fork_marked = True
             common = self._common(entry, at, "fork")
             records = [Marker(**common, marker="fork",
@@ -397,9 +422,6 @@ class Mapper:
                                       "parent_session": self.head.parent_session}),
                        *records]
         return records
-
-    def _forked(self) -> bool:
-        return (not self._fork_marked and self.head is not None and self.head.is_fork)
 
     def _carried(self, entry: dict) -> bool:
         head = self.head
