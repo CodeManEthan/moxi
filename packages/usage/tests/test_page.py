@@ -397,7 +397,7 @@ def test_usage_offers_interfaces_1_to_13_and_no_other():
     # what interface 9 adds is the queue stop's stamps and fired-purpose reading
     assert callable(api.fired_purposes)
     assert api.session_readers() == (
-        "claude", "codex", "opencode", "muse", "grok", "antigravity")
+        "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi")
     assert (api.STOP_HANDOFF_ENV, api.STOP_WAY_OUT_ENV) == (
         "MOXI_USAGE_STOP_HANDOFF", "MOXI_USAGE_STOP_WAY_OUT")
     assert api.QUEUE_STOP_WAY_OUT == "queue"
@@ -927,6 +927,8 @@ def test_status_cuts_the_lane_facts_and_held_reasons_to_declared_lists(seeded):
         conn.close()
     body = get("/api/status")
     assert body["harness_names"]["grok"] == "Grok Build"
+    assert body["harness_names"]["pi"] == "Pi"
+    assert set(body["harness_names"]) == set(page.HARNESSES)
     by_lane = {lane["lane"]: lane for lane in body["lanes"]}
     assert set(by_lane) == {"claude", "codex", "opencode"}
     claude, codex = by_lane["claude"], by_lane["codex"]

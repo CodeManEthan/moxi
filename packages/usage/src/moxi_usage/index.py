@@ -7,8 +7,9 @@
    names the holder. `wait=0` tries once.
 2. **The listings.** Each lane lists its sources through sessions' `sources(...)`:
    `claude` (live transcripts, subagent and workflow agent files, rank 0), `codex`
-   (rollouts, rank 1), `opencode` (the database, one row per session, rank 2) and one
-   `archive:<id>` lane per `claude.archive_roots` row (ranks 3 on, in config order).
+   (rollouts, rank 1), `opencode` (the database, one row per session, rank 2), `muse`,
+   `grok`, `antigravity` and `pi` (session files, ranks 3 to 6) and one `archive:<id>`
+   lane per `claude.archive_roots` row (ranks 7 on, in config order).
    **A pass never deletes rows on a listing that came back empty or unreadable.** A lane
    whose listing failed, or listed nothing while the index holds rows for it, keeps them
    all, each `held` with the reason. Within a listing, a row is held the same way when
@@ -31,6 +32,12 @@
    Codex rollout, its import marks now, so a mark that flips later moves the claim for
    its keys. The OpenCode database has no reuse key: the pass always reads it from its
    stored cursor, which costs little when nothing changed.
+   **Archive ranks.** Before any lane runs, every row of every archive lane in the config
+   takes that lane's rank now, in one transaction with the claim of its keys, whether
+   the lane runs in this pass or not and whether it is online, offline or held. So when
+   the ranks move (the config reorders its archive roots, or a new live lane moves every
+   archive rank one on) no archive row keeps its old rank between passes, and two
+   archives holding the same session keep the order their config gives.
 4. **The read.** Otherwise `records_since(source, cursor)` until the batch is complete, in
    one `moxi.store.transaction` per source: on `reset` the source's requests go first,
    each request is upserted on `(file_id, key)` so one that comes again replaces its
@@ -125,11 +132,14 @@ OPENCODE = "opencode"
 MUSE = "muse"
 GROK = "grok"
 ANTIGRAVITY = "antigravity"
+PI = "pi"
 ARCHIVE_PREFIX = "archive:"
 
 #: The rank of each live lane; archive lanes take `ARCHIVE_RANK` on, in config order.
-RANKS = {CLAUDE: 0, CODEX: 1, OPENCODE: 2, MUSE: 3, GROK: 4, ANTIGRAVITY: 5}
-ARCHIVE_RANK = 6
+#: A rank is an order only: every archive lane ranks after every live lane, and a pass
+#: gives each archive lane's rows the rank its config place gives now (`_rank_archives`).
+RANKS = {CLAUDE: 0, CODEX: 1, OPENCODE: 2, MUSE: 3, GROK: 4, ANTIGRAVITY: 5, PI: 6}
+ARCHIVE_RANK = 7
 
 #: The record kinds a read asks sessions for.
 KINDS = frozenset({"request", "limits", "marker", "skill_load"})
@@ -524,6 +534,7 @@ def pass_(*, lanes: Iterable[str] | None = None, rebuild: bool = False,
                     cancel=cancel, result=result)
         if wanted is None:
             _drop_unconfigured(run, {lane.id for lane in every})
+        _rank_archives(run, every)
         for lane in chosen:
             if run.cancelled():
                 break
@@ -619,6 +630,25 @@ def _drop_unconfigured(run: _Pass, configured: set[str]) -> None:
         run.result.deleted += store.delete_files(run.conn, gone, touched=touched)
         store.claim(run.conn, touched)
     run.result.dropped_lanes.extend(sorted(lanes_gone))
+
+
+def _rank_archives(run: _Pass, lanes: Iterable[Lane]) -> None:
+    """Step 3's archive ranks: every row of each archive lane in `lanes` whose rank is
+    not its lane's now takes it, listed or not, and the claim of its keys is worked out
+    again, all in one transaction."""
+    import moxi.store
+
+    archives = [lane for lane in lanes if lane.archive]
+    if not archives:
+        return
+    touched: set[int] = set()
+    with moxi.store.transaction(run.conn):
+        for lane in archives:
+            moved = [row[0] for row in run.conn.execute(
+                "SELECT id FROM files WHERE lane = ? AND rank != ?", (lane.id, lane.rank))]
+            for file_id in moved:
+                store.update_file(run.conn, file_id, touched=touched, rank=lane.rank)
+        store.claim(run.conn, touched)
 
 
 def _live_mains(run: _Pass, listing: Any) -> set[str]:
