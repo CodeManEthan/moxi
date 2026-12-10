@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `moxi doctor --costs` no longer measures a daemon process that has ended but is still
+  listed (on Windows while a handle on it is open, elsewhere a zombie): its cost rows read
+  `process <pid>: has ended`.
 - The POSIX IPC client keeps its socket non-blocking after it connects. A timed call
   whose request fills the socket's write buffer now times out on macOS instead of
   hanging; untimed reads and writes wait for the socket to become ready.

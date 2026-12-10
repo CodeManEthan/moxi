@@ -18,6 +18,7 @@ import pytest
 
 import moxi.config
 import moxi.paths
+import moxi.proc
 from moxi import cli, doctor, files, modules, place, strays, terminal, units
 from moxi.doctor import Row, _run
 from moxi.units import _backend, _path, _state
@@ -1725,6 +1726,7 @@ def test_a_windows_measure_has_handles_and_no_fds(monkeypatch, windows, fds, han
     import psutil
 
     monkeypatch.setattr(psutil, "Process", _FakeProcess)
+    monkeypatch.setattr(moxi.proc, "alive", lambda proc: True)
     monkeypatch.setattr(_run, "_WINDOWS", windows)
     got = _run.process_measure(50)
     assert (got.fds, got.handles) == (fds, handles)

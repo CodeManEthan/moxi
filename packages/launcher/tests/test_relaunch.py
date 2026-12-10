@@ -1846,6 +1846,18 @@ def test_a_stop_whose_pid_has_ended_is_refused(conn, child):
     assert caught.value.code == "job-gone"
 
 
+def test_a_stop_this_user_may_not_send_is_refused_and_leaves_the_run_open(conn, child):
+    def denied(pid, sig):
+        raise PermissionError(13, "Access is denied")
+
+    run = open_relaunch(conn)
+    with pytest.raises(relaunch.Refused) as caught:
+        relaunch.stop_run(run.run_id, conn=conn, slots_api=JobSlots(running_job(child.pid)),
+                          kill=denied)
+    assert caught.value.code == "stop-denied" and store.get_run(conn, run.run_id).open
+    assert child.poll() is None
+
+
 # -- repair -----------------------------------------------------------------------------------
 
 
