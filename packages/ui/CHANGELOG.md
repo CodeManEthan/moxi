@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A tab no longer says this browser is signed out after another tab has signed it in
+  again. A refusal that answered a key another sign-in had replaced since was sent, from
+  the push stream or from a page's read, showed the signed-out notice, and it stayed. The
+  shell's tab that holds the push stream now closes a stream sent with the old key when
+  the new key is stored and opens it again with the new one. A refusal of the key stored
+  now signs out as before.
 - For module authors: a `ui_browser` whose browser has gone (it crashed, or something
   outside the run ended it) is launched again, with Playwright, before the next test that
   takes it. Before, Playwright's driver could close its whole connection when WebKit went
