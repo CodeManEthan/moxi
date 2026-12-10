@@ -68,7 +68,7 @@ CLOCKS = {
     "reading": READING,
     "clocks": lb.Out("list", items=ROW),
     "harness_names": lb.Out("table", items={
-        name: lb.Out("string") for name in ("claude", "codex", "opencode")}),
+        name: lb.Out("string") for name in ("claude", "codex", "opencode", "pi")}),
 }
 
 #: One session with a clock record as `/api/names` names it, in the records' order: the

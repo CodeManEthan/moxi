@@ -4,7 +4,8 @@ cache says what a session's cache is; the caller decides what to do about it. A 
 that has cache as an optional module reaches this module only through
 `moxi.modules.load("cache", interface=1).api`.
 
-* `read(harness, session_id, ...)`: one session's `Clock`. Never raises.
+* `read(harness, session_id, ...)`: one session's `Clock`, for a Claude, Codex, OpenCode or
+  Pi session (`HARNESSES`). Never raises.
 * `KINDS`: `warm`, `cold`, `fresh`, `no-cache`, `unknown`.
 * `CODES`: every reason code a read can carry; every `no-cache` and `unknown` carries one.
 * `MISSING`: an `agent_model` the caller did not pass.
@@ -33,7 +34,7 @@ import time
 
 from moxi_sessions.api import projects_root as _sessions_projects_root
 
-from . import claude, codex, opencode, records
+from . import claude, codex, opencode, pi, records
 from . import clock as _clock
 from . import table as _table
 from .clock import (CODES, KINDS, MISSING, NO_CACHE, REQUESTS_KINDS, Clock, Requests,
@@ -41,7 +42,7 @@ from .clock import (CODES, KINDS, MISSING, NO_CACHE, REQUESTS_KINDS, Clock, Requ
 from .drift import Store, open_store
 
 #: The harnesses `read` has a clock for.
-HARNESSES = (claude.HARNESS, codex.HARNESS, opencode.HARNESS)
+HARNESSES = (claude.HARNESS, codex.HARNESS, opencode.HARNESS, pi.HARNESS)
 
 
 def read(harness, session_id, *, now=None, projects_root=None, turned=True,
@@ -49,9 +50,9 @@ def read(harness, session_id, *, now=None, projects_root=None, turned=True,
          store: Store | None = None) -> Clock:
     """One session's cache: its kind, its age, the lifetime it counts, and why.
 
-    `harness` is `claude`, `codex` or `opencode`; any other reads `no-cache`, code
+    `harness` is `claude`, `codex`, `opencode` or `pi`; any other reads `no-cache`, code
     `unknown-harness`. `session_id` is the harness's id for the session (a Claude session,
-    a Codex thread, an OpenCode session).
+    a Codex thread, an OpenCode session, a Pi session).
 
     The session's own evidence for `fresh`: `projects_root` is the Claude projects root the
     session itself stated (`projects_root(environ)` over the environment its launcher
@@ -67,6 +68,10 @@ def read(harness, session_id, *, now=None, projects_root=None, turned=True,
     report of the default agent and its model, `bound_at` when the session registered with
     the caller, and `store` the drift record (`open_store`); with no store, a Codex model
     on a measured row reads `unknown`. Claude ignores `cache_source`.
+
+    For Pi: `cache_source` is the Pi sessions root the launcher reported (the folder that
+    holds the session's file, in either of Pi's layouts); with none, every root sessions
+    knows for Pi is asked. Pi reads no `agent_model`, `bound_at` or `store`.
 
     `turned` defaults to True, `new_session` to False and `agent_model` to not reported,
     so a caller that passes no evidence gets `unknown` for a missing record. An exception
@@ -106,6 +111,9 @@ def _read(harness, session_id, *, now, projects_root, turned, cache_source, new_
     if harness == opencode.HARNESS:
         return opencode.read(session_id, cache_source=cache_source, turned=turned,
                              new_session=new_session, agent_model=agent_model, now=now)
+    if harness == pi.HARNESS:
+        return pi.read(session_id, cache_source=cache_source, turned=turned,
+                       new_session=new_session, now=now)
     return Clock(NO_CACHE, reason=f"cache has no clock for {harness or 'unknown'} sessions",
                  code=_clock.UNKNOWN_HARNESS)
 
