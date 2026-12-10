@@ -23,7 +23,7 @@ from moxi_sessions.errors import Unreadable
 from moxi_sessions.locate import Located
 from moxi_sessions.opencode import Snapshot
 from moxi_sessions.source import Source
-from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb
+from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb, PiSession, research_pair
 from moxi_sessions.writer import OUTPUT_WRAPPERS
 
 #: A made-up token of a credentials rule's shape.
@@ -321,6 +321,80 @@ def test_opencode_typed_shows_and_synthetic_and_summaries_are_one_line(db):
     assert kinds == [("message", "unknown"), ("harness", None), ("message", "model"),
                      ("summary", None), ("summary", None)]
     assert result.structured["folder"] == "site"
+
+
+# --- Pi ------------------------------------------------------------------------------------
+
+def pi_source(session: PiSession) -> Source:
+    return Source("pi", str(session.write()), session.session_id)
+
+
+@pytest.fixture
+def pi(tmp_path) -> PiSession:
+    return PiSession(tmp_path / "pi", session_id="pi-read", cwd="/home/someone/work/site")
+
+
+def test_a_pi_session_shows_only_what_the_rules_allow(pi):
+    pi.user("fix the build")
+    pi.assistant("on it", thinking="let me look",
+                 tool_calls=[{"id": "c1", "name": "read", "arguments": {"path": "small.txt"}},
+                             {"id": "c2", "name": "bash",
+                              "arguments": {"command": "cat /srv/app/.env"}}])
+    pi.tool_result("c1", f"the file holds {TOKEN}")
+    pi.tool_result("c2", "DB_PASSWORD=x", tool="bash", is_error=True)
+    pi.custom_message("Mail from an extension.", custom_type="my-extension")
+    pi.message({"role": "system", "content": "You are a coding assistant."})
+    pi.message({"role": "bashExecution", "command": "cat notes.txt",
+                "output": "the notes say hello", "exitCode": 0})
+    pi.assistant("done")
+    result, _ = read(pi_source(pi), turns=10)
+    out = rows(result)
+    assert [(row["kind"], row.get("writer")) for row in out] == [
+        ("message", "person"), ("message", "model"), ("tool call", None),
+        ("tool call", None), ("tool result", None), ("tool result", None),
+        ("harness", None), ("harness", None), ("command output", None),
+        ("message", "model")]
+    assert out[0]["text"] == "fix the build" and out[1]["text"] == "on it"
+    assert out[2]["call"] == "read(small.txt)" and out[3]["call"] == "bash(.env)"
+    assert out[4] | {"chars": len(f"the file holds {TOKEN}"), "failed": False} == out[4]
+    assert out[5]["failed"] is True and out[5]["chars"] == len("DB_PASSWORD=x")
+    assert out[6]["chars"] == len("Mail from an extension.")
+    assert out[8]["chars"] == len("$ cat notes.txt\nthe notes say hello")
+    for word in ("let me look", "the file holds", "DB_PASSWORD", "Mail from an extension",
+                 "coding assistant", "cat notes.txt", "the notes say hello"):
+        assert word not in result.text
+    assert not shows_a_piece_of_the_token(result.text)
+    thought = rows(read(pi_source(pi), turns=10, thoughts=True)[0])
+    assert ("thoughts", "let me look") in [(row["kind"], row.get("text")) for row in thought]
+
+
+@pytest.mark.parametrize(("cwd", "folder"), [("/home/someone/work/site", "site"),
+                                             ("C:\\work\\proj", "proj")])
+def test_a_pi_sessions_header_names_pi_and_its_folders_last_part(tmp_path, cwd, folder):
+    session = PiSession(tmp_path / "pi", session_id="pi-head", cwd=cwd)
+    session.user("go")
+    session.add("session_info", {"name": "tidy the docs"})
+    result, _ = read(pi_source(session))
+    assert result.structured["harness"] == "pi"
+    assert result.structured["harness_label"] == "Pi"
+    assert result.structured["title"] == "tidy the docs"
+    assert result.structured["folder"] == folder
+
+
+def test_an_agent_on_a_pi_session_is_refused(pi):
+    pi.user("go")
+    result, fields = read(pi_source(pi), agent="sub-1")
+    assert result.refusal == "unknown-agent" and fields["refusal"] == "unknown-agent"
+
+
+def test_a_pi_fork_shows_its_parents_turn_and_its_own_and_no_marker(tmp_path):
+    _, child = research_pair(tmp_path / "pi")
+    result, _ = read(Source("pi", str(child.path), "fork1"), turns=5)
+    texts = [row.get("text") for row in messages_shown(result)]
+    assert texts[0].endswith("reply with its one word.")
+    assert texts[1:] == ["pelican", "Reply with only the word FORK.", "FORK"]
+    assert all(row["kind"] != "marker" for row in rows(result))
+    assert "parent1" not in json.dumps(rows(result))
 
 
 # --- the header and the text part ----------------------------------------------------------
@@ -679,6 +753,28 @@ def test_the_real_lookup_reads_a_claude_session_and_refuses_an_id_two_hold(
     picked, _ = call_tool(provider, "read_session",
                           {"session": THREAD, "harness": "codex"})
     assert picked.structured["harness"] == "codex"
+
+
+@pytest.mark.parametrize("flat", [False, True], ids=["foldered", "flat"])
+def test_the_real_lookup_reads_a_pi_session_in_either_layout(tmp_path, monkeypatch, flat):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    monkeypatch.setenv("OPENCODE_DATA_DIR", str(tmp_path / "none"))
+    monkeypatch.delenv("PI_CODING_AGENT_SESSION_DIR", raising=False)
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "agent"))
+    root = tmp_path / "agent" / "sessions"
+    session = PiSession(root, session_id="pi-real", cwd="/home/someone/work/site")
+    if flat:
+        session.path = root / session.path.name
+    session.user("hello pi")
+    session.write()
+    _, provider = connector.build()
+    result, _ = call_tool(provider, "read_session", {"session": "pi-real"})
+    assert not result.is_error, result.text
+    assert result.structured["harness"] == "pi"
+    assert result.structured["rows"][0]["text"] == "hello pi"
+    picked, _ = call_tool(provider, "read_session", {"session": "pi-real", "harness": "pi"})
+    assert picked.structured["folder"] == "site"
 
 
 def test_the_codex_reader_and_the_tool_agree_on_the_writer(rollout):

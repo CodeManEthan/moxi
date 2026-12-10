@@ -15,8 +15,9 @@ Each record becomes at most one row:
   row), and one whose writer sessions doesn't know when its text doesn't open with `<` and
   a letter. Its text goes through the chat redaction whole and is then cut at
   `MESSAGE_MAX_CHARS`, the cut said. A text that opens with an output wrapper never shows:
-  it is one line of kind `command output`. A bash-mode command line that names a secret
-  path shows as `Bash(<path>)` only.
+  it is one line of kind `command output`, and so is a Pi bash execution (a command run
+  with Pi's `!` and its output), the command line too. A bash-mode command line that
+  names a secret path shows as `Bash(<path>)` only.
 * The model's thoughts, only when `thoughts` is asked, as the model's text is.
 * Any other message: one line of its kind (`HIDDEN_KINDS`, or `command output`) and its
   size in characters, never a word of its text.
@@ -69,7 +70,7 @@ from ..errors import Unreadable
 from ..find import UNREADABLE, subagents
 from ..locate import locate
 from ..pathcut import cut_local
-from ..shape import CLAUDE, HARNESSES, Record, one_line
+from ..shape import CLAUDE, HARNESSES, PI, Record, one_line
 from ..view import fits, harness_label
 from ..writer import (CHANNEL, COORDINATOR, HARNESS, HOOK, MODEL, PEER, PERSON, SUMMARY,
                       TASK, UNKNOWN_WRITER, opening, opens_with_output, opens_with_tag,
@@ -99,6 +100,8 @@ COMMAND_OUTPUT = "command output"
 _KEPT_KINDS = frozenset({CHANNEL, HOOK, TASK, SUMMARY})
 #: The tag Claude Code puts around a command typed in bash mode.
 BASH_INPUT = "<bash-input>"
+#: The content kind of a command run with Pi's `!`, with its output.
+PI_BASH = "bashExecution"
 #: The harnesses whose subagent listing of a session holds every agent, nested ones too.
 WHOLE_LISTINGS = {CLAUDE: True, "codex": False, "opencode": False, "muse": False,
                   "grok": False, "antigravity": False, "pi": False}
@@ -109,7 +112,7 @@ _LIMIT_REFUSALS = frozenset({"busy", "timeout"})
 
 READ_DESCRIPTION = (
     "Read part of one agent session's transcript on this machine (Claude Code, Codex, "
-    "OpenCode, Grok Build): the last turns, or the turns around a time. What the person "
+    "OpenCode, Grok Build, Pi): the last turns, or the turns around a time. What the person "
     "typed, the "
     "model's own turns and mail from other agents' sessions show as redacted text; every "
     "other message, tool output included, shows only as its kind and size, and a tool "
@@ -304,6 +307,8 @@ def _message(record: Record, redact: Clean, *, thoughts: bool) -> _Row | None:
         if not thoughts or who != MODEL:
             return None
         return _shown(record, text, "thoughts", who, redact)
+    if record.harness == PI and PI_BASH in (record.content_kinds or ()):
+        return _hidden(record, COMMAND_OUTPUT, len(text))
     if who in SHOWN and (who != UNKNOWN_WRITER or not opens_with_tag(text)):
         if opens_with_output(text):
             return _hidden(record, COMMAND_OUTPUT, len(text))
