@@ -52,7 +52,7 @@ const isText = (value: unknown): value is string => typeof value === "string" &&
 
 /**
  * The session a row names, as the contract spells a claim: `<harness>/<session id>`, the
- * harness as turns spells it (`claude`, `codex`, `opencode`) and the id the harness wrote.
+ * harness as turns spells it (`claude`, `codex`, `opencode`, `pi`) and the id the harness wrote.
  * Null when either is missing: such a row claims nothing.
  */
 export function claimOf(session: Session): string | null {

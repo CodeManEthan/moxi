@@ -438,8 +438,8 @@ def test_a_codemode_call_and_each_call_its_script_makes_count_on_pi():
                            "tool_use_id": tool_use_id})
 
     assert denied(pi("codemode", "c1")) is None
-    assert denied(pi("read", "c1:n1")) is None
-    assert denied(pi("bash", "c1:n2")).startswith("run limit reached (2 calls,")
+    assert denied(pi("read", "c1/1")) is None
+    assert denied(pi("bash", "c1/2")).startswith("run limit reached (2 calls,")
 
 
 # -- every run-limit refusal marks the session -----------------------------------------

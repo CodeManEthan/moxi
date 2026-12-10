@@ -16,13 +16,20 @@ form is refused (`entry_problem`, the refusal `tool-list-entry`).
 name, the bookkeeping tools, and the tool name of the harness's shell call, which every
 shell-part entry admits through the shell part.
 
-| entry | Claude Code | Codex |
-|---|---|---|
-| `read` | `Read`; the shell part | the shell part |
-| `search` | `Grep`, `Glob`; the shell part | the shell part |
-| `edit` | `Write`, `Edit`, `NotebookEdit`, every path inside the folder | `apply_patch`, every path inside the folder |
-| `command:<words>` | the shell part | the shell part |
-| every list | `TodoWrite` | `update_plan` |
+| entry | Claude Code | Codex | Pi |
+|---|---|---|---|
+| `read` | `Read`; the shell part | the shell part | `read` |
+| `search` | `Grep`, `Glob`; the shell part | the shell part | `grep`, `find`, `ls` |
+| `edit` | `Write`, `Edit`, `NotebookEdit`, every path inside the folder | `apply_patch`, every path inside the folder | `write`, `edit`, every path inside the folder |
+| `command:<words>` | the shell part | the shell part | the shell part (`bash`) |
+| every list | `TodoWrite` | `update_plan` | `codemode`, `tool_search` |
+
+On Pi, `read` and `search` admit Pi's own reading tools and no shell call
+(`Column.shell_reads` false): its shell, `bash`, is reached only by a command entry. Pi's
+`powershell` is in no column, so no list admits it. Every list admits `tool_search`, which
+touches no file, and `codemode`, whose script reaches only what the list admits: each call
+the script makes comes to the guard as its own call, under the tool's own name, and is
+judged as the model's would be.
 
 Codex's column is written and not live (`Column.live` false): a list on Codex is refused
 `not-yet` (`list_problems`). An entry the map can't express on a harness is refused
@@ -45,10 +52,14 @@ command or argument may follow it.
 
 **Paths.** `edit` admits a write call only when every file it touches (`touched_files`,
 and a `NotebookEdit`'s `notebook_path`) resolves, against the call's directory, inside
-the session's starting folder.
+the session's starting folder. A Pi path is first read as Pi reads it (`_pi_path`): its
+odd spaces made plain, one leading `@` dropped, on Windows a Git Bash, MSYS, Cygwin or WSL
+drive path made the drive's, a leading `~` placed in Pi's home (`USERPROFILE` on Windows,
+else `HOME`), and a `file://` URL made its path; one Pi can't make a path of is not
+admitted.
 
 **The guard.** `turns.tool-list` covers every call of every harness whose column is live
-(Claude Code), main loop and agents alike. It runs in a session whose launch stamped `TOOLS_ENV`
+(Claude Code and Pi), main loop and agents alike. It runs in a session whose launch stamped `TOOLS_ENV`
 (`MOXI_TURNS_TOOLS`) with a JSON object, `{"list": [entries], "dir": "<starting
 folder>"}` (`stamp`), and refuses every call the list does not admit with
 `not in this session's tool list: <tool>`. A refused shell call also names the shell
@@ -67,6 +78,7 @@ import os
 import re
 import shutil
 import sys
+import urllib.parse
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -119,12 +131,15 @@ class Column:
     `always` to the bookkeeping tools every list admits. `shell` is the tool name of the
     shell call the shell part reads, None where the harness has no shell turns can read.
     `live` is false for a column written and not yet proven, whose lists are refused
-    `not-yet`."""
+    `not-yet`. `shell_reads` is whether `read` and `search` admit shell calls through the
+    shell part; false where the harness's own tools do their work, so only a command
+    entry reaches the shell."""
 
     harness: str
     tools: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     shell: str | None = "Bash"
     live: bool = True
+    shell_reads: bool = True
 
     def named(self, kind: str) -> tuple[str, ...]:
         """The tools entry kind `kind` (or `always`) admits by name here."""
@@ -143,7 +158,8 @@ class Column:
             return [(NOT_YET, f"tool lists on {self.harness} are not built yet")]
         for entry in entries:
             kind = entry_kind(entry)
-            if kind in ("read", "search") and self.shell is None and not self.named(kind):
+            if kind in ("read", "search") and not self.named(kind) \
+                    and (self.shell is None or not self.shell_reads):
                 out.append((UNMAPPED, f"{entry} needs a shell turns can read, and "
                                       f"{self.harness} has none here"))
             elif kind == "command" and self.shell is None:
@@ -167,9 +183,18 @@ class Column:
             kind = entry_kind(entry)
             if kind in KINDS:
                 out.extend(self.named(kind))
-            if kind in ("read", "search", "command") and self.shell is not None:
+            if kind in self.shell_kinds() and self.shell is not None:
                 out.append(self.shell)
         return tuple(dict.fromkeys(out))
+
+    def shell_kinds(self) -> tuple[str, ...]:
+        """The entry kinds with a shell part here."""
+        return ("read", "search", "command") if self.shell_reads else ("command",)
+
+    def shell_entries(self, entries: Iterable[str]) -> list[str]:
+        """The entries of `entries` the shell part reads here."""
+        kinds = self.shell_kinds()
+        return [e for e in entries if entry_kind(e) in kinds]
 
 
 def _claude_shell(env: Mapping[str, str] | None) -> str | None:
@@ -193,6 +218,11 @@ def tool_map(harness: str, *, env: Mapping[str, str] | None = None) -> Column | 
     if harness == "codex":
         return Column("codex", {"read": (), "search": (), "edit": ("apply_patch",),
                                 "always": ("update_plan",)}, shell="Bash", live=False)
+    if harness == "pi":
+        return Column("pi", {"read": ("read",), "search": ("grep", "find", "ls"),
+                             "edit": ("write", "edit"),
+                             "always": ("codemode", "tool_search")},
+                      shell="bash", shell_reads=False)
     return None
 
 
@@ -396,14 +426,78 @@ def _shell_refusal(tool: str, entries: Iterable[str]) -> str:
 
 # -- the judge ---------------------------------------------------------------------------
 
-def _inside(path: str, base: str, start_dir: str) -> bool:
-    full = os.path.realpath(os.path.join(base, os.path.expanduser(path)))
+def _inside(path: str, base: str, start_dir: str, *, expand_user: bool = True) -> bool:
+    if expand_user:
+        path = os.path.expanduser(path)
+    full = os.path.realpath(os.path.join(base, path))
     root = os.path.realpath(start_dir)
     try:
         common = os.path.commonpath([os.path.normcase(full), os.path.normcase(root)])
     except ValueError:
         return False
     return common == os.path.normcase(root)
+
+
+#: The spaces Pi reads in a path as a plain space.
+_PI_SPACES = dict.fromkeys((0xA0, *range(0x2000, 0x200B), 0x202F, 0x205F, 0x3000), " ")
+#: A Git Bash, MSYS, Cygwin or WSL drive path, which Pi reads on Windows as the drive's.
+_PI_SHELL_DRIVE = re.compile(r"/(?:mnt/|cygdrive/)?([a-zA-Z])(?:/(.*))?", re.DOTALL)
+
+
+def _pi_home(env: Mapping[str, str] | None) -> str:
+    """Pi's home, as Node's `os.homedir()` finds it: `USERPROFILE` on Windows, else
+    `HOME`, from `env`; else this account's."""
+    env = os.environ if env is None else env
+    return env.get("USERPROFILE" if sys.platform == "win32" else "HOME") \
+        or os.path.expanduser("~")
+
+
+def _pi_path(value: str, env: Mapping[str, str] | None) -> str | None:
+    """A Pi `write` or `edit` path as Pi 1.9.0 reads it before it joins it to the working
+    directory: odd spaces made plain, one leading `@` dropped, on Windows a shell drive
+    path (`/c/x`, `/mnt/c/x`, `/cygdrive/c/x`) made `C:\\x`, a leading `~` placed in Pi's
+    home, else a `file://` URL made its path. None for a URL Pi can't make a path of."""
+    windows = sys.platform == "win32"
+    value = value.translate(_PI_SPACES)
+    if value.startswith("@"):
+        value = value[1:]
+    if windows and value.startswith("/") and not value.startswith("//") \
+            and "\\" not in value:
+        found = _PI_SHELL_DRIVE.fullmatch(value)
+        if found:
+            value = found[1].upper() + ":\\" + (found[2] or "").replace("/", "\\")
+    if value == "~" or value.startswith("~/") or (windows and value.startswith("~\\")):
+        return os.path.join(_pi_home(env), value[2:])
+    if value.startswith("file://"):
+        return _pi_file_path(value[len("file://"):], windows=windows)
+    return value
+
+
+def _pi_file_path(rest: str, *, windows: bool) -> str | None:
+    """The path a `file://` URL names, given what follows `file://`, as Node's
+    `fileURLToPath` gives it; None where Node refuses the URL (a host other than
+    `localhost` off Windows, an escaped separator or a bad escape, on Windows a path with
+    no drive and no host)."""
+    rest = re.split(r"[?#]", rest.replace("\\", "/") if windows else rest, maxsplit=1)[0]
+    host, _, path = rest.partition("/")
+    host, path = host.lower(), "/" + path
+    if host == "localhost":
+        host = ""
+    bad = r"%(?![0-9a-fA-F]{2})|%2[fF]|%5[cC]" if windows else r"%(?![0-9a-fA-F]{2})|%2[fF]"
+    if re.search(bad, path):
+        return None
+    try:
+        path = urllib.parse.unquote(path, errors="strict")
+    except UnicodeDecodeError:
+        return None
+    if not windows:
+        return None if host else path
+    if host:
+        return "\\\\" + host + path.replace("/", "\\")
+    drive = re.fullmatch(r"/([a-zA-Z]:)(/.*)?", path, re.DOTALL)
+    if drive is None:
+        return None
+    return drive[1] + (drive[2] or "\\").replace("/", "\\")
 
 
 def _edit_paths(call) -> list[str] | None:
@@ -414,6 +508,9 @@ def _edit_paths(call) -> list[str] | None:
         path = (call.input or {}).get("notebook_path")
         return [path] if isinstance(path, str) and path else None
     paths = [t.path for t in touched_files(call)]
+    if getattr(call, "harness", None) == "pi":
+        read = [_pi_path(p, getattr(call, "env", None)) for p in paths]
+        return None if any(p is None for p in read) else read or None
     return paths or None
 
 
@@ -433,10 +530,11 @@ def admits(call, the_stamp: Stamp, column: Column) -> bool:
         if not start_dir or not paths:
             return False
         base = call.cwd or start_dir
-        return all(_inside(p, base, start_dir) for p in paths)
-    if column.shell is not None and tool == column.shell \
-            and kinds & {"read", "search", "command"}:
-        return shell_admits(call.input or {}, entries)
+        expand_user = call.harness != "pi"
+        return all(_inside(p, base, start_dir, expand_user=expand_user) for p in paths)
+    shell_entries = column.shell_entries(entries)
+    if column.shell is not None and tool == column.shell and shell_entries:
+        return shell_admits(call.input or {}, shell_entries)
     return False
 
 
@@ -454,7 +552,7 @@ def judge(call):
                 and report_attempt((call.input or {}).get("command"), the_stamp.entries):
             return Deny(REPORT_REFUSAL)
         if column is not None and call.tool == column.shell:
-            return Deny(_shell_refusal(call.tool, the_stamp.entries))
+            return Deny(_shell_refusal(call.tool, column.shell_entries(the_stamp.entries)))
         return Deny(REFUSAL.format(tool=call.tool))
     return None
 

@@ -137,7 +137,7 @@ def test_a_nested_codemode_call_is_matched_and_refused_like_the_models(tmp_path)
     try:
         r.reload()
         # The extension sends a call inside a codemode script under the tool's own name.
-        nested = pi_call("bash", {"command": RM_AFTER_CD}, tool_use_id="call_1:nested_1")
+        nested = pi_call("bash", {"command": RM_AFTER_CD}, tool_use_id="call_1/1")
         model = pi_call("bash", {"command": RM_AFTER_CD})
         for call in (nested, model):
             d = decide(r.entries, call.tool, call.agent_id, call.input)
