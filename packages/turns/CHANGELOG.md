@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+- Where the system lacks a signal Claude's endpoint ignores (Windows has no `SIGHUP`),
+  `moxi-turns-endpoint` skips it, so on Windows it ends at its start with its `failed`
+  line naming `mod.sock` and exit 2, in place of a traceback the runner never reads.
+- Pi becomes a harness turns drives, experimental until a real Pi run confirms it.
+  `moxi-turns-endpoint --harness pi` (with `--headless` for a session nobody attends)
+  runs Pi's endpoint half, which speaks the Claude runner's leg (version 6, unchanged)
+  to a Pi extension: submits tied at the run's start by their delivery, steers, held
+  steers handed back with their text, `clear`, `compact` and `exit`, live facts with no
+  subagents, guards, after-tool and usage. A prompt that holds for a fired child is
+  answered at once with the hold named, and the leg gains two paths for it: `/ask/hold`,
+  which waits on the hold once Pi has written the session's file, and
+  `/report/hold-release`, which lets it go (`aborted`, `no-file`); a hold nobody asks
+  for is let go at the session's prompt bound. A Claude request to either path is
+  answered 400. `moxi doctor turns` has Pi rows. A prompt typed in Pi, or passed to
+  `pi -p`, has the origin `composer`, so it counts as yours, as on Claude Code and Codex.
+  Where Python has no Unix socket server (Windows), Pi's endpoint refuses at its start,
+  naming the socket it could not listen on, and Pi runs on without turns.
+- turns ships its Pi extension, `pi-extension/moxi-turns.ts`, experimental until a real
+  Pi run confirms it: one TypeScript file Pi loads with no build step, which spawns the
+  endpoint (`MOXI_TURNS_ENDPOINT`, else `moxi-turns-pi.json` beside it) and runs every
+  part of the leg from inside Pi, one endpoint per process. It places the prompt's hold
+  after Pi wrote the session's file and sends the child's report as the first steer,
+  holds a steer an aborted run never sent, matches nested tool calls against the guards,
+  refuses removal by the record when no endpoint answers, asks the Stop at each settle
+  boundary (the run Pi starts after a refused Stop is the same turn, so the Stop is
+  asked again with `stop_hook_active` and the turn ends once), and cancels Pi's own threshold and overflow compactions under
+  `MOXI_TURNS_PI_COMPACTION=off`. It only appends to a session and never edits the
+  system prompt. The doctor's "Pi extension" row reads `ok` with it shipped.
+- A `prompt` listener event carries `api`, the request API of the session's model where
+  the harness names it, and a `ready` event carries `record_path`, the file the harness
+  writes the session's records to.
 - An after-tool listener row may name tools in its new `tools` option. On Claude Code,
   for a call of a named tool, that row's event carries the call's input and the tool's
   result whole (`tool_input`, `tool_response`); other rows and other tools' calls get

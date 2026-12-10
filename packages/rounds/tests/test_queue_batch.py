@@ -9,6 +9,7 @@ import json
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -44,7 +45,15 @@ class FakeCi:
     with no word of its own reads red when its commit holds that path, else green. A
     carry's check of its merge (`check`) exits `check_code`, or `check_codes` by tip, and
     ends as `check_ended` says, or raises `check_line.NotFree` with `check_refusal`; each
-    call is kept in `checks`, as `local`'s wait limit is in `local_waits`."""
+    call is kept in `checks`, as `local`'s wait limit is in `local_waits`. Its start in
+    the background (`start_check`, `start_local`) runs the same call in a
+    `queue_ci.Background`, its place kept in the call's record as `place`: while
+    `check_gate` is set to an event the run waits for it (at most `GATE_S`, and ends at
+    once when it is ended), else it has ended when the start returns. The bound each
+    rerun, failure log and removal is given is kept in `bounds`, by its kind, and a
+    failure log raises `queue_ci.RanOut` while `log_ran_out` is set."""
+
+    GATE_S = 30.0
 
     def __init__(self):
         self.word = ci.GREEN
@@ -77,6 +86,10 @@ class FakeCi:
         self.check_refusal: str | None = None
         self.checks: list[dict] = []
         self.local_waits: list[float | None] = []
+        self.check_gate = None
+        self.started: list[queue_ci.Background] = []
+        self.bounds: list[tuple[str, float | None]] = []
+        self.log_ran_out = False
 
     def push(self, place, commit, ref):
         self.pushes.append((commit, ref))
@@ -84,20 +97,56 @@ class FakeCi:
             return queue_ci.Said(1, self.refusal)
         return queue_ci.Said(0, "")
 
-    def remove(self, place, ref):
+    def remove(self, place, ref, *, timeout_s=None):
+        self.bounds.append(("remove", timeout_s))
         self.removed.append(ref)
         return queue_ci.Said(0, "")
 
     def check(self, place, argv, values, *, timeout_s, memory_mib=None, workers=None,
-              alone=False, wait_s=None):
-        self.checks.append({"argv": list(argv), "values": dict(values),
-                            "timeout_s": timeout_s, "memory_mib": memory_mib,
-                            "workers": workers, "alone": alone, "wait_s": wait_s})
+              alone=False, wait_s=None, record=None):
+        if record is None:
+            self.checks.append({"argv": list(argv), "values": dict(values),
+                                "timeout_s": timeout_s, "memory_mib": memory_mib,
+                                "workers": workers, "alone": alone, "wait_s": wait_s})
         if self.check_refusal is not None:
             raise check_line.NotFree(self.check_refusal, timed_out=True)
         code = self.check_codes.get(values["tip"], self.check_code)
         return queue_ci.HeldRun(tuple(argv), code, self.check_ended, 2.5,
                                 str(place / "carry.log"), {"check_lock": 1})
+
+    def _background(self, place, argv, run):
+        gate = self.check_gate
+
+        def call(running):
+            if gate is not None:
+                deadline = time.monotonic() + self.GATE_S
+                while not gate.wait(0.02) and time.monotonic() < deadline:
+                    if running.stopped:
+                        raise queue_ci.Ended("the run was ended while it waited")
+            return run()
+
+        started = queue_ci.Background(place, argv, call)
+        self.started.append(started)
+        if gate is None:
+            started.wait(self.GATE_S)
+        return started
+
+    def start_check(self, place, argv, values, *, timeout_s, memory_mib=None,
+                    workers=None, alone=False, wait_s=None):
+        record = len(self.checks)
+        self.checks.append({})
+        started = self._background(place, argv, lambda: self.check(
+            place, argv, values, timeout_s=timeout_s, memory_mib=memory_mib,
+            workers=workers, alone=alone, wait_s=wait_s, record=record))
+        self.checks[record].update({"argv": list(argv), "values": dict(values),
+                                    "timeout_s": timeout_s, "memory_mib": memory_mib,
+                                    "workers": workers, "alone": alone, "wait_s": wait_s,
+                                    "place": place})
+        return started
+
+    def start_local(self, place, values, *, wait_s=None):
+        return self._background(place, ("ci-local", values["tip"]),
+                                lambda: self.local(place, values, wait_s=wait_s))
 
     def local(self, place, values, *, wait_s=None):
         self.local_waits.append(wait_s)
@@ -138,13 +187,17 @@ class FakeCi:
             read.word, (run,), read.workflows, read.status_argv, read.ids_argv,
             read.jobs_argvs, read.running)
 
-    def failures(self, place, commit, read):
+    def failures(self, place, commit, read, *, timeout_s=None):
+        self.bounds.append(("failures", timeout_s))
         self.failure_reads.append(commit)
+        if self.log_ran_out:
+            raise queue_ci.RanOut(["gh", "run", "view", "--log-failed"], "gave no answer")
         if self.going is not None and self.going():
             raise ci.ReadFailed(["gh", "run", "view", "--log-failed"], "exited 1")
         return [dict(one) for one in self.failed_at.get(commit, self.failed)]
 
-    def rerun(self, place, runs, *, failed):
+    def rerun(self, place, runs, *, failed, timeout_s=None):
+        self.bounds.append(("rerun", timeout_s))
         self.reruns.append((tuple(runs), failed))
         if self.going is not None and self.going():
             return queue_ci.Said(1, f"run {runs[0]} cannot be rerun; This workflow is "
@@ -217,7 +270,17 @@ def ready(repo, configure, capsys, tmp_path):
 
 @pytest.fixture
 def fake():
-    return FakeCi()
+    """A `FakeCi`; afterwards every check it started in the background is let go and
+    waited for, and the lander forgets the carry's checks it holds and the tags it
+    knows."""
+    made = FakeCi()
+    yield made
+    if made.check_gate is not None:
+        made.check_gate.set()
+    for started in made.started:
+        started.wait(FakeCi.GATE_S)
+    batching._CARRYING.clear()
+    batching._KNOWN_TAGS.clear()
 
 
 @pytest.fixture
@@ -233,6 +296,16 @@ def lander_pass(fake):
         return said[start:]
 
     return run
+
+
+def through(fake, lander_pass, now: float = 0.0) -> list[str]:
+    """One lander pass and, when it started a carry's check, the next pass too, which
+    reads that check's end first. The lines they said."""
+    started = len(fake.started)
+    said = list(lander_pass(now) or [])
+    if len(fake.started) > started:
+        said += list(lander_pass(now) or [])
+    return said
 
 
 def events(tmp_path: Path, name: str, kind: str) -> list[dict]:
@@ -1303,10 +1376,10 @@ def test_a_new_failure_splits_the_batch_and_the_earlier_green_half_lands_first(
     lander_pass(batching.ABSENT_S)
     assert [one.id for one in queue().running_batches()] == [first.id, second.id]
     del fake.words[first.candidate]
-    lander_pass(batching.ABSENT_S)
+    through(fake, lander_pass, batching.ABSENT_S)
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
     # The second half's change meets the first's on no path, so it is carried onto the
-    # first's landing in the same pass.
+    # first's landing: its check starts at its carry's step and the next pass lands it.
     assert queue().member(OTHER, "B1").state == queue_file.LANDED
     assert queue().batch(second.id).why == batching.LANDED_WHY
     (carried,) = [one for one in queue().batch(second.id).runs
@@ -1705,7 +1778,7 @@ def test_a_half_whose_carry_fails_is_rebuilt_as_the_same_half(
     fake.check_code = 1
     repo.commit("hand.txt", "a hand commit on main")
     fake.words[str(first.candidate)] = ci.GREEN
-    lander_pass(2 * batching.ABSENT_S)
+    through(fake, lander_pass, 2 * batching.ABSENT_S)
     carried = [one for one in queue().batch(first.id).runs if one.get("kind") == batching.CARRY]
     assert carried and carried[-1]["carried"] is False
     assert queue().batch(first.id).why == batching.MOVED_WHY
@@ -2024,9 +2097,15 @@ def test_the_trees_read_roots_through_source_and_on_and_hunts_by_root():
     assert [one.id for one in trees.hunts()] == ["b-1"]
     assert [one.id for one in trees.landing_order()] == ["b-4", "b-6", "b-7", "b-5"]
     assert trees.beside_holder().id == "b-5" and not trees.beside_open()
+    assert [one.id for one in trees.beside_tree()] == ["b-5"]
+    stacked = queue_file.fold("proj-a", [*found.events, built(8, on="b-5")]).trees()
+    assert [one.id for one in stacked.beside_tree()] == ["b-5", "b-8"]
+    # A running tree that is neither the hunt nor a beside tree leaves no stack beside.
+    other = queue_file.fold("proj-a", [*found.events, built(8)]).trees()
+    assert other.beside_tree() == ()
     plain = queue_file.fold("proj-a", [built(1), built(2, on="b-1"), built(3)])
     assert [one.id for one in plain.trees().landing_order()] == ["b-1", "b-2", "b-3"]
-    assert plain.trees().hunts() == []
+    assert plain.trees().hunts() == [] and plain.trees().beside_tree() == ()
 
 
 def test_one_batch_is_built_beside_a_hunt_on_the_targets_head_and_no_second(
@@ -2128,8 +2207,13 @@ def test_a_second_hunts_green_half_waits_for_the_first_hunt_which_never_waits_fo
         now += STEP_S
         lander_pass(now)
     assert queue().batch(second.id).why == batching.HALVED_WHY
-    assert len([one for one in queue().running_batches()
-                if one.source and one.source[0] == second.id]) == 2
+    # The green half's carry started its check in the pass that halved the hunt, so that
+    # pass built nothing; the next lands it and builds the halves on the head it made.
+    lander_pass(now + STEP_S)
+    assert queue().batch(beside_halves[0].id).why == batching.LANDED_WHY
+    halves = [one for one in queue().running_batches()
+              if one.source and one.source[0] == second.id]
+    assert len(halves) == 2 and {one.main for one in halves} == {repo.rev("main")}
 
 
 def test_a_beside_tree_ranked_unique_holds_the_beside_place_until_its_groups_end(
@@ -2245,7 +2329,7 @@ def test_a_hunt_half_built_after_a_beside_batch_lands_while_the_beside_batch_wai
     assert queue().batch(one.id).why == batching.LANDED_WHY
     assert not queue().batch(beside.id).ended and state_of(fifth) == queue_file.IN_BATCH
     joining.leave(two.members[0][0], "B1", by="coder")
-    lander_pass(now + STEP_S)
+    through(fake, lander_pass, now + STEP_S)
     landed = queue().batch(beside.id)
     assert landed.why == batching.LANDED_WHY and state_of(fifth) == queue_file.LANDED
     (carry,) = [run for run in landed.runs if run.get("kind") == batching.CARRY]
@@ -2345,7 +2429,7 @@ def test_a_released_hold_counts_as_a_hunt_and_lands_without_waiting_for_beside_t
     assert state_of(seventh) == queue_file.QUEUED and len(beside_ids()) == 2
     for one in released:
         fake.words[str(one.candidate)] = ci.GREEN
-    lander_pass(now)
+    through(fake, lander_pass, now)
     assert all(queue().batch(one.id).why == batching.LANDED_WHY for one in released)
     assert all(state_of(name) == queue_file.LANDED for name in names[:holds])
     assert running_in(beside_id) and running_in(second_beside)
@@ -2489,8 +2573,10 @@ def test_two_holds_at_two_heads_released_in_one_pass_count_as_one_hunt_and_land_
     fake.words[str(queue().batch(beside).candidate)] = ci.GREEN
     for one in released:
         fake.words[str(one.candidate)] = ci.GREEN
-    lander_pass(now)
+    through(fake, lander_pass, now)
     assert [queue().batch(one.id).why for one in released] == [batching.LANDED_WHY] * 2
+    # The beside batch, behind the released ones, carries only once they have landed.
+    through(fake, lander_pass, now)
     assert {state_of(name) for name in names} == {queue_file.LANDED}
     ended = [one["id"] for one in queue().events if one.get("event") == queue_file.BATCH
              and one.get("state") == queue_file.ENDED and one.get("why") == batching.LANDED_WHY]

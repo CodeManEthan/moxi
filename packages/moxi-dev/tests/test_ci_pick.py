@@ -64,6 +64,14 @@ def test_cache_alone_runs_its_group_every_os_part_and_browser_rows():
     assert [row["packages"] for row in PICK.rows(["cache"])["other"]] == [["cache"]] * 2
 
 
+def test_only_ui_s_webkit_browser_row_sets_its_workers_and_durations():
+    rows = PICK.rows(["ui", "cache"])["browser_other"]
+    assert [row for row in rows if set(row) != {"package", "os", "engine"}] == [
+        {"package": "ui", "os": "macos-latest", "engine": "webkit", "workers": 2,
+         "durations": "--durations=40 --durations-min=15"}]
+    assert "browser-other (ui, macos-latest, webkit)" in jobs(["ui"])["browser-other (*)"]
+
+
 def test_rounds_alone_runs_its_four_legs():
     assert jobs(["rounds"]) == {
         "browser (*)": ["rounds"],

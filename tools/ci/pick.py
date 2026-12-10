@@ -90,6 +90,15 @@ BROWSER_OTHER = (
     ("cache", "macos-latest", "webkit"),
 )
 
+#: A `browser-other` row's own pytest settings, where it doesn't run one worker per core
+#: with no durations list: ui's WebKit tests run on two workers and list their slowest
+#: rows, as three WebKit workers on a hosted 3-core runner leave no core for the shells
+#: and page servers each row starts. The job's name reads none of them.
+BROWSER_OTHER_RUNS: dict[tuple[str, str, str], dict[str, object]] = {
+    ("ui", "macos-latest", "webkit"): {"workers": 2,
+                                       "durations": "--durations=40 --durations-min=15"},
+}
+
 #: The package `secrets-windows` runs.
 SECRETS = "secrets"
 
@@ -153,7 +162,8 @@ def rows(picked: Sequence[str]) -> dict[str, list[dict[str, object]]]:
         found[_output_of(job)] = list(legs)
     found["every_os"] = [{"os": system, "part": part} for system in SYSTEMS
                          for part in EVERY_OS if part in chosen]
-    found["browser_other"] = [{"package": package, "os": system, "engine": engine}
+    found["browser_other"] = [{"package": package, "os": system, "engine": engine,
+                               **BROWSER_OTHER_RUNS.get((package, system, engine), {})}
                               for package, system, engine in BROWSER_OTHER
                               if package in chosen]
     found["secrets"] = [{"package": SECRETS}] if SECRETS in chosen else []

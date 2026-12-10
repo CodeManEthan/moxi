@@ -1060,6 +1060,7 @@ dev = [
     { name = "moxi-launcher" },
     { name = "moxi-memory" },
     { name = "pytest" },
+    { name = "pyyaml" },
 ]
 
 [package.metadata]
@@ -1084,6 +1085,7 @@ dev = [
     { name = "moxi-launcher", editable = "packages/launcher" },
     { name = "moxi-memory", editable = "packages/memory" },
     { name = "pytest" },
+    { name = "pyyaml", specifier = ">=6.0,<7" },
 ]
 
 [[package]]

@@ -8977,3 +8977,14 @@ rounds	packages/rounds/tests/test_step_launch.py	assert found == {"round": ROUND
 rounds	packages/rounds/tests/test_step_launch.py	other = check_line.take(lock, {**check_line.me(), "round": ROUND, "stage": "B2",	keep	round	round
 rounds	packages/rounds/tests/test_step_launch.py	ticket = check_line.take(lock, {**check_line.me(), "round": ROUND, "stage": "B1",	keep	round	round
 rounds	packages/rounds/tests/test_step_launch.py	check_line.write_holder(lock, {**check_line.me(), "round": ROUND, "stage": "B1",	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/queue_ci.py	self._done.set()	keep	set	set
+rounds	packages/rounds/src/moxi_rounds/queue_ci.py	self._stop.set()	keep	set	set
+rounds	packages/rounds/tests/test_lander.py	"members": [{"round": ROUND, "stage": "B1", "tip": "t" * 40}]}	keep	round	round
+turns	packages/turns/src/moxi_turns/pi_endpoint.py	"environ", "keep"})	keep	environ	environ
+turns	packages/turns/src/moxi_turns/pi_endpoint.py	self._loaded = False	keep	_loaded	_loaded
+turns	packages/turns/src/moxi_turns/pi_endpoint.py	self.session_known.set()	keep	set	set
+turns	packages/turns/src/moxi_turns/pi_endpoint.py	first, self._loaded = not self._loaded, True	keep	_loaded	_loaded
+turns	packages/turns/src/moxi_turns/pi_endpoint.py	slot[0].set()	keep	set	set
+turns	packages/turns/src/moxi_turns/pi_endpoint.py	__all__ = ["NAME", "EXTENSION_DIR", "EXTENSION_FILE", "LIVE_WAIT_S", "RELEASE_REASONS",	keep	NAME	NAME
+turns	packages/turns/tests/test_pi_endpoint.py	status, _ = post(runner.mod_sock, leg.PATH_HOLD, {"hold": "any"})	keep	any	any
+turns	packages/turns/tests/test_pi_extension.py	JUDGE = {"id": "t.judge", "calls": ["bash"], "who": "any", "match": {"command": "danger"},	keep	any	any

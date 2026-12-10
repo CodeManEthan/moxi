@@ -1,14 +1,17 @@
 """What `moxi rounds queue` says of a repo's queue, as lines: whether a lander runs, a
 pause and its reason, a wait on something outside the queue, each running batch and its
 CI reading, the batch below a stacked batch, the stack's count when members wait at its
-cap, what keeps members from a batch beside a hunt (`beside_line`), or the CI run it
-waits on to end,
+cap, what keeps members from a batch beside a hunt and whether urgent ones stack on the
+beside batch (`beside_line`), or the CI run it waits on to end,
 each member still in the queue in the order it is taken, each build marked urgent that
 is out of it (ejected or left, as `still_urgent` reads its round), the target's last full run
 (and, where a batch was read by it, the candidate's ref), the newest landing and its
 candidate's run (a carried landing names the head it was carried onto), a running
-batch that has been carried and not yet landed (`carrying onto` that head), a full
-run still running at the newest head read, and the messages the lander could not send.
+batch whose carry's check runs (`carry check at` the merge, onto its head, for how long,
+and the check's log; started by a lander that has ended when none runs), one whose carry a
+process of an ended check holds (`carry held`), a running batch that has been carried and not yet landed
+(`carrying onto` that head), a full run still running at the newest head read, and the
+messages the lander could not send.
 After the target's last full run it names each test on the rolling flake list.
 
 Everything said is read from the queue file (`queue_file.read`); nothing is written.
@@ -58,10 +61,8 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
         url = f"   {run['url']}" if run.get("url") else ""
         if run.get("running"):
             reading = f"still running: {_running(run)}"
-        carry = next((one for one in reversed(running.runs)
-                      if one.get("kind") == "carry" and one.get("carried")), None)
-        carrying = (f", carrying onto {str(carry.get('onto') or '')[:12]}"
-                    if carry is not None else "")
+        carrying = _carrying(queue.repo, running, now_s,
+                             lander_runs=lander_runs or started is not None)
         stacked = f", on {running.on}" if running.on is not None else ""
         said.append(f"batch {running.id} on {running.main[:12]}: {len(running.members)} "
                     f"member(s), CI {reading}{stacked}{carrying}{url}")
@@ -70,7 +71,7 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
             and not any(one.source for one in running) and not queue.regrouped()):
         said.append(f"stack: {len(running)}/{batches_at_once} batches running; members "
                     "wait at batches_at_once")
-    beside = beside_line(queue)
+    beside = beside_line(queue, batches_at_once=batches_at_once)
     if beside is not None:
         said.append(beside)
     members = queue.queued()
@@ -134,11 +135,13 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
     return said + told_lines(queue)
 
 
-def beside_line(queue: queue_file.Queue) -> str | None:
+def beside_line(queue: queue_file.Queue, *, batches_at_once: int = 1) -> str | None:
     """While members wait and a hunt runs, what keeps the lander from building them a
     batch beside it: two or more hunts running, or a running tree with no halving that
-    holds the beside place. None when nothing waits, no hunt runs, or a beside batch may
-    start."""
+    holds the beside place. For a beside tree whose newest running batch is no source
+    group, it says urgent members stack on it, with the tree's count against
+    `batches_at_once`, or wait at that cap, and that the others wait until it ends. None
+    when nothing waits, no hunt runs, or a beside batch may start."""
     if not queue.waiting():
         return None
     trees = queue.trees()
@@ -151,6 +154,13 @@ def beside_line(queue: queue_file.Queue) -> str | None:
     holder = trees.beside_holder()
     if holder is None:
         return None
+    tree = trees.beside_tree()
+    if tree and tree[-1].source is None:
+        said = (f"beside: batch {holder.id}'s tree holds the beside place, "
+                f"{len(tree)}/{batches_at_once} batches running; ")
+        if len(tree) < batches_at_once:
+            return said + "urgent members stack on it, the others wait until it ends"
+        return said + "urgent members wait at batches_at_once, the others until it ends"
     return (f"beside: batch {holder.id}'s tree holds the beside place; members wait until "
             "it ends")
 
@@ -195,6 +205,34 @@ def landing_line(queue: queue_file.Queue) -> str | None:
     return (f"last landing: {landed.get('round')} {landed.get('stage')} at "
             f"{str(landed.get('landing') or '')[:12]}{onto}, on its candidate's run {runs}"
             + (f" ({named})" if named else ""))
+
+
+def _carrying(repo: str, running: queue_file.Batch, now_s: float, *,
+              lander_runs: bool) -> str:
+    """What a running batch's line says of its carry: a check started with no end after
+    it (`carry check`) is in flight while a lander runs, with its log, and with none
+    running was started by a lander that has ended; a check whose end left a process
+    that could not be ended (`carry check ended` with `left`) holds the carry; else a
+    carry that passed is `carrying onto` its head."""
+    newest = next((one for one in reversed(running.runs)
+                   if one.get("kind") in ("carry", "carry check", "carry check ended",
+                                          "carry wait")), None)
+    kind = None if newest is None else newest.get("kind")
+    if newest is not None and kind == "carry check":
+        log = queue_file.queue_dir(repo) / "carry.log"
+        took = times.duration(start=newest.get("at"), end=now_s)
+        return (f", carry check at {str(newest.get('commit') or '')[:12]} onto "
+                f"{str(newest.get('onto') or '')[:12]} "
+                + (f"running for {took}" if lander_runs else
+                   f"started {took} ago by a lander that has ended")
+                + f" ({log})")
+    if newest is not None and kind == "carry check ended" and newest.get("left"):
+        return (f", carry held: pid {', '.join(map(str, newest['left']))} of the check at "
+                f"{str(newest.get('commit') or '')[:12]} still runs")
+    carry = next((one for one in reversed(running.runs)
+                  if one.get("kind") == "carry" and one.get("carried")), None)
+    return (f", carrying onto {str(carry.get('onto') or '')[:12]}"
+            if carry is not None else "")
 
 
 def _running(read: dict) -> str:

@@ -2,6 +2,40 @@
 
 ## Unreleased
 
+- The built-in read of a run's jobs asks GitHub for at most 50 jobs per page and joins
+  every page. A configured `ci.jobs` command still runs as written and prints one JSON
+  array.
+- The doctor treats a lander process that vanishes during its command-line read as no
+  lander running, including macOS's error for a process that ends during that read.
+- While the lander hunts a red batch's failing build and one batch runs beside the hunt,
+  urgent members that wait are built at once as one batch stacked on that beside batch
+  (or the newest batch stacked on it), while its tree runs fewer than `batches_at_once`
+  batches and that batch has been pushed with no red, cancelled or absent reading, no red
+  local run, and is no source group. The stacked batch lands after the beside batch, so
+  the landing order is unchanged; it costs one more CI run during a hunt. Members that are
+  not urgent still wait, and with `batches_at_once = 1` nothing stacks beside a hunt.
+  `moxi rounds queue`'s `beside:` line says, for a beside tree, its count against
+  `batches_at_once` and whether urgent members stack on it or wait at the cap.
+- A carry's check runs in the background, in a thread of the lander and a worktree of
+  its own (`.queue-carry`), started at the carry's step, so the lander no longer stops
+  for the whole check; the rest of that pass is short, so nothing it builds stands on the
+  head the carry moves. Each later pass reads the check's end
+  first: a passed carry lands at the start of that pass, a target that moved off the
+  carry's head or a member gone ends the check, and the batch is carried again with no
+  CI run, or ends. While the check runs a pass reads CI, tells, reads the target and takes
+  a red batch's path as far as it needs no local run, build, push or ranking, with a
+  rerun, a failure log and a ref's removal bounded by `ci.status_timeout_s` (a failure log
+  that runs out is read again at the next pass); it builds, merges, pushes, runs
+  `ci.local`, retests, ranks and lands nothing and takes no place of the check lock. A
+  new `carry check` run records the check's start (`onto`, `commit`, `base`,
+  `check_kind`, `argv`, `place`, `tag`). A lander that ends during the check leaves that
+  start with no end, and the next lander ends the processes carrying its tag, says so
+  once, records a `carry check ended` run and carries the batch again; one it can't end
+  holds the batch's carry. A check the lander ends (a moved target, a member gone) is a
+  `carry check ended` too. `moxi rounds queue` says `carry check at <merge> onto <head>
+  running for <time>` with the check's log for a batch whose check runs, `started <time>
+  ago by a lander that has ended` when no lander runs, and `carry held` while a process
+  of an ended check holds the carry.
 - Tests: the stage-build row that removes a build's `.git` clears each read-only bit
   git leaves on its object files before the removal, so it runs on Windows.
 - The lander's throughput alert counts a message on the UTC day of the check that sent

@@ -2271,11 +2271,16 @@ def test_the_poller_publishes_limits_only_when_they_change(monkeypatch):
 def test_the_poller_starts_with_the_first_stream_and_runs_for_the_servers_life(monkeypatch):
     monkeypatch.setattr(pagehandlers, "PERIOD", 0.1)
     gathered = []
+    gathering = threading.Event()
     real = pagehandlers.gather_limits
 
     def counted():
+        gathering.set()
         gathered.append(1)
-        return real()
+        try:
+            return real()
+        finally:
+            gathering.clear()
 
     monkeypatch.setattr(pagehandlers, "gather_limits", counted)
 
@@ -2293,9 +2298,15 @@ def test_the_poller_starts_with_the_first_stream_and_runs_for_the_servers_life(m
         await one.close()
         await two.close()
         count = len(gathered)
-        await asyncio.sleep(0.4)
+        try:
+            await until(lambda: len(gathered) > count)
+        except TimeoutError as exc:
+            exc.add_note(
+                f"gather count did not grow: before={count}, after={len(gathered)}, "
+                f"gather running={gathering.is_set()}"
+            )
+            raise
         assert feed.poller is poller and not poller.done()
-        assert len(gathered) > count
         again = Stream(app, "limits")
         assert (await again.next(PROC_WAIT_S))[0] == "limits"
         assert feed.poller is poller

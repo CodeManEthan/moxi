@@ -35,7 +35,15 @@ The kinds:
   `exit_code`, `ended`, `duration_s`, `output` and the check lock's place. A
   `carry wait` is a carry whose check the machine ended (the check line was not free in
   time, memory, the time limit, a signal or exit 75), so the next pass carries the
-  batch again: `onto`, `commit`, `reason` and `check`. A `reach` run, and a carry's
+  batch again: `onto`, `commit`, `reason` and `check`. A `carry check` records the start
+  of a carry's check, which runs in the background: `onto`, `commit`, `base`, the check's
+  kind (`check_kind`: `scoped` or `local`), its `argv`, `place` (the carry worktree) and
+  `tag`; the `carry` or `carry wait` the pass that reads its end writes follows it. A
+  check ended before its result is a `carry check ended`, which counts nothing: `onto`,
+  `commit`, `tag` and `why` (the target moved, a member left, the batch ended, or the
+  lander that started it ended), and `left`, the pids of an ended lander's check the
+  next lander could not end, which hold the batch's carry until a record without them
+  follows. A `reach` run, and a carry's
   `reach` and flat `ci.local` fields, are found only in records from before the carry
   took its check from the scoped check; they are read as before.
 - `landed`, `ejected`: a member's end in a batch, with its `landing` or `reason`. A
@@ -64,7 +72,10 @@ stacked batch, the batch its `on` names; its root is the first batch up that cha
 neither. A root's tree is the root and every batch whose root it is. A batch belongs to
 a hunt when a batch of its root's tree ended `halved` (`HALVED`); a hunt is such a tree
 with a batch running. A batch built `beside` (`Batch.beside`) is an ordinary batch the
-lander built while a hunt ran, and a tree whose root is one is a beside tree. The
+lander built while a hunt ran, and a tree whose root is one is a beside tree. A batch
+stacked on a beside batch, or on a batch stacked on one, belongs to its tree; while one
+hunt runs, the stack stands on the newest running batch of the one beside tree
+(`Trees.beside_tree`). The
 landing order puts every batch of a tree whose root is not a beside batch first, in
 batch-number order, then each beside tree by its root's number; with no beside batch it
 is batch-number order.
@@ -279,6 +290,19 @@ class Trees:
         runs and every running batch belongs to it (so at least one runs, none belongs
         to a tree without a halving, and fewer than two hunts run)."""
         return self.beside_holder() is None and len(self.hunts()) == 1
+
+    def beside_tree(self) -> tuple[Batch, ...]:
+        """The running batches, in the landing order, of the beside tree a stack may
+        stand on: while exactly one hunt runs and every other running batch belongs to
+        one tree whose root was built beside (a tree with no halving, since one with a
+        halving is a hunt). Empty otherwise."""
+        if len(self.hunts()) != 1:
+            return ()
+        others = [one for one in self.landing_order() if not self.hunting(one)]
+        roots = {self.root(one).id for one in others}
+        if len(roots) != 1 or not self.root(others[0]).beside:
+            return ()
+        return tuple(others)
 
 
 @dataclass

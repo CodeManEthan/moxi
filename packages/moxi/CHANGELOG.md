@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The harness table ships a row for Pi (`pi`, display name Pi): program `pi`, its own
+  folder `~/.pi/agent` moved by `PI_CODING_AGENT_DIR`, and tool marks `PI_CODING_AGENT`,
+  `PI_SESSION_ID` and `PI_SESSION_FILE`. The agent test names a run under Pi, the
+  terminal record keeps `PI_CODING_AGENT_DIR` as it keeps the other harness homes, and a
+  person's `harnesses` row may widen Pi's as it does any shipped row's.
 - `moxi.modules` compiles the patterns that check an announcement's names on their first
   use instead of at import, so a hook that loads an absent module no longer pays for
   them: about half a millisecond off the hook path.

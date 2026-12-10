@@ -2011,7 +2011,8 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
          first: bool = False, stall_s: float = STALL_S, limit_s: float | None = None,
          say: Callable[[str], None] | None = None,
          on_poll: Callable[[Path], None] | None = None,
-         available: Callable[[], int] = available_mib) -> Iterator[Taken]:
+         available: Callable[[], int] = available_mib,
+         tag: str | None = None) -> Iterator[Taken]:
     """Hold a place of the check lock whose first place's lock file is `lock_path` for
     the block, taken in the line's order (`first` for a lander), by the rules above.
 
@@ -2035,11 +2036,11 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
     Progress restarts that clock, so a moving line has no total wait limit unless
     `limit_s` is given: then the wait also ends with `NotFree(timed_out=True)` once
     `limit_s` seconds have passed since it began, however the line moves.
-    The holder record is written before the block, with the run's tag, and removed after
-    it, however it ends."""
+    The holder record is written before the block, with the run's tag (`tag`, a new one
+    when None), and removed after it, however it ends."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     say = say or (lambda _line: None)
-    tag = new_tag()
+    tag = tag or new_tag()
     record = {**{key: value for key, value in fields.items() if key != "first"},
               **_declared(memory_mib, workers, alone=alone, root=root), "run_tag": tag}
     limits = limits or (lambda: Limits(at_once, need_mib, reserve_growth=reserve_growth))

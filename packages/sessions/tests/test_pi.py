@@ -4,14 +4,19 @@ from __future__ import annotations
 
 import io
 import json
+from pathlib import Path
 
 import pytest
+from moxi_dev.testing import toml_string
 
-from moxi_sessions import pi
+from conftest import write_config
+from moxi_sessions import find, pi, readguard
+from moxi_sessions.find import Listed
 from moxi_sessions.shape import (Malformed, Marker, Message, Other, Request, ToolCall,
                                  ToolResult, UNKNOWN)
+from moxi_sessions.source import Header, Source, pi_header, pi_root
 from moxi_sessions.testing import PiSession, fork, pi_usage, research_pair
-from moxi_sessions.testing.pi import FORK_OWN_COST, PARENT_COST
+from moxi_sessions.testing.pi import FORK_OWN_COST, PARENT_COST, START
 
 
 def mapped(path, session_id=None):
@@ -469,3 +474,296 @@ def test_the_kit_writes_pis_own_shapes(tmp_path):
     header = json.loads(parent.path.read_text().splitlines()[0])
     assert header == {"type": "session", "version": 3, "id": "parent1",
                       "timestamp": "2026-12-10T01:53:44.506Z", "cwd": "/home/you/work"}
+
+
+# --- the root ---------------------------------------------------------------------------------
+
+def pi_settings(agent_dir: Path, text: str) -> None:
+    agent_dir.mkdir(parents=True, exist_ok=True)
+    (agent_dir / "settings.json").write_text(text, encoding="utf-8")
+
+
+def os_rules(monkeypatch, *, windows: bool) -> None:
+    """Pi's root found by Windows' rules, or by Linux's, on every system: the core's agent
+    folder and sessions' own placing of a named folder."""
+    monkeypatch.setattr("moxi.paths._WINDOWS", windows)
+    monkeypatch.setattr("moxi_sessions.source.sys.platform", "win32" if windows else "linux")
+
+
+def test_the_root_is_the_agent_dirs_sessions_by_default(monkeypatch, tmp_path):
+    os_rules(monkeypatch, windows=False)
+    assert pi_root({"HOME": "/home/you"}) == Path("/home/you/.pi/agent/sessions")
+    agent = tmp_path / "agent"
+    assert pi_root({"HOME": "/home/you", "PI_CODING_AGENT_DIR": str(agent)}) == \
+        agent / "sessions"
+    assert pi_root({"HOME": "/home/you", "PI_CODING_AGENT_DIR": ""}) == \
+        Path("/home/you/.pi/agent/sessions")
+
+
+def test_the_variable_wins_over_pis_settings_and_an_empty_one_reads_as_unset(
+        monkeypatch, tmp_path):
+    os_rules(monkeypatch, windows=False)
+    agent = tmp_path / "agent"
+    pi_settings(agent, json.dumps({"sessionDir": str(tmp_path / "from-settings")}))
+    env = {"HOME": "/home/you", "PI_CODING_AGENT_DIR": str(agent)}
+    assert pi_root({**env, "PI_CODING_AGENT_SESSION_DIR": str(tmp_path / "from-env")}) == \
+        tmp_path / "from-env"
+    assert pi_root({**env, "PI_CODING_AGENT_SESSION_DIR": ""}) == tmp_path / "from-settings"
+    assert pi_root({**env, "PI_CODING_AGENT_SESSION_DIR": "~/pi-sessions"}) == \
+        Path("/home/you/pi-sessions")
+    assert pi_root({**env, "PI_CODING_AGENT_SESSION_DIR": "~"}) == Path("/home/you")
+
+
+def test_a_session_dir_in_pis_settings_wins_over_the_default(monkeypatch, tmp_path):
+    os_rules(monkeypatch, windows=False)
+    agent = tmp_path / "agent"
+    env = {"HOME": "/home/you", "PI_CODING_AGENT_DIR": str(agent)}
+    pi_settings(agent, json.dumps({"theme": "dark", "sessionDir": "/srv/pi"}))
+    assert pi_root(env) == Path("/srv/pi")
+    pi_settings(agent, json.dumps({"sessionDir": "~/kept"}))
+    assert pi_root(env) == Path("/home/you/kept")
+    pi_settings(agent, json.dumps({"sessionDir": "relative/kept"}))
+    assert pi_root(env) == Path("relative/kept")
+
+
+@pytest.mark.parametrize("text", [
+    "{not json", "[1, 2]", '"a string"', json.dumps({"sessionDir": ""}),
+    json.dumps({"sessionDir": 7}), json.dumps({"sessionDir": None}),
+    json.dumps({"sessionDir": ["/srv/pi"]}), json.dumps({"other": "/srv/pi"}),
+])
+def test_a_bad_settings_file_falls_through_to_the_default(monkeypatch, tmp_path, text):
+    os_rules(monkeypatch, windows=False)
+    agent = tmp_path / "agent"
+    pi_settings(agent, text)
+    assert pi_root({"HOME": "/home/you", "PI_CODING_AGENT_DIR": str(agent)}) == \
+        agent / "sessions"
+
+
+def test_a_missing_or_unreadable_settings_file_falls_through(monkeypatch, tmp_path):
+    os_rules(monkeypatch, windows=False)
+    agent = tmp_path / "agent"
+    env = {"HOME": "/home/you", "PI_CODING_AGENT_DIR": str(agent)}
+    assert pi_root(env) == agent / "sessions"
+    agent.mkdir()
+    (agent / "settings.json").write_bytes(b'{"sessionDir": "\xff"}')  # not UTF-8
+    assert pi_root(env) == agent / "sessions"
+    (agent / "settings.json").unlink()
+    (agent / "settings.json").mkdir()  # a folder where the file would be
+    assert pi_root(env) == agent / "sessions"
+
+
+def test_a_projects_own_pi_settings_are_not_read(monkeypatch, tmp_path):
+    os_rules(monkeypatch, windows=False)
+    project = tmp_path / "project"
+    pi_settings(project / ".pi", json.dumps({"sessionDir": str(tmp_path / "project-set")}))
+    monkeypatch.chdir(project)
+    agent = tmp_path / "agent"
+    assert pi_root({"HOME": "/home/you", "PI_CODING_AGENT_DIR": str(agent)}) == \
+        agent / "sessions"
+
+
+def test_the_configured_root_wins_over_the_variable(own_config, monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("PI_CODING_AGENT_DIR", raising=False)
+    monkeypatch.setenv("PI_CODING_AGENT_SESSION_DIR", str(tmp_path / "from-env"))
+    assert pi_root() == tmp_path / "from-env"
+    write_config(own_config, f'[pi]\nroot = {toml_string(tmp_path / "configured")}\n')
+    assert pi_root() == tmp_path / "configured"
+    # An env handed in is read by the rule alone.
+    assert pi_root({"HOME": "/home/you", "PI_CODING_AGENT_SESSION_DIR": "/srv/pi"}) == \
+        Path("/srv/pi")
+
+
+def test_the_root_on_windows(monkeypatch, tmp_path):
+    os_rules(monkeypatch, windows=True)
+    profile = r"C:\Users\you"
+    env = {"HOME": "/home/wrong", "USERPROFILE": profile}
+    assert pi_root(env) == Path(profile + "/.pi/agent") / "sessions"
+    assert pi_root({**env, "PI_CODING_AGENT_SESSION_DIR": "~\\pi"}) == \
+        Path(r"C:\Users\you\pi")
+    for given in (r"D:\pi\sessions", r"\\server\share\pi"):
+        assert pi_root({**env, "PI_CODING_AGENT_SESSION_DIR": given}) == Path(given)
+    agent = tmp_path / "agent"
+    agent_env = {**env, "PI_CODING_AGENT_DIR": str(agent)}
+    for given in (r"D:\pi\sessions", r"\\server\share\pi"):
+        pi_settings(agent, json.dumps({"sessionDir": given}))
+        assert pi_root(agent_env) == Path(given)
+    pi_settings(agent, json.dumps({"sessionDir": "~\\kept"}))
+    assert pi_root(agent_env) == Path(r"C:\Users\you\kept")
+
+
+def test_a_settings_file_with_a_byte_order_mark_is_read_as_pi_reads_it(monkeypatch,
+                                                                       tmp_path):
+    os_rules(monkeypatch, windows=False)
+    agent = tmp_path / "agent"
+    agent.mkdir()
+    (agent / "settings.json").write_bytes(
+        b"\xef\xbb\xbf" + json.dumps({"sessionDir": "/srv/pi"}).encode())
+    assert pi_root({"HOME": "/home/you", "PI_CODING_AGENT_DIR": str(agent)}) == \
+        Path("/srv/pi")
+
+
+@pytest.mark.parametrize("given, placed", [
+    ("file:///srv/pi", "/srv/pi"), ("file://localhost/srv/pi", "/srv/pi"),
+    ("file:///srv/a%20b", "/srv/a b"),
+    ("/c/pi", "/c/pi"),  # a drive path only on Windows
+    ("file://elsewhere/srv/pi", "file://elsewhere/srv/pi"),  # Pi refuses: as given
+])
+def test_a_url_in_the_variable_or_pis_settings_is_placed_as_pi_does(monkeypatch, tmp_path,
+                                                                     given, placed):
+    os_rules(monkeypatch, windows=False)
+    agent = tmp_path / "agent"
+    env = {"HOME": "/home/you", "PI_CODING_AGENT_DIR": str(agent)}
+    assert pi_root({**env, "PI_CODING_AGENT_SESSION_DIR": given}) == Path(placed)
+    pi_settings(agent, json.dumps({"sessionDir": given}))
+    assert pi_root(env) == Path(placed)
+
+
+@pytest.mark.parametrize("given, placed", [
+    ("/c/Users/you/pi", r"C:\Users\you\pi"), ("/D/pi", "D:\\pi"),
+    ("/mnt/d/pi/sessions", r"D:\pi\sessions"), ("/cygdrive/e/pi", r"E:\pi"),
+    ("file:///C:/Users/you/pi", r"C:\Users\you\pi"),
+    ("file://server/share/pi", r"\\server\share\pi"),
+])
+def test_a_shell_drive_path_or_url_is_placed_as_pi_does_on_windows(monkeypatch, tmp_path,
+                                                                    given, placed):
+    os_rules(monkeypatch, windows=True)
+    agent = tmp_path / "agent"
+    env = {"USERPROFILE": r"C:\Users\you", "PI_CODING_AGENT_DIR": str(agent)}
+    assert pi_root({**env, "PI_CODING_AGENT_SESSION_DIR": given}) == Path(placed)
+    pi_settings(agent, json.dumps({"sessionDir": given}))
+    assert pi_root(env) == Path(placed)
+
+
+def test_the_readers_names_hold_no_root_helper():
+    assert not hasattr(pi, "home_placed")
+    assert "home_placed" not in pi.__all__
+
+
+# --- the header -------------------------------------------------------------------------------
+
+def header_of(path, session_id=None) -> Header:
+    source = Source(pi.PI, str(path), session_id or pi.session_id_of(path))
+    with open(path, "rb") as fh:
+        return pi_header(source, fh, path.stat().st_size)
+
+
+def test_the_research_pairs_headers(tmp_path):
+    parent, child = research_pair(tmp_path)
+    parent_header = header_of(parent.path)
+    assert parent_header.harness == "pi" and parent_header.session_id == "parent1"
+    assert parent_header.cwd == parent.cwd and parent_header.started == parent.start
+    assert parent_header.parent is None and parent_header.agent_id is None
+    assert parent_header.version is UNKNOWN
+    assert parent_header.extra == {"format_version": 3}
+    child_header = header_of(child.path)
+    assert child_header.session_id == "fork1" and child_header.parent == "parent1"
+    assert child_header.started == child.start and child_header.cwd == child.cwd
+    assert child_header.extra == {"format_version": 3,
+                                  "parent_session": str(parent.path)}
+    out = child_header.as_dict()
+    assert json.loads(json.dumps(out)) == out
+    assert out["parent"] == "parent1" and "version" in out["unknown"]
+
+
+def test_a_header_takes_the_session_id_from_the_head_when_the_source_names_none(tmp_path):
+    parent, _ = research_pair(tmp_path)
+    with open(parent.path, "rb") as fh:
+        header = pi_header(Source(pi.PI, str(parent.path), None), fh,
+                           parent.path.stat().st_size)
+    assert header.session_id == "parent1"
+
+
+@pytest.mark.parametrize("first_line", [
+    "not json", json.dumps({"type": "message"}),
+    json.dumps({"type": "session", "version": pi.SESSION_VERSION + 1, "id": "x",
+                "cwd": "/home/you/work", "timestamp": "2026-12-10T01:53:44.506Z"}),
+])
+def test_an_unreadable_head_names_the_harness_and_ids_alone(tmp_path, first_line):
+    path = tmp_path / "2026-12-10T01-53-44-506Z_odd1.jsonl"
+    path.write_text(first_line + "\n", encoding="utf-8")
+    header = header_of(path)
+    assert header == Header(harness="pi", session_id="odd1", agent_id=None)
+    out = header.as_dict()
+    assert json.loads(json.dumps(out)) == out
+    assert {"cwd", "started", "version"} <= set(out["unknown"])
+
+
+# --- the listing ------------------------------------------------------------------------------
+
+def flat(session: PiSession) -> PiSession:
+    """`session` kept flat in its root, as Pi keeps it under a set session folder."""
+    session.path = session.root / session.path.name
+    return session
+
+
+def listed(root) -> dict[str, Listed]:
+    listing = find.sources(pi.PI, root=root)
+    assert listing.ok and not listing.unreadable
+    return {entry.source.session_id: entry for entry in listing}
+
+
+def test_the_listing_reads_both_layouts_alike(tmp_path):
+    root = tmp_path / "sessions"
+    foldered = PiSession(root, session_id="foldered1").write()
+    flat_file = flat(PiSession(root, session_id="flat1", start=START + 60)).write()
+    drive = PiSession(root, session_id="drive1", cwd="C:\\work").write()
+    entries = listed(root)
+    assert set(entries) == {"foldered1", "flat1", "drive1"}
+    assert entries["foldered1"].rel_path == f"--home-you-work--/{foldered.name}"
+    assert entries["flat1"].rel_path == flat_file.name
+    assert entries["drive1"].rel_path == f"--C--work--/{drive.name}"
+    assert all(entry.kind == "main" and entry.source.harness == "pi"
+               for entry in entries.values())
+    assert entries["drive1"].header.cwd == "C:\\work"
+    assert entries["flat1"].header.cwd == "/home/you/work"
+
+
+def test_the_listing_leaves_out_a_name_that_is_not_pis(tmp_path):
+    root = tmp_path / "sessions"
+    session = PiSession(root, session_id="kept1").write()
+    name = session.name
+    (root / "notes.jsonl").write_text("{}\n", encoding="utf-8")
+    (root / "kept1.jsonl").write_text("{}\n", encoding="utf-8")
+    (session.parent / name.replace(".jsonl", ".json")).write_text("{}\n", encoding="utf-8")
+    (root / name.replace("kept1", "dir1")).mkdir()
+    (root / "other").mkdir()
+    (root / "other" / name.replace("kept1", "elsewhere1")).write_text(
+        session.read_text(encoding="utf-8"), encoding="utf-8")
+    assert set(listed(root)) == {"kept1"}
+
+
+def test_the_listing_names_a_fork_and_its_parent(tmp_path):
+    parent, child = research_pair(tmp_path)
+    entries = listed(tmp_path)
+    assert set(entries) == {"parent1", "fork1"}
+    assert entries["parent1"].header.parent is None
+    assert entries["fork1"].header.parent == "parent1"
+    assert entries["fork1"].header.extra["parent_session"] == str(parent.path)
+    assert entries["fork1"].source.path == str(child.path)
+
+
+def test_find_finds_a_session_in_either_layout(tmp_path):
+    root = tmp_path / "sessions"
+    foldered = PiSession(root, session_id="foldered1").write()
+    flat_file = flat(PiSession(root, session_id="flat1")).write()
+    for session_id, path in (("foldered1", foldered), ("flat1", flat_file)):
+        found = find.find(pi.PI, session_id, root=root)
+        assert found.found
+        assert [hit.source for hit in found.hits] == [Source(pi.PI, str(path), session_id)]
+
+
+def test_find_misses_a_name_that_only_partly_matches(tmp_path):
+    root = tmp_path / "sessions"
+    PiSession(root, session_id="abc_wanted1").write()
+    flat(PiSession(root, session_id="x-wanted1")).write()
+    found = find.find(pi.PI, "wanted1", root=root)
+    assert [probe.outcome for probe in found.probes] == ["miss"]
+
+
+def test_the_guard_knows_pis_root(tmp_path):
+    named = tmp_path / "pi-sessions"
+    roots = readguard.transcript_roots({"HOME": str(tmp_path),
+                                        "USERPROFILE": str(tmp_path),
+                                        "PI_CODING_AGENT_SESSION_DIR": str(named)})
+    assert ("pi", str(named)) in roots
