@@ -245,7 +245,7 @@ def test_own_dir_takes_the_variable_s_value():
 
 
 @pytest.mark.parametrize("value", [None, ""])
-def test_pi_s_own_dir_unset_or_empty_is_its_agent_folder_under_the_home(value, monkeypatch):
+def test_pi_s_own_dir_unset_or_empty_is_its_agent_dir_under_the_home(value, monkeypatch):
     monkeypatch.setattr(paths, "_WINDOWS", False)
     given = linux() if value is None else linux(PI_CODING_AGENT_DIR=value)
     assert harnesses.own_dir("pi", given) == Path(HOME, ".pi", "agent")
