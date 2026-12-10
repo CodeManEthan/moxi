@@ -376,11 +376,111 @@ def test_known_shapes_read_only_their_command_field():
     assert decided("echo ok", more={"note": {"command": "agy"}}) is None
 
 
-def test_an_unknown_or_mcp_tool_reads_nested_strings_and_word_lists():
+def test_an_unknown_or_mcp_tool_reads_nested_command_fields_and_word_lists():
     nested = {"arguments": {"argv": ["env", "agy"], "count": 3}}
     got = person_guard.decide(call("ignored", tool="mcp__box__run", field="other", more=nested))
     assert got == person_guard.REFUSAL
     assert person_guard.decide(call("the agy fence", tool="unknown", field="text")) is None
+
+
+@pytest.mark.parametrize("field", sorted(person_guard.COMMAND_FIELDS))
+def test_each_command_field_of_an_unknown_tool_is_judged_at_any_depth(field):
+    assert decided("agy", tool="mcp__box__run", field=field) == person_guard.REFUSAL
+    deep = {"request": {"steps": [{field: ["env", "agy"]}]}}
+    assert decided("ok", tool="mcp__box__run", field="note", more=deep) \
+        == person_guard.REFUSAL
+
+
+@pytest.mark.parametrize("field", ["text", "prompt", "body", "Command", "CMD",
+                                   "shell_command", "commands"])
+def test_any_other_field_of_an_unknown_tool_is_text_and_passes(field):
+    assert decided("agy", tool="mcp__box__run", field=field) is None
+    deep = {"request": {"steps": [{field: ["env", "agy"]}]}}
+    assert decided("ok", tool="mcp__box__run", field="note", more=deep) is None
+
+
+def test_a_quiet_tool_is_skipped_before_its_command_field_is_read():
+    assert decided("agy", tool="Read", field="command") is None
+    assert decided("agy", harness="codex", tool="apply_patch", field="command") is None
+
+
+# Calls the guard refused while they started nothing, recorded from their hook payloads
+# with the ids and the brief cut down.  The prompt's second line reads as a subshell.
+BRIEF = (
+    "You are a builder. Pi joins the list of harnesses the sessions module reads.\n"
+    "- read.py: `MAPPERS`, `FEEDS` near 342-346; `_mapper` near 348 "
+    "(Muse/Grok/Antigravity built near 363); `_skipper` near 370.\n"
+    "- find.py: `_antigravity_sources` near 709; every `ANTIGRAVITY` check takes PI.\n"
+)
+MESSAGE = (
+    "a guard false positive is holding a build. The brief names code of the sessions "
+    "module (`_antigravity_sources`, `ANTIGRAVITY` checks), and the update was refused "
+    "with: This call would start Antigravity (agy). It starts nothing; it saves a "
+    "prompt to a cloud trigger."
+)
+CLOUD_TRIGGER = {
+    "action": "update",
+    "trigger_id": "trig_example",
+    "body": {"job_config": {"ccr": {
+        "environment_id": "env_example",
+        "events": [{"data": {"message": {"content": BRIEF, "role": "user"},
+                             "type": "user"}}],
+        "session_context": {
+            "allowed_tools": ["Bash", "Read", "Edit", "Write", "Glob", "Grep"],
+            "model": "claude-opus-5-5",
+            "sources": [{"git_repository": {"url": "https://example.com/project"}}],
+        },
+    }}},
+}
+COMMS_SEND = {"to": "lead", "text": MESSAGE, "posture": "once"}
+TEXT_CALLS = {
+    "claude": (("RemoteTrigger", CLOUD_TRIGGER), ("mcp__comms__send", COMMS_SEND)),
+    "codex": (("mcp__comms__send", COMMS_SEND),),
+    "opencode": (("comms_send", COMMS_SEND),),
+}
+
+
+def test_every_judged_harness_has_its_text_calls():
+    assert TEXT_CALLS.keys() == person_guard.CALLS.keys()
+
+
+@pytest.mark.parametrize("harness,tool,data", [
+    (harness, tool, data) for harness, calls in sorted(TEXT_CALLS.items())
+    for tool, data in calls
+])
+def test_a_saved_prompt_or_message_naming_agy_passes(harness, tool, data):
+    record = ToolCall(harness, "session", None, tool, input=data)
+    assert person_guard.decide(record, system="linux") is None
+
+
+@pytest.mark.parametrize("text", [BRIEF, MESSAGE], ids=("prompt", "message"))
+def test_the_same_text_through_a_shell_or_a_command_field_is_refused(text):
+    assert decided(text) == person_guard.REFUSAL
+    assert decided(text, harness="codex", tool="Bash") == person_guard.REFUSAL
+    assert decided(text, harness="opencode", tool="bash") == person_guard.REFUSAL
+    assert decided(text, tool="mcp__box__run") == person_guard.REFUSAL
+    assert decided(text, tool="RemoteTrigger") == person_guard.REFUSAL
+
+
+# Codex 0.153.0's code-mode exec tool takes raw JavaScript as freeform input, which raises
+# no PreToolUse hook; a tool its script calls raises its own, exec_command's as Bash with
+# the command under "command".  Pi 1.9.0's codemode tool takes {"code": <JavaScript>}
+# run with no Node, file system or network; a tool its script calls reaches the
+# extension's tool_call on its own, Pi's bash with {"command": ...}.
+CODEMODE_SCRIPT = 'const out = await bash({command: "agy"});\nreturn out;'
+
+
+@pytest.mark.parametrize("harness", sorted(person_guard.CALLS))
+def test_a_codemode_script_is_text_and_its_nested_shell_call_is_judged(harness):
+    script = ToolCall(harness, "session", None, "codemode", input={"code": CODEMODE_SCRIPT})
+    assert person_guard.decide(script, system="linux") is None
+    nested = ToolCall(harness, "session", None, "bash", input={"command": "agy"})
+    assert person_guard.decide(nested, system="linux") == person_guard.REFUSAL
+
+
+def test_a_codex_code_mode_nested_command_is_judged():
+    assert decided("agy", harness="codex", tool="Bash") == person_guard.REFUSAL
+    assert decided("echo ok", harness="codex", tool="Bash") is None
 
 
 def test_codex_opencode_and_a_subagents_call_are_judged():
