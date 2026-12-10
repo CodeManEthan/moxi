@@ -13,7 +13,8 @@ with (`writer`, `WRITERS`, `OPENING`, `opening`, `OUTPUT_WRAPPERS`, `opens_with_
 the ordered harness roots (`roots`, `HarnessRoot`, `LIVE`, `COWORK`, `CLOUD`, `UPLOADED`,
 `ARCHIVE`, `HELD_IN`), `cowork_dirs()`, `session_of(harness, root, path)`, `Listing.held_in`,
 a row's `held_in`, `find` and `sources` reading a root handed in by its kind, Grok
-Build's reader (`grok`) and `testing.GrokSession`, and the `SkillLoad` record and
+Build's reader (`grok`) and `testing.GrokSession`, Pi's session-file reader (`pi`), and
+the `SkillLoad` record and
 `SKILL_LOAD_VERSION`, which a caller that keeps loads uses to decide when to read every
 source again. Every call of interface 7 behaves as it did.
 A caller loads sessions with the newest interface whose names it uses.
@@ -149,6 +150,8 @@ Each harness's mapping, and the line reads under the records:
   the mapping was checked against (`CHECKED_VERSIONS`) and the session row's totals
   (`TOTALS`).
 * `grok` (interface 8): Grok Build's JSONL mapper.
+* `pi` (interface 8): Pi's session-file reader, which reads a file it is handed
+  (`conversation`, `head`, `Mapper`, `request_api`, `is_carried`) and lists nothing.
 * `read_back(path, *, block, limit, read_head=False)`: a record read backwards, its lines
   newest first with the unterminated flag, line 1 when asked, and how the read ended.
 * `projects_root(environ)`: Claude Code's projects root in an environment; with None, the
@@ -170,7 +173,7 @@ from typing import Any
 #: (`claude`, `codex`, `opencode`, `testing`) is that module.
 _HOMES: dict[str, str] = {
     **dict.fromkeys(("claude", "codex", "opencode", "muse", "grok", "antigravity",
-                    "testing"), ""),
+                    "pi", "testing"), ""),
     **dict.fromkeys(("projects_root",), "claude"),
     **dict.fromkeys(("retention", "Retention"), "retention"),
     **dict.fromkeys(("sessions_list", "sessions_more", "sessions_newest",
