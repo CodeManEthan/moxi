@@ -955,8 +955,11 @@ class Installer:
                 print("Before PyPI holds the modules, give one --from for each Moxi "
                       "distribution the module needs that this environment lacks; one "
                       "left out is looked for on the index.", file=sys.stderr)
-            if _sources.FLAG in argv and _sources.ignored(ran, have=()).by_url:
-                print(_sources.URL_HINT, file=sys.stderr)
+            if _sources.FLAG in argv:
+                if env.kind == TOOL and _sources.has_plain_workspace(ran):
+                    print(_sources.WORKSPACE_HINT, file=sys.stderr)
+                elif _sources.ignored(ran, have=()).by_url:
+                    print(_sources.URL_HINT, file=sys.stderr)
             return False
         if env.kind == TOOL:
             # The re-run rewrote the receipt; read it again for the next run.

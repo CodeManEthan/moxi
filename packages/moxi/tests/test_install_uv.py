@@ -497,6 +497,29 @@ def test_a_third_party_workspace_by_git_url_is_refused_and_swaps_nothing(moxi_en
     assert "moxi-gamma" not in moxi_env.installed()
 
 
+@pytest.mark.parametrize("first", ["alpha", "alpha-git", "gamma"])
+def test_a_tool_env_with_the_list_names_why_a_third_party_workspace_is_refused(
+        moxi_env, checkouts, first):
+    # uv drops every workspace's membership once a source is skipped, so a tool env whose
+    # receipt holds the list can't take gamma's sibling from its workspace, whichever
+    # comes first. Nothing is swapped, and the line names the cause and the way out, not
+    # the URL hint, even when the receipt holds a URL.
+    if moxi_env.kind != "tool":
+        pytest.skip("a plain environment's call holds only what it installs")
+    from moxi._sources import URL_HINT, WORKSPACE_HINT
+
+    specs = {"alpha": checkouts.alpha_dir(), "alpha-git": checkouts.alpha_git(),
+             "gamma": checkouts.gamma_dir()}
+    second = "alpha" if first == "gamma" else "gamma"
+    moxi_env.moxi("install", first.split("-")[0], "--from", specs[first])
+    out = moxi_env.moxi("install", second, "--from", specs[second], code=1)
+    assert "not a workspace member" in out
+    assert WORKSPACE_HINT in " ".join(out.split())
+    assert URL_HINT not in " ".join(out.split())
+    assert moxi_env.core() == RELEASED
+    assert f"moxi-{second}" not in moxi_env.installed()
+
+
 @pytest.mark.parametrize("module", ["epsilon", "zeta"])
 def test_moxi_sourced_by_a_sibling_or_a_path_dependency_is_not_swapped(moxi_env, checkouts,
                                                                        module):
@@ -643,6 +666,16 @@ def test_the_reach_follows_path_sources_once_each(tmp_path):
     out = project(root / "pkgs" / "out", {"three": '{ git = "https://example.invalid/x" }'})
     assert project_sources(out) == {"three"}
     assert project_sources(root / "pkgs" / "lib") == {"ws-lib", "moxi"}
+
+
+def test_a_third_party_workspace_checkout_is_told_apart(checkouts):
+    from moxi._sources import has_plain_workspace
+    from moxi.install import parse_from
+
+    assert has_plain_workspace([parse_from(checkouts.gamma_dir())])
+    for spec in (checkouts.alpha_dir(), checkouts.acme(), checkouts.epsilon(),
+                 checkouts.gamma_git()):
+        assert not has_plain_workspace([parse_from(spec)])
 
 
 def test_pips_argv_is_unchanged(argv_env, checkouts, monkeypatch):

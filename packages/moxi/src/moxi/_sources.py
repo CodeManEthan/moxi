@@ -46,6 +46,15 @@ URL_HINT = ("A --from given as a git or other URL is installed without the uv so
             "Moxi's own distributions; if uv says a distribution is not a workspace "
             "member, clone the repository and give the module's folder to --from.")
 
+#: The line added when a uv tool environment whose call skips sources fails on a third-party
+#: workspace module given as a folder: the skip drops that workspace's membership.
+WORKSPACE_HINT = ("This uv tool environment skips the uv sources of Moxi's distributions "
+                  "(the no-sources-package list in its receipt), and with any source "
+                  "skipped uv drops a workspace's membership, so a module given as a "
+                  "folder whose workspace siblings come from its workspace can't be "
+                  "installed here; install that module into a separate uv tool "
+                  "environment.")
+
 
 def is_moxi_distribution(name: str) -> bool:
     """`moxi`, or a distribution in Moxi's namespace (`moxi-<module>`)."""
@@ -118,6 +127,22 @@ def ignored(reqs, *, have=None) -> Ignored:
     found.add(names.HARNESS)
     found |= installed() if have is None else {normalize(n) for n in have}
     return Ignored(sorted(found), by_url=by_url)
+
+
+def has_plain_workspace(reqs) -> bool:
+    """Whether a requirement of `reqs` is a local folder that is a member of a uv workspace
+    whose reach names no Moxi distribution: a folder uv installs only while no source is
+    skipped."""
+    for req in reqs:
+        kind, path = _local(req)
+        if kind != "dir":
+            continue
+        table = _uv_table(path / "pyproject.toml")
+        if table is None or not _workspace(Path(os.path.realpath(path)), table):
+            continue
+        if not any(is_moxi_distribution(name) for name in project_sources(path)):
+            return True
+    return False
 
 
 def _local(req) -> tuple[str, Path | None]:
@@ -281,6 +306,6 @@ def uv_too_old(uv: str) -> str | None:
             f"{'.'.join(map(str, have))}. Update uv and run the command again.")
 
 
-__all__ = ["FLAG", "MIN_UV", "URL_HINT", "Ignored", "file_path", "ignored", "installed",
-           "is_moxi_distribution", "project_sources", "uv_too_old", "uv_version",
-           "workspace_distributions"]
+__all__ = ["FLAG", "MIN_UV", "URL_HINT", "WORKSPACE_HINT", "Ignored", "file_path",
+           "has_plain_workspace", "ignored", "installed", "is_moxi_distribution",
+           "project_sources", "uv_too_old", "uv_version", "workspace_distributions"]
