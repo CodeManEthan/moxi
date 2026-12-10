@@ -1,0 +1,577 @@
+"""turns' Pi extension, run under Node in a stub of Pi's extension API (`fake_pi`): the
+prompt's hold placed after Pi wrote the session's file, held steers, the submit's tie,
+one endpoint per process, the guards and their removal stand-in, the Stop, compaction,
+the commands, and the copies of the Python constants it keeps. Most cases talk to a fake
+endpoint on the leg's own server; one runs turns' own Pi endpoint end to end."""
+
+from __future__ import annotations
+
+import json
+import re
+import socket
+import sys
+
+import pytest
+
+import fake_pi
+from moxi_turns import claude_leg as leg
+from moxi_turns import pi_endpoint
+from moxi_turns.guards import REMOVAL_MATCH, seen
+
+NODE, WHY = fake_pi.node_argv()
+pytestmark = [
+    pytest.mark.skipif(not hasattr(socket, "AF_UNIX") or sys.platform == "win32",
+                       reason="the leg's mod.sock is a Unix socket, which this system "
+                              "can't serve"),
+    pytest.mark.skipif(NODE is None, reason=WHY or "needs node"),
+]
+
+EXTENSION = pi_endpoint.extension_path()
+SOURCE = EXTENSION.read_text("utf-8")
+
+#: A hold the fake endpoint's prompt answer names.
+HOLD = {"id": "h1", "children": ["sub"], "cap_s": 10}
+REPORT = "Report from sub:\nFound: it"
+
+
+def js(body: str) -> str:
+    """A scenario: `body` as the default export's body, given the stub as `pi`."""
+    return "export default async function (pi) {\n" + body + "\n}\n"
+
+
+def run(tmp_path, body, **kw) -> fake_pi.Run:
+    return fake_pi.run(tmp_path / "pi", EXTENSION, js(body), **kw)
+
+
+def kinds(r: fake_pi.Run) -> list[str]:
+    return [b["kind"] for b in r.reports()]
+
+
+def texts(request: list[dict]) -> list[str]:
+    return [m["text"] for m in request]
+
+
+# -- the copies ------------------------------------------------------------------------
+
+def _const(name: str) -> str:
+    found = re.search(rf"^const {name} = (.*)$", SOURCE, re.MULTILINE)
+    assert found is not None, name
+    return found.group(1)
+
+
+def test_its_removal_match_and_reason_are_the_guards():
+    assert _const("REMOVAL_MATCH") == f"String.raw`{REMOVAL_MATCH}`"
+    assert json.loads(_const("REMOVAL_DENY")) == seen.STAND_IN_REASONS["removal"]
+    from moxi_turns.guards import GUARDS
+
+    by_id = {f"turns.{g.name}": g for g in GUARDS}
+    assert by_id[seen.REMOVAL_ID].match == {"command": REMOVAL_MATCH}
+    # Pi's shell tools, whose `command` the stand-in reads.
+    assert json.loads(_const("SHELL_TOOLS")) == ["bash", "powershell"]
+
+
+def test_its_leg_and_settings_file_are_the_endpoints():
+    assert int(_const("LEG")) == leg.LEG
+    assert json.loads(_const("SETTINGS_FILE").replace("'", '"')) == pi_endpoint.SETTINGS_FILE
+    assert json.loads(_const("CUSTOM_TYPE").replace("'", '"')) == "moxi-turns"
+
+
+def test_it_never_returns_a_system_prompt_or_registers_a_context_handler():
+    for word in ("systemPrompt", "forceSystemPrompt", "systemPromptOptions"):
+        assert re.search(rf"\b{word}\s*:", SOURCE) is None, word
+    assert re.search(r"pi\.on\('context", SOURCE) is None
+
+
+def test_the_doctor_reads_the_extension_shipped():
+    row = pi_endpoint.rows()[0]
+    assert (row.name, row.state) == ("Pi extension", "ok")
+    assert EXTENSION.is_file()
+
+
+# -- ready, reload, copies and quit ------------------------------------------------------
+
+def test_a_start_reports_the_session_and_its_ready_context_goes_in(tmp_path, turns_env):
+    r = run(tmp_path, """
+        await pi.start('startup')
+        await pi.until(() => pi.entries.length > 0, 3000)
+        await pi.quit()
+        return pi.entries.map(e => e.message)
+    """, plan={"answers": {"/ask/context#ready": {"context": "turns says hello"}}})
+    session = r.reports("session")
+    assert len(session) == 1 and session[0]["session_id"] == "pi-s-1"
+    assert session[0]["session_file"].endswith("session-1.jsonl")
+    ready = r.asked(leg.PATH_CONTEXT)
+    assert [(b["event"], b["source"], b["session_id"]) for b in ready] == [
+        ("ready", "start", "pi-s-1")]
+    assert ready[0]["session_file"] == session[0]["session_file"]
+    assert [(m["role"], m["customType"], m["content"]) for m in r["result"]] == [
+        ("custom", "moxi-turns", "turns says hello")]
+    starts = r.starts
+    assert len(starts) == 2 and starts[0].endswith("--harness pi") and starts[1].endswith(
+        "ended")
+
+
+def test_a_reload_keeps_one_endpoint_and_reports_no_ready(tmp_path, turns_env):
+    r = run(tmp_path, """
+        await pi.start('startup')
+        await pi.replace('reload')
+        await pi.prompt('after the reload')
+        await pi.idle()
+        await pi.quit()
+    """, copies=2)
+    assert len([s for s in r.starts if not s.endswith("ended")]) == 1
+    assert [b["source"] for b in r.asked(leg.PATH_CONTEXT) if b["event"] == "ready"] == [
+        "start"]
+    assert len(r.reports("session")) == 1
+    # One copy answers: one prompt ask, one turn.
+    assert [b["text"] for b in r.asked(leg.PATH_CONTEXT) if b["event"] == "prompt"] == [
+        "after the reload"]
+    assert kinds(r) == ["session", "turn.start", "turn.complete"]
+    assert r.starts[-1].endswith("ended")
+
+
+def test_print_mode_spawns_a_headless_endpoint(tmp_path, turns_env):
+    r = run(tmp_path, """
+        pi.mode = 'print'
+        await pi.start('startup')
+        await pi.quit()
+    """)
+    assert r.starts[0].endswith("--harness pi --headless")
+
+
+def test_an_endpoint_named_only_in_the_settings_file_is_spawned(tmp_path, turns_env):
+    r = run(tmp_path, """
+        await pi.start('startup')
+        await pi.quit()
+    """, endpoint="settings")
+    assert r.starts[0].endswith("--harness pi") and len(r.reports("session")) == 1
+
+
+# -- the prompt's hold -----------------------------------------------------------------
+
+HOLD_PLAN = {
+    "answers": {"/ask/context#prompt": {"context": "the row's text", "hold": HOLD},
+                "/ask/hold": {"lines": [REPORT]}},
+    # The endpoint hands a steer during the hold.
+    "emit_on": {"/ask/hold": [{"op": "append", "delivery": "d-late", "text": "late steer"}]},
+    "delay_ms": {"/ask/hold": 300},
+}
+
+
+def test_the_hold_is_asked_once_the_file_exists_and_its_report_is_the_first_steer(
+        tmp_path, turns_env):
+    r = run(tmp_path, """
+        pi.model = [{ text: 'first' }, { text: 'second' }]
+        await pi.start('startup')
+        await pi.prompt('hi')
+        await pi.idle()
+        await pi.quit()
+    """, plan=HOLD_PLAN)
+    holds = [x for x in r.requests if x["path"] == leg.PATH_HOLD]
+    assert [h["body"] for h in holds] == [{"hold": "h1"}]
+    assert holds[0]["file_exists"] is True
+    trace = r["trace"]
+    # Pi wrote the file after the user message's handlers; the hold stood at the next
+    # message's message_start, before the run's first request.
+    assert trace.index("file-written") < trace.index("status:waiting for sub, up to 10 s")
+    assert trace.index("status:waiting for sub, up to 10 s") < trace.index(
+        "message_start:custom:end") < trace.index("request:1")
+    first, second = r["requests"]
+    assert REPORT in texts(first) and "late steer" not in texts(first)
+    assert "late steer" in texts(second)
+    assert texts(first)[:2] == ["hi", "the row's text"]
+    assert r["status"] == [["moxi-turns", "waiting for sub, up to 10 s"],
+                           ["moxi-turns", None]]
+    assert r.asked(leg.PATH_HOLD_RELEASE) == []
+    assert r.reports("append.done") == [{"seq": r.reports("append.done")[0]["seq"],
+                                         "kind": "append.done", "delivery": "d-late"}]
+
+
+def test_an_abort_during_the_hold_lets_it_go_and_sends_no_steer(tmp_path, turns_env):
+    plan = {**HOLD_PLAN, "emit_on": {}, "delay_ms": {"/ask/hold": 5000}}
+    r = run(tmp_path, """
+        await pi.start('startup')
+        const run = pi.prompt('hi')
+        await pi.until(() => pi.asked('/ask/hold').length > 0, 5000)
+        pi.controller.abort()
+        const out = await run
+        await pi.idle()
+        await pi.quit()
+        return out
+    """, plan=plan)
+    assert r["result"]["aborted"] is True
+    releases = [x for x in r.requests if x["path"] == leg.PATH_HOLD_RELEASE]
+    asked = [x for x in r.requests if x["path"] == leg.PATH_HOLD]
+    assert [x["body"] for x in releases] == [{"hold": "h1", "reason": "aborted"}]
+    assert releases[0]["at"] - asked[0]["at"] < 2.0          # it stopped waiting at once
+    assert r["requests"] == []                                # no model request
+    assert r["status"][-1] == ["moxi-turns", None]
+    complete = r.reports("turn.complete")
+    assert complete[0]["is_aborted"] is True and complete[0]["reason"] == "aborted"
+
+
+def test_a_run_from_a_custom_message_with_no_file_lets_the_hold_go_at_once(
+        tmp_path, turns_env):
+    r = run(tmp_path, """
+        await pi.start('startup')
+        await pi.emitLine({ op: 'append', delivery: 'd1', text: 'a steer into an idle session' })
+        await pi.until(() => pi.runs.length > 0, 5000)
+        await pi.idle()
+        await pi.quit()
+    """, plan=HOLD_PLAN)
+    assert r.asked(leg.PATH_HOLD) == []
+    assert r.asked(leg.PATH_HOLD_RELEASE) == [{"hold": "h1", "reason": "no-file"}]
+    prompt = [b for b in r.asked(leg.PATH_CONTEXT) if b["event"] == "prompt"]
+    assert prompt[0]["text"] == "a steer into an idle session"
+    assert prompt[0]["origin"] == "extension"
+    assert r["status"] == []
+
+
+# -- submits and steers ----------------------------------------------------------------
+
+def test_a_submit_ties_its_run_by_delivery_and_the_prompt_names_it(tmp_path, turns_env):
+    r = run(tmp_path, """
+        await pi.start('startup')
+        await pi.emitLine({ op: 'submit', delivery: 'd1', kind: 'start', text: 'go' })
+        await pi.until(() => pi.runs.length > 0, 5000)
+        await pi.idle()
+        await pi.prompt('the person types')
+        await pi.idle()
+        await pi.quit()
+    """)
+    starts = r.reports("turn.start")
+    assert starts[0]["delivery"] == "d1" and "delivery" not in starts[1]
+    prompts = [b for b in r.asked(leg.PATH_CONTEXT) if b["event"] == "prompt"]
+    assert [(b["text"], b["origin"], b["delivery"], b["api"], b["opens"]) for b in prompts] == [
+        ("go", "extension", "d1", "anthropic-messages", True),
+        ("the person types", "interactive", None, "anthropic-messages", True)]
+    complete = r.reports("turn.complete")
+    assert complete[0]["turn_id"] == starts[0]["turn_id"] and complete[0]["answer"] == "done"
+    assert r.reports("submit.close") == []
+
+
+def test_a_submit_while_streaming_drops_busy_and_one_on_a_draft_drops_draft(
+        tmp_path, turns_env):
+    r = run(tmp_path, """
+        pi.model = [{ wait: 1500, text: 'slow' }]
+        await pi.start('startup')
+        const run = pi.prompt('hi')
+        await pi.until(() => pi.requests.length > 0, 5000)
+        await pi.emitLine({ op: 'submit', delivery: 'd1', kind: 'deliver', text: 'mail' })
+        await pi.until(() => false, 300)
+        await run
+        await pi.idle()
+        pi.editor = 'half a thought'
+        await pi.emitLine({ op: 'submit', delivery: 'd2', kind: 'start', text: 'x', refuse_draft: true })
+        await pi.until(() => false, 300)
+        await pi.quit()
+        return pi.runs.length
+    """)
+    closes = [(b["delivery"], b["end"], b["reason"]) for b in r.reports("submit.close")]
+    assert closes == [("d1", "drop", "busy-turn"), ("d2", "drop", "draft")]
+    assert r["result"] == 0                       # neither submitted anything
+
+
+def test_a_steer_into_an_aborted_run_is_held_and_its_submit_ties_the_next_run(
+        tmp_path, turns_env):
+    r = run(tmp_path, """
+        pi.model = [{ wait: 3000, text: 'slow' }, { text: 'done' }]
+        await pi.start('startup')
+        const run = pi.prompt('hi')
+        await pi.until(() => pi.requests.length > 0, 5000)
+        await pi.emitLine({ op: 'append', delivery: 'd1', text: 'the steer' })
+        await pi.until(() => pi.steerQueue.length > 0, 5000)
+        pi.controller.abort()
+        await run
+        await pi.emitLine({ op: 'submit', delivery: 'd1', kind: 'deliver', text: 'the steer', steer: true })
+        await pi.until(() => pi.runs.length > 0, 5000)
+        await pi.idle()
+        await pi.quit()
+    """)
+    order = [(b["kind"], b.get("delivery")) for b in r.reports()]
+    held = order.index(("append.held", "d1"))
+    assert order[held + 1][0] == "turn.complete"            # ahead of the turn.complete
+    assert ("append.done", "d1") not in order
+    assert ("turn.start", "d1") in order[held:]
+    assert texts(r["requests"][-1])[-1] == "the steer"      # its own run carried it
+
+
+def test_a_held_steers_submit_that_a_request_carried_closes_carried(tmp_path, turns_env):
+    r = run(tmp_path, """
+        await pi.start('startup')
+        await pi.emitLine({ op: 'append', delivery: 'd1', text: 'note' })
+        await pi.until(() => pi.runs.length > 0, 5000)
+        await pi.idle()
+        await pi.emitLine({ op: 'submit', delivery: 'd1', kind: 'deliver', text: 'note', steer: true })
+        await pi.until(() => false, 300)
+        await pi.quit()
+        return pi.runs.length
+    """)
+    assert [(b["delivery"], b["end"]) for b in r.reports("submit.close")] == [("d1", "carried")]
+    assert r.reports("append.done")[0]["delivery"] == "d1"
+    assert r.reports("append.held") == []
+    assert r["result"] == 1                       # the submit started no run
+
+
+# -- tool calls --------------------------------------------------------------------------
+
+JUDGE = {"id": "t.judge", "calls": ["bash"], "who": "any", "match": {"command": "danger"},
+         "match_flags": "", "judge": True, "deny": "", "on_error": "allow",
+         "deadline_ms": 300, "step": "call"}
+
+
+def test_guards_judge_every_call_a_nested_one_included_and_after_tool_skips_nested(
+        tmp_path, turns_env):
+    r = run(tmp_path, """
+        pi.model = [{ tools: [
+            { name: 'codemode', input: { code: 'x' }, nested: [{ name: 'bash', input: { command: 'danger now' } }] },
+            { name: 'bash', input: { command: 'danger' } },
+            { name: 'read', input: { path: 'a.txt' } },
+          ] }, { text: 'done' }]
+        await pi.start('startup')
+        await pi.prompt('go')
+        await pi.idle()
+        await pi.quit()
+        return pi.entries.filter(e => e.message.role === 'toolResult').map(e => e.message)
+    """, plan={"hello": {"guards": [JUDGE], "floors": {"row.a": 0}},
+               "answers": {"/ask/guard": {"deny": "no danger here"},
+                           "/ask/after-tool": {"context": "after text"}}})
+    by_id = {m["toolCallId"]: [b["text"] for b in m["content"]] for m in r["result"]}
+    nested = next(i for i in by_id if "/" in i)
+    assert by_id[nested] == ["blocked: no danger here"]
+    top_bash = next(i for i in by_id if i.endswith("-bash"))
+    assert by_id[top_bash] == ["blocked: no danger here"]
+    assert by_id[next(i for i in by_id if i.endswith("-codemode"))] == ["ran codemode",
+                                                                       "after text"]
+    assert by_id[next(i for i in by_id if i.endswith("-read"))] == ["ran read", "after text"]
+    guards = r.asked(leg.PATH_GUARD)
+    assert [(b["call"]["tool"], b["call"]["agentId"], b["guards"]) for b in guards] == [
+        ("bash", None, ["t.judge"]), ("bash", None, ["t.judge"])]
+    after = r.asked(leg.PATH_AFTER_TOOL)
+    assert sorted(b["call"]["tool"] for b in after) == ["codemode", "read"]
+    assert all(b["rows"] == ["row.a"] for b in after)
+    usage = r.asked(leg.PATH_USAGE)
+    assert usage and usage[0]["usage"]["context"]["tokens"] == 1200
+
+
+REMOVAL_STEPS = """
+    pi.model = [{ tools: [
+        { name: 'bash', input: { command: 'cd build && rm -rf *' } },
+        { name: 'bash', input: { command: 'ls' } },
+      ] }, { text: 'done' }]
+"""
+
+
+def test_with_no_endpoint_the_removal_stand_in_refuses_by_the_record(tmp_path, turns_env):
+    body = REMOVAL_STEPS + """
+        await pi.start('startup')
+        await pi.prompt('go')
+        await pi.idle()
+        await pi.quit()
+        return pi.entries.filter(e => e.message.role === 'toolResult').map(e => e.message.content[0].text)
+    """
+    r = run(tmp_path, body, endpoint="none", env={"MOXI_TURNS_ENDPOINT": "moxi-turns-endpoint"})
+    assert r["result"] == [f"blocked: {seen.STAND_IN_REASONS['removal']}", "ran bash"]
+    assert len(r["notices"]) == 1 and "not an absolute command" in r["notices"][0][0]
+    assert r.starts == []
+    # A record that says the removal guard was off lets the call run.
+    record = tmp_path / "seen.json"
+    record.write_text(json.dumps({"removal": False, "no_nested_agents": True,
+                                  "ask_step": True}))
+    r = fake_pi.run(tmp_path / "pi2", EXTENSION, js(body), endpoint="none",
+                    env={"MOXI_TURNS_ENDPOINT": "moxi-turns-endpoint",
+                         "MOXI_TURNS_GUARDS_SEEN": str(record)})
+    assert r["result"] == ["ran bash", "ran bash"]
+
+
+def test_a_judge_that_does_not_answer_in_time_refuses_removal_by_the_record(
+        tmp_path, turns_env):
+    rm_judge = {**JUDGE, "match": None, "deadline_ms": 100}
+    r = run(tmp_path, REMOVAL_STEPS + """
+        await pi.start('startup')
+        await pi.prompt('go')
+        await pi.idle()
+        await pi.quit()
+        return pi.entries.filter(e => e.message.role === 'toolResult').map(e => e.message.content.map(b => b.text))
+    """, plan={"hello": {"guards": [rm_judge]}, "delay_ms": {"/ask/guard": 2500}})
+    assert r["result"][0] == [f"blocked: {seen.STAND_IN_REASONS['removal']}"]
+    ran, line = r["result"][1]
+    assert ran == "ran bash" and line.startswith(
+        "[turns] guard t.judge could not check this call (")
+
+
+def test_a_table_naming_the_removal_stand_in_refuses_with_no_trip(tmp_path, turns_env):
+    r = run(tmp_path, REMOVAL_STEPS + """
+        await pi.start('startup')
+        await pi.prompt('go')
+        await pi.idle()
+        await pi.quit()
+        return pi.entries.filter(e => e.message.role === 'toolResult').map(e => e.message.content[0].text)
+    """, plan={"hello": {"stand_in": ["removal"]}})
+    assert r["result"] == [f"blocked: {seen.STAND_IN_REASONS['removal']}", "ran bash"]
+    assert r.asked(leg.PATH_GUARD) == []
+
+
+# -- the Stop ----------------------------------------------------------------------------
+
+def test_a_refused_stop_continues_once_and_is_asked_again(tmp_path, turns_env):
+    r = run(tmp_path, """
+        pi.model = [{ text: 'one' }, { text: 'two' }]
+        await pi.start('startup')
+        await pi.prompt('go')
+        await pi.idle()
+        await pi.quit()
+    """, plan={"answers": {"/ask/stop": [{"reason": "check your work"}, {"reason": None}]}})
+    stops = r.asked(leg.PATH_STOP)
+    assert [b["stop_hook_active"] for b in stops] == [False, True]
+    assert stops[0]["turn_id"] == stops[1]["turn_id"]
+    settles = r["results"]["agent_before_settle"]
+    assert settles == [{"entries": [{"type": "custom_message", "customType": "moxi-turns",
+                                     "content": "check your work", "display": True}],
+                        "continue": True}]
+    assert len(r["requests"]) == 2
+    assert "check your work" in texts(r["requests"][1])
+    assert r.reports("turn.complete")[0]["answer"] == "two"
+
+
+# -- compaction --------------------------------------------------------------------------
+
+COMPACTIONS = """
+    await pi.start('startup')
+    const out = []
+    for (const reason of ['threshold', 'overflow', 'manual'])
+      out.push((await pi.emit('session_before_compact', { reason, willRetry: false })).filter(x => x !== undefined))
+    await pi.quit()
+    return out
+"""
+
+
+@pytest.mark.parametrize("value, cancelled", [
+    ("off", [[{"cancel": True}], [{"cancel": True}], []]),
+    (None, [[], [], []]),
+    ("on", [[], [], []]),
+])
+def test_compaction_is_cancelled_only_when_the_launch_turned_it_off(tmp_path, turns_env,
+                                                                    value, cancelled):
+    env = {} if value is None else {"MOXI_TURNS_PI_COMPACTION": value}
+    r = run(tmp_path, COMPACTIONS, env=env)
+    assert r["result"] == cancelled
+
+
+# -- commands ----------------------------------------------------------------------------
+
+def test_compact_runs_pis_compaction_and_reports_ready_and_done(tmp_path, turns_env):
+    r = run(tmp_path, """
+        await pi.start('startup')
+        await pi.emitLine({ op: 'command', request: 'c1', name: 'compact', stop_shells: true })
+        await pi.until(() => pi.compacts > 0, 5000)
+        await pi.until(() => false, 500)
+        await pi.quit()
+    """)
+    assert r["compacts"] == 1
+    ready = [b["source"] for b in r.asked(leg.PATH_CONTEXT) if b["event"] == "ready"]
+    assert ready == ["start", "compact"]
+    done = r.reports("command.done")
+    assert [(b["request"], b["state"], b["shells"]) for b in done] == [
+        ("c1", "ran", {"stopped": [], "left": [], "complete": True})]
+
+
+def test_exit_reports_done_then_shuts_pi_down(tmp_path, turns_env):
+    r = run(tmp_path, """
+        await pi.start('startup')
+        await pi.emitLine({ op: 'command', request: 'c1', name: 'exit', stop_shells: false })
+        await pi.until(() => pi.shutdowns > 0, 5000)
+        await pi.quit()
+    """)
+    assert r["shutdowns"] == 1
+    assert [(b["request"], b["state"]) for b in r.reports("command.done")] == [("c1", "ran")]
+
+
+def test_clear_runs_the_extensions_command_and_a_new_session_reports_its_ready(
+        tmp_path, turns_env):
+    r = run(tmp_path, """
+        await pi.start('startup')
+        await pi.emitLine({ op: 'command', request: 'c1', name: 'clear', stop_shells: false })
+        await pi.until(() => pi.sessions > 1, 5000)
+        await pi.until(() => false, 500)
+        await pi.prompt('in the new session')
+        await pi.idle()
+        await pi.quit()
+    """)
+    assert "moxi-turns-clear" in r["commands"]
+    ready = [(b["source"], b["session_id"]) for b in r.asked(leg.PATH_CONTEXT)
+             if b["event"] == "ready"]
+    assert ready == [("start", "pi-s-1"), ("clear", "pi-s-2")]
+    assert [b["session_id"] for b in r.reports("session")] == ["pi-s-1", "pi-s-2"]
+    assert [(b["state"], b["new_session_id"]) for b in r.reports("command.done")] == [
+        ("ran", "pi-s-2")]
+    assert len([s for s in r.starts if not s.endswith("ended")]) == 1
+    assert kinds(r)[-2:] == ["turn.start", "turn.complete"]
+
+
+def test_live_answers_the_editor_as_the_box(tmp_path, turns_env):
+    r = run(tmp_path, """
+        await pi.start('startup')
+        pi.editor = 'typing'
+        await pi.emitLine({ op: 'live', ask: 7 })
+        await pi.until(() => false, 300)
+        pi.editor = ''
+        await pi.emitLine({ op: 'live', ask: 8 })
+        await pi.until(() => false, 300)
+        await pi.quit()
+    """)
+    assert r.asked(leg.PATH_LIVE) == [{"ask": 7, "draft": True, "box": "draft"},
+                                      {"ask": 8, "draft": False, "box": "empty"}]
+
+
+def test_no_handler_returns_a_system_prompt_or_edits_the_context(tmp_path, turns_env):
+    r = run(tmp_path, """
+        await pi.start('startup')
+        await pi.prompt('hi')
+        await pi.idle()
+        await pi.quit()
+    """, plan={"answers": {"/ask/context#prompt": {"context": "added"}}})
+    assert "context" not in r["handlers"] and "context_with_system" not in r["handlers"]
+    starts = r["results"]["before_agent_start"]
+    assert starts == [{"message": {"customType": "moxi-turns", "content": "added",
+                                   "display": True, "details": {"event": "prompt"}}}]
+    assert texts(r["requests"][0]) == ["hi", "added"]
+
+
+@pytest.mark.parametrize("first, said", [
+    ({"op": "hello", "leg": 5, "harness": "pi", "mod_sock": "/nowhere"}, "leg 5"),
+    ({"op": "failed", "leg": 6, "error": "turns' config is broken"},
+     "turns' config is broken"),
+])
+def test_an_endpoint_it_cannot_speak_to_is_refused_loudly(tmp_path, turns_env, first, said):
+    r = run(tmp_path, """
+        await pi.start('startup')
+        await pi.prompt('hi')
+        await pi.idle()
+        await pi.quit()
+    """, plan={"first": first})
+    assert r.requests == []                       # nothing was sent to it
+    assert len(r["notices"]) == 1 and said in r["notices"][0][0]
+    assert r["notices"][0][1] == "error"
+    assert len(r["requests"]) == 1                # Pi ran on
+
+
+# -- end to end --------------------------------------------------------------------------
+
+def test_turns_own_endpoint_holds_a_prompt_and_answers_the_hold(tmp_path, turns_env):
+    r = run(tmp_path, """
+        await pi.start('startup')
+        await pi.prompt('hi')
+        await pi.idle()
+        await pi.quit()
+    """, endpoint="real", plan={"fire": {"invocation": "i1", "child": "sub", "wait_s": 0.5}},
+        timeout_s=120)
+    first = r["requests"][0]
+    assert texts(first)[0] == "hi"
+    assert texts(first)[1] == "[turns: waiting for a report from sub, up to 0.5 s]"
+    assert texts(first)[2] == "[child sub did not report within 0.5 s]"
+    assert first[2]["details"]["holdReport"]
+    assert r["status"] == [["moxi-turns", "waiting for sub, up to 0.5 s"],
+                           ["moxi-turns", None]]
+    assert r["notices"] == []
+    assert r.starts[0].endswith("--harness pi")
