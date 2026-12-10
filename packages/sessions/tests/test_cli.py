@@ -15,7 +15,7 @@ from conftest import THREAD, assistant_line, write_config, write_rollout, write_
 from moxi import cli as umbrella, modules
 from moxi_sessions import catalog, cli, view
 from moxi_sessions.shape import SHAPE
-from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb
+from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb, PiSession, research_pair
 
 SID = "aaaaaaaa-1111-4111-8111-111111111111"
 
@@ -184,7 +184,7 @@ def test_root_names_codex_home_and_xdg_data_home(env, capsys, monkeypatch, tmp_p
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     data = json.loads(run(capsys, "root", "--json")[1])
     assert set(data) == {"shape", "claude", "codex", "opencode", "muse", "grok",
-                         "antigravity"}
+                         "antigravity", "pi"}
     codex_root = str(tmp_path / "codex" / "sessions")
     oc_root = str(tmp_path / "data" / "opencode" / "opencode.db")
     grok_root = str(env / ".grok" / "sessions")
@@ -223,6 +223,94 @@ def test_root_names_the_config_file(env, capsys, own_config, tmp_path):
     assert data["opencode"]["root"] == str(tmp_path / "oc.db")
     assert data["opencode"]["source"] == "config"
     assert data["codex"]["source"] == "default"
+
+
+# --- Pi ---------------------------------------------------------------------------------------
+
+@pytest.fixture
+def pi_env(env, monkeypatch):
+    """The test's home as Pi finds it too, with neither of Pi's variables set."""
+    monkeypatch.setenv("USERPROFILE", str(env))
+    monkeypatch.delenv("PI_CODING_AGENT_DIR", raising=False)
+    monkeypatch.delenv("PI_CODING_AGENT_SESSION_DIR", raising=False)
+    return env
+
+
+def pi_root_case(case: str, home, tmp_path, monkeypatch, own_config):
+    """Set Pi's root up one way; the root and where `root` says it came from."""
+    if case == "session-dir":
+        monkeypatch.setenv("PI_CODING_AGENT_SESSION_DIR", str(tmp_path / "named"))
+        return tmp_path / "named", "environment", "PI_CODING_AGENT_SESSION_DIR"
+    if case == "setting":
+        agent_dir = tmp_path / "agent"
+        agent_dir.mkdir()
+        (agent_dir / "settings.json").write_text(
+            json.dumps({"sessionDir": str(tmp_path / "set")}), encoding="utf-8")
+        monkeypatch.setenv("PI_CODING_AGENT_DIR", str(agent_dir))
+        return (tmp_path / "set", "default",
+                f"sessionDir in {agent_dir / 'settings.json'}")
+    if case == "agent-dir":
+        monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "agent"))
+        return tmp_path / "agent" / "sessions", "environment", "PI_CODING_AGENT_DIR/sessions"
+    if case == "config":
+        file = write_config(own_config, f'[pi]\nroot = {toml_string(tmp_path / "stated")}\n')
+        monkeypatch.setenv("PI_CODING_AGENT_SESSION_DIR", str(tmp_path / "named"))
+        return tmp_path / "stated", "config", f"pi.root in {file}"
+    home_word = "%USERPROFILE%" if sys.platform == "win32" else "~"
+    return (home / ".pi" / "agent" / "sessions", "default",
+            f"{home_word}/.pi/agent/sessions (PI_CODING_AGENT_DIR is unset)")
+
+
+@pytest.mark.parametrize("case", ["session-dir", "setting", "agent-dir", "default",
+                                  "config"])
+def test_root_names_pis_root_and_where_it_came_from(case, pi_env, capsys, monkeypatch,
+                                                    own_config, tmp_path):
+    pi_root, source, detail = pi_root_case(case, pi_env, tmp_path, monkeypatch, own_config)
+    code, out, _ = run(capsys, "root", "--json")
+    assert code == 0
+    assert json.loads(out)["pi"] == {
+        "root": str(pi_root), "source": source, "detail": detail, "archives": [],
+        "roots": [{"root": str(pi_root), "held_in": "live", "from": detail}]}
+    code, out, _ = run(capsys, "root")
+    assert code == 0
+    assert out.splitlines()[-2:] == [f"pi: {pi_root} (live)", f"  from: {detail}"]
+
+
+def test_find_a_pi_session_in_either_layout(pi_env, capsys, monkeypatch, tmp_path):
+    named = tmp_path / "named"
+    monkeypatch.setenv("PI_CODING_AGENT_SESSION_DIR", str(named))
+    foldered = PiSession(named, session_id="foldered1").write()
+    flat = PiSession(named, session_id="flat1")
+    flat.path = named / flat.path.name
+    flat.write()
+    assert run(capsys, "find", "foldered1", "--harness", "pi") == (0, f"{foldered}\n", "")
+    assert run(capsys, "find", "flat1", "--harness", "pi") == (0, f"{flat.path}\n", "")
+
+
+def test_find_a_pi_session_with_none(pi_env, capsys):
+    code, out, _ = run(capsys, "find", "nothing1", "--harness", "pi")
+    assert code == 1
+    assert out.splitlines() == [
+        "no session file for nothing1; probed:",
+        f"  {pi_env / '.pi' / 'agent' / 'sessions'}: miss"]
+
+
+def test_read_a_pi_fork_shows_where_it_began(pi_env, capsys):
+    _, child = research_pair(pi_env / ".pi" / "agent" / "sessions")
+    code, out, _ = run(capsys, "read", "fork1", "--harness", "pi", "--all", "--json")
+    assert code == 0
+    data = json.loads(out)
+    assert data["harness"] == "pi" and data["path"] == str(child.path)
+    assert data["header"]["parent"] == "parent1"
+    rows = data["records"]
+    forks = [n for n, row in enumerate(rows) if row.get("marker") == "fork"]
+    assert len(forks) == 1
+    # The marker stands before the first entry the fork wrote itself.
+    first_own = rows[forks[0] + 1]
+    assert first_own["at"] == rows[forks[0]]["at"] and first_own["kind"] != "marker"
+    assert all(row["at"]["line"] < first_own["at"]["line"] for row in rows[:forks[0]])
+    code, out, _ = run(capsys, "read", "fork1", "--harness", "pi", "--all")
+    assert code == 0 and "-- Marker fork --" in out
 
 
 def test_a_bad_config_file_is_reported_and_exits_2(env, capsys, own_config):

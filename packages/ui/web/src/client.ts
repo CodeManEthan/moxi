@@ -636,6 +636,8 @@ interface ModulesValue {
 const here = gatewayInfo(document.documentElement.dataset);
 
 let view: ModulesValue = { contracts: [CONTRACT], modules: [] };
+// The modules value last taken, as `same` spells it.
+let taken: string | null = null;
 let signedOut = false;
 const watchers = new Set<() => void>();
 const sessionWatchers = new Set<(signedIn: boolean) => void>();
@@ -662,10 +664,26 @@ function row(module: string): ModuleRow | undefined {
   return view.modules.find((item) => item.name === module);
 }
 
+/** A JSON value's text with each object's keys in order, so two answers that hold one
+ * value spell it alike. */
+function same(value: unknown): string {
+  return JSON.stringify(value, (_key, item: unknown) => (
+    typeof item === "object" && item !== null && !Array.isArray(item)
+      ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      : item));
+}
+
+/** Takes a modules value, from `/m/ui/api/modules` or the push stream's `ui.modules`, and
+ * tells each watcher. A value the same as the one last taken, `at` and all, as the stream
+ * sends on opening after the first read, tells none: nothing in it is new, so the shell
+ * starts no second review read for it. */
 function take(value: unknown): void {
   if (typeof value !== "object" || value === null) return;
   const { contracts, modules } = value as Partial<ModulesValue>;
   if (!Array.isArray(modules)) return;
+  const text = same(value);
+  if (text === taken) return;
+  taken = text;
   view = {
     contracts: Array.isArray(contracts) && contracts.length ? contracts : [CONTRACT],
     modules: modules.filter((item) => typeof item?.name === "string"),

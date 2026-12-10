@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+- Pi is one of the harnesses sessions reads. `find`, `list`, `read` and `root` take
+  `--harness pi` where they take a harness, and the doctor rows, the page, the connector's
+  harness choices and the catalog name Pi. Pi's root is the first live root `root()` and
+  `roots()` give for it, and `root` says where it came from: `pi.root`,
+  `PI_CODING_AGENT_SESSION_DIR`, Pi's own `sessionDir` setting, `PI_CODING_AGENT_DIR`, or
+  the default folder.
+- The listing reads both of Pi's layouts alike: a session file in a `--<cwd>--` folder
+  under the root, and one kept flat in the root, as Pi keeps it under a set session
+  folder. A file whose name isn't a Pi session file's is not listed. `find` looks in both.
+- A `fork` marker carries `parent` and `parent_session`, the parent's session id and its
+  file. A read of a Pi fork starting past its first line still reads the fork's head.
+- The transcript-read guard knows Pi's root, as it knows every other harness's, so a
+  direct read under it is refused and the refusal names `moxi sessions read --harness pi`.
+
+- Pi's root: `source.pi_root` reads config `pi.root`, else
+  `PI_CODING_AGENT_SESSION_DIR`, else the `sessionDir` of the `settings.json` in Pi's
+  agent folder, else `<agent dir>/sessions`, each placed as Pi places it: a leading `~`
+  under the home of the environment read, a `file://` URL as its path and, on Windows, a
+  Git Bash or WSL drive path as the drive's. A settings file that can't be read gives no
+  folder; one with a byte-order mark is read past it. A project's own Pi settings are not
+  read.
+- Pi's header: `source.pi_header` reads a Pi file's session id, working directory, start
+  and fork parent from its line 1, its format version in `extra`; a head that can't be
+  read gives the harness and ids alone.
+- The `pi.root` setting names Pi's sessions root. It shows under More.
+- The api's `pi` is Pi's session-file reader (`moxi_sessions.pi`), one of interface 8's
+  names; it reads a file it is handed and lists nothing.
+- The transcript-read guard has a Pi row: Pi's `read`, `grep`, `find` and `ls` by their
+  path, read as Pi reads it (a leading `@` dropped, a `file://` URL as its path and, on
+  Windows, `/c/...` as `C:\...`), and `bash` and `powershell` by their commands. It takes
+  effect when turns' guard table lists Pi; until then the guard declares only the
+  harnesses turns lists, and loads with no problem.
 - On Windows the transcript-read guard refuses what it refuses elsewhere. It read only
   POSIX paths, so a Windows path (`C:\...`) never matched a root and nothing was refused.
   There a path is absolute when it names a drive or a share, either separator divides it,
@@ -135,6 +167,18 @@
   a live one, every session without launcher, and every session on the phone, where Home
   seats no box, draw none, and a Claude Code subagent's transcript draws none. The harness command line stays; on a row that links `Resume`
   its label reads `Resume command`.
+- Sessions reads Pi's session files, in the module `moxi_sessions.pi`: a
+  `<time>_<id>.jsonl` file it is handed, in either of Pi's layouts (under a `--<cwd>--`
+  folder in Pi's `sessions` folder, or flat in a session folder Pi is set to), with the
+  folder-name rule and the session id a file's name carries; the header (working directory,
+  start, the file a fork came from), the conversation along the last entry's branch, and
+  a line mapper into the shared records. Each request names its provider, model, usage
+  and Pi's cost, with its API in `extra` under `api`; a fork's copies of its parent's
+  entries are marked carried (`is_carried`), and a `fork` marker stands where the fork's
+  own entries begin. A mapper whose read starts past line 1 reads the header from the
+  file's path. Versions 1 and 2 are read as Pi migrates them; a newer one is unreadable.
+  The test kit gains `PiSession`, `fork`, `pi_usage` and `research_pair`. Nothing lists
+  or reads Pi's sessions through a command or the api yet.
 ## 0.2.11 (2026-11-29)
 
 - Grok Build joins the session readers as `grok`: sessions discovers its

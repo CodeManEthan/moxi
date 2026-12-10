@@ -1585,8 +1585,30 @@ files of one package are carried, and the check tests that package. The merges a
 git's own, on `<batch branch>-carry`; in a repo with `generated_files`, a merge whose
 every conflict is a generated file is rebuilt as the candidate's build rebuilds it, and
 any other conflict, a failed rebuild or a hook that refuses a merge ends the carry.
-The check of the merge runs in the lander's worktree at the merge, first in the check
-line and waiting at most 15 minutes for a place: it is the repo's `scoped` check with
+The check of the merge starts at the carry's own step, and the rest of that pass is short
+as below, so nothing it builds stands on the head the carry is about to move. It runs in the
+background, in a thread of the lander, in a worktree of its own (`.queue-carry` beside
+the lander's, reset at the merge with nothing git doesn't ignore); a `carry check` run
+records its start. Each later pass reads its end first: a passed carry lands there, a
+refused one or a machine's end is recorded as below, and a target that moved off the
+head it carries onto, or a member gone, ends the check, which records its end (`carry
+check ended`) and no result, and
+the batch is carried again onto the new head with no CI run, or ends. While the check
+runs a pass is short: it reads CI, tells, reads the target with no push and takes a red
+batch's path as far as it needs no local run, build, push or ranking, a rerun, a failure
+log and a ref's removal bounded by `ci.status_timeout_s` in place of 300 s (a failure
+log that runs out of it is read again at the next pass, not counted). It builds, merges,
+pushes, runs `ci.local`, retests, ranks and lands nothing, and takes no place of the
+check lock; the first pass after the check's end takes every step put off, in the usual
+order, up to the next carry's start if one starts, and the rest at the first pass that
+starts none. While carries follow one another (one for each batch already running, and
+again each time the target moves under a check), the lander builds no new batch. A lander that ends while the check runs leaves the check's start with no end;
+the next lander ends every process carrying its tag, says so once in `lander.log`,
+records its end (`carry check ended`), which counts nothing, and carries the batch again;
+a process it can't end holds that batch's carry, said once and named in that record, and
+no check starts until it has ended. The check holds a
+place first in the check line, waiting at most 15 minutes for one: it is the repo's
+`scoped` check with
 `{base}` the batch's base, for at most the check's `timeout_s`. When the merge's tree is
 the tree of a commit the queue log records as read green by CI and nothing was rebuilt,
 `ci.local` runs instead, under the same wait, and nothing runs where `ci.local` is not
@@ -1633,6 +1655,19 @@ the target's head, and records it `beside`. It does not count against
 halving, runs, nor while two hunts run; a beside batch that is itself halved is a
 second hunt. A held member released into a hunt is built at once as that hunt's own
 group, so two hunts plus one for each such release can run at a time.
+
+Urgent members that wait while the beside batch runs are built at once as one batch
+stacked on it (or on the newest batch stacked on it), in a pass that built no source
+group, when exactly one hunt runs, every other running batch belongs to the beside tree,
+and that tree runs fewer than `batches_at_once` batches. The newest batch must be no
+source group and must have been pushed with no red, cancelled or absent reading and no
+red local run, and only members of its target are taken. So with the default of 1
+nothing stacks beside a hunt, and with 2 the lander runs the hunt's batches, the beside
+batch and one batch on it: one more CI run during a halving. A member that is not urgent
+waits until the beside tree or the hunt ends. The stacked batch belongs to the beside
+tree and lands after the beside batch; a beside batch that ends without landing ends it
+too, and its members are taken again. Once the hunt ends, the ordinary stack rule takes
+over.
 
 Batches land in one order, and a pass advances them in it: every batch of a tree whose
 first batch was not built beside comes first, oldest first, then each beside tree in
@@ -1822,11 +1857,17 @@ that landing did not go to. The notice timer retries one comms couldn't take. Wi
 
 `moxi rounds queue [--repo KEY]` shows each queue project's queue: whether a lander
 runs, a pause and its reason, each running batch and its CI reading (a run still
-running is named; a stacked batch says `on` and the lower batch's id; a batch carried
-and not yet landed says `carrying onto` the head), the stack's count against
+running is named; a stacked batch says `on` and the lower batch's id; a batch whose
+carry's check runs says `carry check at` the merge `onto` the head, `running for` how
+long, and the check's `carry.log`, or `started` how long `ago by a lander that has
+ended` when no lander runs; a batch whose carry a process of an ended check holds says
+`carry held` and its pid; a batch carried and not yet landed says `carrying onto` the
+head), the stack's count against
 `batches_at_once` when members wait at the cap, a `beside:` line when members wait
 because two hunts run (naming their first batches) or because a tree with no halving
-holds the place beside a hunt,
+holds the place beside a hunt (for a beside tree whose newest running batch is no source
+group, its count against `batches_at_once` and whether urgent members stack on it or
+wait at that cap),
 the members still in the queue in the order they are taken, the active flake list, the
 target's last full run (with the ref of the candidate whose run it was, where it was
 one; it is only as new as the last run something needed, and a red spell's line says how
@@ -2437,10 +2478,12 @@ builds of the project key itself, in the rounds folders it can find: an open bui
 project whose rounds folder can't be worked out, or under another project key whose
 remote is the same repository, is not seen, so its ref is not kept for it.
 
-CI is read with `status`, `ids` and `jobs`, commands printing JSON, by default `gh run
-list --commit {tip} --json ...`, `gh workflow list --all --json id,path` and `gh run
-view {run} --json jobs --jq .jobs` (`{run}` is the run's id), each bounded by
-`status_timeout_s` (60). A workflow reads `green`, `pending`, `red` or `absent` at the
+CI is read with `status`, `ids` and `jobs`, each bounded by `status_timeout_s` (60).
+`status` and `ids` default to `gh run list --commit {tip} --json ...` and `gh workflow
+list --all --json id,path`. With no `jobs` command, rounds reads every page of the
+run's latest-attempt jobs through `gh api`, at 50 jobs a page. A configured `jobs`
+command is run as written, with `{run}` replaced by the run's id, and prints one JSON
+array as before. A workflow reads `green`, `pending`, `red` or `absent` at the
 tip; one read by its jobs reads each job it names, and each its `matrix` patterns
 match, and is `green` only when each is `green` or `skipped`. A job the run lacks, or a
 pattern no job matches, reads `pending` until the run completes and `absent` after, and

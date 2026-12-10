@@ -112,6 +112,54 @@ output and reasoning token counts Grok wrote. It holds a prompt and any lines af
 until the next update names the prompt's turn. `summary.json` supplies the session's
 title, folder, start and whether Grok says it was headless.
 
+Pi keeps one JSONL file per session, `<time>_<session id>.jsonl`, in one of two layouts:
+with no session folder set, in its agent dir's `sessions` folder under a folder named for
+the session's working directory (`--<cwd>--/<time>_<session id>.jsonl`); with one set
+(Pi's session-dir flag, `PI_CODING_AGENT_SESSION_DIR` or the `sessionDir` key of Pi's
+settings), flat in that folder. Line 1 is the header (the format
+version, the session id, the working directory, the start and, for a fork, the file it
+came from); every entry after it has an `id` and a `parentId`, so the file holds a tree,
+and the conversation is the branch from the root to the last entry. A user message maps
+to a `user` message; an assistant message to its reasoning, text and tool calls and then
+one `request`; a tool result to `tool_result`; a system message to a `system` message; a
+custom message, which an extension adds, to a `user` message with `injected` true and the
+extension's type as its `origin`. A `usage` entry is a `request`, a compaction its marker
+and summary (and a `request` when it names usage), `model_change` a `settings` marker,
+`session_info` a `title` marker, and any other entry `other`. A request is keyed by the
+provider's response id, else `<entry id>@<entry time>`, and carries its provider, model,
+usage and Pi's cost, with the API in its `extra` under `api`. A fork's file starts with a
+copy of its parent's entries: each record of a copied entry is marked carried
+(`is_carried`), so a count of what the fork spent leaves them out, and a `fork` marker
+stands where the fork's own entries begin, none on a read resumed past the copy. Versions
+1 and 2 are read as Pi migrates them; a newer version is unreadable. This is the reader
+module `moxi_sessions.pi`, which reads a file it is handed in either layout, with the test
+kit's `PiSession`, `fork`, `pi_usage` and `research_pair`. It is on the api as
+`moxi_sessions.api.pi`, which reads a file it is handed; no listing or command of sessions
+reads Pi's files yet. A Pi file's header (`source.pi_header`) holds the session id, the
+working directory, the start and, for a fork, the parent session's id from line 1; its
+`version` is unknown, since line 1 writes the format's version, not Pi's.
+
+Pi's root (`source.pi_root`) is, in this order: sessions' `pi.root` setting;
+`PI_CODING_AGENT_SESSION_DIR` when it is set and not empty; the `sessionDir` key of the
+`settings.json` in Pi's agent folder (`PI_CODING_AGENT_DIR`, else `~/.pi/agent`) when it
+is a non-empty string; else `<agent dir>/sessions`. The variable and `sessionDir` are
+placed as Pi places them: a leading `~` under the home of the environment read (on
+Windows `USERPROFILE`), a `file://` URL as its path and, on Windows, a Git Bash or WSL
+drive path (`/c/...`, `/mnt/c/...`) as `C:\...`. A settings file that is missing, can't be
+read or isn't a JSON object gives no folder, and the rule goes on; one that starts with a
+byte-order mark is read past it, as Pi reads it.
+
+- A session folder set in a project's `<cwd>/.pi/settings.json` (Pi merges it over the
+  agent folder's, the project's winning) is out of sessions' reach, as one set with Pi's
+  session-dir flag is: sessions reads only the agent folder's settings. Such files are
+  read by path, or by setting `pi.root` to that folder. A relative `sessionDir` is the
+  same: Pi places it under each run's working directory, while sessions places it under
+  the working directory of the process reading.
+- The root is one folder. After a session folder is set, the files Pi wrote before in the
+  other layout (under `<agent dir>/sessions/--<cwd>--/`) stay where they were, and are
+  found only through `pi.root` or by path. Pi itself lists only the one folder too.
+- `pi.root` is a setting nothing lists from yet: no listing of sessions reads Pi's root.
+
 Nothing is dropped without its fact represented: a line sessions cannot map still comes
 back as `malformed` or `other`. A paginated Codex history's completed `HookPrompt` item
 is left out because the persisted user message gives the same Stop-hook record. Every
@@ -412,6 +460,9 @@ same session. Empty keeps the one-account default. For example:
 
     moxi config set sessions claude.account_dirs '["~/.claude", "~/.claude-work"]'
 
+`pi.root` names Pi's sessions root (see Pi under "The records"); nothing lists from it
+yet.
+
 `moxi config sessions` shows all five settings.
 
 ## Cowork
@@ -528,7 +579,16 @@ you turn it on, with `guard.transcript_read` (the install asks) or by adding
 
 When it is on, turns refuses, before it runs, an agent's call that names a path under a
 transcript root: Claude Code's Read, Grep and Glob, and a shell command on Claude Code or
-Codex. turns' shell reader splits a shell command into simple commands, each judged on its
+Codex. Pi's tools are judged too, once turns runs Pi's calls through its guards: `read`,
+`grep`, `find` and `ls` by their `path` (`grep`, `find` and `ls` by the working directory
+when they name none), each path read as Pi reads it (a leading `@` dropped, a `file://`
+URL taken as its path and, on Windows, `/c/...` or `/mnt/c/...` as `C:\...`), and the
+commands of `bash` (read as sh) and `powershell` (read as
+PowerShell). Each harness's tools are told apart by the call's harness, so Claude Code's
+capitalised names on Pi, or Pi's lower-case ones on Claude Code, are not judged. A call a
+script of Pi's codemode tool makes is judged as a call of its own. sessions declares Pi's
+tools to turns only while turns' guard table lists Pi, since turns refuses a guard that
+names a harness it doesn't know; until then no Pi call is judged. turns' shell reader splits a shell command into simple commands, each judged on its
 own, and so are the commands of each substitution in it, a `$(...)` in double quotes or
 in an unquoted heredoc's body included; one is refused when one of its words, or the file
 one of its redirects names, is such a path. Where bash splits an unquoted `${...}`
@@ -568,8 +628,9 @@ The guard is a nudge, not a boundary. Its known gaps:
   substitutions of an unquoted one are.
 - A path counts only when it is a transcript root or lies under one, so a search that
   starts above a root passes: `grep -r x ~/.claude`, Grep with the path `~/.claude` and
-  the glob `projects/**`, or Glob with the path `~/.claude` and the pattern
-  `**/projects/*.jsonl`.
+  the glob `projects/**`, Glob with the path `~/.claude` and the pattern
+  `**/projects/*.jsonl`, or Pi's `find` or `grep` whose path is above a root (a `find`
+  is judged by its path alone; its pattern is not joined).
 - A script is read only where turns' shell reader finds one: a script file, text handed
   to a program other than a shell (`python -c`, `ssh`), a file or another program's
   output piped into a shell, and a shell option the reader doesn't know get past it. A
