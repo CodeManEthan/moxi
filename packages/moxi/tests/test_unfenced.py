@@ -429,7 +429,10 @@ def test_on_windows_overrides_and_home_fallbacks_place_every_clean_root(tmp_path
         assert real(local / "moxi/data") in roots
         assert where(places, "Claude Code's folder") == [real(home / ".claude")]
         assert where(places, "Codex's home") == [real(home / ".codex")]
-        assert where(places, "Pi's agent folder") == [real(home / ".pi/agent")]
+        # Pi's home is Node's os.homedir: USERPROFILE, else the profile folder, never
+        # HOMEDRIVE and HOMEPATH, so with neither there is no Pi folder to place.
+        pi_agent = [] if "HOMEPATH" in home_env else [real(home / ".pi/agent")]
+        assert where(places, "Pi's agent folder") == pi_agent
     assert _guard.places_of({}, account=True) == []
 
 
