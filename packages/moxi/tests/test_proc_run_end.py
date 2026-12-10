@@ -330,11 +330,13 @@ def test_proc_public_names_are_these():
 
 class StandInJob:
     """A terminated job whose count of running processes reads `counts` in turn, the last
-    one for ever after; `fails` makes each read raise."""
+    one for ever after; `fails` makes each read raise, `interrupts` each read raise
+    `KeyboardInterrupt`."""
 
-    def __init__(self, *counts: int, fails: bool = False):
+    def __init__(self, *counts: int, fails: bool = False, interrupts: bool = False):
         self.counts = list(counts)
         self.fails = fails
+        self.interrupts = interrupts
         self.terminated = 0
         self.looks = 0
 
@@ -346,6 +348,8 @@ class StandInJob:
 
     def running(self) -> int:
         self.looks += 1
+        if self.interrupts:
+            raise KeyboardInterrupt
         if self.fails:
             raise OSError("no reading")
         return self.counts.pop(0) if len(self.counts) > 1 else self.counts[0]
@@ -409,6 +413,8 @@ def test_on_windows_a_count_that_cannot_be_read_is_logged_and_not_waited_on(on_w
 class StandInConsole:
     """A pseudo-console whose process has exited, having written nothing."""
 
+    closed = False
+
     def start(self, command_line, *, env, cwd, job) -> int:
         return 4242
 
@@ -428,18 +434,20 @@ class StandInConsole:
         pass
 
     def close(self) -> None:
-        pass
+        self.closed = True
 
 
-def terminal_run_on_windows(monkeypatch, job, *, end_leftovers: bool):
+def terminal_run_on_windows(monkeypatch, job, *, end_leftovers: bool,
+                            grace_s: float = PROC_WAIT_S, console=None):
     from moxi import _pty, _win
 
+    console = console or StandInConsole()
     monkeypatch.setattr(_win, "pseudo_console_here", lambda: True)
     monkeypatch.setattr(_win, "Job", lambda kill_on_close: job)
-    monkeypatch.setattr(_win, "PseudoConsole", lambda columns, rows: StandInConsole())
+    monkeypatch.setattr(_win, "PseudoConsole", lambda columns, rows: console)
     return _pty._run_windows(["cmd"], deadline=time.monotonic() + PROC_WAIT_S, watch=None,
                              env=None, cwd=None, first_signal="SIGTERM",
-                             grace_s=PROC_WAIT_S, tag=None, on_start=None,
+                             grace_s=grace_s, tag=None, on_start=None,
                              end_leftovers=end_leftovers, screen=_pty.Screen())
 
 
@@ -450,7 +458,32 @@ def test_on_windows_a_terminal_end_waits_for_the_terminated_job_to_empty(monkeyp
         proc.ENDED_EXIT, 0)
 
     assert job.counts == [0]
+    assert job.looks == 3
     assert job.terminated >= 1
+
+
+def test_on_windows_a_terminal_end_waits_once_for_a_job_that_stays_full(monkeypatch,
+                                                                        caplog):
+    job = StandInJob(3)
+
+    with caplog.at_level("WARNING", logger="moxi.proc"):
+        assert terminal_run_on_windows(monkeypatch, job, end_leftovers=True,
+                                       grace_s=0.3) == (proc.ENDED_EXIT, 0)
+
+    [record] = caplog.records
+    assert "3 running process" in record.getMessage()
+
+
+def test_on_windows_an_interrupt_in_a_terminal_end_wait_is_raised_without_another(
+        monkeypatch):
+    job = StandInJob(interrupts=True)
+    console = StandInConsole()
+
+    with pytest.raises(KeyboardInterrupt):
+        terminal_run_on_windows(monkeypatch, job, end_leftovers=True, console=console)
+
+    assert job.looks == 1
+    assert console.closed
 
 
 def test_on_windows_a_terminal_end_without_end_leftovers_reads_no_count(monkeypatch):

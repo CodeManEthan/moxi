@@ -496,13 +496,15 @@ def _run_windows(argv: list[str], *, deadline: float, watch, env, cwd, first_sig
             if isinstance(exc, KeyboardInterrupt):
                 _interrupted(argv, pid)
             raise
-        _end_job(job, console, grace_s if end_leftovers else None)
+        _end_job(job, console, None)
         code = console.exit_code()
     finally:
-        # what the child left ends on every end
-        _end_job(job, console, grace_s if end_leftovers else None)
-        _close_windows(console, reader, chunks, screen)
-        job.close()
+        try:
+            # what the child left ends on every end, and is waited for here alone
+            _end_job(job, console, grace_s if end_leftovers else None)
+        finally:
+            _close_windows(console, reader, chunks, screen)
+            job.close()
     # `TerminateProcess` gives a process it ends exit code 1, as terminating the job does.
     return ended, 1 if code is None else code
 
