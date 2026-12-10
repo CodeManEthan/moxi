@@ -197,8 +197,9 @@ AFTER_WORKERS = 4
 #: The after-tool event's name.
 AFTER_TOOL = "after-tool"
 #: The most start context each harness takes, in characters: Claude's under Claude
-#: Code's 10,000-character preview, Codex's about its 2,500-token spill.
-START_CEILINGS = {"claude": 9500, "codex": 9000, "opencode": 9500}
+#: Code's 10,000-character preview, Codex's about its 2,500-token spill, and Pi's as
+#: Claude's, since Pi's extension puts it in as one custom message the model reads whole.
+START_CEILINGS = {"claude": 9500, "codex": 9000, "opencode": 9500, "pi": 9500}
 #: The ceiling for any other harness.
 DEFAULT_CEILING = min(START_CEILINGS.values())
 
