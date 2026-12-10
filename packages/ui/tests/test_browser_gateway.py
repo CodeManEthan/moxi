@@ -11,10 +11,8 @@ with the reason, and the TCP tests show what the phone gets instead: the desk po
 from __future__ import annotations
 
 import json
-import os
 import re
 import socket
-import sys
 import threading
 import time
 from datetime import datetime
@@ -293,23 +291,6 @@ def _shut(sock: socket.socket) -> None:
 
 def _engine(ui_browser) -> str:
     return ui_browser.browser_type.name
-
-
-#: Whether this run is a GitHub Actions run on Linux. It is read when the file is
-#: imported: a test's own environment is the kit's fence, which carries no CI variable.
-IN_LINUX_CI = os.environ.get("GITHUB_ACTIONS") == "true" and sys.platform.startswith("linux")
-#: Why the cached-start and squatter-cached rows skip in a GitHub Actions run on Linux in
-#: Chromium, and until when. They run everywhere else.
-CI_CHROMIUM_SKIP = (
-    "on a loaded Linux CI runner, Chromium starts the old worker again to serve the shell's "
-    "fetches, and the new worker waits out its idle timeout, past this row's bound; this skip "
-    "is removed when the shell holds its start until the new worker takes the tab")
-
-
-def _skip_in_linux_ci_on_chromium(ui_browser) -> None:
-    """Skip the row in a GitHub Actions run on Linux in Chromium, with `CI_CHROMIUM_SKIP`."""
-    if IN_LINUX_CI and _engine(ui_browser) == "chromium":
-        pytest.skip(CI_CHROMIUM_SKIP)
 
 
 #: The doctor run the gateway shell kept: one failing check, one warning, one that
@@ -728,7 +709,7 @@ CACHED_TRIES = 3
 
 
 def test_a_cached_start_page_and_client_js_planted_before_the_worker_never_run_after(
-        ui_browser, tmp_path_factory, fixture_site, phones):
+        tmp_path_factory, fixture_site, phones):
     """A squatter's start document and `client.js`, cached for a year while no worker
     controls the phone, run from the cache until the real worker takes the origin, and never
     after. The phone keeps a live session throughout, so no sign-in page clears the cache:
@@ -738,7 +719,6 @@ def test_a_cached_start_page_and_client_js_planted_before_the_worker_never_run_a
     The phone's session moves to a new context, which has no worker and no cache, as a
     phone that never had them: WebKit reports no registration for the rest of a context
     whose worker was unregistered, even while a worker controls its page."""
-    _skip_in_linux_ci_on_chromium(ui_browser)
     shell = gateway_shell(tmp_path_factory.mktemp("gw"), [fixture_site])
     bridge = PhoneBridge(shell.home, shell.gateway_port).start()
     squat = CachingSquatter().start()
@@ -792,7 +772,7 @@ def test_a_cached_start_page_and_client_js_planted_before_the_worker_never_run_a
 
 
 def test_a_page_a_squatter_cached_never_runs_in_the_tab_after_the_real_worker_takes_over(
-        ui_browser, tmp_path_factory, fixture_site, phones):
+        tmp_path_factory, fixture_site, phones):
     """A squatter's page, cached for a year in a tab no worker controls, is never served in
     the gateway's origin after the real worker takes that tab: the worker loads the tab
     again when it activates, so the tab's next navigation to the cached page goes through
@@ -800,7 +780,6 @@ def test_a_page_a_squatter_cached_never_runs_in_the_tab_after_the_real_worker_ta
     cache, without the worker.
 
     The phone keeps a live session in a new context, as in the cached-start row."""
-    _skip_in_linux_ci_on_chromium(ui_browser)
     shell = gateway_shell(tmp_path_factory.mktemp("gw"), [fixture_site])
     bridge = PhoneBridge(shell.home, shell.gateway_port).start()
     squat = CachingSquatter().start()
@@ -833,6 +812,82 @@ def test_a_page_a_squatter_cached_never_runs_in_the_tab_after_the_real_worker_ta
             assert page.title() != "squatter cached"
     finally:
         squat.stop()
+        bridge.stop()
+        shell.stop()
+
+
+#: Notes in `sessionStorage`, which a load of the tab keeps, one record per document: its
+#: path, the worker controlling it when it began, when (`performance.now()`) a takeover came,
+#: each fetch the page called with the controller at that call, and each resource it loaded
+#: with the moment it started.
+HELD_LOG = """(() => {
+  const sw = navigator.serviceWorker;
+  if (sw === undefined) return;
+  const key = "moxi-test-held";
+  const docs = JSON.parse(sessionStorage.getItem(key) || "[]");
+  const at = docs.length;
+  const doc = {path: location.pathname, start: sw.controller?.scriptURL ?? null, taken: null,
+               calls: [], loaded: []};
+  const save = () => {
+    const now = JSON.parse(sessionStorage.getItem(key) || "[]");
+    now[at] = doc;
+    sessionStorage.setItem(key, JSON.stringify(now));
+  };
+  save();
+  sw.addEventListener("controllerchange", () => {
+    if (doc.taken === null) doc.taken = performance.now();
+    save();
+  });
+  const send = window.fetch;
+  window.fetch = function (input, init) {
+    const url = new URL(input instanceof Request ? input.url : String(input), location.href);
+    doc.calls.push([url.pathname, sw.controller?.scriptURL ?? null]);
+    save();
+    return send.call(this, input, init);
+  };
+  new PerformanceObserver((list) => {
+    for (const entry of list.getEntries()) doc.loaded.push([new URL(entry.name).pathname, entry.startTime]);
+    save();
+  }).observe({type: "resource", buffered: true});
+})();"""
+HELD_RECORDS = "() => JSON.parse(sessionStorage.getItem('moxi-test-held') || '[]')"
+#: The document's own loads, which a held shell may start: its styles, `client.js`, the
+#: worker's script and the browser's icons.
+DOCUMENT_OWN = re.compile(r"\.css$|^/m/ui/client\.js$|^/sw\.js$|^/favicon\.ico$|^/icon-\d+\.png$|^/manifest\.json$")
+
+
+def test_a_shell_under_another_gateway_worker_fetches_nothing_until_sw_js_takes_its_tab(
+        tmp_path_factory, fixture_site, phones):
+    """A phone tab under the gateway's worker at another script URL loads the shell. The
+    shell registers `/sw.js` and holds its start until `/sw.js` takes the tab: it calls no
+    fetch (the modules list, the push stream, an api read) while another worker controls
+    it, and loads nothing past the document's own (a panel's script included) before the
+    takeover. `/sw.js` then loads the tab again, and that load places the panel."""
+    shell = gateway_shell(tmp_path_factory.mktemp("gw"), [fixture_site])
+    bridge = PhoneBridge(shell.home, shell.gateway_port).start()
+    try:
+        context = phones(bridge)
+        context.add_init_script(HELD_LOG)
+        page = pair_page(context, shell)
+        swap = "/m/ui/swap/0/sw.js"
+        # Taken from the worker's own offline page, which registers no worker, as in the
+        # worker-swap row.
+        page.goto("/offline")
+        _taken(page, WORKER_AT, swap, by=swap)
+        # The documents the tab showed before keep their records, below this count.
+        before = len(page.evaluate(HELD_RECORDS))
+        page.goto("/m/ui/", wait_until="commit")
+        loaded_by(page)
+        page.locator("#moxi-panel > moxi-ui-page").wait_for(state="attached")
+        docs = page.evaluate(HELD_RECORDS)[before:]
+        held = [doc for doc in docs if doc["path"] == "/m/ui/" and doc["start"] == ORIGIN + swap]
+        assert held, docs
+        for doc in held:
+            assert doc["taken"] is not None, doc
+            assert [call for call in doc["calls"] if call[1] != ORIGIN + "/sw.js"] == [], doc
+            assert [path for path, began in doc["loaded"]
+                    if not DOCUMENT_OWN.search(path) and began < doc["taken"]] == [], doc
+    finally:
         bridge.stop()
         shell.stop()
 

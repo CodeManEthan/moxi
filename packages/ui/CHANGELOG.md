@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A shell opened on a phone whose page another or an older worker of the gateway controls
+  now waits for the gateway's `/sw.js` to take the page before it loads anything, so the
+  takeover's load of the page no longer cuts what the shell had started. While the
+  browser's fetch of `/sw.js` goes unanswered, the page stays blank: it shows the header
+  and an empty panel until the gateway answers.
 - For module authors: a `ui_browser` whose browser has gone (it crashed, or something
   outside the run ended it) is launched again, with Playwright, before the next test that
   takes it. Before, Playwright's driver could close its whole connection when WebKit went

@@ -60,6 +60,7 @@ import { defineSwitch } from "./switch.ts";
 import { apiTarget, checkAttributes, checkName, panelTarget, scriptUrl } from "./rules.ts";
 import { boot, where } from "./shell.ts";
 import { reviewOf } from "./review-model.ts";
+import { hold, holds } from "./takeover.ts";
 import { duration as durationOf, times as timesOf, timesFor as timesForOf } from "./times.ts";
 import { POP_OUT_HEIGHT_PX, POP_OUT_WIDTH_PX, readBackInto, windowName, windowPath } from "./window-model.ts";
 
@@ -1212,27 +1213,49 @@ interface ScriptUrlPolicies {
   createPolicy(name: string, rules: { createScriptURL(url: string): string }): { createScriptURL(url: string): unknown };
 }
 
-/** Registers the gateway's worker, on every load, so a sign-in that cleared the origin's
- * storage gets it back. The gateway's policy requires Trusted Types for scripts, so the
- * URL goes through `moxi-worker`, a policy of this file's own that passes `/sw.js` and
- * throws for any other URL; a browser without Trusted Types takes the string. No
- * component sees the policy. */
+/** The gateway's worker's URL through `moxi-worker`, a policy of this file's own that
+ * passes `/sw.js` and throws for any other URL: the gateway's policy requires Trusted
+ * Types for scripts. A browser without Trusted Types takes the string. No component sees
+ * the policy. */
+function workerUrl(): string {
+  const types = (globalThis as { trustedTypes?: ScriptUrlPolicies }).trustedTypes;
+  return types === undefined ? WORKER_URL : types.createPolicy("moxi-worker", {
+    createScriptURL(given: string): string {
+      if (given !== WORKER_URL) throw new TypeError(`moxi-worker passes only ${WORKER_URL}, not ${given}`);
+      return given;
+    },
+  }).createScriptURL(WORKER_URL) as string;
+}
+
+/** Registers the gateway's worker without waiting for it, on every load the start doesn't
+ * hold (a held load registers it through the hold), so a sign-in that cleared the
+ * origin's storage gets it back. */
 function registerWorker(): void {
   if (!("serviceWorker" in navigator)) return;
   try {
-    const types = (globalThis as { trustedTypes?: ScriptUrlPolicies }).trustedTypes;
-    const url = types === undefined ? WORKER_URL : types.createPolicy("moxi-worker", {
-      createScriptURL(given: string): string {
-        if (given !== WORKER_URL) throw new TypeError(`moxi-worker passes only ${WORKER_URL}, not ${given}`);
-        return given;
-      },
-    }).createScriptURL(WORKER_URL);
-    navigator.serviceWorker.register(url as string, { scope: "/" }).catch((err: unknown) => {
+    navigator.serviceWorker.register(workerUrl(), { scope: "/" }).catch((err: unknown) => {
       console.warn("moxi: the gateway's worker didn't register", err);
     });
   } catch (err) {
     console.warn("moxi: the gateway's worker didn't register", err);
   }
+}
+
+/** On the gateway, the start of a tab whose controller is a worker at a script URL other
+ * than `/sw.js` holds (`takeover.ts`): it registers `/sw.js` and waits for one of the
+ * hold's ends before the shell sends any fetch of its own. A tab with no controller, or
+ * under `/sw.js`, registers it as it starts, without waiting. */
+async function startWorker(): Promise<void> {
+  if (!("serviceWorker" in navigator)) return;
+  const container = navigator.serviceWorker;
+  const first = container.controller;
+  const own = new URL(WORKER_URL, location.origin).href;
+  if (first === null || !holds(first, own)) {
+    registerWorker();
+    return;
+  }
+  const why = await hold(container, first, own, () => container.register(workerUrl(), { scope: "/" }));
+  if (why === "refused" || why === "redundant") console.warn("moxi: the gateway's worker didn't take this tab:", why);
 }
 
 // --- start ------------------------------------------------------------------------------
@@ -1249,8 +1272,8 @@ defineHarness();
 defineSpark();
 definePopover();
 defineSwitch();
+if (here.gateway) await startWorker();
 push.start();
-if (here.gateway) registerWorker();
 // `Back into the page` in a pop-out this window opened shows that route here.
 addEventListener("message", (event) => {
   if (event.origin !== location.origin) return;
