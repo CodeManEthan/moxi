@@ -520,7 +520,9 @@ def test_a_slow_first_pass_is_waited_for_once_then_base_fields_are_answered(monk
 
     status, raw, waited, again, later = asyncio.run(go())
     assert status == again == 200
-    assert 0.4 <= waited < 2.0 and later < 0.3
+    # asyncio runs a timer once the monotonic clock is within one tick of it
+    early = time.get_clock_info("monotonic").resolution
+    assert 0.4 - early <= waited < 2.0 and later < 0.3
     [entry] = json.loads(raw)["sessions"]
     assert entry["covered"] is False and entry["request_id"] == "r1"
 
