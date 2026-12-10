@@ -6,7 +6,10 @@
   in a pytest-xdist worker has its threads' stacks written to the worker's standard
   error, under a line naming the test and its bound, before pytest-timeout ends the
   worker. pytest-timeout's own copy goes to the worker's terminal, which a run under
-  pytest-xdist never shows, so such a run printed only that the worker crashed.
+  pytest-xdist never shows, so such a run printed only that the worker crashed. Under a
+  debugger nothing is written and the worker isn't ended, as with pytest-timeout alone.
+  With a pytest-timeout that lacks the internals this hands over to, pytest-timeout's own
+  timer keeps the bound, and one warning per worker says so.
 - The tab strip no longer fades its end edge in Safari when the last tab is in view.
   Safari gives the strip's scroll position and widths in whole pixels, so their rounding
   alone read as a pixel of tabs past the end. An edge now fades only with more than two
