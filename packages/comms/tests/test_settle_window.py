@@ -33,18 +33,33 @@ SHORT_STEPS = (0.05, 0.1, 0.2)
 class Seam:
     """`cache.clock_state` per qualified name: a kind, or a callable of no arguments that
     returns one (read at each call). Every call for a name in the table is recorded as
-    (name, monotonic time, thread name)."""
+    (name, monotonic time, thread name), and a call whose kind passes also in `passed`."""
 
     def __init__(self):
         self.table: dict = {}
         self.notes: dict = {}
         self.calls: list = []
+        #: The name of each call whose kind is in `cache.PASSING`, in call order.
+        self.passed: list = []
         #: Run inside a read, after its kind is decided and before it returns.
         self.during: dict = {}
 
     def cold_until(self, q: str, t: float) -> None:
         """`q` reads cold until monotonic time `t`, warm from then on."""
         self.table[q] = lambda: cache.COLD if time.monotonic() < t else cache.WARM
+
+    def cold_for(self, q: str, n: int) -> None:
+        """`q` reads cold for its next `n` reads, warm from then on, however late they
+        come."""
+        left = [n]
+
+        def kind():
+            if left[0] > 0:
+                left[0] -= 1
+                return cache.COLD
+            return cache.WARM
+
+        self.table[q] = kind
 
     def reads(self, q: str) -> int:
         return sum(1 for name, _, _ in self.calls if name == q)
@@ -62,6 +77,8 @@ def seam(monkeypatch):
             return real(adapter, session_id, **kw)
         kind = entry() if callable(entry) else entry
         s.calls.append((q, time.monotonic(), threading.current_thread().name))
+        if kind in cache.PASSING:
+            s.passed.append(q)
         hook = s.during.get(q)
         if hook is not None:
             hook()
@@ -157,12 +174,26 @@ def test_a_send_after_the_record_reads_warm_goes_live(rig, seam, peers):
 def test_a_held_send_after_the_window_passed_waits_for_the_next_turn_end(
         rig, seam, peers):
     """A `[held]` send takes no gate read and always queues: after a window that passed it
-    waits for the next turn end, which is what `[held]` means."""
+    waits for the next turn end, which is what `[held]` means. The send goes only once
+    the seam has recorded a passing read and the window's release has run. The frame's
+    read is cold and the window's reads warm by count, however late each comes."""
     seam.table[REVIEWER_Q] = cache.COLD
     peer = peers()
-    seam.cold_until(REVIEWER_Q, time.monotonic() + 0.3)
+    releases = []
+    real_release = rig.daemon._release
+
+    def release(binding, **kw):
+        try:
+            return real_release(binding, **kw)
+        finally:
+            releases.append(binding.qualified)
+
+    rig.daemon._release = release
+    seam.cold_for(REVIEWER_Q, 1)
     peer.turn()
-    time.sleep(0.6)
+    assert wait_until(lambda: REVIEWER_Q in seam.passed and REVIEWER_Q in releases), (
+        "the window made no passing read, or its release did not run")
+    assert REVIEWER_Q not in rig.daemon._windows, "the window that passed is closed"
     assert seam.reads(REVIEWER_Q) >= 2
     held = post(rig, [REVIEWER_Q], "next turn", held=True)
     row_for(rig, REVIEWER_Q, held)
