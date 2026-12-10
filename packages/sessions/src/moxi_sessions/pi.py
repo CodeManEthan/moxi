@@ -1,4 +1,4 @@
-"""Read Pi's session files: the listing, the head, the branch along the leaf, the records.
+"""Read a Pi session file: the head, the branch along the leaf, the records.
 
 **Files.** Pi writes one JSONL file per session, named `<time>_<session id>.jsonl`; a file
 whose name does not have that shape is not Pi's, and `session_id_of` reads the id from a
@@ -8,9 +8,9 @@ agent dir's `sessions` folder, under a folder named for the session's working di
 directory with its leading separator removed and every `/`, `\\` and `:` made `-`
 (`cwd_dir_name`), so a Windows directory `C:\\work` is `--C--work--`. With a session folder
 set (Pi's session-dir flag, else `PI_CODING_AGENT_SESSION_DIR`, else the `sessionDir` key
-of Pi's settings), flat in that folder, with no working directory's folder. Listing them is
-sessions' walker's, in both layouts, as it is for every harness; this module reads a file
-it is handed, wherever it lies.
+of Pi's settings), flat in that folder, with no working directory's folder. This module
+keeps no listing: listing them is sessions' walker's, in both layouts, as it is for every
+harness, and this module reads a file it is handed, wherever it lies.
 
 **The head.** Line 1 is the session header: `{"type": "session", "version": 3, "id",
 "timestamp", "cwd"}`, with `parentSession`, the absolute path of the file it was forked or
@@ -58,7 +58,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePath
 from typing import Any, BinaryIO
@@ -84,7 +84,7 @@ _KNOWN_OTHER = frozenset({"thinking_level_change", "context_edit", "custom", "la
                           "branch_summary"})
 
 
-# --- names and the listing ----------------------------------------------------------------
+# --- names --------------------------------------------------------------------------------
 
 def cwd_dir_name(cwd: str) -> str:
     """The folder Pi keeps a working directory's sessions in, under its sessions root."""
@@ -96,33 +96,6 @@ def session_id_of(path: str | PurePath) -> str | None:
     """The session id a Pi session file's name carries, or None for a name not Pi's."""
     found = FILE_RE.match(PurePath(path).name)
     return found.group("id") if found else None
-
-
-@dataclass(frozen=True)
-class SessionFile:
-    """One listed session file: its path, its session id and its working directory's
-    folder name."""
-
-    path: Path
-    session_id: str
-    cwd_dir: str
-
-
-def files(root: str | Path) -> Iterator[SessionFile]:
-    """Every session file under a sessions root, by folder and then by name (so oldest
-    first in each folder). A folder that is not a working directory's (`--...--`), or a
-    file whose name is not Pi's, is passed by. Raises OSError when the root, or a folder
-    in it, cannot be listed."""
-    root = Path(root)
-    for cwd_dir in sorted(root.iterdir(), key=lambda p: p.name):
-        name = cwd_dir.name
-        if not (len(name) >= 4 and name.startswith("--") and name.endswith("--")
-                and cwd_dir.is_dir()):
-            continue
-        for path in sorted(cwd_dir.iterdir(), key=lambda p: p.name):
-            session_id = session_id_of(path)
-            if session_id is not None and path.is_file():
-                yield SessionFile(path, session_id, name)
 
 
 # --- the head -----------------------------------------------------------------------------
@@ -575,6 +548,6 @@ class Mapper:
 
 
 __all__ = ["PI", "CHECKED_VERSIONS", "SESSION_VERSION", "FILE_RE", "HEAD_BYTES",
-           "NO_HEADER", "NEWER_VERSION", "cwd_dir_name", "session_id_of", "SessionFile",
-           "files", "parse_time", "Head", "head_of", "parse_line", "head", "migrated",
+           "NO_HEADER", "NEWER_VERSION", "cwd_dir_name", "session_id_of",
+           "parse_time", "Head", "head_of", "parse_line", "head", "migrated",
            "branch", "conversation", "request_api", "is_carried", "Mapper"]

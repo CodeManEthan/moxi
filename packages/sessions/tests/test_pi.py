@@ -1,4 +1,4 @@
-"""Pi's session files: the listing, the head, the leaf's branch, requests and forks."""
+"""Pi's session files: their names, the head, the leaf's branch, requests and forks."""
 
 from __future__ import annotations
 
@@ -417,7 +417,7 @@ def test_an_entry_without_a_time_in_the_copy_does_not_move_the_fork_marker(tmp_p
     assert {r.at["line"] for r in records[1:at] if not pi.is_carried(r)} == {3, 4}
 
 
-# --- names and the listing --------------------------------------------------------------------
+# --- names ------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize(("cwd", "cwd_dir"), [
     ("/home/you/work", "--home-you-work--"),
@@ -452,20 +452,10 @@ def test_a_file_flat_in_a_set_session_dir_reads_as_in_a_cwd_dir(tmp_path):
     assert mapped(flat) == mapped(session.path)
 
 
-def test_files_lists_pis_session_files_only(tmp_path):
-    parent, child = research_pair(tmp_path)
-    other = PiSession(tmp_path, session_id="elsewhere", cwd="C:\\work")
-    other.user()
-    other.write()
-    (tmp_path / "not-a-cwd").mkdir()
-    (tmp_path / "not-a-cwd" / "2026-12-10T01-53-44-506Z_x.jsonl").write_text("{}\n")
-    (parent.path.parent / "notes.txt").write_text("x")
-    (tmp_path / "--loose--").write_text("x")
-    listed = list(pi.files(tmp_path))
-    assert [(f.session_id, f.cwd_dir) for f in listed] == [
-        ("elsewhere", "--C--work--"), ("parent1", "--home-you-work--"),
-        ("fork1", "--home-you-work--")]
-    assert listed[1].path == parent.path and listed[2].path == child.path
+def test_the_reader_keeps_no_listing_of_its_own():
+    # Sessions' walker lists Pi's files, as it does every harness's.
+    assert not {"files", "SessionFile"} & set(pi.__all__)
+    assert not hasattr(pi, "files") and not hasattr(pi, "SessionFile")
 
 
 def test_the_kit_writes_pis_own_shapes(tmp_path):
