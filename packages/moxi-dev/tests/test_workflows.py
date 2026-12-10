@@ -380,6 +380,15 @@ Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
 """
 DISABLED_SOURCE = WHOLE_SOURCE.replace("Types: deb", "Types: deb\nEnabled: no")
 
+#: The rows that run the apt archive source script. Its only callers are the workflows'
+#: Ubuntu jobs; on Windows a bare `bash` starts System32's WSL launcher ahead of PATH,
+#: so the rows skip there and run on Linux and macOS wherever bash is found.
+RUNS_APT_SCRIPT = pytest.mark.skipif(
+    os.name == "nt" or shutil.which("bash") is None,
+    reason="the apt archive source script runs only in the workflows' Ubuntu jobs, "
+           "never on Windows, where a bare bash can start the WSL launcher; and it "
+           "needs bash")
+
 
 def apt_root(tmp_path, *, source="", mirrors="archive\n", keyring=True,
              release="VERSION_CODENAME=resolute\n", lists=None):
@@ -412,8 +421,7 @@ def run_source(root, apt_get, calls):
                            str(apt_get)], capture_output=True, text=True, env=env)
 
 
-@pytest.mark.skipif(shutil.which("bash") is None,
-                    reason="the Ubuntu apt-source script runs only on Linux")
+@RUNS_APT_SCRIPT
 def test_a_whole_ubuntu_source_is_left_alone(tmp_path):
     root, apt_get, calls = apt_root(tmp_path, source=WHOLE_SOURCE)
     done = run_source(root, apt_get, calls)
@@ -426,8 +434,7 @@ def test_a_whole_ubuntu_source_is_left_alone(tmp_path):
 
 @pytest.mark.parametrize("source", ["", DISABLED_SOURCE],
                          ids=["empty", "disabled"])
-@pytest.mark.skipif(shutil.which("bash") is None,
-                    reason="the Ubuntu apt-source script runs only on Linux")
+@RUNS_APT_SCRIPT
 def test_an_empty_or_disabled_ubuntu_source_is_restored(tmp_path, source):
     root, apt_get, calls = apt_root(tmp_path, source=source)
     done = run_source(root, apt_get, calls)
@@ -445,8 +452,7 @@ def enabled_as(value: str) -> str:
 
 @pytest.mark.parametrize("value", ["no", "No", "false", "FALSE", "off", "Without",
                                    "disable", "0"])
-@pytest.mark.skipif(shutil.which("bash") is None,
-                    reason="the Ubuntu apt-source script runs only on Linux")
+@RUNS_APT_SCRIPT
 def test_every_value_apt_reads_as_disabled_turns_the_ubuntu_source_off(tmp_path, value):
     root, apt_get, calls = apt_root(tmp_path, source=enabled_as(value))
     done = run_source(root, apt_get, calls)
@@ -463,8 +469,7 @@ def test_every_value_apt_reads_as_disabled_turns_the_ubuntu_source_off(tmp_path,
                          "Suites: noble\n resolute\n resolute-updates"),
     WHOLE_SOURCE.replace("Types: deb\n", "# an operator's note\nTypes: deb\n", 1),
 ], ids=["yes", "true", "empty", "unknown", "continued-suites", "comment-line"])
-@pytest.mark.skipif(shutil.which("bash") is None,
-                    reason="the Ubuntu apt-source script runs only on Linux")
+@RUNS_APT_SCRIPT
 def test_a_source_apt_reads_as_enabled_is_left_alone(tmp_path, source):
     root, apt_get, calls = apt_root(tmp_path, source=source)
     done = run_source(root, apt_get, calls)
@@ -497,8 +502,7 @@ ARCHIVE_LINE = ("deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-ke
     "  deb http://ports.ubuntu.com/ubuntu-ports/ resolute main # arm64\n",
     "deb [ arch=amd64 ] http://us-west-2.ec2.archive.ubuntu.com/ubuntu/ resolute main\n",
 ], ids=["options", "mirror", "ports-comment", "spaced-options"])
-@pytest.mark.skipif(shutil.which("bash") is None,
-                    reason="the Ubuntu apt-source script runs only on Linux")
+@RUNS_APT_SCRIPT
 def test_a_one_line_ubuntu_entry_leaves_the_source_alone(tmp_path, name, line):
     root, apt_get, calls = apt_root(tmp_path, lists={name: line})
     done = run_source(root, apt_get, calls)
@@ -519,8 +523,7 @@ def test_a_one_line_ubuntu_entry_leaves_the_source_alone(tmp_path, name, line):
     "deb https://packages.microsoft.com/ubuntu/26.04/prod resolute main\n",
 ], ids=["commented", "deb-src", "codename-in-comment", "codename-as-component",
         "codename-in-options", "security-only", "other-archive"])
-@pytest.mark.skipif(shutil.which("bash") is None,
-                    reason="the Ubuntu apt-source script runs only on Linux")
+@RUNS_APT_SCRIPT
 def test_a_one_line_entry_apt_does_not_read_as_the_archive_restores_it(tmp_path, name,
                                                                         line):
     root, apt_get, calls = apt_root(tmp_path, lists={name: line})
@@ -546,8 +549,7 @@ BROKEN_RUNNER_MIRRORS = ("http://us-west-2.ec2.archive.ubuntu.com/ubuntu/\tprior
                          "https://security.ubuntu.com/ubuntu/\tpriority:3\n")
 
 
-@pytest.mark.skipif(shutil.which("bash") is None,
-                    reason="the Ubuntu apt-source script runs only on Linux")
+@RUNS_APT_SCRIPT
 def test_the_broken_runner_s_empty_source_beside_the_microsoft_list_is_restored(tmp_path):
     root, apt_get, calls = apt_root(tmp_path, source="", mirrors=BROKEN_RUNNER_MIRRORS,
                                     lists=BROKEN_RUNNER_LISTS)
@@ -562,8 +564,7 @@ def test_the_broken_runner_s_empty_source_beside_the_microsoft_list_is_restored(
 
 
 @pytest.mark.parametrize("mirrors", [None, ""], ids=["missing", "empty"])
-@pytest.mark.skipif(shutil.which("bash") is None,
-                    reason="the Ubuntu apt-source script runs only on Linux")
+@RUNS_APT_SCRIPT
 def test_a_missing_mirror_list_uses_the_ubuntu_archives(tmp_path, mirrors):
     root, apt_get, calls = apt_root(tmp_path, mirrors=mirrors)
     done = run_source(root, apt_get, calls)
@@ -575,8 +576,7 @@ def test_a_missing_mirror_list_uses_the_ubuntu_archives(tmp_path, mirrors):
     assert calls.read_text() == "update\n"
 
 
-@pytest.mark.skipif(shutil.which("bash") is None,
-                    reason="the Ubuntu apt-source script runs only on Linux")
+@RUNS_APT_SCRIPT
 def test_a_missing_archive_keyring_stops_before_writing_a_source(tmp_path):
     root, apt_get, calls = apt_root(tmp_path, keyring=False)
     done = run_source(root, apt_get, calls)
@@ -586,8 +586,7 @@ def test_a_missing_archive_keyring_stops_before_writing_a_source(tmp_path):
     assert not calls.exists()
 
 
-@pytest.mark.skipif(shutil.which("bash") is None,
-                    reason="the Ubuntu apt-source script runs only on Linux")
+@RUNS_APT_SCRIPT
 def test_an_unknown_release_stops_before_writing_a_source(tmp_path):
     root, apt_get, calls = apt_root(tmp_path, release="NAME=Ubuntu\n")
     done = run_source(root, apt_get, calls)
@@ -608,8 +607,7 @@ def retry_command(tmp_path, body):
     return done, attempts
 
 
-@pytest.mark.skipif(shutil.which("bash") is None,
-                    reason="the Ubuntu apt-source script runs only on Linux")
+@RUNS_APT_SCRIPT
 def test_a_package_apt_cannot_locate_is_not_retried(tmp_path):
     done, attempts = retry_command(
         tmp_path,
@@ -622,8 +620,7 @@ def test_a_package_apt_cannot_locate_is_not_retried(tmp_path):
     assert attempts.read_text().splitlines() == ["try"]
 
 
-@pytest.mark.skipif(shutil.which("bash") is None,
-                    reason="the Ubuntu apt-source script runs only on Linux")
+@RUNS_APT_SCRIPT
 def test_a_failed_index_fetch_is_retried_even_when_packages_are_not_found(tmp_path):
     done, attempts = retry_command(
         tmp_path,
