@@ -13,6 +13,16 @@
   `/report/hold-release`, which lets it go (`aborted`, `no-file`); a hold nobody asks
   for is let go at the session's prompt bound. A Claude request to either path is
   answered 400. `moxi doctor turns` has Pi rows.
+- turns ships its Pi extension, `pi-extension/moxi-turns.ts`, experimental until a real
+  Pi run confirms it: one TypeScript file Pi loads with no build step, which spawns the
+  endpoint (`MOXI_TURNS_ENDPOINT`, else `moxi-turns-pi.json` beside it) and runs every
+  part of the leg from inside Pi, one endpoint per process. It places the prompt's hold
+  after Pi wrote the session's file and sends the child's report as the first steer,
+  holds a steer an aborted run never sent, matches nested tool calls against the guards,
+  refuses removal by the record when no endpoint answers, asks the Stop at each settle
+  boundary, and cancels Pi's own threshold and overflow compactions under
+  `MOXI_TURNS_PI_COMPACTION=off`. It only appends to a session and never edits the
+  system prompt. The doctor's "Pi extension" row reads `ok` with it shipped.
 - A `prompt` listener event carries `api`, the request API of the session's model where
   the harness names it, and a `ready` event carries `record_path`, the file the harness
   writes the session's records to.

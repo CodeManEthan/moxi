@@ -76,6 +76,20 @@ for (`/ask/hold`) once Pi has written the session's file, or lets go
 (`/report/hold-release`) when the run is aborted or has no file; a hold nobody asks for is
 let go at the session's prompt bound. Its `mod.sock` is a Unix socket, as Claude's is.
 
+The package ships the extension as `pi-extension/moxi-turns.ts`, a TypeScript file Pi
+loads itself, with no build step (with `-e <path>`, or from Pi's extensions folder). It
+finds the endpoint command in `MOXI_TURNS_ENDPOINT`, an absolute path, else in
+`moxi-turns-pi.json` beside it (`{"endpoint": [argv...], "guards_seen": path,
+"hook_results": dir}`); with neither, Pi runs on with one notice. One endpoint serves the
+whole Pi process: it outlives `/new`, `/resume`, `/fork` and `/reload`, each new session
+reports its own ready, and a second copy of the extension loaded in the same process does
+nothing. It matches every tool call against the guard table, a nested call (a codemode
+script's) included; when no endpoint answers in time, it refuses a shell call the removal
+guard covers by the record of the last table. With `MOXI_TURNS_PI_COMPACTION=off` in Pi's
+environment it cancels Pi's own threshold and overflow compactions and lets a requested
+one run. Everything it adds to a session is appended at the end: it never edits the
+system prompt.
+
 turns is a library with no command of its own; `moxi doctor turns` checks it. Its API is
 the `moxi_turns` package, and the wire under it is described in
 [contracts/socket-protocol.md](https://github.com/CodeManEthan/moxi/blob/moxi-turns-v0.2.11/packages/turns/contracts/socket-protocol.md).
@@ -706,6 +720,8 @@ the other modules give them.
   and warns on any other.
 - Codex sessions need Codex 0.153.0 or later, the first with `thread/inject_items`; an
   older Codex is refused with one line naming that version.
+- Pi sessions (experimental) need Pi (`@earendil-works/pi-coding-agent`), written
+  against 1.9.0's extension API; no real Pi run has confirmed the extension yet.
 - OpenCode sessions (experimental) need OpenCode 1.x, on PATH or in
   `~/.opencode/bin`; turns is measured on OpenCode 1.18 to 1.19. turns' OpenCode
   plugin loads on OpenCode 1.x and 2.x: on OpenCode 2 it loads and refuses covered

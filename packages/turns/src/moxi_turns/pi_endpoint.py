@@ -72,6 +72,11 @@ NAME = "pi"
 #: The extension's folder in the package, and its file.
 EXTENSION_DIR = "pi-extension"
 EXTENSION_FILE = "moxi-turns.ts"
+#: The settings file beside a placed extension: `{"endpoint": [argv...], "guards_seen":
+#: path, "hook_results": dir}`, the endpoint command (used when `MOXI_TURNS_ENDPOINT` is
+#: unset), the guard-table record's path and the Pi hook-results directory. The
+#: extension's `SETTINGS_FILE` names the same file.
+SETTINGS_FILE = "moxi-turns-pi.json"
 #: How long `live()` waits for the extension's `/live` answer.
 LIVE_WAIT_S = 1.0
 #: How many ordered report answers are replayed when the extension lost an HTTP response.
@@ -604,4 +609,4 @@ def run(*, headless: bool = False) -> int:
 
 
 __all__ = ["NAME", "EXTENSION_DIR", "EXTENSION_FILE", "LIVE_WAIT_S", "RELEASE_REASONS",
-           "PiHarness", "extension_path", "rows", "run"]
+           "SETTINGS_FILE", "PiHarness", "extension_path", "rows", "run"]
