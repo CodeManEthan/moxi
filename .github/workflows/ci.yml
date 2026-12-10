@@ -1,20 +1,25 @@
 # The same check a contributor runs before asking for a merge: `moxi-dev check`, here
 # with `--with-dependents`, so a pushed branch checks the packages it touches and every
-# package that depends on one.
+# package that depends on one. That check installs the root's npm packages first: it
+# compares the built web files of a change that touches a page and fails where it can't.
 # A merge queue's candidate, pushed to a ci/queue- branch, is checked by queue.yml
-# instead, and this workflow ignores those branches; it runs on every other one.
+# instead, and a branch's tip pushed to any other ci/ branch but ci/main by check.yml;
+# this workflow ignores those branches and runs on every other one, ci/main included.
 # Linux runs on every push to any of them; Windows and macOS run on pushes to main,
 # after the merge, and to a ci-full/ branch. A Windows or macOS row gates only when its
 # matrix entry sets gate, which only a package that claims that system (one with no
 # operating-system classifier exception) may set: a package with an exception claims only
 # the systems its classifiers name. The other jobs there, the broad other job and
 # secrets-windows among them, still gate nothing while any package declares an
-# operating-system classifier exception. Every macOS job runs on the repository's own
-# self-hosted macOS runners, labelled moxi-mac-1: a matrix keeps macos-latest as its
-# value, so the jobs' names stay, and runs-on maps that value to those labels; Windows
-# and Linux jobs run on GitHub's runners. A fork has no moxi-mac-1 runner, so on a fork
-# with Actions on each macOS job (web's on every branch push) waits for one until GitHub
-# gives up on it after 24 hours, and then fails. On Windows and macOS the check runs in one
+# operating-system classifier exception. Every job runs on GitHub's hosted runners,
+# macOS on macos-latest. The repository variable MOXI_MAC_RUNNER is the one switch: set to
+# mac-1 (`gh variable set MOXI_MAC_RUNNER --body mac-1`) it moves every macOS job onto the
+# repository's own self-hosted runners, labelled moxi-mac-1, for when the hosted ones
+# aren't working. GitHub compares the value ignoring case, so MAC-1 or Mac-1 moves them
+# too; removed (`gh variable delete MOXI_MAC_RUNNER`), or set to any other value, they run
+# hosted again. A fork has no such variable, so it runs hosted. A matrix keeps
+# macos-latest as its value either way, so the jobs' names stay. Windows and Linux jobs
+# run on GitHub's runners either way. On Windows and macOS the check runs in one
 # job per package group, with rounds in separate legs on each system, all side by side
 # and inside their time limits. secrets' tests also run in a Windows job
 # of their own, on the same terms:
@@ -25,10 +30,10 @@
 # The web job runs on all three systems on every push but one to a ci/ branch: the web
 # pages' built files must be what the pinned Node toolchain makes from their sources,
 # byte for byte.
-# A ci/ branch carries a build's tip for rounds to read, so there the linux job runs the
-# full check, as on main, and the web job runs on Linux only. A ci-full/ branch carries
-# a commit pushed by hand to get the run main gets, on all three systems, before main
-# moves: there every job runs as on main. A newer push to a ci/ or ci-full/ branch
+# ci/main, the one ci/ branch it runs on, carries main's head pushed for its check, so
+# there the linux job runs the full check, as on main, and the web job runs on Linux
+# only. A ci-full/ branch carries a commit pushed by hand to get the run main gets, on
+# all three systems, before main moves: there every job runs as on main. A newer push to a ci/ or ci-full/ branch
 # cancels the run of that branch still going; a run of any other ref shares its
 # concurrency group with no other run, so none of main's or a tag's is ever cancelled.
 # Every job skips the push that deletes a branch.
@@ -43,7 +48,7 @@ name: check
 
 on:
   push:
-    branches-ignore: ["ci/queue-*"]
+    branches: ["**", "!ci/**", "ci/main"]
 
 concurrency:
   group: ${{ (startsWith(github.ref, 'refs/heads/ci/') || startsWith(github.ref, 'refs/heads/ci-full/')) && github.ref || github.run_id }}
@@ -76,6 +81,11 @@ jobs:
         with:
           node-version-file: .nvmrc
       - run: uv sync --locked
+      # A scoped check fails a change to a page's sources or built files when it can't
+      # compare the built files, so the pushed branch's check gets the root's npm packages.
+      - name: install the root's npm packages for the compare
+        if: github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/ci/') && !startsWith(github.ref, 'refs/heads/ci-full/')
+        run: npm ci
       - name: check the change against main
         if: github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/ci/') && !startsWith(github.ref, 'refs/heads/ci-full/')
         run: uv run --locked moxi-dev check --with-dependents --base origin/main
@@ -101,7 +111,7 @@ jobs:
           - group: group-3
             packages: [usage, moxi-dev, secrets, projects, loadout, tunnel, publishing, memory, directories, fleet, cloud, machines, remote]
     name: other (${{ matrix.os }}, ${{ matrix.group }})
-    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && vars.MOXI_MAC_RUNNER == 'mac-1' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -204,7 +214,7 @@ jobs:
       matrix:
         leg: [first, rest]
     name: rounds-macos (${{ matrix.leg }})
-    runs-on: [self-hosted, macOS, ARM64, moxi-mac-1]
+    runs-on: ${{ vars.MOXI_MAC_RUNNER == 'mac-1' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || 'macos-latest' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -249,8 +259,8 @@ jobs:
     if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/ci-full/')) && !github.event.deleted
     # A row's name leaves its gate out.
     name: every-os (${{ matrix.os }}, ${{ matrix.part }})
-    # A row gates when it sets gate: cache claims Windows and macOS; the core's rows
-    # gate nothing.
+    # A row gates when it sets gate: cache claims Windows and macOS; the core's and
+    # comms' rows gate nothing.
     continue-on-error: ${{ !matrix.gate }}
     strategy:
       fail-fast: false
@@ -262,13 +272,19 @@ jobs:
           - os: windows-latest
             part: cache
             gate: true
+          - os: windows-latest
+            part: comms
+            gate: false
           - os: macos-latest
             part: moxi
             gate: false
           - os: macos-latest
             part: cache
             gate: true
-    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
+          - os: macos-latest
+            part: comms
+            gate: false
+    runs-on: ${{ matrix.os == 'macos-latest' && vars.MOXI_MAC_RUNNER == 'mac-1' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -301,7 +317,7 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ startsWith(github.ref, 'refs/heads/ci/') && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "macos-latest", "windows-latest"]') }}
-    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && vars.MOXI_MAC_RUNNER == 'mac-1' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
     timeout-minutes: 30
     steps:
       # A checkout that converts line endings must leave the built files and the stamp's
@@ -473,8 +489,8 @@ jobs:
             os: macos-latest
             engine: webkit
             gate: true
-    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
-    timeout-minutes: 30
+    runs-on: ${{ matrix.os == 'macos-latest' && vars.MOXI_MAC_RUNNER == 'mac-1' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0

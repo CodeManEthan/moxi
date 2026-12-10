@@ -95,6 +95,8 @@ After-tool and usage: the hello carries each after-tool row's floor, and a `floo
 follows each change. The runner asks `/ask/after-tool` after a call ran, naming the rows
 the floors let through on the main loop (every row for an agent's call), and the
 endpoint asks those rows (`Endpoint.after_tool`), with the call's `record_path` (below).
+The hello's `after_tool_io` names the tools some row names; for a call of one the ask
+carries the call's input and the tool's result, which reach only the rows naming it.
 It posts `/report/usage` with each
 `session.measure` that moved the context or the rate limits and at each main turn's end;
 the endpoint hands the reading to the `usage` rows. A prompt's ask carries its text, its
@@ -321,7 +323,8 @@ class ClaudeHarness(Harness):
             "endpoint_version": ep.version, "pid": os.getpid(),
             "stop_after_clear": leg.STOP_AFTER_CLEAR, "guards": table,
             "after_tool_wait_ms": int(ep.after_tool_wait_s * 1000),
-            "floors": ep.floors.values(), **health})
+            "floors": ep.floors.values(), "after_tool_io": list(ep.after_tool_io),
+            **health})
 
     def handle(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         if path == leg.PATH_REPORT:
@@ -880,10 +883,14 @@ class ClaudeHarness(Harness):
                                  or not all(isinstance(i, str) for i in rows)):
             raise leg.BadRequest('"rows" must be a list of row ids')
         is_error = call.get("is_error")
+        tool_input = call.get("tool_input")
         return self.endpoint.after_tool(
             call["tool"], tool_use_id=_opt_str(call, "tool_use_id"),
             agent_id=_opt_str(call, "agentId"),
-            is_error=is_error if isinstance(is_error, bool) else None, rows=rows)
+            is_error=is_error if isinstance(is_error, bool) else None, rows=rows,
+            tool_input=tool_input if isinstance(tool_input, dict) else None,
+            tool_response=call.get("tool_response"),
+            tool_io_dropped=call.get("tool_io_dropped") is True)
 
     def _gate_entry(self, body: dict[str, Any]) -> dict[str, Any]:
         """The gate asks for a runner prompt as it enters. Under the lock

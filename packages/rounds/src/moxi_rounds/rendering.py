@@ -5,7 +5,8 @@ agents to read beside the logs.
                                            now, the skips that stand, its design's newest
                                            version and standing, the lead's
                                            decisions on threads, its stages, its
-                                           builds with their state, its
+                                           builds with their state, its waiting
+                                           items and switches, its decisions, its
                                            questions by state, its rulings, the
                                            verdicts of its design and its history
     <rounds folder>/<slug>/retro.md        one round that has ended: its numbers, as
@@ -376,6 +377,18 @@ def _waits(shown_as: dict) -> list[str]:
     return lines
 
 
+def _switches(shown_as: dict) -> list[str]:
+    listed = shown_as["switches"]
+    if not listed:
+        return ["No switch."]
+    lines = []
+    for one in listed:
+        lines += _item(showing.switch_line(one))
+        for line in showing.switch_facts(one):
+            lines += _item(line, indent="  ")
+    return lines
+
+
 def _decisions(shown_as: dict) -> list[str]:
     listed = shown_as["decisions"]
     if not listed:
@@ -393,6 +406,7 @@ PARTS: tuple[Part, ...] = (
     Part("Flow", _flow),
     Part("Builds", _builds),
     Part("Waiting items", _waits),
+    Part("Switches", _switches),
     Part("Decisions", _decisions),
     Part("Questions", _questions),
     Part("Rulings", _rulings),

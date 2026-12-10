@@ -695,7 +695,56 @@ at check. A subagent ends with its round, so it sets `lifetime = "until-report"`
 subagent child left at `with-parent`, the default, is refused `not-yet`. An agent may fire one of its session's children itself with
 `moxi launcher child NAME [TEXT]`, TEXT reaching its brief as the prompt. A child with
 `trigger = "none"` starts only that way, so the session's start context names each one,
-a line apiece, with the command that starts it.
+a line apiece, with the command that starts it. `moxi launcher child --wait [--wait-s
+SECONDS]` waits until the newest firing of each child the session fired that way has
+reported or ended, at most SECONDS (300 by default), and prints one line per child with
+its state: `fired` (no launch yet), `running`, `reported` or `ended`. It exits 1 when the
+bound passed first.
+
+A child preset with `status = "parent-tools"` puts a status line on its parent's tool
+results: while the child's newest firing is open, each tool result of the parent's main
+loop carries one line for the child and one for each of its own children fired since,
+`<label> <tags>: <state>`. The label is `status_label` (a few plain words; the child's
+name when unset). The tags are the words of `status_tags` (a list of single words) that
+the head of the child's fire text holds as whole words, in the list's order; the head is
+the text up to its first colon, and the text is read from below the heading of the
+child's launch brief, so a child with no launch yet shows none. The state is `fired`,
+`running`, `reported`, `ended` or `fired again` (a later firing of a child already fired
+since, until it reports or ends). No text a model wrote reaches the line: only the
+preset's words and the state words are printed. The lines stop once the child's report is
+delivered or it has ended. A session none of whose children sets `status` is never
+asked for these lines, and costs nothing per tool call. A part preset fired as `part 1, ruling sessions: <the part>`
+with `status_label = "part 1"` and `status_tags = ["ruling", "design", "sessions"]`
+reads `part 1 ruling sessions: running`.
+
+Every fired child's first turn holds the text that fired it. A `brief` or `brief_file`
+brief gets it below, after a blank line and the line `The text that fired you:`; a
+`brief_from` builder's brief gets it there unless the builder quoted it word for word on
+lines of its own (met inside a line, or with its spacing changed, it gets it a second
+time); a fresh child whose `context` is `prompt` or `recent-turns` already has it ahead
+of its brief and gets nothing more. An empty text adds nothing.
+
+A child preset may turn on children of its own, as a seat preset does:
+
+```toml
+[child.split]
+start = "fork"
+slot = [18, 19]                  # the first free of these slots
+
+[child.split.child.part]         # on for each launch of split
+```
+
+They are resolved and checked with the launch that turns `split` on (`presets check`
+checks them the same way), and recorded on
+`split`'s own launch row, so inside `split`, `moxi launcher child part "<text>"` fires
+`part` as a fork of `split`, reporting to it. A child fork one of its own children
+reports to through comms takes a comms name of its own, its parent's with `-fork-` and a
+tag, as a fork made by hand does. Two levels at most: a child of a child that names
+children of its own is refused `child-key`. `slot` as a list of slot numbers takes the
+first that is registered and free (launchable, or gone with no hold) when the child
+fires, whether the session or a caller fires it, and the firing fails `launch-failed`
+naming them when none is; a list is given
+in the presets file, since the presets page takes `slot` as one value.
 
 On the session route, a fork child runs from its parent's session and a fresh child runs
 as a separate child launch. Neither takes the parent's children. A child that reports to its parent is first granted

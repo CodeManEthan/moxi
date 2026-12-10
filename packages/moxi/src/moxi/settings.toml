@@ -42,6 +42,19 @@ read = "use"
 label = "Harnesses"
 line = "An empty folder means the harness's built-in one."
 
+# One row per Python environment outside this install that holds Moxi packages and reads
+# the same config files, as a project's own venv that uses Moxi as a library does: name (a
+# lower-case word), env (the environment's folder; `~` is expanded) and an optional sync,
+# the command that brings it level with this install, which the doctor shows and never
+# runs. Moxi ships none.
+[dependents]
+type = "list"
+default = []
+doc = "Python environments outside this install that hold Moxi packages and read the same config files: each row's name, env (the environment's folder) and optional sync (the command that brings it level with this install)."
+read = "use"
+label = "Other environments that use Moxi"
+line = "The doctor checks that each one's Moxi code matches this install and that its readers accept your config."
+
 [memory_cap.checks]
 type = "bool"
 default = false

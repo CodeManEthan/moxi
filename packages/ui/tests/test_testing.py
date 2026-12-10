@@ -4,6 +4,7 @@ tested in."""
 
 from __future__ import annotations
 
+import base64
 import os
 import re
 import subprocess
@@ -11,6 +12,7 @@ import sys
 import textwrap
 import warnings
 from pathlib import Path
+from typing import Any
 
 import pytest
 from moxi_dev.testing import short_dir, wait_for
@@ -751,6 +753,154 @@ def test_a_teardown_whose_browser_stops_answering_ends_at_the_bound(tmp_path, ui
     assert left == [], f"the plugin left stopped processes running: {left}"
 
 
+#: The inner runs' code that ends every process under Playwright's driver, the browser's,
+#: as a crash would, and lists them in `ended` under the run's basetemp.
+_END_THE_BROWSER = """
+    import psutil
+
+    def end_the_browser(tmp_path_factory):
+        # This process's one child is Playwright's driver; every process under it is the
+        # browser's.
+        browser = [found for driver in psutil.Process().children()
+                   for found in driver.children(recursive=True)]
+        with open(tmp_path_factory.getbasetemp() / "ended", "w") as fh:
+            fh.write("\\n".join(f"{p.pid} {p.create_time()}" for p in browser))
+        for found in browser:
+            try:
+                found.kill()
+            except psutil.NoSuchProcess:
+                # Ending the browser's main process can end a helper first.
+                pass
+        return browser
+"""
+
+
+def _run_inner(tmp_path: Path, ui_browser: Any, tests: str) -> str:
+    """Run `tests`, after `_END_THE_BROWSER`, in an inner pytest on `ui_browser`'s engine,
+    and give its output, asserting the run exited 0; a browser process it listed and left
+    running is killed."""
+    import psutil
+
+    inner = tmp_path / "inner"
+    ended = inner / "ended"
+    (tmp_path / "test_gone.py").write_text(textwrap.dedent(_END_THE_BROWSER)
+                                           + textwrap.dedent(tests))
+    browsers_dir = _browsers_dir(ui_browser.browser_type.executable_path)
+    try:
+        done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                               "--basetemp", str(inner),
+                               "--ui-browser", ui_browser.browser_type.name, str(tmp_path)],
+                              cwd=tmp_path, capture_output=True, text=True,
+                              timeout=_INNER_RUN_S,
+                              env={**os.environ, "PLAYWRIGHT_BROWSERS_PATH": str(browsers_dir)})
+    finally:
+        for found in _stopped(ended):
+            try:
+                found.kill()
+            except psutil.Error:
+                pass
+    out = done.stdout + done.stderr
+    assert ended.exists() and ended.read_text().split(), \
+        f"the inner test ended no browser process:\n{out}"
+    # "2 passed, 1 error" (a relaunched browser's teardown raising) exits 1.
+    assert done.returncode == 0, out
+    return out
+
+
+@pytest.mark.browser
+def test_an_inner_run_whose_teardown_errors_fails_the_row(tmp_path, ui_browser):
+    # Both inner tests pass and a teardown raises, so the run reads "2 passed, 1 error" and
+    # exits 1; the gone-browser rows must not pass on it.
+    with pytest.raises(AssertionError) as raised:
+        _run_inner(tmp_path, ui_browser, """
+            import sys
+
+            import pytest
+
+            @pytest.fixture
+            def raises_at_teardown():
+                yield
+                raise RuntimeError("a teardown that fails")
+
+            def test_lists_a_process_that_has_ended(tmp_path_factory):
+                # `_run_inner` wants a listed process; this one has already exited.
+                child = psutil.Popen([sys.executable, "-c", "pass"])
+                made = child.create_time()
+                child.wait()
+                (tmp_path_factory.getbasetemp() / "ended").write_text(f"{child.pid} {made}")
+
+            def test_passes_and_its_teardown_raises(raises_at_teardown):
+                pass
+        """)
+    assert re.search(r"\b2 passed, 1 error", str(raised.value)), raised.value
+
+
+@pytest.mark.browser
+def test_a_browser_that_has_gone_is_launched_again_for_the_next_test(tmp_path, ui_browser):
+    # The first inner test ends the browser and makes calls until Playwright sees it gone;
+    # the next one still gets a browser that opens a page.
+    out = _run_inner(tmp_path, ui_browser, """
+        from moxi_dev.testing import wait_for
+
+        def test_a_browser_ended_from_outside(ui_browser, tmp_path_factory):
+            end_the_browser(tmp_path_factory)
+
+            def gone():
+                try:
+                    ui_browser.new_page().close()
+                except Exception:
+                    pass
+                return not ui_browser.is_connected()
+
+            wait_for(gone, 20, what="Playwright to see the browser gone")
+
+        def test_the_next_test_opens_a_page(ui_browser):
+            page = ui_browser.new_page()
+            assert page.evaluate("1 + 1") == 2
+            page.close()
+    """)
+    assert re.search(r"\b2 passed", out), out
+
+
+@pytest.mark.browser
+def test_a_browser_that_dies_after_a_tests_last_call_is_launched_again(tmp_path, ui_browser):
+    # The first inner test ends the browser and makes no call after, so Playwright still
+    # reads it connected; the next one still gets a browser that opens a page.
+    out = _run_inner(tmp_path, ui_browser, """
+        def test_a_browser_ended_after_the_last_call(ui_browser, tmp_path_factory):
+            ui_browser.new_page().close()
+            browser = end_the_browser(tmp_path_factory)
+            psutil.wait_procs(browser, timeout=20)
+            assert ui_browser.is_connected()
+
+        def test_the_next_test_opens_a_page(ui_browser):
+            page = ui_browser.new_page()
+            assert page.evaluate("1 + 1") == 2
+            page.close()
+    """)
+    assert re.search(r"\b2 passed", out), out
+
+
+@pytest.mark.browser
+def test_a_browser_ended_at_the_bound_is_not_launched_again(tmp_path, ui_browser):
+    # The fixtures end the browser at `CALL_S` in the first inner test; the next one gets
+    # the same browser, as the module doc says.
+    out = _run_inner(tmp_path, ui_browser, """
+        import moxi_ui.testing
+
+        first = []
+
+        def test_a_browser_ended_at_the_bound(ui_browser, request, tmp_path_factory):
+            first.append(ui_browser)
+            end_the_browser(tmp_path_factory)
+            request.config.stash[moxi_ui.testing._DRIVER].end("a call")
+
+        def test_the_next_test_has_the_same_browser(ui_browser):
+            assert ui_browser is first[0]
+    """)
+    assert re.search(r"\b2 passed", out), out
+
+
 def test_a_call_that_returns_past_its_bound_leaves_one_warning_naming_it(monkeypatch):
     import time
 
@@ -1075,6 +1225,107 @@ def test_read_clipped_returns_what_check_clipped_raises_on(ui_page):
         check_clipped(ui_page, widths=(1280,), toggle_band=False)
 
 
+class _FrameLatePage:
+    """A page whose shell, like the real one, opens the band of pages for a wide width
+    and closes it for a narrow one only at its next frame: a frame passes on a two-frame
+    wait or on any other read of the page, never between a resize and a band read."""
+
+    def __init__(self, width: int) -> None:
+        self.open, self.coming = width > 720, None
+
+    def _frame(self) -> None:
+        if self.coming is not None:
+            self.open, self.coming = self.coming, None
+
+    def set_viewport_size(self, size: dict) -> None:
+        self.coming = size["width"] > 720
+
+    def evaluate(self, script: str, arg=None):
+        if ".hidden === false" in script:
+            return self.open
+        self._frame()
+        if "!== null" in script:
+            return True
+        if script.startswith("(args)"):
+            return {"found": ["open" if self.open else "closed"]}
+        return None
+
+    def locator(self, selector: str):
+        page = self
+
+        class Located:
+            def click(self) -> None:
+                page.open = not page.open
+
+            def wait_for(self, *, state: str) -> None:
+                page._frame()
+                assert page.open == (state == "visible"), (selector, state)
+
+        return Located()
+
+
+@pytest.mark.parametrize("toggle_band", [True, False])
+def test_read_clipped_names_each_read_by_the_band_the_page_shows_once_a_width_has_settled(
+        toggle_band):
+    from moxi_ui.testing.browser import read_clipped
+
+    # From a phone's width, where the band starts closed, to a desk's, where the shell
+    # opens it, and back: each read is named by the band the page showed when read.
+    read = read_clipped(_FrameLatePage(390), widths=(1280, 390), toggle_band=toggle_band)
+    assert [(one["width"], one["band"].startswith("band shown"), one["found"]) for one in read] == [
+        (one["width"], one["found"] == ["open"], one["found"]) for one in read]
+    assert len(read) == (8 if toggle_band else 2)
+
+
+#: In the page: the box `[left, top, right, bottom]` of the pixels that differ between two
+#: PNGs given in base64, null when none does, or their two sizes when those differ.
+_JS_DIFFERING = """async (pngs) => {
+  const [one, two] = await Promise.all(pngs.map(async (png) => {
+    const bytes = Uint8Array.from(atob(png), (c) => c.charCodeAt(0));
+    const image = await createImageBitmap(new Blob([bytes], {type: "image/png"}));
+    const canvas = document.createElement("canvas");
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const drawn = canvas.getContext("2d");
+    drawn.drawImage(image, 0, 0);
+    return drawn.getImageData(0, 0, image.width, image.height);
+  }));
+  if (one.width !== two.width || one.height !== two.height) {
+    return `${one.width}x${one.height} and ${two.width}x${two.height}`;
+  }
+  let box = null;
+  for (let at = 0; at < one.data.length; at += 4) {
+    if ([0, 1, 2, 3].every((i) => one.data[at + i] === two.data[at + i])) continue;
+    const x = (at / 4) % one.width, y = Math.floor(at / 4 / one.width);
+    box = box === null ? [x, y, x, y]
+      : [Math.min(box[0], x), Math.min(box[1], y), Math.max(box[2], x), Math.max(box[3], y)];
+  }
+  return box;
+}"""
+
+
+def _shots_apart(page, shots_dir: Path, kept: dict[str, str], shots: list[dict],
+                 one: dict, two: dict) -> str:
+    """What sets `shoot_page`'s shots `one` and `two` of a page apart: the digest each of
+    `shots` was kept under, and the box of the pixels that differ in each tile of `one`
+    against the same tile of `two`. Both shots' tiles stay in `shots_dir`."""
+    digests = {first: key[:16] for key, first in kept.items()}
+    files = {shot["files"][0]: shot["files"] for shot in shots if "files" in shot}
+
+    def tiles(shot: dict) -> list[str]:
+        return shot.get("files") or files[shot["same_as"]]
+
+    said = [f"{shot['band']} {shot['theme']}: {digests[tiles(shot)[0]]} ({tiles(shot)[0]})"
+            for shot in shots]
+    for left, right in zip(tiles(one), tiles(two), strict=False):
+        pngs = [base64.b64encode((shots_dir / name).read_bytes()).decode() for name in (left, right)]
+        box = page.evaluate(_JS_DIFFERING, pngs)
+        said.append(f"{left} against {right}: " + (
+            "no pixel differs" if box is None
+            else f"sizes {box}" if isinstance(box, str) else f"pixels differ in {box}"))
+    return "; ".join(said)
+
+
 @pytest.mark.browser
 @IN_PAGE
 def test_a_page_is_shot_in_tiles_at_each_band_state_and_equal_shots_are_kept_once(
@@ -1087,6 +1338,9 @@ def test_a_page_is_shot_in_tiles_at_each_band_state_and_equal_shots_are_kept_onc
     kept: dict[str, str] = {}
     shots, clipped = shoot_page(ui_page, stem="p", theme="light", shots_dir=tmp_path, kept=kept)
     assert [shot["band"] for shot in shots] == ["shown", "hidden", "again"]
+    # At a phone's width the open band takes room in the page, so the band hidden is a
+    # shot of its own.
+    assert "files" in shots[1], _shots_apart(ui_page, tmp_path, kept, shots, shots[0], shots[1])
     shown = shots[0]
     assert shown["files"] == ["p-390-shown-t1.png", "p-390-shown-t2.png", "p-390-shown-t3.png"]
     assert shown["cut"] is True and shown["theme"] == "light" and shown["width"] == 390
@@ -1095,6 +1349,9 @@ def test_a_page_is_shot_in_tiles_at_each_band_state_and_equal_shots_are_kept_onc
         # At device pixel ratio 1 a tile is as many pixels wide as the viewport's CSS px.
         assert int.from_bytes(data[16:20], "big") == 390
         assert int.from_bytes(data[20:24], "big") == 844
+    # The band shown again after the hide is the band shown first, kept once.
+    assert shots[2].get("same_as") == "p-390-shown-t1.png", _shots_apart(
+        ui_page, tmp_path, kept, shots, shots[0], shots[2])
     assert {one["band"] for one in clipped} == {"shown", "hidden", "again"}
     assert all(one["width"] == 390 and one["theme"] == "light" for one in clipped)
     assert any("span#text" in one["text"] for one in clipped)
@@ -1105,7 +1362,9 @@ def test_a_page_is_shot_in_tiles_at_each_band_state_and_equal_shots_are_kept_onc
     assert [shot["band"] for shot in again] == ["shown", "hidden"]
     assert [shot.get("same_as") for shot in again] == [
         shots[0].get("files", [shots[0].get("same_as")])[0],
-        shots[1].get("files", [shots[1].get("same_as")])[0]]
+        shots[1].get("files", [shots[1].get("same_as")])[0]], "; ".join(
+            _shots_apart(ui_page, tmp_path, kept, shots + again, first, later)
+            for first, later in zip(shots, again, strict=False))
     assert sorted(path.name for path in tmp_path.iterdir()) == files
 
 

@@ -558,7 +558,8 @@ def test_port_taken_logs_one_line_naming_the_port_and_the_doctor_fails_it(
     assert row.state == "fail" and "revoked" in row.detail
     if LINUX:
         assert f"uid {os.getuid()}" in row.detail
-    assert "mcp.port" in row.fix and "moxi install comms" not in row.fix
+    move = row.fix.split("; then:")[0]
+    assert "mcp.port" in move and "moxi install comms" not in move
 
 
 def test_bind_failed_revokes_nothing_and_the_doctor_fails_it(serving, sessions):
@@ -734,7 +735,8 @@ def test_the_listener_is_closed_before_the_daemon_socket_and_its_lock_go(serving
 
 # ==================================================================== the doctor
 
-def test_the_endpoint_rows_follow_the_daemons_answer():
+def test_the_endpoint_rows_follow_the_daemons_answer(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
     url = "http://127.0.0.1:8450/mcp"
     on = type("Mcp", (), {"enabled": True, "port": 8450})()
     off = type("Mcp", (), {"enabled": False, "port": 8450})()
@@ -824,9 +826,33 @@ def test_the_port_taken_fix_names_moxi_install_comms_when_a_socket_unit_is_insta
         assert ("mcp.port N and moxi install comms, which moves the socket unit to that "
                 "port") in fix
     elif install == "omits":
-        assert "moxi install" not in fix
+        assert "moxi install" not in fix.split("; then:")[0]
     else:
         assert "moxi install comms, if comms' socket unit is installed" in fix
+
+
+def test_the_windows_endpoint_row_says_nothing_holds_the_port_while_the_daemon_is_down(
+        monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    on = type("Mcp", (), {"enabled": True, "port": 8450})()
+    row = checks.endpoint_row({"served": True, "url": "http://127.0.0.1:8450/mcp",
+                               "held": False}, on)
+    assert row.state == "ok"
+    assert "no supervisor holds the port while the daemon is down" in row.detail
+    assert "[mcp] enabled = false" in row.detail
+
+
+def test_the_holder_line_names_a_pid_where_no_uid_is_shown():
+    assert listen._whose(1002, None) == "uid 1002"
+    assert listen._whose(None, 4242) == "pid 4242, whose user isn't known"
+    assert listen._whose(None, None) == "a process whose uid isn't known"
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen()
+        found = listen.holder_pid(sock.getsockname()[1])
+    # macOS shows another process's sockets only to root, so psutil may not say there.
+    assert found == os.getpid() or (sys.platform == "darwin" and found is None)
+
 
 
 def test_take_carries_the_unit_read_and_none_when_no_read_was_asked(unit_read):
@@ -894,7 +920,8 @@ def test_a_live_session_whose_token_was_revoked_gets_its_own_warn_row(serving, s
 def test_doctor_rows_ask_the_running_daemon(serving):
     daemon = serving()
     names = {r.name: r for r in checks.mcp_rows()}
-    assert names["mcp endpoint"].state == "warn"            # bound itself in a test
+    # Bound itself in a test: a warn, but on Windows, where no supervisor holds it, ok.
+    assert names["mcp endpoint"].state == ("ok" if sys.platform == "win32" else "warn")
     assert str(daemon.mcp_endpoint.port) in names["mcp endpoint"].detail
     assert "mcp tokens" in names
     assert checks.health().state == "ok"

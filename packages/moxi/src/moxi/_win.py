@@ -726,6 +726,21 @@ def process_handle(pid: int) -> int:
     return int(handle)
 
 
+def wait_handle(pid: int) -> int | None:
+    """A handle on process `pid` that can only wait on it and read it, or None where
+    this account may not open it. A pid that names no process raises
+    `ProcessLookupError`. While the handle is open the pid names that process alone."""
+    api = _bind()
+    handle = api.OpenProcess(_SYNCHRONIZE | _PROCESS_QUERY_LIMITED_INFORMATION,
+                             False, pid)  # noqa: FBT003 -- Win32 API arguments are positional
+    if not handle:
+        exc = _error(f"opening process {pid}")
+        if exc.winerror == _ERROR_INVALID_PARAMETER:
+            raise ProcessLookupError(f"no process {pid}") from exc
+        return None
+    return int(handle)
+
+
 def wait_process(handle: int, timeout_ms: int) -> bool:
     """Whether process `handle` ended within `timeout_ms` milliseconds."""
     api = _bind()

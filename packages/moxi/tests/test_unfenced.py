@@ -19,6 +19,8 @@ import pytest
 from moxi import _guard, _guard_impl, paths, writes
 from moxi_dev import testing
 
+import walk_probe
+
 WINDOWS = sys.platform == "win32"
 POSIX = pytest.mark.skipif(WINDOWS, reason="the user database, Unix sockets and HOME")
 ON_WINDOWS = pytest.mark.skipif(not WINDOWS, reason="the Windows shell gives these places")
@@ -101,7 +103,7 @@ def test_each_pytest_variable_alone_is_a_run():
 def test_a_run_pid_naming_the_live_run_is_a_run():
     run = os.environ[testing.RUN_PID_ENV]
     assert paths.running_under_pytest({testing.RUN_PID_ENV: run}) \
-        == f"MOXI_TEST_RUN_PID names the pytest run {run}"
+        == f"MOXI_TEST_RUN_PID names the pytest run {run}", walk_probe.chain()
 
 
 def test_this_run_s_own_frames_are_a_run():
@@ -227,7 +229,8 @@ def test_a_snapshot_is_a_test_s_when_a_test_could_have_chosen_it():
     run = os.environ[testing.RUN_PID_ENV]
     chosen = _guard.chosen_by_test
     assert chosen({"PYTEST_CURRENT_TEST": "x"}, frame_at_start=True)
-    assert chosen({testing.RUN_PID_ENV: run}, frame_at_start=True, own_pid=1)
+    assert chosen({testing.RUN_PID_ENV: run}, frame_at_start=True, own_pid=1), \
+        walk_probe.chain()
     assert chosen({"PYTEST_VERSION": "9"}, frame_at_start=False)
     assert chosen({}, frame_at_start=False) is None
     assert chosen({"PYTEST_VERSION": "9"}, frame_at_start=True) is None

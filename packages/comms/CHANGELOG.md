@@ -2,6 +2,84 @@
 
 ## Unreleased
 
+- `moxi comms opencode` (`moxi-comms-opencode`) runs on Windows. The OpenCode window is
+  a plain child in the wrapper's console, in a job that ends it and all it started if
+  the wrapper is killed. Ctrl-C goes to the window, not the wrapper; the console's
+  modes are put back after every window; closing the console ends the window, the
+  server and the wrapper.
+- A Claude session's adapter that dies while the session runs is replaced on macOS
+  and Windows too. On macOS the daemon starts the new one as on Linux, reading the
+  session's environment through the core's `moxi.proc.process_env`. On Windows the
+  session's wrapper replaces it, at most three times in ten minutes, writing what it
+  did to the session's log; past that the session's note says mail has stopped and to
+  relaunch. The daemon and the listener start none there.
+- `moxi comms codex` (`moxi-comms-codex`) runs on Windows, with a person and headless.
+  The wrapper stays for the session: it starts the adapter, waits for its bind, starts
+  turns' Codex host through its console-script launcher as a plain child in the same
+  console, in a job that ends it if the wrapper is killed, and exits with the host's
+  code. The adapter finds the host's session by its place just under that launcher. A
+  headless host ends when its adapter does. `moxi comms doctor` says, under its `codex`
+  row on Windows, that Codex's sandbox reaching comms' pipe is not proved yet.
+- `moxi comms claude` runs on Windows. The wrapper stays for the session: it starts the
+  adapter, waits for its bind, starts `claude` (a `claude.cmd` shim included) as a plain
+  child in the same console, in a job that ends it if the wrapper is killed, and exits
+  with its code. Ctrl-C goes to `claude`. A resume that names no session id
+  (`--continue`, `-c`, `--resume` with no id, `--from-pr`, `--teleport`) is refused on
+  Windows: use `--resume <session id>`.
+- The Claude adapter takes an endpoint as its session's only when the launch proves it:
+  the endpoint's harness is the wrapper's own process, kept across the exec, or it
+  answers the session id the launch named and its harness runs under the process the
+  wrapper started. On Linux and macOS an unnamed resume through a program that runs
+  Claude as its child gets no endpoint: the adapter says so once in its log and the
+  session's note, and mail waits.
+- A wrapper reads its adapter's first word on a thread with the same deadline on every
+  system, so the wait works on Windows, whose `select` takes no pipes.
+- The OpenCode adapter's `opencode serve` and its window end with the wrapper that
+  started them, with everything they started, however the wrapper ends, on Linux,
+  macOS and Windows: they are started through the core's `moxi.proc.tie`. They used to
+  outlive a killed wrapper on macOS and Windows, and on Linux anything they started
+  outlived it. The model-list refresh runs through the core's `moxi.proc.run`, which
+  kills what it started on timeout on every system.
+- A wrapper's adapter watches its session's process through the core's process handle
+  (`moxi.proc.Handle`), taken in the adapter after it forks and checked against the
+  start time the wrapper read before it, on Linux (a pidfd, or a poll of the pid and its
+  start time where Python has no pidfds) and on macOS (a kqueue), where the adapter
+  used to fail at its start for want of a pidfd. A headless session's end sends its host
+  SIGTERM and, if it is still running 10 seconds later, SIGKILL.
+- When the keychain step fails because the keychain is locked, the error says how to
+  unlock it: on macOS (a login keychain is locked over SSH until you unlock it) run
+  `security unlock-keychain`; on Linux unlock the desktop keyring that holds the Secret
+  Service collection. Windows' Credential Manager has no lock and gets no such line.
+- On Windows a Claude launch whose program is a `.cmd` or `.bat` (npm's `claude.cmd`) is
+  refused before anything starts, exit 2, when one of your pass-through arguments or the
+  `--native-name` holds a character `cmd.exe` reads differently from how it is written
+  (`"`, `%`, `!`, `^`, `&`, `|`, `<`, `>`, a carriage return or a newline); the line names
+  the argument's position and the character. An `.exe` takes any argument. The wrapper,
+  the doctor's program rows and the ring find programs through the core's `which`, which
+  honours `PATHEXT`.
+- On Windows the daemon's start-up warning about custody left open says the last daemon
+  was ended by its supervisor or crashed, since Windows gives it no clean stop, instead
+  of guessing. A Codex session that ends on its harness's side now stops its wrapper
+  through the wrapper's stop event on every system, where it used to send its own
+  process SIGTERM, which on Windows ends it without running any cleanup.
+- The token store's privacy rule is the same on every system: comms reads a stored
+  credential only when the file and the store's folder are owned by you and grant
+  access to no one else. On Windows this replaces the rule that the store sits under
+  your profile, which refused a store on another drive and trusted a profile folder
+  whose access list had been widened; on Linux and macOS a store another account owns is
+  now refused even at 0600. Every folder comms makes for private data (the token store,
+  session and claim folders, OpenCode's records and logs) is made by the core's
+  `private_dir`, so on Windows it gets an access list of you alone instead of whatever
+  its parent passes down.
+- `api.tell_operator(module, name, key, text, ring_line, *, ring=True)` (interface 7)
+  tells the operator directly, the two calls in one order: `text` told once per `key`
+  through the teller under `module`'s send-only `name` to the connector identity
+  (`[connector] identity`), with no heads-up, then, only when that copy is new and `ring` is true, one
+  `ring_chat(by=module, what=ring_line)`. A `too-soon` with a wait of 65 s or less is
+  waited out and rung once more; `off` and `failed` are returned and not repeated. It
+  returns an `OperatorTell`: the copy's state, the ring's answer, the record, the
+  `Ringing` and why. Two callers that tell one key ring once. With no connector identity
+  (comms' config can't be read) nothing is sent, the ring reads `off`, and `why` says so.
 - On Windows a `ProcView` read through `/proc` no longer sends Ctrl-C. Where it found
   no `/proc/<pid>` it asked whether the process runs with `os.kill(pid, 0)`, and on
   Windows signal 0 is `CTRL_C_EVENT`, which interrupts every process sharing the
@@ -383,6 +461,9 @@
 - The notes, refusals, docstrings and docs name the operator neutrally, never "he" or
   "him": the `--held` and `--interrupt` notes for the operator end "so it went as an
   ordinary message".
+- comms calls the core's per-home pipe address, `moxi.files.is_private`, `moxi.proc.tie`,
+  `moxi.proc.Handle` and `moxi.units.is_listener`, so it needs a core release that has
+  them.
 
 ## 0.3.1 (2026-11-21)
 

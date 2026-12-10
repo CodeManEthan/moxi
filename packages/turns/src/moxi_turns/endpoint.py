@@ -377,6 +377,9 @@ class Endpoint:
                                              send=self._floors_changed)
         self._after_tool = turns_listeners.AfterTool(rows, self.after_tool_wait_s,
                                                      after=self.floors.after_call)
+        #: The tools some after-tool row names (its `tools` option), sorted: the harness
+        #: forwards the input and result of these calls alone.
+        self.after_tool_io = self._after_tool.io_tools
         self.nonce = secrets.token_hex(6)
         self.version = package_version()
         self.started_at = time.time()
@@ -666,7 +669,9 @@ class Endpoint:
 
     def session(self) -> dict[str, Any]:
         """The `session` method's answer. `pid` is the harness process, the root of the
-        session's tree; `endpoint_pid` is this process, which serves the endpoint."""
+        session's tree; `endpoint_pid` is this process, which serves the endpoint.
+        `after_tool_dropped`, once there is one, counts per after-tool row the calls of a
+        tool it names whose input and result would not fit a message."""
         with self._lock:
             answer = {
                 "harness": self.harness.name,
@@ -683,7 +688,10 @@ class Endpoint:
             trouble = getattr(self.harness, "trouble", None)
             if trouble:
                 answer["trouble"] = trouble
-            return answer
+        dropped = self._after_tool.dropped()
+        if dropped:
+            answer["after_tool_dropped"] = dropped
+        return answer
 
     def _write_hello(self) -> None:
         hello = {"address": self.address, "protocol": protocol.VERSION, **self.session()}
@@ -1002,20 +1010,30 @@ class Endpoint:
     def after_tool(self, tool: str, *, tool_use_id: str | None = None,
                    agent_id: str | None = None, is_error: bool | None = None,
                    point: str = "after", rows: list[str] | None = None,
-                   record_path: str | None = None) -> str | None:
+                   record_path: str | None = None, tool_input: dict | None = None,
+                   tool_response: Any = None, tool_io_dropped: bool = False) -> str | None:
         """A tool call ran (`point` `after`), or is about to where the harness has no
         after-tool point (`pre`). Asks the after-tool rows `rows` names (every one when
         None), bounded together by `after_tool.wait_ms`; returns their texts joined, which
         the model reads after the tool. Floors are the harness's to apply: this asks
         what it is given. `record_path` is the file the call's agent writes its records
-        to, when the harness knows it per call; else the harness's `record_path`."""
+        to, when the harness knows it per call; else the harness's `record_path`.
+        `tool_input` and `tool_response` are the call's input and the tool's result, for
+        a tool in `after_tool_io`, or `tool_io_dropped` when they would not fit a
+        message; they reach only the rows naming the tool."""
         if self._gone is not None or not self._after_tool.rows:
             return None
         if record_path is None:
             record_path = getattr(self.harness, "record_path", None)
+        named = tool in self.after_tool_io
         event = self._event(turns_listeners.AFTER_TOOL, agent_id=agent_id or None,
                             tool=tool, tool_use_id=tool_use_id, is_error=is_error,
-                            point=point, record_path=record_path)
+                            point=point, record_path=record_path,
+                            tool_input=tool_input if named and not tool_io_dropped
+                            and isinstance(tool_input, dict) else None,
+                            tool_response=tool_response if named and not tool_io_dropped
+                            else None,
+                            tool_io_dropped=True if named and tool_io_dropped else None)
         return self._after_tool.ask(event, rows)
 
     def load(self) -> None:

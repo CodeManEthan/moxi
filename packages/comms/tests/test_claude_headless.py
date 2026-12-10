@@ -35,9 +35,9 @@ from moxi_comms.claimhold import CLAIM_SOCKET_ENV
 from moxi_comms.membership import DEFAULT_PROC, TREE
 from moxi_dev.testing import PROC_WAIT_S
 
-pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                reason="comms' wrapper and adapter run on Linux: they "
-                                       "watch the session's process by its pidfd")
+pytestmark = pytest.mark.skipif(sys.platform == "win32",
+                                reason="Windows: the wrapper forks its adapter (os.fork), "
+                                       "which Windows lacks")
 
 NAME = "nobody"
 SID = "5e55a1d0-0000-4000-8000-0000000000d1"
@@ -668,9 +668,9 @@ def test_the_watch_thread_steps_on_the_adapters_events(headless_adapter):
 @pytest.fixture
 def served(rig, warm, endpoints, caplog):
     """`claude_adapter.serve` of a headless session on a thread, over a stand-in host (a
-    child process, `serve`'s handle a pidfd on it) whose endpoint the test opens.
+    child process, `serve`'s handle a `moxi.proc.Handle` on it) whose endpoint the test opens.
     `.ends()` reads the end lines logged so far."""
-    from moxi_comms.adapters.terminal import pidfd_open
+    from moxi import proc as moxi_proc
 
     caplog.set_level(logging.INFO)
     hosts: list = []
@@ -679,7 +679,7 @@ def served(rig, warm, endpoints, caplog):
     def build(*rule):
         host = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
         hosts.append(host)
-        handle = pidfd_open(host.pid)
+        handle = moxi_proc.Handle.open(host.pid, moxi_proc.identity(host.pid))
         handles.append(handle)
         rule_obj = headless.parse_exit(rule, harness="claude")
         shim = rig.shim(name="reviewer", scope="proj-a", session_id=None, start=False,
@@ -704,10 +704,10 @@ def served(rig, warm, endpoints, caplog):
             host.kill()
         host.wait()
     for handle in handles:
-        os.close(handle)
+        handle.close()
 
 
-def test_a_cause_ends_the_host_by_its_pidfd(served):
+def test_a_cause_ends_the_host_by_its_handle(served):
     s = served("after=2h")
     assert wait_until(lambda: s.ep.by_ref(headless.BRIEF_REF)), "the brief went in"
     s.shim.claims.on_end()

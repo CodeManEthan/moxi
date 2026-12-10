@@ -102,6 +102,10 @@ def test_a_fixture_act_changes_its_topic_and_its_components_show_it(ui_shell, ui
     expect(block).to_have_text(f"Count: {n + 3}")
 
 
+# Seven tabs of one browser are the heaviest row here, and the one whose time grows most
+# with load: on a hosted 3-core macOS runner beside two other workers, WebKit takes it
+# past the module's 90 s, and the thread method then ends the whole worker.
+@pytest.mark.timeout(300, method="thread")
 def test_seven_tabs_share_one_stream_and_closing_the_leader_hands_it_on(ui_shell, ui_context):
     pushes: list = []
     ui_context.on("request", lambda r: pushes.append(r) if PUSH in r.url else None)
