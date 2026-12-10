@@ -1,0 +1,91 @@
+{
+ "tip": "fe66e7f0ea715387a576324018111728469d5aed",
+ "base": "6563833023a7615d47d98a17c380a2c372f536fd",
+ "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 6563833023a7615d47d98a17c380a2c372f536fd --package repo --package secrets --package projects --package services --package notes --package loadout --package tunnel --package connector --package publishing --package memory --package statusline --package directories --package fleet --package cloud --package machines --package remote",
+ "exit": 1,
+ "packages": {
+  "repo": "failed",
+  "secrets": "passed",
+  "projects": "passed",
+  "services": "passed",
+  "notes": "passed",
+  "loadout": "passed",
+  "tunnel": "passed",
+  "connector": "passed",
+  "publishing": "passed",
+  "memory": "passed",
+  "statusline": "passed",
+  "directories": "passed",
+  "fleet": "passed",
+  "cloud": "passed",
+  "machines": "passed",
+  "remote": "passed"
+ },
+ "failed_ids": [],
+ "flaky": [],
+ "environment_failures": [
+  {
+   "id": "packages/repo/tests/test_browser_acts.py::test_a_piece_added_from_the_page_is_in_the_repos_git_config[12-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54 (repo fell back to hooks-folder mode)",
+   "rerun": "not run"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_acts.py::test_a_piece_added_from_the_page_is_in_the_repos_git_config[24-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54 (repo fell back to hooks-folder mode)",
+   "rerun": "not run"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_acts.py::test_refresh_puts_back_an_entry_taken_out_by_hand[12-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54 (repo fell back to hooks-folder mode)",
+   "rerun": "not run"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_acts.py::test_refresh_puts_back_an_entry_taken_out_by_hand[24-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54 (repo fell back to hooks-folder mode)",
+   "rerun": "not run"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_questions.py::test_an_opened_repo_says_what_runs_in_its_commits_and_pushes[12-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54 (repo fell back to hooks-folder mode)",
+   "rerun": "not run"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_questions.py::test_an_opened_repo_says_what_runs_in_its_commits_and_pushes[24-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54 (repo fell back to hooks-folder mode)",
+   "rerun": "not run"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_questions.py::test_each_repo_says_which_git_runs_its_pieces_and_how[12-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54 (repo fell back to hooks-folder mode)",
+   "rerun": "not run"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_questions.py::test_a_repo_says_what_else_runs_on_its_commits[24-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54 (repo fell back to hooks-folder mode)",
+   "rerun": "not run"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_questions.py::test_each_repo_says_which_git_runs_its_pieces_and_how[24-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54 (repo fell back to hooks-folder mode)",
+   "rerun": "not run"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_questions.py::test_a_repo_says_what_else_runs_on_its_commits[12-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54 (repo fell back to hooks-folder mode)",
+   "rerun": "not run"
+  }
+ ],
+ "duration_s": 1088,
+ "failure_text": {},
+ "notes": "git 2.43.0 (git-core PPA blocked by proxy); all 10 failures are repo browser tests failing from repo's old-git fallback mode. Chromium symlinked from /opt/pw-browsers 1243->1248. All static steps and other 15 packages passed."
+}
