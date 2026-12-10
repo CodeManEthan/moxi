@@ -26,7 +26,9 @@
   passed ends at once. A wait that runs out, or finds the worker gone from the
   registration before it loaded the tab, fails naming the step. The message also shows
   what the tab showed: the worker that loaded its document, its controller, the
-  registration's workers, each takeover, and each load that began during the wait. Before,
+  registration's workers, each takeover, and each load that began during the wait. Reading
+  the tab for that message waits at most 3 s more (`LOAD_READ_MS`): a tab that doesn't
+  answer, as Chromium's doesn't while a load of it is under way, fails saying so. Before,
   it failed with only Playwright's timeout.
 - On a phone-width page, the shell's band now takes Option-Tab as it takes Tab. Safari on
   macOS walks links and buttons with Option-Tab, so a keyboard user there got the

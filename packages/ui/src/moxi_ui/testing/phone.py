@@ -72,6 +72,10 @@ HOLD_WAIT_S = 10.0
 PORT_TRIES = 3
 #: Milliseconds `loaded_by` waits for a worker to take a tab and load it again.
 WORKER_LOAD_MS = 30_000
+#: Milliseconds a `loaded_by` that failed waits for the tab to answer a read of its
+#: document, for the message. Chromium holds a read while a load of the tab is under way,
+#: so the read has a bound of its own and the failure comes even when the tab never answers.
+LOAD_READ_MS = 3_000
 #: Run at the start of each document: the script URL of the worker that answered its load
 #: (`__moxiLoadedBy`), each worker that takes the document over after that, with the page's
 #: clock then (`__moxiTaken`), and the origin's registration as its events say it stands
@@ -123,8 +127,9 @@ _STEP = """([want, step]) => {
   if (step > 0 && !loaded && !controls && reg !== null && !held) return "left";
   return false;
 }"""
-#: What a document shows of its load, for a `loaded_by` that ended without it.
-_LOAD_STATE = """() => ({
+#: What a document shows of its load, for a `loaded_by` that ended without it, as JSON: a
+#: string comes back whole with its handle, so taking its value asks the page nothing more.
+_LOAD_STATE = """() => JSON.stringify({
   by: window.__moxiLoadedBy, controller: navigator.serviceWorker?.controller?.scriptURL ?? null,
   ready: document.readyState, url: location.href, title: document.title,
   taken: (window.__moxiTaken ?? []).map(([at, url]) => [(performance.now() - at) / 1000, url]),
@@ -685,7 +690,9 @@ def loaded_by(page: Any, script: str = "/sw.js", *, timeout_ms: int = WORKER_LOA
     finds the worker gone from the registration without loading the tab, fails naming the
     step and what the page showed: the worker that answered the document's load, the one
     controlling it, each takeover since that load, the registration's slots, its ready
-    state, URL and title, and each load of the tab that began or showed during the wait."""
+    state, URL and title, and each load of the tab that began or showed during the wait.
+    Reading the page for that message waits at most `LOAD_READ_MS` more; a tab that doesn't
+    answer in that time fails saying so, with the loads that began or showed."""
     from playwright.sync_api import Error as PlaywrightError
     from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
@@ -729,12 +736,18 @@ def loaded_by(page: Any, script: str = "/sw.js", *, timeout_ms: int = WORKER_LOA
 
 def _unloaded(page: Any, ended: str, loads: Sequence[str], started: float) -> str:
     """The message of a `loaded_by` that ended as `ended` says, with what the page shows,
-    and when it was read: a read waits for a document that is still being made."""
+    and when it was read: a read waits for a document that is still being made, for
+    `LOAD_READ_MS` at most."""
     from playwright.sync_api import Error as PlaywrightError
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
     lines = [ended]
     try:
-        state = page.evaluate(_LOAD_STATE)
+        state = json.loads(page.wait_for_function(_LOAD_STATE, polling=100,
+                                                  timeout=LOAD_READ_MS).json_value())
+    except PlaywrightTimeoutError:
+        lines.append(f"the tab didn't answer a read of its document within {LOAD_READ_MS} ms, "
+                     f"{time.monotonic() - started:.1f} s into the wait")
     except PlaywrightError as exc:
         lines.append(f"the tab's document couldn't be read: {exc}")
     else:
