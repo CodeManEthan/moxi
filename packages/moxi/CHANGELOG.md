@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `moxi.modules` compiles the patterns that check an announcement's names on their first
+  use instead of at import, so a hook that loads an absent module no longer pays for
+  them: about half a millisecond off the hook path.
 - The POSIX IPC client keeps its socket non-blocking after it connects. A timed call
   whose request fills the socket's write buffer now times out on macOS instead of
   hanging; untimed reads and writes wait for the socket to become ready.
