@@ -632,5 +632,5 @@ def run(*, headless: bool = False) -> int:
     return 0
 
 
-__all__ = ["NAME", "EXTENSION_DIR", "EXTENSION_FILE", "LIVE_WAIT_S", "NO_LEG_SERVER",
-           "RELEASE_REASONS", "SETTINGS_FILE", "PiHarness", "extension_path", "rows", "run"]
+__all__ = ["NAME", "EXTENSION_DIR", "EXTENSION_FILE", "LIVE_WAIT_S", "RELEASE_REASONS",
+           "NO_LEG_SERVER", "SETTINGS_FILE", "PiHarness", "extension_path", "rows", "run"]
