@@ -9,7 +9,9 @@ Claude Code's projects root, Codex's sessions root and OpenCode's database. Each
 config key that names it when one does, else the harness's own default over the
 environment the caller hands in (this process's when it hands in none). Claude can then
 have more live projects roots, one for each account folder in `claude.account_dirs`.
-No reader reaches a root its caller did not give or configure.
+No reader reaches a root its caller did not give or configure. Pi's root is read by
+`pi_root`, from config `pi.root` or Pi's own rule, and is not yet one of the roots
+`root()` and `roots()` give.
 """
 
 from __future__ import annotations
@@ -24,8 +26,9 @@ from pathlib import Path
 from typing import Any, BinaryIO, NamedTuple
 
 from moxi import harnesses as harness_table
+from moxi import paths as core_paths
 
-from . import claude, codex, grok
+from . import claude, codex, grok, pi
 from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE,
                     UNKNOWN)
 
@@ -101,6 +104,10 @@ class Header:
       thread another thread spawned (`codex.SpawnLink`: parent thread, depth, agent path,
       nickname and role), None for a thread no thread spawned, `UNKNOWN` with no line 1.
     * OpenCode: `session_row` (`opencode.SessionRow`).
+    * Pi: from the file's line 1, `cwd`, `started` and, for a fork, `parent` (the parent
+      session's id); `version` stays `UNKNOWN`, since line 1 writes the session format's
+      version, not Pi's; `extra` holds that format version as "format_version" and,
+      for a fork, the parent's file as line 1 names it as "parent_session".
 
     A fact the source did not write is `UNKNOWN`; an object a harness never has is None.
     """
@@ -386,6 +393,23 @@ def simple_header(source: Source, handle: BinaryIO, end: int) -> Header:
                   started=started if started is not None else UNKNOWN)
 
 
+def pi_header(source: Source, handle: BinaryIO, end: int) -> Header:
+    """A Pi session file's header from its line 1 (`pi.head`); a file whose head can't be
+    read (no header, a newer format) gives a header naming the harness and ids alone."""
+    head = pi.head(handle, end)
+    if head.unreadable is not None:
+        return Header(harness=pi.PI, session_id=source.session_id,
+                      agent_id=source.agent_id)
+    extra: dict[str, Any] = {"format_version": head.version}
+    if head.parent_session is not None:
+        extra["parent_session"] = head.parent_session
+    return Header(harness=pi.PI,
+                  session_id=(source.session_id if source.session_id is not None
+                              else head.session_id),
+                  agent_id=source.agent_id, cwd=head.cwd, started=head.started,
+                  parent=head.parent, extra=extra)
+
+
 def file_header(source: Source, handle: BinaryIO, end: int) -> Header:
     """The header of a Claude or Codex file, read from its head on `handle` up to
     `end`."""
@@ -495,6 +519,56 @@ def antigravity_root(env: Mapping[str, str] | None = None) -> Path:
     if base is not None:
         return base
     return Path(_home(env)) / ".gemini" / "antigravity-cli"
+
+
+def _home_placed(value: str, env: Mapping[str, str]) -> Path:
+    """`value` with a leading `~` (`~/`, and `~\\` on Windows) placed under the home `env`
+    names (`moxi.paths.home`), never this process's; any other value taken as given."""
+    if not core_paths._home_relative(value):
+        return Path(value)
+    base = str(core_paths.home(env))
+    if len(value) > 1 and base.endswith(("/", "\\")):
+        base = base[:-1]
+    return Path(base + value[1:])
+
+
+def _pi_settings_dir(agent_dir: Path) -> str | None:
+    """The `sessionDir` of `<agent_dir>/settings.json` when it is a non-empty string; None
+    for a file that is missing, unreadable, not JSON or not an object, or for any other
+    `sessionDir`. Never raises."""
+    try:
+        settings = json.loads((agent_dir / "settings.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(settings, dict):
+        return None
+    found = settings.get("sessionDir")
+    return found if isinstance(found, str) and found else None
+
+
+def pi_root(env: Mapping[str, str] | None = None) -> Path:
+    """Pi's sessions root: `PI_CODING_AGENT_SESSION_DIR` when it is set and not empty, else
+    the `sessionDir` of the `settings.json` in Pi's agent folder (`moxi.harnesses.own_dir`
+    of `pi`) when that is a non-empty string, else `<agent folder>/sessions`, over `env`;
+    a leading `~` is placed under `env`'s home. With None, config `pi.root` when it is set,
+    else the rule over this process's environment. A project's own Pi settings are not
+    read. Raises `moxi.config.ConfigError` when the config file cannot be read."""
+    if env is None:
+        from .settings import configured
+
+        found = configured("pi.root")
+        if found is not None:
+            return found
+        env = os.environ
+    named = env.get("PI_CODING_AGENT_SESSION_DIR")
+    if named:
+        return _home_placed(named, env)
+    agent_dir = harness_table.own_dir(pi.PI, env)
+    assert agent_dir is not None  # the core's row ships a default folder
+    named = _pi_settings_dir(agent_dir)
+    if named is not None:
+        return _home_placed(named, env)
+    return agent_dir / "sessions"
 
 
 def root(harness: str, env: Mapping[str, str] | None = None) -> Path:
@@ -682,7 +756,8 @@ __all__ = ["HEAD_LINES", "HEAD_BYTES", "Source", "Header", "unpack", "sidecar_la
            "file_header", "claude_header", "claude_head_name", "claude_named_head",
            "codex_header", "codex_head", "opencode_header",
            "codex_root", "opencode_root", "muse_root", "grok_root", "antigravity_root",
-           "grok_header", "simple_header", "root",
+           "pi_root", "grok_header", "pi_header", "simple_header",
+           "root",
            "root_origin", "RootOrigin", "ROOT_KEYS", "FILE_HEADERS",
            "LIVE", "COWORK", "CLOUD", "UPLOADED", "ARCHIVE", "HELD_IN",
            "HarnessRoot", "roots", "root_kind"]
