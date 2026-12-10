@@ -1,0 +1,30 @@
+# Temporary proof: the shared apt script restores a missing Ubuntu archive source on a hosted runner.
+name: apt-proof
+on:
+  push:
+    branches: ["ci-full/ci-b56-proof"]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: the source before
+        run: |
+          echo "runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+          size="$(stat -c %s /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || echo absent)"
+          echo "PROOF before: ubuntu.sources size $size"
+      - name: the runner image and Ubuntu apt source
+        run: |
+          "$GITHUB_WORKSPACE/tools/ci/apt-archive-source.sh" ensure-source
+      - name: install one archive package through the script
+        run: |
+          "$GITHUB_WORKSPACE/tools/ci/apt-archive-source.sh" retry-packages fonts-unifont
+          dpkg -s fonts-unifont | grep -E "^Status"
+          echo "PROOF after: fonts-unifont installed, ubuntu.sources size $(stat -c %s /etc/apt/sources.list.d/ubuntu.sources)"
