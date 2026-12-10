@@ -737,6 +737,106 @@ def test_the_core_no_longer_needs_platformdirs():
     assert not [line for line in wanted if line.startswith("platformdirs")]
 
 
+# -- Pi's agent folder, read by Pi's own path rule -------------------------------------
+
+#: `PI_CODING_AGENT_DIR` and the folder Pi 1.9.0's `getAgentDir` gives for it on Linux and
+#: macOS with `HOME` at `HOME`, as Node 22 running Pi's own code gave it.
+PI_POSIX = [
+    ("~", HOME),
+    ("~/pa", HOME + "/pa"),
+    ("~//pa", HOME + "/pa"),
+    ("~/a/../pa", HOME + "/pa"),
+    ("~root/pa", "~root/pa"),
+    ("~\\pa", "~\\pa"),
+    ("rel/pa", "rel/pa"),
+    ("/abs/pa", "/abs/pa"),
+    ("/c/x", "/c/x"),
+    ("/mnt/c/x", "/mnt/c/x"),
+    ("file:///abs/pa", "/abs/pa"),
+    ("file://localhost/abs/pa", "/abs/pa"),
+    ("file://LOCALHOST/abs/pa", "/abs/pa"),
+    ("file:///abs/p%20a", "/abs/p a"),
+    ("file:///abs/%C3%A9", "/abs/\u00e9"),
+    ("file:///abs/a/../pa", "/abs/pa"),
+    ("file:///abs/%2e%2E/pa", "/pa"),
+    ("file:///abs/pa?q#f", "/abs/pa"),
+    ("file:///abs\\pa", "/abs/pa"),
+    ("file:///abs/pa ", "/abs/pa"),
+    ("file:///ab\ts/pa", "/abs/pa"),
+    ("file://", "/"),
+    ("file:///..", "/"),
+    ("file://C:/x", "/C:/x"),
+    ("file:///C:/../x", "/C:/x"),
+    ("~/file:///x", HOME + "/file:/x"),
+]
+#: Values Pi 1.9.0 refuses there: Node's `fileURLToPath` throws, so Pi doesn't start.
+PI_POSIX_REFUSED = ["file://host/abs/pa", "file:///abs/a%2fb", "file:///abs/%zz",
+                    "file:///abs/%C3"]
+#: The same on Windows, with the profile folder at `C:\Users\you`: Pi's rule computed
+#: with Node's win32 path functions and `fileURLToPath(url, {windows: true})`.
+PI_WINDOWS = [
+    ("~", "C:\\Users\\you"),
+    ("~/pa", "C:\\Users\\you\\pa"),
+    ("~\\pa", "C:\\Users\\you\\pa"),
+    ("~\\a\\..\\pa", "C:\\Users\\you\\pa"),
+    ("~root\\pa", "~root\\pa"),
+    ("rel\\pa", "rel\\pa"),
+    ("C:\\x\\pa", "C:\\x\\pa"),
+    ("/c/x/pa", "C:\\x\\pa"),
+    ("/C", "C:\\"),
+    ("/c/", "C:\\"),
+    ("/mnt/d/x", "D:\\x"),
+    ("/mnt/c", "C:\\"),
+    ("/cygdrive/c/x/pa", "C:\\x\\pa"),
+    ("/c/x\\pa", "/c/x\\pa"),
+    ("//srv/x", "//srv/x"),
+    ("/cc/x", "/cc/x"),
+    ("file:///C:/x/pa", "C:\\x\\pa"),
+    ("file:///c:/x/a/../pa", "c:\\x\\pa"),
+    ("file:///C:/../x", "C:\\x"),
+    ("file:///C:/p%20a", "C:\\p a"),
+    ("file:///C|/x", "C:\\x"),
+    ("file://C:/x", "C:\\x"),
+    ("file://localhost/C:/x", "C:\\x"),
+    ("file://srv/share/pa", "\\\\srv\\share\\pa"),
+    ("file://SRV/s/x", "\\\\srv\\s\\x"),
+]
+PI_WINDOWS_REFUSED = ["file:///x/pa", "file:///C:/a%5cb", "file://s%20v/x"]
+
+
+@pytest.mark.parametrize("value, expected", PI_POSIX)
+def test_pi_s_agent_dir_is_read_as_pi_reads_it(value, expected, monkeypatch):
+    monkeypatch.setattr(paths, "_WINDOWS", False)
+    given = env(PI_CODING_AGENT_DIR=value)
+    assert paths.pi_agent_dir(given) == Path(expected)
+
+
+@pytest.mark.parametrize("value", PI_POSIX_REFUSED)
+def test_a_file_url_pi_refuses_places_no_agent_dir(value, monkeypatch):
+    monkeypatch.setattr(paths, "_WINDOWS", False)
+    with pytest.raises(LookupError, match="Pi can't read PI_CODING_AGENT_DIR="):
+        paths.pi_agent_dir(env(PI_CODING_AGENT_DIR=value))
+
+
+@pytest.mark.parametrize("value, expected", PI_WINDOWS)
+def test_on_windows_pi_s_rule_reads_shell_drives_shares_and_backslashes(value, expected):
+    assert paths._pi_path(value, lambda: "C:\\Users\\you", windows=True) == expected
+
+
+@pytest.mark.parametrize("value", PI_WINDOWS_REFUSED)
+def test_on_windows_a_file_url_with_no_drive_or_a_bad_host_is_refused(value):
+    with pytest.raises(ValueError):
+        paths._pi_path(value, lambda: "C:\\Users\\you", windows=True)
+
+
+def test_on_windows_pi_s_home_is_the_profile_never_homepath(monkeypatch):
+    monkeypatch.setattr(paths, "_WINDOWS", True)
+    win = {"USERPROFILE": "C:\\Users\\you", "HOMEDRIVE": "D:", "HOMEPATH": "\\else"}
+    assert str(paths.pi_agent_dir(win)) == str(Path("C:\\Users\\you\\.pi\\agent"))
+    assert str(paths.pi_agent_dir({**win, "PI_CODING_AGENT_DIR": "/mnt/d/pa"})) == \
+        str(Path("D:\\pa"))
+
+
 # -- finding a program on a given PATH ----------------------------------------------------
 
 def _program(program_dir: Path, name: str) -> Path:

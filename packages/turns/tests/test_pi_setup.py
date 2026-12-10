@@ -81,6 +81,33 @@ def test_the_extension_dir_is_under_pi_coding_agent_dir_else_dot_pi_agent(tmp_pa
             paths.home(env) / ".pi" / "agent" / "extensions" / "moxi-turns"
 
 
+def test_place_puts_it_where_pi_reads_a_file_url_variable(tmp_path, monkeypatch):
+    agent = tmp_path / "pi agent"
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", agent.as_uri())
+    assert pi_setup.place() == \
+        f"placed the Pi extension in {agent / 'extensions' / 'moxi-turns'}"
+    assert (agent / "extensions" / "moxi-turns" / "index.ts").read_bytes() == SOURCE
+    assert pi_setup.is_placed()
+    assert pi_setup.remove() == \
+        [f"removed the Pi extension from {agent / 'extensions' / 'moxi-turns'}"]
+
+
+def test_a_file_url_pi_cannot_read_places_nothing_and_fails_the_row(some_pi, monkeypatch,
+                                                                    tmp_path):
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", "file:///pi/%zz")
+    with pytest.raises(LookupError, match="Pi can't read PI_CODING_AGENT_DIR="):
+        pi_setup.place()
+    assert not pi_setup.is_placed()
+    assert pi_setup.remove() == []
+    found = pi_setup.row()
+    assert (found.state, found.detail.startswith("Pi's agent folder can't be found")) == \
+        ("fail", True)
+    assert list(cwd.iterdir()) == []
+
+
 # -- place and remove ------------------------------------------------------------------------
 
 

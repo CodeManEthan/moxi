@@ -8,7 +8,8 @@ a copy for every other Pi run, a hand-typed one too.
 
 Where. turns' setup (`place`) puts one folder, `moxi-turns` (`extension_dir`), in the
 `extensions` folder of Pi's agent folder: `PI_CODING_AGENT_DIR` when it is set and not
-empty, else `~/.pi/agent` under the home (`moxi.harnesses.own_dir`), on every system. Pi
+empty, else `~/.pi/agent` under the home, each read by Pi's own path rule
+(`moxi.paths.pi_agent_dir`), on every system. Pi
 loads `index.ts` from each folder there in every run, but one started with
 `--no-extensions`, which runs unguarded unless a launch's `-e` names the extension. The
 folder holds `index.ts`, the package's extension byte for byte, and `SETTINGS_FILE`
@@ -59,14 +60,12 @@ def installed(env: Mapping[str, str] | None = None) -> bool:
 
 def extension_dir(env: Mapping[str, str] | None = None) -> Path:
     """turns' folder in Pi's global extensions folder for `env` (`os.environ` when None):
-    `extensions/moxi-turns` under Pi's agent folder (`moxi.harnesses.own_dir`). Raises
-    `LookupError` when nothing places the home and the agent folder needs it."""
-    from moxi import harnesses
+    `extensions/moxi-turns` under Pi's agent folder (`moxi.paths.pi_agent_dir`). Raises
+    `LookupError` when nothing places the home and the agent folder needs it, or when
+    `PI_CODING_AGENT_DIR` is a `file://` URL Pi can't read."""
+    from moxi import paths
 
-    agent_dir = harnesses.own_dir("pi", env)
-    if agent_dir is None:
-        raise LookupError("the core's harness table gives Pi no agent folder")
-    return agent_dir.joinpath(*EXTENSION_SUBDIR)
+    return paths.pi_agent_dir(env).joinpath(*EXTENSION_SUBDIR)
 
 
 def placed_settings(env: Mapping[str, str] | None = None) -> dict:

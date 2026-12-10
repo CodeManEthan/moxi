@@ -146,7 +146,9 @@ that adds it, asking each module as `moxi doctor` does.
 
 `moxi install turns` also places turns' Pi extension where Pi is installed (`pi` on
 PATH): one folder, `extensions/moxi-turns` in Pi's agent folder (`PI_CODING_AGENT_DIR`,
-else `~/.pi/agent`), holding `index.ts`, the package's extension, and
+else `~/.pi/agent`, read as Pi reads it: a `file://` URL as its path, and on Windows a
+Git Bash or WSL drive path such as `/c/x` or `/mnt/c/x` as that drive's), holding
+`index.ts`, the package's extension, and
 `moxi-turns-pi.json`, which names the endpoint command, the record of the last guard
 table and Pi's hook-results folder. Pi loads it in every run, a hand-typed one too, so
 turns' guards hold there. A launch's `-e` copy and this one in one process are harmless:

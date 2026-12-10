@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- New `moxi.paths.pi_agent_dir(env)`: Pi's agent folder, `PI_CODING_AGENT_DIR` else
+  `~/.pi/agent`, read by Pi's own path rule: `~` and `~/x` under the home Pi finds
+  (`USERPROFILE`, else the profile folder, on Windows), a `file://` URL as the path it
+  names, and on Windows a Git Bash, MSYS, Cygwin or WSL drive path (`/c/x`, `/mnt/c/x`,
+  `/cygdrive/c/x`) as that drive's; `~user` is taken as given, as Pi takes it. It raises
+  `LookupError` for a `file://` URL Pi can't read.
 - The harness table ships a row for Pi (`pi`, display name Pi): program `pi`, its own
   folder `~/.pi/agent` moved by `PI_CODING_AGENT_DIR`, and tool marks `PI_CODING_AGENT`,
   `PI_SESSION_ID` and `PI_SESSION_FILE`. The agent test names a run under Pi, the

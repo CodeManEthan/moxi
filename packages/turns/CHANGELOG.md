@@ -4,7 +4,8 @@
 
 - `moxi install turns` places turns' Pi extension in Pi's global extensions folder where
   `pi` is on PATH: `extensions/moxi-turns` in Pi's agent folder (`PI_CODING_AGENT_DIR`,
-  else `~/.pi/agent`), with `index.ts` and `moxi-turns-pi.json`, so every Pi run on the
+  else `~/.pi/agent`, read as Pi reads it, `moxi.paths.pi_agent_dir`), with `index.ts`
+  and `moxi-turns-pi.json`, so every Pi run on the
   machine, a hand-typed one too, loads turns' guards. Without Pi the step is skipped with
   one line. `moxi uninstall turns` takes the two files out, then the folder when it is
   empty, and `moxi doctor turns` has a `Pi placed extension` row. Pi joins the

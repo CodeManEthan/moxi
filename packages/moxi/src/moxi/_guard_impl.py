@@ -205,8 +205,7 @@ def _resolvers(env: Mapping[str, str]) -> Iterable[tuple[Callable[[], object], s
            HARNESS, lambda: "XDG_CONFIG_HOME" if env.get("XDG_CONFIG_HOME")
            else home_variable)
     pi = _shipped_row("pi")
-    yield (lambda: paths._own_dir(pi["own_dir_env"], pi["own_dir"], env),
-           "Pi's agent folder", HARNESS,
+    yield (lambda: paths.pi_agent_dir(env), "Pi's agent folder", HARNESS,
            lambda: pi["own_dir_env"] if env.get(pi["own_dir_env"]) else home_variable)
     if not paths._WINDOWS:
         yield (lambda: os.path.join(_config_home(env), "systemd", "user"),

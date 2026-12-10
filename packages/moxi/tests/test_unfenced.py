@@ -308,6 +308,20 @@ def test_each_resolver_gives_the_place_its_own_variable_names(tmp_path):
 
 
 @POSIX
+def test_pi_s_agent_dir_is_the_one_pi_reads_its_variable_as(tmp_path):
+    home = tmp_path / "h"
+    for value, expected in ((f"file://{tmp_path}/a%20b", tmp_path / "a b"),
+                            ("~//pa", home / "pa"), ("~/x/../pa", home / "pa")):
+        places = _guard.places_of({"HOME": str(home), "PI_CODING_AGENT_DIR": value},
+                                  account=False)
+        assert where(places, "Pi's agent folder") == [real(expected)], value
+    for value in ("file://elsewhere/pa", "~root/pa"):  # Pi refuses one, reads one relative
+        places = _guard.places_of({"HOME": str(home), "PI_CODING_AGENT_DIR": value},
+                                  account=False)
+        assert where(places, "Pi's agent folder") == [], value
+
+
+@POSIX
 def test_a_relative_variable_and_an_unplaced_home_give_no_place(tmp_path, monkeypatch):
     places = _guard.places_of({"HOME": str(tmp_path), "XDG_CONFIG_HOME": "rel",
                                "CODEX_HOME": "codex"}, account=False)
