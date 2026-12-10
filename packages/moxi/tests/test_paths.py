@@ -1,5 +1,7 @@
 import hashlib
+import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -737,7 +739,21 @@ def test_the_core_no_longer_needs_platformdirs():
     assert not [line for line in wanted if line.startswith("platformdirs")]
 
 
-# -- Pi's agent folder, read by Pi's own path rule -------------------------------------
+# -- Pi's paths, read as Pi reads them ---------------------------------------------------
+
+#: The homes the Pi tables below read `~` under.
+PI_HOME = "/home/you"
+PI_PROFILE = "C:\\Users\\you"
+PI_ENV = {"HOME": PI_HOME, "USERPROFILE": PI_PROFILE}
+
+
+def pi_read(value, *, windows, tool=False, home_env=PI_ENV):
+    """The path `pi_path` gives, or None where it can't place one."""
+    try:
+        return paths.pi_path(value, home_env, tool=tool, windows=windows)
+    except LookupError:
+        return None
+
 
 #: `PI_CODING_AGENT_DIR` and the folder Pi 1.9.0's `getAgentDir` gives for it on Linux and
 #: macOS with the home these tests give, as Node 22 running Pi's own code gave it.
@@ -820,13 +836,13 @@ def test_a_file_url_pi_refuses_places_no_agent_dir(value, monkeypatch):
 
 @pytest.mark.parametrize("value, expected", PI_WINDOWS)
 def test_on_windows_pi_s_rule_reads_shell_drives_shares_and_backslashes(value, expected):
-    assert paths._pi_path(value, lambda: "C:\\Users\\you", windows=True) == expected
+    assert pi_read(value, windows=True) == expected
 
 
 @pytest.mark.parametrize("value", PI_WINDOWS_REFUSED)
 def test_on_windows_a_file_url_with_no_drive_or_a_bad_host_is_refused(value):
-    with pytest.raises(ValueError):
-        paths._pi_path(value, lambda: "C:\\Users\\you", windows=True)
+    with pytest.raises(LookupError, match="Pi can't read"):
+        paths.pi_path(value, PI_ENV, windows=True)
 
 
 def test_on_windows_pi_s_home_is_the_profile_never_homepath(monkeypatch):
@@ -835,6 +851,290 @@ def test_on_windows_pi_s_home_is_the_profile_never_homepath(monkeypatch):
     assert str(paths.pi_agent_dir(win)) == str(Path("C:\\Users\\you\\.pi\\agent"))
     assert str(paths.pi_agent_dir({**win, "PI_CODING_AGENT_DIR": "/mnt/d/pa"})) == \
         str(Path("D:\\pa"))
+
+
+#: File URLs, each with the path Node gives for it, off Windows and on Windows, which is the
+#: path Pi 1.9.0 joins to its working directory (`normalizePath`): Node 22.22.2's
+#: `fileURLToPath` with `windows` off and on, Pi's own reader on Linux, and Pi's own reader
+#: on Windows under Node 26.13.0 gave these. None where Node refuses the URL. sessions'
+#: tests hold the same table for sessions' own reader.
+PI_FILE_URLS = [
+    ("file:///w/proj/a", "/w/proj/a", None),
+    ("file://localhost/w/proj/a", "/w/proj/a", None),
+    ("file:///w/a%20b", "/w/a b", None),
+    ("file:///w/proj/..\\x", "/w/x", None),
+    ("file:///w/proj/.\t./x", "/w/x", None),
+    ("file:///w/proj/.\n./x", "/w/x", None),
+    ("file:///w/proj/.\r./x", "/w/x", None),
+    ("file:///w/proj/x \x01 ", "/w/proj/x", None),
+    ("file:///w/proj/..%5cx", "/w/proj/..\\x", None),
+    ("file:///w/proj/a%2Fb", None, None),
+    ("file:///w/proj/a%2fb", None, None),
+    ("file:///w/proj/%2e%2E/x", "/w/x", None),
+    ("file:///w/proj/.%2e/x", "/w/x", None),
+    ("file:///w/proj/%2e/x", "/w/proj/x", None),
+    ("file:///w/proj/..", "/w/", None),
+    ("file:///w/proj/a?b/../../x", "/w/proj/a", None),
+    ("file:///w/proj/a#/../x", "/w/proj/a", None),
+    ("file:///w/%zz", None, None),
+    ("file:///w/%ff", None, None),
+    ("file:///w/%C3%A9", "/w/\xe9", None),
+    ("file://host/w", None, "\\\\host\\w"),
+    ("file://LOCALHOST/w", "/w", None),
+    ("file://%6cocalhost/w", "/w", None),
+    ("file://\uff4cocalhost/w", "/w", None),
+    ("file://local\xadhost/w", "/w", None),
+    ("file://loc\talhost/w", "/w", None),
+    ("file://localhost:80/w", None, None),
+    ("file://user@localhost/w", None, None),
+    ("file:////w/proj", "//w/proj", None),
+    ("file://\\\\w/proj", "//w/proj", None),
+    ("file:///C:/work/a%20b.py", "/C:/work/a b.py", "C:\\work\\a b.py"),
+    ("file://C:/x/../y", "/C:/y", "C:\\y"),
+    ("file://C|/x", "/C:/x", "C:\\x"),
+    ("file:///C|/x", "/C:/x", "C:\\x"),
+    ("file:///C:/../../x", "/C:/x", "C:\\x"),
+    ("file:///C:", "/C:", "C:"),
+    ("file://c:\\w\\x", "/c:/w/x", "c:\\w\\x"),
+    ("file:///c:\\w\\..\\..\\x", "/c:/x", "c:\\x"),
+    ("file://C:\\w\\..\\x", "/C:/x", "C:\\x"),
+    ("file://server/share/a", None, "\\\\server\\share\\a"),
+    ("file://server/C:/x", None, "\\\\server\\C:\\x"),
+    ("file://host/C|/x", None, "\\\\host\\C:\\x"),
+    ("file:///work/a", "/work/a", None),
+    ("file:///C:/a%5cb", "/C:/a\\b", None),
+    ("file:///C:/w/.\t./x", "/C:/x", "C:\\x"),
+    ("file://localhost/C:/w", "/C:/w", "C:\\w"),
+]
+
+
+@pytest.mark.parametrize("url, posix, windows", PI_FILE_URLS)
+def test_a_file_url_is_read_as_node_reads_it(url, posix, windows):
+    assert pi_read(url, windows=False) == posix
+    assert pi_read(url, windows=True) == windows
+    assert pi_read("@" + url, windows=False, tool=True) == posix
+
+
+#: A path a tool of Pi's is given, and the path Pi's tools read it as before they join it
+#: to the working directory, off Windows (home `/home/you`).
+PI_TOOL_POSIX = [
+    ("sub/a.py", "sub/a.py"),
+    ("@sub/a.py", "sub/a.py"),
+    ("@@sub/a.py", "@sub/a.py"),  # only one `@` goes
+    ("@", ""),  # grep, find and ls read an empty path as the working directory
+    ("@/work/a", "/work/a"),
+    ("~/a", "/home/you/a"),
+    ("@~/sub/a.py", "/home/you/sub/a.py"),
+    ("~/a/", "/home/you/a/"),  # Node's join keeps a trailing separator
+    ("~\\a", "~\\a"),
+    ("~user/x", "~user/x"),  # Pi expands only `~` and `~/`
+    ("sub\u00a0x.py", "sub x.py"),
+    ("@\u2003a", " a"),
+    ("\u3000@a", " @a"),  # the spaces are read first, then the `@`
+    ("/c/work", "/c/work"),
+    ("file:///w/a%20b", "/w/a b"),
+    ("file://localhost/w", "/w"),
+    ("@file:///srv/pi", "/srv/pi"),
+    ("file://host/w", None),
+    ("file:///w/%zz", None),
+]
+#: The same on Windows (profile folder `C:\Users\Some One`).
+PI_TOOL_WINDOWS = [
+    ("/c/work/a.py", "C:\\work\\a.py"),
+    ("/C/work", "C:\\work"),
+    ("@/mnt/d/work", "D:\\work"),
+    ("/cygdrive/c", "C:\\"),
+    ("/cygdrive/e/pi", "E:\\pi"),
+    ("@/c/Users/Some One/x", "C:\\Users\\Some One\\x"),
+    ("/d/Users/Some One/x", "D:\\Users\\Some One\\x"),
+    ("//c/work", "//c/work"),
+    ("/c\\work\\x", "/c\\work\\x"),
+    ("/c/a\nb", "/c/a\nb"),  # Pi's pattern stops at a line end, so this is no drive path
+    ("~\\a.py", "C:\\Users\\Some One\\a.py"),
+    ("@~\\.claude\\x", "C:\\Users\\Some One\\.claude\\x"),
+    ("~/.claude/x", "C:\\Users\\Some One\\.claude\\x"),
+    ("file:///C:/work/a%20b.py", "C:\\work\\a b.py"),
+    ("@file:///c:/Users/x", "c:\\Users\\x"),
+    ("file://server/share/a", "\\\\server\\share\\a"),
+    ("file://server/C:/Users/x", "\\\\server\\C:\\Users\\x"),
+    ("file://127.0.0.1/x", "\\\\127.0.0.1\\x"),
+    ("file:///work/a", None),
+]
+
+
+@pytest.mark.parametrize("value, expected", PI_TOOL_POSIX)
+def test_a_pi_tool_path_is_read_as_pi_s_tools_read_it(value, expected):
+    assert pi_read(value, windows=False, tool=True) == expected
+
+
+@pytest.mark.parametrize("value, expected", PI_TOOL_WINDOWS)
+def test_on_windows_a_pi_tool_path_is_read_as_pi_s_tools_read_it(value, expected):
+    profile = {"USERPROFILE": "C:\\Users\\Some One", "HOME": "C:\\elsewhere"}
+    assert pi_read(value, windows=True, tool=True, home_env=profile) == expected
+
+
+def test_the_plain_form_keeps_an_at_and_odd_spaces():
+    assert paths.pi_path("@a\u00a0b", PI_ENV, windows=False) == "@a\u00a0b"
+
+
+#: A Pi session folder (`PI_CODING_AGENT_SESSION_DIR` or settings' `sessionDir`) and the
+#: folder Pi places it at, off Windows and on Windows (sessions' own cases).
+PI_SESSION_DIRS = [
+    ("file:///srv/pi", "/srv/pi", None),
+    ("file://localhost/srv/pi", "/srv/pi", None),
+    ("file:///srv/a%20b", "/srv/a b", None),
+    ("/c/pi", "/c/pi", "C:\\pi"),
+    ("/c/Users/you/pi", "/c/Users/you/pi", "C:\\Users\\you\\pi"),
+    ("/D/pi", "/D/pi", "D:\\pi"),
+    ("/mnt/d/pi/sessions", "/mnt/d/pi/sessions", "D:\\pi\\sessions"),
+    ("file:///C:/Users/you/pi", "/C:/Users/you/pi", "C:\\Users\\you\\pi"),
+    ("file://server/share/pi", None, "\\\\server\\share\\pi"),
+]
+
+
+@pytest.mark.parametrize("value, posix, windows", PI_SESSION_DIRS)
+def test_a_pi_session_dir_is_placed_as_pi_places_it(value, posix, windows):
+    assert pi_read(value, windows=False) == posix
+    assert pi_read(value, windows=True) == windows
+
+
+#: Cases a copy's tests held whose answer the core's reader changes, and why.
+PI_CHANGED = [
+    # turns' copy joined `~` and an empty rest, `/home/you/`; Pi's `normalizePath`
+    # returns Node's `os.homedir()` itself for a bare `~`, and the core's form wins.
+    ("~", False, "/home/you"),
+    # sessions' root placed a URL Pi refuses as the text given; Pi opens nothing there,
+    # so the reader can't place it and raises.
+    ("file://elsewhere/srv/pi", False, None),
+    # sessions' Windows read guard let a drive-less URL through as naming no path; Node
+    # refuses it there, so the reader raises, and a guard that refuses on a raise
+    # refuses the read.
+    ("file:///Users/Some One/.claude/projects/-p/a.jsonl", True, None),
+]
+
+
+@pytest.mark.parametrize("value, windows, expected", PI_CHANGED)
+def test_the_cases_whose_answer_the_core_reader_changed(value, windows, expected):
+    assert pi_read(value, windows=windows, tool=True) == expected
+
+
+@pytest.mark.parametrize("url", [
+    "file://[::1]/x", "file://\u00fc/x", "file://xn--tda/x", "file://s%C3%BC/x",
+    "file://0x7f.1/x", "file://1.2.3/x", "file://127.0.0.01/x", "file://127.0.0.1./x",
+])
+def test_on_windows_a_host_node_rewrites_can_t_be_placed(url):
+    # Node spells these shares its own way (an IPv6 address, an international name, a
+    # numeric host rewritten as a dotted address); the reader raises rather than guess.
+    with pytest.raises(LookupError, match="host"):
+        paths.pi_path(url, PI_ENV, windows=True)
+    with pytest.raises(LookupError, match="host"):
+        paths.pi_path(url, PI_ENV, windows=False)
+
+
+def test_a_home_pi_can_t_find_can_t_be_placed(monkeypatch):
+    monkeypatch.setattr(paths, "_WINDOWS", False)
+    monkeypatch.setattr(paths, "_account_home", lambda: None)
+    for value in ("~", "~/x", "@~/x"):
+        with pytest.raises(LookupError, match="home folder Pi reads"):
+            paths.pi_path(value, {}, tool=True)
+    # A path that needs no home is read without one.
+    assert paths.pi_path("/abs", {}, tool=True) == "/abs"
+    with pytest.raises(LookupError, match="home folder Pi reads"):
+        paths.pi_path("~", {"HOME": "/home/you"}, windows=True)
+    with pytest.raises(LookupError, match="home folder Pi reads"):
+        paths.pi_agent_dir({})
+
+
+def test_the_windows_rule_is_this_system_s_unless_given(monkeypatch):
+    monkeypatch.setattr(paths, "_WINDOWS", True)
+    assert paths.pi_path("/c/x", PI_ENV) == "C:\\x"
+    assert paths.pi_path("~", PI_ENV) == PI_PROFILE
+    monkeypatch.setattr(paths, "_WINDOWS", False)
+    assert paths.pi_path("/c/x", PI_ENV) == "/c/x"
+    assert paths.pi_path("~", PI_ENV) == PI_HOME
+    assert paths.pi_path("~", PI_ENV, windows=True) == PI_PROFILE
+
+
+#: Pi 1.9.0's `normalizePath` with the options its tools pass, its
+#: platform and home made parameters, under Node: the rule the reader is held to. It reads
+#: a JSON list of cases on stdin and writes each one's path, or null where Node throws.
+PI_NORMALIZE_JS = r"""
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+if (fileURLToPath("file:///C:/x", { windows: true }) !== "C:\\x") process.exit(3);
+const SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
+function shellPath(p) {
+  if (!p.startsWith("/") || p.startsWith("//") || p.includes("\\")) return p;
+  const m = p.match(/^\/(?:mnt\/|cygdrive\/)?([a-z])(?:\/(.*))?$/i);
+  if (!m) return p;
+  return `${m[1].toUpperCase()}:\\${m[2]?.replaceAll("/", "\\") ?? ""}`;
+}
+function normalizePath(input, { tool, windows, home }) {
+  let n = input;
+  if (tool) { n = n.replace(SPACES, " "); if (n.startsWith("@")) n = n.slice(1); }
+  if (windows) n = shellPath(n);
+  if (n === "~") return home;
+  if (n.startsWith("~/") || (windows && n.startsWith("~\\")))
+    return (windows ? path.win32 : path.posix).join(home, n.slice(2));
+  if (/^file:\/\//.test(n)) return fileURLToPath(n, { windows });
+  return n;
+}
+let text = "";
+process.stdin.on("data", (d) => { text += d; });
+process.stdin.on("end", () => {
+  const out = JSON.parse(text).map((c) => {
+    try { return normalizePath(c.value, c); } catch { return null; }
+  });
+  process.stdout.write(JSON.stringify(out));
+});
+"""
+#: Hosts Node rewrites on Windows, which the reader raises for (see the test above).
+PI_REWRITTEN_HOSTS = ("[::1]", "\u00fc", "xn--tda", "0x7f.1")
+_PI_STARTS = ["", "@", "@@", "\u2003", "~", "~/", "~\\", "/c", "/C/", "/mnt/d", "/cygdrive/e/",
+              "//", "/", "file://", "file:///", "file://localhost/", "file://LocalHost",
+              "file://C:", "file:///C|", "file://srv/", "file://\uff4cocalhost/",
+              "file://local\xadhost/", "file://127.0.0.1/", *(
+                  f"file://{host}/" for host in PI_REWRITTEN_HOSTS)]
+_PI_ENDS = ["", "x", "a/../b", "./", "..", "a/", "a%20b", "%2e%2E/x", "a\tb", "a\nb", "a\rb",
+            "\u00a0x", "a\\b", "%zz", "%2f", "%5c", "C:/x", "a?b#c", "~/x", "@x"]
+
+
+def test_the_reader_gives_the_path_pi_opens_for_every_case(tmp_path):
+    """The rule: for every case the tables hold and every value built from their pieces,
+    the reader gives the path Pi's own rule gives under Node, or raises where Node throws;
+    it may also raise, and only on Windows, for a host Node rewrites."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node isn't installed")
+    values = {*(v for v, _ in PI_POSIX), *PI_POSIX_REFUSED, *(v for v, _ in PI_WINDOWS),
+              *PI_WINDOWS_REFUSED, *(u for u, _, _ in PI_FILE_URLS),
+              *(v for v, _ in PI_TOOL_POSIX), *(v for v, _ in PI_TOOL_WINDOWS),
+              *(v for v, _, _ in PI_SESSION_DIRS), *(v for v, _, _ in PI_CHANGED),
+              *(start + end for start in _PI_STARTS for end in _PI_ENDS)}
+    cases = [{"value": value, "tool": tool, "windows": windows,
+              "home": "C:\\Users\\you" if windows else "/home/you"}
+             for value in sorted(values) for tool in (False, True)
+             for windows in (False, True)]
+    script = tmp_path / "normalize.mjs"
+    script.write_text(PI_NORMALIZE_JS, encoding="utf-8")
+    done = subprocess.run([node, str(script)], input=json.dumps(cases), text=True,
+                          encoding="utf-8", capture_output=True, timeout=60, check=False)
+    if done.returncode == 3:
+        pytest.skip("this Node's fileURLToPath has no windows option")
+    assert done.returncode == 0, done.stderr
+    wrong = []
+    for case, pi_gives in zip(cases, json.loads(done.stdout), strict=True):
+        home_env = {"HOME": "/home/you", "USERPROFILE": "C:\\Users\\you"}
+        got = pi_read(case["value"], windows=case["windows"], tool=case["tool"],
+                      home_env=home_env)
+        if got == pi_gives:
+            continue
+        if got is None and case["windows"] \
+                and any(host in case["value"] for host in PI_REWRITTEN_HOSTS):
+            continue
+        wrong.append((case["value"], case["tool"], case["windows"], pi_gives, got))
+    assert not wrong, wrong[:20]
+    assert len(cases) > 1500
 
 
 # -- finding a program on a given PATH ----------------------------------------------------
