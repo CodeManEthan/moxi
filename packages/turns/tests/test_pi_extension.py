@@ -2,14 +2,15 @@
 prompt's hold placed after Pi wrote the session's file, held steers, the submit's tie,
 one endpoint per process, the guards and their removal stand-in, the Stop, compaction,
 the commands, and the copies of the Python constants it keeps. Most cases talk to a fake
-endpoint on the leg's own server; one runs turns' own Pi endpoint end to end."""
+endpoint on the leg's own server; one runs turns' own Pi endpoint end to end. Those skip
+where this Python can't serve the leg (Windows); the copies, the cases with no endpoint
+or one refused at its first line, and turns' own endpoint failing at its start run on
+every system."""
 
 from __future__ import annotations
 
 import json
 import re
-import socket
-import sys
 
 import pytest
 
@@ -19,12 +20,6 @@ from moxi_turns import pi_endpoint
 from moxi_turns.guards import REMOVAL_MATCH, seen
 
 NODE, WHY = fake_pi.node_argv()
-pytestmark = [
-    pytest.mark.skipif(not hasattr(socket, "AF_UNIX") or sys.platform == "win32",
-                       reason="the leg's mod.sock is a Unix socket, which this system "
-                              "can't serve"),
-    pytest.mark.skipif(NODE is None, reason=WHY or "needs node"),
-]
 
 EXTENSION = pi_endpoint.extension_path()
 SOURCE = EXTENSION.read_text("utf-8")
@@ -39,8 +34,14 @@ def js(body: str) -> str:
     return "export default async function (pi) {\n" + body + "\n}\n"
 
 
-def run(tmp_path, body, **kw) -> fake_pi.Run:
-    return fake_pi.run(tmp_path / "pi", EXTENSION, js(body), **kw)
+def run(tmp_path, body, *, leg_served=True, name="pi", **kw) -> fake_pi.Run:
+    """Run `body` under Node in `tmp_path / name`. A case `leg_served` talks to its
+    endpoint over the leg, so it skips where this Python can't serve it (Windows)."""
+    if NODE is None:
+        pytest.skip(WHY or "needs node")
+    if leg_served and not leg.serves():
+        pytest.skip("the leg's mod.sock is a Unix socket, which this Python can't serve")
+    return fake_pi.run(tmp_path / name, EXTENSION, js(body), **kw)
 
 
 def kinds(r: fake_pi.Run) -> list[str]:
@@ -362,15 +363,20 @@ REMOVAL_STEPS = """
 """
 
 
+#: A run of the removal steps that returns each tool result's text.
+STAND_IN_STEPS = REMOVAL_STEPS + """
+    await pi.start('startup')
+    await pi.prompt('go')
+    await pi.idle()
+    await pi.quit()
+    return pi.entries.filter(e => e.message.role === 'toolResult').map(e => e.message.content[0].text)
+"""
+
+
 def test_with_no_endpoint_the_removal_stand_in_refuses_by_the_record(tmp_path, turns_env):
-    body = REMOVAL_STEPS + """
-        await pi.start('startup')
-        await pi.prompt('go')
-        await pi.idle()
-        await pi.quit()
-        return pi.entries.filter(e => e.message.role === 'toolResult').map(e => e.message.content[0].text)
-    """
-    r = run(tmp_path, body, endpoint="none", env={"MOXI_TURNS_ENDPOINT": "moxi-turns-endpoint"})
+    body = STAND_IN_STEPS
+    r = run(tmp_path, body, endpoint="none", leg_served=False,
+            env={"MOXI_TURNS_ENDPOINT": "moxi-turns-endpoint"})
     assert r["result"] == [f"blocked: {seen.STAND_IN_REASONS['removal']}", "ran bash"]
     assert len(r["notices"]) == 1 and "not an absolute command" in r["notices"][0][0]
     assert r.starts == []
@@ -378,9 +384,9 @@ def test_with_no_endpoint_the_removal_stand_in_refuses_by_the_record(tmp_path, t
     record = tmp_path / "seen.json"
     record.write_text(json.dumps({"removal": False, "no_nested_agents": True,
                                   "ask_step": True}))
-    r = fake_pi.run(tmp_path / "pi2", EXTENSION, js(body), endpoint="none",
-                    env={"MOXI_TURNS_ENDPOINT": "moxi-turns-endpoint",
-                         "MOXI_TURNS_GUARDS_SEEN": str(record)})
+    r = run(tmp_path, body, name="pi2", endpoint="none", leg_served=False,
+            env={"MOXI_TURNS_ENDPOINT": "moxi-turns-endpoint",
+                 "MOXI_TURNS_GUARDS_SEEN": str(record)})
     assert r["result"] == ["ran bash", "ran bash"]
 
 
@@ -544,19 +550,37 @@ def test_no_handler_returns_a_system_prompt_or_edits_the_context(tmp_path, turns
      "turns' config is broken"),
 ])
 def test_an_endpoint_it_cannot_speak_to_is_refused_loudly(tmp_path, turns_env, first, said):
-    r = run(tmp_path, """
-        await pi.start('startup')
-        await pi.prompt('hi')
-        await pi.idle()
-        await pi.quit()
-    """, plan={"first": first})
+    # The fake endpoint writes this first line with no server, so the case runs where the
+    # leg isn't served too; it is named by the settings file, which every system spawns.
+    r = run(tmp_path, STAND_IN_STEPS, plan={"first": first}, endpoint="settings",
+            leg_served=False)
     assert r.requests == []                       # nothing was sent to it
     assert len(r["notices"]) == 1 and said in r["notices"][0][0]
     assert r["notices"][0][1] == "error"
     if first["op"] == "failed":
         assert r["notices"][0][0].endswith(
             "; Pi runs without turns, and the removal guard refuses by its stand-in")
-    assert len(r["requests"]) == 1                # Pi ran on
+    # Pi ran on, and with no table from the endpoint the removal stand-in refuses by the
+    # record (none here, so the removal guard counts as on).
+    assert len(r["requests"]) == 2
+    assert r["result"] == [f"blocked: {seen.STAND_IN_REASONS['removal']}", "ran bash"]
+
+
+def test_turns_own_endpoint_that_cannot_serve_the_leg_leaves_pi_with_the_stand_in(
+        tmp_path, turns_env):
+    # As on Windows, where this Python has no Unix socket server for `mod.sock`.
+    r = run(tmp_path, STAND_IN_STEPS, plan={"no_leg": True}, endpoint="real-settings",
+            leg_served=False, timeout_s=120)
+    assert len(r["notices"]) == 1
+    text, level = r["notices"][0]
+    assert level == "error"
+    assert text.startswith("moxi-turns: turns' endpoint could not start: cannot listen on ")
+    assert f"mod.sock: {pi_endpoint.NO_LEG_SERVER}; Pi runs without turns, and the removal " \
+           "guard refuses by its stand-in" in text
+    assert "Claude" not in text
+    assert r["stderr"].count("moxi-turns: turns' endpoint could not start") == 1
+    assert len(r["requests"]) == 2                # Pi ran on
+    assert r["result"] == [f"blocked: {seen.STAND_IN_REASONS['removal']}", "ran bash"]
 
 
 # -- end to end --------------------------------------------------------------------------

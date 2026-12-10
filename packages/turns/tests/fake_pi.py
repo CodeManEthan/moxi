@@ -30,8 +30,10 @@ handlers, commands, shutdown, compacts}` as its last line.
 `endpoint_main` is the fake endpoint: a Python process on the leg's own `LegServer` that
 writes the hello a plan names, records every request (with whether the session's file
 exists as it arrives) to a log, answers by the plan, and writes a line to the extension
-when a control request asks for one. `real_endpoint_main` runs turns' own Pi endpoint
-with a test's prompt row."""
+when a control request asks for one. A plan's own `first` line is written with no server,
+so a case whose first line the extension refuses runs where the leg isn't served
+(Windows). `real_endpoint_main` runs turns' own Pi endpoint with a test's prompt row, or,
+with the plan's `no_leg`, on a Python with no Unix socket server, as on Windows."""
 
 from __future__ import annotations
 
@@ -436,9 +438,6 @@ def endpoint_main(work_dir: str) -> int:
         write(body["line"])
         return {}
 
-    sock = str(work / "mod.sock")
-    server = leg.LegServer(sock, handle).start()
-    control_server = leg.LegServer(str(work / "control.sock"), control).start()
     ended = threading.Event()
 
     def on_term(*_):
@@ -447,16 +446,20 @@ def endpoint_main(work_dir: str) -> int:
         ended.set()
 
     signal.signal(signal.SIGTERM, on_term)
+    servers = []
     first = plan.get("first")
     if first is None:
+        sock = str(work / "mod.sock")
+        servers = [leg.LegServer(sock, handle).start(),
+                   leg.LegServer(str(work / "control.sock"), control).start()]
         first = {**HELLO, **plan.get("hello", {}), "mod_sock": sock, "pid": os.getpid()}
     write(first)
     ppid = os.getppid()
     while not ended.wait(0.1):
         if os.getppid() != ppid:
             break
-    server.close()
-    control_server.close()
+    for server in servers:
+        server.close()
     return 0
 
 
@@ -467,6 +470,10 @@ def real_endpoint_main(work_dir: str) -> int:
     from moxi_turns.listeners import Listener, Registry
 
     work = Path(work_dir)
+    if json.loads((work / "plan.json").read_text()).get("no_leg"):
+        from moxi_turns import claude_leg
+
+        claude_leg._Server = None
     with open(work / "starts.txt", "a") as fh:
         fh.write(f"{os.getpid()} {' '.join(sys.argv[1:])}\n")
     os.environ["FAKE_PI_WORK"] = str(work)
@@ -540,8 +547,9 @@ def run(work: Path, extension: Path, scenario: str, *, plan: dict | None = None,
     """Place a copy of `extension` in `work`, write `plan` for the endpoint and run
     `scenario` (a module body whose default export takes the stub) under Node. `endpoint`
     is `fake` (the fake endpoint by `MOXI_TURNS_ENDPOINT`), `real` (turns' own Pi
-    endpoint), `settings` (the fake one named only in the settings file) or `none` (no
-    endpoint command at all)."""
+    endpoint), `settings` or `real-settings` (the fake one or turns' own, named only in
+    the settings file, as this interpreter and the script, which every system can
+    spawn), or `none` (no endpoint command at all)."""
     argv, why = node_argv()
     assert argv is not None, why
     work.mkdir(parents=True, exist_ok=True)
@@ -563,8 +571,9 @@ def run(work: Path, extension: Path, scenario: str, *, plan: dict | None = None,
         run_env["MOXI_TURNS_ENDPOINT"] = str(endpoint_script(work))
     elif endpoint == "real":
         run_env["MOXI_TURNS_ENDPOINT"] = str(endpoint_script(work, real=True))
-    elif endpoint == "settings":
-        settings = {"endpoint": [str(endpoint_script(work))], **(settings or {})}
+    elif endpoint in ("settings", "real-settings"):
+        script = endpoint_script(work, real=endpoint == "real-settings")
+        settings = {"endpoint": [sys.executable, str(script)], **(settings or {})}
     if settings is not None:
         (ext_dir / pi_endpoint.SETTINGS_FILE).write_text(json.dumps(settings))
     run_env.update(env or {})
@@ -596,22 +605,17 @@ def _wait_ended(work: Path, timeout_s: float = 10.0) -> None:
             time.sleep(0.05)
         else:
             try:
-                os.kill(pid, signal.SIGKILL)
+                os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
             except OSError:
                 pass
 
 
 def _alive(pid: int) -> bool:
     """Whether `pid` runs: a zombie, waiting for a reaper this run does not own, does not."""
-    try:
-        os.kill(pid, 0)
-    except OSError:
-        return False
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-    except OSError:
-        return True
-    return stat.rsplit(")", 1)[-1].split()[0] != "Z"
+    from moxi import proc
+
+    found = proc.identity(pid)
+    return found is not None and proc.alive(found)
 
 
 def control(work: Path) -> str:

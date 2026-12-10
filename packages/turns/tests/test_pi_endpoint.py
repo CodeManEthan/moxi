@@ -2,7 +2,9 @@
 `mod.sock`) driven by a stand-in for Pi's extension, and the endpoint's socket driven
 through the public API. The first line, the record path, the submit window tied at the
 run's start, held steers, the prompt's hold kept open by id and asked or let go later,
-the commands and the live facts; and Claude's prompt hold, which runs in one call."""
+the commands and the live facts; and Claude's prompt hold, which runs in one call. Those
+skip where this Python can't serve the leg (Windows); the endpoint's refusal there, in
+process and as `moxi-turns-endpoint --harness pi`, runs on every system."""
 
 from __future__ import annotations
 
@@ -30,8 +32,9 @@ from moxi_turns.listeners import Listener, Registry
 from moxi_turns.pi_endpoint import NAME, RELEASE_REASONS, PiHarness
 from moxi_turns.results import Fired
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="Windows: the leg's mod.sock is a Unix socket, which Python can't serve there")
+#: Why a case that serves the leg skips where this Python has no Unix socket server.
+NO_LEG = "Windows: the leg's mod.sock is a Unix socket, which Python can't serve there"
+needs_leg = pytest.mark.skipif(not leg.serves(), reason=NO_LEG)
 
 #: What the prompt row fires, per test; `fire` answers it with no text of its own.
 FIRED: list = []
@@ -73,6 +76,8 @@ def firing() -> Registry:
 
 @pytest.fixture
 def pi(turns_env):
+    if not leg.serves():
+        pytest.skip(NO_LEG)
     made = []
 
     def make(*, registry=None, session="s-1", session_file=None, pid=None):
@@ -504,6 +509,7 @@ def test_a_prompt_that_fires_no_hold_names_none(pi):
 
 # -- Claude's hold, in one call ---------------------------------------------------------
 
+@needs_leg
 def test_claudes_prompt_still_holds_in_its_one_answer(turns_env):
     r, w = pipe_pair()
     harness = ClaudeHarness(w, pid=os.getpid())
