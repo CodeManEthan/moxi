@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `moxi launcher relaunch --stop` reads a job as ended through `moxi.proc.alive`: on
+  Windows a job that has exited while a handle on it is still open is refused `job-gone`
+  instead of failing with an access error. A running job this user may not signal is
+  refused `stop-denied`, and nothing is sent.
 - Every fired child's first turn holds the text that fired it: a `brief` or `brief_file`
   brief gets it below, under `The text that fired you:`, even when the brief happens to
   contain it, and a builder's brief gets it there unless the builder quoted it on lines
