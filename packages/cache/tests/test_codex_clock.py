@@ -17,6 +17,7 @@ import pytest
 
 from moxi_cache import api, codex, drift, opencode, table
 from moxi_cache import clock as _clock
+from moxi_dev.testing import short_dir
 from moxi_sessions.api import codex as rollouts
 from moxi_sessions.api import opencode as oc_reader
 from conftest import SPELLINGS, CodexRollout, deny_reading, spelled, token_usage
@@ -577,8 +578,15 @@ def test_finding_the_rollout(tmp_path):
 
 @pytest.mark.parametrize("turned", [True, False])
 @pytest.mark.parametrize("which", ["old", "new"])
-def test_a_reverted_thread_with_two_files_is_unknown(tmp_path, which, turned):
-    root = sessions_root(tmp_path)
+def test_a_reverted_thread_with_two_files_is_unknown(which, turned):
+    # The segment's name carries two thread ids, and the atomic write adds a temporary
+    # suffix: about 150 characters under the root. A short root keeps the whole path
+    # under Windows' 260 with long paths off, as it ships.
+    with short_dir("cx-") as base:
+        _a_reverted_thread_with_two_files_is_unknown(sessions_root(base), which, turned)
+
+
+def _a_reverted_thread_with_two_files_is_unknown(root, which, turned):
     old = Rollout() if which == "new" else one_turn(60)
     old.write(root)
     # A revert segment: same thread id, a `history_base` into the old file, and a
