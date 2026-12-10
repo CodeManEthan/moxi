@@ -404,10 +404,14 @@ def test_the_real_list_lists_a_pi_session_and_keeps_only_pi(tmp_path, monkeypatc
     # The process's catalog is made afresh over these roots.
     monkeypatch.setattr(catalog, "_shared", None)
     now = datetime.now().timestamp()
-    pi = PiSession(tmp_path / "pi", session_id="pi-listed", cwd="/home/someone/work/site",
+    pi = PiSession(tmp_path / "pi", session_id="pi-listed", cwd="/home/someone/work/app",
                    start=now - 120)
     pi.user("hello")
     pi.write()
+    bare = PiSession(tmp_path / "pi", session_id="pi-bare", start=now - 100)
+    del bare.header["cwd"]
+    bare.user("hello")
+    bare.write()
     claude = ClaudeTranscript(tmp_path / "cfg" / "projects", start=now - 60)
     claude.user("hi", origin="human")
     claude.write()
@@ -415,11 +419,13 @@ def test_the_real_list_lists_a_pi_session_and_keeps_only_pi(tmp_path, monkeypatc
     result, _ = call(provider, "list_sessions", {})
     assert not result.is_error, result.text
     listed = {row["session"]: row for row in result.structured["sessions"]}
-    assert listed["pi-listed"]["harness"] == "pi"
-    assert listed["pi-listed"]["folder"] == "site"
-    assert len(listed) == 2
+    first, second = listed["pi-listed"], listed["pi-bare"]
+    assert first["harness"] == second["harness"] == "pi"
+    assert first["folder"] == "app" and second["folder"] is None
+    assert len(listed) == 3
     only, _ = call(provider, "list_sessions", {"harness": "pi"})
-    assert [row["session"] for row in only.structured["sessions"]] == ["pi-listed"]
+    assert sorted(row["session"] for row in only.structured["sessions"]) == [
+        "pi-bare", "pi-listed"]
 
 
 def test_both_tools_descriptions_name_pi():
