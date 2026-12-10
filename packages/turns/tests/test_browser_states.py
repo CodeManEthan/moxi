@@ -31,7 +31,7 @@ SID2 = "bbbbbbbb-2222-4222-8222-222222222222"
 NOT_RUNNING = "That session isn't running now."
 SCAN_DETAIL = ("turns' page server could not list the sessions (PermissionError); its log has "
                "the details")
-START_SMALL = ("Interactive Claude Code sessions show here from their start. Codex and OpenCode "
+START_SMALL = ("Interactive Claude Code sessions show here from their start. Codex, OpenCode and Pi "
                "sessions started by hand don't.")
 
 

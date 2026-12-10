@@ -602,6 +602,37 @@ def test_clear_runs_the_extensions_command_and_a_new_session_reports_its_ready(
     assert kinds(r)[-2:] == ["turn.start", "turn.complete"]
 
 
+def test_two_copies_register_one_clear_and_clear_runs_after_a_clear_and_a_reload(
+        tmp_path, turns_env):
+    # A launch's -e copy beside the placed one: Pi would name two registrations
+    # moxi-turns-clear:1 and :2, and /moxi-turns-clear would reach the model as a prompt.
+    r = run(tmp_path, """
+        const names = () => pi.invocations().map(c => c.name)
+        const seen = []
+        await pi.start('startup')
+        seen.push(names())
+        await pi.emitLine({ op: 'command', request: 'c1', name: 'clear', stop_shells: false })
+        await pi.until(() => pi.sessions > 1, 5000)
+        await pi.until(() => false, 300)
+        seen.push(names())
+        await pi.replace('reload')
+        seen.push(names())
+        await pi.emitLine({ op: 'command', request: 'c2', name: 'clear', stop_shells: false })
+        await pi.until(() => pi.sessions > 2, 5000)
+        await pi.until(() => false, 300)
+        seen.push(names())
+        await pi.quit()
+        return seen
+    """, copies=2)
+    assert r["error"] is None
+    assert r["result"] == [["moxi-turns-clear"]] * 4
+    assert [(b["request"], b["state"], b["new_session_id"])
+            for b in r.reports("command.done")] == [("c1", "ran", "pi-s-2"),
+                                                     ("c2", "ran", "pi-s-3")]
+    assert r["requests"] == []
+    assert len([s for s in r.starts if not s.endswith("ended")]) == 1
+
+
 def test_live_answers_the_editor_as_the_box(tmp_path, turns_env):
     r = run(tmp_path, """
         await pi.start('startup')

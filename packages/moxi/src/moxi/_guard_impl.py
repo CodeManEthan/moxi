@@ -179,6 +179,13 @@ def _config_home(env: Mapping[str, str]) -> str:
     return env.get("XDG_CONFIG_HOME") or _under_home(env, ".config")
 
 
+def _shipped_row(name: str) -> dict:
+    """The core's shipped harness row `name`, which reads no config."""
+    from ._harness_rows import ROWS
+
+    return next(row for row in ROWS if row["name"] == name)
+
+
 def _resolvers(env: Mapping[str, str]) -> Iterable[tuple[Callable[[], object], str, str,
                                                          Callable[[], str | None]]]:
     """Each harness home and unit folder resolver for `env`: the call that gives its
@@ -197,6 +204,9 @@ def _resolvers(env: Mapping[str, str]) -> Iterable[tuple[Callable[[], object], s
     yield (lambda: os.path.join(_config_home(env), "opencode"), "OpenCode's config folder",
            HARNESS, lambda: "XDG_CONFIG_HOME" if env.get("XDG_CONFIG_HOME")
            else home_variable)
+    pi = _shipped_row("pi")
+    yield (lambda: paths.pi_agent_dir(env), "Pi's agent folder", HARNESS,
+           lambda: pi["own_dir_env"] if env.get(pi["own_dir_env"]) else home_variable)
     if not paths._WINDOWS:
         yield (lambda: os.path.join(_config_home(env), "systemd", "user"),
                "the systemd user unit folder", UNITS,
@@ -620,7 +630,8 @@ def refusal(call: str, path: str, place: Place, signal: str, *, clean: bool) -> 
                "Moxi root (HOME alone leaves a root that an inherited XDG_* variable "
                "places)")
         if place.group == HARNESS:
-            fix += "; for a harness home, its own variable (CLAUDE_CONFIG_DIR, CODEX_HOME) or HOME"
+            fix += ("; for a harness home, its own variable (CLAUDE_CONFIG_DIR, CODEX_HOME, "
+                    "PI_CODING_AGENT_DIR) or HOME")
         elif place.group == UNITS:
             fix += "; for a unit folder, HOME and XDG_CONFIG_HOME"
         fix += "."

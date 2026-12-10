@@ -153,12 +153,56 @@ def test_it_covers_each_harness_s_shell_call():
     assert not covered("PowerShell", {"command": "Get-ChildItem -Force"})
 
 
+def turns_guards():
+    """turns' guard loader, whose harness table the declaration reads at import."""
+    return importlib.import_module("moxi_turns.guards")
+
+
+def test_pi_s_shell_calls_are_declared_and_covered_once_turns_lists_pi(monkeypatch):
+    known = turns_guards().HARNESSES
+    if "pi" not in known:
+        monkeypatch.setattr(turns_guards(), "HARNESSES", (*known, "pi"))
+    try:
+        importlib.reload(guards)
+        (guard,) = guards.GUARDS
+        assert guard.calls == guards.CALLS
+        assert guard.calls["pi"] == ("bash", "powershell")
+        assert guard.problems() == []
+        assert covered("bash", {"command": "claude --cloud x"}, harness="pi")
+        assert covered("powershell", {"command": "& claude --cl`oud 'x'"}, harness="pi")
+        assert not covered("bash", {"command": "ls -la"}, harness="pi")
+        assert not covered("read", {"path": "/x"}, harness="pi")
+    finally:
+        monkeypatch.undo()
+        importlib.reload(guards)
+
+
+def test_pi_s_row_is_left_out_while_turns_doesn_t_list_pi(monkeypatch):
+    known = turns_guards().HARNESSES
+    monkeypatch.setattr(turns_guards(), "HARNESSES", tuple(h for h in known if h != "pi"))
+    try:
+        importlib.reload(guards)
+        (guard,) = guards.GUARDS
+        assert "pi" not in guard.calls
+        assert guard.calls == {h: c for h, c in guards.CALLS.items() if h != "pi"}
+        assert guard.problems() == []
+        entry = types.SimpleNamespace(name="cloud", load=lambda: guards)
+        loaded = turns.guards.load(["cloud.triggers"], entries=[entry])
+        assert loaded.get("cloud.triggers") is not None and not loaded.problems
+    finally:
+        monkeypatch.undo()
+        importlib.reload(guards)
+
+
 @pytest.mark.parametrize("harness, tool, system, dialect", [
     ("claude", "Bash", "linux", "sh"), ("claude", "Bash", "win32", "sh"),
     ("claude", "PowerShell", "linux", "powershell"),
     ("claude", "PowerShell", "win32", "powershell"),
     ("codex", "Bash", "darwin", "sh"), ("codex", "Bash", "win32", "powershell"),
     ("opencode", "bash", "win32", "sh"),
+    ("pi", "bash", "linux", "sh"), ("pi", "bash", "darwin", "sh"),
+    ("pi", "bash", "win32", "sh"),
+    ("pi", "powershell", "linux", "powershell"), ("pi", "powershell", "win32", "powershell"),
 ])
 def test_a_shell_call_is_read_in_its_host_s_dialect(harness, tool, system, dialect):
     assert guards.shell_dialect(harness, tool, system=system) == dialect
@@ -174,6 +218,8 @@ PASSING = [
     trigger("create_webhook_trigger", {"event": "push"}, trigger_id="trig_01AB"),
     trigger("list_runs", trigger_id="trig_01AB"),
     call("Bash", {"command": "ls"}),
+    call("bash", {"command": "ls"}, harness="pi"),
+    call("powershell", {"command": "Get-ChildItem"}, harness="pi"),
 ]
 
 
@@ -382,6 +428,24 @@ def test_a_powershell_start_is_judged_against_the_cwd_s_repo(stage, repo_dir):
     assert "attaches acme/api" in refused.reason
     admitted = call("PowerShell", {"command": f"& claude --cloud '{LINE}' --model opus"},
                     cwd=repo_dir)
+    assert guards.judge(admitted) is None
+    assert records(gate.ADMITTED)[0]["via"] == "shell"
+
+
+@pytest.mark.parametrize("tool, command", [
+    ("bash", "claude --cloud 'Fix it'"),
+    ("powershell", "& claude --cloud 'Fix it'"),
+])
+def test_a_pi_shell_start_is_judged_against_the_cwd_s_repo(stage, repo_dir, tool,
+                                                           command):
+    """A Pi `bash` or `powershell` call, the model's or one a `codemode` script makes
+    (which reaches the judge as the same call), is judged as any shell start is."""
+    switches()
+    refused = guards.judge(call(tool, {"command": command}, cwd=repo_dir, harness="pi"))
+    assert isinstance(refused, turns.Deny)
+    assert "attaches acme/api" in refused.reason
+    admitted = call(tool, {"command": f"claude --cloud '{LINE}'"}, cwd=repo_dir,
+                    harness="pi")
     assert guards.judge(admitted) is None
     assert records(gate.ADMITTED)[0]["via"] == "shell"
 
