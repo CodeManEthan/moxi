@@ -130,7 +130,7 @@ def seen_running(repo: str, env=None) -> bool:
         return False
     try:
         return "land" in psutil.Process(int(first[0])).cmdline()
-    except (psutil.Error, OSError):
+    except (psutil.Error, OSError, SystemError):
         return False
 
 
