@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The lander's throughput alert counts a message on the UTC day of the check that sent
+  it, which its `told` record now holds as `day`, not on the day the record was written:
+  a check that ran just before midnight UTC and wrote its message just after no longer
+  keeps the next day's alert of the same metric from being sent. A record without `day`
+  is still counted on the day of its `at`.
 - A queue project may set `check_by = "cloud"`, with an optional `cloud_check` table
   (`branch`, `wait_s`, `remote`). `moxi rounds check` then runs nothing here: it records
   a new `check.requested` (tip, merge-base, branch) and exits 1 while pending, and once a
