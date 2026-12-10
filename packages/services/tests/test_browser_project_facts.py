@@ -12,6 +12,7 @@ import json
 import time
 from datetime import datetime, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -146,7 +147,9 @@ def test_it_reports_services_verdicts_for_the_given_projects_and_follows_the_top
     page.on("request", lambda request: asked.append(request.url))
     assert page.evaluate(_PLACE, [GIVEN, None]) == "moxi-services-project-facts"
     # In the root's zone and clock, not the browser's.
-    stopped = (f"preview stopped by hand at "
+    zone = ZoneInfo(ui_times.zone)
+    day = "yesterday " if STOPPED.astimezone(zone).date() < datetime.now(zone).date() else ""
+    stopped = (f"preview stopped by hand at {day}"
                f"{shown_clock(STOPPED.timestamp(), ui_times.zone, ui_times.clock)}")
     preview = {"text": stopped, "warn": True}
 
