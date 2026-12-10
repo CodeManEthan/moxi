@@ -5,10 +5,12 @@ what `moxi rounds queue` and the doctor say."""
 from __future__ import annotations
 
 import calendar
+import os
 import subprocess
 import sys
 import time
 
+import psutil
 import pytest
 from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S
@@ -336,6 +338,20 @@ def test_with_systemd_run_the_lander_starts_in_a_transient_user_unit(repo, monke
 
 
 # -- the doctor --------------------------------------------------------------------------
+
+def test_a_lander_gone_during_the_command_line_read_is_not_running(
+        monkeypatch, tmp_path):
+    lock = tmp_path / "lander.lock"
+    monkeypatch.setattr(lander, "lock_file", lambda _repo, _env=None: lock)
+    lock.write_text(f"{os.getpid()}\n", encoding="utf-8")
+
+    def gone(_process):
+        raise SystemError("the process ended during the read")
+
+    monkeypatch.setattr(psutil.Process, "cmdline", gone)
+
+    assert not lander.seen_running(REPO)
+
 
 def test_the_doctor_warns_of_a_waiting_member_with_no_lander(repo, configure):
     join()
