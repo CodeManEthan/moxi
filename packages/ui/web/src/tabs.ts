@@ -21,8 +21,8 @@
 // turned over the tabs scrolls them sideways.
 
 import {
-  afterClose, CLOSE_EVENT, closeName, gapBefore, isCloseKey, isSelectKey, moveTo, scrollToShow, SELECT_EVENT,
-  stopIndex, TAB_OBSERVED_ATTRIBUTES,
+  afterClose, CLOSE_EVENT, closeName, fadedEdges, gapBefore, isCloseKey, isSelectKey, moveTo, scrollToShow,
+  SELECT_EVENT, stopIndex, TAB_OBSERVED_ATTRIBUTES,
 } from "./tabs-model.ts";
 
 const STRIP = "moxi-ui-tabs";
@@ -346,8 +346,7 @@ export function defineTabs(): void {
     /** Marks the sides with tabs scrolled out of sight, which fade. */
     #edges(): void {
       const list = this.#list;
-      const before = list.scrollLeft > 0.5;
-      const after = list.scrollLeft + list.clientWidth < list.scrollWidth - 0.5;
+      const { before, after } = fadedEdges(list.scrollLeft, list.clientWidth, list.scrollWidth);
       list.classList.toggle("more-before", before);
       list.classList.toggle("more-after", after);
     }

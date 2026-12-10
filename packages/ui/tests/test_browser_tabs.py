@@ -2,7 +2,7 @@
 tab, the gap before the closable ones, the `moxi-tab-select` and `moxi-tab-close` events
 for a click and for the keys, the one tab stop, the arrow keys with Home and End, where the
 focus goes once a tab is closed, the end and action slots, scrolling when the tabs don't
-fit, and the accent on the selected tab only.
+fit and the fade on an edge with tabs past it, and the accent on the selected tab only.
 
 The strips are put in the shell's panel by the test: the element is the client's, so no
 module's page is needed to draw one."""
@@ -323,6 +323,24 @@ def test_tabs_that_dont_fit_scroll_and_the_action_and_end_slots_stay_in_view(ui_
     ui_page.mouse.wheel(0, 200)
     ui_page.wait_for_function("(at) => document.getElementById('s').shadowRoot"
                               ".querySelector('.list').scrollLeft > at", arg=at)
+
+
+def test_the_end_edge_doesnt_fade_on_whole_pixel_readings_with_the_last_tab_in_view(ui_page):
+    many = [({"key": f"k{i}", "selected": ""} if i == 0 else {"key": f"k{i}"}, f"View {i}") for i in range(14)]
+    _place(ui_page, many, width=420)
+    ui_page.get_by_role("tab", name="View 0").focus()
+    ui_page.keyboard.press("End")
+    assert _shows(ui_page, "t-13")
+    # With the last tab scrolled flush to the end, the list reads as WebKit gives it, in
+    # whole pixels: 791 + 230 falls 1 short of 1022 by rounding alone, and nothing is past
+    # the end edge.
+    _scroller(ui_page).evaluate("""(list) => {
+      for (const [name, value] of [["scrollLeft", 791], ["clientWidth", 230], ["scrollWidth", 1022]]) {
+        Object.defineProperty(list, name, { configurable: true, get: () => value, set: () => {} });
+      }
+      list.dispatchEvent(new Event("scroll"));
+    }""")
+    expect(_scroller(ui_page)).to_have_class(re.compile(r"^(?=.*\bmore-before\b)(?!.*\bmore-after\b)"))
 
 
 def test_a_closable_tab_is_cut_at_its_widest_and_shrinks_to_its_narrowest(ui_page):

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `ci.yml`'s `browser-other` job is named by its package, system and engine alone, so
+  a leg's added matrix values stay out of its name. Its ui WebKit leg runs two workers
+  and lists its slowest tests; `test_workflows.py` holds both.
 - The workflows' jobs that turn on line-ending conversion before their checkout first point
   `GIT_CONFIG_GLOBAL` at a file in the job's temp folder, so the setting stays in the job
   and never reaches a self-hosted runner user's own git config. A workflows test row

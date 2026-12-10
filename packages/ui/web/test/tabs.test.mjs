@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  CLOSE_EVENT, MOVE_KEYS, SELECT_EVENT, TAB_ATTRIBUTES, TAB_FLAG_ATTRIBUTES, TAB_OBSERVED_ATTRIBUTES,
+  CLOSE_EVENT, EDGE_SLACK_PX, MOVE_KEYS, SELECT_EVENT, TAB_ATTRIBUTES, TAB_FLAG_ATTRIBUTES, TAB_OBSERVED_ATTRIBUTES,
   TAB_TEXT_ATTRIBUTES,
-  afterClose, closeName, gapBefore, isCloseKey, isSelectKey, moveTo, scrollToShow, stopIndex,
+  afterClose, closeName, fadedEdges, gapBefore, isCloseKey, isSelectKey, moveTo, scrollToShow, stopIndex,
 } from "../src/tabs-model.ts";
 
 const key = (name, extra = {}) => ({ key: name, ...extra });
@@ -100,4 +100,22 @@ test("the strip scrolls as little as it can to show a tab whole", () => {
   assert.equal(scrollToShow(0, 300, 200, 400), 200);
   // Never before the content's start.
   assert.equal(scrollToShow(100, 300, -5, 50), 0);
+});
+
+test("an edge fades only with more than its slack of tabs out of sight past it", () => {
+  // WebKit's whole-pixel readings with the last tab scrolled flush to the end: 791 + 230
+  // falls 1 short of 1022 by rounding alone, so the end edge doesn't fade.
+  assert.deepEqual(fadedEdges(791, 230, 1022), { before: true, after: false });
+  // The same strip with the last tab 3 px out of sight: it fades.
+  assert.deepEqual(fadedEdges(788, 230, 1021), { before: true, after: true });
+  // Unscrolled, and so short a scroll that rounding could make it: no start fade.
+  assert.deepEqual(fadedEdges(0, 230, 1022), { before: false, after: true });
+  assert.deepEqual(fadedEdges(1, 230, 1022), { before: false, after: true });
+  // Scrolled 3 px: the start edge fades.
+  assert.deepEqual(fadedEdges(3, 230, 1022), { before: true, after: true });
+  // Fractional readings, as Chromium gives its scroll position, at the end.
+  assert.deepEqual(fadedEdges(791.25, 230, 1022), { before: true, after: false });
+  // Content that fits: neither edge.
+  assert.deepEqual(fadedEdges(0, 230, 230), { before: false, after: false });
+  assert.equal(EDGE_SLACK_PX, 2);
 });
