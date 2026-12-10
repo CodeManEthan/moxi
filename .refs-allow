@@ -56,6 +56,7 @@ packages/turns/src/moxi_turns/claude_endpoint.py	AgentStatus	Claude Code's type 
 packages/turns/src/moxi_turns/codex.py	multi_agent_v2	the name of a Codex feature that spawns subagents
 packages/turns/src/moxi_turns/codex_protocol.py	CollabAgentStatus	Codex's app-server type for a collab agent's status
 packages/turns/src/moxi_turns/codex_protocol.py	multi_agent_v2	the name of a Codex feature that spawns subagents
+packages/turns/src/moxi_turns/tool_list.py	models.generateImages	a function Pi's codemode gives a script, which makes an image model call
 packages/turns/tests/test_codex_tool_hooks.py	matches_matcher	the Codex function that reads a hook's tool matcher
 packages/turns/tests/test_tool_list.py	normalizePath	the function of Pi's that places a path it is given
 packages/ui/src/moxi_ui/gateway/endpoint.py	sun_path	the path field of the system's Unix socket address struct

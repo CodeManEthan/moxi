@@ -6,7 +6,9 @@ each entry to each harness's calls.
 - `read`: read a file's text;
 - `search`: find files by name, or lines by their text;
 - `edit`: write or change a file inside the session's starting folder;
-- `command:<words>`: run a command that starts with these words, word for word.
+- `command:<words>`: run a command that starts with these words, word for word;
+- `codemode`: run a script that calls the other tools, on a harness that has such a tool
+  (Pi's `codemode`).
 
 Every list also admits the harness's bookkeeping call, which touches nothing outside the
 session. `read-only` is the list `["read", "search"]` (`READ_ONLY`). An entry outside the
@@ -22,19 +24,23 @@ shell-part entry admits through the shell part.
 | `search` | `Grep`, `Glob`; the shell part | the shell part | `grep`, `find`, `ls` |
 | `edit` | `Write`, `Edit`, `NotebookEdit`, every path inside the folder | `apply_patch`, every path inside the folder | `write`, `edit`, every path inside the folder |
 | `command:<words>` | the shell part | the shell part | the shell part (`bash`) |
-| every list | `TodoWrite` | `update_plan` | `codemode`, `tool_search` |
+| `codemode` | none | none | `codemode` |
+| every list | `TodoWrite` | `update_plan` | `tool_search` |
 
 On Pi, `read` and `search` admit Pi's own reading tools and no shell call
 (`Column.shell_reads` false): its shell, `bash`, is reached only by a command entry. Pi's
 `powershell` is in no column, so no list admits it. Every list admits `tool_search`, which
-touches no file, and `codemode`, whose script reaches only what the list admits: each call
-the script makes comes to the guard as its own call, under the tool's own name, and is
-judged as the model's would be.
+touches no file. Only a list that names `codemode` admits `codemode`, whose script reaches
+only the tools the list admits: each call the script makes comes to the guard as its own
+call, under the tool's own name, and is judged as the model's would be. Its script can
+also call Pi's `models.classify()` and `models.generateImages()`, which are model calls,
+not tool calls, so no guard sees them.
 
 Codex's column is written and not live (`Column.live` false): a list on Codex is refused
 `not-yet` (`list_problems`). An entry the map can't express on a harness is refused
 `tool-list-unmapped`: a shell-part entry where the harness has no shell turns can read
-(`Column.shell` None), and `edit` where the column names no edit tool.
+(`Column.shell` None), `edit` where the column names no edit tool, and `codemode` where
+it names no `codemode` tool.
 
 **The shell part** (`shell_admits`), the same on every harness. A shell call is admitted
 when its text reads whole as a plain pipeline (`plain_pipeline`: every character prints,
@@ -92,7 +98,7 @@ GUARD_ID = "turns.tool-list"
 #: guard.
 STAND_IN = "tool_list"
 #: The entry kinds of the form, beside `command:<words>`.
-KINDS = ("read", "search", "edit")
+KINDS = ("read", "search", "edit", "codemode")
 #: The prefix of a command entry.
 COMMAND_PREFIX = "command:"
 #: `read-only`, as a list.
@@ -128,8 +134,8 @@ _REPORT_COMMAND_RE = re.compile(
 class Column:
     """One harness's column of the map.
 
-    `tools` maps `read`, `search` and `edit` to the tools each admits by name, and
-    `always` to the bookkeeping tools every list admits. `shell` is the tool name of the
+    `tools` maps `read`, `search`, `edit` and `codemode` to the tools each admits by name,
+    and `always` to the bookkeeping tools every list admits. `shell` is the tool name of the
     shell call the shell part reads, None where the harness has no shell turns can read.
     `live` is false for a column written and not yet proven, whose lists are refused
     `not-yet`. `shell_reads` is whether `read` and `search` admit shell calls through the
@@ -168,6 +174,8 @@ class Column:
                                       f"{self.harness} has none here"))
             elif kind == "edit" and not self.named("edit"):
                 out.append((UNMAPPED, f"{self.harness} has no edit call turns maps"))
+            elif kind == "codemode" and not self.named("codemode"):
+                out.append((UNMAPPED, f"{self.harness} has no codemode tool turns maps"))
         return out
 
     def stamp(self, entries: Iterable[str], start_dir: str | os.PathLike | None) -> str:
@@ -221,8 +229,8 @@ def tool_map(harness: str, *, env: Mapping[str, str] | None = None) -> Column | 
                                 "always": ("update_plan",)}, shell="Bash", live=False)
     if harness == "pi":
         return Column("pi", {"read": ("read",), "search": ("grep", "find", "ls"),
-                             "edit": ("write", "edit"),
-                             "always": ("codemode", "tool_search")},
+                             "edit": ("write", "edit"), "codemode": ("codemode",),
+                             "always": ("tool_search",)},
                       shell="bash", shell_reads=False)
     return None
 
@@ -230,7 +238,8 @@ def tool_map(harness: str, *, env: Mapping[str, str] | None = None) -> Column | 
 # -- the form ----------------------------------------------------------------------------
 
 def entry_kind(entry: object) -> str | None:
-    """`read`, `search`, `edit` or `command` for an entry of the form, else None."""
+    """`read`, `search`, `edit`, `codemode` or `command` for an entry of the form, else
+    None."""
     if not isinstance(entry, str):
         return None
     if entry in KINDS:
@@ -580,7 +589,7 @@ def admits(call, the_stamp: Stamp, column: Column) -> bool:
     if tool in column.named("always"):
         return True
     kinds = {entry_kind(e) for e in entries}
-    for kind in ("read", "search"):
+    for kind in ("read", "search", "codemode"):
         if kind in kinds and tool in column.named(kind):
             return True
     if "edit" in kinds and tool in column.named("edit"):

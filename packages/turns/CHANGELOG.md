@@ -9,8 +9,9 @@
   every Pi call, so each call a `codemode` script makes is judged and counted as its own.
   `touched_files` reads Pi's `write` and `edit`. `tool_map("pi")` is live: `read` admits
   `read`, `search` `grep`, `find` and `ls`, `edit` `write` and `edit` inside the starting
-  folder with each path read as Pi reads it, every list `codemode` and `tool_search`, and
-  only a command entry reaches Pi's `bash`. `run_limit_covers("pi")` is true and the run
+  folder with each path read as Pi reads it, every list `tool_search`, a new `codemode`
+  entry Pi's `codemode` (whose scripts can also make model calls no guard sees), and only
+  a command entry reaches Pi's `bash`. `run_limit_covers("pi")` is true and the run
   limit marks Pi sessions. `/api/shells` takes `harness=pi` (it answers no shells), and
   the page names Pi among the sessions started by hand that don't show.
 - Pi becomes a harness turns drives.

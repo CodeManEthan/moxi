@@ -322,23 +322,31 @@ def test_pi_maps_every_entry_and_its_column_is_live():
     assert column.named("read") == ("read",)
     assert column.named("search") == ("grep", "find", "ls")
     assert column.named("edit") == ("write", "edit")
-    assert column.named("always") == ("codemode", "tool_search")
-    assert tl.list_problems(LISTED + ["edit", REPORT], "pi") == []
+    assert column.named("codemode") == ("codemode",)
+    assert column.named("always") == ("tool_search",)
+    assert tl.list_problems(LISTED + ["edit", REPORT, "codemode"], "pi") == []
+
+
+def test_a_list_that_names_codemode_is_refused_where_no_codemode_tool_is_mapped():
+    assert tl.entry_problem("codemode") is None
+    assert tl.list_problems(["read", "codemode"], "claude") == [
+        (tl.UNMAPPED, "claude has no codemode tool turns maps")]
+    assert tl.tool_map("claude").named("codemode") == ()
 
 
 def test_pis_flags_name_its_own_tools_and_bash_only_for_a_command():
     column = tl.tool_map("pi")
-    assert column.allowed_tools(tl.READ_ONLY) == (
-        "codemode", "tool_search", "read", "grep", "find", "ls")
+    assert column.allowed_tools(tl.READ_ONLY) == ("tool_search", "read", "grep", "find", "ls")
     assert column.allowed_tools([*tl.READ_ONLY, REPORT]) == (
-        "codemode", "tool_search", "read", "grep", "find", "ls", "bash")
-    assert column.allowed_tools(["edit"]) == ("codemode", "tool_search", "write", "edit")
+        "tool_search", "read", "grep", "find", "ls", "bash")
+    assert column.allowed_tools(["edit"]) == ("tool_search", "write", "edit")
+    assert column.allowed_tools(["read", "codemode"]) == ("tool_search", "read", "codemode")
 
 
 def test_a_stamped_pi_session_admits_its_readers_under_read_only():
-    for tool in ("read", "grep", "find", "ls", "codemode", "tool_search"):
+    for tool in ("read", "grep", "find", "ls", "tool_search"):
         assert denied(pi(tool, {"path": "a"})) is None, tool
-    for tool in ("write", "edit", "powershell", "mcp__srv__tool"):
+    for tool in ("write", "edit", "codemode", "powershell", "mcp__srv__tool"):
         assert denied(pi(tool, {"path": "a"})) == f"not in this session's tool list: {tool}"
     # read and search reach no shell on Pi: its own tools do their work.
     refused = denied(pi("bash", {"command": "cat notes.md"}))
@@ -357,10 +365,13 @@ def test_pis_shell_is_reached_by_a_command_entry_only():
                      entries=entries)) == "not in this session's tool list: powershell"
 
 
-def test_every_list_admits_codemode_and_holds_its_nested_calls_to_the_list():
+def test_only_a_list_that_names_codemode_admits_it_and_its_nested_calls_keep_to_it():
     script = {"code": "await write({path: '/x', content: 'y'})"}
+    # A script can make model calls no guard sees, so codemode is never admitted unasked.
     for entries in (tl.READ_ONLY, ["edit"], [REPORT]):
-        assert denied(pi("codemode", script, entries=entries)) is None, entries
+        assert denied(pi("codemode", script, entries=entries)) == \
+            "not in this session's tool list: codemode", entries
+        assert denied(pi("codemode", script, entries=[*entries, "codemode"])) is None, entries
     # Each call the script makes is judged as the model's own would be.
     nested = {"tool_use_id": "call_1/1"}
     assert denied(pi("write", {"path": "a", "content": "x"}, **nested)) is not None
@@ -379,7 +390,7 @@ def test_the_guard_runner_judges_a_stamped_pi_sessions_calls(tmp_path):
         [entry] = runner.reload()
         assert entry["id"] == tl.GUARD_ID and entry["calls"] == ["*"]
         for tool, admitted in (("read", True), ("grep", True), ("find", True),
-                               ("ls", True), ("codemode", True), ("write", False)):
+                               ("ls", True), ("codemode", False), ("write", False)):
             the_call = ToolCall(harness="pi", session_id="s1", agent_id=None, tool=tool,
                                 input={"path": "a", "content": "x"}, env=env)
             got = runner.ask(the_call, [tl.GUARD_ID])

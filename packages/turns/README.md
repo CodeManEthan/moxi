@@ -169,17 +169,21 @@ example `moxi config set turns guards.removal true`:
 
 - **The tool-list guard** (`turns.tool-list`, no switch): on only in a session whose
   launch stamped a tool list in `MOXI_TURNS_TOOLS`, such as a launcher preset with
-  `tool_limit`. A tool list is written once, in one form: `read`, `search`, `edit` and
-  `command:<words>`. turns keeps the map from each entry to each harness's calls
-  (`moxi_turns.tool_map`): on Claude Code `read` admits `Read`, `search` `Grep` and
-  `Glob`, `edit` `Write`, `Edit` and `NotebookEdit` inside the session's starting folder,
-  and every list `TodoWrite`. On Pi `read` admits `read`, `search` `grep`, `find` and
-  `ls`, `edit` `write` and `edit` inside the starting folder (each path read as Pi reads
-  it: one leading `@` dropped, a `file://` URL as Node reads it, `~` as Pi's home), and every
-  list `codemode` and `tool_search`. A `codemode` script reaches only what the list
-  admits, since each call it makes is judged as its own call. Pi's `read` and `search`
-  reach no shell: its `bash` is admitted only by a command entry, and its `powershell` by
-  none. A shell call is admitted only when it reads whole as a
+  `tool_limit`. A tool list is written once, in one form: `read`, `search`, `edit`,
+  `command:<words>` and, where the harness has a script tool, `codemode`. turns keeps the
+  map from each entry to each harness's calls (`moxi_turns.tool_map`): on Claude Code
+  `read` admits `Read`, `search` `Grep` and `Glob`, `edit` `Write`, `Edit` and
+  `NotebookEdit` inside the session's starting folder, and every list `TodoWrite`. On Pi
+  `read` admits `read`, `search` `grep`, `find` and `ls`, `edit` `write` and `edit` inside
+  the starting folder (each path read as Pi reads it: one leading `@` dropped, a `file://`
+  URL as Node reads it, `~` as Pi's home), and every list `tool_search`. Only a list that
+  names `codemode` admits Pi's `codemode`. Its script reaches only the tools the list
+  admits, since each call it makes is judged as its own call, but a list that names
+  `codemode` also lets its scripts call `models.classify()` and `models.generateImages()`,
+  model calls that no guard sees and no list can refuse. A list that names `codemode` is
+  refused on a harness with no such tool. Pi's `read` and `search` reach no shell: its
+  `bash` is admitted only by a command entry, and its `powershell` by none. A shell call is
+  admitted only when it reads whole as a
   plain pipeline (no redirection, substitution, chaining, comment or background, only
   `|`) whose every command an entry admits: `read` admits `cat`, `head`, `tail`, `wc` and
   `cut`, `search` admits `grep` and `ls`, and `command:<words>` a command starting with
