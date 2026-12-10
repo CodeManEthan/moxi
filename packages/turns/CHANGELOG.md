@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Where the system lacks a signal Claude's endpoint ignores (Windows has no `SIGHUP`),
+  `moxi-turns-endpoint` skips it, so on Windows it ends at its start with its `failed`
+  line naming `mod.sock` and exit 2, in place of a traceback the runner never reads.
 - Pi becomes a harness turns drives, experimental until a real Pi run confirms it.
   `moxi-turns-endpoint --harness pi` (with `--headless` for a session nobody attends)
   runs Pi's endpoint half, which speaks the Claude runner's leg (version 6, unchanged)
