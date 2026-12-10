@@ -484,21 +484,21 @@ def test_windows_home_is_home_else_the_profile(windows_rules):
 @pytest.mark.parametrize("tool", ["read", "grep", "find", "ls"])
 def test_a_pi_path_tools_tilde_is_the_profile_on_windows_even_with_home_apart(pi_windows,
                                                                               tool):
-    apart = {"HOME": "C:\\elsewhere", "USERPROFILE": WIN_HOME}
+    apart = dict(HOME="C:\\elsewhere", USERPROFILE=WIN_HOME)
     for given in ("~\\.claude\\projects\\-p\\a.jsonl", "~/.claude/projects/-p/a.jsonl",
                   "@~/.claude/projects/-p/a.jsonl"):
         assert win_refused(tool, {"path": given}, harness="pi", env=apart), given
     # HOME alone is not where Pi looks on Windows.
     assert not win_refused(tool, {"path": "~/.claude/projects/-p/a.jsonl"}, harness="pi",
-                           env={"HOME": WIN_HOME, "USERPROFILE": "C:\\elsewhere"})
+                           env=dict(HOME=WIN_HOME, USERPROFILE="C:\\elsewhere"))
 
 
 def test_a_claude_read_and_a_pi_shell_word_still_follow_home_on_windows(pi_windows):
-    apart = {"HOME": "C:\\elsewhere", "USERPROFILE": WIN_HOME}
+    apart = dict(HOME="C:\\elsewhere", USERPROFILE=WIN_HOME)
     tilde = "~/.claude/projects/-p/a.jsonl"
     assert not win_refused("Read", {"file_path": tilde}, env=apart)
     assert not win_refused("bash", {"command": f"cat {tilde}"}, harness="pi", env=apart)
-    home_is_profile = {"HOME": WIN_HOME, "USERPROFILE": "C:\\elsewhere"}
+    home_is_profile = dict(HOME=WIN_HOME, USERPROFILE="C:\\elsewhere")
     assert win_refused("Read", {"file_path": tilde}, env=home_is_profile)
     assert win_refused("bash", {"command": f"cat {tilde}"}, harness="pi",
                        env=home_is_profile)
@@ -515,9 +515,9 @@ def test_a_pi_path_tools_tilde_follows_home_on_posix(home, monkeypatch):
             harness="pi", session_id=SESSION, agent_id=None, tool="read", tool_use_id="t1",
             input={"path": tilde}, cwd="/work/project", env=env), roots=roots, archives=())
 
-    got = decided({"HOME": str(home), "USERPROFILE": str(elsewhere)})
+    got = decided(dict(HOME=str(home), USERPROFILE=str(elsewhere)))
     assert got is not None and transcript(home) in got
-    assert decided({"HOME": str(elsewhere), "USERPROFILE": str(home)}) is None
+    assert decided(dict(HOME=str(elsewhere), USERPROFILE=str(home))) is None
 
 
 def test_a_windows_archive_dir_is_compared_as_written_without_regard_to_case(
