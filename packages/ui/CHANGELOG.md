@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A page opened while the machine was busy no longer stays on "No module named ui". When
+  the shell's first read of the modules ran past its 10 s limit, the page drew an empty
+  list, and the shell read the modules again only when a later request asked for them,
+  which a page showing that message never sends. A failed read now runs again when its
+  wait is over, after 2 s and then twice as long each time, with no request needed; at
+  the longest wait, 60 s, it still waits for a request as before.
 - A tab no longer says this browser is signed out after another tab has signed it in
   again. A refusal that answered a key another sign-in had replaced since was sent, from
   the push stream or from a page's read, showed the signed-out notice, and it stayed. The
