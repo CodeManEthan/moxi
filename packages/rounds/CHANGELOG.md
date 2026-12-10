@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tests: the stage-build row that removes a build's `.git` clears each read-only bit
+  git leaves on its object files before the removal, so it runs on Windows.
 - A queue project may set `check_by = "cloud"`, with an optional `cloud_check` table
   (`branch`, `wait_s`, `remote`). `moxi rounds check` then runs nothing here: it records
   a new `check.requested` (tip, merge-base, branch) and exits 1 while pending, and once a
@@ -67,6 +69,10 @@
   `SystemError` there now costs only the field it fails on, or skips the process when
   its user or name fails, as `AccessDenied` and `NoSuchProcess` do. Before, one process
   ending mid-read crashed the gate.
+- A sample of a run's memory gives no reading when none of the run's processes yields
+  one (each gone, unreadable, or read as ended right after its read), as when its first
+  process is gone. Before, such a sample read 0 MiB, which happened on Windows when the
+  run's processes ended between the first process's check and their reads.
 - The read API offers interface 4, which adds `check_due(name, stage)`: whether a
   stage's check is due to be run now, or the first reason it isn't (`build-ended`,
   `check-passed-at-tip`, `check-failed-at-tip`, `check-not-ready`, `check-in-line`,

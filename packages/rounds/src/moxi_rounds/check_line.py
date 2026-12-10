@@ -770,11 +770,23 @@ def _members(first: proc.ProcId):
         return None
 
 
-def _process_bytes(one, measure: str) -> int:
-    """One process's memory in `measure`, in bytes."""
-    if measure == PSS:
-        return one.memory_full_info().pss
-    return one.memory_info().rss
+def _process_bytes(one, measure: str) -> int | None:
+    """One process's memory in `measure`, in bytes; None when it reads as ended right
+    after its read (gone, or a zombie), so the figure read is no process's. A
+    `psutil.Error` of the read itself passes through. On Windows, where psutil reports
+    no zombie and its `status()` reads the whole system's process list, only
+    `is_running()` is asked."""
+    import psutil
+
+    found = one.memory_full_info().pss if measure == PSS else one.memory_info().rss
+    try:
+        if one.is_running() and (psutil.WINDOWS or one.status() != psutil.STATUS_ZOMBIE):
+            return found
+    except psutil.AccessDenied:
+        return found
+    except psutil.Error:
+        pass
+    return None
 
 
 def _refused_name(one) -> str:
@@ -789,26 +801,31 @@ def _refused_name(one) -> str:
 def tree_mib(first: proc.ProcId) -> Reading | None:
     """The memory of a run: its first process, `first`, and every descendant, summed
     in the system's measure (`system_measure`: psutil's `pss`, else its `rss`). None when that process
-    is gone or its pid now names another. A process that ends while it is read is left
-    out; one that refuses its PSS read (`psutil.AccessDenied`) makes the reading give
-    no figure, since its RSS in its place would mix two measures and leaving it out
-    would read low."""
+    is gone or its pid now names another, and when no process of the run yields a
+    reading (each gone, unreadable, or read as ended), whatever `proc.alive` answered.
+    A process that ends while it is read is left out; one that refuses its PSS read
+    (`psutil.AccessDenied`) makes the reading give no figure, since its RSS in its place
+    would mix two measures and leaving it out would read low."""
     import psutil
 
     members = _members(first)
     if members is None:
         return None
     measure = system_measure()
-    total = 0
+    total = read = 0
     for one in members:
         try:
-            total += _process_bytes(one, measure)
+            found = _process_bytes(one, measure)
         except psutil.AccessDenied:
             if measure == PSS:
                 return Reading(None, measure, _refused_name(one))
+            continue
         except psutil.Error:
             continue
-    return Reading(total // (1024 * 1024), measure)
+        if found is not None:
+            total += found
+            read += 1
+    return Reading(total // (1024 * 1024), measure) if read else None
 
 
 def _resolved(path: str) -> str:
@@ -828,7 +845,8 @@ def tree_parts(first: proc.ProcId, names: Iterable[str], template: str,
     filled) holds its working directory, the deepest where two do; else its parent's
     part; else the run's own, `""`. A process whose working directory can't be read is
     placed by its parent. None when the first process is gone or its pid now names
-    another."""
+    another, and when no process of the run yields a reading, as for `tree_mib`; a
+    process that yields none has no part."""
     import psutil
 
     members = _members(first)
@@ -850,16 +868,21 @@ def tree_parts(first: proc.ProcId, names: Iterable[str], template: str,
                   ) if root is not None else []
     parents: dict[int, int | None] = {}
     own: dict[int, str | None] = {}
-    total = 0
+    total = read = 0
     for one in members:
         try:
-            total += _process_bytes(one, measure)
+            found = _process_bytes(one, measure)
         except psutil.AccessDenied:
             if measure != PSS:
                 continue
             refused = refused or _refused_name(one)
         except psutil.Error:
             continue
+        else:
+            if found is None:
+                continue
+            total += found
+            read += 1
         try:
             parents[one.pid] = one.ppid()
         except psutil.Error:
@@ -886,6 +909,8 @@ def tree_parts(first: proc.ProcId, names: Iterable[str], template: str,
         part(pid)
     if refused is not None:
         return Reading(None, measure, refused), parts
+    if not read:
+        return None
     return Reading(total // (1024 * 1024), measure), parts
 
 
