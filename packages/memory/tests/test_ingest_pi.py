@@ -52,7 +52,7 @@ def texts():
     return sorted(r[-1] for r in index_rows())
 
 
-def test_a_walk_indexes_a_pi_session_under_pi_with_its_working_folder(tmp_path):
+def test_a_walk_indexes_a_pi_session_under_pi_with_its_cwd(tmp_path):
     project = tmp_path / "proj"
     s = pi(cwd=str(project))
     s.user("how do the pi widgets render")
