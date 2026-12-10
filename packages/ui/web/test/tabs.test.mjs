@@ -100,6 +100,13 @@ test("the strip scrolls as little as it can to show a tab whole", () => {
   assert.equal(scrollToShow(0, 300, 200, 400), 200);
   // Never before the content's start.
   assert.equal(scrollToShow(100, 300, -5, 50), 0);
+  // A new position is a whole pixel rounded away from the tab, as WebKit drops a fraction:
+  // the last tab's end at 1211.64 in a 420 px view scrolls to 792, not 791.64 (kept as 791).
+  assert.equal(scrollToShow(0, 420, 1135.75, 75.890625), 792);
+  // Its start at 40.75 scrolls to 40.
+  assert.equal(scrollToShow(100, 300, 40.75, 80), 40);
+  // Already whole in a view of fractional width: the scroll stays.
+  assert.equal(scrollToShow(791, 230.39, 944.75, 75.890625), 791);
 });
 
 test("an edge fades only with more than its slack of tabs out of sight past it", () => {

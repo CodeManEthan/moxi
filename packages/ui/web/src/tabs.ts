@@ -364,7 +364,7 @@ export function defineTabs(): void {
       const box = tab.getBoundingClientRect();
       if (view.width === 0 || box.width === 0) return;
       const start = box.left - view.left + scroll.scrollLeft;
-      scroll.scrollLeft = scrollToShow(scroll.scrollLeft, scroll.clientWidth, start, box.width);
+      scroll.scrollLeft = scrollToShow(scroll.scrollLeft, view.width, start, box.width);
     }
 
     #sendClose(tab: HTMLElement, index: number): void {

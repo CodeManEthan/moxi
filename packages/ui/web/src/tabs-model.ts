@@ -97,11 +97,16 @@ export function closeName(name: string): string {
  * little as it can: `scroll` as it is when the tab already shows, else so that the tab's
  * near edge meets the view's edge. A tab wider than the view shows from its start. Every
  * length is in the same units, the tab's `start` measured from the scrolled content's start.
+ *
+ * A new position is a whole pixel, rounded away from the tab: down to show its start, up to
+ * show its end. WebKit keeps a scroll position in whole pixels and drops a fraction it is
+ * given, so `end - view` of 791.64 would scroll to 791 and leave the tab's last 0.64 px out
+ * of sight.
  */
 export function scrollToShow(scroll: number, view: number, start: number, width: number): number {
   const end = start + width;
-  if (start < scroll || width > view) return Math.max(0, start);
-  if (end > scroll + view) return Math.max(0, end - view);
+  if (start < scroll || width > view) return Math.max(0, Math.floor(start));
+  if (end > scroll + view) return Math.max(0, Math.ceil(end - view));
   return scroll;
 }
 
