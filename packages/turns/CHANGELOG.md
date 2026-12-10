@@ -23,6 +23,15 @@
   its contribution goes in. A Pi launch writes nothing.
 - `moxi_turns.mcp_server_names(harness, cwd=, env=)` answers each MCP server name a launch
   of that harness registers through the launch additions, with the module that adds it.
+- turns' Pi extension registers the servers `MOXI_TURNS_PI_MCP` names with Pi as it loads,
+  as `direct` servers whose tools reach the model whatever the tool list, each token's
+  header a `${VARIABLE}` reference Pi expands; a server whose variable is missing, whose
+  entry is malformed or whose registration Pi refuses is left out with one notice. A line
+  a guard adds to a `codemode` script's call (the run limit's warning, a judge's allow
+  line) now also reaches the `codemode` call's own result, once, so the model reads it.
+  `mcp_server_names` also answers each module that adds to launches under its own name in
+  any environment, and `MOXI_TURNS_PI_MCP` is a per-launch stamp a launcher scrubs from
+  what it inherits.
 - Pi becomes a harness turns drives, experimental until a real Pi run confirms it.
 - turns' guards cover Pi. `moxi_turns.guards.HARNESSES` lists `pi`, so a guard may name
   Pi's tools in `calls.pi` (Pi has no ask step, so an ask-step guard naming a Pi pattern

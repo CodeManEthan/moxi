@@ -11,15 +11,15 @@ venv inside a temp HOME of its own:
   run here;
 - `moxi install comms` from a venv holding only the core: it exits 0, and turns' setup,
   run because the install brought turns in, prints a skip line for each harness that
-  isn't here (Claude Code, Codex, OpenCode) and makes no Codex or OpenCode folder;
-  `moxi doctor turns` then shows no `fail`, and its Codex hook and OpenCode plugin rows
-  read `off`;
+  isn't here (Claude Code, Codex, OpenCode, Pi) and makes no Codex, OpenCode or Pi
+  folder; `moxi doctor turns` then shows no `fail`, and its Codex hook, OpenCode plugin
+  and Pi placed extension rows read `off`;
 - `moxi install notes` the same way: it exits 0, and `moxi doctor notes` shows no `fail`.
 
 Each case runs with an environment built from nothing: HOME and every XDG root in the
 temp home, and a PATH of the venv, a stand-in `systemctl` that records any call, `uv`
-and the system's own folders. The test checks that PATH finds no `claude`, `codex` or
-`opencode`. The runtime
+and the system's own folders. The test checks that PATH finds no `claude`, `codex`,
+`opencode` or `pi`. The runtime
 dir holds no `systemd/private`, so the core finds no supervisor and writes no unit, and
 no D-Bus address is set. The test asserts the stand-in `systemctl` was never called.
 uv inside an install gets the run's own uv cache and folders and the suite's Python (the
@@ -96,6 +96,7 @@ pytestmark = [pytest.mark.build,
                                   "packages/turns/src/moxi_turns/codex_user.py",
                                   "packages/turns/src/moxi_turns/harness_setup.py",
                                   "packages/turns/src/moxi_turns/opencode_plugin.py",
+                                  "packages/turns/src/moxi_turns/pi_setup.py",
                                   "packages/notes/src/moxi_notes/doctor.py",
                                   "packages/notes/src/moxi_notes/setup.py",
                                   "packages/turns/tests/test_install_without_claude.py"),
@@ -112,11 +113,13 @@ exit 1
 #: The line turns' setup prints when it skips its Claude Code step.
 SKIPPED = ("turns: Claude Code not found; skipped its plugin. Run moxi install turns "
            "again after installing it.")
-#: The lines it prints when it skips its Codex and OpenCode steps.
+#: The lines it prints when it skips its Codex, OpenCode and Pi steps.
 SKIPPED_CODEX = ("turns: Codex is not installed; skipped its guards hook. Run moxi install "
                  "turns again once Codex is installed to place it.")
 SKIPPED_OPENCODE = ("turns: OpenCode is not installed; skipped its guards plugin. Run moxi "
                     "install turns again once OpenCode is installed to place it.")
+SKIPPED_PI = ("turns: Pi is not installed; skipped its extension. Run moxi install turns "
+              "again once Pi is installed to place it.")
 
 
 @pytest.fixture
@@ -170,7 +173,7 @@ class Box:
                                             "UV_PYTHON_DOWNLOADS") if key in uv_env},
         }
         (self.home / "tmp").mkdir()
-        for harness in ("claude", "codex", "opencode"):
+        for harness in ("claude", "codex", "opencode", "pi"):
             assert shutil.which(harness, path=self.env["PATH"]) is None, \
                 f"the system's own folders hold a {harness}, so the case can't run without it"
         assert not (runtime / "systemd" / "private").exists()
@@ -257,14 +260,17 @@ def test_installing_comms_without_claude_code_succeeds(box):
     assert done.returncode == 0, done.stdout
     assert SKIPPED in done.stdout, done.stdout
     assert SKIPPED_CODEX in done.stdout and SKIPPED_OPENCODE in done.stdout, done.stdout
+    assert SKIPPED_PI in done.stdout, done.stdout
     assert "setup failed" not in done.stdout, done.stdout
     assert not (b.home / ".codex").exists()
     assert not (b.home / ".config" / "opencode").exists()
+    assert not (b.home / ".pi").exists()
     turns = b.doctor("turns")
     assert not failing(turns)
     states = {r["name"]: r["state"] for r in turns}
     assert (states["claude code"], states["claude placed copy"]) == ("off", "off")
     assert (states["Codex hook"], states["OpenCode plugin"]) == ("off", "off")
+    assert states["Pi placed extension"] == "off"
 
 
 def test_installing_notes_without_claude_code_succeeds(box):

@@ -90,7 +90,11 @@ nothing. It matches every tool call against the guard table, a nested call (a co
 script's) included, so turns' guards judge each call a script makes as they judge the
 model's: the removal guard covers Pi's `bash` and `powershell`, and the tool-list and
 run-limit guards every Pi call. Pi has no permission system, so these guards are the only
-fence a Pi session has. When no endpoint answers in time, the extension refuses a shell
+fence a Pi session has. A line a guard adds to a nested call's result (a judge's allow
+line, the run limit's warning) reaches the script and, once, the result of the call the
+model made, after its after-tool text, so the model reads it too; a line that comes after
+that call has given its result is dropped. A refused nested call's reason is that call's
+error in the script. When no endpoint answers in time, the extension refuses a shell
 call the removal guard covers by the record of the last table. With `MOXI_TURNS_PI_COMPACTION=off` in Pi's
 environment it cancels Pi's own threshold and overflow compactions and lets a requested
 one run. Everything it adds to a session is appended at the end: it never edits the
@@ -140,11 +144,19 @@ settings file. The MCP servers other modules add to a launch go into one variabl
 `MOXI_TURNS_PI_MCP`, set only when one goes in: compact JSON with sorted keys,
 `{"<name>": {"url": "<url>", "token_env": "<VARIABLE>"}}`, `token_env` null for a server
 with no token. It names the token's variable, never its value, and nothing is written to
-Pi's `mcp.json`. Pi has no permission system, so a module's Pi tool rules are left out
-with a note while the rest of its contribution goes in. A Pi launch writes nothing
-either. `moxi_turns.mcp_server_names(harness, cwd=..., env=...)` answers which MCP server
-names a launch of that harness registers through these additions, each with the module
-that adds it, asking each module as `moxi doctor` does.
+Pi's `mcp.json`. The extension registers each server with Pi as it loads, as a `direct`
+server, so its tools reach the model like Pi's own whether or not the launch's tool list
+names `codemode`, with the header `Authorization: Bearer ${VARIABLE}`, which Pi expands
+itself. A server whose variable isn't in Pi's environment, whose entry is malformed, or
+whose registration Pi refuses is left out with one notice; a server of the same name in
+Pi's `mcp.json` takes precedence over it. Pi has no permission system, so a module's Pi
+tool rules are left out with a note while the rest of its contribution goes in. A Pi
+launch writes nothing either. `moxi_turns.mcp_server_names(harness, cwd=..., env=...)`
+answers which MCP server names a launch of that harness registers through these
+additions, each with the module that adds it, asking each module as `moxi doctor` does,
+and each module that adds to launches under its own name, whatever the environment: a
+launch keeps a server of that name to that module, so the name is its own even from a
+shell where the module renders no server, or for a module that adds none.
 
 `moxi install turns` also places turns' Pi extension where Pi is installed (`pi` on
 PATH): one folder, `extensions/moxi-turns` in Pi's agent folder (`PI_CODING_AGENT_DIR`,
@@ -244,7 +256,8 @@ example `moxi config set turns guards.removal true`:
   its first line (`state: left`, `state: blocked: <why>` or `state: done`) when the stamp
   names one, else into the report. On Pi a `codemode` call and each call its script
   makes count one each; when a script's call is the one that crosses the warning, the
-  line goes to that call's result, which only the script reads. A refusal at the bound, or a fail-closed one (a stamp
+  line goes to that call's result, which the script reads, and once to the `codemode`
+  call's own result, which the model reads. A refusal at the bound, or a fail-closed one (a stamp
   or turn start that can't be read, or a guard that didn't load once the table came),
   marks the session under turns' state (`run-limit/<harness>/`), which
   `turns.run_limit_reached(harness, session_id)` reads: True, False, or None when it
