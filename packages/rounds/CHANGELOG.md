@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The built-in read of a run's jobs asks GitHub for at most 50 jobs per page and joins
+  every page. A configured `ci.jobs` command still runs as written and prints one JSON
+  array.
 - The doctor treats a lander process that vanishes during its command-line read as no
   lander running, including macOS's error for a process that ends during that read.
 - While the lander hunts a red batch's failing build and one batch runs beside the hunt,

@@ -445,11 +445,13 @@ def _main_ci(monkeypatch, job_names: list[str]) -> list[str]:
     class Fake(tags.Web):
         def fetch(self, url, headers):
             if "/actions/workflows/" in url:
-                body = {"workflow_runs": [{"id": 7, "head_sha": commit, "event": "push",
-                                           "head_branch": CANDIDATE}]}
+                runs = [{"id": 7, "head_sha": commit, "event": "push",
+                         "head_branch": CANDIDATE}]
+                body = {"total_count": len(runs), "workflow_runs": runs}
             elif "/actions/runs/7/jobs" in url:
-                body = {"jobs": [{"name": name, "conclusion": "success",
-                                  "status": "completed"} for name in job_names]}
+                jobs = [{"name": name, "conclusion": "success", "status": "completed"}
+                        for name in job_names]
+                body = {"total_count": len(jobs), "jobs": jobs}
             else:
                 return 404, b""
             return 200, json.dumps(body).encode()
