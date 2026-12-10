@@ -24,7 +24,8 @@
 - `moxi_turns.mcp_server_names(harness, cwd=, env=)` answers each MCP server name a launch
   of that harness registers through the launch additions, with the module that adds it.
 - turns' Pi extension registers the servers `MOXI_TURNS_PI_MCP` names with Pi as it loads,
-  as `direct` servers whose tools reach the model whatever the tool list, each token's
+  as `direct` servers whose tools reach the model like Pi's own, unless a `--tools` list
+  leaves them out (Pi then declares only the tools the list names), each token's
   header a `${VARIABLE}` reference Pi expands; a server whose variable is missing, whose
   entry is malformed or whose registration Pi refuses is left out with one notice. A line
   a guard adds to a `codemode` script's call (the run limit's warning, a judge's allow

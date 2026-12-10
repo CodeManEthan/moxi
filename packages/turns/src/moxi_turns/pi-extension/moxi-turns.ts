@@ -1436,6 +1436,8 @@ export default function moxiTurns(pi: ExtensionAPI): void {
       // Pi gives a refused call no result: nothing is kept for it.
       S.roots.delete(id)
       S.chains.delete(id)
+      S.blocked.delete(id)
+      S.toolNames.delete(id)
     }
     return verdict
   })

@@ -410,6 +410,33 @@ def test_a_nested_results_lines_reach_the_root_calls_result_once_at_every_depth(
     assert [b["call"]["tool"] for b in r.asked(leg.PATH_GUARD)] == ["bash"] * 3
 
 
+def test_a_refused_call_leaves_no_entry_behind(tmp_path, turns_env):
+    # Pi gives a refused call no tool_result, so its entries go where it is refused.
+    r = run(tmp_path, """
+        pi.model = [{ tools: [
+            { name: 'write', input: { path: 'a.txt', content: 'x' } },
+            { name: 'codemode', input: { code: 'x' }, nested: [
+                { name: 'write', n: 1, input: { path: 'b.txt', content: 'x' } },
+                { name: 'read', n: 2, input: { path: 'a.txt' } }] },
+          ] }, { text: 'done' }]
+        await pi.start('startup')
+        await pi.prompt('go')
+        await pi.idle()
+        const s = globalThis[Symbol.for('moxi.turns.pi')]
+        const kept = { blocked: [...s.blocked], toolNames: [...s.toolNames.keys()],
+                       roots: [...s.roots.keys()], chains: [...s.chains.keys()] }
+        await pi.quit()
+        const results = Object.fromEntries(pi.entries.filter(e => e.message.role === 'toolResult')
+          .map(e => [e.message.toolCallId, e.message.content.map(b => b.text)]))
+        return { kept, results }
+    """, plan={"hello": {"guards": [NO_WRITES]}})
+    got = r["result"]
+    assert got["results"]["call-1-write"] == ["blocked: no writes here"]
+    assert got["results"]["call-1-codemode/1"] == ["blocked: no writes here"]
+    assert got["results"]["call-1-codemode/2"] == ["ran read"]
+    assert got["kept"] == {"blocked": [], "toolNames": [], "roots": [], "chains": []}
+
+
 def test_a_nested_line_that_comes_after_its_root_answered_is_dropped(tmp_path, turns_env):
     r = run(tmp_path, """
         pi.model = [

@@ -11,7 +11,8 @@ handlers each copy registers, and runs Pi's flows through them, every handler aw
   and each later message is appended to it. Then the loop: one queued steer taken before
   each model request (Pi's one-at-a-time steering), the request recorded with the
   messages it carries, the model's step played (`tool` calls with their `tool_call` and
-  `tool_result`, nested calls carrying `parentToolCallId`; or `text`), `turn_end`, then
+  `tool_result`, a refused call with none, nested calls carrying `parentToolCallId`; or
+  `text`), `turn_end`, then
   `agent_end` and `agent_before_settle`. A `continue` there writes its entries, emits
   `agent_start` again and runs another request, as Pi 1.9.0's `agent.continue()` does;
   `agent_settled` comes once, after the last run. An abort stops the loop before its
@@ -375,10 +376,13 @@ class FakePi {
     if (!blocked && t.nested) for (const n of t.nested) out.push(...await this.callTool(n, id, index, late))
     const finish = async () => {
       let content = [{ type: 'text', text: blocked ? `blocked: ${blocked.reason}` : `ran ${t.name}` }]
-      const resultEvent = { toolCallId: id, input: t.input ?? {}, content, isError: !!blocked }
-      if (parent) resultEvent.parentToolCallId = parent
-      const changes = await this.emit('tool_result', resultEvent)
-      for (const c of changes) if (c && c.content) content = c.content
+      // As in Pi 1.9.0, a refused call's reason is its result at once, with no tool_result.
+      if (!blocked) {
+        const resultEvent = { toolCallId: id, input: t.input ?? {}, content, isError: false }
+        if (parent) resultEvent.parentToolCallId = parent
+        const changes = await this.emit('tool_result', resultEvent)
+        for (const c of changes) if (c && c.content) content = c.content
+      }
       out.push({ id, parent, blocked: blocked ? blocked.reason : null, content })
       this.writeEntry({ role: 'toolResult', toolCallId: id, content })
     }
