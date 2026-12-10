@@ -26,7 +26,6 @@ from pathlib import Path
 from typing import Any, BinaryIO, NamedTuple
 
 from moxi import harnesses as harness_table
-from moxi import paths as core_paths
 
 from . import claude, codex, grok, pi
 from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE,
@@ -521,17 +520,6 @@ def antigravity_root(env: Mapping[str, str] | None = None) -> Path:
     return Path(_home(env)) / ".gemini" / "antigravity-cli"
 
 
-def _home_placed(value: str, env: Mapping[str, str]) -> Path:
-    """`value` with a leading `~` (`~/`, and `~\\` on Windows) placed under the home `env`
-    names (`moxi.paths.home`), never this process's; any other value taken as given."""
-    if not core_paths._home_relative(value):
-        return Path(value)
-    base = str(core_paths.home(env))
-    if len(value) > 1 and base.endswith(("/", "\\")):
-        base = base[:-1]
-    return Path(base + value[1:])
-
-
 def _pi_settings_dir(agent_dir: Path) -> str | None:
     """The `sessionDir` of `<agent_dir>/settings.json` when it is a non-empty string; None
     for a file that is missing, unreadable, not JSON or not an object, or for any other
@@ -562,12 +550,12 @@ def pi_root(env: Mapping[str, str] | None = None) -> Path:
         env = os.environ
     named = env.get("PI_CODING_AGENT_SESSION_DIR")
     if named:
-        return _home_placed(named, env)
+        return pi.home_placed(named, env)
     agent_dir = harness_table.own_dir(pi.PI, env)
     assert agent_dir is not None  # the core's row ships a default folder
     named = _pi_settings_dir(agent_dir)
     if named is not None:
-        return _home_placed(named, env)
+        return pi.home_placed(named, env)
     return agent_dir / "sessions"
 
 
