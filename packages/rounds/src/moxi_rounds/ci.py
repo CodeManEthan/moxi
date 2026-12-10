@@ -127,7 +127,7 @@ STATUS = ("gh", "run", "list", "--commit", "{tip}", "--json",
           "--limit", "100")
 IDS = ("gh", "workflow", "list", "--all", "--json", "id,path")
 #: The built-in command that lists one run's latest-attempt jobs in pages of at most 50;
-#: `{run}` is its id and `{slug}` the repository gh reads.
+#: `{run}` is its id and `{slug}` the owner and repository gh reads.
 JOBS = ("gh", "api", "--paginate",
         "repos/{slug}/actions/runs/{run}/jobs?filter=latest&per_page=50")
 #: The slug gh fills from the remote of the folder it runs in.
@@ -794,6 +794,22 @@ def picks_in(argv: Sequence[str], log: str) -> dict[str | None, list[str]]:
     return found
 
 
+def gh_api_argv(argv: Sequence[str], slug: str | None = None) -> tuple[str, ...]:
+    """The `gh api` `argv` with its repository filled from `[HOST/]OWNER/REPO`.
+    With a host, pass it as `--hostname` and put only `OWNER/REPO` in the API path;
+    with no `slug`, leave gh's own repository placeholders for its worktree remote."""
+    repo = slug or OWN_SLUG
+    hostname = None
+    if slug is not None:
+        parts = slug.split("/")
+        if len(parts) == 3 and all(parts):
+            hostname, owner, name = parts
+            repo = f"{owner}/{name}"
+    filled = tuple(word.replace("{slug}", repo) for word in argv)
+    if hostname is None:
+        return filled
+    return (*filled[:2], "--hostname", hostname, *filled[2:])
+
 
 def gh_repo(found: Declared) -> tuple[str, ...]:
     """The `--repo` argument the setting's `status`, `ids` or `jobs` command gives gh,
@@ -817,8 +833,8 @@ def run_jobs(found: Declared, run: str, *, values: Mapping[str, str],
         return argv, _jobs(argv, _json(argv, cwd=cwd, timeout_s=found.status_timeout_s))
 
     named = gh_repo(found)
-    slug = named[1] if named else OWN_SLUG
-    argv = tuple(word.replace("{slug}", slug).replace(RUN, run) for word in JOBS)
+    argv = tuple(word.replace(RUN, run)
+                 for word in gh_api_argv(JOBS, named[1] if named else None))
     try:
         pages = parse_job_pages(
             _output(argv, cwd=cwd, timeout_s=found.status_timeout_s).decode(errors="replace"))
@@ -971,6 +987,7 @@ __all__ = [
     "build_why_not",
     "candidate_why_not",
     "declared",
+    "gh_api_argv",
     "gh_repo",
     "ignore_words",
     "matches",

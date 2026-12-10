@@ -60,8 +60,12 @@ def test_the_read_names_the_repository_the_ci_commands_name_or_lets_gh_fill_it()
     assert ci_times.jobs_argv("42") == [
         "gh", "api", "--paginate",
         "repos/{owner}/{repo}/actions/runs/42/jobs?filter=all&per_page=50"]
-    assert ci_times.jobs_argv("42", "o/r")[-1] == (
-        "repos/o/r/actions/runs/42/jobs?filter=all&per_page=50")
+    assert ci_times.jobs_argv("42", "o/r") == [
+        "gh", "api", "--paginate",
+        "repos/o/r/actions/runs/42/jobs?filter=all&per_page=50"]
+    assert ci_times.jobs_argv("42", "ghe.example.com/o/r") == [
+        "gh", "api", "--hostname", "ghe.example.com", "--paginate",
+        "repos/o/r/actions/runs/42/jobs?filter=all&per_page=50"]
 
 
 def test_every_page_gh_prints_is_read():

@@ -8,9 +8,10 @@ cache where it holds them and else from GitHub, and the runs it could not read w
 **The read** (`jobs_argv`, `fetch_jobs`) is `gh api --paginate
 repos/{owner}/{repo}/actions/runs/<id>/jobs?filter=all&per_page=50`, run with no shell
 in the lander's worktree, so gh fills `{owner}/{repo}` from its remote; where the repo's
-`ci` commands name `--repo NAME` (`ci.gh_repo`), that name is used in their place. Each
-read is bounded by `TIMEOUT_S`, `AT_ONCE` run at once, and a read that fails (`ci.ReadFailed`;
-HTTP 502 is seen) writes nothing and is tried at the next read.
+`ci` commands name `--repo [HOST/]OWNER/REPO` (`ci.gh_repo`), that repository is used
+in their place and HOST is passed to gh as `--hostname`. Each read is bounded by
+`TIMEOUT_S`, `AT_ONCE` run at once, and a read that fails (`ci.ReadFailed`; HTTP 502 is
+seen) writes nothing and is tried at the next read.
 
 **An attempt** (`attempts_of`). GitHub lists every job of every attempt of a run, each with
 its `run_attempt`, `created_at`, `started_at` and `completed_at`. A rerun copies each job it
@@ -59,7 +60,7 @@ KEEP_DAYS = 30
 JOBS_ARGV = ("gh", "api", "--paginate",
              "repos/{slug}/actions/runs/{run}/jobs?filter=all&per_page=50")
 #: The slug gh fills from the remote of the folder it runs in.
-OWN_SLUG = "{owner}/{repo}"
+OWN_SLUG = ci.OWN_SLUG
 
 
 @dataclass(frozen=True)
@@ -136,10 +137,10 @@ def attempts_of(run: str, jobs: Sequence[Mapping]) -> list[Attempt]:
 
 
 def jobs_argv(run: str, slug: str | None = None) -> list[str]:
-    """The argv that reads the jobs of `run`; `slug` is `owner/name`, or None for the
-    repository of the folder gh runs in."""
-    return [word.replace("{slug}", slug or OWN_SLUG).replace("{run}", str(run))
-            for word in JOBS_ARGV]
+    """The argv that reads the jobs of `run`; `slug` is `[HOST/]OWNER/REPO`, or None
+    for the repository of the folder gh runs in."""
+    return list(ci.gh_api_argv(
+        tuple(word.replace("{run}", str(run)) for word in JOBS_ARGV), slug))
 
 
 parse_pages = ci.parse_job_pages

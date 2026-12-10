@@ -830,10 +830,16 @@ def default_jobs_read(tmp_path, monkeypatch, pages: str, *, code: int = 0,
     """Run the built-in jobs read against a stand-in for gh."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    endpoint = (f"repos/{slug or ci.OWN_SLUG}/actions/runs/77/jobs?"
+    repo = slug or ci.OWN_SLUG
+    hostname = []
+    if slug is not None and slug.count("/") == 2:
+        host, owner, name = slug.split("/")
+        hostname = ["--hostname", host]
+        repo = f"{owner}/{name}"
+    endpoint = (f"repos/{repo}/actions/runs/77/jobs?"
                 "filter=latest&per_page=50")
     source = ("import sys\n"
-              f"assert sys.argv[1:] == {['api', '--paginate', endpoint]!r}\n"
+              f"assert sys.argv[1:] == {['api', *hostname, '--paginate', endpoint]!r}\n"
               f"sys.stdout.write({pages!r})\n"
               f"sys.stderr.write({said!r})\n"
               f"raise SystemExit({code})\n")
@@ -876,6 +882,19 @@ def test_the_builtin_jobs_read_lets_gh_get_the_repo_from_the_remote(tmp_path,
 
     assert argv[-1] == (
         "repos/{owner}/{repo}/actions/runs/77/jobs?filter=latest&per_page=50")
+    assert jobs == []
+
+
+def test_the_builtin_jobs_read_passes_an_enterprise_hostname_to_gh(tmp_path,
+                                                                   monkeypatch):
+    pages = json.dumps({"total_count": 0, "jobs": []})
+
+    argv, jobs = default_jobs_read(tmp_path, monkeypatch, pages,
+                                  slug="ghe.example.com/owner/name")
+
+    assert argv == (
+        "gh", "api", "--hostname", "ghe.example.com", "--paginate",
+        "repos/owner/name/actions/runs/77/jobs?filter=latest&per_page=50")
     assert jobs == []
 
 
