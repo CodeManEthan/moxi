@@ -122,7 +122,9 @@ def test_a_hook_has_no_source_so_no_git_facts_from_the_manifest(tmp_path):
 
 def test_conversion_losses_are_served_per_harness(monkeypatch, tmp_path):
     source = tmp_path / "rev.md"
-    source.write_text("---\nname: rev\n---\nReview.\n")
+    # Bytes, so the file holds LF endings on every system: the form serves the file's
+    # text as it is on disk, and write_text would write CRLF on Windows.
+    source.write_bytes(b"---\nname: rev\n---\nReview.\n")
     rows = [{"scope": "user", "kind": "agent", "name": "rev", "harness": harness,
              "form": form, "state": "ok", "reason": "", "target": f"/t/{harness}"}
             for harness, form in (("claude", "link"), ("codex", "generated"))]

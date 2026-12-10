@@ -51,6 +51,7 @@ from __future__ import annotations
 import os
 import shutil
 import sys
+import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
@@ -201,14 +202,31 @@ def _refuse_unless_actable(row: Row) -> None:
 
 # --- the core lock ----------------------------------------------------------------------
 
+def _take_core_lock(stack: ExitStack, timeout_s: float) -> None:
+    """The core lock, entered on `stack`, waited for the whole `timeout_s` seconds before
+    `moxi.files.LockTimeout`. A timed lock wait on Windows ends on the system's clock
+    tick (about 15.6 ms), so it can give up a tick early; a wait that ends before the
+    deadline, read on the performance counter, is waited again for the time left."""
+    deadline = time.perf_counter() + timeout_s
+    left = timeout_s
+    while True:
+        try:
+            stack.enter_context(moxi.files.lock(moxi.paths.core_lock(),
+                                                timeout_s=max(left, 0.0), nested=True))
+            return
+        except moxi.files.LockTimeout:
+            left = deadline - time.perf_counter()
+            if left <= 0:
+                raise
+
+
 @contextmanager
 def _locked() -> Iterator[None]:
     """The core lock, waited for `LOCK_TIMEOUT` seconds; then `Busy` (exit 75), with
     nothing written."""
     stack = ExitStack()
     try:
-        stack.enter_context(moxi.files.lock(moxi.paths.core_lock(), timeout_s=LOCK_TIMEOUT,
-                                            nested=True))
+        _take_core_lock(stack, LOCK_TIMEOUT)
     except moxi.files.LockTimeout as exc:
         who = f"pid {exc.holder}" if exc.holder else "another process"
         raise Busy(f"the core lock stayed held by {who} (an install, or another act) "
@@ -225,8 +243,7 @@ def between_acts(timeout_s: float) -> Iterator[None]:
     `Busy`."""
     stack = ExitStack()
     try:
-        stack.enter_context(moxi.files.lock(moxi.paths.core_lock(), timeout_s=timeout_s,
-                                            nested=True))
+        _take_core_lock(stack, timeout_s)
     except moxi.files.LockTimeout as exc:
         who = f"pid {exc.holder}" if exc.holder else "another process"
         raise Busy(f"the rows weren't read: the core lock stayed held by {who} (an "

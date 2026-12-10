@@ -2895,7 +2895,6 @@ def _declare_throughput(verbs) -> None:
 
 def _throughput(args, out) -> int:
     import json
-    from datetime import datetime, timezone
 
     from . import lander, throughput
     from . import settings as own
@@ -2910,7 +2909,7 @@ def _throughput(args, out) -> int:
         raise BadArgument(f"--days {args.days} is not a number of days",
                           "give --days 1 or more")
     days = throughput.DAYS if args.days is None else args.days
-    now = datetime.now(timezone.utc)
+    now = throughput.utc_now()
     err = sys.stderr if args.as_json else out
 
     def reading(count: int) -> None:

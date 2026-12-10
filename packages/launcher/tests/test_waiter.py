@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 from moxi import exit as exits
 from moxi import proc
-from moxi_dev.testing import wait_for
+from moxi_dev.testing import PROC_WAIT_S, wait_for
 
 import launcher_fake_turns as fake_turns
 from moxi_launcher import api, catalog, live, queue, store, targets, waiter
@@ -202,10 +202,26 @@ def bounded_conn(tmp_path, bound):
     return db_conn
 
 
-FAMILY = ("import subprocess, sys, time\n"
+FAMILY = ("import os, subprocess, sys, time\n"
           "kid = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
-          "open(sys.argv[1], 'w').write(str(kid.pid))\n"
+          "open(sys.argv[1] + '.part', 'w').write(str(kid.pid))\n"
+          "os.replace(sys.argv[1] + '.part', sys.argv[1])\n"
           "time.sleep(120)\n")
+
+
+def family_whole(kid_file: Path):
+    """The watch that holds the waiter's first bound check until FAMILY has written its
+    child's pid, or its harness has ended: on Linux a harness's start time reads up to a
+    second early (the boot time is kept in whole seconds), so a 1 s bound can otherwise
+    end it before its child is started."""
+    def watch(row) -> None:
+        if row.pid_started is None:
+            return  # no start time, no bound: the cause's assertion names the end
+        harness = proc.ProcId(int(row.pid), float(row.pid_started))
+        wait_for(lambda: kid_file.exists() or not proc.alive(harness), timeout=PROC_WAIT_S,
+                 what=f"the child's pid in {kid_file}")
+
+    return lambda conn, request_id: watch
 
 
 def test_a_run_past_its_bound_is_ended_tree_and_all_and_its_end_written(tmp_path):
@@ -216,11 +232,13 @@ def test_a_run_past_its_bound_is_ended_tree_and_all_and_its_end_written(tmp_path
     try:
         code = waiter.run("r1", db=str(tmp_path / "launcher.db"), log=str(tmp_path / "r1.log"),
                           cwd=str(tmp_path),
-                          command=[sys.executable, "-c", FAMILY, str(kid_file)])
+                          command=[sys.executable, "-c", FAMILY, str(kid_file)],
+                          watch=family_whole(kid_file))
         assert code == exits.OK
         [ended] = events(conn)
-        assert (ended.detail["cause"], ended.detail["bound_s"], ended.detail["by"]) == (
-            waiter.WALL_CLOCK, 1, waiter.WAITER)
+        said = (ended.detail, (tmp_path / "r1.log").read_text(errors="replace")[-2000:])
+        assert (ended.detail.get("cause"), ended.detail.get("bound_s"),
+                ended.detail.get("by")) == (waiter.WALL_CLOCK, 1, waiter.WAITER), said
         if os.name != "nt":
             assert ended.detail["signal"] == signal.SIGTERM
         assert not live.alive(store.get(conn, "r1"))
