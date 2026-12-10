@@ -28,7 +28,7 @@ class Event:
         return self.set_now
 
 
-def session_seam(monkeypatch, *, windows):
+def session_seam(monkeypatch, *, windows, answers=False):
     steps = []
     hangup = Event(steps)
     generation = SimpleNamespace(ended=threading.Event())
@@ -37,7 +37,7 @@ def session_seam(monkeypatch, *, windows):
     def generation_answers(seen, timeout_s):
         assert seen is generation
         steps.append(("answers", timeout_s))
-        return False
+        return answers
 
     adapter = SimpleNamespace(
         agent=agent,
@@ -64,8 +64,7 @@ def session_seam(monkeypatch, *, windows):
     def poll(seen):
         assert seen is window
         steps.append(("poll", None))
-        seen.exit_code = 1
-        return True
+        return session._exited(seen, 1)
 
     monkeypatch.setattr(window_mod, "WINDOWS", windows)
     monkeypatch.setattr(window_mod, "release",
@@ -91,11 +90,26 @@ def test_the_console_handler_first_records_the_close(monkeypatch, caplog):
     assert "ending window pid 4242: console closed" in caplog.text
 
 
+def test_the_console_handler_leaves_a_running_window_with_a_cause_alone(
+        monkeypatch, caplog):
+    session, window, _generation, _hangup, terminal, steps = session_seam(
+        monkeypatch, windows=True)
+    window.cause = window_mod.CAUSE_SHUTDOWN
+
+    with caplog.at_level(logging.INFO, logger="comms.window"):
+        session.console_closed()
+
+    assert window.cause == window_mod.CAUSE_SHUTDOWN
+    assert terminal.hung_up
+    assert not steps
+    assert "ending window pid 4242" not in caplog.text
+
+
 def test_the_console_handler_after_the_exit_wins_the_lost_race(
         monkeypatch, caplog):
     session, window, generation, hangup, terminal, steps = session_seam(
         monkeypatch, windows=True)
-    moments = iter((10.0, 10.0))
+    moments = iter((10.0, 10.0, 10.0))
     monkeypatch.setattr(window_mod, "time",
                         SimpleNamespace(monotonic=lambda: next(moments)))
 
@@ -118,26 +132,59 @@ def test_the_console_handler_after_the_exit_wins_the_lost_race(
     assert "ending window pid 4242: console closed" in caplog.text
 
 
-@pytest.mark.parametrize(
-    ("cause", "outcome_decided"),
-    [
-        (window_mod.CAUSE_LOST, False),
-        (None, True),
-    ],
-    ids=["cause-recorded", "outcome-decided"],
-)
-def test_the_console_handler_leaves_an_ended_window_alone(
-        monkeypatch, caplog, cause, outcome_decided):
+def test_the_console_handler_after_the_operator_outcome_records_a_timely_close(
+        monkeypatch, caplog):
+    session, window, generation, _hangup, terminal, steps = session_seam(
+        monkeypatch, windows=True, answers=True)
+    moments = iter((10.0, 10.5))
+    monkeypatch.setattr(window_mod, "time",
+                        SimpleNamespace(monotonic=lambda: next(moments)))
+
+    assert session._supervise(window, generation) == "operator"
+    with caplog.at_level(logging.INFO, logger="comms.window"):
+        session.console_closed()
+
+    assert window.cause == window_mod.CAUSE_CONSOLE_CLOSED
+    assert window.exited_at == 10.0
+    assert terminal.hung_up
+    assert [step[0] for step in steps[:4]] == ["poll", "reap", "answers", "restore"]
+    assert not any(step[0] == "release" for step in steps)
+    assert "ending window pid 4242: console closed" in caplog.text
+
+
+def test_the_console_handler_leaves_an_ended_window_with_a_cause_alone(
+        monkeypatch, caplog):
     session, window, _generation, _hangup, terminal, steps = session_seam(
         monkeypatch, windows=True)
+    window.exited_at = 10.0
     window.exit_code = 1
-    window.cause = cause
-    window._outcome_decided = outcome_decided
+    window.cause = window_mod.CAUSE_LOST
 
     with caplog.at_level(logging.INFO, logger="comms.window"):
         session.console_closed()
 
-    assert window.cause == cause
+    assert window.cause == window_mod.CAUSE_LOST
+    assert terminal.hung_up
+    assert not steps
+    assert "ending window pid 4242" not in caplog.text
+
+
+def test_the_console_handler_leaves_an_older_causeless_exit_alone(
+        monkeypatch, caplog):
+    session, window, _generation, _hangup, terminal, steps = session_seam(
+        monkeypatch, windows=True)
+    window.exited_at = 10.0
+    window.exit_code = 1
+    monkeypatch.setattr(
+        window_mod,
+        "time",
+        SimpleNamespace(monotonic=lambda: 10.0 + window_mod.GENERATION_CHECK_WAIT + 0.1),
+    )
+
+    with caplog.at_level(logging.INFO, logger="comms.window"):
+        session.console_closed()
+
+    assert window.cause is None
     assert terminal.hung_up
     assert not steps
     assert "ending window pid 4242" not in caplog.text
