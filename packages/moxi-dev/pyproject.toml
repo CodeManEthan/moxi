@@ -53,6 +53,10 @@ Issues = "https://github.com/CodeManEthan/moxi/issues"
 # load each workflow file with PyYAML's strict loader.
 dev = ["pytest", "moxi-launcher", "moxi-memory", "pyyaml>=6.0,<7"]
 
+# Import names that differ from their distribution's name.
+[tool.moxi.imports]
+yaml = "pyyaml"
+
 [build-system]
 requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
