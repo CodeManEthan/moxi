@@ -7,13 +7,15 @@ person's moxi. The uv call carries one `--no-sources-package NAME` per name of a
 (`ignored`), decided per requirement it installs:
 
 - a local folder (a path, an editable folder, or a `file://` URL turned into a path the
-  same way on every OS, `#subdirectory=` followed): the source names of the folder's own
-  `pyproject.toml` and of its uv workspace root's, the nearest parent folder whose
-  `pyproject.toml` has `[tool.uv.workspace]` and lists the folder as a member. When no
-  name there is a Moxi distribution it adds nothing; when one is, it adds every one of
-  them, Moxi-named or not, since uv drops a workspace's membership once any of its
-  sources is ignored and then refuses a sibling still sourced from it. A wheel carries no
-  sources and a missing path can't be read, so neither adds a name;
+  same way on every OS, `#subdirectory=` followed): every source name uv may read while
+  it builds the folder (`project_sources`): the folder's own `pyproject.toml`'s, its uv
+  workspace's (the root, the nearest parent folder whose `pyproject.toml` has
+  `[tool.uv.workspace]` and lists the folder as a member, and every member's), and those
+  of each local folder a source there points at, read the same way. When no name there
+  is a Moxi distribution it adds nothing; when one is, it adds every one of them,
+  Moxi-named or not, since uv drops a workspace's membership once any of its sources is
+  ignored and then refuses a sibling still sourced from it. A wheel carries no sources
+  and a missing path can't be read, so neither adds a name;
 - any other direct reference (a git or web URL, a local archive), which can't be read
   ahead: Moxi's own workspace distributions (`workspace_distributions`), derived from the
   catalogue;
@@ -154,22 +156,28 @@ def file_path(url: str) -> Path | None:
 
 
 def project_sources(project_dir: Path) -> set[str]:
-    """The `[tool.uv.sources]` names of `project_dir`'s `pyproject.toml` and of its uv
-    workspace root's, normalized; none when it has no readable one."""
-    own = _uv_table(project_dir / "pyproject.toml")
-    if own is None:
-        return set()
-    found = _source_names(own)
-    if isinstance(own.get("workspace"), dict):
-        return found
-    here = Path(os.path.realpath(project_dir))
-    for parent in here.parents:
-        table = _uv_table(parent / "pyproject.toml")
-        if table is None or not isinstance(table.get("workspace"), dict):
+    """The `[tool.uv.sources]` names uv may read when it builds `project_dir`, normalized:
+    its `pyproject.toml`'s, its uv workspace's (the root's and every member's), and, for
+    each source that is a local folder, that folder's, read the same way; each folder is
+    read once. None when `project_dir` has no readable `pyproject.toml`."""
+    found: set[str] = set()
+    seen: set[str] = set()
+    # (a folder to read, whether its workspace has already been read)
+    todo: list[tuple[Path, bool]] = [(Path(project_dir), False)]
+    while todo:
+        here, known = todo.pop()
+        here = Path(os.path.realpath(here))
+        key = os.path.normcase(str(here))
+        if key in seen:
             continue
-        if _is_member(parent, table["workspace"], here):
-            found |= _source_names(table)
-        break
+        seen.add(key)
+        table = _uv_table(here / "pyproject.toml")
+        if table is None:
+            continue
+        found |= _source_names(table)
+        todo += [(path, False) for path in _local_sources(here, table)]
+        if not known:
+            todo += [(path, True) for path in _workspace(here, table)]
     return found
 
 
@@ -192,21 +200,59 @@ def _source_names(table: dict) -> set[str]:
     return {normalize(name) for name in sources if isinstance(name, str)}
 
 
-def _is_member(root: Path, workspace: dict, project_dir: Path) -> bool:
-    """Whether `project_dir` matches one of the workspace's `members` globs and none of its
-    `exclude` globs."""
-    def matches(key: str) -> bool:
-        import glob
+def _local_sources(project_dir: Path, table: dict) -> list[Path]:
+    """The local folders the `path` sources of `table` (read from `project_dir`) name."""
+    sources = table.get("sources")
+    if not isinstance(sources, dict):
+        return []
+    found = []
+    for spec in sources.values():
+        for each in spec if isinstance(spec, list) else [spec]:
+            where = each.get("path") if isinstance(each, dict) else None
+            if isinstance(where, str) and (project_dir / where).is_dir():
+                found.append(project_dir / where)
+    return found
 
+
+def _workspace(project_dir: Path, table: dict) -> list[Path]:
+    """The root and the members of the uv workspace `project_dir` belongs to: its own when
+    `table` declares one, else that of the nearest parent declaring one that lists it as a
+    member; none when there is no such workspace."""
+    if isinstance(table.get("workspace"), dict):
+        return [project_dir, *_members(project_dir, table["workspace"])]
+    for parent in project_dir.parents:
+        root = _uv_table(parent / "pyproject.toml")
+        if root is None or not isinstance(root.get("workspace"), dict):
+            continue
+        members = _members(parent, root["workspace"])
+        want = os.path.normcase(str(project_dir))
+        if any(os.path.normcase(str(member)) == want for member in members):
+            return [parent, *members]
+        break
+    return []
+
+
+def _members(root: Path, workspace: dict) -> list[Path]:
+    """The folders the workspace's `members` globs match and its `exclude` globs don't,
+    each with a `pyproject.toml`, as real paths."""
+    import glob
+
+    def matches(key: str) -> dict[str, Path]:
         patterns = workspace.get(key)
         if not isinstance(patterns, list):
-            return False
-        want = os.path.normcase(str(project_dir))
-        return any(os.path.normcase(os.path.realpath(hit)) == want
-                   for pattern in patterns if isinstance(pattern, str)
-                   for hit in glob.glob(os.path.join(root, pattern)))
+            return {}
+        found = {}
+        for pattern in patterns:
+            if not isinstance(pattern, str):
+                continue
+            for hit in glob.glob(os.path.join(glob.escape(str(root)), pattern)):
+                real = os.path.realpath(hit)
+                found[os.path.normcase(real)] = Path(real)
+        return found
 
-    return matches("members") and not matches("exclude")
+    excluded = matches("exclude")
+    return [path for key, path in matches("members").items()
+            if key not in excluded and (path / "pyproject.toml").is_file()]
 
 
 def uv_version(uv: str) -> tuple[int, ...] | None:

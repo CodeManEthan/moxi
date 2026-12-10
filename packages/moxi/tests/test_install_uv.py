@@ -341,6 +341,20 @@ def checkouts(tmp_path):
         "helper": dict(name="acme-helper"),
     }, sources=["acme-helper"])
     commit(acme_ws)
+    # Two reaches whose moxi comes from a source the module's folder doesn't hold: a
+    # sibling member's own sources, and a local path dependency's.
+    moxi_path = f'{{ path = "{(moxi_ws / "packages" / "moxi").as_posix()}" }}'
+    sib_ws = workspace(root / "sibws", {
+        "epsilon": dict(name="moxi-epsilon", module="epsilon",
+                        requires=["moxi>=0.1,<0.2", "sib-helper"]),
+        "helper": dict(name="sib-helper", requires=["moxi>=0.1,<0.2"],
+                       sources={"moxi": moxi_path}),
+    }, sources=["sib-helper"])
+    package(root / "zztwo", "zztwo-not-on-any-index", requires=["moxi>=0.1,<0.2"],
+            sources={"moxi": moxi_path})
+    zeta = package(root / "zeta", "moxi-zeta", module="zeta",
+                   requires=["moxi>=0.1,<0.2", "zztwo-not-on-any-index"],
+                   sources={"zztwo-not-on-any-index": '{ path = "../zztwo" }'})
 
     class Checkouts:
         def alpha_dir(self) -> str:
@@ -360,6 +374,12 @@ def checkouts(tmp_path):
 
         def gamma_git(self) -> str:
             return f"moxi-gamma @ git+{acme_ws.as_uri()}#subdirectory=packages/gamma"
+
+        def epsilon(self) -> str:
+            return f"moxi-epsilon @ {(sib_ws / 'packages' / 'epsilon').as_uri()}"
+
+        def zeta(self) -> str:
+            return f"moxi-zeta @ {zeta.as_uri()}"
 
     return Checkouts()
 
@@ -477,6 +497,18 @@ def test_a_third_party_workspace_by_git_url_is_refused_and_swaps_nothing(moxi_en
     assert "moxi-gamma" not in moxi_env.installed()
 
 
+@pytest.mark.parametrize("module", ["epsilon", "zeta"])
+def test_moxi_sourced_by_a_sibling_or_a_path_dependency_is_not_swapped(moxi_env, checkouts,
+                                                                       module):
+    # The module's own folder names no Moxi distribution, but a workspace sibling
+    # (epsilon) or a local path dependency (zeta) takes moxi from a path. Every source
+    # name of the reach is ignored, so uv fails on the helper rather than swap moxi.
+    spec = checkouts.epsilon() if module == "epsilon" else checkouts.zeta()
+    moxi_env.moxi("install", module, "--from", spec, code=1)
+    assert moxi_env.core() == RELEASED
+    assert f"moxi-{module}" not in moxi_env.installed()
+
+
 def test_uninstall_re_runs_a_receipt_written_without_the_flags(moxi_env, checkouts, tmp_path,
                                                               wheels):
     if moxi_env.kind != "tool":
@@ -559,8 +591,18 @@ def test_the_plain_argv_ignores_sources_per_requirement(argv_env, checkouts, tmp
     root = Path(install._sources.file_path(alpha.url)).parents[1]
     sub = Req("moxi-alpha", url=f"{root.as_uri()}#subdirectory=packages/alpha")
     assert argv(sub)[5:-1] == flags(["moxi", "moxi-alpha", "moxi-comms", "moxi-dev"])
-    # A standalone folder whose own sources name moxi.
-    assert argv(parse_from(checkouts.beta()))[5:-1] == flags(["moxi", "moxi-comms"])
+    # A standalone folder whose own sources take moxi from the workspace's folder: that
+    # folder's workspace is read too.
+    assert argv(parse_from(checkouts.beta()))[5:-1] == flags(
+        ["moxi", "moxi-alpha", "moxi-comms", "moxi-dev"])
+    # A third-party folder whose sibling member, or local path dependency, takes moxi
+    # from a source of its own: every source name of that reach, the workspace that moxi
+    # comes from included.
+    reach = ["moxi", "moxi-alpha", "moxi-comms", "moxi-dev"]
+    assert argv(parse_from(checkouts.epsilon()))[5:-1] == flags(sorted([*reach,
+                                                                       "sib-helper"]))
+    assert argv(parse_from(checkouts.zeta()))[5:-1] == flags(sorted([
+        *reach, "zztwo-not-on-any-index"]))
     # A git URL: Moxi's own workspace list, from the catalogue.
     git = parse_from(checkouts.alpha_git())
     listed = argv_env.workspace_distributions()
@@ -577,6 +619,30 @@ def test_the_plain_argv_ignores_sources_per_requirement(argv_env, checkouts, tmp
     # Mixed: the union, each name once.
     assert argv(alpha, git, Req("moxi-comms"))[5:-3] == flags(sorted({
         *listed, "moxi-alpha", "moxi-comms"}))
+
+
+def test_the_reach_follows_path_sources_once_each(tmp_path):
+    from moxi._sources import project_sources
+
+    def project(where: Path, sources: dict[str, str], extra: str = "") -> Path:
+        where.mkdir(parents=True)
+        lines = [extra, "[tool.uv.sources]", *(f"{k} = {v}" for k, v in sources.items())]
+        (where / "pyproject.toml").write_text("\n".join(lines) + "\n")
+        return where
+
+    # Two folders whose path sources point at each other: each is read once.
+    one = project(tmp_path / "one", {"two": '{ path = "../two" }'})
+    project(tmp_path / "two", {"one": '{ path = "../one" }',
+                               "moxi": '[{ path = "../core", marker = "sys_platform != \'x\'" }]'})
+    assert project_sources(one) == {"one", "two", "moxi"}
+    # A folder a workspace excludes is no member: its root's sources and its would-be
+    # siblings' aren't read.
+    root = project(tmp_path / "ws", {"ws-lib": "{ workspace = true }"},
+                   '[tool.uv.workspace]\nmembers = ["pkgs/*"]\nexclude = ["pkgs/out"]')
+    project(root / "pkgs" / "lib", {"moxi": '{ path = "../../../core" }'})
+    out = project(root / "pkgs" / "out", {"three": '{ git = "https://example.invalid/x" }'})
+    assert project_sources(out) == {"three"}
+    assert project_sources(root / "pkgs" / "lib") == {"ws-lib", "moxi"}
 
 
 def test_pips_argv_is_unchanged(argv_env, checkouts, monkeypatch):
