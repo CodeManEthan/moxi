@@ -224,7 +224,8 @@ def test_setup_that_cannot_place_the_extension_says_why_and_fails(some_pi, monke
         agent_dir().chmod(0o700)
     out, err = capsys.readouterr()
     assert "cannot place the Pi extension" in err
-    assert "Pi runs every call unguarded until it is placed" in err
+    assert ("Until it is placed, a Pi run you start by hand runs unguarded (a Moxi launch "
+            "still loads the extension with -e)") in err
     # The steps before it ran.
     assert f"turns: {codex_user.SKIPPED}" in out
     assert f"turns: {opencode_plugin.SKIPPED}" in out

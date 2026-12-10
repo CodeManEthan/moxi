@@ -86,9 +86,9 @@ def _pi_step() -> bool:
     try:
         print(f"turns: {pi_setup.place()}")
     except (OSError, LookupError, claude_setup.SetupError) as exc:
-        print(f"turns: cannot place the Pi extension: {exc}. Pi runs every call unguarded "
-              "until it is placed; fix that and run moxi install turns again",
-              file=sys.stderr)
+        print(f"turns: cannot place the Pi extension: {exc}. Until it is placed, a Pi run "
+              "you start by hand runs unguarded (a Moxi launch still loads the extension "
+              "with -e); fix that and run moxi install turns again", file=sys.stderr)
         return True
     return False
 

@@ -94,7 +94,8 @@ resolver here returns its path as it would outside a test. A read is never refus
   that nothing was written, and the fix.
 - What counts as real: what Moxi's resolvers (the five roots of the core and of each
   module a locator names, the anchor, `claude_home` and `.claude.json`, Codex's home,
-  OpenCode's config folders, systemd's user unit folder and launchd's agents folder)
+  OpenCode's config folders, Pi's agent folder (`pi_agent_dir`), systemd's user unit
+  folder and launchd's agents folder)
   give from the operator's own inputs. The account's inputs every process reads itself:
   the account's home in the user database (never `HOME`) and, on Linux, logind's
   `/run/user/<uid>`; on Windows the folders the shell gives. The operator's environment
