@@ -1,8 +1,8 @@
 // The parts of `<moxi-ui-tabs>` that need no document: the attributes a tab reads, the
 // events the strip sends, where an arrow key or Home or End moves the focus, which tab
 // holds the strip's tab stop, where the focus goes once a closed tab is gone, which tabs
-// draw the gap before them, a close button's name, and how far the strip scrolls to show
-// a tab.
+// draw the gap before them, a close button's name, how far the strip scrolls to show a
+// tab, and which of its edges fade.
 
 /** The attributes of `<moxi-ui-tab>` that carry text. One that is unset or blank draws nothing. */
 export const TAB_TEXT_ATTRIBUTES = ["key", "label"] as const;
@@ -103,4 +103,22 @@ export function scrollToShow(scroll: number, view: number, start: number, width:
   if (start < scroll || width > view) return Math.max(0, start);
   if (end > scroll + view) return Math.max(0, end - view);
   return scroll;
+}
+
+/**
+ * How much of the strip's content, in CSS pixels, may lie out of sight past an edge before
+ * that edge fades. An edge fades for more than one pixel hidden; the second pixel allows
+ * for the scroll position and the view's and content's widths, which an engine may give
+ * in whole pixels (WebKit rounds all three).
+ */
+export const EDGE_SLACK_PX = 2;
+
+/**
+ * Which edges of the strip's scrolling part fade: an edge fades while more than
+ * `EDGE_SLACK_PX` of the content lies out of sight past it. `scroll` is the view's scroll
+ * position, `view` its width and `content` the scrolled content's width, as the list
+ * gives them (`scrollLeft`, `clientWidth`, `scrollWidth`).
+ */
+export function fadedEdges(scroll: number, view: number, content: number): { before: boolean; after: boolean } {
+  return { before: scroll > EDGE_SLACK_PX, after: content - scroll - view > EDGE_SLACK_PX };
 }
