@@ -747,10 +747,11 @@ def pi_path(value: str, env: Mapping[str, str] | None = None, *, tool: bool = Fa
     plain one and drops one leading `@`.
 
     Raises `LookupError` for a path it can't place: no home where one is needed, a
-    `file://` URL Node refuses (so Pi opens nothing), and on Windows a URL whose host Node
-    rewrites in a way not repeated here (an international, IPv6 or numeric host other
-    than a plain dotted IPv4 address). A guard that judges a Pi path refuses a call whose
-    path this raises for.
+    `file://` URL Node refuses (so Pi opens nothing), a `file://` URL whose path Nodes
+    read differently (`C:a/..`, where Pi's path turns on its Node), and on Windows a URL
+    whose host Node rewrites in a way not repeated here (an international, IPv6 or
+    numeric host other than a plain dotted IPv4 address). A guard that judges a Pi path
+    refuses a call whose path this raises for.
     """
     effective_env = _env(env)
     on_windows = _WINDOWS if windows is None else windows
@@ -829,6 +830,12 @@ _URL_ENDS = "".join(map(chr, range(0x21)))
 _URL_HOST_REFUSED = frozenset("".join(map(chr, range(0x21))) + "#%/:<>?@[\\]^|\x7f")
 #: A Windows drive letter as a URL writes it, `C:` or `C|`.
 _URL_DRIVE = r"[a-zA-Z][:|]"
+#: A first path segment led by a drive letter and `:` that runs on (`C:a`, which isn't a
+#: drive): Node 22 never takes it away with `..`, Node 26 does, so which path Pi opens
+#: turns on the Node it runs under, and the reader raises.
+_URL_DRIVE_LED = r"[a-zA-Z]:"
+_URL_DRIVE_LED_UP = ("a file URL's `..` after a first segment led by a drive letter"
+                     " (`C:a/..`) reads differently under different Nodes")
 #: A path segment a URL parser reads as `..`, and one it reads as `.`.
 _URL_UP = frozenset(("..", ".%2e", "%2e.", "%2e%2e"))
 _URL_HERE = frozenset((".", "%2e"))
@@ -849,8 +856,10 @@ def _file_url_path(url: str, *, windows: bool) -> str:
     host makes a share (`\\\\host\\path`) and no host needs a drive letter (`/C:/x` is
     `C:\\x`); elsewhere the path as it is. Raises `ValueError` where Node refuses: a host
     elsewhere than Windows, an escaped `/` (on Windows also `\\`), a bad escape or one
-    that isn't UTF-8, a host a URL can't hold, and on Windows a path with no drive; and
-    where `_url_host` can't spell the host as Node does.
+    that isn't UTF-8, a host a URL can't hold, and on Windows a path with no drive; where
+    `_url_host` can't spell the host as Node does; and where Nodes differ: a `..` after a
+    first segment led by a drive letter that runs on (`C:a/..`: Node 22 keeps `C:a`,
+    Node 26 takes it away).
     """
     from urllib.parse import unquote
 
@@ -868,6 +877,9 @@ def _file_url_path(url: str, *, windows: bool) -> str:
     for position, part in enumerate(parts):
         at_end = position == len(parts) - 1
         if part.lower() in _URL_UP:
+            if len(segments) == 1 and re.match(_URL_DRIVE_LED, segments[0]) \
+                    and segments[0][2:]:
+                raise ValueError(_URL_DRIVE_LED_UP)
             if segments and not (len(segments) == 1 and segments[0][1:] == ":"
                                  and re.fullmatch(_URL_DRIVE, segments[0])):
                 segments.pop()

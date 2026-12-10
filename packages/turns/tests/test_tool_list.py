@@ -509,6 +509,28 @@ def test_a_pi_path_the_core_reader_can_t_place_is_refused(tmp_path, monkeypatch)
         assert denied(pi("write", {"path": url, "content": "x"}, **ok)) is not None, url
 
 
+def test_a_pi_file_url_nodes_read_differently_is_refused(tmp_path, monkeypatch):
+    # Node 22 never takes away with `..` a first URL segment led by a drive letter that
+    # runs on (`C:a`), Node 26 does: the path Pi writes turns on its Node, so the guard
+    # refuses the call rather than judge a path Pi may not write.
+    inside = tmp_path / "work"
+    inside.mkdir()
+    ok = dict(entries=["edit"], start_dir=str(inside), cwd=str(inside))
+    # Node 26 reads it as a file inside the start folder, Node 22 as one under `C:a`.
+    url = "file:///C:a/.." + inside.as_uri()[len("file://"):] + "/a.py"
+    assert denied(pi("write", {"path": url, "content": "x"}, **ok)) is not None
+    assert denied(pi("edit", {"path": "@" + url, "edits": []}, **ok)) is not None
+    for windows in (False, True):
+        monkeypatch.setattr("moxi.paths._WINDOWS", windows)
+        assert pi_edit_path("file:///C:a/../w/x", {}) is None
+        assert pi_edit_path("file:///C:a/./w/x", {}) == ("C:a\\w\\x" if windows
+                                                       else "/C:a/w/x")
+    assert pi_edit_path("file://h/C:a/../b", {}) is None
+    # `C|a` is no drive to any Node: its `..` takes it away.
+    monkeypatch.setattr("moxi.paths._WINDOWS", False)
+    assert pi_edit_path("file:///C|a/../w/x", {}) == "/w/x"
+
+
 def test_the_api_column_answers_for_pi():
     import moxi_turns
 

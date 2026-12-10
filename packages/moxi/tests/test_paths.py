@@ -905,6 +905,25 @@ PI_FILE_URLS = [
     ("file:///C:/a%5cb", "/C:/a\\b", None),
     ("file:///C:/w/.\t./x", "/C:/x", "C:\\x"),
     ("file://localhost/C:/w", "/C:/w", "C:\\w"),
+    # A first segment led by a drive letter that runs on (`C:a`) is a plain name; a `..`
+    # after it is one Nodes differ on (see the test below), one led by `C|` is not.
+    ("file:///C:a/./w", "/C:a/w", "C:a\\w"),
+    ("file:///C:a/b/..", "/C:a/", "C:a\\"),
+    ("file:///C:..", "/C:..", "C:.."),
+    ("file:///C|a/../w", "/w", None),
+]
+
+#: File URLs Nodes read differently: Node 22 never takes away with `..` a first segment led
+#: by a drive letter that runs on (`C:a`), Node 26 does, so the path Pi opens turns on the
+#: Node it runs under. Off Windows Node 22.22.2 gives the first path, Node 26.13.0 the
+#: second; on Windows Node 22 keeps `C:a` too (`C:a\\w\\x`) and Node 26 throws (no drive).
+PI_NODES_DIFFER = [
+    ("file:///C:a/../w/x", "/C:a/w/x", "/w/x"),
+    ("file:///C:./../w", "/C:./w", "/w"),
+    ("file:///C:%2e/../w", "/C:./w", "/w"),
+    ("file:///c:aa/b/%2e%2e/../w", "/c:aa/w", "/w"),
+    ("file:///x/../C:a/../w", "/C:a/w", "/w"),
+    ("file://localhost/C:a/b/../../w", "/C:a/w", "/w"),
 ]
 
 
@@ -913,6 +932,21 @@ def test_a_file_url_is_read_as_node_reads_it(url, posix, windows):
     assert pi_read(url, windows=False) == posix
     assert pi_read(url, windows=True) == windows
     assert pi_read("@" + url, windows=False, tool=True) == posix
+
+
+@pytest.mark.parametrize("url", [u for u, _, _ in PI_NODES_DIFFER])
+def test_a_file_url_nodes_read_differently_can_t_be_placed(url):
+    for windows in (False, True):
+        with pytest.raises(LookupError, match="different Nodes"):
+            paths.pi_path(url, PI_ENV, windows=windows)
+        with pytest.raises(LookupError, match="different Nodes"):
+            paths.pi_path("@" + url, PI_ENV, tool=True, windows=windows)
+
+
+def test_a_share_url_nodes_read_differently_can_t_be_placed():
+    # Node 22 gives `\\h\C:a\b`, Node 26 `\\h\b`.
+    with pytest.raises(LookupError, match="different Nodes"):
+        paths.pi_path("file://h/C:a/../b", PI_ENV, windows=True)
 
 
 #: A path a tool of Pi's is given, and the path Pi's tools read it as before they join it
@@ -1061,7 +1095,6 @@ def test_the_windows_rule_is_this_system_s_unless_given(monkeypatch):
 PI_NORMALIZE_JS = r"""
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-if (fileURLToPath("file:///C:/x", { windows: true }) !== "C:\\x") process.exit(3);
 const SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
 function shellPath(p) {
   if (!p.startsWith("/") || p.startsWith("//") || p.includes("\\")) return p;
@@ -1088,6 +1121,40 @@ process.stdin.on("end", () => {
   process.stdout.write(JSON.stringify(out));
 });
 """
+#: Exits 3 on a Node too old for the rule test: one whose `fileURLToPath` ignores its
+#: `windows` option (20.13 and 22.1 brought it) and answers for its own system either way. Every
+#: other thing the rule's script uses is older than that option. Written in the oldest
+#: JavaScript, so any Node runs it.
+PI_NODE_GATE_JS = (
+    'var f = require("url").fileURLToPath; var ok = false;'
+    ' try { ok = f("file:///C:/x", {windows: true}) === "C:\\\\x"'
+    ' && f("file:///C:/x", {windows: false}) === "/C:/x"; } catch (e) {}'
+    ' process.exit(ok ? 0 : 3);')
+
+
+def node_runs_the_pi_rule(node: str, *preload: str) -> bool:
+    """Whether the Node at `node` is new enough for the rule test (after running each
+    `preload` script it is given)."""
+    done = subprocess.run([node, *preload, "-e", PI_NODE_GATE_JS], capture_output=True,
+                          timeout=60, check=False)
+    return done.returncode == 0
+
+
+@pytest.mark.parametrize("answers_for", ["windows", "posix"])
+def test_the_rule_test_skips_on_a_node_too_old_for_it(tmp_path, answers_for):
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node isn't installed")
+    assert node_runs_the_pi_rule(node)
+    # An old Node ignores the option and answers for the system it runs on, Windows or not.
+    old = tmp_path / "old.cjs"
+    old.write_text('var url = require("url"); var f = url.fileURLToPath;'
+                   f' url.fileURLToPath = function (u) {{ return f(u, {{windows:'
+                   f' {"true" if answers_for == "windows" else "false"}}}); }};',
+                   encoding="utf-8")
+    assert not node_runs_the_pi_rule(node, "-r", str(old))
+
+
 #: Hosts Node rewrites on Windows, which the reader raises for (see the test above).
 PI_REWRITTEN_HOSTS = ("[::1]", "\u00fc", "xn--tda", "0x7f.1")
 _PI_STARTS = ["", "@", "@@", "\u2003", "~", "~/", "~\\", "/c", "/C/", "/mnt/d", "/cygdrive/e/",
@@ -1096,18 +1163,32 @@ _PI_STARTS = ["", "@", "@@", "\u2003", "~", "~/", "~\\", "/c", "/C/", "/mnt/d", 
               "file://local\xadhost/", "file://127.0.0.1/", *(
                   f"file://{host}/" for host in PI_REWRITTEN_HOSTS)]
 _PI_ENDS = ["", "x", "a/../b", "./", "..", "a/", "a%20b", "%2e%2E/x", "a\tb", "a\nb", "a\rb",
-            "\u00a0x", "a\\b", "%zz", "%2f", "%5c", "C:/x", "a?b#c", "~/x", "@x"]
+            "\u00a0x", "a\\b", "%zz", "%2f", "%5c", "C:/x", "a?b#c", "~/x", "@x", "C:a/../x",
+            "c:./..", "C|a/../x", "C:a/b/../../.."]
+
+
+def nodes_differ_on(case) -> bool:
+    """Whether the reader raises for `case` because Nodes read its URL differently."""
+    try:
+        paths.pi_path(case["value"], PI_ENV, tool=case["tool"], windows=case["windows"])
+    except LookupError as exc:
+        return "different Nodes" in str(exc)
+    return False
 
 
 def test_the_reader_gives_the_path_pi_opens_for_every_case(tmp_path):
     """The rule: for every case the tables hold and every value built from their pieces,
     the reader gives the path Pi's own rule gives under Node, or raises where Node throws;
-    it may also raise, and only on Windows, for a host Node rewrites."""
+    it may also raise, and only on Windows, for a host Node rewrites, and where Nodes read
+    a URL differently."""
     node = shutil.which("node")
     if node is None:
         pytest.skip("Node isn't installed")
+    if not node_runs_the_pi_rule(node):
+        pytest.skip("this Node's fileURLToPath has no windows option")
     values = {*(v for v, _ in PI_POSIX), *PI_POSIX_REFUSED, *(v for v, _ in PI_WINDOWS),
               *PI_WINDOWS_REFUSED, *(u for u, _, _ in PI_FILE_URLS),
+              *(u for u, _, _ in PI_NODES_DIFFER),
               *(v for v, _ in PI_TOOL_POSIX), *(v for v, _ in PI_TOOL_WINDOWS),
               *(v for v, _, _ in PI_SESSION_DIRS), *(v for v, _, _ in PI_CHANGED),
               *(start + end for start in _PI_STARTS for end in _PI_ENDS)}
@@ -1119,11 +1200,11 @@ def test_the_reader_gives_the_path_pi_opens_for_every_case(tmp_path):
     script.write_text(PI_NORMALIZE_JS, encoding="utf-8")
     done = subprocess.run([node, str(script)], input=json.dumps(cases), text=True,
                           encoding="utf-8", capture_output=True, timeout=60, check=False)
-    if done.returncode == 3:
-        pytest.skip("this Node's fileURLToPath has no windows option")
     assert done.returncode == 0, done.stderr
     wrong = []
+    pi_gives_by_case = {}
     for case, pi_gives in zip(cases, json.loads(done.stdout), strict=True):
+        pi_gives_by_case[case["value"], case["tool"], case["windows"]] = pi_gives
         got = pi_read(case["value"], windows=case["windows"], tool=case["tool"],
                       home_env=PI_ENV)
         if got == pi_gives:
@@ -1131,7 +1212,13 @@ def test_the_reader_gives_the_path_pi_opens_for_every_case(tmp_path):
         if got is None and case["windows"] \
                 and any(host in case["value"] for host in PI_REWRITTEN_HOSTS):
             continue
+        if got is None and nodes_differ_on(case):
+            continue
         wrong.append((case["value"], case["tool"], case["windows"], pi_gives, got))
+    # This Node gives one of the two paths the table says Nodes give.
+    for url, node_22, node_26 in PI_NODES_DIFFER:
+        if pi_gives_by_case[url, False, False] not in (node_22, node_26):
+            wrong.append((url, False, False, pi_gives_by_case[url, False, False], None))
     assert not wrong, wrong[:20]
     assert len(cases) > 1500
 
