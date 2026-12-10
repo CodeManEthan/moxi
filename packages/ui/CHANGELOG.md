@@ -20,6 +20,14 @@
   has taken the page and loaded it again; pass `worker=False` for a context that blocks
   workers. `watch_loads(context)` and `loaded_by(page, script="/sw.js")` wait for a
   worker's load of a tab in a test of your own.
+- For module authors: `moxi_ui.testing.phone.loaded_by` now waits through a worker's
+  takeover one step at a time: installed and activated, then controlling the tab, then a
+  load of the tab by it. The steps share the one 30 s bound it had, and a step already
+  passed ends at once. A wait that runs out, or finds the worker gone from the
+  registration before it loaded the tab, fails naming the step. The message also shows
+  what the tab showed: the worker that loaded its document, its controller, the
+  registration's workers, each takeover, and each load that began during the wait. Before,
+  it failed with only Playwright's timeout.
 - On a phone-width page, the shell's band now takes Option-Tab as it takes Tab. Safari on
   macOS walks links and buttons with Option-Tab, so a keyboard user there got the
   browser's page order in the band, not the band's own. Alt+Tab on Windows and Linux is

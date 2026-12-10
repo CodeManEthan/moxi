@@ -716,19 +716,20 @@ def loaded_by(page: Any, script: str = "/sw.js", *, timeout_ms: int = WORKER_LOA
                                               timeout=left_ms).json_value()
             except PlaywrightTimeoutError:
                 ended = f"the worker at {want} wasn't {step} within {timeout_ms} ms"
-                raise AssertionError(_unloaded(page, ended, loads)) from None
+                raise AssertionError(_unloaded(page, ended, loads, started)) from None
             if seen == "left":
                 ended = (f"the worker at {want} left the registration before it loaded the tab, "
                          f"{time.monotonic() - started:.1f} s into the wait, while it was "
                          f"waited for as {step}")
-                raise AssertionError(_unloaded(page, ended, loads))
+                raise AssertionError(_unloaded(page, ended, loads, started))
     finally:
         page.remove_listener("request", on_request)
         page.remove_listener("framenavigated", on_shown)
 
 
-def _unloaded(page: Any, ended: str, loads: Sequence[str]) -> str:
-    """The message of a `loaded_by` that ended as `ended` says, with what the page shows."""
+def _unloaded(page: Any, ended: str, loads: Sequence[str], started: float) -> str:
+    """The message of a `loaded_by` that ended as `ended` says, with what the page shows,
+    and when it was read: a read waits for a document that is still being made."""
     from playwright.sync_api import Error as PlaywrightError
 
     lines = [ended]
@@ -737,11 +738,13 @@ def _unloaded(page: Any, ended: str, loads: Sequence[str]) -> str:
     except PlaywrightError as exc:
         lines.append(f"the tab's document couldn't be read: {exc}")
     else:
-        lines += [f"its document was loaded by {state['by']}, readyState {state['ready']}",
+        read = time.monotonic() - started
+        lines += [f"read {read:.1f} s into the wait:",
+                  f"its document was loaded by {state['by']}, readyState {state['ready']}",
                   f"its controller is {state['controller']}",
                   f"the registration's slots, as its events say: {state['workers']}",
                   f"its URL is {state['url']}, its title {state['title']!r}"]
-        lines += [f"{url} took it over {ago:.1f} s before the wait ended"
+        lines += [f"{url} took it over {ago:.1f} s before that read"
                   for ago, url in state["taken"]]
         if not state["taken"]:
             lines.append("no worker took it over after its load")
