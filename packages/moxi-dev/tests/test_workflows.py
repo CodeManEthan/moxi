@@ -366,13 +366,15 @@ DISABLED_SOURCE = WHOLE_SOURCE.replace("Types: deb", "Types: deb\nEnabled: no")
 
 
 def apt_root(tmp_path, *, source="", mirrors="archive\n", keyring=True,
-             release="VERSION_CODENAME=resolute\n"):
+             release="VERSION_CODENAME=resolute\n", lists=None):
     root = tmp_path / "root"
     sources = root / "etc" / "apt" / "sources.list.d"
     sources.mkdir(parents=True)
     (root / "etc" / "os-release").write_text(release, encoding="utf-8")
     if source is not None:
         (sources / "ubuntu.sources").write_text(source, encoding="utf-8")
+    for name, body in (lists or {}).items():
+        (root / "etc" / "apt" / name).write_text(body, encoding="utf-8")
     if mirrors is not None:
         (root / "etc" / "apt" / "apt-mirrors.txt").write_text(mirrors,
                                                                  encoding="utf-8")
@@ -418,6 +420,128 @@ def test_an_empty_or_disabled_ubuntu_source_is_restored(tmp_path, source):
     assert restored == WHOLE_SOURCE
     assert done.stdout.splitlines()[:2] == ["runner image: ubuntu26 20261207.23.1",
                                             "Ubuntu apt source: restored for resolute"]
+    assert calls.read_text() == "update\n"
+
+
+def enabled_as(value: str) -> str:
+    return WHOLE_SOURCE.replace("Types: deb", f"Types: deb\nEnabled: {value}")
+
+
+@pytest.mark.parametrize("value", ["no", "No", "false", "FALSE", "off", "Without",
+                                   "disable", "0"])
+@pytest.mark.skipif(shutil.which("bash") is None,
+                    reason="the Ubuntu apt-source script runs only on Linux")
+def test_every_value_apt_reads_as_disabled_turns_the_ubuntu_source_off(tmp_path, value):
+    root, apt_get, calls = apt_root(tmp_path, source=enabled_as(value))
+    done = run_source(root, apt_get, calls)
+    assert done.returncode == 0, done.stderr
+    assert "Ubuntu apt source: restored for resolute" in done.stdout.splitlines()
+    assert (root / "etc/apt/sources.list.d/ubuntu.sources").read_text() == WHOLE_SOURCE
+    assert calls.read_text() == "update\n"
+
+
+# apt reads an empty or unknown Enabled as on; a field may run on to the next line.
+@pytest.mark.parametrize("source", [
+    enabled_as("yes"), enabled_as("True"), enabled_as(""), enabled_as("maybe"),
+    WHOLE_SOURCE.replace("Suites: resolute resolute-updates",
+                         "Suites: noble\n resolute\n resolute-updates"),
+    WHOLE_SOURCE.replace("Types: deb\n", "# an operator's note\nTypes: deb\n", 1),
+], ids=["yes", "true", "empty", "unknown", "continued-suites", "comment-line"])
+@pytest.mark.skipif(shutil.which("bash") is None,
+                    reason="the Ubuntu apt-source script runs only on Linux")
+def test_a_source_apt_reads_as_enabled_is_left_alone(tmp_path, source):
+    root, apt_get, calls = apt_root(tmp_path, source=source)
+    done = run_source(root, apt_get, calls)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines()[1:] == ["Ubuntu apt source: whole for resolute"]
+    assert (root / "etc/apt/sources.list.d/ubuntu.sources").read_text() == source
+    assert not calls.exists()
+
+
+# A / inside a bracket ends the pattern for the BSD awk on macOS, which then reads no
+# source at all; the patterns write it as \/ outside a bracket.
+def test_no_awk_pattern_of_the_apt_script_puts_a_slash_inside_a_bracket():
+    script = APT_SCRIPT.read_text(encoding="utf-8")
+    programs = re.findall(r"awk -v codename=\"\$codename\" '(.*?)' \"\$source\"", script,
+                          re.DOTALL)
+    assert len(programs) == 2
+    for program in programs:
+        bare = re.sub(r'"[^"\n]*"', '""', program)
+        assert re.findall(r"(?<!\\)\[[^\]\n]*(?<!\\)/.*", bare) == []
+
+
+ARCHIVE_LINE = ("deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg]"
+                " http://archive.ubuntu.com/ubuntu resolute main\n")
+
+
+@pytest.mark.parametrize("name", ["sources.list", "sources.list.d/archive.list"])
+@pytest.mark.parametrize("line", [
+    ARCHIVE_LINE,
+    "deb mirror+file:/etc/apt/apt-mirrors.txt resolute main universe\n",
+    "  deb http://ports.ubuntu.com/ubuntu-ports/ resolute main # arm64\n",
+    "deb [ arch=amd64 ] http://us-west-2.ec2.archive.ubuntu.com/ubuntu/ resolute main\n",
+], ids=["options", "mirror", "ports-comment", "spaced-options"])
+@pytest.mark.skipif(shutil.which("bash") is None,
+                    reason="the Ubuntu apt-source script runs only on Linux")
+def test_a_one_line_ubuntu_entry_leaves_the_source_alone(tmp_path, name, line):
+    root, apt_get, calls = apt_root(tmp_path, lists={name: line})
+    done = run_source(root, apt_get, calls)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines()[1:] == ["Ubuntu apt source: whole for resolute"]
+    assert (root / "etc/apt/sources.list.d/ubuntu.sources").read_text() == ""
+    assert not calls.exists()
+
+
+@pytest.mark.parametrize("name", ["sources.list", "sources.list.d/archive.list"])
+@pytest.mark.parametrize("line", [
+    "# " + ARCHIVE_LINE,
+    ARCHIVE_LINE.replace("deb ", "deb-src ", 1),
+    "deb http://archive.ubuntu.com/ubuntu noble main # resolute\n",
+    "deb http://archive.ubuntu.com/ubuntu noble resolute\n",
+    "deb [arch=amd64 resolute=1] http://archive.ubuntu.com/ubuntu noble main\n",
+    "deb http://archive.ubuntu.com/ubuntu resolute-security main\n",
+    "deb https://packages.microsoft.com/ubuntu/26.04/prod resolute main\n",
+], ids=["commented", "deb-src", "codename-in-comment", "codename-as-component",
+        "codename-in-options", "security-only", "other-archive"])
+@pytest.mark.skipif(shutil.which("bash") is None,
+                    reason="the Ubuntu apt-source script runs only on Linux")
+def test_a_one_line_entry_apt_does_not_read_as_the_archive_restores_it(tmp_path, name,
+                                                                        line):
+    root, apt_get, calls = apt_root(tmp_path, lists={name: line})
+    done = run_source(root, apt_get, calls)
+    assert done.returncode == 0, done.stderr
+    assert "Ubuntu apt source: restored for resolute" in done.stdout.splitlines()
+    assert (root / "etc/apt/sources.list.d/ubuntu.sources").read_text() == WHOLE_SOURCE
+    assert (root / "etc/apt" / name).read_text() == line
+    assert calls.read_text() == "update\n"
+
+
+# The broken hosted runner: ubuntu.sources written empty at boot, the Microsoft list the
+# only enabled source, and the mirror list and archive keyring both in place.
+BROKEN_RUNNER_LISTS = {
+    "sources.list": ("# Ubuntu sources have moved to the /etc/apt/sources.list.d/"
+                     "ubuntu.sources file, which uses the deb822 format.\n"),
+    "sources.list.d/microsoft-prod.list": (
+        "deb [arch=amd64,arm64,armhf signed-by=/usr/share/keyrings/microsoft-prod.gpg]"
+        " https://packages.microsoft.com/ubuntu/26.04/prod resolute main\n"),
+}
+BROKEN_RUNNER_MIRRORS = ("http://us-west-2.ec2.archive.ubuntu.com/ubuntu/\tpriority:1\n"
+                         "https://archive.ubuntu.com/ubuntu/\tpriority:2\n"
+                         "https://security.ubuntu.com/ubuntu/\tpriority:3\n")
+
+
+@pytest.mark.skipif(shutil.which("bash") is None,
+                    reason="the Ubuntu apt-source script runs only on Linux")
+def test_the_broken_runner_s_empty_source_beside_the_microsoft_list_is_restored(tmp_path):
+    root, apt_get, calls = apt_root(tmp_path, source="", mirrors=BROKEN_RUNNER_MIRRORS,
+                                    lists=BROKEN_RUNNER_LISTS)
+    done = run_source(root, apt_get, calls)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines() == ["runner image: ubuntu26 20261207.23.1",
+                                        "Ubuntu apt source: restored for resolute"]
+    assert (root / "etc/apt/sources.list.d/ubuntu.sources").read_text() == WHOLE_SOURCE
+    for name, body in BROKEN_RUNNER_LISTS.items():
+        assert (root / "etc/apt" / name).read_text() == body
     assert calls.read_text() == "update\n"
 
 

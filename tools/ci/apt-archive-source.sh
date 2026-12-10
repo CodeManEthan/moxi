@@ -21,6 +21,9 @@ path_under() {
   fi
 }
 
+# A deb822 stanza counts as apt reads it: keys in any case, a line that starts with # is a
+# comment, a line that starts with a blank continues the field above it, and Enabled turns
+# the stanza off when it reads no, false, without, off or disable (any case) or the number 0.
 deb822_has_archive() {
   local source="$1"
   local codename="$2"
@@ -32,46 +35,76 @@ deb822_has_archive() {
       }
       return 0
     }
+    function disabled(value) {
+      value = tolower(value)
+      sub(/^[[:space:]]+/, "", value)
+      sub(/[[:space:]]+$/, "", value)
+      return value ~ /^(no|false|without|off|disable)$/ || value ~ /^[+-]?(0x0+|0+)$/
+    }
     BEGIN { RS = ""; FS = "\n"; found = 0 }
     {
-      types = ""; uris = ""; suites = ""; enabled = "yes"
+      split("", field)
+      key = ""
       for (at = 1; at <= NF; at++) {
         line = $at
+        if (line ~ /^#/) continue
+        if (line ~ /^[[:space:]]/) {
+          if (key != "") field[key] = field[key] " " line
+          continue
+        }
         split_at = index(line, ":")
-        if (!split_at) continue
+        if (!split_at) {
+          key = ""
+          continue
+        }
         key = tolower(substr(line, 1, split_at - 1))
-        value = substr(line, split_at + 1)
-        sub(/^[[:space:]]+/, "", value)
-        if (key == "types") types = tolower(value)
-        else if (key == "uris") uris = tolower(value)
-        else if (key == "suites") suites = value
-        else if (key == "enabled") enabled = tolower(value)
+        field[key] = substr(line, split_at + 1)
       }
-      archive = uris ~ /ubuntu\.com\/ubuntu([/[:space:]]|$)/ \
-        || uris ~ /ubuntu\.com\/ubuntu-ports([/[:space:]]|$)/ \
+      if (disabled(field["enabled"])) next
+      uris = tolower(field["uris"])
+      archive = uris ~ /ubuntu\.com\/ubuntu(\/|[[:space:]]|$)/ \
+        || uris ~ /ubuntu\.com\/ubuntu-ports(\/|[[:space:]]|$)/ \
         || uris ~ /mirror\+file:.*apt-mirrors/
-      if (enabled != "no" && has_word(types, "deb") \
-          && has_word(suites, codename) && archive) found = 1
+      if (has_word(field["types"], "deb") && has_word(field["suites"], codename) \
+          && archive) found = 1
     }
     END { exit found ? 0 : 1 }
   ' "$source"
 }
 
+# A one-line entry counts as apt reads it: a # outside the [options] ends the line, the
+# first word is the type, and after the options come the URI and then the suite.
 list_has_archive() {
   local source="$1"
   local codename="$2"
   awk -v codename="$codename" '
     BEGIN { found = 0 }
-    /^[[:space:]]*#/ { next }
-    /^[[:space:]]*deb([[:space:]]|\[)/ {
-      line = tolower($0)
-      archive = line ~ /ubuntu\.com\/ubuntu([/[:space:]]|$)/ \
-        || line ~ /ubuntu\.com\/ubuntu-ports([/[:space:]]|$)/ \
-        || line ~ /mirror\+file:.*apt-mirrors/
-      if (!archive) next
-      for (at = 1; at <= NF; at++) {
-        if ($at == codename) found = 1
+    {
+      line = $0
+      for (at = 1; at <= length(line); at++) {
+        if (substr(line, at, 1) != "#") continue
+        before = substr(line, 1, at - 1)
+        if (gsub(/\[/, "[", before) > gsub(/\]/, "]", before)) continue
+        line = substr(line, 1, at - 1)
+        break
       }
+      sub(/^[[:space:]]+/, "", line)
+      if (!match(line, /^[^[:space:]]+/)) next
+      if (substr(line, 1, RLENGTH) != "deb") next
+      rest = substr(line, RLENGTH + 1)
+      sub(/^[[:space:]]+/, "", rest)
+      if (substr(rest, 1, 1) == "[") {
+        close_at = index(rest, "]")
+        if (!close_at) next
+        rest = substr(rest, close_at + 1)
+        sub(/^[[:space:]]+/, "", rest)
+      }
+      if (split(rest, word, /[[:space:]]+/) < 2) next
+      uri = tolower(word[1])
+      archive = uri ~ /ubuntu\.com\/ubuntu(\/|$)/ \
+        || uri ~ /ubuntu\.com\/ubuntu-ports(\/|$)/ \
+        || uri ~ /mirror\+file:.*apt-mirrors/
+      if (archive && word[2] == codename) found = 1
     }
     END { exit found ? 0 : 1 }
   ' "$source"
