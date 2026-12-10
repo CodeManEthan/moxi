@@ -6,8 +6,12 @@
 # instead, and a branch's tip pushed to any other ci/ branch but ci/main by check.yml;
 # this workflow ignores those branches and runs on every other one, ci/main included.
 # Linux runs on every push to any of them; Windows and macOS run on pushes to main,
-# after the merge, and to a ci-full/ branch, and gate nothing while any package declares
-# an operating-system classifier exception. Every job runs on GitHub's hosted runners,
+# after the merge, and to a ci-full/ branch. A Windows or macOS row gates only when its
+# matrix entry sets gate, which only a package that claims that system (one with no
+# operating-system classifier exception) may set: a package with an exception claims only
+# the systems its classifiers name. The other jobs there, the broad other job and
+# secrets-windows among them, still gate nothing while any package declares an
+# operating-system classifier exception. Every job runs on GitHub's hosted runners,
 # macOS on macos-latest. The repository variable MOXI_MAC_RUNNER is the one switch: set to
 # mac-1 (`gh variable set MOXI_MAC_RUNNER --body mac-1`) it moves every macOS job onto the
 # repository's own self-hosted runners, labelled moxi-mac-1, for when the hosted ones
@@ -21,8 +25,8 @@
 # of their own, on the same terms:
 # on pushes to main and to a ci-full/ branch, gating nothing, with only secrets and what
 # it needs installed and line-ending conversion on.
-# The every-os job runs each named package's tests on Windows and macOS, on those
-# same non-gating terms, with only that package and what it needs installed.
+# The every-os job runs each named package's tests on Windows and macOS, on the same
+# pushes, with only that package and what it needs installed; a row gates by its gate.
 # The web job runs on all three systems on every push but one to a ci/ branch: the web
 # pages' built files must be what the pinned Node toolchain makes from their sources,
 # byte for byte.
@@ -34,10 +38,10 @@
 # concurrency group with no other run, so none of main's or a tag's is ever cancelled.
 # Every job skips the push that deletes a branch.
 # The browser jobs run the browser tests: every page package's in Chromium and Firefox on
-# Linux on every push, gating; ui's in Chromium on Windows and macOS and WebKit on macOS
-# on pushes to main and to a ci-full/ branch, gating nothing. They run in the full
-# workspace, every package with every extra, as `moxi-dev check` installs it: the tests
-# are written against it.
+# Linux on every push, gating; ui's and cache's in Chromium on Windows and macOS and
+# WebKit on macOS on pushes to main and to a ci-full/ branch, each row gating by its gate.
+# They run in the full workspace, every package with every extra, as `moxi-dev check`
+# installs it: the tests are written against it.
 # Actions are pinned to a release commit, with its version beside it.
 
 name: check
@@ -253,12 +257,33 @@ jobs:
 
   every-os:
     if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/ci-full/')) && !github.event.deleted
-    continue-on-error: true
+    # A row's name leaves its gate out.
+    name: every-os (${{ matrix.os }}, ${{ matrix.part }})
+    # A row gates when it sets gate: cache claims Windows and macOS; the core's and
+    # comms' rows gate nothing.
+    continue-on-error: ${{ !matrix.gate }}
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
-        part: [moxi, cache, comms]
+        include:
+          - os: windows-latest
+            part: moxi
+            gate: false
+          - os: windows-latest
+            part: cache
+            gate: true
+          - os: windows-latest
+            part: comms
+            gate: false
+          - os: macos-latest
+            part: moxi
+            gate: false
+          - os: macos-latest
+            part: cache
+            gate: true
+          - os: macos-latest
+            part: comms
+            gate: false
     runs-on: ${{ matrix.os == 'macos-latest' && vars.MOXI_MAC_RUNNER == 'mac-1' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
     timeout-minutes: 60
     steps:
@@ -433,9 +458,13 @@ jobs:
   browser-other:
     # ui's and cache's tests in Chromium on Windows and macOS, and in WebKit on macOS, in
     # the full workspace like the Linux ones. Like the other non-Linux runs, on pushes to
-    # main and to a ci-full/ branch, gating nothing.
+    # main and to a ci-full/ branch. A row gates when it sets gate: cache's rows do, as
+    # cache claims Windows and macOS; ui's gate nothing.
     if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/ci-full/')) && !github.event.deleted
-    continue-on-error: true
+    # Named by these three alone: GitHub otherwise adds every matrix value, a row's
+    # gate and ui WebKit's worker count and durations included.
+    name: browser-other (${{ matrix.package }}, ${{ matrix.os }}, ${{ matrix.engine }})
+    continue-on-error: ${{ !matrix.gate }}
     strategy:
       fail-fast: false
       matrix:
@@ -443,29 +472,32 @@ jobs:
           - package: ui
             os: windows-latest
             engine: chromium
+            gate: false
           - package: ui
             os: macos-latest
             engine: chromium
+            gate: false
           # ui's WebKit tests run on two workers, not one per core, and list their
           # slowest rows: three WebKit workers on a hosted 3-core runner leave no core
           # for the shells and page servers each row starts.
           - package: ui
             os: macos-latest
             engine: webkit
+            gate: false
             workers: 2
             durations: --durations=40 --durations-min=15
           - package: cache
             os: windows-latest
             engine: chromium
+            gate: true
           - package: cache
             os: macos-latest
             engine: chromium
+            gate: true
           - package: cache
             os: macos-latest
             engine: webkit
-    # Named by these three alone: GitHub otherwise adds every matrix value, ui WebKit's
-    # worker count and durations included.
-    name: browser-other (${{ matrix.package }}, ${{ matrix.os }}, ${{ matrix.engine }})
+            gate: true
     runs-on: ${{ matrix.os == 'macos-latest' && vars.MOXI_MAC_RUNNER == 'mac-1' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
     timeout-minutes: 45
     steps:

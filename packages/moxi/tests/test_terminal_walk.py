@@ -384,7 +384,7 @@ def test_an_agent_s_words_name_it_by_the_table_s_display_name():
 
     for program, words in [("claude", "Claude Code"), ("codex", "Codex"),
                            ("opencode", "OpenCode"), ("grok", "Grok Build"),
-                           ("muse", "Muse Code"), ("agy", "Antigravity")]:
+                           ("muse", "Muse Code"), ("agy", "Antigravity"), ("pi", "Pi")]:
         what, step = _lines.found_words(found(ME, SHELL, p([program]), *PERSON[1:]))
         assert what == (f"this command runs under {words} (pid {RUN + 2}), an agent, and "
                         "nothing an agent runs records")
@@ -1079,12 +1079,22 @@ def test_grok_and_muse_shells_are_named():
 # so its mark is the only sign there.
 @pytest.mark.parametrize(("mark", "harness"), [
     ("CODEX_THREAD_ID", "codex"), ("OPENCODE", "opencode"), ("GROK_SESSION_ID", "grok"),
-    ("MUSE_SESSION_ID", "muse"), ("MUSE_THREAD_ID", "muse")])
+    ("MUSE_SESSION_ID", "muse"), ("MUSE_THREAD_ID", "muse"), ("PI_CODING_AGENT", "pi"),
+    ("PI_SESSION_FILE", "pi"), ("PI_SESSION_ID", "pi")])
 def test_a_shipped_tool_mark_names_its_harness_with_no_tree_above(mark, harness):
     sandbox_top = p(["/proc/self/exe", "__tbh_internal_bwrap", "--", "bash"])
     assert _walk.agent(Table(chain(ME, SANDBOX_TOOL, sandbox_top)),
                        run(tool_marks=(mark,))) == harness
     assert _walk.agent(Table(chain(ME, SANDBOX_TOOL, sandbox_top)), run()) is None
+
+
+# On Windows, Pi started through npm's shim runs as node.exe, so its mark is its only sign.
+def test_on_windows_pi_under_node_is_named_by_its_mark():
+    node = p([r"C:\Program Files\nodejs\node.exe",
+              r"C:\Users\ada\AppData\Roaming\npm\node_modules\pi\dist\cli.js"])
+    view_kw = dict(is_windows=True)
+    assert agent_found(ME, node, view_kw=view_kw) is None
+    assert agent_found(ME, node, view_kw=view_kw, tool_marks=("PI_CODING_AGENT",)) == "pi"
 
 
 def test_a_row_of_yours_names_its_program_and_its_mark(monkeypatch):

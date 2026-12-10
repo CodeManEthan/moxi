@@ -12,8 +12,8 @@ run's process tree and returns the first thing it finds:
     Python launchers `py` and `pyw` count as interpreters);
   - `"E2"`, an agent: its program, the base name of its first argument (which a harness
     may set as its process title), is one of a harness's programs in the harness table
-    (`moxi.harnesses`: `claude`, `codex`, `opencode`, `grok`, `muse`, `agy` and any a
-    person's row adds), alone or followed by `-` and more, since a harness names its own
+    (`moxi.harnesses`: `claude`, `codex`, `opencode`, `grok`, `muse`, `agy`, `pi` and any
+    a person's row adds), alone or followed by `-` and more, since a harness names its own
     helpers after itself (Codex's Linux tool sandbox runs under `codex-linux-sandbox`); on
     Windows the name is matched after dropping a trailing `.exe` and without case. Two
     more signs name a harness whose sandbox's first process carries no such name: that

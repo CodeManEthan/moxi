@@ -154,8 +154,8 @@ def test_a_timed_out_run_with_output_kills_the_tree_and_keeps_the_file(tmp_path)
     assert caught.value.output is None
     word, pid = out.read_text().split()
     assert word == "ready"
-    assert wait_for(lambda: proc.identity(int(pid)) is None
-                    or not proc.alive(proc.identity(int(pid))), PROC_WAIT_S)
+    assert wait_for(lambda: (ident := proc.identity(int(pid))) is None
+                    or not proc.alive(ident), PROC_WAIT_S)
 
 
 def test_run_refuses_a_single_string():
@@ -186,8 +186,8 @@ def test_a_timed_out_run_kills_the_whole_tree_and_keeps_its_output(tmp_path):
     word, pid = caught.value.output.split()
     assert word == b"ready"
     assert caught.value.timeout == 3
-    assert wait_for(lambda: proc.identity(int(pid)) is None
-                    or not proc.alive(proc.identity(int(pid))), PROC_WAIT_S)
+    assert wait_for(lambda: (ident := proc.identity(int(pid))) is None
+                    or not proc.alive(ident), PROC_WAIT_S)
 
 
 @POSIX
