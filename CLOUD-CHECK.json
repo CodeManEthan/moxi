@@ -1,0 +1,11 @@
+{"tip": "fe66e7f0ea715387a576324018111728469d5aed", "base": "6563833023a7615d47d98a17c380a2c372f536fd", "command": "MOXI_TEST_WORKERS=4 PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 6563833023a7615d47d98a17c380a2c372f536fd --package moxi --package turns --package launcher --package moxi-dev", "exit": 1,
+ "packages": {"moxi": "failed", "turns": "passed", "launcher": "passed", "moxi-dev": "passed"},
+ "failed_ids": [],
+ "flaky": ["packages/turns/tests/test_claude_host.py::test_a_delivery_a_run_ended_before_taking_in_goes_to_the_next_run"],
+ "environment_failures": [
+  {"id": "packages/moxi/tests/test_units_systemd.py::test_systemd_analyze_verifies_every_generated_file", "kind": "no-ipv6", "why": "systemd-analyze: 'Binding to IPv6 address not available since kernel does not support IPv6', so the socket unit listening on ::1 has no Listen setting and is refused (plus 'Failed to connect to system bus')", "rerun": "failed"},
+  {"id": "packages/moxi/tests/test_units_systemd.py::test_systemd_analyze_reads_the_path_line", "kind": "no-system-bus", "why": "only difference is stderr 'Failed to connect to system bus: No such file or directory' from systemd-analyze; returncode 0", "rerun": "failed"}
+ ],
+ "failure_text": {"packages/turns/tests/test_claude_host.py::test_a_delivery_a_run_ended_before_taking_in_goes_to_the_next_run": "_ ERROR at teardown of test_a_delivery_a_run_ended_before_taking_in_goes_to_the_next_run _\n[gw3] linux -- Python 3.12.13 /home/user/moxi/.moxi-dev/env-3.12/bin/python\nthe test fence refused, outside the test's call:\n  os.remove /var/tmp/mx-73ih5x/z/9/mt1zul9751/rt/turns/v2/claude-4d872aa45d01/run-1.in: outside the test's tmp"},
+ "duration_s": 1133,
+ "notes": "git 2.43.0 (git-core PPA blocked by proxy); no failure tied to old git. Playwright chromium-1248 download blocked, so preinstalled chromium-1243 (v158) was symlinked under the 1248 names; browser tests ran (launcher 7907 passed). All static steps passed; moxi 2 env failures, turns 1 flaky teardown error, moxi-dev and launcher clean."}
