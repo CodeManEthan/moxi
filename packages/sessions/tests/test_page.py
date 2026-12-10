@@ -264,7 +264,7 @@ def test_the_announcement_declares_the_page_the_window_block_and_the_project_fac
     assert set(attrs) == {"harness", "session", "agent"}
     assert attrs["harness"] == {"type": "enum",
                                 "values": ["claude", "codex", "opencode", "muse", "grok",
-                                           "antigravity"],
+                                           "antigravity", "pi"],
                                 "required": True, "doc": attrs["harness"]["doc"]}
     assert attrs["session"]["type"] == "string" and attrs["session"]["required"] is True
     assert attrs["agent"]["type"] == "string" and not attrs["agent"].get("required", False)
