@@ -91,6 +91,8 @@ READ_TIMEOUT_S = 10.0
 READ_CAP_BYTES = 16 * 1024 * 1024
 #: The most runs or jobs asked for in one GitHub API answer.
 GITHUB_PAGE_ITEMS = 50
+#: The most pages read from one GitHub runs or jobs list.
+GITHUB_PAGE_CAP_PAGES = 20
 #: The gate's checks, by number.
 CHECKS = {1: "shape", 2: "changelog", 3: "main and green", 4: "ready", 5: "siblings",
           6: "new", 7: "catalogue"}
@@ -557,8 +559,8 @@ class Web:
     def github_pages(self, path: str, field: str, what: str) -> list:
         """Every item under `field` in GitHub's paged answer at `path`.
 
-        A short page or the first answer's `total_count` ends the read. Any page that
-        cannot be read fails the whole read.
+        A short page or the first answer's `total_count` ends the read. A list beyond
+        the fixed page cap, or any page that cannot be read, fails the whole read.
         """
         items = []
         separator = "&" if "?" in path else "?"
@@ -581,6 +583,10 @@ class Web:
                 if type(total_count) is not int or total_count < 0:
                     raise ReleaseError(f"{page_what} has no nonnegative total_count")
                 page_cap = max(1, (total_count + GITHUB_PAGE_ITEMS - 1) // GITHUB_PAGE_ITEMS)
+                if page_cap > GITHUB_PAGE_CAP_PAGES:
+                    raise ReleaseError(
+                        f"{page_what} reports more than "
+                        f"{GITHUB_PAGE_CAP_PAGES * GITHUB_PAGE_ITEMS:,} items")
             items.extend(found)
             if len(found) < GITHUB_PAGE_ITEMS or len(items) >= total_count:
                 break

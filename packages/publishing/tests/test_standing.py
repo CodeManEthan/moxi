@@ -544,6 +544,13 @@ def test_a_failed_read_of_github_refuses_main(mainline, served, broken):
             "can't be told")
 
 
+def test_a_missing_first_github_page_refuses_main(mainline, served):
+    tip = head(mainline)
+    served.page_errors[("/repos/operator/proj-a/actions/workflows", 1)] = 404
+    refused(run(mainline, "push", "-q", "origin", "main"),
+            f"ci.yml's runs at {tip[:12]} page 1 can't be read: HTTP 404", "can't be told")
+
+
 @pytest.mark.parametrize("status", [404, 500])
 def test_a_failed_later_jobs_page_refuses_main(mainline, served, status):
     tip = head(mainline)

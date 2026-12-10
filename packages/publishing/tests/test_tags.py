@@ -5,6 +5,7 @@ package index faked."""
 from __future__ import annotations
 
 import hashlib
+import json
 
 import pytest
 from conftest import fake_web, git, member_toml, release_files, write
@@ -535,6 +536,24 @@ def test_check_3_reads_a_run_on_the_second_page(released_repo, fake):
     verdict = run_gate(released_repo, fake, "proj-a-v0.1.0")
     assert verdict.passed, verdict.lines()
     assert any(query.endswith("per_page=50&page=2") for query in fake.queries)
+
+
+def test_github_paging_refuses_a_list_beyond_its_fixed_page_cap():
+    class TooMany(tags.Web):
+        def __init__(self):
+            super().__init__(github_api="http://github.example.test")
+            self.asked = []
+
+        def fetch(self, url, headers):
+            self.asked.append(url)
+            answer = {"total_count": 1_000_000, "jobs": [{}] * tags.GITHUB_PAGE_ITEMS}
+            return 200, json.dumps(answer).encode()
+
+    web = TooMany()
+    with pytest.raises(tags.ReleaseError, match="page 1 reports more than 1,000 items"):
+        web.github_pages("/repos/operator/proj-a/actions/runs/7/jobs", "jobs",
+                         "the jobs of run 7")
+    assert len(web.asked) == 1
 
 
 @pytest.mark.parametrize("status", [404, 500])
