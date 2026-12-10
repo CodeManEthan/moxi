@@ -10,12 +10,13 @@ import pytest
 from moxi_dev.testing import toml_string
 
 from conftest import write_config
-from moxi_sessions import pi, source
+from moxi_sessions import find, pi, readguard, source
+from moxi_sessions.find import Listed
 from moxi_sessions.shape import (Malformed, Marker, Message, Other, Request, ToolCall,
                                  ToolResult, UNKNOWN)
 from moxi_sessions.source import Header, Source, pi_header, pi_root
 from moxi_sessions.testing import PiSession, fork, pi_usage, research_pair
-from moxi_sessions.testing.pi import FORK_OWN_COST, PARENT_COST
+from moxi_sessions.testing.pi import FORK_OWN_COST, PARENT_COST, START
 
 
 def mapped(path, session_id=None):
@@ -748,3 +749,83 @@ def test_an_unreadable_head_names_the_harness_and_ids_alone(tmp_path, first_line
     out = header.as_dict()
     assert json.loads(json.dumps(out)) == out
     assert {"cwd", "started", "version"} <= set(out["unknown"])
+
+
+# --- the listing ------------------------------------------------------------------------------
+
+def flat(session: PiSession) -> PiSession:
+    """`session` kept flat in its root, as Pi keeps it under a set session folder."""
+    session.path = session.root / session.path.name
+    return session
+
+
+def listed(root) -> dict[str, Listed]:
+    listing = find.sources(pi.PI, root=root)
+    assert listing.ok and not listing.unreadable
+    return {entry.source.session_id: entry for entry in listing}
+
+
+def test_the_listing_reads_both_layouts_alike(tmp_path):
+    root = tmp_path / "sessions"
+    foldered = PiSession(root, session_id="foldered1").write()
+    flat_file = flat(PiSession(root, session_id="flat1", start=START + 60)).write()
+    drive = PiSession(root, session_id="drive1", cwd="C:\\work").write()
+    entries = listed(root)
+    assert set(entries) == {"foldered1", "flat1", "drive1"}
+    assert entries["foldered1"].rel_path == f"--home-you-work--/{foldered.name}"
+    assert entries["flat1"].rel_path == flat_file.name
+    assert entries["drive1"].rel_path == f"--C--work--/{drive.name}"
+    assert all(entry.kind == "main" and entry.source.harness == "pi"
+               for entry in entries.values())
+    assert entries["drive1"].header.cwd == "C:\\work"
+    assert entries["flat1"].header.cwd == "/home/you/work"
+
+
+def test_the_listing_leaves_out_a_name_that_is_not_pis(tmp_path):
+    root = tmp_path / "sessions"
+    session = PiSession(root, session_id="kept1").write()
+    name = session.name
+    (root / "notes.jsonl").write_text("{}\n", encoding="utf-8")
+    (root / "kept1.jsonl").write_text("{}\n", encoding="utf-8")
+    (session.parent / name.replace(".jsonl", ".json")).write_text("{}\n", encoding="utf-8")
+    (root / name.replace("kept1", "dir1")).mkdir()
+    (root / "other").mkdir()
+    (root / "other" / name.replace("kept1", "elsewhere1")).write_text(
+        session.read_text(encoding="utf-8"), encoding="utf-8")
+    assert set(listed(root)) == {"kept1"}
+
+
+def test_the_listing_names_a_fork_and_its_parent(tmp_path):
+    parent, child = research_pair(tmp_path)
+    entries = listed(tmp_path)
+    assert set(entries) == {"parent1", "fork1"}
+    assert entries["parent1"].header.parent is None
+    assert entries["fork1"].header.parent == "parent1"
+    assert entries["fork1"].header.extra["parent_session"] == str(parent.path)
+    assert entries["fork1"].source.path == str(child.path)
+
+
+def test_find_finds_a_session_in_either_layout(tmp_path):
+    root = tmp_path / "sessions"
+    foldered = PiSession(root, session_id="foldered1").write()
+    flat_file = flat(PiSession(root, session_id="flat1")).write()
+    for session_id, path in (("foldered1", foldered), ("flat1", flat_file)):
+        found = find.find(pi.PI, session_id, root=root)
+        assert found.found
+        assert [hit.source for hit in found.hits] == [Source(pi.PI, str(path), session_id)]
+
+
+def test_find_misses_a_name_that_only_partly_matches(tmp_path):
+    root = tmp_path / "sessions"
+    PiSession(root, session_id="abc_wanted1").write()
+    flat(PiSession(root, session_id="x-wanted1")).write()
+    found = find.find(pi.PI, "wanted1", root=root)
+    assert [probe.outcome for probe in found.probes] == ["miss"]
+
+
+def test_the_guard_knows_pis_root(tmp_path):
+    named = tmp_path / "pi-sessions"
+    roots = readguard.transcript_roots({"HOME": str(tmp_path),
+                                        "USERPROFILE": str(tmp_path),
+                                        "PI_CODING_AGENT_SESSION_DIR": str(named)})
+    assert ("pi", str(named)) in roots

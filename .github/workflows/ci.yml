@@ -378,40 +378,16 @@ jobs:
       - name: apt fails fast on a host that does not answer
         run: |
           printf '%s\n' 'Acquire::Retries "3";' 'Acquire::http::Timeout "20";' 'Acquire::https::Timeout "20";' | sudo tee /etc/apt/apt.conf.d/80-moxi-ci
+      - name: the runner image and Ubuntu apt source
+        run: |
+          "$GITHUB_WORKSPACE/tools/ci/apt-archive-source.sh" ensure-source
       # An apt fetch failure (Playwright's exit code 100) is tried again until 12 minutes
       # have passed since the first try, 30 s, then 60 s, then 120 s apart; any other
       # failure ends the step at once.
       - name: install the browser and the system libraries it needs
         working-directory: packages/${{ matrix.package }}
         run: |
-          set -o pipefail
-          started="$(date +%s)"
-          attempt=1
-          while :; do
-            log="$(mktemp)"
-            set +e
-            uv run --locked --all-packages --all-extras playwright install --with-deps ${{ matrix.engine }} 2>&1 | tee "$log"
-            status="${PIPESTATUS[0]}"
-            set -e
-            if [ "$status" -eq 0 ]; then
-              rm -f "$log"
-              exit 0
-            fi
-            if ! grep -q "Installation process exited with code: 100" "$log"; then
-              rm -f "$log"
-              exit "$status"
-            fi
-            rm -f "$log"
-            case "$attempt" in 1) pause_s=30 ;; 2) pause_s=60 ;; *) pause_s=120 ;; esac
-            left_s="$((started + 720 - $(date +%s)))"
-            if [ "$left_s" -le "$pause_s" ]; then
-              echo "apt fetch failed on try $attempt; the 12-minute window is spent"
-              exit "$status"
-            fi
-            attempt="$((attempt + 1))"
-            echo "apt fetch failed; try $attempt in ${pause_s}s, $(((left_s - pause_s) / 60)) of 12 minutes left"
-            sleep "$pause_s"
-          done
+          "$GITHUB_WORKSPACE/tools/ci/apt-archive-source.sh" retry -- uv run --locked --all-packages --all-extras playwright install --with-deps ${{ matrix.engine }}
       # The browser tests run without the theme's first font, Adwaita Sans, in the face the
       # runner falls back to, DejaVu Sans, so a layout that holds only in Adwaita's widths
       # fails here. A runner image that gains Adwaita fails the job rather than hide that.
@@ -423,19 +399,7 @@ jobs:
             echo "DejaVu Sans and fc-match are installed: no apt step"
             exit 0
           fi
-          started="$(date +%s)"
-          attempt=1
-          until sudo apt-get update && sudo apt-get install -y fontconfig fonts-dejavu-core; do
-            case "$attempt" in 1) pause_s=30 ;; 2) pause_s=60 ;; *) pause_s=120 ;; esac
-            left_s="$((started + 720 - $(date +%s)))"
-            if [ "$left_s" -le "$pause_s" ]; then
-              echo "apt failed on try $attempt; the 12-minute window is spent"
-              exit 1
-            fi
-            attempt="$((attempt + 1))"
-            echo "apt failed; try $attempt in ${pause_s}s, $(((left_s - pause_s) / 60)) of 12 minutes left"
-            sleep "$pause_s"
-          done
+          "$GITHUB_WORKSPACE/tools/ci/apt-archive-source.sh" retry-packages fontconfig fonts-dejavu-core
       - name: the theme's first font is not installed
         run: |
           family="$(fc-match -f '%{family}' 'Adwaita Sans')"

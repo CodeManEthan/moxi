@@ -179,12 +179,14 @@ def test_comparison_distinguishes_new_target_own_and_a_job_not_reached():
 def test_queue_ci_reads_failures_from_the_jobs_and_the_failed_log(tmp_path, monkeypatch):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    jobs = [{"name": "scoped", "status": "completed", "conclusion": "failure"},
-            {"name": "lint", "status": "completed", "conclusion": "success"}]
+    page = {"jobs": [
+        {"name": "scoped", "status": "completed", "conclusion": "failure"},
+        {"name": "lint", "status": "completed", "conclusion": "success"},
+    ]}
     log = "scoped\tTest\t2026-11-22T10:00:00Z FAILED tests/test_a.py::test_one - boom\n"
     console_script(bin_dir, "gh", "import sys\n"
                    f"if '--log-failed' in sys.argv: print({log!r})\n"
-                   f"else: print({json.dumps(json.dumps(jobs))})\n")
+                   f"else: print({json.dumps(json.dumps(page))})\n")
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{Path(sys.executable).parent}")
     found = ci.Declared(workflows=(ci.Workflow("ci.yml"),), local=None,
                         local_timeout_s=None, remote="origin", status=ci.STATUS,
@@ -200,11 +202,13 @@ def test_queue_ci_gives_the_rerun_and_the_failed_log_the_settings_repo(tmp_path,
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     calls = tmp_path / "calls.jsonl"
-    jobs = [{"name": "linux", "status": "completed", "conclusion": "failure"}]
+    page = {"jobs": [
+        {"name": "linux", "status": "completed", "conclusion": "failure"},
+    ]}
     console_script(bin_dir, "gh", "import json, sys\n"
                    f"open({str(calls)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
                    f"if '--log-failed' in sys.argv: print('')\n"
-                   f"elif 'rerun' not in sys.argv: print({json.dumps(json.dumps(jobs))})\n")
+                   f"elif 'rerun' not in sys.argv: print({json.dumps(json.dumps(page))})\n")
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{Path(sys.executable).parent}")
     found = ci.Declared(workflows=(ci.Workflow("ci.yml"),), local=None,
                         local_timeout_s=None, remote="origin",

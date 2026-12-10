@@ -10,8 +10,7 @@ config key that names it when one does, else the harness's own default over the
 environment the caller hands in (this process's when it hands in none). Claude can then
 have more live projects roots, one for each account folder in `claude.account_dirs`.
 No reader reaches a root its caller did not give or configure. Pi's root is read by
-`pi_root`, from config `pi.root` or Pi's own rule, and is not yet one of the roots
-`root()` and `roots()` give.
+`pi_root`, from config `pi.root` or Pi's own rule.
 """
 
 from __future__ import annotations
@@ -29,7 +28,7 @@ from typing import Any, BinaryIO, NamedTuple
 from moxi import harnesses as harness_table
 
 from . import claude, codex, grok, pi
-from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE,
+from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE, PI,
                     UNKNOWN)
 
 #: How far a header looks into a file's head for its facts: the first lines, up to this
@@ -428,7 +427,8 @@ def _codex_file_header(source: Source, handle: BinaryIO, end: int) -> Header:
 
 #: The file-header reader for each harness; OpenCode reads a database row instead.
 FILE_HEADERS = {CLAUDE: claude_header, CODEX: _codex_file_header, OPENCODE: None,
-                MUSE: simple_header, GROK: grok_header, ANTIGRAVITY: simple_header}
+                MUSE: simple_header, GROK: grok_header, ANTIGRAVITY: simple_header,
+                PI: pi_header}
 
 
 # --- the roots ------------------------------------------------------------------------------
@@ -436,10 +436,12 @@ FILE_HEADERS = {CLAUDE: claude_header, CODEX: _codex_file_header, OPENCODE: None
 #: The config key that names each harness's root.
 ROOT_KEYS = {CLAUDE: "claude.projects", CODEX: "codex.sessions",
              OPENCODE: "opencode.database", MUSE: "muse.sessions",
-             GROK: "grok.sessions", ANTIGRAVITY: "antigravity.sessions"}
+             GROK: "grok.sessions", ANTIGRAVITY: "antigravity.sessions",
+             PI: "pi.root"}
 #: The built-in rows' home variables whose presence `root_origin` reports.
 CLAUDE_HOME_ENV = harness_table.built_in()["claude"].own_dir_env
 CODEX_HOME_ENV = harness_table.built_in()["codex"].own_dir_env
+PI_HOME_ENV = harness_table.built_in()["pi"].own_dir_env
 
 
 def _home(env: Mapping[str, str]) -> str:
@@ -682,7 +684,8 @@ def pi_root(env: Mapping[str, str] | None = None) -> Path:
 
 
 def root(harness: str, env: Mapping[str, str] | None = None) -> Path:
-    """The harness's root (see `claude.projects_root`, `codex_root`, `opencode_root`)."""
+    """The harness's root (see `claude.projects_root`, `codex_root`, `opencode_root`,
+    `pi_root`)."""
     if harness == CLAUDE:
         return claude.projects_root(env)
     if harness == CODEX:
@@ -695,6 +698,8 @@ def root(harness: str, env: Mapping[str, str] | None = None) -> Path:
         return grok_root(env)
     if harness == ANTIGRAVITY:
         return antigravity_root(env)
+    if harness == PI:
+        return pi_root(env)
     raise ValueError(f"{harness!r} is not a harness sessions reads")
 
 
@@ -756,11 +761,31 @@ def root_origin(harness: str) -> RootOrigin:
         return RootOrigin(harness, path, "default", "~/.local/share/muse/sessions")
     if harness == ANTIGRAVITY:
         return RootOrigin(harness, path, "default", "~/.gemini/antigravity-cli")
+    if harness == PI:
+        return _pi_origin(path)
     if os.environ.get("XDG_DATA_HOME"):
         return RootOrigin(harness, path, "environment",
                           "XDG_DATA_HOME/opencode/opencode.db")
     return RootOrigin(harness, path, "default",
                       "~/.local/share/opencode/opencode.db (XDG_DATA_HOME is unset)")
+
+
+def _pi_origin(path: Path) -> RootOrigin:
+    """Where Pi's root came from when sessions' config doesn't name it, in `pi_root`'s
+    order. Pi's own `sessionDir` setting is Pi's default rule, so its source is
+    `default`."""
+    if os.environ.get("PI_CODING_AGENT_SESSION_DIR"):
+        return RootOrigin(PI, path, "environment", "PI_CODING_AGENT_SESSION_DIR")
+    agent_dir = harness_table.own_dir(PI, os.environ)
+    assert agent_dir is not None  # the core's row ships a default folder
+    if _pi_settings_dir(agent_dir) is not None:
+        return RootOrigin(PI, path, "default",
+                          f"sessionDir in {agent_dir / 'settings.json'}")
+    if os.environ.get(PI_HOME_ENV):
+        return RootOrigin(PI, path, "environment", f"{PI_HOME_ENV}/sessions")
+    default = "%USERPROFILE%/.pi/agent/sessions" if sys.platform == "win32" \
+        else "~/.pi/agent/sessions"
+    return RootOrigin(PI, path, "default", f"{default} ({PI_HOME_ENV} is unset)")
 
 
 #: Each root kind (`held_in`): where sessions holds a harness's sessions.

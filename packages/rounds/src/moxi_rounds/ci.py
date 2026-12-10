@@ -20,8 +20,9 @@ then `{branch}` (`ref_problem`), where the ref is CI's own; `full_ref`, a second
 template under the same rules, whose prefix and `ref`'s are not one the start of the
 other, of a ref someone else pushes for a build's branch (`check` never pushes it),
 which removal and the sweep read beside `ref`'s; and the three commands that read CI,
-`status` (a commit's runs), `ids` (each workflow file's id) and `jobs` (one run's jobs),
-each bounded by `status_timeout_s`.
+`status` (a commit's runs), `ids` (each workflow file's id) and an optional configured
+`jobs` (one run's jobs), each bounded by `status_timeout_s`. With no `jobs` command,
+the built-in read asks GitHub for pages of at most 50 jobs and joins every page.
 
 **The read** (`read`). The commands run with no shell in the build's worktree, stdin
 closed, with the caller's environment less every `GIT_` variable, and only their
@@ -125,8 +126,12 @@ STATUS = ("gh", "run", "list", "--commit", "{tip}", "--json",
           "databaseId,workflowDatabaseId,headSha,status,conclusion,createdAt,url",
           "--limit", "100")
 IDS = ("gh", "workflow", "list", "--all", "--json", "id,path")
-#: The default command that lists one run's jobs, `{run}` its id.
-JOBS = ("gh", "run", "view", "{run}", "--json", "jobs", "--jq", ".jobs")
+#: The built-in command that lists one run's latest-attempt jobs in pages of at most 50;
+#: `{run}` is its id and `{slug}` the owner and repository gh reads.
+JOBS = ("gh", "api", "--paginate",
+        "repos/{slug}/actions/runs/{run}/jobs?filter=latest&per_page=50")
+#: The slug gh fills from the remote of the folder it runs in.
+OWN_SLUG = "{owner}/{repo}"
 #: The placeholder of `ref` that the build's branch fills.
 BRANCH = "{branch}"
 #: How long each of the two commands may run, unless the setting says.
@@ -195,7 +200,8 @@ class Declared:
     declares none), whether it must run alone (`local_alone`), the
     `remote` to push to, the
     `ref` template (None where the tip goes to the build's own branch name), the
-    `full_ref` template (None for none), the `status`, `ids` and `jobs` commands,
+    `full_ref` template (None for none), the `status` and `ids` commands, the configured
+    `jobs` command (None for the built-in paged read),
     `status_timeout_s`, the words of the `reach` command with `{base}` still unfilled
     (None when the project declares none), `reach_timeout_s` (None then too), the
     focused red-batch `retest` (None when absent), and the `build_workflows` a queue
@@ -209,7 +215,7 @@ class Declared:
     ids: tuple[str, ...]
     status_timeout_s: float
     ref: str | None = None
-    jobs: tuple[str, ...] = JOBS
+    jobs: tuple[str, ...] | None = None
     full_ref: str | None = None
     local_memory_mib: int | None = None
     local_workers: int | None = None
@@ -276,7 +282,7 @@ def declared(settings, repo: str) -> Declared | None:
         ids=tuple(found.get("ids") or IDS),
         status_timeout_s=found.get("status_timeout_s") or STATUS_TIMEOUT_S,
         ref=found.get("ref"),
-        jobs=tuple(found.get("jobs") or JOBS),
+        jobs=(tuple(found["jobs"]) if "jobs" in found else None),
         full_ref=found.get("full_ref"),
         reach=reach,
         reach_timeout_s=reach_timeout_s,
@@ -541,6 +547,23 @@ def _json(argv: Sequence[str], *, cwd, timeout_s: float):
     return found
 
 
+def parse_job_pages(text: str) -> list[dict]:
+    """The jobs of every page `gh api --paginate` printed: one JSON object per page,
+    one after another, each with its `jobs`."""
+    decoder = json.JSONDecoder()
+    jobs: list[dict] = []
+    position = 0
+    text = text.strip()
+    while position < len(text):
+        page, position = decoder.raw_decode(text, position)
+        while position < len(text) and text[position].isspace():
+            position += 1
+        if not isinstance(page, dict) or not isinstance(page.get("jobs"), list):
+            raise ValueError("a page with no list of jobs")
+        jobs += [one for one in page["jobs"] if isinstance(one, dict)]
+    return jobs
+
+
 def _ids(argv: Sequence[str], found: list[dict]) -> dict[str, object]:
     ids: dict[str, object] = {}
     for one in found:
@@ -729,7 +752,7 @@ def read_runs(found: Declared, *, values: Mapping[str, str], cwd,
 
     def picked_of(job: Mapping) -> dict[str | None, list[str]]:
         if job.get("databaseId") is None:
-            raise ReadFailed(found.jobs, f"printed a pick job with no databaseId: "
+            raise ReadFailed(found.jobs or JOBS, f"printed a pick job with no databaseId: "
                                          f"{dict(job)!r}")
         argv = (*(word.replace(JOB, str(job["databaseId"])) for word in PICK_LOG),
                 *gh_repo(found))
@@ -771,11 +794,27 @@ def picks_in(argv: Sequence[str], log: str) -> dict[str | None, list[str]]:
     return found
 
 
+def gh_api_argv(argv: Sequence[str], slug: str | None = None) -> tuple[str, ...]:
+    """The `gh api` `argv` with its repository filled from `[HOST/]OWNER/REPO`.
+    With a host, pass it as `--hostname` and put only `OWNER/REPO` in the API path;
+    with no `slug`, leave gh's own repository placeholders for its worktree remote."""
+    repo = slug or OWN_SLUG
+    hostname = None
+    if slug is not None:
+        parts = slug.split("/")
+        if len(parts) == 3 and all(parts):
+            hostname, owner, name = parts
+            repo = f"{owner}/{name}"
+    filled = tuple(word.replace("{slug}", repo) for word in argv)
+    if hostname is None:
+        return filled
+    return (*filled[:2], "--hostname", hostname, *filled[2:])
+
 
 def gh_repo(found: Declared) -> tuple[str, ...]:
     """The `--repo` argument the setting's `status`, `ids` or `jobs` command gives gh,
     the first found, as `("--repo", NAME)`; empty when none gives one."""
-    for argv in (found.status, found.ids, found.jobs):
+    for argv in (found.status, found.ids, *((found.jobs,) if found.jobs is not None else ())):
         for index, word in enumerate(argv):
             if word in ("--repo", "-R") and index + 1 < len(argv):
                 return ("--repo", argv[index + 1])
@@ -786,11 +825,25 @@ def gh_repo(found: Declared) -> tuple[str, ...]:
 
 def run_jobs(found: Declared, run: str, *, values: Mapping[str, str],
              cwd) -> tuple[tuple[str, ...], list[dict]]:
-    """The jobs of the run `run` by the setting's `jobs` command, each with `name`,
-    `status` and `conclusion`, and the argv that ran. Raises `ReadFailed` for a failed
-    read."""
-    argv = tuple(word.replace(RUN, run) for word in checking.fill(found.jobs, values))
-    return argv, _jobs(argv, _json(argv, cwd=cwd, timeout_s=found.status_timeout_s))
+    """The jobs of the run `run` by its configured command, or by the built-in paged
+    read, each with `name`, `status`, `conclusion`, `databaseId` and `url`, and the argv
+    that ran. Raises `ReadFailed` for a failed read."""
+    if found.jobs is not None:
+        argv = tuple(word.replace(RUN, run) for word in checking.fill(found.jobs, values))
+        return argv, _jobs(argv, _json(argv, cwd=cwd, timeout_s=found.status_timeout_s))
+
+    named = gh_repo(found)
+    argv = tuple(word.replace(RUN, run)
+                 for word in gh_api_argv(JOBS, named[1] if named else None))
+    try:
+        pages = parse_job_pages(
+            _output(argv, cwd=cwd, timeout_s=found.status_timeout_s).decode(errors="replace"))
+    except ValueError:
+        raise ReadFailed(argv, "printed something that is not pages of jobs") from None
+    jobs = [{**{field: one[field] for field in _JOB_FIELDS if field in one},
+             "databaseId": one.get("id"), "url": one.get("html_url")}
+            for one in pages]
+    return argv, _jobs(argv, jobs)
 
 
 # -- what the gate reads -----------------------------------------------------------------
@@ -916,6 +969,7 @@ __all__ = [
     "LOCAL_JOB",
     "NONE",
     "Now",
+    "OWN_SLUG",
     "PENDING",
     "PICK_LOG",
     "READ",
@@ -933,6 +987,7 @@ __all__ = [
     "build_why_not",
     "candidate_why_not",
     "declared",
+    "gh_api_argv",
     "gh_repo",
     "ignore_words",
     "matches",
@@ -941,6 +996,7 @@ __all__ = [
     "now_of",
     "overlap_problem",
     "packages_command",
+    "parse_job_pages",
     "picks_in",
     "prefix_of",
     "reach_ignores",
