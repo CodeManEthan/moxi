@@ -550,7 +550,9 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   `composer` is a prompt typed at this terminal, `bridge` one sent from the Claude apps
   through Remote Control. On Codex a prompt typed in the window is `composer`, except
   while a delivery the host handed in is still out and the prompt's text matches none:
-  then it carries no origin.
+  then it carries no origin. On Pi a prompt typed in its window, or passed to `pi -p`, is
+  `composer`; a prompt a program sends over Pi's RPC mode is `rpc`, and the extension's
+  own submit `extension`.
 - `question_mode.prose_words`: words that ask for prose: a prompt holding one gets no
   question-mode reminder. Default `["prose", "pros"]`.
 - `codex.program`: the Codex program turns' Codex host runs, read at each use: a name

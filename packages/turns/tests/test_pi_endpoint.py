@@ -299,6 +299,18 @@ def test_a_prompt_event_carries_the_models_api(pi):
     assert [e.api for e in EVENTS] == ["anthropic-messages", None]
 
 
+@pytest.mark.parametrize(("source", "origin", "own"), [
+    ("interactive", "composer", True),
+    ("rpc", "rpc", False),
+    ("extension", "extension", False),
+])
+def test_a_prompt_the_person_typed_is_their_own_and_a_programs_is_not(pi, source, origin, own):
+    # Pi gives a prompt typed in its TUI, or passed to `pi -p`, the source `interactive`.
+    ep, runner = pi(registry=recording("prompt"))
+    ask_prompt(runner, "hi", origin=source)
+    assert [(e.origin, e.own) for e in EVENTS] == [(origin, own)]
+
+
 def test_a_held_prompt_answers_at_once_with_the_hold_and_a_context(pi):
     ep, runner = pi(registry=firing())
     ep.prompt_wait_s = 30.0

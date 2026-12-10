@@ -28,6 +28,12 @@ the cap) beside a context that is never empty, and the extension asks `/ask/hold
 `message_start` of that context message, once Pi has written the session's file, or lets
 the hold go (`/report/hold-release`) on an abort or when the run has no file.
 
+A prompt's origin is Pi's input source with one change, made here (`ORIGINS`): a prompt
+the person typed, which Pi's TUI and print mode (`pi -p`) both give the source
+`interactive`, goes to turns as `composer`, as Claude Code and Codex stamp a typed
+prompt, so it counts as the person's own. `rpc` (a program's prompt) and `extension`
+(the extension's own submit) pass as they are.
+
 The record path is the file Pi writes the session to, `session_file` on the `session`
 report and on each `ready`; the `ready` event carries it.
 
@@ -85,6 +91,10 @@ REPORT_REPLIES_KEPT = 128
 RELEASE_REASONS = ("aborted", "no-file")
 #: A doctor row's module.
 MODULE = "turns"
+#: Pi's input sources that reach turns as another origin: a typed prompt (Pi's TUI, and
+#: print mode's prompt, which Pi also calls `interactive`) is `composer`, the origin
+#: Claude Code and Codex stamp on one. Any other source passes as it is.
+ORIGINS = {"interactive": "composer"}
 
 
 def extension_path() -> Path:
@@ -511,8 +521,9 @@ class PiHarness(Harness):
             return {"context": context}
         if event == "prompt":
             text, opens = body.get("text"), body.get("opens")
+            origin = prompt_origin(_opt_str(body, "origin"))
             context, later = ep.prompt(
-                text if isinstance(text, str) else None, _opt_str(body, "origin"),
+                text if isinstance(text, str) else None, origin,
                 delivery_id=self._prompt_delivery(_opt_str(body, "delivery")),
                 opens=opens if isinstance(opens, bool) else None,
                 api=_opt_str(body, "api"), hold_later=True)
@@ -529,6 +540,11 @@ class PiHarness(Harness):
         with self._lock:
             w = self._window
             return delivery if w is not None and w.delivery == delivery else None
+
+
+def prompt_origin(source: str | None) -> str | None:
+    """The turns origin of a prompt of this Pi input source (`ORIGINS`)."""
+    return ORIGINS.get(source, source) if source is not None else None
 
 
 def _hold_id(body: dict[str, Any]) -> str:

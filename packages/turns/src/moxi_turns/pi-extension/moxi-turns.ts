@@ -35,7 +35,8 @@
 //                      carries it. Reason reload takes the endpoint over and reports none.
 //   input              records the source of the prompt that follows; the extension's own
 //                      submit is the first input of source `extension` with its text.
-//   before_agent_start `/ask/context` `prompt` with the text, its origin, `opens`, the
+//   before_agent_start `/ask/context` `prompt` with the text, its origin (the input's
+//                      source as Pi gives it, which the endpoint maps), `opens`, the
 //                      open window's `delivery` when this run is the one its submit
 //                      started, and `api` (the model's request API). The answer comes at
 //                      once and goes back as the run's custom message.
