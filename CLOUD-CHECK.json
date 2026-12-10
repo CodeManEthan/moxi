@@ -1,0 +1,28 @@
+{
+  "tip": "8604aa5991313bde36d279b582120442846202e7",
+  "base": "ec324c071c3500d9e1d65478f053c3e33442518f",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base ec324c071c3500d9e1d65478f053c3e33442518f",
+  "exit": 1,
+  "packages": {
+    "moxi": "failed",
+    "rounds": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [
+    {
+      "id": "packages/moxi/tests/test_units_systemd.py::test_systemd_analyze_verifies_every_generated_file",
+      "kind": "no-ipv6",
+      "why": "systemd-analyze verify refuses the generated .socket: 'Binding to IPv6 address not available since kernel does not support IPv6' (also no system bus)",
+      "rerun": "failed"
+    },
+    {
+      "id": "packages/moxi/tests/test_units_systemd.py::test_systemd_analyze_reads_the_path_line",
+      "kind": "no-system-bus",
+      "why": "systemd-analyze stderr: 'Failed to connect to system bus: No such file or directory'",
+      "rerun": "failed"
+    }
+  ],
+  "duration_s": 901,
+  "notes": "git 2.43.0 (git-core PPA blocked, launchpad 403) but no old-git failures seen; Playwright chromium-1248 symlinked to preinstalled chromium-1243 (download blocked), browser tests ran in rounds (6930 passed, 5 skipped). Only failures are 2 sandbox systemd-analyze tests in moxi; all static steps passed."
+}
