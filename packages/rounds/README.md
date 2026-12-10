@@ -1656,6 +1656,19 @@ halving, runs, nor while two hunts run; a beside batch that is itself halved is 
 second hunt. A held member released into a hunt is built at once as that hunt's own
 group, so two hunts plus one for each such release can run at a time.
 
+Urgent members that wait while the beside batch runs are built at once as one batch
+stacked on it (or on the newest batch stacked on it), in a pass that built no source
+group, when exactly one hunt runs, every other running batch belongs to the beside tree,
+and that tree runs fewer than `batches_at_once` batches. The newest batch must be no
+source group and must have been pushed with no red, cancelled or absent reading and no
+red local run, and only members of its target are taken. So with the default of 1
+nothing stacks beside a hunt, and with 2 the lander runs the hunt's batches, the beside
+batch and one batch on it: one more CI run during a halving. A member that is not urgent
+waits until the beside tree or the hunt ends. The stacked batch belongs to the beside
+tree and lands after the beside batch; a beside batch that ends without landing ends it
+too, and its members are taken again. Once the hunt ends, the ordinary stack rule takes
+over.
+
 Batches land in one order, and a pass advances them in it: every batch of a tree whose
 first batch was not built beside comes first, oldest first, then each beside tree in
 the order it was built. So a hunt's batches never wait for a beside batch. A beside
@@ -1852,7 +1865,9 @@ ended` when no lander runs; a batch whose carry a process of an ended check hold
 head), the stack's count against
 `batches_at_once` when members wait at the cap, a `beside:` line when members wait
 because two hunts run (naming their first batches) or because a tree with no halving
-holds the place beside a hunt,
+holds the place beside a hunt (for a beside tree whose newest running batch is no source
+group, its count against `batches_at_once` and whether urgent members stack on it or
+wait at that cap),
 the members still in the queue in the order they are taken, the active flake list, the
 target's last full run (with the ref of the candidate whose run it was, where it was
 one; it is only as new as the last run something needed, and a red spell's line says how

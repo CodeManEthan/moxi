@@ -5,6 +5,17 @@
 - The built-in read of a run's jobs asks GitHub for at most 50 jobs per page and joins
   every page. A configured `ci.jobs` command still runs as written and prints one JSON
   array.
+- The doctor treats a lander process that vanishes during its command-line read as no
+  lander running, including macOS's error for a process that ends during that read.
+- While the lander hunts a red batch's failing build and one batch runs beside the hunt,
+  urgent members that wait are built at once as one batch stacked on that beside batch
+  (or the newest batch stacked on it), while its tree runs fewer than `batches_at_once`
+  batches and that batch has been pushed with no red, cancelled or absent reading, no red
+  local run, and is no source group. The stacked batch lands after the beside batch, so
+  the landing order is unchanged; it costs one more CI run during a hunt. Members that are
+  not urgent still wait, and with `batches_at_once = 1` nothing stacks beside a hunt.
+  `moxi rounds queue`'s `beside:` line says, for a beside tree, its count against
+  `batches_at_once` and whether urgent members stack on it or wait at the cap.
 - A carry's check runs in the background, in a thread of the lander and a worktree of
   its own (`.queue-carry`), started at the carry's step, so the lander no longer stops
   for the whole check; the rest of that pass is short, so nothing it builds stands on the

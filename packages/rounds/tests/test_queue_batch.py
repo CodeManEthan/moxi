@@ -2097,9 +2097,15 @@ def test_the_trees_read_roots_through_source_and_on_and_hunts_by_root():
     assert [one.id for one in trees.hunts()] == ["b-1"]
     assert [one.id for one in trees.landing_order()] == ["b-4", "b-6", "b-7", "b-5"]
     assert trees.beside_holder().id == "b-5" and not trees.beside_open()
+    assert [one.id for one in trees.beside_tree()] == ["b-5"]
+    stacked = queue_file.fold("proj-a", [*found.events, built(8, on="b-5")]).trees()
+    assert [one.id for one in stacked.beside_tree()] == ["b-5", "b-8"]
+    # A running tree that is neither the hunt nor a beside tree leaves no stack beside.
+    other = queue_file.fold("proj-a", [*found.events, built(8)]).trees()
+    assert other.beside_tree() == ()
     plain = queue_file.fold("proj-a", [built(1), built(2, on="b-1"), built(3)])
     assert [one.id for one in plain.trees().landing_order()] == ["b-1", "b-2", "b-3"]
-    assert plain.trees().hunts() == []
+    assert plain.trees().hunts() == [] and plain.trees().beside_tree() == ()
 
 
 def test_one_batch_is_built_beside_a_hunt_on_the_targets_head_and_no_second(
