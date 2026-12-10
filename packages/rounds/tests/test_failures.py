@@ -197,8 +197,8 @@ def test_queue_ci_reads_failures_from_the_jobs_and_the_failed_log(tmp_path, monk
     assert got == [SCOPED_ONE]
 
 
-def test_queue_ci_gives_the_rerun_and_the_failed_log_the_settings_repo(tmp_path,
-                                                                        monkeypatch):
+def test_queue_ci_gives_cancel_rerun_and_failed_log_the_settings_repo(tmp_path,
+                                                                      monkeypatch):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     calls = tmp_path / "calls.jsonl"
@@ -215,13 +215,16 @@ def test_queue_ci_gives_the_rerun_and_the_failed_log_the_settings_repo(tmp_path,
                         status=(*ci.STATUS, "--repo", "owner/name"), ids=ci.IDS,
                         status_timeout_s=10)
     queue = queue_ci.QueueCi(found, local_log=tmp_path / "local.log")
+    assert queue.cancel(tmp_path, ["8"]).code == 0
     assert queue.rerun(tmp_path, ["7"], failed=True).code == 0
     queue.failures(tmp_path, "a" * 40,
                    queue_ci.Read(ci.RED, ("7",), ({"path": "ci.yml", "reading": ci.RED},)))
     ran = [json.loads(line) for line in calls.read_text().splitlines()]
+    cancel = next(one for one in ran if "cancel" in one)
     rerun = next(one for one in ran if "rerun" in one)
     failed_log = next(one for one in ran if "--log-failed" in one)
-    for argv in (rerun, failed_log):
+    assert cancel[:3] == ["run", "cancel", "8"]
+    for argv in (cancel, rerun, failed_log):
         assert argv[-2:] == ["--repo", "owner/name"], argv
     assert queue_ci.gh_repo(found) == ("--repo", "owner/name")
 

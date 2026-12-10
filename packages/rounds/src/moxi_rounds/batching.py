@@ -308,6 +308,7 @@ member's end and its Landed line still sends it once.
 from __future__ import annotations
 
 import dataclasses
+import json
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -319,7 +320,7 @@ from . import (bookkeeping, builds, check_line, check_wait, checking, ci, claimi
 from . import failures as failing
 from . import settings as own
 from . import state as states
-from .errors import Refused, RoundsError, UnfencedTest, Unmet
+from .errors import Locked, Refused, RoundsError, UnfencedTest, Unmet
 from .gitreads import GitError
 
 #: Who the lander's records name.
@@ -401,6 +402,9 @@ READ_FAILS_MAX = 5
 #: The wait, in seconds, before a candidate's CI is read again after a read that failed
 #: with a server error; it doubles at each further one in a row, up to the second.
 SERVER_WAIT_S, SERVER_WAIT_MAX_S = 60.0, 240.0
+#: How long one member's round lock may keep refusing the lander before the queue tells
+#: its recipients, in seconds. The member stays waiting after this bound.
+LOCK_NOTICE_S = 600.0
 #: The field of a `read failed` event that marks a server error.
 IS_SERVER_ERROR = "is_server_error"
 #: The identity state comms reads for a name a running session holds.
@@ -492,16 +496,17 @@ def take(queue: queue_file.Queue) -> list[queue_file.Member]:
 
 def step(repo: str, *, settings=None, candidate_ci=None, env=None,
          comms=telling.LOAD, say: Callable[[str], None] = print,
-         clock: Callable[[], float] = time.time) -> None:
+         clock: Callable[[], float] = time.time,
+         lock_wait_s: float = write.WAIT_S) -> None:
     """One pass of the lander over `repo`'s queue. `candidate_ci` stands in for the
     candidate's CI (`queue_ci.QueueCi` from the repo's `ci` setting when left out),
-    `comms` for comms' API (None for none installed; loaded when left out), and `clock`
-    for the time now. A failure of rounds or git is said, and the next pass tries
-    again."""
+    `comms` for comms' API (None for none installed; loaded when left out), `clock`
+    for the time now, and `lock_wait_s` for each member round-lock attempt. A failure
+    of rounds or git is said, and the next pass tries again."""
     settings = own.load() if settings is None else settings
     try:
         _Pass(repo, settings=settings, candidate_ci=candidate_ci, env=env, comms=comms,
-              say=say, clock=clock).run()
+              say=say, clock=clock, lock_wait_s=lock_wait_s).run()
     except RoundsError as exc:
         say(f"lander of {repo}: {exc}")
 
@@ -522,10 +527,19 @@ class _MemberGone(Exception):
         self.kind = kind
 
 
+class _MemberWait(Exception):
+    """A member's round lock was busy, so this batch's step waits for another pass."""
+
+    def __init__(self, member: queue_file.Member):
+        self.member = member
+        super().__init__(f"{member.name} {member.stage} waits for its round lock")
+
+
 class _Pass:
-    def __init__(self, repo: str, *, settings, candidate_ci, env, comms, say, clock):
-        self.repo, self.settings, self.env, self.say, self.clock = (
-            repo, settings, env, say, clock)
+    def __init__(self, repo: str, *, settings, candidate_ci, env, comms, say, clock,
+                 lock_wait_s: float = write.WAIT_S):
+        self.repo, self.settings, self.env, self.say, self.clock, self.lock_wait_s = (
+            repo, settings, env, say, clock, lock_wait_s)
         self.teller = telling.Teller(repo, env=env, comms=comms, clock=clock, say=say)
         _key, self.root = folders.root(repo)
         self.place = place_of(settings, repo)
@@ -555,6 +569,10 @@ class _Pass:
     # -- the pass ------------------------------------------------------------------------
 
     def run(self) -> None:
+        self.retry_owed_finishes()
+        self.retry_owed_round_writes()
+        if self.ci is not None:
+            self.retry_owed_cancels()
         self.resolve_carry()
         retried = self.teller.retry(reread=self.reread_owner)
         handled: set[str] = set()
@@ -651,9 +669,12 @@ class _Pass:
             now = queue_file.read(self.repo, self.env)
             found = now.batch(batch.id)
             if found is not None and not found.ended:
-                if self.cascade(now, found):
+                try:
+                    if self.cascade(now, found):
+                        continue
+                    self.advance(now, found)
+                except _MemberWait:
                     continue
-                self.advance(now, found)
         if self.short:
             return
         built = False
@@ -733,6 +754,8 @@ class _Pass:
                 continue
             try:
                 self.read_member(member)
+            except _MemberWait:
+                continue
             except _MemberGone as exc:
                 self.end_member(member, exc.kind, reason=exc.why,
                                 batch=hold.get("batch"))
@@ -838,9 +861,13 @@ class _Pass:
         round or the build has ended or its branch is no longer at the joined tip."""
         where = _where(member.name, self.settings)
         try:
-            view = write.look(where, env=self.env)
+            view = write.look(where, wait_s=self.lock_wait_s, env=self.env)
+        except Locked as exc:
+            self.wait_for_member(member, "read", exc)
+            raise _MemberWait(member) from None
         except RoundsError as exc:
             raise _MemberGone(f"its round can't be read: {exc.reason}") from None
+        self.clear_member_wait(member, "read")
         if view.state.status != states.OPEN:
             raise _MemberGone(f"its round is {view.state.status}{_not_landed(member)}")
         build = builds.current(view.state, member.stage)
@@ -849,6 +876,222 @@ class _Pass:
         if QueueGit(self.root).branch(build.branch) != member.tip:
             raise _MemberGone(queue_file.MOVED)
         return where, build
+
+    def active_member_wait(self, member: queue_file.Member, action: str) -> dict | None:
+        """The member's active round-lock wait for `action`, if any."""
+        return next((one for one in reversed(queue_file.read(self.repo, self.env).events)
+                     if one.get("event") == queue_file.LOCK_WAIT
+                     and one.get(write.ROUND) == member.name
+                     and one.get("stage") == member.stage
+                     and one.get("tip") == member.tip
+                     and one.get("action") == action), None)
+
+    def wait_for_member(self, member: queue_file.Member, action: str,
+                        exc: Locked) -> None:
+        """Record one continuing round-lock wait and tell once past its notice bound."""
+        active = self.active_member_wait(member, action)
+        if active is not None and active.get("state") == "ready":
+            active = None
+        if active is None:
+            active = queue_file.append(self.repo, {
+                "event": queue_file.LOCK_WAIT, "state": "waiting",
+                write.ROUND: member.name, "stage": member.stage, "tip": member.tip,
+                "action": action, "file": str(exc.file), "holder": exc.holder,
+                "since_s": self.clock(), "told": False}, self.env)
+        since_s = float(active.get("since_s") or 0)
+        if active.get("told") or self.clock() - since_s < LOCK_NOTICE_S:
+            return
+        waited = queue_file.append(self.repo, {
+            "event": queue_file.LOCK_WAIT, "state": "waiting",
+            write.ROUND: member.name, "stage": member.stage, "tip": member.tip,
+            "action": action, "file": str(exc.file), "holder": exc.holder,
+            "since": active.get("since") or active.get("at"), "since_s": since_s,
+            "told": True}, self.env)
+        holder = f"pid {exc.holder}" if exc.holder else "another process"
+        self.tell_member(
+            member, "lock wait",
+            f"lock-wait:{member.name} {member.stage}:{member.line}:{action}:{waited['at']}",  # noqa: MX7 -- at is part of a message key
+            f"{member.name} {member.stage} is still in {self.repo}'s queue after its "
+            f"round lock {exc.file} held by {holder} kept the lander's {action} waiting "
+            f"for {int(LOCK_NOTICE_S / 60)} minutes. The lander keeps it in place and "
+            "tries again each pass.")
+
+    def clear_member_wait(self, member: queue_file.Member, action: str) -> None:
+        """End the member's active round-lock wait for `action`."""
+        active = self.active_member_wait(member, action)
+        if active is None or active.get("state") == "ready":
+            return
+        queue_file.append(self.repo, {
+            "event": queue_file.LOCK_WAIT, "state": "ready",
+            write.ROUND: member.name, "stage": member.stage, "tip": member.tip,
+            "action": action}, self.env)
+
+    @staticmethod
+    def newest_state(events: list[dict], kind: str, record_id: str) -> dict | None:
+        """The newest event of `kind` with `record_id`."""
+        return next((one for one in reversed(events)
+                     if one.get("event") == kind and one.get("id") == record_id), None)
+
+    @staticmethod
+    def round_write_id(name: str, stage: str, kind: str, fields: dict) -> str:
+        """A stable identity for one mirrored round-log write."""
+        body = json.dumps(fields, sort_keys=True, separators=(",", ":"))
+        return f"{name}:{stage}:{kind}:{body}"
+
+    def retry_owed_round_writes(self) -> None:
+        """Retry every mirror a round lock left owed."""
+        queue = queue_file.read(self.repo, self.env)
+        newest: dict[str, dict] = {}
+        for event in queue.events:
+            if event.get("event") == queue_file.ROUND_WRITE and event.get("id"):
+                newest[str(event["id"])] = event
+        for record in newest.values():
+            if record.get("state") != "owed":
+                continue
+            name, stage = str(record.get(write.ROUND)), str(record.get("stage"))
+            fields = dict(record.get("fields") or {})
+            member = queue_file.read(self.repo, self.env).member(name, stage)
+            try:
+                self.write_mirror(name, stage, str(record.get("kind")), fields)
+            except Locked as exc:
+                if member is not None:
+                    self.wait_for_member(member, "write", exc)
+                continue
+            except RoundsError as exc:
+                self.say(f"lander of {self.repo}: {record.get('kind')} of {name} "
+                         f"{stage} is still not in its round's log: {exc}")
+                continue
+            queue_file.append(self.repo, {
+                "event": queue_file.ROUND_WRITE, "state": "done",
+                "id": record["id"], write.ROUND: name, "stage": stage}, self.env)
+            if member is not None:
+                self.clear_member_wait(member, "write")
+
+    def finish_id(self, batch: str, name: str, stage: str, tip: str) -> str:
+        """The identity of one landed member's owed finish."""
+        return f"{batch}:{name}:{stage}:{tip}"
+
+    def retry_owed_finishes(self) -> None:
+        """Finish landed members whose batches already ended, under the finish lock."""
+        queue = queue_file.read(self.repo, self.env)
+        newest: dict[str, dict] = {}
+        for event in queue.events:
+            if event.get("event") in (queue_file.FINISH_OWED,
+                                       queue_file.FINISH_DONE) and event.get("id"):
+                newest[str(event["id"])] = event
+        for record in newest.values():
+            if record.get("event") != queue_file.FINISH_OWED:
+                continue
+            target = str(record.get("target") or "")
+            if not target:
+                continue
+            try:
+                taken = finish_lock.take(
+                    self.root, finish_lock.ref_of(self.settings, self.repo, target),
+                    by=LANDER, name=f"queue/{self.repo}",
+                    stage=str(record.get("batch") or "landing"))
+            except Refused:
+                continue
+            try:
+                self.finish_owed(record)
+            finally:
+                finish_lock.release(taken)
+
+    def finish_owed(self, record: dict) -> bool:
+        """Try one recorded landed member's round writes and notices; whether done."""
+        name, stage, tip = (str(record.get(write.ROUND)), str(record.get("stage")),
+                            str(record.get("tip")))
+        batch_id = str(record.get("batch"))
+        queue = queue_file.read(self.repo, self.env)
+        batch = queue.batch(batch_id)
+        member = queue.member(name, stage)
+        if batch is None or member is None:
+            return False
+        try:
+            self.write_check_records(batch, name, stage, tip,
+                                     carried=record.get("read_carried"))
+            finished = finishing.finish_member(
+                name, stage, tip=tip, by=LANDER, settings=self.settings,
+                wait_s=self.lock_wait_s, env=self.env)
+        except Locked as exc:
+            self.wait_for_member(member, "write", exc)
+            return False
+        except RoundsError as exc:
+            self.say(f"lander of {self.repo}: {name} {stage} landed and is not "
+                     f"finished: {exc}")
+            return False
+        self.clear_member_wait(member, "write")
+        if finished is not None and finished.unrecorded is not None:
+            self.say(f"lander of {self.repo}: {name} {stage} finished; "
+                     f"{finished.unrecorded}")
+        queue = queue_file.read(self.repo, self.env)
+        member = queue.member(name, stage)
+        if member is None:
+            return False
+        landed_here = (member.state == queue_file.LANDED and member.batch == batch_id
+                       and member.tip == tip)
+        if landed_here:
+            reached = self.end_reached(member)
+        else:
+            reached = self.end_member(
+                dataclasses.replace(member, tip=tip), queue_file.LANDED,
+                batch=batch_id, landing=record.get("landing"),
+                excused=record.get("excused"), carried=record.get("landed_carried"),
+                left_late=(member.tip != tip or not member.waiting) or None)
+        self.tell_landed(name, stage, tip, target=str(record.get("target")),
+                         commit=str(record.get("landing") or record.get("commit")),
+                         batch=batch_id, reached=reached)
+        queue_file.append(self.repo, {
+            "event": queue_file.FINISH_DONE, "id": record["id"],
+            write.ROUND: name, "stage": stage, "tip": tip, "batch": batch_id}, self.env)
+        return True
+
+    def retry_owed_cancels(self) -> None:
+        """Retry cancellation owed by ended, non-landed batches."""
+        queue = queue_file.read(self.repo, self.env)
+        newest: dict[str, dict] = {}
+        for event in queue.events:
+            if event.get("event") == queue_file.CANCEL and event.get("batch"):
+                newest[str(event["batch"])] = event
+        for batch_id, record in newest.items():
+            batch = queue.batch(batch_id)
+            if (record.get("state") == "owed" and batch is not None and batch.ended
+                    and batch.why != LANDED_WHY):
+                self.cancel_ended_batch(batch)
+
+    def cancel_ended_batch(self, batch: queue_file.Batch) -> None:
+        """Cancel unfinished candidate runs of one ended, non-landed batch."""
+        if self.ci is None or batch.candidate is None or batch.why == LANDED_WHY:
+            return
+        queue = queue_file.read(self.repo, self.env)
+        latest = next((one for one in reversed(queue.events)
+                       if one.get("event") == queue_file.CANCEL
+                       and one.get("batch") == batch.id), None)
+        if latest is not None and latest.get("state") == "done":
+            return
+        if latest is None:
+            queue_file.append(self.repo, {
+                "event": queue_file.CANCEL, "state": "owed", "batch": batch.id,
+                "candidate": batch.candidate}, self.env)
+        try:
+            read = self.ci.read(self.place, str(batch.candidate))
+        except ci.ReadFailed as exc:
+            self.say(f"lander of {self.repo}: batch {batch.id}: its ended candidate's "
+                     f"runs could not be read for cancellation: {exc}")
+            return
+        if not read.going:
+            queue_file.append(self.repo, {
+                "event": queue_file.CANCEL, "state": "done", "batch": batch.id,
+                "candidate": batch.candidate}, self.env)
+            return
+        cancelled = self.ci.cancel(self.place, read.going,
+                                   timeout_s=self.remote_bound())
+        if cancelled.code != 0:
+            self.say(f"lander of {self.repo}: batch {batch.id}: cancellation of run "
+                     f"{', '.join(read.going)} failed: {cancelled.said}")
+            return
+        self.say(f"lander of {self.repo}: batch {batch.id}: cancelling unfinished run "
+                 f"{', '.join(read.going)}")
 
     # -- build ---------------------------------------------------------------------------
 
@@ -868,6 +1111,8 @@ class _Pass:
         for member in members:
             try:
                 _place, build = self.read_member(member)
+            except _MemberWait:
+                return
             except _MemberGone as exc:
                 self.end_member(member, exc.kind, reason=exc.why)
                 continue
@@ -1093,7 +1338,12 @@ class _Pass:
         if batch.candidate is None:
             self.end_batch(batch, "no candidate was recorded")
             return
-        target = self.target_of(batch)
+        try:
+            target = self.target_of(batch)
+        except _MemberWait:
+            if self.departed(batch):
+                return
+            raise
         head = None if target is None else git.branch(target)
         if head is not None and head != batch.main:
             found = self.on_target(batch, head)
@@ -1174,6 +1424,7 @@ class _Pass:
         """End `batch` before any other step when one of its members has gone."""
         queue = queue_file.read(self.repo, self.env)
         gone = False
+        waited: _MemberWait | None = None
         for name, stage, tip in batch.members:
             member = queue.member(name, stage)
             if (member is None or member.state != queue_file.IN_BATCH
@@ -1182,9 +1433,13 @@ class _Pass:
                 continue
             try:
                 self.read_member(member)
+            except _MemberWait as exc:
+                waited = waited or exc
             except _MemberGone as exc:
                 self.end_member(member, exc.kind, reason=exc.why, batch=batch.id)
                 gone = True
+        if not gone and waited is not None:
+            raise waited
         if not gone:
             return False
         now = queue_file.read(self.repo, self.env)
@@ -1259,10 +1514,19 @@ class _Pass:
 
     def target_of(self, batch: queue_file.Batch) -> str | None:
         for name, stage, _tip in batch.members:
+            member = queue_file.read(self.repo, self.env).member(name, stage)
             try:
-                view = write.look(_where(name, self.settings), env=self.env)
+                view = write.look(_where(name, self.settings), wait_s=self.lock_wait_s,
+                                  env=self.env)
+            except Locked as exc:
+                if member is not None:
+                    self.wait_for_member(member, "read", exc)
+                    raise _MemberWait(member) from None
+                continue
             except RoundsError:
                 continue
+            if member is not None:
+                self.clear_member_wait(member, "read")
             build = builds.current(view.state, stage)
             if build is not None:
                 return build.target
@@ -2090,7 +2354,10 @@ class _Pass:
         landing gets a run whose green read ends the spell."""
         if self.ci is None:
             return
-        target = self.target_name()
+        try:
+            target = self.target_name()
+        except _MemberWait:
+            return
         if target is None:
             return
         head = QueueGit(self.root).branch(target)
@@ -2495,7 +2762,10 @@ class _Pass:
         if batch is None or batch.ended:
             self.end_carry(held, "its batch ended")
             return
-        target = batch.target or self.target_of(batch)
+        try:
+            target = batch.target or self.target_of(batch)
+        except _MemberWait:
+            return
         head = None if target is None else QueueGit(self.root).branch(target)
         if held.handle.ended():
             _CARRYING.pop(str(self.carry_place), None)
@@ -2514,7 +2784,11 @@ class _Pass:
         if head != held.onto:
             self.end_carry(held, f"the target moved off {held.onto[:12]}")
             return
-        if self.member_gone(batch):
+        gone = self.member_gone(batch)
+        if gone is None:
+            self.short = True
+            return
+        if gone:
             self.end_carry(held, "a member left")
             self.departed(batch)
             return
@@ -2580,8 +2854,8 @@ class _Pass:
                  + ("" if not left else
                     f"; pid {', '.join(map(str, left))} could not be ended"))
 
-    def member_gone(self, batch: queue_file.Batch) -> bool:
-        """Whether a member of `batch` has gone, as `departed` reads it, ending nothing."""
+    def member_gone(self, batch: queue_file.Batch) -> bool | None:
+        """Whether a member has gone; None when its round lock is busy."""
         queue = queue_file.read(self.repo, self.env)
         for name, stage, tip in batch.members:
             member = queue.member(name, stage)
@@ -2590,6 +2864,8 @@ class _Pass:
                 return True
             try:
                 self.read_member(member)
+            except _MemberWait:
+                return None
             except _MemberGone:
                 return True
         return False
@@ -2771,7 +3047,7 @@ class _Pass:
             return f"Merge {name} {stage}"
         try:
             _place, build = self.read_member(member)
-        except _MemberGone:
+        except (_MemberGone, _MemberWait):
             return f"Merge {name} {stage}"
         return f"Merge branch '{build.branch}'"
 
@@ -2900,63 +3176,31 @@ class _Pass:
             return
         landing_commit = commit or str(batch.candidate)
         landed_carried, read_carried = self.carried_marks(batch, onto, landing_commit)
-        landed_members: list[tuple[str, str, str, str | None, bool]] = []
-        ended_before: list[tuple[str, str, str, str | None]] = []
         try:
             if not resumed and not self.reread(batch, target, onto=onto):
                 return
             if not resumed and not self.fast_forward(batch, target, commit=landing_commit):
                 return
-            recorded = {(one.get("round"), one.get("stage"), one.get("tip")):
-                        one.get("landing")
-                        for one in queue_file.read(self.repo, self.env).events
-                        if one.get("event") == queue_file.LANDED
-                        and one.get("batch") == batch.id}
+            queue = queue_file.read(self.repo, self.env)
+            excused = (_newest(batch.runs, EXCUSED) or {}).get("failures") or None
             for name, stage, tip in batch.members:
-                if (name, stage, tip) in recorded:
-                    ended_before.append((name, stage, tip, recorded[(name, stage, tip)]))
-                    continue
-                self.write_check_records(batch, name, stage, tip, carried=read_carried)
-                on_record = True
-                try:
-                    finished = finishing.finish_member(name, stage, tip=tip, by=LANDER,
-                                                       settings=self.settings,
-                                                       env=self.env)
-                except RoundsError as exc:
-                    on_record = False
-                    self.say(f"lander of {self.repo}: {name} {stage} landed and is not "
-                             f"finished: {exc}")
-                else:
-                    if finished is not None and finished.unrecorded is not None:
-                        self.say(f"lander of {self.repo}: {name} {stage} finished; "
-                                 f"{finished.unrecorded}")
-                landed_members.append((name, stage, tip, QueueGit(self.root).bringing_merge(
-                    tip, landing_commit), on_record))
+                record_id = self.finish_id(batch.id, name, stage, tip)
+                latest = self.newest_state(queue.events, queue_file.FINISH_OWED, record_id)
+                done = self.newest_state(queue.events, queue_file.FINISH_DONE, record_id)
+                if done is None and latest is None:
+                    landing = QueueGit(self.root).bringing_merge(tip, landing_commit)
+                    latest = queue_file.append(self.repo, {
+                        "event": queue_file.FINISH_OWED, "id": record_id,
+                        write.ROUND: name, "stage": stage, "tip": tip,
+                        "batch": batch.id, "target": target, "commit": landing_commit,
+                        "landing": landing, "excused": excused,
+                        "landed_carried": landed_carried,
+                        "read_carried": read_carried}, self.env)
+                if done is None and latest is not None:
+                    self.finish_owed(latest)
         finally:
             finish_lock.release(taken)
-        queue = queue_file.read(self.repo, self.env)
-        excused = (_newest(batch.runs, EXCUSED) or {}).get("failures") or None
-        for name, stage, tip, landing, on_record in landed_members:
-            member = queue.member(name, stage)
-            if member is None:
-                continue
-            late = member.tip != tip or not member.waiting
-            reached = self.end_member(dataclasses.replace(member, tip=tip),
-                                      queue_file.LANDED, batch=batch.id, landing=landing,
-                                      excused=excused, carried=landed_carried,
-                                      left_late=late or None)
-            if on_record:
-                self.tell_landed(name, stage, tip, target=target,
-                                 commit=landing or landing_commit, batch=batch.id,
-                                 reached=reached)
-        for name, stage, tip, landing in ended_before:
-            member = queue.member(name, stage)
-            if member is None or not self.finished_at(name, stage, tip):
-                continue
-            self.tell_landed(name, stage, tip, target=target,
-                             commit=landing or landing_commit, batch=batch.id,
-                             reached=self.end_reached(member))
-        self.end_batch(batch, LANDED_WHY)
+        self.end_batch(batch, LANDED_WHY, extra={"keeps_members": True})
         self.say(f"lander of {self.repo}: batch {batch.id} landed at "
                  f"{landing_commit[:12]}")
 
@@ -2992,19 +3236,26 @@ class _Pass:
             return False
         queue = queue_file.read(self.repo, self.env)
         failed = []
+        waited = False
         for name, stage, tip in batch.members:
             member = queue.member(name, stage)
             if (member is None or member.state != queue_file.IN_BATCH
                     or member.batch != batch.id or member.tip != tip):
                 failed.append(f"{name} {stage}")
                 continue
-            why = self.gate_problem(member)
+            try:
+                why = self.gate_problem(member)
+            except _MemberWait:
+                waited = True
+                continue
             if why is not None:
                 self.end_member(member, queue_file.LEFT, reason=why, batch=batch.id)
                 failed.append(f"{name} {stage}")
         if failed:
             self.end_batch(batch, "rebuilt without " + ", ".join(failed),
                            regroups=self.regroups_of(batch))
+            return False
+        if waited:
             return False
         checkout = finishing.MergeGit(self.root).checkout_of(target)
         if checkout is not None:
@@ -3029,9 +3280,16 @@ class _Pass:
         tip. None when it may."""
         try:
             where, _build = self.read_member(member)
+        except _MemberWait:
+            raise
         except _MemberGone as exc:
             return exc.why
-        view = write.look(where, env=self.env)
+        try:
+            view = write.look(where, wait_s=self.lock_wait_s, env=self.env)
+        except Locked as exc:
+            self.wait_for_member(member, "read", exc)
+            raise _MemberWait(member) from None
+        self.clear_member_wait(member, "read")
         tips = {member.stage: member.tip}
         seen = finishing.seen_now(view, member.name, member.stage, self.settings,
                                   refuse=False, tips=tips)
@@ -3112,7 +3370,8 @@ class _Pass:
                     write.Entry(one.type, {**one.fields, "first_commit_at": first})
                     for one in entries]
 
-        write.record(_where(name, self.settings), by=LANDER, event=event, env=self.env)
+        write.record(_where(name, self.settings), by=LANDER, event=event,
+                     wait_s=self.lock_wait_s, env=self.env)
 
     # -- records -------------------------------------------------------------------------
 
@@ -3169,7 +3428,8 @@ class _Pass:
         """Whether the build of `name`'s `stage` has its finish on record at `tip`;
         false when the round can't be read."""
         try:
-            view = write.look(_where(name, self.settings), env=self.env)
+            view = write.look(_where(name, self.settings), wait_s=self.lock_wait_s,
+                              env=self.env)
         except RoundsError:
             return False
         build = builds.current(view.state, stage)
@@ -3177,13 +3437,47 @@ class _Pass:
                 and tip in build.tips)
 
     def mirror(self, name: str, stage: str, kind: str, fields: dict) -> None:
+        record_id = self.round_write_id(name, stage, kind, fields)
         try:
-            write.record(_where(name, self.settings), by=LANDER,
-                         event=lambda _view, _result: write.Entry(
-                             kind, {"stage": stage, **fields}), env=self.env)
+            self.write_mirror(name, stage, kind, fields)
+        except Locked as exc:
+            events = queue_file.read(self.repo, self.env).events
+            active = self.newest_state(events, queue_file.ROUND_WRITE, record_id)
+            if active is None or active.get("state") != "owed":
+                queue_file.append(self.repo, {
+                    "event": queue_file.ROUND_WRITE, "state": "owed", "id": record_id,
+                    write.ROUND: name, "stage": stage, "kind": kind, "fields": fields},
+                    self.env)
+            member = queue_file.read(self.repo, self.env).member(name, stage)
+            if member is not None:
+                self.wait_for_member(member, "write", exc)
         except RoundsError as exc:
             self.say(f"lander of {self.repo}: {kind} of {name} {stage} is not in its "
                      f"round's log: {exc}")
+        else:
+            events = queue_file.read(self.repo, self.env).events
+            active = self.newest_state(events, queue_file.ROUND_WRITE, record_id)
+            if active is not None and active.get("state") == "owed":
+                queue_file.append(self.repo, {
+                    "event": queue_file.ROUND_WRITE, "state": "done", "id": record_id,
+                    write.ROUND: name, "stage": stage}, self.env)
+            member = queue_file.read(self.repo, self.env).member(name, stage)
+            if member is not None:
+                self.clear_member_wait(member, "write")
+
+    def write_mirror(self, name: str, stage: str, kind: str, fields: dict) -> None:
+        """Write one mirror idempotently, raising a busy round lock to the caller."""
+        expected = {"stage": stage, **fields}
+
+        def event(view, _result):
+            if any(one.get("type") == kind
+                   and all(one.get(key) == value for key, value in expected.items())
+                   for one in view.state.history):
+                return None
+            return write.Entry(kind, expected)
+
+        write.record(_where(name, self.settings), by=LANDER, event=event,
+                     wait_s=self.lock_wait_s, env=self.env)
 
     def end_batch(self, batch: queue_file.Batch, why: str, *,
                   regroups: list | None = None, groups: list[dict] | None = None,
@@ -3194,9 +3488,12 @@ class _Pass:
         queue = queue_file.read(self.repo, self.env)
         back = [one for one in queue.members.values()
                 if one.state == queue_file.IN_BATCH and one.batch == batch.id]
-        for member in back:
-            self.mirror(member.name, member.stage, queue_log.REQUEUED,
-                        {"tip": member.tip, "batch": batch.id, "why": why})
+        if why != LANDED_WHY:
+            for member in back:
+                self.mirror(member.name, member.stage, queue_log.REQUEUED,
+                            {"tip": member.tip, "batch": batch.id, "why": why})
+            if self.ci is not None:
+                self.cancel_ended_batch(batch)
         ref = (batch.branch if self.ref_template is None
                else ci.ref_for(self.ref_template, batch.branch))
         self.drop_branch(batch.branch, ref if any(
@@ -3269,7 +3566,8 @@ class _Pass:
         try:
             project, _slug = folders.split(name)
             home = folders.home(project, self.settings)
-            view = write.look(_where(name, self.settings), env=self.env)
+            view = write.look(_where(name, self.settings), wait_s=self.lock_wait_s,
+                              env=self.env)
         except RoundsError:
             return None, None, None
         build = builds.current(view.state, stage)

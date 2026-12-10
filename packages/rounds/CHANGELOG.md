@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A busy member round lock now makes the merge-queue lander wait and retry instead of
+  dropping the member. Owed mirrors and landed finishes survive in the queue log, a
+  ten-minute wait is told once and shown by `moxi rounds queue`, and the landing notice
+  follows the recovered finish once.
+- When a queue batch ends without landing, the lander now cancels each unfinished
+  GitHub Actions run of its candidate and retries failed reads or cancellations until
+  no run is going. Runs of a landed batch are left alone.
 - The built-in read of a run's jobs asks GitHub for at most 50 jobs per page and joins
   every page. A configured `ci.jobs` command still runs as written and prints one JSON
   array.

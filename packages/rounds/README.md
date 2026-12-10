@@ -1524,6 +1524,13 @@ its batch ends without it), which `next` and the gates read: while the build is 
 and `next` gives its position, its batch and a pause; once it was ejected or left, the
 reason is owed beside the step.
 
+When the lander finds a member's round lock busy, that member waits in place rather
+than leaving the queue. The next pass retries the read or write. After ten minutes the
+lander tells the member's recipients once, and `moxi rounds queue` shows whether the
+wait is for a read or write, when it began, the lock file and its holder. A mirror or
+landed finish blocked by the lock is recorded in the queue file and retried; a landed
+member is not recorded complete until its finish is in the round log.
+
 **The lander** is `moxi rounds land --repo KEY`, one per repo: it holds a lock on
 `lander.lock` in the repo's queue folder, so a second one exits at once, and the system
 frees the lock when a lander dies. `finish` starts one each time a build joins; `moxi
@@ -1562,6 +1569,10 @@ run it names `completed`: until then the read is pending, nothing is rerun or pu
 again, no failure log is read and nothing counts toward the failed reads, and the lander's log and `queue` name
 the run still running, with its id. A reading green on the jobs it reads stands at
 once, while other jobs of the run still go.
+A batch that ends without landing re-reads its candidate and asks GitHub to cancel
+every run that has not completed. A failed read or cancellation stays owed in the
+queue file and is retried on later passes until no run is going. A landed batch is
+never cancelled, so jobs outside the candidate reading may finish after the landing.
 A push refusal that names a member's tip or path ejects it; one that names none is tried
 again once, then pauses the queue. A cancelled run is rerun once and an absent one
 pushed again once under the next number; a second of either pauses the queue, as do
@@ -1623,7 +1634,9 @@ carried (`git merge --ff-only`), writes each
 member's `ci.read` and `check.local` records at its joined tip naming the candidate,
 which meet the check gate, and finishes each one with its own merge found as its
 landing. A lander that dies after the fast-forward is finished by the next one from the
-queue file and git.
+queue file and git. If the round lock blocks those records, the landed batch ends with
+the finish owed; a later pass takes the finish lock, writes the records and finish, and
+sends the landing notices once.
 
 `batches_at_once` lets a project run more than one batch by stacking each new one on the
 newest running candidate. The default, 1, keeps one batch at a time. With a higher cap,
