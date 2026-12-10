@@ -17,7 +17,8 @@ conflicts is ejected with the member before it whose change it conflicts with (o
 target, when none is), and one a hook refuses is ejected with the hook's output; either
 merge is aborted and the rest go on. `B` is the target's head for an ordinary batch,
 or the newest running batch's candidate when the project has an open
-`batches_at_once` slot. A stacked batch records that lower batch as `on`. Members are
+`batches_at_once` slot (beside a hunt, the newest running batch of the beside tree, for
+urgent members). A stacked batch records that lower batch as `on`. Members are
 batched only with members of the same target. No batch stacks on a split half or on a
 batch with a red, cancelled or absent read. The batch is recorded `batch` (state
 `built`) with its candidate, and each member's round log gets `queue.batch`.
@@ -232,7 +233,8 @@ in the landing order (`queue_file.Trees.order`), and a batch lands only when no 
 ahead of it in that order still runs. With no beside batch that order is oldest first.
 A waiting member is stacked eagerly when the newest batch has been pushed and has no
 red, cancelled or absent reading. Source groups do not count against the cap and run
-alone: nothing stacks while one runs or remains unbuilt.
+alone: nothing stacks while one runs or remains unbuilt, except the stack beside a hunt
+below.
 
 **Beside a hunt** (`build_beside`). A tree of batches that holds one ended `halved`
 and still has one running is a hunt (`queue_file.Trees`). In a pass
@@ -245,6 +247,19 @@ lands an urgent member beside a hunt. Every tree whose root is not a beside batc
 first in the landing order, then each beside tree by its root's number: a hunt's
 batches never wait on a beside tree, and a beside batch lands only when no batch of an
 older tree runs, carried onto what landed meanwhile or rebuilt when it can't be.
+
+**A stack beside a hunt** (`stack_beside`). In a pass that built no source group and no
+beside batch, while exactly one hunt runs and every other running batch belongs to one
+beside tree (`queue_file.Trees.beside_tree`), the urgent members that wait are built as
+one ordinary batch on that tree's newest running batch, recorded `on` it, when the tree
+runs fewer than `batches_at_once` batches and that batch is no source group and may take
+a stack (`stackable`). The beside tree's batches count against the cap among themselves;
+the hunt's do not, and with a cap of 1 nothing stacks beside. Only members of that
+batch's target are taken; a member that is not urgent waits until the beside tree or the
+hunt ends. A group the pause keeps back does not stop it, and one pass builds at most one
+such batch. It belongs to the beside tree and lands after the batch below it; a beside
+batch that ends without landing ends it too (`cascade`). Once no hunt runs, `stack`
+takes over with its own rule.
 A hold released into a hunt is built as that hunt's own group, with no cap.
 A source group whose target moved, or that lost a member at the re-read, ends naming
 its remaining members as one group, which the next pass rebuilds on the target's head.
@@ -626,8 +641,8 @@ class _Pass:
 
     def batches(self, queue: queue_file.Queue) -> None:
         """Advance each running batch in the landing order, cascade a batch whose lower
-        batch did not land, build each waiting group, and build a beside batch, stack or
-        take waiting members."""
+        batch did not land, build each waiting group, and build a beside batch, a stack
+        beside a hunt, a stack, or take waiting members."""
         running = queue.trees().landing_order()
         held = carrying(self.carry_place)
         for batch in running:
@@ -658,6 +673,8 @@ class _Pass:
         if still_running:
             if self.build_beside(now):
                 return
+            if self.stack_beside(now):
+                return
             if not groups:
                 self.stack(now, still_running)
             return
@@ -678,6 +695,26 @@ class _Pass:
         if not members:
             return False
         self.build(queue, members, beside=True)
+        return True
+
+    def stack_beside(self, queue: queue_file.Queue) -> bool:
+        """Build one batch of the urgent members that wait on the newest running batch of
+        the beside tree while one hunt runs (`queue_file.Trees.beside_tree`), when that
+        tree runs fewer than `batches_at_once` batches and its newest is no source group
+        and may take a stack (`stackable`); whether one was built. `build` takes only the
+        members of that batch's target. The caller has built no source group this pass,
+        so every group still unbuilt is one the pause keeps back."""
+        tree = queue.trees().beside_tree()
+        if not tree or len(tree) >= self.batches_at_once:
+            return False
+        below = tree[-1]
+        if below.source is not None or not self.stackable(below):
+            return False
+        members = [one for one in queue.waiting() if one.urgent]
+        if not members:
+            return False
+        self.build(queue, members, base=str(below.candidate), target=below.target,
+                   on=below.id)
         return True
 
     def holds(self) -> None:

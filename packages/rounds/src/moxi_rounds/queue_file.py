@@ -72,7 +72,10 @@ stacked batch, the batch its `on` names; its root is the first batch up that cha
 neither. A root's tree is the root and every batch whose root it is. A batch belongs to
 a hunt when a batch of its root's tree ended `halved` (`HALVED`); a hunt is such a tree
 with a batch running. A batch built `beside` (`Batch.beside`) is an ordinary batch the
-lander built while a hunt ran, and a tree whose root is one is a beside tree. The
+lander built while a hunt ran, and a tree whose root is one is a beside tree. A batch
+stacked on a beside batch, or on a batch stacked on one, belongs to its tree; while one
+hunt runs, the stack stands on the newest running batch of the one beside tree
+(`Trees.beside_tree`). The
 landing order puts every batch of a tree whose root is not a beside batch first, in
 batch-number order, then each beside tree by its root's number; with no beside batch it
 is batch-number order.
@@ -287,6 +290,19 @@ class Trees:
         runs and every running batch belongs to it (so at least one runs, none belongs
         to a tree without a halving, and fewer than two hunts run)."""
         return self.beside_holder() is None and len(self.hunts()) == 1
+
+    def beside_tree(self) -> tuple[Batch, ...]:
+        """The running batches, in the landing order, of the beside tree a stack may
+        stand on: while exactly one hunt runs and every other running batch belongs to
+        one tree whose root was built beside (a tree with no halving, since one with a
+        halving is a hunt). Empty otherwise."""
+        if len(self.hunts()) != 1:
+            return ()
+        others = [one for one in self.landing_order() if not self.hunting(one)]
+        roots = {self.root(one).id for one in others}
+        if len(roots) != 1 or not self.root(others[0]).beside:
+            return ()
+        return tuple(others)
 
 
 @dataclass
