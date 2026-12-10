@@ -1527,14 +1527,14 @@ def test_a_shipped_program_or_mark_is_never_judged_for_a_lock_out(pl, monkeypatc
 def test_the_ok_row_lists_the_known_harnesses(pl):
     row = pl.rows()[("moxi", "harness table")]
     assert (row.state, row.detail) == (
-        "ok", "harnesses: Claude Code, Codex, OpenCode, Grok Build, Muse Code, Antigravity")
+        "ok", "harnesses: Claude Code, Codex, OpenCode, Grok Build, Muse Code, Antigravity, Pi")
     moxi.config.set_value("moxi", "harnesses", [
         {"name": "codex", "display_name": "My Codex"},
         {"name": "copilot", "display_name": "Copilot CLI", "programs": ["copilot"]}],
         by="test")
     row = pl.rows()[("moxi", "harness table")]
     assert row.detail == ("harnesses: Claude Code, My Codex, OpenCode, Grok Build, Muse Code, "
-                          "Antigravity; yours: Copilot CLI")
+                          "Antigravity, Pi; yours: Copilot CLI")
 
 
 def test_the_default_harness_table_gives_no_harness_rows(pl):

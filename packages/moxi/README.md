@@ -169,6 +169,7 @@ Moxi ships these rows:
 | `grok` | Grok Build | `grok` | `GROK_HOME` | `~/.grok` | `GROK_AGENT`, `GROK_SESSION_ID` |
 | `muse` | Muse Code | `muse` | | | `MUSE_SESSION_ID`, `MUSE_THREAD_ID`, `MUSE_TOOL_USE_ID` |
 | `antigravity` | Antigravity | `agy` | | | |
+| `pi` | Pi | `pi` | `PI_CODING_AGENT_DIR` | `~/.pi/agent` | `PI_CODING_AGENT`, `PI_SESSION_ID`, `PI_SESSION_FILE` |
 
 An empty folder cell means the harness has none: OpenCode has no single folder of its own, and Muse keeps its
 files in the system's standard user folders with no variable to move them. Antigravity's row means the agy

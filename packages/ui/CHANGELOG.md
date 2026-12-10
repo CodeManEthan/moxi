@@ -8,6 +8,10 @@
   shell's tab that holds the push stream now closes a stream sent with the old key when
   the new key is stored and opens it again with the new one. A refusal of the key stored
   now signs out as before.
+- Settings reads the listed modules' sections four at a time, not two, so the full list
+  is read about a fifth sooner on Windows, where each read's `moxi config` process is
+  slow to start, and about a quarter sooner on Linux. The install review reads them the
+  same way.
 - For module authors: a `ui_browser` whose browser has gone (it crashed, or something
   outside the run ended it) is launched again, with Playwright, before the next test that
   takes it. Before, Playwright's driver could close its whole connection when WebKit went

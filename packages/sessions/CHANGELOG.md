@@ -135,6 +135,18 @@
   a live one, every session without launcher, and every session on the phone, where Home
   seats no box, draw none, and a Claude Code subagent's transcript draws none. The harness command line stays; on a row that links `Resume`
   its label reads `Resume command`.
+- Sessions reads Pi's session files, in the module `moxi_sessions.pi`: a
+  `<time>_<id>.jsonl` file it is handed, in either of Pi's layouts (under a `--<cwd>--`
+  folder in Pi's `sessions` folder, or flat in a session folder Pi is set to), with the
+  folder-name rule and the session id a file's name carries; the header (working directory,
+  start, the file a fork came from), the conversation along the last entry's branch, and
+  a line mapper into the shared records. Each request names its provider, model, usage
+  and Pi's cost, with its API in `extra` under `api`; a fork's copies of its parent's
+  entries are marked carried (`is_carried`), and a `fork` marker stands where the fork's
+  own entries begin. A mapper whose read starts past line 1 reads the header from the
+  file's path. Versions 1 and 2 are read as Pi migrates them; a newer one is unreadable.
+  The test kit gains `PiSession`, `fork`, `pi_usage` and `research_pair`. Nothing lists
+  or reads Pi's sessions through a command or the api yet.
 ## 0.2.11 (2026-11-29)
 
 - Grok Build joins the session readers as `grok`: sessions discovers its

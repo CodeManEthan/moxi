@@ -25,7 +25,7 @@ from types import SimpleNamespace
 import pytest
 
 import moxi.store
-from moxi import modules, times
+from moxi import harnesses, modules, times
 from moxi.config import ConfigError
 from moxi_dev.testing import (assert_no_raw_times, change_time_settings, move_wall_clock,
                               pin_machine_time, time_settings)
@@ -767,7 +767,7 @@ TOKEN = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
 PLANTED = ("/home/someone/private", "/srv/projects/acme-secret", "Fix the payroll leak",
            "model-xyz-secret", TOKEN)
 FIXED = {"claude", "codex", "fresh", "reset", "unavailable", "5h", "7d", "other",
-         "Claude Code", "Codex", "OpenCode", "Grok Build", "Muse Code", "Antigravity",
+         *(facts.display_name for facts in harnesses.built_in().values()),
          *answer.WHYS, *answer.INDEX_STATES, *answer.PASSES}
 PATTERNS = [re.compile(p) for p in (
     r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", r"\d{4}-\d{2}-\d{2}", r"[+-]\d{2}:\d{2}",
