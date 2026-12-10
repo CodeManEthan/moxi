@@ -25,3 +25,7 @@ The first version.
   run by an agent, records admissions and refusals under cloud's state folder, and fails closed.
   `moxi doctor cloud` reports a switch on without what it needs. turns, rounds and comms
   are optional extras.
+- The trigger gate judges Pi's `bash` and `powershell` calls by their `command`, a
+  `codemode` script's nested calls included: `powershell` read as PowerShell, `bash` as a
+  POSIX shell. Pi's row is declared to turns only while turns' guard table lists Pi, so the
+  guard loads as before where it doesn't.
