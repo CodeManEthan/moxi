@@ -260,8 +260,8 @@ def entry_problem(entry: object) -> str | None:
         return None
     if isinstance(entry, str) and entry.startswith(COMMAND_PREFIX):
         return f"{entry!r} names no command words"
-    return (f"{entry!r} is not an entry of the form: use read, search, edit or "
-            "command:<words>")
+    return (f"{entry!r} is not an entry of the form: use read, search, edit, codemode "
+            "or command:<words>")
 
 
 def list_problems(entries: Iterable[object], harness: str, *,
