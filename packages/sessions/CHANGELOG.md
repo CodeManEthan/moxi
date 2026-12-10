@@ -2,13 +2,27 @@
 
 ## Unreleased
 
+- Pi is one of the harnesses sessions reads. `find`, `list`, `read` and `root` take
+  `--harness pi` where they take a harness, and the doctor rows, the page, the connector's
+  harness choices and the catalog name Pi. Pi's root is the first live root `root()` and
+  `roots()` give for it, and `root` says where it came from: `pi.root`,
+  `PI_CODING_AGENT_SESSION_DIR`, Pi's own `sessionDir` setting, `PI_CODING_AGENT_DIR`, or
+  the default folder.
+- The listing reads both of Pi's layouts alike: a session file in a `--<cwd>--` folder
+  under the root, and one kept flat in the root, as Pi keeps it under a set session
+  folder. A file whose name isn't a Pi session file's is not listed. `find` looks in both.
+- A `fork` marker carries `parent` and `parent_session`, the parent's session id and its
+  file. A read of a Pi fork starting past its first line still reads the fork's head.
+- The transcript-read guard knows Pi's root, as it knows every other harness's, so a
+  direct read under it is refused and the refusal names `moxi sessions read --harness pi`.
+
 - Pi's root: `source.pi_root` reads config `pi.root`, else
   `PI_CODING_AGENT_SESSION_DIR`, else the `sessionDir` of the `settings.json` in Pi's
   agent folder, else `<agent dir>/sessions`, each placed as Pi places it: a leading `~`
   under the home of the environment read, a `file://` URL as its path and, on Windows, a
   Git Bash or WSL drive path as the drive's. A settings file that can't be read gives no
   folder; one with a byte-order mark is read past it. A project's own Pi settings are not
-  read. Nothing lists from it yet.
+  read.
 - Pi's header: `source.pi_header` reads a Pi file's session id, working directory, start
   and fork parent from its line 1, its format version in `extra`; a head that can't be
   read gives the harness and ids alone.
