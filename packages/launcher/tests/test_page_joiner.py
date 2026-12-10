@@ -253,6 +253,7 @@ def test_a_worker_makes_no_call_after_the_deadline(monkeypatch):
     attempts: list[float] = []
     refused: list[float] = []
     ended = {}
+    events = []
     release = threading.Event()
 
     def directing(each, launch):
@@ -272,10 +273,12 @@ def test_a_worker_makes_no_call_after_the_deadline(monkeypatch):
                     each.call(wait_for_publish)
                 except joiner.Late:
                     refused.append(started)
+                    events.append("refused")
                     raise
                 calls.append((started, each.deadline))
         finally:
             ended["at"] = time.monotonic()
+            events.append("ended")
         return {"covered": True}
 
     monkeypatch.setattr(joiner, "READS", (directing,))
@@ -284,6 +287,7 @@ def test_a_worker_makes_no_call_after_the_deadline(monkeypatch):
 
     async def publish():
         published.append((time.monotonic(), join.joined()))
+        events.append("publish")
         release.set()
 
     one_pass(join, publish)
@@ -296,8 +300,9 @@ def test_a_worker_makes_no_call_after_the_deadline(monkeypatch):
     # The bound above measures publish latency after the deadline plus the worker's
     # hand-off. The pass published with the launch that finished only, then returned
     # after the slow worker made its refused call and ended.
-    [(at, facts)] = published
-    assert at < refused[0] < ended["at"] and set(facts) == {"quick"}
+    [(_, facts)] = published
+    assert events == ["publish", "refused", "ended"]
+    assert set(facts) == {"quick"}
     assert set(join.kept) == {"quick"}
 
 
