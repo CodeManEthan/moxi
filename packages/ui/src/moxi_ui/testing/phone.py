@@ -46,11 +46,14 @@ import base64
 import datetime
 import hashlib
 import http.client
+import itertools
 import json
 import os
+import re
 import select
 import socket
 import ssl
+import sys
 import threading
 import time
 import weakref
@@ -279,7 +282,10 @@ class PhoneBridge:
         if browser_type.name == "chromium":
             options["args"] = [*options.get("args", ()),
                                f"--ignore-certificate-errors-spki-list={self.spki}"]
-        return browser_type.launch(**options)
+        browser = browser_type.launch(**options)
+        if TRACES_DIR is not None:
+            return _TracedBrowser(browser, TRACES_DIR)
+        return browser
 
     @staticmethod
     def context_args(engine: str, **extra: Any) -> dict[str, Any]:
@@ -396,6 +402,48 @@ class PhoneBridge:
             _pump(client, upstream)
         finally:
             _close(upstream)
+
+
+#: Diagnostic only: where a bridge-launched browser saves each of its contexts' traces when
+#: it closes, set by the kit's plugin from `--ui-traces`; `None` leaves them untraced.
+TRACES_DIR: Path | None = None
+#: The phone traces saved during the running test; the plugin removes them after a test
+#: that passed, so only a failed test's are kept.
+SAVED_TRACES: list[Path] = []
+_TRACE_NUMBERS = itertools.count()
+
+
+class _TracedBrowser:
+    """A bridge-launched browser whose every context is traced from its start; closing the
+    browser saves each context's trace into `where`, named for the running test."""
+
+    def __init__(self, browser: Any, where: Path):
+        self._browser = browser
+        self._where = where
+        self._contexts: list[Any] = []
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._browser, name)
+
+    def new_context(self, **options: Any) -> Any:
+        context = self._browser.new_context(**options)
+        context.tracing.start(screenshots=True, snapshots=True)
+        self._contexts.append(context)
+        return context
+
+    def close(self, **options: Any) -> None:
+        test = os.environ.get("PYTEST_CURRENT_TEST", "no-test").rsplit(" ", 1)[0]
+        name = re.sub(r"[^A-Za-z0-9_.-]+", "-", test).strip("-")
+        for context in self._contexts:
+            path = self._where / f"{name}-phone-{next(_TRACE_NUMBERS)}.zip"
+            try:
+                context.tracing.stop(path=str(path))
+            except Exception as exc:
+                print(f"phone trace {path.name} not saved: {exc}", file=sys.stderr)
+            else:
+                SAVED_TRACES.append(path)
+        self._contexts.clear()
+        self._browser.close(**options)
 
 
 def _read_head(sock: socket.socket) -> bytes:

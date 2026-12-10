@@ -322,6 +322,8 @@ def pytest_configure(config: pytest.Config) -> None:
         traces_dir = config.invocation_params.dir / given
         traces_dir.mkdir(parents=True, exist_ok=True)
         config.stash[_TRACES_DIR] = traces_dir
+        from moxi_ui.testing import phone
+        phone.TRACES_DIR = traces_dir
     shots = config.getoption("--ui-shots")
     if shots:
         shots_dir = config.invocation_params.dir / shots
@@ -399,12 +401,25 @@ def pytest_runtest_call(item: pytest.Item) -> Iterator[None]:
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> Iterator[None]:
     returned = yield from _without_playwright_loop(item)
+    _keep_failed_phone_traces(item)
     # The test's fixtures are torn down, its fence among them, so the shots can leave
     # pytest's temp root.
     staged = item.stash.get(_STAGED, [])
     if staged:
         _publish(item.config.stash[_SHOTS_DIR], staged)
     return returned
+
+
+def _keep_failed_phone_traces(item: pytest.Item) -> None:
+    """Remove the phone traces saved during `item` when it passed (diagnostic only)."""
+    from moxi_ui.testing import phone
+
+    saved = list(phone.SAVED_TRACES)
+    phone.SAVED_TRACES.clear()
+    if any(report.failed for report in item.stash.get(_REPORTS, {}).values()):
+        return
+    for path in saved:
+        path.unlink(missing_ok=True)
 
 
 def _publish(shots_dir: Path, staged: list[tuple[Path, str]]) -> None:
