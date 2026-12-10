@@ -23,7 +23,7 @@ import shlex
 from dataclasses import dataclass
 from typing import Any
 
-from .shape import ANTIGRAVITY, CLAUDE, CODEX, GROK, MUSE, OPENCODE
+from .shape import ANTIGRAVITY, CLAUDE, CODEX, GROK, MUSE, OPENCODE, PI
 
 
 @dataclass(frozen=True)
@@ -43,6 +43,7 @@ LINES: dict[str, Line | None] = {
     MUSE: None,
     GROK: Line(("grok", "--resume"), in_work_dir=True),
     ANTIGRAVITY: None,
+    PI: None,
 }
 
 

@@ -101,7 +101,7 @@ _KEPT_KINDS = frozenset({CHANNEL, HOOK, TASK, SUMMARY})
 BASH_INPUT = "<bash-input>"
 #: The harnesses whose subagent listing of a session holds every agent, nested ones too.
 WHOLE_LISTINGS = {CLAUDE: True, "codex": False, "opencode": False, "muse": False,
-                  "grok": False, "antigravity": False}
+                  "grok": False, "antigravity": False, "pi": False}
 #: The most subagent listings one search for an `agent` reads.
 LISTINGS_MAX = 200
 #: The refusals the provider's `Limit` answers with.

@@ -59,6 +59,13 @@ read = "use"
 label = "Antigravity sessions"
 common = true
 
+[pi.root]
+type = "path"
+default = ""
+doc = "Where Pi session files are read when no root is handed in; unset, it is PI_CODING_AGENT_SESSION_DIR, else the sessionDir key of the settings.json in Pi's agent folder, else ${PI_CODING_AGENT_DIR:-~/.pi/agent}/sessions, in the reading process's environment. A session folder set in a project's .pi/settings.json, or for one run of Pi only, is not read: set this key to it."
+read = "use"
+label = "Pi sessions"
+
 [claude.archives]
 type = "list"
 items = "str"

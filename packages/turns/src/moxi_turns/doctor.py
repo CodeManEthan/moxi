@@ -12,7 +12,7 @@ Codex host last saw the account's rate limits (`codex limits`), the hook times,
 and each harness adapter's rows (`ADAPTER_ROWS`: the Claude plugins, the placed copy,
 `endpoint.json` and the Claude Code version; Codex, with the guards hook in the user's
 Codex config; the OpenCode host's binary and the guards plugin in the user's OpenCode
-plugin folder). turns
+plugin folder; Pi's extension file in the package and `pi` on PATH). turns
 has no doctor command of its own.
 
 The guard rows read the list as an endpoint would, in the doctor's own process (a guard's
@@ -51,6 +51,7 @@ MODULE = "turns"
 #: `"package.module:function"` of each adapter's rows, in the order they are shown.
 ADAPTER_ROWS: tuple[str, ...] = (
     "moxi_turns.claude_setup:rows", "moxi_turns.codex:rows", "moxi_turns.opencode:rows",
+    "moxi_turns.pi_endpoint:rows",
 )
 #: `"package.module:Class"` of each harness's adapter, whose `tool_points` say where a
 #: guard can run there.
@@ -58,10 +59,11 @@ HARNESS_CLASSES: dict[str, str] = {
     "claude": "moxi_turns.claude_endpoint:ClaudeHarness",
     "codex": "moxi_turns.codex:CodexHarness",
     "opencode": "moxi_turns.opencode:OpenCodeHarness",
+    "pi": "moxi_turns.pi_endpoint:PiHarness",
 }
 #: Where a guard runs on a harness with a pre-tool point.
 GUARD_PLACES = {"claude": "in the runner", "codex": "behind the hook",
-                "opencode": "in the plugin"}
+                "opencode": "in the plugin", "pi": "in the extension"}
 #: `"package.module:function"` saying whether the plugin turns places for a harness whose
 #: adapter has no pre-tool point is in place: its guards run there when it is.
 GUARD_PLUGINS: dict[str, str] = {"opencode": "moxi_turns.opencode_plugin:is_placed"}

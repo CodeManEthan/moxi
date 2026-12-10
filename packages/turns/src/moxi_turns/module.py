@@ -48,6 +48,9 @@ INTERNAL_ENV = {
     "MOXI_TURNS_CLAUDE_HOST": "the pid a headless Claude host sets in each run's "
                               "environment, so the endpoint turns' runner spawns in the "
                               "run serves the guards alone",
+    "MOXI_TURNS_PI_COMPACTION": "a launcher's compaction setting for one Pi launch, which "
+                                "turns' Pi extension reads to cancel Pi's automatic "
+                                "compaction",
 }
 #: Per-launch stamps turns' launch additions render, so a launcher scrubs them from what
 #: it inherits and stamps its own. turns also reads them, so they stay in INTERNAL_ENV.

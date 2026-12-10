@@ -6,11 +6,12 @@ Only GitHub holds when each job of a run was created, started and completed, and
 cache where it holds them and else from GitHub, and the runs it could not read with why.
 
 **The read** (`jobs_argv`, `fetch_jobs`) is `gh api --paginate
-repos/{owner}/{repo}/actions/runs/<id>/jobs?filter=all&per_page=100`, run with no shell
+repos/{owner}/{repo}/actions/runs/<id>/jobs?filter=all&per_page=50`, run with no shell
 in the lander's worktree, so gh fills `{owner}/{repo}` from its remote; where the repo's
-`ci` commands name `--repo NAME` (`ci.gh_repo`), that name is used in their place. Each
-read is bounded by `TIMEOUT_S`, `AT_ONCE` run at once, and a read that fails (`ci.ReadFailed`;
-HTTP 502 is seen) writes nothing and is tried at the next read.
+`ci` commands name `--repo [HOST/]OWNER/REPO` (`ci.gh_repo`), that repository is used
+in their place and HOST is passed to gh as `--hostname`. Each read is bounded by
+`TIMEOUT_S`, `AT_ONCE` run at once, and a read that fails (`ci.ReadFailed`; HTTP 502 is
+seen) writes nothing and is tried at the next read.
 
 **An attempt** (`attempts_of`). GitHub lists every job of every attempt of a run, each with
 its `run_attempt`, `created_at`, `started_at` and `completed_at`. A rerun copies each job it
@@ -57,9 +58,9 @@ ROLL_MIB = 1
 KEEP_DAYS = 30
 #: The read of a run's jobs, `{run}` filled with its id and `{slug}` with the repository.
 JOBS_ARGV = ("gh", "api", "--paginate",
-             "repos/{slug}/actions/runs/{run}/jobs?filter=all&per_page=100")
+             "repos/{slug}/actions/runs/{run}/jobs?filter=all&per_page=50")
 #: The slug gh fills from the remote of the folder it runs in.
-OWN_SLUG = "{owner}/{repo}"
+OWN_SLUG = ci.OWN_SLUG
 
 
 @dataclass(frozen=True)
@@ -136,27 +137,13 @@ def attempts_of(run: str, jobs: Sequence[Mapping]) -> list[Attempt]:
 
 
 def jobs_argv(run: str, slug: str | None = None) -> list[str]:
-    """The argv that reads the jobs of `run`; `slug` is `owner/name`, or None for the
-    repository of the folder gh runs in."""
-    return [word.replace("{slug}", slug or OWN_SLUG).replace("{run}", str(run))
-            for word in JOBS_ARGV]
+    """The argv that reads the jobs of `run`; `slug` is `[HOST/]OWNER/REPO`, or None
+    for the repository of the folder gh runs in."""
+    return list(ci.gh_api_argv(
+        tuple(word.replace("{run}", str(run)) for word in JOBS_ARGV), slug))
 
 
-def parse_pages(text: str) -> list[dict]:
-    """The jobs of every page `gh api --paginate` printed: one JSON object per page, one
-    after another, each with its `jobs`."""
-    decoder = json.JSONDecoder()
-    jobs: list[dict] = []
-    position = 0
-    text = text.strip()
-    while position < len(text):
-        page, position = decoder.raw_decode(text, position)
-        while position < len(text) and text[position].isspace():
-            position += 1
-        if not isinstance(page, dict) or not isinstance(page.get("jobs"), list):
-            raise ValueError("a page with no list of jobs")
-        jobs += [one for one in page["jobs"] if isinstance(one, dict)]
-    return jobs
+parse_pages = ci.parse_job_pages
 
 
 def fetch_jobs(run: str, *, cwd, slug: str | None) -> list[dict]:

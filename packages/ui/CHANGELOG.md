@@ -8,6 +8,31 @@
   shell's tab that holds the push stream now closes a stream sent with the old key when
   the new key is stored and opens it again with the new one. A refusal of the key stored
   now signs out as before.
+- For module authors: a test that runs past a pytest-timeout bound of `method="thread"`
+  in a pytest-xdist worker has its threads' stacks written to the worker's standard
+  error, under a line naming the test and its bound, before pytest-timeout ends the
+  worker. pytest-timeout's own copy goes to the worker's terminal, which a run under
+  pytest-xdist never shows, so such a run printed only that the worker crashed. Under a
+  debugger nothing is written and the worker isn't ended, as with pytest-timeout alone.
+  With a pytest-timeout that lacks the internals this hands over to, pytest-timeout's own
+  timer keeps the bound, and one warning per worker says so.
+- The tab strip no longer fades its end edge in Safari when the last tab is in view.
+  Safari gives the strip's scroll position and widths in whole pixels, so their rounding
+  alone read as a pixel of tabs past the end. An edge now fades only with more than two
+  pixels of tabs out of sight past it, at either end.
+- In Safari, a tab the strip scrolls into view, by End or an arrow key or by being
+  selected, now shows whole. Safari keeps a scroll position in whole pixels and dropped
+  the fraction the strip asked for, which could leave under a pixel of the tab out of
+  sight. The strip now scrolls to a whole pixel, rounded up to show a tab's end and down
+  to show its start.
+- The shell's line of install choices to review costs a page open a quarter of what it
+  did, so the page waiting on it draws sooner on a busy machine. Opening a page read the
+  review twice, because the push stream's first modules value, the same as the one just
+  read, started a second read; a value the same as the one held no longer does. The
+  review also reads every module with install questions in one `moxi config` process, not
+  one each, side by side, and starts no other: a module whose read hangs or fails costs
+  only its own choices, the others' still show, and the review ends at the one read's
+  limit, even with every module hanging.
 - Settings reads the listed modules' sections four at a time, not two, so the full list
   is read about a fifth sooner on Windows, where each read's `moxi config` process is
   slow to start, and about a quarter sooner on Linux. The install review reads them the

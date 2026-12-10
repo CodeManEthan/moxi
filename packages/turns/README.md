@@ -1,7 +1,7 @@
 # moxi-turns
 
-turns lets other Moxi modules drive a coding agent's session in Claude Code, Codex or
-OpenCode: put a new turn, a steer or a session command into it, and hear back when the
+turns lets other Moxi modules drive a coding agent's session in Claude Code, Codex,
+OpenCode or Pi: put a new turn, a steer or a session command into it, and hear back when the
 session is ready, when a turn starts and ends, and when the session is gone. It also runs
 guards, checks that refuse an agent's tool call before it runs.
 
@@ -60,6 +60,39 @@ answers every permission ask of its session and its subagents' at once, `reject`
 (`once` with `--auto-approve`), as `opencode run` does, so a run nobody watches never
 waits on one; with a window the person answers them. It needs Unix sockets, which some
 Windows Pythons lack; `moxi_turns.opencode_host_available()` says whether it can start.
+
+Pi sessions are reached through a Pi extension that is experimental: no real Pi run has
+confirmed it yet. It runs inside the Pi process and spawns the session's endpoint,
+`moxi-turns-endpoint --harness pi`, which speaks the Claude runner's own leg: the
+extension submits a delivery as a user message and ties it at the run's start, puts a
+steer in as a steering message, and runs `/clear`, `/compact` and `/exit`. A steer that an
+aborted run never sent comes back as a turn of its own, unless a request already carried
+it. Pi lists no subagents and has no background shells, so a stop of the shells names
+none. A prompt that holds for a child it fired is answered at once on Pi: Pi asks for a
+prompt's context before it has built the prompt, so the extension keeps the run from its
+first model request until the child reports, and that report goes in as a steer the first
+request carries. The endpoint keeps such a hold open by an id, which the extension asks
+for (`/ask/hold`) once Pi has written the session's file, or lets go
+(`/report/hold-release`) when the run is aborted or has no file; a hold nobody asks for is
+let go at the session's prompt bound. Its `mod.sock` is a Unix socket, as Claude's is, so
+where Python has no Unix socket server (Windows) Pi's endpoint refuses at its start: its
+first line says it could not listen on `mod.sock` and why, the extension says so once, in
+Pi and on Pi's stderr, and Pi runs on without turns, its removal guard kept by the
+extension's stand-in alone.
+
+The package ships the extension as `pi-extension/moxi-turns.ts`, a TypeScript file Pi
+loads itself, with no build step (with `-e <path>`, or from Pi's extensions folder). It
+finds the endpoint command in `MOXI_TURNS_ENDPOINT`, an absolute path, else in
+`moxi-turns-pi.json` beside it (`{"endpoint": [argv...], "guards_seen": path,
+"hook_results": dir}`); with neither, Pi runs on with one notice. One endpoint serves the
+whole Pi process: it outlives `/new`, `/resume`, `/fork` and `/reload`, each new session
+reports its own ready, and a second copy of the extension loaded in the same process does
+nothing. It matches every tool call against the guard table, a nested call (a codemode
+script's) included; when no endpoint answers in time, it refuses a shell call the removal
+guard covers by the record of the last table. With `MOXI_TURNS_PI_COMPACTION=off` in Pi's
+environment it cancels Pi's own threshold and overflow compactions and lets a requested
+one run. Everything it adds to a session is appended at the end: it never edits the
+system prompt.
 
 turns is a library with no command of its own; `moxi doctor turns` checks it. Its API is
 the `moxi_turns` package, and the wire under it is described in
@@ -439,6 +472,11 @@ notice of that round, so the agent reads it once. A prompt listener row may ask 
 the session's recent turns with its `recent_turns` option; turns reads them live
 from the harness and puts them on the prompt's event.
 
+A `prompt` event also carries `api`, the request API of the session's model where the
+harness names it (Pi's, such as `anthropic-messages`), and a `ready` event carries
+`record_path`, the file the harness writes the session's records to as turns knows it at
+the event (Claude Code's transcript, Pi's session file).
+
 ## After a tool call
 
 A registered module's `after-tool` listener row hears each tool call once it ran, and the
@@ -516,7 +554,9 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   `composer` is a prompt typed at this terminal, `bridge` one sent from the Claude apps
   through Remote Control. On Codex a prompt typed in the window is `composer`, except
   while a delivery the host handed in is still out and the prompt's text matches none:
-  then it carries no origin.
+  then it carries no origin. On Pi a prompt typed in its window, or passed to `pi -p`, is
+  `composer`; a prompt a program sends over Pi's RPC mode is `rpc`, and the extension's
+  own submit `extension`.
 - `question_mode.prose_words`: words that ask for prose: a prompt holding one gets no
   question-mode reminder. Default `["prose", "pros"]`.
 - `codex.program`: the Codex program turns' Codex host runs, read at each use: a name
@@ -686,6 +726,8 @@ the other modules give them.
   and warns on any other.
 - Codex sessions need Codex 0.153.0 or later, the first with `thread/inject_items`; an
   older Codex is refused with one line naming that version.
+- Pi sessions (experimental) need Pi (`@earendil-works/pi-coding-agent`), written
+  against 1.9.0's extension API; no real Pi run has confirmed the extension yet.
 - OpenCode sessions (experimental) need OpenCode 1.x, on PATH or in
   `~/.opencode/bin`; turns is measured on OpenCode 1.18 to 1.19. turns' OpenCode
   plugin loads on OpenCode 1.x and 2.x: on OpenCode 2 it loads and refuses covered
