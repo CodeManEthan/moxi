@@ -1165,6 +1165,10 @@ records, since only a record says who wrote a message (`writer`, under Interface
 - A tool result is its size and whether it failed. No tool output shows.
 - A Pi bash execution (a command run with Pi's `!`, with its output) is one line of kind
   `command output` and its size: neither the command nor its output shows.
+- A file's body that `pi @file` puts in the person's message is one line of kind `file`
+  and its size for each file, and a skill's body that `/skill:` puts there is one line
+  of kind `skill` and its size. Only what the person typed after them shows, as their
+  text.
 
 The header gives `session`, `harness`, `kind`, `title` and `folder` (its last part), and
 `earlier` and `later` say whether turns were left out on either side. A whole answer,

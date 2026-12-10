@@ -368,6 +368,46 @@ def test_a_pi_session_shows_only_what_the_rules_allow(pi):
     assert ("thoughts", "let me look") in [(row["kind"], row.get("text")) for row in thought]
 
 
+def test_a_pi_at_files_body_is_one_line_each_and_only_the_typed_text_shows(pi):
+    # As `pi @notes.md @shot.png "sum it up"` writes its first message: each file's body
+    # in its own block (an image's holds no body), then the typed text.
+    notes = f'<file name="/home/someone/work/site/notes.md">\nthe plan holds {TOKEN}\n</file>\n'
+    shot = '<file name="/home/someone/work/site/shot.png"></file>\n'
+    pi.user(notes + shot + "sum it up")
+    pi.user(notes)
+    pi.assistant("done")
+    result, _ = read(pi_source(pi), turns=10)
+    out = rows(result)
+    assert [(row["kind"], row.get("writer"), row.get("text")) for row in out] == [
+        ("file", None, None), ("file", None, None), ("message", "person", "sum it up"),
+        ("file", None, None), ("message", "model", "done")]
+    assert [row["chars"] for row in out if row["kind"] == "file"] == [
+        len(notes), len(shot), len(notes)]
+    assert "(file, " in result.text and "the plan holds" not in result.text
+    assert "notes.md" not in result.text and not shows_a_piece_of_the_token(result.text)
+
+
+def test_a_pi_skill_calls_body_is_one_line_and_only_its_typed_arguments_show(pi):
+    skill = ('<skill name="deploy" location="/home/someone/.pi/agent/skills/deploy/SKILL.md">'
+             f"\nReferences are relative to /home/someone/.pi/agent/skills/deploy.\n\n"
+             f"Push with {TOKEN}.\n</skill>")
+    pi.user(skill + "\n\nto staging")
+    pi.user(skill)
+    # A close inside the body is not taken for the skill's own: the body runs to the last.
+    pi.user(skill.replace("</skill>", "</skill>\n\nnot typed\n</skill>"))
+    pi.assistant("done")
+    result, _ = read(pi_source(pi), turns=10)
+    out = rows(result)
+    assert [(row["kind"], row.get("text")) for row in out] == [
+        ("skill", None), ("message", "to staging"), ("skill", None), ("skill", None),
+        ("message", "done")]
+    assert out[0]["chars"] == out[2]["chars"] == len(skill)
+    assert out[1]["writer"] == "person"
+    for word in ("Push with", "References are", "deploy", "not typed"):
+        assert word not in result.text
+    assert not shows_a_piece_of_the_token(result.text)
+
+
 @pytest.mark.parametrize("cwd", ["/home/someone/work/site", "C:\\work\\site"])
 def test_a_pi_sessions_header_names_pi_and_its_work_dirs_last_part(tmp_path, cwd):
     session = PiSession(tmp_path / "pi", session_id="pi-head", cwd=cwd)

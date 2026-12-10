@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The connector's `read_session` shows a Pi message's file bodies (`pi @file`) as one
+  `file` line each and a skill's body (`/skill:`) as one `skill` line, each with its size;
+  only what the person typed after them shows.
 - The sessions page shows a Pi session's resume command, `pi --session <id>`, run in the
   session's folder. A Pi session whose header names no working directory shows none.
 - The connector's `read_session` reads Pi sessions under its usual rules: what a person
