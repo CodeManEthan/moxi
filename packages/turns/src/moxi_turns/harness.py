@@ -1,7 +1,7 @@
 """What an adapter gives the endpoint core: the harness half of an endpoint.
 
 One adapter per harness: the Claude Code endpoint half, the Codex host, the
-OpenCode host. The endpoint core (`endpoint.Endpoint`) owns the caller address, the turn
+OpenCode host, the Pi endpoint half (`pi_endpoint.PiHarness`). The endpoint core (`endpoint.Endpoint`) owns the caller address, the turn
 ledger, the deliveries, the stop handler and the listeners; the adapter owns the harness.
 They meet here.
 
@@ -47,11 +47,18 @@ happened comes back through the endpoint's adapter-side calls:
                                           a Ready event; updates addressing, and with
                                           `ready` raises Ready with that source and
                                           asks no listener (an accepted load)
-    endpoint.prompt(text, origin, delivery_id=None, opens=None) -> str | None
+    endpoint.prompt(text, origin, delivery_id=None, opens=None, api=None,
+                    hold_later=False) -> str | None
                                           a UserPromptSubmit; returns the added context.
                                           `delivery_id` names the delivery the adapter
                                           handed in as this prompt; `opens` says whether
-                                          it opens a turn (None: no turn is open now)
+                                          it opens a turn (None: no turn is open now);
+                                          `api` is the model's request API where known.
+                                          With `hold_later` (Pi) it returns the context
+                                          and a `LaterHold` at once, and the fired
+                                          children's holds stay open for
+                                          `endpoint.hold_wait(id)` or
+                                          `endpoint.hold_release(id, reason)`
     endpoint.turn_started(turn_id, delivery_id=None)
                                           a main-loop turn started; the adapter's tie
                                           names the delivery that took it
@@ -294,7 +301,7 @@ class CommandRequest:
 class Harness:
     """The base an adapter builds on. Every method but `attach` is the adapter's to write."""
 
-    #: "claude", "codex" or "opencode".
+    #: "claude", "codex", "opencode" or "pi".
     name: str = ""
     #: What this session can do: a subset of `results.CAPABILITIES`.
     can: frozenset[str] = frozenset()
@@ -303,8 +310,8 @@ class Harness:
     pid: int = 0
     #: The session's working directory.
     cwd: str = ""
-    #: The version of the harness-side code the endpoint talks to (the Claude runner), or
-    #: None.
+    #: The version of the harness-side code the endpoint talks to (the Claude runner, Pi's
+    #: extension), or None.
     mod_version: str | None = None
     #: How long the core waits for `live()` before it reads the live facts as unreadable.
     live_wait_s: float = 2.0

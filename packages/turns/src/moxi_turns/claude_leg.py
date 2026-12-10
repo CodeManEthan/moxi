@@ -359,6 +359,63 @@ body's. Answer `{}`.
 `/gate/command` — `{request, agents, draft}` from the gate, for a command its runner
 queued, as it comes off the queue. The endpoint re-checks it and records its decision
 before it answers, as `/gate/entry` does.
+
+`/ask/hold` and `/report/hold-release` are Pi's alone (below); Claude's runner asks
+neither.
+
+Pi's runner on this leg
+-----------------------
+
+Pi's extension (`pi-extension/moxi-turns.ts`) is a second runner on this same leg, under
+the endpoint's Pi half (`pi_endpoint.PiHarness`), which the extension spawns as
+`moxi-turns-endpoint --harness pi`. It speaks the lines, reports and asks above, with
+these differences, and the leg's version is the same: the extension refuses an endpoint
+whose `hello` names another `leg`.
+
+- Its `hello` also carries `"harness": "pi"`. It gets no `fork`, `fork.continue`,
+  `fork.cancel`, `agents` or `recent` line, and has no gate: it asks no `/gate/entry` or
+  `/gate/command`, and its submit lines carry no `nonce`.
+- `submit` carries `refuse_draft: true` when the delivery refuses a draft, and
+  `steer: true` with the steer's own text when it is a held steer: Pi keeps no held text,
+  so the submit carries it. The extension then looks for the steer among the session's
+  entries (its delivery id in a message's `details`); when a request carried it already
+  it submits nothing and reports `submit.close` `carried`. It submits with
+  `pi.sendUserMessage`; a draft in the editor with `refuse_draft` closes `drop` `draft`,
+  and a running turn closes `drop` `busy-turn` (Pi rejects a user message while
+  streaming). The endpoint hands the next submit only once this one's window has closed.
+- `turn.start` carries `delivery`, the open window's delivery when the run is the one its
+  submit started (the first `input` with source `extension` and the submit's text), and
+  that ties the delivery and closes the window. The extension sends no `resolve`; one
+  with no run tied to the window reads `Lost` (`untied: …`).
+  A `prompt` ask carries the same `delivery`, and `api`, the model's request API.
+- A `submit.close` `drop` names a delivery refusal (`busy-turn`, `draft`, ...) as its
+  `reason`, which the delivery reads `Refused` with.
+- `append.done` comes at the steer's `message_end`; `append.held` at a run that settled
+  `aborted` before the steer's `message_end` came, ahead of that run's `turn.complete`.
+- `live` is answered `{ask, draft, box}`: Pi lists no subagents.
+- `session` and a `ready`'s `/ask/context` carry `session_file`, the file Pi writes the
+  session to (the endpoint's record path), in place of `transcript_path`. A `ready` of
+  source `compact` comes after each compaction Pi completes. Context asks are single
+  requests (no `ask`, `wait_ms` or polling).
+- A `prompt`'s `/ask/context` answer opens no wait. When a fired child holds the prompt,
+  the answer carries `hold: {id, children, cap_s}` beside a `context` that is never empty,
+  and the endpoint keeps the hold open by its id.
+- `command.done` for `stop_shells` carries `shells: {stopped: [], left: [], complete:
+  true}`: Pi has no background shells.
+
+`/ask/hold` — `{hold}` at the `message_start` of the context message whose answer opened
+the hold, once Pi has written the session's file. The endpoint waits on the hold's
+children, each cap counted from the answer and the whole wait inside the session's prompt
+bound counted from this ask, and answers `{"ok": true, "lines": ["<text>", ...]}`: an
+accepted report under `Report from NAME:`, or one line naming how an invocation ended. A
+hold already released, already asked, or never made answers no lines. The extension sends
+the lines as one steer.
+
+`/report/hold-release` — `{hold, reason}`: let the hold go without waiting, `reason`
+`aborted` (the run was aborted during the hold) or `no-file` (the run started from a
+custom message, so Pi has no file to fork from yet). A wait on it returns at once with no
+lines, and a later report goes by its preset's `late_report`. Answer
+`{"ok": true, "released": bool}`, false when no hold was open under the id.
 """
 
 from __future__ import annotations
@@ -407,9 +464,12 @@ PATH_GATE_ENTRY = "/gate/entry"
 PATH_GATE_COMMAND = "/gate/command"
 PATH_HOOK_TIMES = "/hook-times"
 PATH_RUN_LIMIT_REFUSED = "/run-limit/refused"
+#: Pi's two paths: the prompt's hold, asked and let go.
+PATH_HOLD = "/ask/hold"
+PATH_HOLD_RELEASE = "/report/hold-release"
 PATHS = (PATH_REPORT, PATH_LIVE, PATH_AGENTS, PATH_RECENT, PATH_STOP, PATH_CONTEXT,
          PATH_GUARD, PATH_AFTER_TOOL, PATH_USAGE, PATH_GATE_ENTRY, PATH_GATE_COMMAND,
-         PATH_HOOK_TIMES, PATH_RUN_LIMIT_REFUSED)
+         PATH_HOOK_TIMES, PATH_RUN_LIMIT_REFUSED, PATH_HOLD, PATH_HOLD_RELEASE)
 
 #: The report kinds.
 R_SESSION, R_TURN_START, R_TURN_COMPLETE = "session", "turn.start", "turn.complete"
@@ -593,6 +653,7 @@ __all__ = ["LEG", "STOP_AFTER_CLEAR", "NOT_STOPPED_AFTER_CLEAR", "LINE_HELLO", "
            "PATH_LIVE", "PATH_AGENTS", "PATH_RECENT", "PATH_STOP", "PATH_CONTEXT", "PATH_GUARD",
            "PATH_AFTER_TOOL", "PATH_USAGE",
            "PATH_GATE_ENTRY", "PATH_GATE_COMMAND", "PATH_HOOK_TIMES", "PATH_RUN_LIMIT_REFUSED",
+           "PATH_HOLD", "PATH_HOLD_RELEASE",
            "PATHS", "R_SESSION",
            "R_TURN_START", "R_TURN_COMPLETE", "R_SUBMIT_CLOSE", "R_SUBMIT_BOUND", "R_APPEND_DONE",
            "R_APPEND_FAILED", "R_APPEND_HELD",
