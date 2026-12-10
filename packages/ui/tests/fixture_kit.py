@@ -7,6 +7,9 @@ import os
 import shutil
 from pathlib import Path
 
+import psutil
+from moxi_ui.testing.shell import STOP_TIMEOUT
+
 SOURCE = Path(__file__).resolve().parent / "fixture" / "moxi_fixture"
 
 
@@ -153,6 +156,43 @@ def fail_start(shell, *, enabled: bool = True) -> None:
         flag.write_text("")
     else:
         flag.unlink(missing_ok=True)
+
+
+class Settled:
+    """A `wait_server` check on the fixture's own row: running with a pid, which also
+    means no start is in flight (a start reads "starting" whatever server it replaces).
+    With `after`, the server must be another one than `after`'s: another pid, and more
+    starts than `after` saw. With `idle`, a row with no server and no start in flight
+    ("idle" or "failed") also passes. Its repr names that state, for a failed wait to name."""
+
+    def __init__(self, after: dict | None = None, *, idle: bool = False):
+        self.after = after
+        self.idle = idle
+
+    def __call__(self, row: dict) -> bool:
+        if row["state"] == "running" and row["pid"]:
+            return self.after is None or (row["pid"] != self.after["pid"]
+                                          and row["starts"] > self.after["starts"])
+        return self.idle and row["state"] in ("idle", "failed")
+
+    def __repr__(self) -> str:
+        wanted = "running with a pid and no start in flight"
+        if self.after is not None:
+            wanted += (f", a server other than pid {self.after['pid']} after "
+                       f"{self.after['starts']} starts")
+        if self.idle:
+            wanted += ", or idle or failed with no start in flight"
+        return wanted
+
+
+def end(row: dict) -> int:
+    """Kill the page server of `row`, a row a `Settled` wait returned, by its pid, as the
+    kit's `kill` would: the kill ends the server that wait saw, not whichever server a
+    new read of the shell finds. Returns the pid."""
+    process = psutil.Process(row["pid"])
+    process.kill()
+    process.wait(STOP_TIMEOUT)
+    return row["pid"]
 
 
 def fail_check(shell, *, enabled: bool = True) -> None:
