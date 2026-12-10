@@ -13,6 +13,7 @@ import time
 import uuid
 from pathlib import Path
 
+import psutil
 import pytest
 
 from moxi import proc
@@ -312,17 +313,140 @@ def test_proc_public_names_are_these():
 
 # -- Windows -----------------------------------------------------------------------------
 
+class StandInJob:
+    """A terminated job whose count of running processes reads `counts` in turn, the last
+    one for ever after; `fails` makes each read raise."""
+
+    def __init__(self, *counts: int, fails: bool = False):
+        self.counts = list(counts)
+        self.fails = fails
+        self.terminated = 0
+        self.looks = 0
+
+    def terminate(self) -> None:
+        self.terminated += 1
+
+    def running(self) -> int:
+        self.looks += 1
+        if self.fails:
+            raise OSError("no reading")
+        return self.counts.pop(0) if len(self.counts) > 1 else self.counts[0]
+
+
+class Exited:
+    """A first process that has exited and been reaped."""
+
+    returncode = 0
+
+
+@pytest.fixture
+def on_windows(monkeypatch):
+    monkeypatch.setattr(proc, "_WINDOWS", True)
+
+
+def test_on_windows_the_end_waits_for_the_terminated_job_to_empty(on_windows):
+    job = StandInJob(2, 1, 0)
+
+    assert proc._end_run(Exited(), job, None, first_signal="SIGTERM",
+                         grace_s=PROC_WAIT_S) == (None, None)
+
+    assert job.terminated == 1
+    assert job.looks == 3
+
+
+def test_on_windows_an_empty_job_costs_one_look(on_windows):
+    job = StandInJob(0)
+
+    proc._end_run(Exited(), job, None, first_signal="SIGTERM", grace_s=PROC_WAIT_S)
+
+    assert job.looks == 1
+
+
+def test_on_windows_a_job_still_full_at_the_grace_is_logged_with_its_count(on_windows,
+                                                                            caplog):
+    job = StandInJob(3)
+    began = time.monotonic()
+
+    with caplog.at_level("WARNING", logger="moxi.proc"):
+        assert proc._end_run(Exited(), job, None, first_signal="SIGTERM",
+                             grace_s=0.3) == (None, None)
+
+    assert time.monotonic() - began >= 0.3
+    [record] = caplog.records
+    assert "3 running process" in record.getMessage()
+
+
+def test_on_windows_a_count_that_cannot_be_read_is_logged_and_not_waited_on(on_windows,
+                                                                            caplog):
+    job = StandInJob(fails=True)
+
+    with caplog.at_level("WARNING", logger="moxi.proc"):
+        proc._end_run(Exited(), job, None, first_signal="SIGTERM", grace_s=PROC_WAIT_S)
+
+    assert job.looks == 1
+    [record] = caplog.records
+    assert "no reading" in record.getMessage()
+
+
 @WINDOWS
-def test_on_windows_a_normal_end_terminates_the_job(tmp_path):
+def test_on_windows_a_normal_end_returns_with_the_leftover_gone(tmp_path):
     marker = tmp_path / "left.pid"
     proc.run([PY, script(tmp_path, "leaves.py", LEAVES_ONE),
               script(tmp_path, "sleeper.py", SLEEPER), str(marker), "group"],
              timeout_s=60, end_leftovers=True)
     left = read_pid(marker)
     try:
-        assert wait_for(lambda: ended(left))
+        assert not psutil.pid_exists(left)
     finally:
         kill(left)
+
+
+@WINDOWS
+def test_on_windows_a_forced_end_returns_with_the_child_and_its_child_gone(tmp_path):
+    marker = tmp_path / "left.pid"
+    child = tmp_path / "child.pid"
+    keeps_on = f"""
+        import os, pathlib, subprocess, sys, time
+        sleeper, marker = sys.argv[1:3]
+        subprocess.Popen([sys.executable, sleeper, marker])
+        pathlib.Path({str(child)!r}).write_text(str(os.getpid()))
+        time.sleep(120)
+    """
+    began = []
+
+    def on_start(ident):
+        began.append(ident.pid)
+        wait_for(lambda: marker.exists() and child.exists())
+        raise RuntimeError("ended from outside")
+
+    with pytest.raises(RuntimeError, match="ended from outside"):
+        proc.run([PY, script(tmp_path, "keeps.py", keeps_on),
+                  script(tmp_path, "sleeper.py", SLEEPER), str(marker)],
+                 timeout_s=60, on_start=on_start, end_leftovers=True)
+    pids = [*began, int(child.read_text()), read_pid(marker)]
+    try:
+        assert [pid for pid in pids if psutil.pid_exists(pid)] == []
+    finally:
+        for pid in pids:
+            kill(pid)
+
+
+@WINDOWS
+def test_on_windows_a_run_that_leaves_nothing_looks_at_its_job_once(monkeypatch):
+    from moxi import _win
+
+    looks = []
+    real_running = _win.Job.running
+
+    def counted(job):
+        looks.append(real_running(job))
+        return looks[-1]
+
+    monkeypatch.setattr(_win.Job, "running", counted)
+
+    proc.run([PY, "-c", "pass"], timeout_s=60, end_leftovers=True)
+
+    assert looks == [0]
 
 
 @WINDOWS

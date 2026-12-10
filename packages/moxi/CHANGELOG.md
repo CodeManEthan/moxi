@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- On Windows, `proc.run` with `end_leftovers` waits, after it terminates the run's job,
+  up to `grace_s` (`KILL_GRACE` when None) for the job to hold no running process, so it
+  returns only once the job's processes have exited; a job already empty costs one look,
+  and one still holding processes at the grace is logged as a warning with their count.
+  `_win.Job.running()` reads that count.
 - The harness table ships a row for Pi (`pi`, display name Pi): program `pi`, its own
   folder `~/.pi/agent` moved by `PI_CODING_AGENT_DIR`, and tool marks `PI_CODING_AGENT`,
   `PI_SESSION_ID` and `PI_SESSION_FILE`. The agent test names a run under Pi, the
