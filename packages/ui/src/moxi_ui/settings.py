@@ -152,8 +152,8 @@ CONFIG_TIMEOUT = 10.0
 #: Seconds one `moxi config set` or `unset` may take: past the 10 s the command waits for
 #: the file's lock, so a run waiting on it says busy before it is stopped.
 WRITE_TIMEOUT_S = 20.0
-#: How many `show` runs one read of the view runs at once.
-READS_AT_ONCE = 2
+#: How many `show` runs one read of the view runs at once, as the page reads them.
+READS_AT_ONCE = 4
 BY = "ui"
 #: The variable naming the settings the shell's pages may not change for this run.
 LOCKED_ENV = "MOXI_UI_LOCKED_SETTINGS"
@@ -1108,7 +1108,7 @@ def review_of(sections: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
 
 async def review(call: Any) -> dict[str, Any]:
     """`GET /api/settings/review`: the unanswered install choices, read from the sections
-    of the listed modules that declare install questions, two at a time."""
+    of the listed modules that declare install questions, four at a time."""
     from moxi import aio
 
     from .page import current

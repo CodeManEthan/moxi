@@ -578,7 +578,7 @@ A test run started in an agent's session sees what a run in CI sees, in two part
 wider scope, collection and the processes they start see the run's own. So when a run
 starts, before collection, any fixture or any xdist worker, the test kit removes from its
 own environment what a harness or a Moxi module stamps into an agent's session: every
-name starting `CLAUDE`, `CODEX_`, `OPENCODE`, `GROK_` or `MUSE_`, Claude Code's names
+name starting `CLAUDE`, `CODEX_`, `OPENCODE`, `GROK_`, `MUSE_` or `PI_`, Claude Code's names
 outside those prefixes, and every `MOXI_` name but the kit's own `MOXI_TEST_` names, the
 start mark `MOXI_STARTED_BY`, the locators (`MOXI_HOME`, a `MOXI_<NAME>_HOME` or
 `MOXI_<NAME>_RUNTIME_DIR`) and the run's inputs. If the environment has a non-empty

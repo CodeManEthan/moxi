@@ -145,7 +145,7 @@ configure, before collection, before any fixture and before xdist starts a worke
 kit removes from its own process's environment what a harness or a Moxi program stamps
 into an agent's session, so a run started in one sees what a run in CI sees
 (`clear_run_env`). It removes every name starting with a harness's prefix
-(`AGENT_ENV_PREFIXES`: `CLAUDE`, `CODEX_`, `OPENCODE`, `GROK_`, `MUSE_`), and Claude
+(`AGENT_ENV_PREFIXES`: `CLAUDE`, `CODEX_`, `OPENCODE`, `GROK_`, `MUSE_`, `PI_`), and Claude
 Code's names outside its prefix (`AGENT_ENV_NAMES`). If the environment has a non-empty
 Grok or Muse marker (`HARNESS_MARKER_ENV`), it also removes the generic names those
 harnesses set (`MARKED_HARNESS_ENV`): Grok's pagers, color switches, git prompt,
@@ -644,10 +644,12 @@ MACOS = sys.platform == "darwin"
 #: `CLAUDE_CODE_*`, `CLAUDE_CONFIG_DIR` and the rest), Codex's, OpenCode's, Grok's
 #: (`GROK_AGENT`, `GROK_SESSION_ID` on its shell commands, and its settings such as
 #: `GROK_SANDBOX`) and Muse's (`MUSE_SESSION_ID`, `MUSE_THREAD_ID`,
-#: `MUSE_HUMAN_CONFIRMATION` on its shell commands, `MUSE_RELEASE_INFO` from its launcher):
+#: `MUSE_HUMAN_CONFIRMATION` on its shell commands, `MUSE_RELEASE_INFO` from its launcher)
+#: and Pi's (`PI_CODING_AGENT`, `PI_SESSION_ID`, `PI_SESSION_FILE`, `PI_PROVIDER` and
+#: `PI_MODEL` on its shell commands, `PI_CODING_AGENT_DIR` and its other settings):
 #: the harnesses whose session variables the kit knows, each one the core's agent
 #: test knows. Every tool mark a built-in harness row ships starts with one of them.
-AGENT_ENV_PREFIXES = ("CLAUDE", "CODEX_", "OPENCODE", "GROK_", "MUSE_")
+AGENT_ENV_PREFIXES = ("CLAUDE", "CODEX_", "OPENCODE", "GROK_", "MUSE_", "PI_")
 #: Claude Code's names outside its prefix, which the clear removes on every run. It sets
 #: `AI_AGENT`, and on its tool commands `GIT_EDITOR`, `COREPACK_ENABLE_AUTO_PIN` and
 #: `NoDefaultCurrentDirectoryInExePath`.
