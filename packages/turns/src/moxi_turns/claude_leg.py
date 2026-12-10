@@ -552,6 +552,12 @@ if hasattr(socketserver, "UnixStreamServer"):
         allow_reuse_address = False
 
 
+def serves() -> bool:
+    """Whether this Python serves `mod.sock`: it has a Unix socket server. Where it has
+    none (Windows), `LegServer` refuses."""
+    return _Server is not None
+
+
 class LegServer:
     """The HTTP server on `mod.sock`. `handle(path, body)` answers each request with a
     dict (sent as `200`), or raises `BadRequest` (`400`). The server answers
@@ -562,7 +568,7 @@ class LegServer:
         self.path = path
         self.times = hooktimes.Recorder("claude") if times is None else times
         handler = _handler_for(_with_hook_times(handle, self.times))
-        if _Server is None:
+        if not serves():
             raise OSError("the Claude leg's mod.sock is a Unix socket, which this Python "
                           "has no server for")
         self._server = _Server(path, handler)
@@ -659,4 +665,4 @@ __all__ = ["LEG", "STOP_AFTER_CLEAR", "NOT_STOPPED_AFTER_CLEAR", "LINE_HELLO", "
            "R_APPEND_FAILED", "R_APPEND_HELD",
            "R_COMMAND_DONE", "R_FORK_STARTED", "R_FORK_DONE", "R_FORK_RELEASED", "R_FORK_LOST", "REPORTS", "END_RESOLVE", "END_DROP", "END_FAIL", "END_CARRIED", "ENDS",
            "GATE_CODES", "NONCE_LINE", "LATE", "MAX_BODY",
-           "BadRequest", "LineWriter", "LegServer"]
+           "BadRequest", "LineWriter", "LegServer", "serves"]

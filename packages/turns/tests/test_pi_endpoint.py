@@ -6,6 +6,7 @@ the commands and the live facts; and Claude's prompt hold, which runs in one cal
 
 from __future__ import annotations
 
+import io
 import os
 import queue
 import subprocess
@@ -19,7 +20,7 @@ import moxi_turns as turns
 from claude_runner import FakeRunner, pipe_pair, post
 from conftest import bare, end_endpoint
 from moxi_turns import claude_leg as leg
-from moxi_turns import client, protocol
+from moxi_turns import client, pi_endpoint, protocol
 from moxi_turns.claude_endpoint import ClaudeHarness
 from moxi_turns.client import Session
 from moxi_turns.endpoint import Endpoint
@@ -139,6 +140,20 @@ def test_the_first_line_names_pi_the_leg_and_the_table(pi):
     assert s is not None and s.harness == "pi"
     assert s.capabilities == PiHarness.can
     assert s.info["mod_version"] == "0.1.0"
+
+
+def test_where_this_python_serves_no_leg_pi_is_refused_in_its_own_words(monkeypatch,
+                                                                        tmp_path):
+    monkeypatch.setattr(leg, "_Server", None)
+    assert not leg.serves()
+    harness = PiHarness(io.BytesIO(), pid=os.getpid())
+    with pytest.raises(OSError) as caught:
+        harness.serve(str(tmp_path / "mod.sock"))
+    assert str(caught.value) == pi_endpoint.NO_LEG_SERVER
+    assert "Pi" in str(caught.value) and "Claude" not in str(caught.value)
+    # Claude's own refusal keeps its words.
+    with pytest.raises(OSError, match="the Claude leg's mod.sock"):
+        ClaudeHarness(io.BytesIO(), pid=os.getpid()).serve(str(tmp_path / "mod.sock"))
 
 
 def test_a_ready_with_its_session_file_carries_the_record_path(pi):

@@ -91,6 +91,10 @@ REPORT_REPLIES_KEPT = 128
 RELEASE_REASONS = ("aborted", "no-file")
 #: A doctor row's module.
 MODULE = "turns"
+#: Why Pi's endpoint can't start where this Python has no Unix socket server (Windows):
+#: the `failed` line's reason, which the extension shows in Pi.
+NO_LEG_SERVER = ("turns reaches Pi's extension on a Unix socket, which this Python has no "
+                 "server for")
 #: Pi's input sources that reach turns as another origin: a typed prompt (Pi's TUI, and
 #: print mode's prompt, which Pi also calls `interactive`) is `composer`, the origin
 #: Claude Code and Codex stamp on one. Any other source passes as it is.
@@ -170,7 +174,10 @@ class PiHarness(Harness):
             self.guards.seen_path = self.seen_path
 
     def serve(self, path: str) -> None:
-        """Listen on `mod.sock` at `path`."""
+        """Listen on `mod.sock` at `path`. Raises `OSError` (`NO_LEG_SERVER`) where this
+        Python has no Unix socket server."""
+        if not leg.serves():
+            raise OSError(NO_LEG_SERVER)
         self.server = leg.LegServer(path, self.handle).start()
         os.chmod(path, 0o600)
 
@@ -624,5 +631,5 @@ def run(*, headless: bool = False) -> int:
     return 0
 
 
-__all__ = ["NAME", "EXTENSION_DIR", "EXTENSION_FILE", "LIVE_WAIT_S", "RELEASE_REASONS",
-           "SETTINGS_FILE", "PiHarness", "extension_path", "rows", "run"]
+__all__ = ["NAME", "EXTENSION_DIR", "EXTENSION_FILE", "LIVE_WAIT_S", "NO_LEG_SERVER",
+           "RELEASE_REASONS", "SETTINGS_FILE", "PiHarness", "extension_path", "rows", "run"]

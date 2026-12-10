@@ -11,7 +11,9 @@
 // path; set but not absolute is no endpoint, and nothing else is read for the command.
 // Else the `endpoint` argv of SETTINGS_FILE beside this file, which turns' setup writes:
 // `{"endpoint": [argv...], "guards_seen": path, "hook_results": dir}`. With neither, Pi
-// runs on with one notice and the guards' stand-in (below). The extension adds
+// runs on with one notice and the guards' stand-in (below), as it does when the
+// endpoint's first line is `failed`, which says why it could not start (on Windows the
+// Python has no server for `mod.sock`). The extension adds
 // `--harness pi`, and `--headless` when Pi runs in its print or JSON mode, which nobody
 // attends; an RPC session is driven by a program that a person may be watching, so it is
 // not headless.
@@ -173,6 +175,8 @@ const IO_MARGIN_BYTES = 256
 /** How many of the endpoint's last stderr lines a notice of its end quotes. */
 const STDERR_KEPT = 5
 const CANNOT_CHECK = 'turns could not check this call'
+/** What still holds when no endpoint runs: the end of the notice that says so. */
+const WITHOUT_TURNS = 'Pi runs without turns, and the removal guard refuses by its stand-in'
 /** The removal guard's cover rule on `command`, a copy of the Python `REMOVAL_MATCH`. A
  *  Python test holds the two equal. */
 const REMOVAL_MATCH = String.raw`\b(r[\\'"]*m([\\'"]*d[\\'"]*i[\\'"]*r)?)(?![A-Za-z_])`
@@ -503,7 +507,7 @@ function spawnEndpoint(ctx: ExtensionContext): void {
   const argv = endpointArgv(process.env, settings())
   if (typeof argv === 'string') {
     S.ended = true
-    say(ctx, `no endpoint: ${argv}; Pi runs without turns, and the removal guard refuses by its stand-in`)
+    say(ctx, `no endpoint: ${argv}; ${WITHOUT_TURNS}`)
     wake()
     return
   }
@@ -571,7 +575,7 @@ function takeLine(line: Json): void {
 function firstLine(line: Json): void {
   const ctx = S.owner?.ctx ?? null
   if (line.op === 'failed') {
-    say(ctx, `turns' endpoint could not start: ${String(line.error ?? 'no reason given')}`)
+    say(ctx, `turns' endpoint could not start: ${String(line.error ?? 'no reason given')}; ${WITHOUT_TURNS}`)
     endEndpointQuietly()
     return
   }

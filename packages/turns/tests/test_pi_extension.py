@@ -553,6 +553,9 @@ def test_an_endpoint_it_cannot_speak_to_is_refused_loudly(tmp_path, turns_env, f
     assert r.requests == []                       # nothing was sent to it
     assert len(r["notices"]) == 1 and said in r["notices"][0][0]
     assert r["notices"][0][1] == "error"
+    if first["op"] == "failed":
+        assert r["notices"][0][0].endswith(
+            "; Pi runs without turns, and the removal guard refuses by its stand-in")
     assert len(r["requests"]) == 1                # Pi ran on
 
 
