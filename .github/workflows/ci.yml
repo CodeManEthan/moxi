@@ -373,6 +373,17 @@ jobs:
         with:
           node-version-file: .nvmrc
       - run: uv sync --locked --all-packages --all-extras
+      - name: the runner image and apt sources
+        run: |
+          echo "runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+          echo "apt source files:"
+          for source in /etc/apt/sources.list /etc/apt/sources.list.d/*; do
+            [ -f "$source" ] || continue
+            echo "--- $source"
+            sed 's/^/  /' "$source"
+          done
+          echo "enabled apt entries:"
+          apt-cache policy
       # apt gives up on a host that doesn't answer in 20 s, not in minutes, so an archive
       # outage fails a try quickly and the window below tries again.
       - name: apt fails fast on a host that does not answer

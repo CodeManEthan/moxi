@@ -390,7 +390,8 @@ def test_the_build_check_gives_chromium_to_each_package_whose_check_drives_a_bro
                if "if: contains(fromJSON(needs.pick.outputs.browser), matrix.package)"
                in step]
     # The steps ci.yml's browser jobs take before their tests, Chromium's alone.
-    names = ["apt fails fast on a host that does not answer",
+    names = ["the runner image and apt sources",
+             "apt fails fast on a host that does not answer",
              "install the browser and the system libraries it needs",
              "the fallback fonts", "the theme's first font is not installed"]
     assert [re.search(r"- name: (.*)", step).group(1) for step in browser] == names
