@@ -734,7 +734,7 @@ def pi_path(value: str, env: Mapping[str, str] | None = None, *, tool: bool = Fa
        `/cygdrive/c/x`: one `/` first and no `\\` in it) is that drive's (`C:\\x`).
     2. A bare `~` is the home Pi finds (Node's `os.homedir`): on Windows `USERPROFILE`,
        else the shell's profile folder, never `HOMEDRIVE` and `HOMEPATH`; elsewhere
-       `HOME`, else the account's home. `~/x` (also `~\\x` on Windows) is `x` joined
+       the home `home(env)` finds. `~/x` (also `~\\x` on Windows) is `x` joined
        under it and normalized as Node's `path.join` does: `.` and `..` taken, repeated
        separators made one, a trailing one kept.
     3. A `file://` URL is the path Node's URL parser and `fileURLToPath` make of it
@@ -781,8 +781,8 @@ def pi_path(value: str, env: Mapping[str, str] | None = None, *, tool: bool = Fa
 
 def _pi_home(env: Mapping[str, str], *, windows: bool) -> str:
     """The home Pi finds (Node's `os.homedir`) in `env`: on Windows `USERPROFILE`, else
-    the shell's profile folder (on a Windows system); elsewhere `HOME`, else the account's
-    home (off Windows). Raises `LookupError` when nothing places one."""
+    the shell's profile folder (on a Windows system); elsewhere the home `home(env)` finds
+    there. Raises `LookupError` when nothing places one."""
     found: str | None
     if windows:
         found = env.get("USERPROFILE")
@@ -794,7 +794,7 @@ def _pi_home(env: Mapping[str, str], *, windows: bool) -> str:
             except OSError:
                 found = None
     else:
-        found = env.get("HOME") or (None if _WINDOWS else _account_home())
+        found = _home(env, windows=False)
     if not found:
         raise LookupError("nothing places the home folder Pi reads")
     return found
@@ -939,8 +939,8 @@ def _url_host(given: str, *, windows: bool) -> str:
     return host
 
 
-def _home(env: Mapping[str, str]) -> str | None:
-    if _WINDOWS:
+def _home(env: Mapping[str, str], *, windows: bool | None = None) -> str | None:
+    if _WINDOWS if windows is None else windows:
         if profile := env.get("USERPROFILE"):
             return profile
         if home_dir := env.get("HOMEPATH"):
@@ -953,7 +953,7 @@ def _home(env: Mapping[str, str]) -> str | None:
             return None
     if given := env.get("HOME"):
         return given
-    return _account_home()
+    return None if _WINDOWS else _account_home()
 
 
 def _account_home() -> str | None:

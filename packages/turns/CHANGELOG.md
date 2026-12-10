@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The tool-list guard reads a Pi `write` or `edit` path through the core's reader,
+  `moxi.paths.pi_path`, in place of its own copy: the same paths are admitted, and a path
+  the reader can't place is refused as before, now also where Pi's home can't be found
+  (no `HOME` and no account home) and, on Windows, a `file://` URL whose host Node
+  rewrites (an IPv6, international or numeric one).
 - Where the system lacks a signal Claude's endpoint ignores (Windows has no `SIGHUP`),
   `moxi-turns-endpoint` skips it, so on Windows it ends at its start with its `failed`
   line naming `mod.sock` and exit 2, in place of a traceback the runner never reads.

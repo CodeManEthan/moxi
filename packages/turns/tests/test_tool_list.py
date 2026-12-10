@@ -399,66 +399,19 @@ def test_the_guard_runner_judges_a_stamped_pi_sessions_calls(tmp_path):
         runner.close()
 
 
-#: File URLs, each with the path Node gives for it, off Windows and on Windows, which is the
-#: path Pi 1.9.0 joins to its working directory (`normalizePath`): Node 22.22.2's
-#: `fileURLToPath` with `windows` off and on, Pi's own reader on Linux, and Pi's own reader
-#: on Windows under Node 26.13.0 gave these. None where Node refuses the URL. sessions'
-#: tests hold the same table for its own copy of the reader.
-PI_FILE_URLS = [
-    ("file:///w/proj/a", "/w/proj/a", None),
-    ("file://localhost/w/proj/a", "/w/proj/a", None),
-    ("file:///w/a%20b", "/w/a b", None),
-    ("file:///w/proj/..\\x", "/w/x", None),
-    ("file:///w/proj/.\t./x", "/w/x", None),
-    ("file:///w/proj/.\n./x", "/w/x", None),
-    ("file:///w/proj/.\r./x", "/w/x", None),
-    ("file:///w/proj/x \x01 ", "/w/proj/x", None),
-    ("file:///w/proj/..%5cx", "/w/proj/..\\x", None),
-    ("file:///w/proj/a%2Fb", None, None),
-    ("file:///w/proj/a%2fb", None, None),
-    ("file:///w/proj/%2e%2E/x", "/w/x", None),
-    ("file:///w/proj/.%2e/x", "/w/x", None),
-    ("file:///w/proj/%2e/x", "/w/proj/x", None),
-    ("file:///w/proj/..", "/w/", None),
-    ("file:///w/proj/a?b/../../x", "/w/proj/a", None),
-    ("file:///w/proj/a#/../x", "/w/proj/a", None),
-    ("file:///w/%zz", None, None),
-    ("file:///w/%ff", None, None),
-    ("file:///w/%C3%A9", "/w/\xe9", None),
-    ("file://host/w", None, "\\\\host\\w"),
-    ("file://LOCALHOST/w", "/w", None),
-    ("file://%6cocalhost/w", "/w", None),
-    ("file://\uff4cocalhost/w", "/w", None),
-    ("file://local\xadhost/w", "/w", None),
-    ("file://loc\talhost/w", "/w", None),
-    ("file://localhost:80/w", None, None),
-    ("file://user@localhost/w", None, None),
-    ("file:////w/proj", "//w/proj", None),
-    ("file://\\\\w/proj", "//w/proj", None),
-    ("file:///C:/work/a%20b.py", "/C:/work/a b.py", "C:\\work\\a b.py"),
-    ("file://C:/x/../y", "/C:/y", "C:\\y"),
-    ("file://C|/x", "/C:/x", "C:\\x"),
-    ("file:///C|/x", "/C:/x", "C:\\x"),
-    ("file:///C:/../../x", "/C:/x", "C:\\x"),
-    ("file:///C:", "/C:", "C:"),
-    ("file://c:\\w\\x", "/c:/w/x", "c:\\w\\x"),
-    ("file:///c:\\w\\..\\..\\x", "/c:/x", "c:\\x"),
-    ("file://C:\\w\\..\\x", "/C:/x", "C:\\x"),
-    ("file://server/share/a", None, "\\\\server\\share\\a"),
-    ("file://server/C:/x", None, "\\\\server\\C:\\x"),
-    ("file://host/C|/x", None, "\\\\host\\C:\\x"),
-    ("file:///work/a", "/work/a", None),
-    ("file:///C:/a%5cb", "/C:/a\\b", None),
-    ("file:///C:/w/.\t./x", "/C:/x", "C:\\x"),
-    ("file://localhost/C:/w", "/C:/w", "C:\\w"),
-]
+# The file-URL case table this file held moved to the core's tests (test_paths.py), where
+# every case of every copy is held for the one reader the guard calls, `moxi.paths.pi_path`,
+# and that reader is held to Pi's own rule under Node. The cases below are turns' own,
+# read through the guard. One answer changed: a bare `~` reads as the home itself
+# (`/home/you`), where this file's copy joined an empty rest and had `/home/you/`, because
+# Pi's `normalizePath` returns the home as it is. The paths the guard admits are the same.
 
 
-@pytest.mark.parametrize("url, posix, windows", PI_FILE_URLS)
-def test_a_file_url_is_read_as_node_reads_it(url, posix, windows):
-    rest = url[len("file://"):]
-    assert tl._pi_file_path(rest, windows=False) == posix
-    assert tl._pi_file_path(rest, windows=True) == windows
+def pi_edit_path(path, env):
+    """The path the guard judges for a Pi `write` of `path` in `env`, None where the core's
+    reader can't place it."""
+    found = tl._edit_paths(pi("write", {"path": path, "content": "x"}, env=env))
+    return None if found is None else found[0]
 
 
 def test_pis_edit_paths_are_read_as_pi_reads_them(tmp_path):
@@ -512,31 +465,48 @@ def test_pis_edit_path_takes_its_dots_before_a_link_as_pi_does(tmp_path):
 
 
 def test_pi_reads_windows_drive_paths_and_its_profile_home(monkeypatch):
-    monkeypatch.setattr(tl.sys, "platform", "win32")
+    monkeypatch.setattr("moxi.paths._WINDOWS", True)
     env = {"USERPROFILE": "C:\\Users\\Some One", "HOME": "C:\\elsewhere"}
-    assert tl._pi_path("/c/work/a.py", env) == "C:\\work\\a.py"
-    assert tl._pi_path("@/mnt/d/work", env) == "D:\\work"
-    assert tl._pi_path("/cygdrive/c", env) == "C:\\"
-    assert tl._pi_path("file:///C:/work/a%20b.py", env) == "C:\\work\\a b.py"
-    assert tl._pi_path("file://server/share/a", env) == "\\\\server\\share\\a"
-    assert tl._pi_path("file:///work/a", env) is None
-    assert tl._pi_path("~\\a.py", env).startswith("C:\\Users\\Some One")
-    assert tl._pi_path("//c/work", env) == "//c/work"
+    assert pi_edit_path("/c/work/a.py", env) == "C:\\work\\a.py"
+    assert pi_edit_path("@/mnt/d/work", env) == "D:\\work"
+    assert pi_edit_path("/cygdrive/c", env) == "C:\\"
+    assert pi_edit_path("file:///C:/work/a%20b.py", env) == "C:\\work\\a b.py"
+    assert pi_edit_path("file://server/share/a", env) == "\\\\server\\share\\a"
+    assert pi_edit_path("file:///work/a", env) is None
+    assert pi_edit_path("~\\a.py", env) == "C:\\Users\\Some One\\a.py"
+    assert pi_edit_path("//c/work", env) == "//c/work"
 
 
 def test_pi_reads_file_urls_and_the_home_as_node_does_off_windows(monkeypatch):
-    monkeypatch.setattr(tl.sys, "platform", "linux")
+    monkeypatch.setattr("moxi.paths._WINDOWS", False)
     env = {"HOME": "/home/you", "USERPROFILE": "/elsewhere"}
-    # Pi joins with the host's own path rules, as `os.path.join` does here.
-    assert tl._pi_path("~/a", env) == os.path.join("/home/you", "a")
-    assert tl._pi_path("~", env) == os.path.join("/home/you", "")
-    assert tl._pi_path("~\\a", env) == "~\\a"
-    assert tl._pi_path("/c/work", env) == "/c/work"
-    assert tl._pi_path("file:///w/a%20b", env) == "/w/a b"
-    assert tl._pi_path("file://localhost/w", env) == "/w"
-    assert tl._pi_path("file://host/w", env) is None
-    assert tl._pi_path("file:///w/%zz", env) is None
-    assert tl._pi_path("@\u2003a", env) == " a"
+    assert pi_edit_path("~/a", env) == "/home/you/a"
+    assert pi_edit_path("~", env) == "/home/you"
+    assert pi_edit_path("~\\a", env) == "~\\a"
+    assert pi_edit_path("/c/work", env) == "/c/work"
+    assert pi_edit_path("file:///w/a%20b", env) == "/w/a b"
+    assert pi_edit_path("file://localhost/w", env) == "/w"
+    assert pi_edit_path("file://\uff4cocalhost/w", env) == "/w"
+    assert pi_edit_path("file://host/w", env) is None
+    assert pi_edit_path("file:///w/%zz", env) is None
+    assert pi_edit_path("@\u2003a", env) == " a"
+
+
+def test_a_pi_path_the_core_reader_can_t_place_is_refused(tmp_path, monkeypatch):
+    inside = tmp_path / "work"
+    inside.mkdir()
+    ok = dict(entries=["edit"], start_dir=str(inside), cwd=str(inside))
+    assert denied(pi("write", {"path": "a.py", "content": "x"}, **ok)) is None
+    # No home Pi finds: `~/a.py` names no place, so the write is refused.
+    monkeypatch.setattr("moxi.paths._WINDOWS", False)
+    monkeypatch.setattr("moxi.paths._account_home", lambda: None)
+    assert pi_edit_path("~/a.py", {}) is None
+    assert denied(pi("write", {"path": "~/a.py", "content": "x"}, **ok)) is not None
+    assert denied(pi("edit", {"path": "@~/a.py", "edits": []}, **ok)) is not None
+    # On Windows a host Node rewrites is one the reader doesn't spell: refused too.
+    monkeypatch.setattr("moxi.paths._WINDOWS", True)
+    for url in ("file://[::1]/w/a.py", "file://0x7f.1/w/a.py"):
+        assert denied(pi("write", {"path": url, "content": "x"}, **ok)) is not None, url
 
 
 def test_the_api_column_answers_for_pi():

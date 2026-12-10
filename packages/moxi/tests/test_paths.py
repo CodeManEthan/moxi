@@ -742,9 +742,9 @@ def test_the_core_no_longer_needs_platformdirs():
 # -- Pi's paths, read as Pi reads them ---------------------------------------------------
 
 #: The homes the Pi tables below read `~` under.
-PI_HOME = "/home/you"
+PI_HOME = HOME
 PI_PROFILE = "C:\\Users\\you"
-PI_ENV = {"HOME": PI_HOME, "USERPROFILE": PI_PROFILE}
+PI_ENV = env(USERPROFILE=PI_PROFILE)
 
 
 def pi_read(value, *, windows, tool=False, home_env=PI_ENV):
@@ -916,16 +916,16 @@ def test_a_file_url_is_read_as_node_reads_it(url, posix, windows):
 
 
 #: A path a tool of Pi's is given, and the path Pi's tools read it as before they join it
-#: to the working directory, off Windows (home `/home/you`).
+#: to the working directory, off Windows (the home `env()` gives).
 PI_TOOL_POSIX = [
     ("sub/a.py", "sub/a.py"),
     ("@sub/a.py", "sub/a.py"),
     ("@@sub/a.py", "@sub/a.py"),  # only one `@` goes
     ("@", ""),  # grep, find and ls read an empty path as the working directory
     ("@/work/a", "/work/a"),
-    ("~/a", "/home/you/a"),
-    ("@~/sub/a.py", "/home/you/sub/a.py"),
-    ("~/a/", "/home/you/a/"),  # Node's join keeps a trailing separator
+    ("~/a", HOME + "/a"),
+    ("@~/sub/a.py", HOME + "/sub/a.py"),
+    ("~/a/", HOME + "/a/"),  # Node's join keeps a trailing separator
     ("~\\a", "~\\a"),
     ("~user/x", "~user/x"),  # Pi expands only `~` and `~/`
     ("sub\u00a0x.py", "sub x.py"),
@@ -969,7 +969,7 @@ def test_a_pi_tool_path_is_read_as_pi_s_tools_read_it(value, expected):
 
 @pytest.mark.parametrize("value, expected", PI_TOOL_WINDOWS)
 def test_on_windows_a_pi_tool_path_is_read_as_pi_s_tools_read_it(value, expected):
-    profile = {"USERPROFILE": "C:\\Users\\Some One", "HOME": "C:\\elsewhere"}
+    profile = env(USERPROFILE="C:\\Users\\Some One")
     assert pi_read(value, windows=True, tool=True, home_env=profile) == expected
 
 
@@ -1002,7 +1002,7 @@ def test_a_pi_session_dir_is_placed_as_pi_places_it(value, posix, windows):
 PI_CHANGED = [
     # turns' copy joined `~` and an empty rest, `/home/you/`; Pi's `normalizePath`
     # returns Node's `os.homedir()` itself for a bare `~`, and the core's form wins.
-    ("~", False, "/home/you"),
+    ("~", False, HOME),
     # sessions' root placed a URL Pi refuses as the text given; Pi opens nothing there,
     # so the reader can't place it and raises.
     ("file://elsewhere/srv/pi", False, None),
@@ -1040,7 +1040,7 @@ def test_a_home_pi_can_t_find_can_t_be_placed(monkeypatch):
     # A path that needs no home is read without one.
     assert paths.pi_path("/abs", {}, tool=True) == "/abs"
     with pytest.raises(LookupError, match="home folder Pi reads"):
-        paths.pi_path("~", {"HOME": "/home/you"}, windows=True)
+        paths.pi_path("~", env(), windows=True)
     with pytest.raises(LookupError, match="home folder Pi reads"):
         paths.pi_agent_dir({})
 
@@ -1112,7 +1112,7 @@ def test_the_reader_gives_the_path_pi_opens_for_every_case(tmp_path):
               *(v for v, _, _ in PI_SESSION_DIRS), *(v for v, _, _ in PI_CHANGED),
               *(start + end for start in _PI_STARTS for end in _PI_ENDS)}
     cases = [{"value": value, "tool": tool, "windows": windows,
-              "home": "C:\\Users\\you" if windows else "/home/you"}
+              "home": PI_PROFILE if windows else PI_HOME}
              for value in sorted(values) for tool in (False, True)
              for windows in (False, True)]
     script = tmp_path / "normalize.mjs"
@@ -1124,9 +1124,8 @@ def test_the_reader_gives_the_path_pi_opens_for_every_case(tmp_path):
     assert done.returncode == 0, done.stderr
     wrong = []
     for case, pi_gives in zip(cases, json.loads(done.stdout), strict=True):
-        home_env = {"HOME": "/home/you", "USERPROFILE": "C:\\Users\\you"}
         got = pi_read(case["value"], windows=case["windows"], tool=case["tool"],
-                      home_env=home_env)
+                      home_env=PI_ENV)
         if got == pi_gives:
             continue
         if got is None and case["windows"] \

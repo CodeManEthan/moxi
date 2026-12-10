@@ -207,8 +207,9 @@ example `moxi config set turns guards.removal true`:
   `read` admits `Read`, `search` `Grep` and `Glob`, `edit` `Write`, `Edit` and
   `NotebookEdit` inside the session's starting folder, and every list `TodoWrite`. On Pi
   `read` admits `read`, `search` `grep`, `find` and `ls`, `edit` `write` and `edit` inside
-  the starting folder (each path read as Pi reads it: one leading `@` dropped, a `file://`
-  URL as Node reads it, `~` as Pi's home), and every list `tool_search`. Only a list that
+  the starting folder (each path read as Pi reads it, by the core's `moxi.paths.pi_path`:
+  one leading `@` dropped, a `file://` URL as Node reads it, `~` as Pi's home; a path it
+  can't place is refused), and every list `tool_search`. Only a list that
   names `codemode` admits Pi's `codemode`. Its script reaches only the tools the list
   admits, since each call it makes is judged as its own call, but a list that names
   `codemode` also lets its scripts call `models.classify()` and `models.generateImages()`,
