@@ -301,8 +301,15 @@ The lanes, in the order a copy of the same request is claimed when two files hol
 - `codex`: the Codex rollouts;
 - `opencode`: OpenCode's database, one source, its requests filed under one row per
   session;
+- `muse`, `grok`, `antigravity` and `pi`: those harnesses' session files. A Pi fork's file
+  copies its parent's requests: each is counted once, and kept apart from the fork's own;
 - `archive:<id>`: each archive root in the config, in config order: a directory holding a
   `projects/` tree, such as a backup of an older machine's Claude Code files.
+
+The order only ranks one lane against another. Every pass gives each archive lane's rows
+the rank its config place gives now, an unplugged or held archive's too, so a reorder of
+the archive roots, or a new live lane ahead of them, moves every archive at once and two
+archives holding the same session never swap.
 
 ```toml
 [[claude.archive_roots]]
@@ -1068,8 +1075,8 @@ be; while a tab's new reads are out, what it showed stays, faded, until they ans
 only tab: under any limits read it says `Nothing counted yet`, what usage does, and gives
 `moxi usage index` to copy, and offers no pass. With an index that holds no request yet,
 it says `Usage hasn't read any sessions yet`, what it reads, naming the harnesses the index
-lists (`It reads the sessions Claude, Codex, OpenCode, Muse Code, Grok Build and
-Antigravity keep on this machine.`), when it
+lists (`It reads the sessions Claude, Codex, OpenCode, Muse Code, Grok Build, Antigravity
+and Pi keep on this machine.`), when it
 last looked if it has, and `Read sessions now`; once a pass counts a request, the other
 tabs come in. When the index fails (a harness not read, files held back, a pass that
 failed or was refused), the band says so with `Read again`, and the plan limits stay
