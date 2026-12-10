@@ -65,11 +65,17 @@ class FakeProcess:
                                    pss=spec["pss"] * MIB)
         return SimpleNamespace(rss=spec["rss"] * MIB, uss=spec["pss"] * MIB)
 
+    def is_running(self) -> bool:
+        return True
+
     def name(self) -> str:
         return self._spec()["name"]
 
     def ppid(self) -> int:
         return self._spec().get("parent", 1)
+
+    def status(self) -> str:
+        return psutil.STATUS_RUNNING
 
     def cwd(self) -> str:
         return os.getcwd()
