@@ -23,14 +23,16 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import expect
 
 from moxi_ui.checks import CHECKS_FILE
 from moxi_ui.loopback.api import response_headers
 from moxi_ui.testing import WAIT_MS
 from moxi_ui.testing.browser import tab
-from moxi_ui.testing.phone import (HOST, ORIGIN, PhoneBridge, free_port, gateway_shell,
-                                   loaded_by, pair_page, set_gateway, wait_hold, watch_loads)
+from moxi_ui.testing.phone import (HOST, ORIGIN, PhoneBridge, _unloaded, free_port,
+                                   gateway_shell, loaded_by, pair_page, set_gateway, wait_hold,
+                                   watch_loads)
 from moxi_ui.testing.shell import TestShell
 from squatter import Squatter
 
@@ -896,6 +898,99 @@ def test_a_panel_script_dropped_while_the_worker_is_replaced_is_placed_on_one_mo
         shell.stop()
 
 
+def _port_answer(port: int) -> str:
+    """How a port on this machine answers a connection, read within a second."""
+    started = time.monotonic()
+    try:
+        sock = socket.create_connection(("127.0.0.1", port), timeout=1.0)
+    except ConnectionRefusedError:
+        how = "refused it"
+    except TimeoutError:
+        how = "neither took it nor refused it"
+    except OSError as exc:
+        how = f"failed it ({type(exc).__name__}: {exc})"
+    else:
+        sock.close()
+        how = "took it"
+    return f"{how} in {time.monotonic() - started:.3f} s"
+
+
+def _goto_with_nothing_answering(page, bridge: PhoneBridge, listeners) -> None:
+    """Loads `/m/ui/` after `bridge` stopped, waiting on the page's own signals in turn:
+    the navigation commits, since the worker answered it, or fails; then the offline page
+    says the computer can't be reached. Neither wait is longer than the plain navigation
+    and `expect` it stands for. A wait that ends without its signal fails naming the step
+    and what was seen: the bridge's `listeners` (taken before its stop), how its ports
+    answer a connection and the connections it took since the stop, the tab's document,
+    URL and title, and the loads of the tab that began, got an answer, failed or showed."""
+    started = time.monotonic()
+    loads: list[str] = []
+
+    def at() -> str:
+        return f"{time.monotonic() - started:.1f} s"
+
+    def ours(request) -> bool:
+        try:
+            return request.is_navigation_request() and request.frame == page.main_frame
+        except PlaywrightError:  # a worker's request has no frame
+            return False
+
+    def on_request(request) -> None:
+        if ours(request):
+            loads.append(f"{at()}: a load of {request.url} began")
+
+    def on_response(response) -> None:
+        if ours(response.request):
+            by = "the worker" if response.from_service_worker else "the network"
+            loads.append(f"{at()}: {by} answered the load of {response.url}: {response.status}")
+
+    def on_failed(request) -> None:
+        if ours(request):
+            loads.append(f"{at()}: the load of {request.url} failed: {request.failure}")
+
+    def on_shown(frame) -> None:
+        if frame == page.main_frame:
+            loads.append(f"{at()}: the tab showed {frame.url}")
+
+    def failed(ended: str) -> AssertionError:
+        with bridge._lock:
+            taken = len(bridge._open)
+        still = [one for one in listeners if one.fileno() != -1]
+        bridge_lines = [
+            f"after its stop, {len(still)} of the bridge's {len(listeners)} listeners are open",
+            f"its proxy port {_port_answer(bridge.proxy_port)}; its terminator port "
+            f"{_port_answer(bridge.terminator_port)}",
+            f"it took {taken} connections since the stop"]
+        page_lines = _unloaded(page, f"{ended}, {at()} into the wait", loads, started)
+        first, _, rest = page_lines.partition("\n")
+        return AssertionError("\n".join([first, *bridge_lines, rest]))
+
+    page.on("request", on_request)
+    page.on("response", on_response)
+    page.on("requestfailed", on_failed)
+    page.on("framenavigated", on_shown)
+    try:
+        try:
+            page.goto("/m/ui/", wait_until="commit")
+        except PlaywrightTimeoutError:
+            raise failed("the navigation to /m/ui/ after the bridge stopped neither "
+                         f"committed nor failed within {WAIT_MS} ms") from None
+        except PlaywrightError as exc:
+            raise failed("the navigation to /m/ui/ after the bridge stopped failed, where the "
+                         f"worker should answer it: {str(exc).splitlines()[0]}") from None
+        try:
+            expect(page.locator("main#moxi-offline")).to_contain_text(AWAY)
+        except AssertionError as exc:
+            raise failed("the navigation to /m/ui/ after the bridge stopped committed, but "
+                         f"main#moxi-offline didn't say {AWAY!r}: "
+                         f"{str(exc).splitlines()[0]}") from None
+    finally:
+        page.remove_listener("request", on_request)
+        page.remove_listener("response", on_response)
+        page.remove_listener("requestfailed", on_failed)
+        page.remove_listener("framenavigated", on_shown)
+
+
 def test_an_offline_page_and_client_js_planted_in_cache_storage_never_run(
         tmp_path_factory, fixture_site, phones):
     """A squatter's page, served while the real worker controls the phone, writes its own
@@ -941,9 +1036,9 @@ def test_an_offline_page_and_client_js_planted_in_cache_storage_never_run(
             **{name.decode(): value.decode()
                for name, value in response_headers(policy="gateway")},
             "content-type": "text/javascript; charset=utf-8"}
+        listeners = list(bridge._listeners)
         bridge.stop()  # nothing answers
-        page.goto("/m/ui/")
-        expect(page.locator("main#moxi-offline")).to_contain_text(AWAY)
+        _goto_with_nothing_answering(page, bridge, listeners)
         expect(page).to_have_title("Moxi: offline")
         assert page.evaluate(NOT_PLANTED) is True
         assert page.evaluate(CLIENT_STATUS) == 0
