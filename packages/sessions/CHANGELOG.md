@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The transcript-read guard places a `~` in a Pi `read`, `grep`, `find` or `ls` path in
+  the home Pi itself uses, `USERPROFILE` on Windows and `HOME` elsewhere (this account's
+  home when the variable is unset), so on Windows a Pi read of `~/...` under a transcript
+  root is refused even when `HOME` names another folder. Claude Code's and Codex's calls,
+  and Pi's `bash` and `powershell` commands, keep the guard's shared home. Pi's row is
+  declared now that turns' guard table lists Pi.
 - Pi is one of the harnesses sessions reads. `find`, `list`, `read` and `root` take
   `--harness pi` where they take a harness, and the doctor rows, the page, the connector's
   harness choices and the catalog name Pi. Pi's root is the first live root `root()` and

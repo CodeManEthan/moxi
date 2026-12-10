@@ -1434,9 +1434,12 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(stream=sys.stderr, level=logging.INFO,
                         format="moxi-turns-endpoint[%(process)d] %(levelname)s %(message)s")
     life = Life()
-    # Only the three ends count: a terminal's interrupt or hangup is not one.
-    signal.signal(signal.SIGINT, signal.SIG_IGN)
-    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    # Only the three ends count: a terminal's interrupt or hangup is not one. A signal
+    # the system lacks (Windows has no SIGHUP) is skipped by name, so a start there
+    # reaches its `failed` line.
+    for name in ("SIGINT", "SIGHUP"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), signal.SIG_IGN)
     signal.signal(signal.SIGTERM, lambda *_: life.end("SIGTERM: Claude Code ended the "
                                                       "endpoint"))
     ppid = os.getppid()

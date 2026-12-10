@@ -62,7 +62,8 @@ def guards_switches() -> set[str]:
 
 def test_the_declarations_match_the_design():
     assert REMOVAL.calls == {"claude": ("Bash",), "codex": ("Bash",),
-                             "opencode": ("bash", "shell")} and REMOVAL.who == "any"
+                             "opencode": ("bash", "shell"), "pi": ("bash", "powershell")}
+    assert REMOVAL.who == guards.WHO[0]
     assert REMOVAL.match == {"command": guards.REMOVAL_MATCH} and REMOVAL.match_flags == "i"
     assert regex_problem(guards.REMOVAL_MATCH) is None
     assert (REMOVAL.judge, REMOVAL.on_error, REMOVAL.switch) == (

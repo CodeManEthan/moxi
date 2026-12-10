@@ -411,8 +411,9 @@ context, and each call costs a cache read of a context that keeps growing. Each 
 (the main session, and each of its agents) works its own out from its own calls as they
 come, so a fresh install has marks from its first session and every reader is warned at
 its own point. A reader's calls are the requests on its own chain, in file order:
-sidechain, synthetic, and a fork's `forkedFrom` parent requests are left out of the main
-session's. The first request the child owns still reports the whole prompt it sent,
+sidechain, synthetic, and a fork's parent requests are left out of the main session's: a
+Claude fork's `forkedFrom` requests and a Pi fork's copied ones, which sessions' Pi reader
+marks carried on every read, also one that starts past the copy. The first request the child owns still reports the whole prompt it sent,
 including the copied base context, so that request is the fork's starting context. The
 calls fall into cycles: a
 cycle starts at the first call, and again at a call whose context is under 60% of the
@@ -1228,7 +1229,8 @@ app-server: the stream's poller pulls and publishes the `limits` topic. `window`
 the readings store only when it exists, and `restart-point` reads the index and the
 model table. It reads every request of the session's main file (or its agent's files), in
 order, whether the index counts its tokens to that file or to another one, except a
-fork's `forkedFrom` parent requests. The first child request keeps the copied context as
+fork's parent requests (a Claude fork's `forkedFrom` ones, a Pi fork's carried ones). The
+first child request keeps the copied context as
 its whole prompt, matching the live warn-at fold. A session's `context` is the whole prompt of the newest request of its
 main file and the window it ran against, null when that is not known, and `resume`, what
 a cold resume would pay to write that context to the cache again: `{dollars, write, model,
