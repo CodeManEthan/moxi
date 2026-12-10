@@ -3,9 +3,11 @@
 ## Unreleased
 
 - A session's context and resume read find the session's files by the index on the
-  session id on every SQLite version. An older SQLite (3.45 among them) chose the index
-  on the harness and source root, which walks every file of the harness, once for each
-  session a sessions page shows. What the read returns is unchanged.
+  session id on every SQLite version: both reads now name that index. The resume's
+  cache-write read chose the index on the harness and source root on every SQLite tried
+  (3.45 to 3.54), and the context read did on an older one (3.45 among them). That index
+  walks every file of the harness, once for each session a sessions page shows. What the
+  reads return is unchanged.
 - A Pi fork's copied requests count as carried, as a Claude fork's `forkedFrom` ones do.
   The index's request rows take sessions' per-record carried fact for a Pi request, so a
   read from the cursor that starts past the fork's copy still marks each copied request,
