@@ -274,3 +274,59 @@ def test_cut_and_stop_leave_a_connections_sockets_to_the_thread_that_serves_it(
         if client is not None:
             client.close()
         upstream.close()
+
+
+class _HeldTab:
+    """A page as Chromium's is while a load of the tab is held: the takeover never comes,
+    so each wait runs out at its timeout, and a read of the document answers only when the
+    load ends, `held_s` on, or at a wait's timeout if that comes first. The load's start
+    shows to `framenavigated` during the wait."""
+
+    def __init__(self, held_s: float):
+        from types import SimpleNamespace
+
+        self.until = time.monotonic() + held_s
+        self.main_frame = SimpleNamespace(url="https://gw.moxi.test/m/ui/held")
+        self.handlers: dict[str, list] = {}
+
+    def on(self, event, handler):
+        self.handlers.setdefault(event, []).append(handler)
+
+    def remove_listener(self, event, handler):
+        self.handlers[event].remove(handler)
+
+    def _held(self, timeout_ms=None):
+        wait = self.until - time.monotonic()
+        if timeout_ms is not None and timeout_ms / 1000 < wait:
+            from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+            time.sleep(timeout_ms / 1000)
+            raise PlaywrightTimeoutError(f"Timeout {timeout_ms}ms exceeded.")
+        time.sleep(max(0, wait))
+
+    def wait_for_function(self, expression, *, arg=None, polling=None, timeout=None):
+        if expression == phone_module._STEP:
+            for handler in self.handlers.get("framenavigated", []):
+                handler(self.main_frame)
+        self._held(timeout)
+        raise AssertionError("the held load answered a predicate")
+
+    def evaluate(self, expression, arg=None):
+        self._held()
+        return {"by": None, "controller": None, "ready": "complete", "url": "", "title": "",
+                "taken": [], "workers": None}
+
+
+def test_a_failed_loaded_by_reads_the_tab_for_its_message_within_a_bound_of_its_own():
+    # A tab whose load is held doesn't answer a read until the load ends. The failure comes
+    # at its deadline and the read's bound, says the tab didn't answer, and keeps what the
+    # page's events showed.
+    started = time.monotonic()
+    with pytest.raises(AssertionError) as failed:
+        phone_module.loaded_by(_HeldTab(held_s=15), timeout_ms=200)
+    took = time.monotonic() - started
+    assert took < (200 + phone_module.LOAD_READ_MS) / 1000 + 2, took
+    said = str(failed.value)
+    assert "wasn't installed and activated within 200 ms" in said
+    assert f"didn't answer a read of its document within {phone_module.LOAD_READ_MS} ms" in said
+    assert "the tab showed https://gw.moxi.test/m/ui/held" in said
