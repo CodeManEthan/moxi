@@ -35,8 +35,9 @@ choices left unanswered across the listed modules that declare install questions
 names the first such module in the list's order; it reads only those modules, all of them
 in one fresh process (`shows_argv`) that runs each one's `show --json` as the command
 would. A module that process gives no answer for (it could not run, ran past the read's
-limit or printed no answer) is read in its own run as the view reads it, so the count is
-the one the separate runs would give.
+limit or printed no answer) is read in its own run as the view reads it, within the same
+read limit, so the count is the one the separate runs would give without making the
+review wait through a second limit.
 
 A module may keep a table of rows in a file of its own (its `CONFIG_TABLES`), which `show
 --json` lists after its own keys, each named `<table>.<row>`. Such a key also carries
@@ -734,13 +735,14 @@ class SchemaRead(NamedTuple):
 
 
 def read_schema(module: str, *, cwd: str, env: Mapping[str, str] | None,
+                timeout_s: float = CONFIG_TIMEOUT,
                 run: Callable[..., subprocess.CompletedProcess] = proc.run) -> SchemaRead:
     """`module`'s keys as `moxi config <module> show --json` prints them, run in a fresh
     process. Blocking; never raises."""
     if not _valid_module(module):
         return SchemaRead(None, f"{module!r} is not a module name")
     try:
-        done = run(show_argv(module), timeout_s=CONFIG_TIMEOUT, cwd=cwd, env=env)
+        done = run(show_argv(module), timeout_s=timeout_s, cwd=cwd, env=env)
     except subprocess.TimeoutExpired:
         return SchemaRead(None, f"moxi config {module} show ran past {CONFIG_TIMEOUT:g} s",
                       ended=False)
@@ -807,12 +809,13 @@ def _unread(schema: SchemaRead, key: str) -> bool:
 def read_section(module: str, *, cwd: str, env: Mapping[str, str] | None,
                  listing: Mapping[str, Mapping[str, Any]] | None = None,
                  platform: str | None = None, locked: Iterable[str] = (),
+                 timeout_s: float = CONFIG_TIMEOUT,
                  run: Callable[..., subprocess.CompletedProcess] = proc.run) -> dict[str, Any]:
     """`module`'s section of the view, from `moxi config <module> show --json` run in a
     fresh process. `listing` is `moxi modules --json`'s entries by name, for the
     daemons' switches and which modules are present; `locked` the entries whose keys
     are marked locked. Blocking; never raises."""
-    schema = read_schema(module, cwd=cwd, env=env, run=run)
+    schema = read_schema(module, cwd=cwd, env=env, timeout_s=timeout_s, run=run)
     if schema.keys is None:
         # A file that won't parse makes the section read-only, saying why.
         return _section(module, env=env, error=schema.error, fix=schema.fix)
@@ -1174,12 +1177,42 @@ def review_of(sections: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     return {"count": count, "module": first}
 
 
+async def _review_sections(
+        names: Sequence[str], *, cwd: str, env: Mapping[str, str] | None,
+        listing: Mapping[str, Mapping[str, Any]], locked: Iterable[str],
+        clock: Callable[[], float] = time.monotonic) -> list[dict[str, Any]]:
+    """Read the question modules in one process, then read any misses within the same
+    `CONFIG_TIMEOUT` deadline."""
+    from moxi import aio
+
+    deadline = clock() + CONFIG_TIMEOUT
+    gate = asyncio.Semaphore(READS_AT_ONCE)
+    shows = await aio.offload(lambda: read_shows(names, cwd=cwd, env=env)) if names else {}
+
+    async def one(name: str) -> dict[str, Any]:
+        if name in shows:
+            done = shows[name]
+            return await aio.offload(lambda: read_section(
+                name, cwd=cwd, env=env, listing=listing, locked=locked,
+                run=lambda *_args, **_kwargs: done))
+        async with gate:
+            timeout_s = max(0.0, deadline - clock())
+            if timeout_s == 0:
+                return _section(
+                    name, env=env,
+                    error=f"moxi config {name} show ran past {CONFIG_TIMEOUT:g} s")
+            return await aio.offload(lambda: read_section(
+                name, cwd=cwd, env=env, listing=listing, locked=locked,
+                timeout_s=timeout_s))
+
+    return list(await asyncio.gather(*(one(name) for name in names)))
+
+
 async def review(call: Any) -> dict[str, Any]:
     """`GET /api/settings/review`: the unanswered install choices, read from the sections
     of the listed modules that declare install questions, all in one process
     (`read_shows`); a module it gives no answer for is read in its own run, four at a
-    time."""
-    from moxi import aio
+    time, within the same read limit."""
 
     from .page import current
 
@@ -1188,21 +1221,9 @@ async def review(call: Any) -> dict[str, Any]:
     by_name = {entry["name"]: entry for entry in listing}
     cwd, env = str(shell.layout.runtime_dir()), shell.starters.child_env()
     locked = _locked_now()
-    gate = asyncio.Semaphore(READS_AT_ONCE)
     names = review_modules(listing)
-    shows = await aio.offload(lambda: read_shows(names, cwd=cwd, env=env)) if names else {}
-
-    async def one(name: str) -> dict[str, Any]:
-        if name in shows:
-            done = shows[name]
-            return await aio.offload(lambda: read_section(
-                name, cwd=cwd, env=env, listing=by_name, locked=locked,
-                run=lambda *_args, **_kwargs: done))
-        async with gate:
-            return await aio.offload(lambda: read_section(name, cwd=cwd, env=env,
-                                                          listing=by_name, locked=locked))
-
-    sections = await asyncio.gather(*(one(name) for name in names))
+    sections = await _review_sections(
+        names, cwd=cwd, env=env, listing=by_name, locked=locked)
     return review_of(sections)
 
 

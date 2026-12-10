@@ -4,6 +4,7 @@ through the functions and through a real shell."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import ntpath
 import os
@@ -482,6 +483,30 @@ def test_the_review_reads_every_modules_show_in_one_process_and_each_reads_as_it
         assert settings.read_shows(["alpha"], cwd="/rt", env=None, run=bad) == {}
     assert settings.read_shows(["Not A Module"], cwd="/rt", env=None, run=run) == {}
     assert len(run.calls) == 1
+
+
+def test_a_failed_one_process_falls_back_inside_the_original_read_deadline(monkeypatch):
+    read_timeouts = []
+
+    monkeypatch.setattr(settings, "read_shows", lambda *_args, **_kwargs: {})
+
+    def read_section(module, **kwargs):
+        read_timeouts.append((module, kwargs["timeout_s"]))
+        return {"module": module, "keys": []}
+
+    monkeypatch.setattr(settings, "read_section", read_section)
+    ticks = iter((100.0, 107.5))
+    sections = asyncio.run(settings._review_sections(
+        ["alpha"], cwd="/rt", env=None, listing={}, locked=(), clock=lambda: next(ticks)))
+    assert sections == [{"module": "alpha", "keys": []}]
+    assert read_timeouts == [("alpha", 2.5)]
+
+    read_timeouts.clear()
+    ticks = iter((200.0, 210.0))
+    sections = asyncio.run(settings._review_sections(
+        ["alpha"], cwd="/rt", env=None, listing={}, locked=(), clock=lambda: next(ticks)))
+    assert sections[0]["readonly"] and "ran past 10 s" in sections[0]["error"]
+    assert read_timeouts == []
 
 
 # --- a real `moxi config` ----------------------------------------------------------------
