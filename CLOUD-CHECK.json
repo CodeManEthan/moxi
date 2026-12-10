@@ -1,0 +1,16 @@
+{"tip": "90ad610512ecb728f50df04c8cbf5431afc3ef29",
+ "base": "34c127d11e21bc48be7430b35b1f746ea12c302b",
+ "command": "uv run --locked moxi-dev check --base 34c127d11e21bc48be7430b35b1f746ea12c302b ; uv run --locked moxi-dev check --package comms ; uv run --locked moxi-dev check --package launcher ; uv run --locked moxi-dev check --package memory ; uv run --locked moxi-dev check --package statusline ; pytest packages/moxi/tests/test_units_systemd.py::test_systemd_analyze_verifies_every_generated_file (rerun) ; pytest packages/moxi/tests/test_units_systemd.py::test_systemd_analyze_reads_the_path_line (rerun) ; uv run --locked moxi-dev check --package comms --base 34c127d11e21bc48be7430b35b1f746ea12c302b ; uv run --locked moxi-dev check --package launcher --base 34c127d11e21bc48be7430b35b1f746ea12c302b ; uv run --locked moxi-dev check --package memory --base 34c127d11e21bc48be7430b35b1f746ea12c302b ; uv run --locked moxi-dev check --package statusline --base 34c127d11e21bc48be7430b35b1f746ea12c302b",
+ "exit": 1,
+ "packages": {"moxi": "failed", "turns": "passed", "comms": "passed", "launcher": "passed", "memory": "passed", "statusline": "passed"},
+ "failed_ids": [],
+ "flaky": [],
+ "environment_failures": [
+  {"id": "packages/moxi/tests/test_units_systemd.py::test_systemd_analyze_verifies_every_generated_file", "kind": "no-ipv6", "why": "systemd-analyze: 'Binding to IPv6 address not available since kernel does not support IPv6' drops the ::1 listen, so the socket unit has no Listen setting (plus 'Failed to connect to system bus')", "rerun": "failed"},
+  {"id": "packages/moxi/tests/test_units_systemd.py::test_systemd_analyze_reads_the_path_line", "kind": "no-system-bus", "why": "returncode 0, only stderr is 'Failed to connect to system bus: No such file or directory'", "rerun": "failed"},
+  {"id": "release (static step, check --package comms/launcher/memory/statusline)", "kind": "static-in-base", "why": "without --base the fork is the clone's stale local main (2cea33b); every flagged version/floor line is unchanged in base 34c127d; rerun with --base 34c127d passed release and all suites", "rerun": "passed"}
+ ],
+ "failure_text": {},
+ "duration_s": 3904,
+ "notes": "git 2.43.0 (git-core PPA blocked by proxy); no failures tied to repo's fallback mode. Browser tests ran (Playwright chromium-1248 symlinked to preinstalled /opt/pw-browsers chromium-1243); turns 3379 passed. moxi reads failed only on its 2 sandbox systemd-analyze tests (5640 passed); comms 6009, launcher 7907, memory 726 and statusline 327 passed when checked against the build's base."
+}
