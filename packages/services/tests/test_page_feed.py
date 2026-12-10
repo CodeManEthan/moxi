@@ -403,9 +403,10 @@ def test_a_gather_while_an_act_holds_the_core_lock_past_the_wait_shows_the_last_
     with an_act_holding_the_core_lock():
         # What the act did shows only once it lets the lock go.
         fake.written["web"].active = False
-        began = time.monotonic()
+        # The wait runs to its deadline on the performance counter, read here too.
+        began = time.perf_counter()
         assert pagehandlers.gather() == last
-        assert time.monotonic() - began >= 0.2
+        assert time.perf_counter() - began >= 0.2
     after = pagehandlers.gather()
     assert [(r["id"], r["state"]) for r in after["rows"]] == [("services/web", "inactive")]
 

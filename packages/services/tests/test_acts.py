@@ -7,6 +7,8 @@ from __future__ import annotations
 import os
 import sys
 import threading
+import time
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -156,6 +158,34 @@ def test_add_waits_for_the_core_lock_then_writes_nothing(fake, monkeypatch, stor
         holder.join()
     assert out.code == 75 and "core lock" in out.lines[0]
     assert not store_path.exists() and fake.calls == []
+
+
+def test_a_core_lock_wait_that_gives_up_early_is_waited_again_for_the_time_left(
+        monkeypatch):
+    asked = []
+
+    def lock(path, *, timeout_s=None, nested=False):
+        asked.append(timeout_s)
+        if len(asked) == 1:  # a timed wait that ended before its time, as on Windows
+            raise moxi.files.LockTimeout(path, None)
+        return nullcontext()
+
+    monkeypatch.setattr(moxi.files, "lock", lock)
+    with acts.between_acts(30.0):
+        pass
+    assert len(asked) == 2 and asked[0] == 30.0 and 0 < asked[1] <= 30.0
+
+
+def test_a_core_lock_wait_lasts_its_whole_time_before_busy(monkeypatch):
+    def lock(path, *, timeout_s=None, nested=False):
+        time.sleep(max(timeout_s - 0.05, 0.0))  # each wait gives up short
+        raise moxi.files.LockTimeout(path, None)
+
+    monkeypatch.setattr(moxi.files, "lock", lock)
+    began = time.perf_counter()
+    with pytest.raises(Busy, match="stayed held"), acts.between_acts(0.2):
+        pass
+    assert time.perf_counter() - began >= 0.2
 
 
 def test_a_killed_add_leaves_a_row_remove_deletes(fake):
