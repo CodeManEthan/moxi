@@ -73,6 +73,7 @@ from __future__ import annotations
 
 import shlex
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -84,6 +85,7 @@ from moxi import config, files, proc
 
 from . import check_line, checking, ci, gitreads, rebuilding, retesting
 from . import failures as failing
+from .errors import RoundsError, UnfencedTest
 
 #: How long a push or a rerun may take, in seconds.
 PUSH_TIMEOUT_S = checking.PUSH_TIMEOUT_S
@@ -117,6 +119,13 @@ class Ended(Exception):
     """A background run stopped by `Background.end` before its command started."""
 
 
+#: What a background run can raise: a stop before its command started, a wait for its
+#: place that ran out, the write guard's refusal, rounds' own errors, a setting it could
+#: not read, and a file or process it could not use. `result` raises it.
+RUN_RAISES = (Ended, check_line.NotFree, UnfencedTest, RoundsError, config.ConfigError,
+              OSError, ValueError)
+
+
 class Background:
     """A held run in a thread of this process: its checkout (`place`), its `tag`, the
     words it runs (`argv`), and, once it has ended, what it gave (`result`).
@@ -146,9 +155,13 @@ class Background:
     def _run(self) -> None:
         try:
             self._result = self._call(self)
-        except BaseException as exc:  # noqa: BLE001 -- given back by result()
+        except RUN_RAISES as exc:
             self._error = exc
         finally:
+            # Anything else is not caught: the thread's excepthook reports it, and it is
+            # kept here so that `result` raises it too.
+            if self._error is None:
+                self._error = sys.exc_info()[1]
             try:
                 if self._tag_file.read_text(encoding="utf-8").strip() == self.tag:
                     self._tag_file.unlink(missing_ok=True)
@@ -174,7 +187,8 @@ class Background:
         return self._done.wait(timeout_s)
 
     def result(self) -> object:
-        """What the ended run gave; what it raised (`check_line.NotFree`) is raised."""
+        """What the ended run gave; what it raised (`check_line.NotFree`, `Ended`, any of
+        `RUN_RAISES`, or anything else that ended its thread) is raised."""
         if self._error is not None:
             raise self._error
         return self._result

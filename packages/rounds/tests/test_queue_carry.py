@@ -1456,6 +1456,41 @@ def test_ending_a_background_check_that_waits_for_its_place_leaves_the_line(
         held.stdin.close()
 
 
+def _failing_run(error: BaseException):
+    def call(_running: queue_ci.Background) -> object:
+        raise error
+    return call
+
+
+def test_a_background_run_that_raises_ends_with_its_cause(fenced, git_repo):
+    cause = OSError("the check lock's folder could not be made")
+    handle = queue_ci.Background(git_repo.root, ("check",), _failing_run(cause))
+
+    assert handle.wait(30) and handle.ended()
+    with pytest.raises(OSError) as raised:
+        handle.result()
+    assert raised.value is cause
+    assert not (rebuilding.git_dir(git_repo.root) / rebuilding.TAG_FILE).exists()
+    assert handle.end(timeout_s=5) == [] and handle.stopped
+
+
+def test_a_background_run_that_raises_the_unnamed_is_reported_and_kept(
+        fenced, git_repo, monkeypatch):
+    reported: list[BaseException | None] = []
+    monkeypatch.setattr(threading, "excepthook", lambda args: reported.append(args.exc_value))
+    cause = TypeError("a fault in the run itself")
+    handle = queue_ci.Background(git_repo.root, ("check",), _failing_run(cause))
+
+    assert handle.wait(30) and handle.ended()
+    with pytest.raises(TypeError) as raised:
+        handle.result()
+    assert raised.value is cause
+    handle._thread.join(30)
+    assert reported == [cause]
+    assert not (rebuilding.git_dir(git_repo.root) / rebuilding.TAG_FILE).exists()
+    assert handle.end(timeout_s=5) == [] and handle.stopped
+
+
 def test_a_rerun_a_failure_log_and_a_removal_take_the_bound_they_are_given(
         fenced, tmp_path, monkeypatch):
     candidate_ci = local_ci(tmp_path, "pass")
