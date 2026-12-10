@@ -7,6 +7,10 @@
   takeover's load of the page no longer cuts what the shell had started. While the
   browser's fetch of `/sw.js` goes unanswered, the page stays blank: it shows the header
   and an empty panel until the gateway answers.
+- A panel whose script and the shell's check of that script were both dropped, as an
+  update of the page's worker can do, is now tried once more in place of showing "No
+  answer from the shell". Only if the second try fails too is the script checked again,
+  and what that check finds is shown.
 - For module authors: a test that runs past a pytest-timeout bound of `method="thread"`
   in a pytest-xdist worker has its threads' stacks written to the worker's standard
   error, under a line naming the test and its bound, before pytest-timeout ends the
