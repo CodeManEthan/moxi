@@ -13,7 +13,6 @@ import time
 import uuid
 from pathlib import Path
 
-import psutil
 import pytest
 
 from moxi import proc
@@ -44,8 +43,24 @@ def wait_for(check, timeout: float = PROC_WAIT_S, step: float = 0.05):
 
 
 def read_pid(marker: Path) -> int:
-    assert wait_for(marker.exists), f"{marker} was never written"
+    assert wait_for(lambda: written(marker)), f"{marker} was never written"
     return int(marker.read_text())
+
+
+def written(path: Path) -> bool:
+    """Whether `path` holds something: a write_text makes the file before it writes."""
+    try:
+        return bool(path.read_text())
+    except FileNotFoundError:
+        return False
+
+
+def running(pid: int) -> proc.ProcId:
+    """The process `pid`, read while it runs: an identity taken after its end could name
+    a process given the pid since."""
+    ident = proc.identity(pid)
+    assert ident is not None, f"{pid} had ended before its end was asked"
+    return ident
 
 
 def ended(pid: int) -> bool:
@@ -391,14 +406,22 @@ def test_on_windows_a_count_that_cannot_be_read_is_logged_and_not_waited_on(on_w
 @WINDOWS
 def test_on_windows_a_normal_end_returns_with_the_leftover_gone(tmp_path):
     marker = tmp_path / "left.pid"
+    seen = []
+
+    def on_start(_ident):
+        seen.append(running(read_pid(marker)))
+
     proc.run([PY, script(tmp_path, "leaves.py", LEAVES_ONE),
               script(tmp_path, "sleeper.py", SLEEPER), str(marker), "group"],
-             timeout_s=60, end_leftovers=True)
-    left = read_pid(marker)
+             timeout_s=60, on_start=on_start, end_leftovers=True)
+    [left] = seen
     try:
-        assert not psutil.pid_exists(left)
+        # Windows signals an ended process's object in its own time after its exit; the
+        # wait on the job's count is proved by the stand-in rows above.
+        assert wait_for(lambda: not proc.alive(left)), f"{left.pid} still runs"
     finally:
-        kill(left)
+        if proc.alive(left):
+            kill(left.pid)
 
 
 @WINDOWS
@@ -415,20 +438,22 @@ def test_on_windows_a_forced_end_returns_with_the_child_and_its_child_gone(tmp_p
     began = []
 
     def on_start(ident):
-        began.append(ident.pid)
-        wait_for(lambda: marker.exists() and child.exists())
+        began.extend([ident, running(read_pid(child)), running(read_pid(marker))])
         raise RuntimeError("ended from outside")
 
     with pytest.raises(RuntimeError, match="ended from outside"):
         proc.run([PY, script(tmp_path, "keeps.py", keeps_on),
                   script(tmp_path, "sleeper.py", SLEEPER), str(marker)],
                  timeout_s=60, on_start=on_start, end_leftovers=True)
-    pids = [*began, int(child.read_text()), read_pid(marker)]
     try:
-        assert [pid for pid in pids if psutil.pid_exists(pid)] == []
+        # Windows signals an ended process's object in its own time after its exit; the
+        # wait on the job's count is proved by the stand-in rows above.
+        assert wait_for(lambda: not any(proc.alive(ident) for ident in began)), \
+            [ident.pid for ident in began if proc.alive(ident)]
     finally:
-        for pid in pids:
-            kill(pid)
+        for ident in began:
+            if proc.alive(ident):
+                kill(ident.pid)
 
 
 @WINDOWS
