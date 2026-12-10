@@ -42,6 +42,9 @@ wrote both; a request that only read the cache names none, and the read goes on 
 within the same byte limit. With no tiered request it is five minutes, Pi's default
 (`ttl_source` `default`): a clock never counts an hour without a request that wrote one.
 cache can't see the session's environment, so Pi's retention setting itself is never read.
+A request that neither read nor wrote the cache (caching off from an SDK caller, or a
+prompt under the cacheable minimum) still reads on the five-minute default, as Claude's
+clock reads on its config lifetime.
 
 **The next pair.** Pi writes a `model_change` entry when the session's model changes. One
 newer than the last request that names another provider or model reads `cold`, code
