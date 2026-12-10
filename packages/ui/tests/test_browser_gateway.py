@@ -933,37 +933,49 @@ def _port_state(port: int) -> str:
     return f"accepted({time.monotonic() - started:.3f}s)"
 
 
-def _probe_reading(run: int, engine: str, page, holder, bridge, steps: dict, error) -> None:
-    """Prints the probe's reading for the navigation after the stop; never raises."""
+def _probe_reading(run: int, engine: str, page, holder, bridge, steps: dict, error,
+                   item) -> None:
+    """Prints the probe's reading for the navigation after the stop and adds each line to
+    the row's `user_properties` as `b46-reading`, as it comes; never raises. conftest's
+    probe hooks write those lines to a file per run, from xdist's controller, which the
+    test fence doesn't hold, since xdist drops `-s` output. A reading without `B46-END`
+    stopped partway."""
     tag = f"run={run:02d} engine={engine}"
+    workerinput = getattr(item.config, "workerinput", None)
+    xdist = workerinput.get("workerid", "?") if workerinput else "main"
+
+    def say(line: str) -> None:
+        print(line, flush=True)
+        item.user_properties.append(("b46-reading", line))
+
     try:
+        say(f"B46-RUN {tag} xdist={xdist} pid={os.getpid()} at={_ms()}")
         goto_ms = (steps["goto_end"] - steps["goto_start"]) if "goto_end" in steps else None
-        print(f"B46-STEP {tag} outcome={'pass' if error is None else 'fail'} "
-              f"stop_start={steps.get('stop_start')} stop_end={steps.get('stop_end')} "
-              f"goto_start={steps.get('goto_start')} goto_end={steps.get('goto_end')} "
-              f"goto_ms={goto_ms} page_url={page.url} "
-              f"error={type(error).__name__ + ': ' + str(error).splitlines()[0] if error else None}",
-              flush=True)
+        say(f"B46-STEP {tag} outcome={'pass' if error is None else 'fail'} "
+            f"stop_start={steps.get('stop_start')} stop_end={steps.get('stop_end')} "
+            f"goto_start={steps.get('goto_start')} goto_end={steps.get('goto_end')} "
+            f"goto_ms={goto_ms} page_url={page.url} "
+            f"error={type(error).__name__ + ': ' + str(error).splitlines()[0] if error else None}")
         with bridge._lock:
             listeners, held = len(bridge._listeners), len(bridge._open)
-        print(f"B46-BRIDGE {tag} listeners={listeners} open={held} "
-              f"proxy={_port_state(bridge.proxy_port)} "
-              f"terminator={_port_state(bridge.terminator_port)}", flush=True)
-        print(f"B46-READ-START {tag} at={_ms()}", flush=True)
+        say(f"B46-BRIDGE {tag} listeners={listeners} open={held} "
+            f"proxy={_port_state(bridge.proxy_port)} "
+            f"terminator={_port_state(bridge.terminator_port)}")
+        say(f"B46-READ-START {tag} at={_ms()}")
         marks = holder.evaluate(PROBE_READ)
         if not isinstance(marks, list):
-            print(f"B46-MARKS {tag} read={marks!r}", flush=True)
+            say(f"B46-MARKS {tag} read={marks!r} reached_worker=unknown")
         else:
             stop = steps["stop_start"]
             marks.sort(key=lambda mark: (mark.get("at", 0), mark.get("seq", 0)))
             for mark in marks:
                 rest = {key: value for key, value in mark.items()
                         if key not in ("what", "at", "url", "worker", "seq")}
-                print(f"B46-MARK {tag} what={mark.get('what')} at={mark.get('at')} "
-                      f"from_goto_ms={mark.get('at', 0) - steps['goto_start']} "
-                      f"after_stop={'yes' if mark.get('at', 0) >= stop else 'no'} "
-                      f"worker={mark.get('worker')} seq={mark.get('seq')} url={mark.get('url')} "
-                      f"{json.dumps(rest, sort_keys=True)}", flush=True)
+                say(f"B46-MARK {tag} what={mark.get('what')} at={mark.get('at')} "
+                    f"from_goto_ms={mark.get('at', 0) - steps['goto_start']} "
+                    f"after_stop={'yes' if mark.get('at', 0) >= stop else 'no'} "
+                    f"worker={mark.get('worker')} seq={mark.get('seq')} url={mark.get('url')} "
+                    f"{json.dumps(rest, sort_keys=True)}")
             late = [mark["what"] for mark in marks if mark.get("at", 0) >= stop]
             if "fetch-start" not in late:
                 verdict = "no-fetch-after-stop"
@@ -972,16 +984,17 @@ def _probe_reading(run: int, engine: str, page, holder, bridge, steps: dict, err
                     "-responded" if "respond" in late else "-never-responded")
             else:
                 verdict = "fetch-started-never-ended"
-            print(f"B46-MARKS {tag} count={len(marks)} after_stop={late} verdict={verdict}",
-                  flush=True)
-        print(f"B46-TITLE {tag} title={page.title()!r}", flush=True)
+            say(f"B46-MARKS {tag} count={len(marks)} after_stop={late} verdict={verdict} "
+                f"reached_worker={'yes' if 'fetch-start' in late else 'no'}")
+        say(f"B46-TITLE {tag} title={page.title()!r}")
     except Exception as exc:  # noqa: BLE001 - the probe reports and never fails the row
-        print(f"B46-READ-ERROR {tag} {type(exc).__name__}: {exc}", flush=True)
+        say(f"B46-READ-ERROR {tag} {type(exc).__name__}: {exc}")
+    say(f"B46-END {tag} at={_ms()}")
 
 
 @pytest.mark.parametrize("run", range(1, 21), ids=lambda n: f"run{n:02d}")
 def test_an_offline_page_and_client_js_planted_in_cache_storage_never_run(
-        tmp_path_factory, fixture_site, phones, ui_browser, run):
+        tmp_path_factory, fixture_site, phones, ui_browser, run, request):
     """A squatter's page, served while the real worker controls the phone, writes its own
     `/offline`, `/offline.js` and `client.js` into Cache Storage, under the worker's cache
     name and another. None of them runs on the real gateway, on its off answer, or with
@@ -1037,7 +1050,8 @@ def test_an_offline_page_and_client_js_planted_in_cache_storage_never_run(
             failed = exc
             raise
         finally:
-            _probe_reading(run, _engine(ui_browser), page, holder, bridge, steps, failed)
+            _probe_reading(run, _engine(ui_browser), page, holder, bridge, steps, failed,
+                           request.node)
         expect(page.locator("main#moxi-offline")).to_contain_text(AWAY)
         expect(page).to_have_title("Moxi: offline")
         assert page.evaluate(NOT_PLANTED) is True
