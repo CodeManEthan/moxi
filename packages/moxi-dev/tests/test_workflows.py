@@ -2,14 +2,17 @@
 scoped check of a merge queue's candidate on a `ci/queue-` branch; and check.yml, the
 scoped check of a branch's tip pushed to any other `ci/` branch but `ci/main`.
 
-The files are read as text, a job by its two-space key under `jobs:`, so no YAML
-library is needed. The tests need the repository; an sdist has no `.github`.
+The tests read the files as text, a job by its two-space key under `jobs:`. A text
+reader passes a file no YAML parser loads, so one row loads every workflow file with
+PyYAML's safe loader, as strict as the parser GitHub refuses a workflow by. The tests
+need the repository; an sdist has no `.github`.
 """
 
 from __future__ import annotations
 
 import itertools
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -17,11 +20,13 @@ import tomllib
 from pathlib import Path
 
 import pytest
+import yaml
 
 from moxi_dev import check
 
 REPO = Path(__file__).resolve().parents[3]
 WORKFLOWS = REPO / ".github" / "workflows"
+APT_SCRIPT = REPO / "tools" / "ci" / "apt-archive-source.sh"
 
 pytestmark = pytest.mark.skipif(not (WORKFLOWS / "queue.yml").is_file(),
                                 reason="not run from the repository (an sdist has no "
@@ -82,6 +87,30 @@ def browser_packages_of_queue() -> list[str]:
     line = re.search(r"^          BROWSER: (.*)$", jobs("queue.yml")["pick"],
                      re.MULTILINE).group(1)
     return line.split()
+
+
+def test_every_workflow_file_loads_with_a_strict_yaml_parser():
+    files = sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")])
+    assert files
+    refused = []
+    for path in files:
+        try:
+            loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except yaml.YAMLError as exc:
+            refused.append(f"{path.name}: {exc}")
+            continue
+        if not isinstance(loaded, dict) or "jobs" not in loaded:
+            refused.append(f"{path.name}: loads, but not as a workflow with jobs")
+    assert not refused, "\n".join(refused)
+
+
+def test_the_strict_parser_refuses_a_quoted_command_followed_by_its_arguments():
+    # The form a step's text reader passes and GitHub refuses: a double-quoted scalar
+    # with more text after it on the line.
+    with pytest.raises(yaml.YAMLError):
+        yaml.safe_load('steps:\n  - run: "$GITHUB_WORKSPACE/tools/ci/a.sh" retry\n')
+    assert yaml.safe_load('steps:\n  - run: |\n      "$GITHUB_WORKSPACE/tools/ci/a.sh" retry\n') \
+        == {"steps": [{"run": '"$GITHUB_WORKSPACE/tools/ci/a.sh" retry\n'}]}
 
 
 def test_ci_runs_on_every_branch_but_a_ci_one_and_on_ci_main():
@@ -306,27 +335,310 @@ def test_a_step_writes_global_git_settings_only_into_its_job_s_own_file():
 
 
 def test_the_browser_install_retries_only_an_apt_failure():
-    for name in ("ci.yml", "queue.yml"):
-        browser = jobs(name)["browser"]
+    browsers = {
+        "check.yml": jobs("check.yml")["scoped"],
+        "ci.yml": jobs("ci.yml")["browser"],
+        "queue.yml": jobs("queue.yml")["browser"],
+    }
+    script = APT_SCRIPT.read_text(encoding="utf-8")
+    assert 'MOXI_CI_APT_WINDOW_S:-720' in script
+    assert 'MOXI_CI_APT_PAUSES_S:-30 60 120' in script
+    assert 'Installation process exited with code: 100' in script
+    assert "Unable to locate package" in script
+    assert "Failed to fetch" in script and "Some index files failed" in script
+    for name, browser in browsers.items():
         # apt fails fast on a host that doesn't answer.
         assert ("""printf '%s\\n' 'Acquire::Retries "3";' 'Acquire::http::Timeout "20";' """
                 """'Acquire::https::Timeout "20";' | sudo tee """
                 "/etc/apt/apt.conf.d/80-moxi-ci") in browser
+        source = browser.split("- name: the runner image and Ubuntu apt source")[1] \
+            .split("- name:")[0]
+        assert 'apt-archive-source.sh" ensure-source' in source
         install = browser.split("- name: install the browser")[1].split("- name:")[0]
-        assert 'grep -q "Installation process exited with code: 100" "$log"' in install
-        assert 'exit "$status"' in install
-        # Tried again until 12 minutes from the first try, 30, 60, then 120 s apart.
-        assert 'left_s="$((started + 720 - $(date +%s)))"' in install
-        assert ('case "$attempt" in 1) pause_s=30 ;; 2) pause_s=60 ;; *) pause_s=120 ;; '
-                "esac") in install
-        assert "of 12 minutes left" in install
+        assert 'apt-archive-source.sh" retry -- uv run --locked' in install
+        assert "playwright install --with-deps" in install
         # The fonts skip apt where DejaVu Sans and fc-match are there, else use the window.
         fonts = browser.split("- name: the fallback fonts")[1].split("- name:")[0]
         assert ('if command -v fc-match >/dev/null && command -v fc-list >/dev/null && '
                 'fc-list : family | grep -q "DejaVu Sans"; then') in fonts
-        step = "until sudo apt-get update && sudo apt-get install -y fontconfig"  # noqa: MX6 -- the Ubuntu runner's step
-        assert f"{step} fonts-dejavu-core; do" in fonts
-        assert 'left_s="$((started + 720 - $(date +%s)))"' in fonts
+        assert ('apt-archive-source.sh" retry-packages fontconfig fonts-dejavu-core'
+                in fonts), name
+
+
+WHOLE_SOURCE = """\
+Types: deb
+URIs: mirror+file:/etc/apt/apt-mirrors.txt
+Suites: resolute resolute-updates resolute-backports
+Components: main universe restricted multiverse
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+
+Types: deb
+URIs: mirror+file:/etc/apt/apt-mirrors.txt
+Suites: resolute-security
+Components: main universe restricted multiverse
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+"""
+DISABLED_SOURCE = WHOLE_SOURCE.replace("Types: deb", "Types: deb\nEnabled: no")
+
+
+def apt_root(tmp_path, *, source="", mirrors="archive\n", keyring=True,
+             release="VERSION_CODENAME=resolute\n", lists=None):
+    root = tmp_path / "root"
+    sources = root / "etc" / "apt" / "sources.list.d"
+    sources.mkdir(parents=True)
+    (root / "etc" / "os-release").write_text(release, encoding="utf-8")
+    if source is not None:
+        (sources / "ubuntu.sources").write_text(source, encoding="utf-8")
+    for name, body in (lists or {}).items():
+        (root / "etc" / "apt" / name).write_text(body, encoding="utf-8")
+    if mirrors is not None:
+        (root / "etc" / "apt" / "apt-mirrors.txt").write_text(mirrors,
+                                                                 encoding="utf-8")
+    if keyring:
+        archive = root / "usr" / "share" / "keyrings" / "ubuntu-archive-keyring.gpg"
+        archive.parent.mkdir(parents=True)
+        archive.write_bytes(b"keyring")
+    apt_get = tmp_path / "apt-get"
+    apt_get.write_text("#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> \"$APT_CALLS\"\n",
+                       encoding="utf-8")
+    apt_get.chmod(0o755)
+    return root, apt_get, tmp_path / "apt-calls"
+
+
+def run_source(root, apt_get, calls):
+    env = {**os.environ, "APT_CALLS": str(calls), "ImageOS": "ubuntu26",
+           "ImageVersion": "20261207.23.1"}
+    return subprocess.run(["bash", str(APT_SCRIPT), "ensure-source", str(root),
+                           str(apt_get)], capture_output=True, text=True, env=env)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None,
+                    reason="the Ubuntu apt-source script runs only on Linux")
+def test_a_whole_ubuntu_source_is_left_alone(tmp_path):
+    root, apt_get, calls = apt_root(tmp_path, source=WHOLE_SOURCE)
+    done = run_source(root, apt_get, calls)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines() == ["runner image: ubuntu26 20261207.23.1",
+                                        "Ubuntu apt source: whole for resolute"]
+    assert (root / "etc/apt/sources.list.d/ubuntu.sources").read_text() == WHOLE_SOURCE
+    assert not calls.exists()
+
+
+@pytest.mark.parametrize("source", ["", DISABLED_SOURCE],
+                         ids=["empty", "disabled"])
+@pytest.mark.skipif(shutil.which("bash") is None,
+                    reason="the Ubuntu apt-source script runs only on Linux")
+def test_an_empty_or_disabled_ubuntu_source_is_restored(tmp_path, source):
+    root, apt_get, calls = apt_root(tmp_path, source=source)
+    done = run_source(root, apt_get, calls)
+    assert done.returncode == 0, done.stderr
+    restored = (root / "etc/apt/sources.list.d/ubuntu.sources").read_text()
+    assert restored == WHOLE_SOURCE
+    assert done.stdout.splitlines()[:2] == ["runner image: ubuntu26 20261207.23.1",
+                                            "Ubuntu apt source: restored for resolute"]
+    assert calls.read_text() == "update\n"
+
+
+def enabled_as(value: str) -> str:
+    return WHOLE_SOURCE.replace("Types: deb", f"Types: deb\nEnabled: {value}")
+
+
+@pytest.mark.parametrize("value", ["no", "No", "false", "FALSE", "off", "Without",
+                                   "disable", "0"])
+@pytest.mark.skipif(shutil.which("bash") is None,
+                    reason="the Ubuntu apt-source script runs only on Linux")
+def test_every_value_apt_reads_as_disabled_turns_the_ubuntu_source_off(tmp_path, value):
+    root, apt_get, calls = apt_root(tmp_path, source=enabled_as(value))
+    done = run_source(root, apt_get, calls)
+    assert done.returncode == 0, done.stderr
+    assert "Ubuntu apt source: restored for resolute" in done.stdout.splitlines()
+    assert (root / "etc/apt/sources.list.d/ubuntu.sources").read_text() == WHOLE_SOURCE
+    assert calls.read_text() == "update\n"
+
+
+# apt reads an empty or unknown Enabled as on; a field may run on to the next line.
+@pytest.mark.parametrize("source", [
+    enabled_as("yes"), enabled_as("True"), enabled_as(""), enabled_as("maybe"),
+    WHOLE_SOURCE.replace("Suites: resolute resolute-updates",
+                         "Suites: noble\n resolute\n resolute-updates"),
+    WHOLE_SOURCE.replace("Types: deb\n", "# an operator's note\nTypes: deb\n", 1),
+], ids=["yes", "true", "empty", "unknown", "continued-suites", "comment-line"])
+@pytest.mark.skipif(shutil.which("bash") is None,
+                    reason="the Ubuntu apt-source script runs only on Linux")
+def test_a_source_apt_reads_as_enabled_is_left_alone(tmp_path, source):
+    root, apt_get, calls = apt_root(tmp_path, source=source)
+    done = run_source(root, apt_get, calls)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines()[1:] == ["Ubuntu apt source: whole for resolute"]
+    assert (root / "etc/apt/sources.list.d/ubuntu.sources").read_text() == source
+    assert not calls.exists()
+
+
+# A / inside a bracket ends the pattern for the BSD awk on macOS, which then reads no
+# source at all; the patterns write it as \/ outside a bracket.
+def test_no_awk_pattern_of_the_apt_script_puts_a_slash_inside_a_bracket():
+    script = APT_SCRIPT.read_text(encoding="utf-8")
+    programs = re.findall(r"awk -v codename=\"\$codename\" '(.*?)' \"\$source\"", script,
+                          re.DOTALL)
+    assert len(programs) == 2
+    for program in programs:
+        bare = re.sub(r'"[^"\n]*"', '""', program)
+        assert re.findall(r"(?<!\\)\[[^\]\n]*(?<!\\)/.*", bare) == []
+
+
+ARCHIVE_LINE = ("deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg]"
+                " http://archive.ubuntu.com/ubuntu resolute main\n")
+
+
+@pytest.mark.parametrize("name", ["sources.list", "sources.list.d/archive.list"])
+@pytest.mark.parametrize("line", [
+    ARCHIVE_LINE,
+    "deb mirror+file:/etc/apt/apt-mirrors.txt resolute main universe\n",
+    "  deb http://ports.ubuntu.com/ubuntu-ports/ resolute main # arm64\n",
+    "deb [ arch=amd64 ] http://us-west-2.ec2.archive.ubuntu.com/ubuntu/ resolute main\n",
+], ids=["options", "mirror", "ports-comment", "spaced-options"])
+@pytest.mark.skipif(shutil.which("bash") is None,
+                    reason="the Ubuntu apt-source script runs only on Linux")
+def test_a_one_line_ubuntu_entry_leaves_the_source_alone(tmp_path, name, line):
+    root, apt_get, calls = apt_root(tmp_path, lists={name: line})
+    done = run_source(root, apt_get, calls)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines()[1:] == ["Ubuntu apt source: whole for resolute"]
+    assert (root / "etc/apt/sources.list.d/ubuntu.sources").read_text() == ""
+    assert not calls.exists()
+
+
+@pytest.mark.parametrize("name", ["sources.list", "sources.list.d/archive.list"])
+@pytest.mark.parametrize("line", [
+    "# " + ARCHIVE_LINE,
+    ARCHIVE_LINE.replace("deb ", "deb-src ", 1),
+    "deb http://archive.ubuntu.com/ubuntu noble main # resolute\n",
+    "deb http://archive.ubuntu.com/ubuntu noble resolute\n",
+    "deb [arch=amd64 resolute=1] http://archive.ubuntu.com/ubuntu noble main\n",
+    "deb http://archive.ubuntu.com/ubuntu resolute-security main\n",
+    "deb https://packages.microsoft.com/ubuntu/26.04/prod resolute main\n",
+], ids=["commented", "deb-src", "codename-in-comment", "codename-as-component",
+        "codename-in-options", "security-only", "other-archive"])
+@pytest.mark.skipif(shutil.which("bash") is None,
+                    reason="the Ubuntu apt-source script runs only on Linux")
+def test_a_one_line_entry_apt_does_not_read_as_the_archive_restores_it(tmp_path, name,
+                                                                        line):
+    root, apt_get, calls = apt_root(tmp_path, lists={name: line})
+    done = run_source(root, apt_get, calls)
+    assert done.returncode == 0, done.stderr
+    assert "Ubuntu apt source: restored for resolute" in done.stdout.splitlines()
+    assert (root / "etc/apt/sources.list.d/ubuntu.sources").read_text() == WHOLE_SOURCE
+    assert (root / "etc/apt" / name).read_text() == line
+    assert calls.read_text() == "update\n"
+
+
+# The broken hosted runner: ubuntu.sources written empty at boot, the Microsoft list the
+# only enabled source, and the mirror list and archive keyring both in place.
+BROKEN_RUNNER_LISTS = {
+    "sources.list": ("# Ubuntu sources have moved to the /etc/apt/sources.list.d/"
+                     "ubuntu.sources file, which uses the deb822 format.\n"),
+    "sources.list.d/microsoft-prod.list": (
+        "deb [arch=amd64,arm64,armhf signed-by=/usr/share/keyrings/microsoft-prod.gpg]"
+        " https://packages.microsoft.com/ubuntu/26.04/prod resolute main\n"),
+}
+BROKEN_RUNNER_MIRRORS = ("http://us-west-2.ec2.archive.ubuntu.com/ubuntu/\tpriority:1\n"
+                         "https://archive.ubuntu.com/ubuntu/\tpriority:2\n"
+                         "https://security.ubuntu.com/ubuntu/\tpriority:3\n")
+
+
+@pytest.mark.skipif(shutil.which("bash") is None,
+                    reason="the Ubuntu apt-source script runs only on Linux")
+def test_the_broken_runner_s_empty_source_beside_the_microsoft_list_is_restored(tmp_path):
+    root, apt_get, calls = apt_root(tmp_path, source="", mirrors=BROKEN_RUNNER_MIRRORS,
+                                    lists=BROKEN_RUNNER_LISTS)
+    done = run_source(root, apt_get, calls)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines() == ["runner image: ubuntu26 20261207.23.1",
+                                        "Ubuntu apt source: restored for resolute"]
+    assert (root / "etc/apt/sources.list.d/ubuntu.sources").read_text() == WHOLE_SOURCE
+    for name, body in BROKEN_RUNNER_LISTS.items():
+        assert (root / "etc/apt" / name).read_text() == body
+    assert calls.read_text() == "update\n"
+
+
+@pytest.mark.parametrize("mirrors", [None, ""], ids=["missing", "empty"])
+@pytest.mark.skipif(shutil.which("bash") is None,
+                    reason="the Ubuntu apt-source script runs only on Linux")
+def test_a_missing_mirror_list_uses_the_ubuntu_archives(tmp_path, mirrors):
+    root, apt_get, calls = apt_root(tmp_path, mirrors=mirrors)
+    done = run_source(root, apt_get, calls)
+    assert done.returncode == 0, done.stderr
+    restored = (root / "etc/apt/sources.list.d/ubuntu.sources").read_text()
+    assert "URIs: http://archive.ubuntu.com/ubuntu/" in restored
+    assert "URIs: http://security.ubuntu.com/ubuntu/" in restored
+    assert "mirror+file:" not in restored
+    assert calls.read_text() == "update\n"
+
+
+@pytest.mark.skipif(shutil.which("bash") is None,
+                    reason="the Ubuntu apt-source script runs only on Linux")
+def test_a_missing_archive_keyring_stops_before_writing_a_source(tmp_path):
+    root, apt_get, calls = apt_root(tmp_path, keyring=False)
+    done = run_source(root, apt_get, calls)
+    assert done.returncode == 1
+    assert "Ubuntu archive keyring is missing" in done.stderr
+    assert (root / "etc/apt/sources.list.d/ubuntu.sources").read_text() == ""
+    assert not calls.exists()
+
+
+@pytest.mark.skipif(shutil.which("bash") is None,
+                    reason="the Ubuntu apt-source script runs only on Linux")
+def test_an_unknown_release_stops_before_writing_a_source(tmp_path):
+    root, apt_get, calls = apt_root(tmp_path, release="NAME=Ubuntu\n")
+    done = run_source(root, apt_get, calls)
+    assert done.returncode == 1
+    assert "Ubuntu release codename is missing" in done.stderr
+    assert (root / "etc/apt/sources.list.d/ubuntu.sources").read_text() == ""
+    assert not calls.exists()
+
+
+def retry_command(tmp_path, body):
+    command = tmp_path / "command"
+    command.write_text("#!/usr/bin/env bash\n" + body, encoding="utf-8")
+    command.chmod(0o755)
+    attempts = tmp_path / "attempts"
+    env = {**os.environ, "ATTEMPTS": str(attempts), "MOXI_CI_APT_PAUSES_S": "0"}
+    done = subprocess.run(["bash", str(APT_SCRIPT), "retry", "--", str(command)],
+                          capture_output=True, text=True, env=env)
+    return done, attempts
+
+
+@pytest.mark.skipif(shutil.which("bash") is None,
+                    reason="the Ubuntu apt-source script runs only on Linux")
+def test_a_package_apt_cannot_locate_is_not_retried(tmp_path):
+    done, attempts = retry_command(
+        tmp_path,
+        "printf 'try\\n' >> \"$ATTEMPTS\"\n"
+        "echo 'E: Unable to locate package fonts-unifont'\n"
+        "echo 'Installation process exited with code: 100'\n"
+        "exit 1\n")
+    assert done.returncode == 1
+    assert "apt could not locate packages: fonts-unifont; not retrying" in done.stderr
+    assert attempts.read_text().splitlines() == ["try"]
+
+
+@pytest.mark.skipif(shutil.which("bash") is None,
+                    reason="the Ubuntu apt-source script runs only on Linux")
+def test_a_failed_index_fetch_is_retried_even_when_packages_are_not_found(tmp_path):
+    done, attempts = retry_command(
+        tmp_path,
+        "if [[ ! -s \"$ATTEMPTS\" ]]; then\n"
+        "  printf 'first\\n' >> \"$ATTEMPTS\"\n"
+        "  echo 'Err:1 http://archive.ubuntu.com resolute InRelease'\n"
+        "  echo 'W: Some index files failed to download.'\n"
+        "  echo 'E: Unable to locate package fonts-unifont'\n"
+        "  echo 'Installation process exited with code: 100'\n"
+        "  exit 1\n"
+        "fi\n"
+        "printf 'second\\n' >> \"$ATTEMPTS\"\n")
+    assert done.returncode == 0, done.stderr
+    assert attempts.read_text().splitlines() == ["first", "second"]
+    assert "apt fetch failed; try 2 in 0s" in done.stdout
 
 
 # --- check.yml, a branch tip's check ------------------------------------------------------
@@ -407,6 +719,7 @@ def test_the_build_check_gives_chromium_to_each_package_whose_check_drives_a_bro
                in step]
     # The steps ci.yml's browser jobs take before their tests, Chromium's alone.
     names = ["apt fails fast on a host that does not answer",
+             "the runner image and Ubuntu apt source",
              "install the browser and the system libraries it needs",
              "the fallback fonts", "the theme's first font is not installed"]
     assert [re.search(r"- name: (.*)", step).group(1) for step in browser] == names

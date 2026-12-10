@@ -32,7 +32,12 @@ answer` with `--by ui` after the same checks a write makes, and refuses a key th
 doesn't mark as an install question, or one it marks answered already (a 409: someone
 answered it since the page read it). `GET /api/settings/review` counts the drawn install
 choices left unanswered across the listed modules that declare install questions, and
-names the first such module in the list's order; it reads only those modules.
+names the first such module in the list's order; it reads only those modules, all of them
+in one fresh process (`shows_argv`) that runs each one's `show --json` as the command
+would, side by side, and prints each answer as it ends. That process is the review's only
+one: a module it gives no answer for before `CONFIG_TIMEOUT` reads as ran past it, and one
+it ends without answering reads as that end, so a module whose show hangs or fails costs
+only its own choices and the review ends by the one limit.
 
 A module may keep a table of rows in a file of its own (its `CONFIG_TABLES`), which `show
 --json` lists after its own keys, each named `<table>.<row>`. Such a key also carries
@@ -138,11 +143,14 @@ __all__ = [
     "logins_of",
     "read_schema",
     "read_section",
+    "read_shows",
     "review_modules",
     "review_of",
+    "review_sections",
     "save_one",
     "section_modules",
     "show_argv",
+    "shows_argv",
     "spell",
     "switches_of",
 ]
@@ -616,6 +624,62 @@ def show_argv(module: str) -> list[str]:
     return [str(python()), "-P", "-m", "moxi", "config", module, "show", "--json"]
 
 
+#: The one process that reads several modules' `moxi config <module> show --json`, its
+#: arguments: each module's command runs through `moxi.cli.main` in a thread of its own,
+#: so one that hangs holds up no other, with sys.stdout and sys.stderr written to that
+#: module's own capture, whose lines end as the process's own streams end them
+#: (`os.linesep`), so its text is what a run of its own prints. As each ends, its
+#: `{"module", "returncode", "stdout", "stderr"}` goes to stdout as one JSON line. A read
+#: that meets another thread's import of the same modules the other way round, which
+#: Python refuses as a deadlock, runs once more, after that import has ended.
+_SHOWS = """\
+import io, json, os, sys, threading, traceback
+import moxi.config, moxi.modules, moxi.paths
+from moxi.cli import main
+own = threading.local()
+class Routed:
+    def __init__(self, real, slot):
+        self.__dict__.update(real=real, slot=slot)
+    def __getattr__(self, name):
+        mine = getattr(own, self.slot, None)
+        return getattr(self.real if mine is None else mine, name)
+told, lock = sys.stdout, threading.Lock()
+sys.stdout, sys.stderr = Routed(sys.stdout, "out"), Routed(sys.stderr, "err")
+def once(module):
+    own.out, own.err = io.StringIO(newline=os.linesep), io.StringIO(newline=os.linesep)
+    try:
+        code = main(["config", module, "show", "--json"])
+    except SystemExit as exc:
+        code = exc.code if isinstance(exc.code, int) else int(exc.code is not None)
+        if isinstance(exc.code, str):
+            print(exc.code, file=sys.stderr)
+    except BaseException:
+        traceback.print_exc()
+        code = 1
+    return code, own.out.getvalue(), own.err.getvalue()
+def show(module):
+    code, out, err = once(module)
+    if "deadlock detected by _ModuleLock" in err:
+        code, out, err = once(module)
+    with lock:
+        told.write("\\n" + json.dumps({"module": module, "returncode": code, "stdout": out,
+                                        "stderr": err}) + "\\n")
+        told.flush()
+reads = [threading.Thread(target=show, args=(module,), daemon=True)
+         for module in sys.argv[1:]]
+for read in reads:
+    read.start()
+for read in reads:
+    read.join()
+"""
+
+
+def shows_argv(modules: Sequence[str]) -> list[str]:
+    """One process that runs `moxi config <module> show --json` for each of `modules`,
+    side by side, in the spawn rule's form, printing each answer as it ends."""
+    return [str(python()), "-P", "-c", _SHOWS, *modules]
+
+
 def change_argv(module: str, key: str, *, value: str | None = None, add: str | None = None,
                 remove: str | None = None, unset: bool = False,
                 as_json: bool = False) -> list[str]:
@@ -724,6 +788,68 @@ def read_schema(module: str, *, cwd: str, env: Mapping[str, str] | None,
                                              f"{done.returncode} with no answer"
         return SchemaRead(None, text)
     return SchemaRead(_named(data))
+
+
+#: What a module's read in the one process ended as: its answer, as its own run would
+#: have ended, or what ended the process before it gave one.
+_Shown = subprocess.CompletedProcess | subprocess.TimeoutExpired | OSError
+
+
+def read_shows(modules: Sequence[str], *, cwd: str, env: Mapping[str, str] | None,
+               run: Callable[..., subprocess.CompletedProcess] = proc.run
+               ) -> dict[str, _Shown]:
+    """Each of `modules`' `moxi config <module> show --json`, by module, all read in one
+    fresh process (`shows_argv`) that may take `CONFIG_TIMEOUT`: what that module's own
+    run would have ended with (exit code, stdout and stderr), or, for one the process gave
+    no answer for, what ended it: `subprocess.TimeoutExpired` when it ran past its limit,
+    the `OSError` when it could not run, or its own end, with no stdout, when it ended
+    first. A name that is not a module's is left out. Blocking; never raises."""
+    names = [name for name in modules if _valid_module(name)]
+    if not names:
+        return {}
+    try:
+        done = run(shows_argv(names), timeout_s=CONFIG_TIMEOUT, cwd=cwd, env=env)
+    except subprocess.TimeoutExpired as exc:
+        answers = _shows_printed(_decode(exc.output), names)
+        return {name: answers.get(name, exc) for name in names}
+    except OSError as exc:
+        return dict.fromkeys(names, exc)
+    answers = _shows_printed(_decode(done.stdout), names)
+    return {name: answers.get(name)
+            or subprocess.CompletedProcess(show_argv(name), done.returncode, "", done.stderr)
+            for name in names}
+
+
+def _shows_printed(text: str, names: Sequence[str]) -> dict[str, subprocess.CompletedProcess]:
+    """The answers `_SHOWS` printed in `text` for `names`, by module. Only whole lines
+    count; one that won't parse or has the wrong shape is no answer."""
+    answers: dict[str, subprocess.CompletedProcess] = {}
+    for line in text[:text.rfind("\n") + 1].splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, Mapping):
+            continue
+        name = entry.get("module")
+        if name not in names or name in answers \
+                or not isinstance(entry.get("returncode"), int) \
+                or not all(isinstance(entry.get(field), str) for field in ("stdout", "stderr")):
+            continue
+        answers[name] = subprocess.CompletedProcess(show_argv(name), entry["returncode"],
+                                                    entry["stdout"], entry["stderr"])
+    return answers
+
+
+def _given(shown: _Shown | None) -> Callable[..., subprocess.CompletedProcess]:
+    """A `run` that ends as `shown` did without running anything."""
+    def run(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess:
+        if isinstance(shown, BaseException):
+            raise shown
+        if shown is None:
+            raise OSError("no answer")
+        return shown
+    return run
 
 
 def _named(items: list[Any]) -> list[dict[str, Any]]:
@@ -1106,9 +1232,23 @@ def review_of(sections: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     return {"count": count, "module": first}
 
 
+def review_sections(names: Sequence[str], *, cwd: str, env: Mapping[str, str] | None,
+                    listing: Mapping[str, Mapping[str, Any]], locked: Iterable[str],
+                    run: Callable[..., subprocess.CompletedProcess] = proc.run
+                    ) -> list[dict[str, Any]]:
+    """`names`' sections, in order, all read in one process (`read_shows`) and nothing
+    else: a module it gave no answer for is its section's error, ran past
+    `CONFIG_TIMEOUT` or how the process ended. Blocking; never raises."""
+    shows = read_shows(names, cwd=cwd, env=env, run=run)
+    return [read_section(name, cwd=cwd, env=env, listing=listing, locked=locked,
+                         run=_given(shows.get(name)))
+            for name in names]
+
+
 async def review(call: Any) -> dict[str, Any]:
     """`GET /api/settings/review`: the unanswered install choices, read from the sections
-    of the listed modules that declare install questions, four at a time."""
+    of the listed modules that declare install questions, all in one process
+    (`review_sections`)."""
     from moxi import aio
 
     from .page import current
@@ -1118,15 +1258,9 @@ async def review(call: Any) -> dict[str, Any]:
     by_name = {entry["name"]: entry for entry in listing}
     cwd, env = str(shell.layout.runtime_dir()), shell.starters.child_env()
     locked = _locked_now()
-    gate = asyncio.Semaphore(READS_AT_ONCE)
-
-    async def one(name: str) -> dict[str, Any]:
-        async with gate:
-            return await aio.offload(lambda: read_section(name, cwd=cwd, env=env,
-                                                          listing=by_name, locked=locked))
-
-    sections = await asyncio.gather(*(one(name) for name in review_modules(listing)))
-    return review_of(sections)
+    names = review_modules(listing)
+    return review_of(await aio.offload(lambda: review_sections(
+        names, cwd=cwd, env=env, listing=by_name, locked=locked)))
 
 
 async def save(call: Any) -> dict[str, Any]:
