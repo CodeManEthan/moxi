@@ -1,7 +1,9 @@
 # TEMPORARY probe workflow (branch ci-b46-probe, pushed to ci-full/ci-b46-probe; never merged).
-# Runs only browser-other (ui, macos-latest, webkit), twice, on the hosted macos-latest runner,
-# each copy running only tests/test_browser_gateway.py, serially, with -rA -s so the offline
-# row's B46- probe lines show in the log; xdist's workers would swallow -s output.
+# Runs browser-other (ui, macos-latest, webkit) three times on the hosted macos-latest
+# runner, each copy running ui's whole browser suite in WebKit under -n 2, as the red run
+# did, with the offline row parametrized run01 to run20. xdist's workers swallow -s output,
+# so the row writes each run's B46- reading to its own file under b46-probe2/readings,
+# which each copy uploads with the pytest output and junit.xml.
 name: check
 
 on:
@@ -15,14 +17,14 @@ env:
   MOXI_TEST_TIMED_SLACK: "2"
 
 jobs:
-  b46-probe:
+  b46-probe2:
     if: ${{ !github.event.deleted }}
     continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
-        copy: [1, 2]
-    name: browser-other (ui, macos-latest, webkit) probe ${{ matrix.copy }}
+        copy: [1, 2, 3]
+    name: browser-other (ui, macos-latest, webkit) probe2 ${{ matrix.copy }}
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
@@ -38,18 +40,20 @@ jobs:
       - name: install the browser and the system libraries it needs
         working-directory: packages/ui
         run: uv run --locked --all-packages --all-extras playwright install --with-deps webkit
-      - name: the gateway browser tests, with the probe's readings
+      - name: the browser tests, with the probe's readings
         working-directory: packages/ui
         shell: bash
+        env:
+          B46_PROBE_DIR: ${{ github.workspace }}/packages/ui/b46-probe2/readings
         run: |
-          mkdir -p b46-probe
+          mkdir -p b46-probe2/readings
           uname -a
           sw_vers
-          uv run --locked --all-packages --all-extras pytest -m browser --ui-browser webkit -rA -s tests/test_browser_gateway.py --junitxml=b46-probe/junit.xml 2>&1 | tee b46-probe/pytest-output.txt
-      - name: the pytest output
+          uv run --locked --all-packages --all-extras pytest -m browser --ui-browser webkit -n 2 --durations=40 --durations-min=15 --ui-traces b46-probe2/ui-traces --junitxml=b46-probe2/junit.xml 2>&1 | tee b46-probe2/pytest-output.txt
+      - name: the readings, the pytest output and junit.xml
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: b46-probe-${{ matrix.copy }}
-          path: packages/ui/b46-probe
+          name: b46-probe2-${{ matrix.copy }}
+          path: packages/ui/b46-probe2
           if-no-files-found: ignore
