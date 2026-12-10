@@ -1,0 +1,19 @@
+{
+  "tip": "771a8440932ac2d0b92c494ce3ffc74a90cc5f17",
+  "base": "aaf8f614e6a18c94e36aff04a23a085744914658",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base aaf8f614e6a18c94e36aff04a23a085744914658",
+  "exit": 1,
+  "packages": {
+    "rounds": "failed"
+  },
+  "failed_ids": [
+    "renames"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "duration_s": 235,
+  "notes": "Static step 'renames' failed on lines new in this build (queue_ci.py:157,188 '.set()'; test_lander.py:216,244 '\"round\"' lookup), so the check stopped before any suites ran (browser tests not reached; Chromium 1243 symlinked as 1248 and verified to launch). git 2.43.0 (PPA blocked by proxy); no old-git failures since no tests ran.",
+  "failure_text": {
+    "renames": "moxi-dev check: renames: leftover: packages/rounds/src/moxi_rounds/queue_ci.py:157: unresolved attribute still uses 'set'\nmoxi-dev check: renames: leftover: packages/rounds/src/moxi_rounds/queue_ci.py:157: unresolved call still uses 'set'\nmoxi-dev check: renames: leftover: packages/rounds/src/moxi_rounds/queue_ci.py:188: unresolved attribute still uses 'set'\nmoxi-dev check: renames: leftover: packages/rounds/src/moxi_rounds/queue_ci.py:188: unresolved call still uses 'set'\nmoxi-dev check: renames: leftover: packages/rounds/tests/test_lander.py:216: string lookup still names 'round'\nmoxi-dev check: renames: leftover: packages/rounds/tests/test_lander.py:244: string lookup still names 'round'"
+  }
+}
