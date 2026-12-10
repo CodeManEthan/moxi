@@ -30,7 +30,8 @@ REFUSAL = (
 )
 
 # Checked against Codex 0.153.0 and OpenCode 1.18.34.  A tool belongs here only when
-# its own description says it runs no command; an omitted tool is judged.
+# its own description says it runs no command; an omitted tool is judged by its
+# `SHAPES` row or its `COMMAND_FIELDS`.
 QUIET = {
     "claude": frozenset({
         "Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Grep", "Glob", "LS",
@@ -55,6 +56,22 @@ SHAPES = {
     ("codex", "write_stdin"): "chars",
     ("opencode", "bash"): "command",
 }
+
+# A tool with no `SHAPES` row can run a command only from a field so named: an exact,
+# case-sensitive key at any depth of its input.  Its other fields are text, which starts
+# nothing (a cloud trigger's saved prompt, a message), so they are not judged.  Codex's
+# code-mode exec tool and Pi's codemode tool carry a script that reaches a command only
+# through tool calls of its own, and each of those is judged as it comes.
+COMMAND_FIELDS = frozenset({
+    # keep-sorted start
+    "argv",
+    "cmd",
+    "command",
+    "exec",
+    "program",
+    "script",
+    # keep-sorted end
+})
 
 
 def _person_only() -> tuple[tuple[str, str], ...]:
@@ -402,25 +419,29 @@ def decide(call: Any, *, system: str | None = None) -> str | None:
 
 
 def _call_texts(data: Mapping[str, object], shape: str | None) -> tuple[str, ...]:
+    """The texts of a call the shell would run: a shell tool's command field, or, for any
+    other tool, what sits under a `COMMAND_FIELDS` key at any depth of its input.  Every
+    other string is text that starts nothing and is left alone."""
     if shape is not None:
         value = data.get(shape)
         return (value,) if isinstance(value, str) else ()
     out: list[str] = []
 
-    def walk(value: object) -> None:
+    def walk(value: object, *, is_command: bool) -> None:
         if isinstance(value, str):
-            out.append(value)
+            if is_command:
+                out.append(value)
         elif isinstance(value, Mapping):
-            for item in value.values():
-                walk(item)
+            for key, item in value.items():
+                walk(item, is_command=is_command or key in COMMAND_FIELDS)
         elif isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
             strings = [item for item in value if isinstance(item, str)]
-            if strings:
+            if is_command and strings:
                 out.append(" ".join(strings))
             for item in value:
-                walk(item)
+                walk(item, is_command=is_command)
 
-    walk(data)
+    walk(data, is_command=False)
     return tuple(dict.fromkeys(out))
 
 
@@ -733,7 +754,7 @@ def _program(value: str) -> str:
 
 
 __all__ = [
-    "CALLS", "DEADLINE_MS", "GUARD_ID", "MATCH", "NAMES", "OPENERS",
+    "CALLS", "COMMAND_FIELDS", "DEADLINE_MS", "GUARD_ID", "MATCH", "NAMES", "OPENERS",
     "PERSON_NAMES", "QUIET", "REFUSAL", "SHAPES", "STARTERS", "decide", "judge",
     "on_for",
 ]
