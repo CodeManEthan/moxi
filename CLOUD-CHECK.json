@@ -1,0 +1,35 @@
+{
+  "tip": "fe66e7f0ea715387a576324018111728469d5aed",
+  "base": "6563833023a7615d47d98a17c380a2c372f536fd",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 6563833023a7615d47d98a17c380a2c372f536fd --package comms --package ui --package slots --package sessions --package usage --package cache",
+  "exit": 1,
+  "packages": {
+    "comms": "passed",
+    "ui": "passed",
+    "slots": "passed",
+    "sessions": "passed",
+    "usage": "passed",
+    "cache": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/slots/tests/test_live_runs.py::test_a_hook_a_signal_ends_is_logged_as_that_signal",
+    "packages/slots/tests/test_live_runs.py::test_a_kill_by_sighup_is_recorded_with_its_signal",
+    "packages/slots/tests/test_live_runs.py::test_the_hook_waits_for_the_lock"
+  ],
+  "environment_failures": [
+    {
+      "id": "packages/comms/tests/test_page_messages.py::test_no_connection_stays_open_after_the_read_answers",
+      "kind": "root-only",
+      "why": "psutil open_files hit PermissionError on the runner's own root-only log file (/tmp/claude-0/check.log) inherited as an open fd",
+      "rerun": "passed"
+    }
+  ],
+  "duration_s": 1854,
+  "failure_text": {
+    "packages/slots/tests/test_live_runs.py::test_a_hook_a_signal_ends_is_logged_as_that_signal": "    def wait_for(check, timeout: float = PROC_WAIT_S, what: str = \"the condition\"):\n        deadline = time.monotonic() + timeout\n        while time.monotonic() < deadline:\n            if value := check():\n                return value\n            time.sleep(0.02)\n>       raise AssertionError(f\"timed out waiting for {what}\")\nE       AssertionError: timed out waiting for the hooks log line\n\ntests/slots_kit.py:108: AssertionError",
+    "packages/slots/tests/test_live_runs.py::test_a_kill_by_sighup_is_recorded_with_its_signal": "    def wait_for(check, timeout: float = PROC_WAIT_S, what: str = \"the condition\"):\n        deadline = time.monotonic() + timeout\n        while time.monotonic() < deadline:\n            if value := check():\n                return value\n            time.sleep(0.02)\n>       raise AssertionError(f\"timed out waiting for {what}\")\nE       AssertionError: timed out waiting for slot 1's ended record\n\ntests/slots_kit.py:108: AssertionError",
+    "packages/slots/tests/test_live_runs.py::test_the_hook_waits_for_the_lock": ">       assert ended_of(1).signal == signal.SIGTERM\n               ^^^^^^^^^^^\n\ntests/test_live_runs.py:123: \ntests/test_live_runs.py:46: in ended_of\n    return wait_for(lambda: registry.read().rows[number].last.ended, timeout=timeout,\n>       raise AssertionError(f\"timed out waiting for {what}\")\nE       AssertionError: timed out waiting for slot 1's ended record\n\ntests/slots_kit.py:108: AssertionError"
+  },
+  "notes": "git 2.43.0 (PPA blocked by proxy; older than 2.54) but no failure traced to repo fallback; Chromium 1248 download blocked, symlinked preinstalled 1243 builds, browser tests ran (ui 2329 passed). All static steps passed; 3 slots live_runs timeouts all passed alone."
+}
