@@ -496,25 +496,29 @@ def _run_windows(argv: list[str], *, deadline: float, watch, env, cwd, first_sig
             if isinstance(exc, KeyboardInterrupt):
                 _interrupted(argv, pid)
             raise
-        _end_job(job, console)
+        _end_job(job, console, grace_s if end_leftovers else None)
         code = console.exit_code()
     finally:
-        _end_job(job, console)  # what the child left ends on every end
+        # what the child left ends on every end
+        _end_job(job, console, grace_s if end_leftovers else None)
         _close_windows(console, reader, chunks, screen)
         job.close()
     # `TerminateProcess` gives a process it ends exit code 1, as terminating the job does.
     return ended, 1 if code is None else code
 
 
-def _end_job(job, console) -> None:
+def _end_job(job, console, leftovers_grace_s: float | None) -> None:
     """End everything in the run's job and the console's process, and wait up to
-    `KILL_GRACE` for that process to be gone."""
+    `KILL_GRACE` for that process to be gone. With `leftovers_grace_s` (`end_leftovers`),
+    wait up to that long for the job to hold no running process, as `proc.run` does."""
     try:
         job.terminate()
     except OSError:
         pass
     console.terminate()
     console.wait(int(proc.KILL_GRACE * 1000))
+    if leftovers_grace_s is not None:
+        proc._await_job_empty(job, leftovers_grace_s)
 
 
 def _follow_windows(console, chunks, screen: Screen, *, deadline: float, watch) -> str:

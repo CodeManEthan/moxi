@@ -341,6 +341,9 @@ class StandInJob:
     def terminate(self) -> None:
         self.terminated += 1
 
+    def close(self) -> None:
+        pass
+
     def running(self) -> int:
         self.looks += 1
         if self.fails:
@@ -401,6 +404,61 @@ def test_on_windows_a_count_that_cannot_be_read_is_logged_and_not_waited_on(on_w
     assert job.looks == 1
     [record] = caplog.records
     assert "no reading" in record.getMessage()
+
+
+class StandInConsole:
+    """A pseudo-console whose process has exited, having written nothing."""
+
+    def start(self, command_line, *, env, cwd, job) -> int:
+        return 4242
+
+    def read(self) -> bytes:
+        return b""
+
+    def exit_code(self) -> int:
+        return 0
+
+    def wait(self, timeout_ms: int) -> bool:
+        return True
+
+    def terminate(self) -> None:
+        pass
+
+    def close_console(self) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+
+def terminal_run_on_windows(monkeypatch, job, *, end_leftovers: bool):
+    from moxi import _pty, _win
+
+    monkeypatch.setattr(_win, "pseudo_console_here", lambda: True)
+    monkeypatch.setattr(_win, "Job", lambda kill_on_close: job)
+    monkeypatch.setattr(_win, "PseudoConsole", lambda columns, rows: StandInConsole())
+    return _pty._run_windows(["cmd"], deadline=time.monotonic() + PROC_WAIT_S, watch=None,
+                             env=None, cwd=None, first_signal="SIGTERM",
+                             grace_s=PROC_WAIT_S, tag=None, on_start=None,
+                             end_leftovers=end_leftovers, screen=_pty.Screen())
+
+
+def test_on_windows_a_terminal_end_waits_for_the_terminated_job_to_empty(monkeypatch):
+    job = StandInJob(2, 1, 0)
+
+    assert terminal_run_on_windows(monkeypatch, job, end_leftovers=True) == (
+        proc.ENDED_EXIT, 0)
+
+    assert job.counts == [0]
+    assert job.terminated >= 1
+
+
+def test_on_windows_a_terminal_end_without_end_leftovers_reads_no_count(monkeypatch):
+    job = StandInJob(2)
+
+    terminal_run_on_windows(monkeypatch, job, end_leftovers=False)
+
+    assert job.looks == 0
 
 
 @WINDOWS
