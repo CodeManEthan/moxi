@@ -1109,6 +1109,8 @@ SESSION_SOURCE = {
     "GIT_TERMINAL_PROMPT": "0", "PIP_PROGRESS_BAR": "on",
     "MUSE_SESSION_ID": "m", "MUSE_THREAD_ID": "t", "MUSE_HUMAN_CONFIRMATION": "1",
     "MUSE_RELEASE_INFO": "{}",
+    "PI_CODING_AGENT": "true", "PI_SESSION_ID": "p", "PI_SESSION_FILE": "/real/p.jsonl",
+    "PI_PROVIDER": "x", "PI_MODEL": "m", "PI_CODING_AGENT_DIR": "/real/.pi/agent",
     "TRACEPARENT": "00-0-0-01", "TRACESTATE": "m=1",
     "MOXI_COMMS_NAME": "agent", "MOXI_COMMS_SOCKET": "/run/s", "MOXI_NOTES_DIR": "/n",
     "MOXI_DEV_SCOPE": "u", "MOXI_X_OTHER": "o", "MOXI_X_INPUT": "i",
@@ -1117,7 +1119,7 @@ SESSION_SOURCE = {
 RUN_SOURCE = {
     "PATH": "/bin", "HOME": "/home/you", "LANG": "C.UTF-8", "OPENCLAW": "1",
     "TERM": "xterm-256color", "GPG_TTY": "", "GRADLE_OPTS": "-Dx=1", "MAVEN_OPTS": "-Dx=1",
-    "GROKKED": "1", "MUSEUM": "1",
+    "GROKKED": "1", "MUSEUM": "1", "PIXEL": "1",
     "MOXI_TEST_WORKERS": "2", "MOXI_TEST_TEMP": "disk", "MOXI_STARTED_BY": "moxi-dev",
     "MOXI_HOME": "/m", "MOXI_COMMS_HOME": "/m/comms", "MOXI_ANCHOR_HOME": "/home/you",
     "MOXI_COMMS_STATE_HOME": "/m/s", "MOXI_COMMS_RUNTIME_DIR": "/run/m",
