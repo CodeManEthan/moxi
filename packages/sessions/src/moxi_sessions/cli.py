@@ -93,7 +93,7 @@ LIST_DEFAULT = 30
 #: What `find` calls a harness's record when it finds none.
 RECORD = {CLAUDE: "transcript", CODEX: "rollout", "opencode": "session row",
           "muse": "session file", GROK: "updates file",
-          "antigravity": "transcript file"}
+          "antigravity": "transcript file", "pi": "session file"}
 
 
 def main(argv: Sequence[str] | None = None, *, prog: str = "moxi sessions") -> int:

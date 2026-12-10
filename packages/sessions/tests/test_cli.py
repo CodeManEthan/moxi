@@ -184,7 +184,7 @@ def test_root_names_codex_home_and_xdg_data_home(env, capsys, monkeypatch, tmp_p
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     data = json.loads(run(capsys, "root", "--json")[1])
     assert set(data) == {"shape", "claude", "codex", "opencode", "muse", "grok",
-                         "antigravity"}
+                         "antigravity", "pi"}
     codex_root = str(tmp_path / "codex" / "sessions")
     oc_root = str(tmp_path / "data" / "opencode" / "opencode.db")
     grok_root = str(env / ".grok" / "sessions")
