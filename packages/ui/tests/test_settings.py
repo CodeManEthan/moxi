@@ -450,6 +450,40 @@ def test_the_review_counts_drawn_unanswered_choices_and_names_the_first_module()
     assert settings.review_of(sections[:1]) == {"count": 0, "module": None}
 
 
+def _shown(done):
+    """A `run` that answers `done` without running anything."""
+    return lambda *_args, **_kwargs: done
+
+
+def test_the_review_reads_every_modules_show_in_one_process_and_each_reads_as_its_own_run():
+    shows = {"alpha": {"returncode": 0, "stdout": json.dumps(ASKED), "stderr": ""},
+             "beta": {"returncode": 2, "stdout": "", "stderr": "moxi: beta is not installed\n"},
+             "gamma": {"returncode": "0", "stdout": "[]", "stderr": ""}}
+    run = Run(stdout=json.dumps(shows).encode(), schema=None)
+    done = settings.read_shows(["alpha", "beta", "gamma", "delta", "Not A Module"], cwd="/rt",
+                               env={"A": "1"}, run=run)
+    # A module the process gave no answer for, or none of the right shape, is left out.
+    assert sorted(done) == ["alpha", "beta"]
+    [(argv, kwargs)] = run.calls
+    assert argv[:3] == [str(python()), "-P", "-c"]
+    assert argv[4:] == ["alpha", "beta", "gamma", "delta"]
+    assert kwargs == {"timeout_s": settings.CONFIG_TIMEOUT, "cwd": "/rt", "env": {"A": "1"}}
+    alone = settings.read_section("alpha", cwd="/rt", env=None,
+                                  run=Run(stdout=json.dumps(ASKED).encode(), schema=None))
+    assert settings.read_section("alpha", cwd="/rt", env=None, run=_shown(done["alpha"])) == alone
+    gone = settings.read_section("beta", cwd="/rt", env=None, run=_shown(done["beta"]))
+    assert gone["readonly"] and gone["error"] == "beta is not installed"
+    # A process that ran past its limit, could not run, failed or printed no answer gives
+    # none, and a list of no module name runs nothing.
+    for bad in (Run(raises=subprocess.TimeoutExpired("x", 10), schema=None),
+                Run(raises=OSError("no python"), schema=None),
+                Run(code=1, stdout=json.dumps(shows).encode(), schema=None),
+                Run(stdout=b"Traceback", schema=None), Run(stdout=b"[]", schema=None)):
+        assert settings.read_shows(["alpha"], cwd="/rt", env=None, run=bad) == {}
+    assert settings.read_shows(["Not A Module"], cwd="/rt", env=None, run=run) == {}
+    assert len(run.calls) == 1
+
+
 # --- a real `moxi config` ----------------------------------------------------------------
 
 
@@ -476,6 +510,31 @@ def test_a_write_runs_moxi_config_in_a_child_and_a_refused_value_carries_its_tex
     settings.change("ui", "idle_s", unset=True, cwd=cwd, env=None)
     keys = _by_name(settings.read_section("ui", cwd=cwd, env=None)["keys"])
     assert keys["idle_s"]["source"] == "default"
+
+
+def test_one_process_reads_each_question_modules_section_as_its_own_run_does():
+    from moxi import proc
+
+    cwd = str(Layout("ui").runtime_dir(create=True))
+    done = proc.run([str(python()), "-P", "-m", "moxi", "modules", "--json"], timeout_s=60,
+                    cwd=cwd)
+    listed = json.loads(done.stdout)["modules"]
+    by_name = {item["name"]: item for item in listed}
+    asked = settings.review_modules(listed)
+    # The core and ui are read as well, and a name no module has, so the row holds a key
+    # with no question and a read that fails, whatever is installed.
+    names = [*asked, *(name for name in ("moxi", "ui") if name not in asked), "nosuch"]
+    shows = settings.read_shows(names, cwd=cwd, env=None)
+    assert sorted(shows) == sorted(names)
+    sections = {}
+    # Each section equal, the review's count and first module are the separate runs'.
+    for name in names:
+        alone = settings.read_section(name, cwd=cwd, env=None, listing=by_name)
+        joined = settings.read_section(name, cwd=cwd, env=None, listing=by_name,
+                                       run=_shown(shows[name]))
+        assert joined == alone, name
+        sections[name] = joined
+    assert sections["nosuch"]["readonly"] and sections["ui"]["keys"]
 
 
 def test_the_settings_routes_are_on_the_shells_page():

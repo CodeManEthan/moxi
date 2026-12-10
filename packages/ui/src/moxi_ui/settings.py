@@ -32,7 +32,11 @@ answer` with `--by ui` after the same checks a write makes, and refuses a key th
 doesn't mark as an install question, or one it marks answered already (a 409: someone
 answered it since the page read it). `GET /api/settings/review` counts the drawn install
 choices left unanswered across the listed modules that declare install questions, and
-names the first such module in the list's order; it reads only those modules.
+names the first such module in the list's order; it reads only those modules, all of them
+in one fresh process (`shows_argv`) that runs each one's `show --json` as the command
+would. A module that process gives no answer for (it could not run, ran past the read's
+limit or printed no answer) is read in its own run as the view reads it, so the count is
+the one the separate runs would give.
 
 A module may keep a table of rows in a file of its own (its `CONFIG_TABLES`), which `show
 --json` lists after its own keys, each named `<table>.<row>`. Such a key also carries
@@ -138,11 +142,13 @@ __all__ = [
     "logins_of",
     "read_schema",
     "read_section",
+    "read_shows",
     "review_modules",
     "review_of",
     "save_one",
     "section_modules",
     "show_argv",
+    "shows_argv",
     "spell",
     "switches_of",
 ]
@@ -616,6 +622,36 @@ def show_argv(module: str) -> list[str]:
     return [str(python()), "-P", "-m", "moxi", "config", module, "show", "--json"]
 
 
+#: The one process that reads several modules' `moxi config <module> show --json`: for
+#: each module its arguments name, the command run in process through `moxi.cli.main`,
+#: its exit code and what it printed, written as one JSON object by module.
+_SHOWS = """\
+import contextlib, io, json, sys, traceback
+from moxi.cli import main
+shows = {}
+for module in sys.argv[1:]:
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            code = main(["config", module, "show", "--json"])
+        except SystemExit as exc:
+            code = exc.code if isinstance(exc.code, int) else int(exc.code is not None)
+            if isinstance(exc.code, str):
+                print(exc.code, file=sys.stderr)
+        except Exception:
+            traceback.print_exc()
+            code = 1
+    shows[module] = {"returncode": code, "stdout": out.getvalue(), "stderr": err.getvalue()}
+sys.stdout.write(json.dumps(shows))
+"""
+
+
+def shows_argv(modules: Sequence[str]) -> list[str]:
+    """One process that runs `moxi config <module> show --json` for each of `modules`, in
+    the spawn rule's form."""
+    return [str(python()), "-P", "-c", _SHOWS, *modules]
+
+
 def change_argv(module: str, key: str, *, value: str | None = None, add: str | None = None,
                 remove: str | None = None, unset: bool = False,
                 as_json: bool = False) -> list[str]:
@@ -724,6 +760,38 @@ def read_schema(module: str, *, cwd: str, env: Mapping[str, str] | None,
                                              f"{done.returncode} with no answer"
         return SchemaRead(None, text)
     return SchemaRead(_named(data))
+
+
+def read_shows(modules: Sequence[str], *, cwd: str, env: Mapping[str, str] | None,
+               run: Callable[..., subprocess.CompletedProcess] = proc.run
+               ) -> dict[str, subprocess.CompletedProcess]:
+    """Each of `modules`' `moxi config <module> show --json` as its own run would have
+    ended (exit code, stdout and stderr), all read in one fresh process that may take
+    `CONFIG_TIMEOUT`. A module that process gives no answer for is left out: every one
+    when it ran past its limit, could not run or printed no answer. Blocking; never
+    raises."""
+    names = [name for name in modules if _valid_module(name)]
+    if not names:
+        return {}
+    try:
+        done = run(shows_argv(names), timeout_s=CONFIG_TIMEOUT, cwd=cwd, env=env)
+    except (subprocess.TimeoutExpired, OSError):
+        return {}
+    try:
+        data = json.loads(done.stdout)
+    except (ValueError, TypeError):
+        return {}
+    if done.returncode != 0 or not isinstance(data, Mapping):
+        return {}
+    out = {}
+    for name in names:
+        show = data.get(name)
+        if not isinstance(show, Mapping) or not isinstance(show.get("returncode"), int) \
+                or not all(isinstance(show.get(field), str) for field in ("stdout", "stderr")):
+            continue
+        out[name] = subprocess.CompletedProcess(show_argv(name), show["returncode"],
+                                                show["stdout"], show["stderr"])
+    return out
 
 
 def _named(items: list[Any]) -> list[dict[str, Any]]:
@@ -1108,7 +1176,9 @@ def review_of(sections: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
 
 async def review(call: Any) -> dict[str, Any]:
     """`GET /api/settings/review`: the unanswered install choices, read from the sections
-    of the listed modules that declare install questions, four at a time."""
+    of the listed modules that declare install questions, all in one process
+    (`read_shows`); a module it gives no answer for is read in its own run, four at a
+    time."""
     from moxi import aio
 
     from .page import current
@@ -1119,13 +1189,20 @@ async def review(call: Any) -> dict[str, Any]:
     cwd, env = str(shell.layout.runtime_dir()), shell.starters.child_env()
     locked = _locked_now()
     gate = asyncio.Semaphore(READS_AT_ONCE)
+    names = review_modules(listing)
+    shows = await aio.offload(lambda: read_shows(names, cwd=cwd, env=env)) if names else {}
 
     async def one(name: str) -> dict[str, Any]:
+        if name in shows:
+            done = shows[name]
+            return await aio.offload(lambda: read_section(
+                name, cwd=cwd, env=env, listing=by_name, locked=locked,
+                run=lambda *_args, **_kwargs: done))
         async with gate:
             return await aio.offload(lambda: read_section(name, cwd=cwd, env=env,
                                                           listing=by_name, locked=locked))
 
-    sections = await asyncio.gather(*(one(name) for name in review_modules(listing)))
+    sections = await asyncio.gather(*(one(name) for name in names))
     return review_of(sections)
 
 
