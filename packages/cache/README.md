@@ -4,8 +4,9 @@ Moxi's cache module tells you when an agent session's prompt cache goes cold. A 
 a session's cache one of five kinds, `warm`, `cold`, `fresh`, `no-cache` or `unknown`,
 with its age and the lifetime it counts, and a reason code whenever it gives `no-cache` or
 `unknown`. It reads Claude Code sessions through the sessions module's transcript reader,
-Codex threads from their rollout files, and OpenCode sessions from OpenCode's database,
-opened read-only. Codex and OpenCode lifetimes come from a lifetime table shipped with the
+Codex threads from their rollout files, OpenCode sessions from OpenCode's database,
+opened read-only, and Pi sessions from their session files through sessions' Pi reader.
+Codex and OpenCode lifetimes come from a lifetime table shipped with the
 module, keyed on harness, provider and model, which you can extend in cache's config. A
 watcher keeps a clock record for every live Claude Code session, a status line segment
 shows a session's cache age from that record, and a timer runs the commands that modules
@@ -14,7 +15,7 @@ says what a session's cache is and leaves what to do about it to the caller. Oth
 modules import it through `moxi_cache.api` (comms, with its `cache` extra, holds a send
 while the recipient's cache is cold), and it adds these commands:
 
-- `moxi cache read SESSION... [--harness claude|codex|opencode] [--source PATH] [--json]`
+- `moxi cache read SESSION... [--harness claude|codex|opencode|pi] [--source PATH] [--json]`
   prints each session's kind, age and lifetime, or why it reads `no-cache` or `unknown`.
   It writes nothing.
 - `moxi cache segment SESSION [--color|--json]` prints a Claude Code session's status
@@ -28,6 +29,17 @@ while the recipient's cache is cold), and it adds these commands:
   and when each subscription next asks about each live session.
 - `moxi cache doctor` checks the config, the lifetime table, the drift record and the
   watcher, and exits 1 when something there stops reads.
+
+A Pi session's clock is its newest request: an assistant message, stamped when Pi
+started it, or a usage entry Pi's own cache warming writes when it refreshes the cache. A
+fork's requests copied from its parent count, so a new fork reads by its parent's last
+request. Only a request on Anthropic's own Messages API (`anthropic-messages` on the
+`anthropic` provider) has a lifetime, read from the cache tier the requests wrote as for
+Claude Code: an hour only where a request wrote the hour tier (`PI_CACHE_RETENTION=long`),
+else five minutes. A request on any other API or provider reads `no-cache`, code
+`no-row`, and a model change after the last request reads `cold`, code `changed`. For Pi,
+`--source` is the Pi sessions root; with none, every Pi root sessions knows is asked. Pi
+keeps its own cache warm while idle, so the watcher and the timer don't time Pi sessions.
 
 The watcher also writes its reading, `watch.json` beside the clock records, after every
 tick: when it last ticked and when it last listed Claude Code's live sessions. Its page
