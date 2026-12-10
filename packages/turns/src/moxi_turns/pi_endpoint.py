@@ -613,10 +613,11 @@ def run(*, headless: bool = False) -> int:
         sock = mod_sock_path(ep)
         harness.serve(sock)
     except OSError as exc:
-        log.error("cannot listen on %s: %s", sock or "mod.sock", exc)
-        leg.LineWriter(leg_out).write({"op": leg.LINE_FAILED, "leg": leg.LEG,
-                                       "error": f"mod.sock: {exc}"})
-        ep.stop(f"mod.sock: {exc}")
+        # The reason names the socket's path, so the extension's notice of it does.
+        why = f"cannot listen on {sock or 'mod.sock'}: {exc}"
+        log.error("%s", why)
+        leg.LineWriter(leg_out).write({"op": leg.LINE_FAILED, "leg": leg.LEG, "error": why})
+        ep.stop(why)
         return 2
     life.watch_parent(ppid)
     harness.first_line()

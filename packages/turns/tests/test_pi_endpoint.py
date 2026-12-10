@@ -7,6 +7,7 @@ the commands and the live facts; and Claude's prompt hold, which runs in one cal
 from __future__ import annotations
 
 import io
+import json
 import os
 import queue
 import subprocess
@@ -16,6 +17,7 @@ import time
 
 import pytest
 
+from moxi_dev.testing import PROC_WAIT_S
 import moxi_turns as turns
 from claude_runner import FakeRunner, pipe_pair, post
 from conftest import bare, end_endpoint
@@ -154,6 +156,27 @@ def test_where_this_python_serves_no_leg_pi_is_refused_in_its_own_words(monkeypa
     # Claude's own refusal keeps its words.
     with pytest.raises(OSError, match="the Claude leg's mod.sock"):
         ClaudeHarness(io.BytesIO(), pid=os.getpid()).serve(str(tmp_path / "mod.sock"))
+
+
+#: `moxi-turns-endpoint --harness pi` on a Python with no Unix socket server, as Windows'.
+NO_LEG_ENDPOINT = ("import socketserver, sys\n"
+                   "vars(socketserver).pop('UnixStreamServer', None)\n"
+                   "from moxi_turns.claude_endpoint import main\n"
+                   "raise SystemExit(main(['--harness', 'pi']))\n")
+
+
+def test_where_this_python_serves_no_leg_the_endpoint_starts_failed_naming_mod_sock(
+        turns_env):
+    done = subprocess.run([sys.executable, "-c", NO_LEG_ENDPOINT], stdin=subprocess.DEVNULL,
+                          capture_output=True, encoding="utf-8", timeout=PROC_WAIT_S)
+    assert done.returncode == 2, done.stderr
+    first = json.loads(done.stdout.splitlines()[0])
+    assert (first["op"], first["leg"]) == (leg.LINE_FAILED, leg.LEG)
+    where, why = first["error"].removeprefix("cannot listen on ").rsplit(": ", 1)
+    assert why == pi_endpoint.NO_LEG_SERVER
+    assert os.path.basename(where) == protocol.MOD_SOCK
+    assert where.startswith(os.environ["MOXI_TURNS_RUNTIME_DIR"])
+    assert not os.path.exists(where)
 
 
 def test_a_ready_with_its_session_file_carries_the_record_path(pi):
