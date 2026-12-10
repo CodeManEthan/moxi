@@ -740,7 +740,7 @@ def test_the_core_no_longer_needs_platformdirs():
 # -- Pi's agent folder, read by Pi's own path rule -------------------------------------
 
 #: `PI_CODING_AGENT_DIR` and the folder Pi 1.9.0's `getAgentDir` gives for it on Linux and
-#: macOS with `HOME` at `HOME`, as Node 22 running Pi's own code gave it.
+#: macOS with the home these tests give, as Node 22 running Pi's own code gave it.
 PI_POSIX = [
     ("~", HOME),
     ("~/pa", HOME + "/pa"),
