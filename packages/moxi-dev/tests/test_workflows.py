@@ -266,6 +266,22 @@ def test_the_browser_and_web_steps_are_ci_s():
     assert jobs("check.yml")["web"].rstrip() == queue["web"].rstrip()
 
 
+def test_browser_other_is_named_by_package_system_and_engine_alone():
+    block = jobs("ci.yml")["browser-other"]
+    assert setting(block, "name") == ("browser-other (${{ matrix.package }}, ${{ matrix.os }}, "
+                                      "${{ matrix.engine }})")
+
+
+def test_browser_other_runs_ui_s_webkit_tests_on_two_workers_and_the_rest_one_per_core():
+    block = jobs("ci.yml")["browser-other"]
+    workers = {(leg["package"], leg["os"], leg["engine"]): leg.get("workers") for leg in legs(block)}
+    assert workers.pop(("ui", "macos-latest", "webkit")) == "2"
+    assert set(workers.values()) == {None}
+    run = [step for step in steps(block) if "pytest -m browser" in step]
+    assert len(run) == 1
+    assert "-n ${{ matrix.workers || 'auto' }}" in run[0]
+
+
 def test_the_browser_install_retries_only_an_apt_failure():
     for name in ("ci.yml", "queue.yml"):
         browser = jobs(name)["browser"]

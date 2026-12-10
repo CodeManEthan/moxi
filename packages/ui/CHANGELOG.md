@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- For module authors: a test that runs past a pytest-timeout bound of `method="thread"`
+  in a pytest-xdist worker has its threads' stacks written to the worker's standard
+  error, under a line naming the test and its bound, before pytest-timeout ends the
+  worker. pytest-timeout's own copy goes to the worker's terminal, which a run under
+  pytest-xdist never shows, so such a run printed only that the worker crashed.
 - The tab strip no longer fades its end edge in Safari when the last tab is in view.
   Safari gives the strip's scroll position and widths in whole pixels, so their rounding
   alone read as a pixel of tabs past the end. An edge now fades only with more than two

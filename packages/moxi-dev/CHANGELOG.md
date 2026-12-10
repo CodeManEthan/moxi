@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `ci.yml`'s `browser-other` job is named by its package, system and engine alone, so
+  a leg's added matrix values stay out of its name. Its ui WebKit leg runs two workers
+  and lists its slowest tests; `test_workflows.py` holds both.
 - On macOS the test fence gives every directory by its real path (`/private/tmp/mx-...`,
   not `/tmp/mx-...`), as it gives Windows' long spelling there. The products resolve the
   paths they are given, so a test that built its expectation from the fence's spelling

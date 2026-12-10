@@ -460,6 +460,9 @@ jobs:
           - package: cache
             os: macos-latest
             engine: webkit
+    # Named by these three alone: GitHub otherwise adds every matrix value, ui WebKit's
+    # worker count and durations included.
+    name: browser-other (${{ matrix.package }}, ${{ matrix.os }}, ${{ matrix.engine }})
     runs-on: ${{ matrix.os == 'macos-latest' && vars.MOXI_MAC_RUNNER == 'mac-1' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
     timeout-minutes: 45
     steps:

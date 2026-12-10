@@ -165,6 +165,12 @@ the page passed to `navigator.clipboard.writeText`, since Firefox refuses a
 Without a browser, `ui_shell.session()` is a signed-in session over plain HTTP (one
 sign-in, reused by every call while the shell honours it), and
 `ui_shell.servers()` and `ui_shell.kill(module)` reach the page servers the shell runs.
+
+A test that runs past a pytest-timeout bound of `method="thread"` in a pytest-xdist worker
+ends that whole worker. pytest-timeout writes the test's stacks to the worker's terminal,
+which never reaches the run's output there, so the plugin writes them to the worker's
+standard error first, which does, under a line naming the test and its bound. Then
+pytest-timeout ends the worker as before; the bound and the ending don't change.
 """
 
 from __future__ import annotations
@@ -177,6 +183,7 @@ import shutil
 import sys
 import threading
 import time
+import traceback
 import warnings
 import weakref
 from collections.abc import Callable, Iterator
@@ -382,6 +389,50 @@ def _launch_again_if_gone(item: pytest.Item) -> None:
             warnings.simplefilter("always", BoundWarning)
             warnings.warn(f"the browser had gone, and ending its Playwright failed: {exc}",
                           BoundWarning, stacklevel=2)
+
+
+@pytest.hookimpl(tryfirst=True, optionalhook=True)
+def pytest_timeout_set_timer(item: pytest.Item, settings: Any) -> bool | None:
+    """In a pytest-xdist worker, a `method="thread"` bound writes the overrunning test's
+    stacks to standard error before pytest-timeout's own ending (see the module doc). Any
+    other bound is pytest-timeout's alone."""
+    if settings.method != "thread" or not hasattr(item.config, "workerinput"):
+        return None
+    timer = threading.Timer(settings.timeout, _overran, (item, settings))
+    timer.name = f"moxi_ui.testing {item.nodeid}"
+    timer.daemon = True
+
+    def cancel() -> None:
+        timer.cancel()
+        timer.join()
+
+    item.cancel_timeout = cancel  # pytest-timeout's own cancel hook calls it
+    timer.start()
+    return True
+
+
+def _overran(item: pytest.Item, settings: Any) -> None:
+    """Write `item`'s threads' stacks to the worker's standard error, then hand the
+    overrun to pytest-timeout, which ends the worker."""
+    try:
+        capman = item.config.pluginmanager.getplugin("capturemanager")
+        if capman is not None:
+            capman.suspend_global_capture(in_=True)
+        here = threading.get_ident()
+        names = {one.ident: one.name for one in threading.enumerate()}
+        lines = [f"\n+++ {item.nodeid} ran past its {settings.timeout:g} s bound; its worker "
+                 "ends now. Its threads' stacks:\n"]
+        for ident, frame in sys._current_frames().items():
+            if ident != here:
+                lines.append(f"~~~ {names.get(ident, '<unknown>')} ({ident}) ~~~\n")
+                lines.extend(traceback.format_stack(frame))
+        lines.append(f"+++ end of {item.nodeid}'s stacks\n")
+        sys.stderr.write("".join(lines))
+        sys.stderr.flush()
+    finally:
+        from pytest_timeout import timeout_timer
+
+        timeout_timer(item, settings)
 
 
 @pytest.hookimpl(wrapper=True)
