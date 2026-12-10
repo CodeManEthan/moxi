@@ -760,7 +760,7 @@ def test_a_write_under_pi_s_agent_dir_is_refused(root, by_variable):
         agent = root / "pi-agent"
         env["PI_CODING_AGENT_DIR"] = str(agent)
     else:
-        agent = Path(env["HOME"]) / ".pi" / "agent"
+        agent = root / "acct" / ".pi" / "agent"
     target = agent / "extensions" / "sentinel"
     target.parent.mkdir(parents=True)
     target.write_text("sentinel\n")
