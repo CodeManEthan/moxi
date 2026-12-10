@@ -22,7 +22,8 @@ On Windows a console has no job control. The window is a plain child in the wrap
 console, tied the same way; the wrapper ignores Ctrl-C while it runs (the console sends
 it to both, and it is the window's), ends it by closing its lifeline once the cause is
 recorded, and when the console's window is closed records the cause "console closed"
-and closes the lifeline before the system ends the wrapper (`console_closed`).
+on its last window. If that window still runs, it closes the lifeline before the system
+ends the wrapper (`console_closed`).
 """
 
 from __future__ import annotations
@@ -201,9 +202,16 @@ class WindowSession:
                 time.sleep(POLL)
                 continue
             # The window exited by itself.
+            exited_at = time.monotonic()
             self.reap_group(window)
             if window.cause is None and not self.adapter.generation_answers(
                     generation, GENERATION_CHECK_WAIT):
+                if WINDOWS:
+                    wait_s = max(0.0, GENERATION_CHECK_WAIT -
+                                 (time.monotonic() - exited_at))
+                    if self.hangup.wait(wait_s):
+                        window.cause = CAUSE_CONSOLE_CLOSED
+                        return "stop"
                 window.cause = CAUSE_LOST
                 self.adapter.drop_generation(generation)
                 self.restore(window)
@@ -347,16 +355,17 @@ class WindowSession:
 
     def console_closed(self) -> None:
         """Windows: the console's window was closed. Called on the system's thread for
-        the event, so it only records the cause on the window that runs and closes its
-        lifeline; the main thread sees `hangup` and stops, and the system ends the
-        wrapper once the caller returns."""
+        the event, so it records the cause on the last window and closes its lifeline
+        only while it still runs; the main thread sees `hangup` and stops, and the
+        system ends the wrapper once the caller returns."""
         self.terminal.hung_up = True
         window = self.windows[-1] if self.windows else None
-        if window is None or window.exited:
+        if window is None:
             return
         window.cause = window.cause or CAUSE_CONSOLE_CLOSED
         log.info("ending window pid %s: %s", window.proc.pid, window.cause)
-        release(window.proc)
+        if not window.exited:
+            release(window.proc)
 
     def restore(self, window: Window) -> None:
         """The terminal back to the wrapper after a window ends, whatever ended it."""

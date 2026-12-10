@@ -198,13 +198,15 @@ def test_a_closed_console_ends_the_window_and_the_wrapper(oc_console):
     w = oc_console
     console = w.launch("")
     assert wait_until(lambda: w.events("window"), 30.0), console.text()
-    pids = [w.events("serve")[-1]["pid"], w.events("window")[-1]["pid"]]
+    window_pid = w.events("window")[-1]["pid"]
+    pids = [w.events("serve")[-1]["pid"], window_pid]
     console.event("close")
     assert console.wait(PROC_WAIT_S) is not None, "the wrapper ended with its console"
     assert wait_until(lambda: not any(alive(pid) for pid in pids), PROC_WAIT_S), \
         f"still running after the console closed: {pids}"
     assert wait_until(lambda: not bound(w.rig)), "the identity went offline"
-    assert "ending window pid" in log_text() and "console closed" in log_text()
+    cause_line = f"ending window pid {window_pid}: console closed"
+    assert wait_until(lambda: cause_line in log_text()), log_text()
 
 
 def test_a_killed_wrapper_takes_its_window_and_server_with_it(oc_console):
