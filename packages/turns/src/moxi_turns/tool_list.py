@@ -55,8 +55,9 @@ and a `NotebookEdit`'s `notebook_path`) resolves, against the call's directory, 
 the session's starting folder. A Pi path is first read as Pi reads it (`_pi_path`): its
 odd spaces made plain, one leading `@` dropped, on Windows a Git Bash, MSYS, Cygwin or WSL
 drive path made the drive's, a leading `~` placed in Pi's home (`USERPROFILE` on Windows,
-else `HOME`), and a `file://` URL made its path; one Pi can't make a path of is not
-admitted.
+else `HOME`), and a `file://` URL made its path as Node's URL parser and `fileURLToPath`
+make it (`_pi_file_path`); one Pi can't make a path of is not admitted. Its `..` is taken
+before any link is followed, as Node's `path.resolve` takes it before Pi writes.
 
 **The guard.** `turns.tool-list` covers every call of every harness whose column is live
 (Claude Code and Pi), main loop and agents alike. It runs in a session whose launch stamped `TOOLS_ENV`
@@ -426,10 +427,15 @@ def _shell_refusal(tool: str, entries: Iterable[str]) -> str:
 
 # -- the judge ---------------------------------------------------------------------------
 
-def _inside(path: str, base: str, start_dir: str, *, expand_user: bool = True) -> bool:
-    if expand_user:
-        path = os.path.expanduser(path)
-    full = os.path.realpath(os.path.join(base, path))
+def _inside(path: str, base: str, start_dir: str, *, pi: bool = False) -> bool:
+    """Whether `path`, joined to `base`, lies inside `start_dir`: a Claude Code path with
+    its `~` expanded; a Pi path, already read by `_pi_path`, with its `..` taken before any
+    link is followed, as Node's `path.resolve` takes it before Pi writes."""
+    if pi:
+        full = os.path.normpath(os.path.join(base, path))
+    else:
+        full = os.path.join(base, os.path.expanduser(path))
+    full = os.path.realpath(full)
     root = os.path.realpath(start_dir)
     try:
         common = os.path.commonpath([os.path.normcase(full), os.path.normcase(root)])
@@ -456,7 +462,8 @@ def _pi_path(value: str, env: Mapping[str, str] | None) -> str | None:
     """A Pi `write` or `edit` path as Pi 1.9.0 reads it before it joins it to the working
     directory: odd spaces made plain, one leading `@` dropped, on Windows a shell drive
     path (`/c/x`, `/mnt/c/x`, `/cygdrive/c/x`) made `C:\\x`, a leading `~` placed in Pi's
-    home, else a `file://` URL made its path. None for a URL Pi can't make a path of."""
+    home, else a `file://` URL made its path (`_pi_file_path`). None for a URL Pi can't
+    make a path of."""
     windows = sys.platform == "win32"
     value = value.translate(_PI_SPACES)
     if value.startswith("@"):
@@ -473,16 +480,70 @@ def _pi_path(value: str, env: Mapping[str, str] | None) -> str | None:
     return value
 
 
+#: What Node's URL parser drops from a URL's end: a control character or a space.
+_URL_TRAILING = "".join(map(chr, range(0x21)))
+#: A host Node's URL parser refuses: one holding a forbidden domain code point.
+_URL_BAD_HOST = re.compile(r"[\x00-\x20\x7f#%/:<>?@\[\\\]^|]")
+#: A Windows drive letter as a URL reads one, `C:` or `C|`.
+_URL_DRIVE = re.compile(r"[a-zA-Z][:|]")
+
+
+def _url_host(given: str) -> str | None:
+    """A `file:` URL's host as Node's URL parser reads it: percent escapes decoded, a name
+    mapped to lower-case ASCII (IDNA), `localhost` read as no host; None where the parser
+    refuses it."""
+    if not given:
+        return ""
+    if given.startswith("["):
+        return given.lower() if given.endswith("]") else None
+    try:
+        host = urllib.parse.unquote_to_bytes(given).decode("utf-8")
+        host = (host if host.isascii() else host.encode("idna").decode("ascii")).lower()
+    except UnicodeError:
+        return None
+    if not host or _URL_BAD_HOST.search(host):
+        return None
+    return "" if host == "localhost" else host
+
+
 def _pi_file_path(rest: str, *, windows: bool) -> str | None:
-    """The path a `file://` URL names, given what follows `file://`, as Node's
-    `fileURLToPath` gives it; None where Node refuses the URL (a host other than
-    `localhost` off Windows, an escaped separator or a bad escape, on Windows a path with
-    no drive and no host)."""
-    rest = re.split(r"[?#]", rest.replace("\\", "/") if windows else rest, maxsplit=1)[0]
-    host, _, path = rest.partition("/")
-    host, path = host.lower(), "/" + path
-    if host == "localhost":
-        host = ""
+    """The path a `file://` URL names, given what follows `file://`, as Node reads it.
+    First its URL parser: a trailing control character or space dropped, every tab, LF
+    and CR removed, a backslash a separator on every system, the host read by `_url_host`
+    or, when it is a drive letter, taken as the path's first segment, and `.` and `..`
+    segments (escaped too) removed, never past a leading drive. Then `fileURLToPath`:
+    percent escapes decoded, on Windows a host a share. None where Node refuses the URL (a
+    host off Windows, an escaped separator or a bad escape, on Windows a path with no drive
+    and no host)."""
+    rest = re.sub(r"[\t\n\r]", "", rest.rstrip(_URL_TRAILING)).replace("\\", "/")
+    rest = re.split(r"[?#]", rest, maxsplit=1)[0]
+    host, slash, path = rest.partition("/")
+    if _URL_DRIVE.fullmatch(host):
+        host, path = "", host + slash + path
+    else:
+        host = _url_host(host)
+        if host is None:
+            return None
+    segments: list[str] = []
+    parts = path.split("/")
+    for n, part in enumerate(parts):
+        last = n == len(parts) - 1
+        if part.lower() in ("..", ".%2e", "%2e.", "%2e%2e"):
+            if segments and not (len(segments) == 1
+                                 and re.fullmatch(r"[a-zA-Z]:", segments[0])):
+                segments.pop()
+            if last:
+                segments.append("")
+        elif part.lower() in (".", "%2e"):
+            if last:
+                segments.append("")
+        else:
+            if not segments and _URL_DRIVE.fullmatch(part):
+                part = part[0] + ":"
+            segments.append(part)
+    path = "/" + "/".join(segments)
+    if not windows and host:
+        return None
     bad = r"%(?![0-9a-fA-F]{2})|%2[fF]|%5[cC]" if windows else r"%(?![0-9a-fA-F]{2})|%2[fF]"
     if re.search(bad, path):
         return None
@@ -491,13 +552,11 @@ def _pi_file_path(rest: str, *, windows: bool) -> str | None:
     except UnicodeDecodeError:
         return None
     if not windows:
-        return None if host else path
+        return path
+    path = path.replace("/", "\\")
     if host:
-        return "\\\\" + host + path.replace("/", "\\")
-    drive = re.fullmatch(r"/([a-zA-Z]:)(/.*)?", path, re.DOTALL)
-    if drive is None:
-        return None
-    return drive[1] + (drive[2] or "\\").replace("/", "\\")
+        return "\\\\" + host + path
+    return path[1:] if re.match(r"\\[a-zA-Z]:", path) else None
 
 
 def _edit_paths(call) -> list[str] | None:
@@ -530,8 +589,8 @@ def admits(call, the_stamp: Stamp, column: Column) -> bool:
         if not start_dir or not paths:
             return False
         base = call.cwd or start_dir
-        expand_user = call.harness != "pi"
-        return all(_inside(p, base, start_dir, expand_user=expand_user) for p in paths)
+        pi = call.harness == "pi"
+        return all(_inside(p, base, start_dir, pi=pi) for p in paths)
     shell_entries = column.shell_entries(entries)
     if column.shell is not None and tool == column.shell and shell_entries:
         return shell_admits(call.input or {}, shell_entries)

@@ -175,7 +175,7 @@ example `moxi config set turns guards.removal true`:
   `Glob`, `edit` `Write`, `Edit` and `NotebookEdit` inside the session's starting folder,
   and every list `TodoWrite`. On Pi `read` admits `read`, `search` `grep`, `find` and
   `ls`, `edit` `write` and `edit` inside the starting folder (each path read as Pi reads
-  it: one leading `@` dropped, a `file://` URL as its path, `~` as Pi's home), and every
+  it: one leading `@` dropped, a `file://` URL as Node reads it, `~` as Pi's home), and every
   list `codemode` and `tool_search`. A `codemode` script reaches only what the list
   admits, since each call it makes is judged as its own call. Pi's `read` and `search`
   reach no shell: its `bash` is admitted only by a command entry, and its `powershell` by

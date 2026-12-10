@@ -438,6 +438,20 @@ def test_windows_paths_under_a_root_are_refused_in_either_spelling_and_any_case(
     assert not win_refused("Glob", {"pattern": "C:\\Users\\Some One\\*\\x.jsonl"})
 
 
+@pytest.mark.parametrize("tool", ["read", "grep", "find", "ls"])
+def test_pis_file_url_is_read_as_nodes_url_parser_reads_it(home, tool):
+    named = Path(transcript(home))
+    if tool != "read":
+        named = named.parent
+    rest = named.relative_to(home).as_posix()
+    # The parser drops a tab, LF or CR and reads a backslash as a separator before it
+    # takes `..` away: each of these names the transcript.
+    for given in (f"{home.as_uri()}/x/.\t./{rest}", f"{home.as_uri()}/x/.\n./{rest}",
+                  f"{home.as_uri()}/x/.\r./{rest}", f"{home.as_uri()}/x/..\\{rest}",
+                  f"{home.as_uri()}/x/.%2e/{rest}", f"{named.as_uri()}\t"):
+        assert pi_refusal(tool, {"path": given}, home) is not None, given
+
+
 @pytest.fixture
 def pi_windows(windows_rules, monkeypatch):
     """The guard reading paths as it does on Windows, and Pi's home found as Pi finds it

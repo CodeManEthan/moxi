@@ -388,6 +388,68 @@ def test_the_guard_runner_judges_a_stamped_pi_sessions_calls(tmp_path):
         runner.close()
 
 
+#: File URLs, each with the path Node gives for it, off Windows and on Windows, which is the
+#: path Pi 1.9.0 joins to its working directory (`normalizePath`): Node 22.22.2's
+#: `fileURLToPath` with `windows` off and on, Pi's own reader on Linux, and Pi's own reader
+#: on Windows under Node 26.13.0 gave these. None where Node refuses the URL. sessions'
+#: tests hold the same table for its own copy of the reader.
+PI_FILE_URLS = [
+    ("file:///w/proj/a", "/w/proj/a", None),
+    ("file://localhost/w/proj/a", "/w/proj/a", None),
+    ("file:///w/a%20b", "/w/a b", None),
+    ("file:///w/proj/..\\x", "/w/x", None),
+    ("file:///w/proj/.\t./x", "/w/x", None),
+    ("file:///w/proj/.\n./x", "/w/x", None),
+    ("file:///w/proj/.\r./x", "/w/x", None),
+    ("file:///w/proj/x \x01 ", "/w/proj/x", None),
+    ("file:///w/proj/..%5cx", "/w/proj/..\\x", None),
+    ("file:///w/proj/a%2Fb", None, None),
+    ("file:///w/proj/a%2fb", None, None),
+    ("file:///w/proj/%2e%2E/x", "/w/x", None),
+    ("file:///w/proj/.%2e/x", "/w/x", None),
+    ("file:///w/proj/%2e/x", "/w/proj/x", None),
+    ("file:///w/proj/..", "/w/", None),
+    ("file:///w/proj/a?b/../../x", "/w/proj/a", None),
+    ("file:///w/proj/a#/../x", "/w/proj/a", None),
+    ("file:///w/%zz", None, None),
+    ("file:///w/%ff", None, None),
+    ("file:///w/%C3%A9", "/w/\xe9", None),
+    ("file://host/w", None, "\\\\host\\w"),
+    ("file://LOCALHOST/w", "/w", None),
+    ("file://%6cocalhost/w", "/w", None),
+    ("file://\uff4cocalhost/w", "/w", None),
+    ("file://local\xadhost/w", "/w", None),
+    ("file://loc\talhost/w", "/w", None),
+    ("file://localhost:80/w", None, None),
+    ("file://user@localhost/w", None, None),
+    ("file:////w/proj", "//w/proj", None),
+    ("file://\\\\w/proj", "//w/proj", None),
+    ("file:///C:/work/a%20b.py", "/C:/work/a b.py", "C:\\work\\a b.py"),
+    ("file://C:/x/../y", "/C:/y", "C:\\y"),
+    ("file://C|/x", "/C:/x", "C:\\x"),
+    ("file:///C|/x", "/C:/x", "C:\\x"),
+    ("file:///C:/../../x", "/C:/x", "C:\\x"),
+    ("file:///C:", "/C:", "C:"),
+    ("file://c:\\w\\x", "/c:/w/x", "c:\\w\\x"),
+    ("file:///c:\\w\\..\\..\\x", "/c:/x", "c:\\x"),
+    ("file://C:\\w\\..\\x", "/C:/x", "C:\\x"),
+    ("file://server/share/a", None, "\\\\server\\share\\a"),
+    ("file://server/C:/x", None, "\\\\server\\C:\\x"),
+    ("file://host/C|/x", None, "\\\\host\\C:\\x"),
+    ("file:///work/a", "/work/a", None),
+    ("file:///C:/a%5cb", "/C:/a\\b", None),
+    ("file:///C:/w/.\t./x", "/C:/x", "C:\\x"),
+    ("file://localhost/C:/w", "/C:/w", "C:\\w"),
+]
+
+
+@pytest.mark.parametrize("url, posix, windows", PI_FILE_URLS)
+def test_a_file_url_is_read_as_node_reads_it(url, posix, windows):
+    rest = url[len("file://"):]
+    assert tl._pi_file_path(rest, windows=False) == posix
+    assert tl._pi_file_path(rest, windows=True) == windows
+
+
 def test_pis_edit_paths_are_read_as_pi_reads_them(tmp_path):
     inside = tmp_path / "work"
     (inside / "sub").mkdir(parents=True)
@@ -402,20 +464,40 @@ def test_pis_edit_paths_are_read_as_pi_reads_them(tmp_path):
         assert (write is None) == (edit is None), path
         return write is not None
 
+    url = (inside / "c").as_uri()
     for path in ("sub/a.py", "@sub/a.py", str(inside / "b"), "@" + str(inside / "b"),
-                 "file://" + str(inside / "c"), "file://localhost" + str(inside / "c"),
-                 "@file://" + str(inside / "c"), "~/sub/a.py", "@~/sub/a.py",
+                 url, "file://localhost" + url[len("file://"):], "@" + url,
+                 "file://" + str(inside / "c"), "~/sub/a.py", "@~/sub/a.py",
                  "sub\u00a0x.py",
                  # Pi expands only `~` and `~/`: `~user` is a relative name.
                  "~user/x"):
         assert not refused(path), path
-    for path in ("@" + str(outside / "x"), "file://" + str(outside / "x"),
-                 "@file://" + str(outside / "x"), "../x", "@../x",
+    for path in ("@" + str(outside / "x"), outside.as_uri() + "/x",
+                 "@" + outside.as_uri() + "/x", "../x", "@../x",
                  # Node refuses a file URL with a host, or with an escaped separator.
-                 "file://server" + str(inside / "x"), "file://" + str(inside) + "/a%2Fb"):
+                 "file://server" + str(inside / "x"), inside.as_uri() + "/a%2Fb",
+                 # Node's URL parser drops a tab, LF or CR and reads a backslash as a
+                 # separator before it takes `..` away, on every system.
+                 inside.as_uri() + "/..\\out\\x", inside.as_uri() + "/.\t./out/x",
+                 inside.as_uri() + "/.\n./out/x", inside.as_uri() + "/.\r./out/x",
+                 inside.as_uri() + "/%2e%2E/out/x"):
         assert refused(path), path
     # The `~` is the session's home, as Pi finds it in the session's environment.
     assert refused("~/x", env={"HOME": str(outside), "USERPROFILE": str(outside)})
+
+
+def test_pis_edit_path_takes_its_dots_before_a_link_as_pi_does(tmp_path):
+    inside = tmp_path / "work"
+    (inside / "a" / "b").mkdir(parents=True)
+    try:
+        (inside / "link").symlink_to(inside / "a" / "b", target_is_directory=True)
+    except OSError:
+        pytest.skip("this account can't make a symlink")
+    ok = dict(entries=["edit"], start_dir=str(inside), cwd=str(inside))
+    # Pi takes `..` from the path it joins before any link is followed, as Node's
+    # `path.resolve` does: `link/../../x` is a file beside the folder, not in it.
+    assert denied(pi("write", {"path": "link/../../x", "content": "x"}, **ok)) is not None
+    assert denied(pi("write", {"path": "link/../a/x", "content": "x"}, **ok)) is None
 
 
 def test_pi_reads_windows_drive_paths_and_its_profile_home(monkeypatch):
@@ -434,8 +516,9 @@ def test_pi_reads_windows_drive_paths_and_its_profile_home(monkeypatch):
 def test_pi_reads_file_urls_and_the_home_as_node_does_off_windows(monkeypatch):
     monkeypatch.setattr(tl.sys, "platform", "linux")
     env = {"HOME": "/home/you", "USERPROFILE": "/elsewhere"}
-    assert tl._pi_path("~/a", env) == "/home/you/a"
-    assert tl._pi_path("~", env) == "/home/you/"
+    # Pi joins with the host's own path rules, as `os.path.join` does here.
+    assert tl._pi_path("~/a", env) == os.path.join("/home/you", "a")
+    assert tl._pi_path("~", env) == os.path.join("/home/you", "")
     assert tl._pi_path("~\\a", env) == "~\\a"
     assert tl._pi_path("/c/work", env) == "/c/work"
     assert tl._pi_path("file:///w/a%20b", env) == "/w/a b"
