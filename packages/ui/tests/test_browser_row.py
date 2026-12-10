@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 from playwright.sync_api import expect
-from moxi_ui.testing.browser import tab
+from moxi_ui.testing.browser import settled, tab
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(90, method="thread")]
 
@@ -646,25 +646,44 @@ def test_line_ones_button_holds_no_slotted_act(ui_page):
     expect(row.locator(".one")).to_be_visible()
 
 
+_JS_LINE_ONE_BOXES = """(row) => {
+  const box = (node) => {
+    const rect = node.getBoundingClientRect();
+    return {top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right,
+            width: rect.width, height: rect.height};
+  };
+  return {row: box(row), one: box(row.shadowRoot.querySelector(".one")),
+          fact: box(row.shadowRoot.querySelector(".fact")),
+          act: box(row.querySelector("[slot=acts-one]"))};
+}"""
+
+
 def test_at_400_px_the_fact_and_the_act_stay_whole_on_line_one(ui_page):
     ui_page.set_viewport_size({"width": 400, "height": 800})
+    # The shell hides its band of pages for a phone's width in a media query listener, at
+    # the page's next frame: until then the band, one name per line, pushes the panel
+    # down, and boxes read across that frame don't line up.
+    expect(ui_page.locator("#moxi-pages")).to_be_hidden()
+    settled(ui_page)
     attrs = {"name": "a-long-project-name-that-will-not-fit", "where": "~/code/a-long-project-name",
              "fact": "last active 19:09", "toggles": ""}
     _place(ui_page, [("row", attrs, [], None, ["Open"])])
     row = ui_page.locator("#row")
-    assert _box(row)["width"] <= 400
-    act = row.get_by_role("button", name="Open", exact=True)
-    one = _box(row.locator(".one"))
+    expect(row.get_by_role("button", name="Open", exact=True)).to_be_visible()
+    # Every box from one read, so they share one layout.
+    boxes = row.evaluate(_JS_LINE_ONE_BOXES)
+    one, act = boxes["one"], boxes["act"]
+    assert boxes["row"]["width"] <= 400
     assert one["height"] == 20
-    assert _box(row)["height"] == 34
+    assert boxes["row"]["height"] == 34
     # The where and the name are cut; the fact and the act are whole, on line one.
     assert _cut(row.locator(".where")) and _cut(row.locator(".name"))
     assert not _cut(row.locator(".fact"))
     assert not _cut(row.locator(".acts-one"))
-    for part in (row.locator(".fact"), act):
-        box = _box(part)
-        assert box["top"] >= one["top"] - 1 and box["bottom"] <= one["bottom"] + 1
-    assert _box(row.locator(".fact"))["right"] <= _box(act)["left"]
-    assert abs(_box(act)["right"] - _box(row)["right"]) < 1
+    for part in ("fact", "act"):
+        box = boxes[part]
+        assert box["top"] >= one["top"] - 1 and box["bottom"] <= one["bottom"] + 1, (part, box, one)
+    assert boxes["fact"]["right"] <= act["left"]
+    assert abs(act["right"] - boxes["row"]["right"]) < 1
     assert _style(row.locator(".acts-one"), "padding-left") == "10px"
     assert row.locator(".one").evaluate("(node) => node.scrollWidth <= node.clientWidth")
