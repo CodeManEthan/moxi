@@ -4,13 +4,13 @@ through the functions and through a real shell."""
 
 from __future__ import annotations
 
-import asyncio
 import json
 import ntpath
 import os
 import posixpath
 import socket
 import subprocess
+import time
 from pathlib import PurePosixPath, PureWindowsPath
 
 import pytest
@@ -456,57 +456,187 @@ def _shown(done):
     return lambda *_args, **_kwargs: done
 
 
-def test_the_review_reads_every_modules_show_in_one_process_and_each_reads_as_its_own_run():
-    shows = {"alpha": {"returncode": 0, "stdout": json.dumps(ASKED), "stderr": ""},
-             "beta": {"returncode": 2, "stdout": "", "stderr": "moxi: beta is not installed\n"},
-             "gamma": {"returncode": "0", "stdout": "[]", "stderr": ""}}
-    run = Run(stdout=json.dumps(shows).encode(), schema=None)
+def _written(path, *entries, partial=""):
+    """`_SHOWS`'s file at `path` holding `entries`, one JSON line each, then `partial`."""
+    with open(path, "a", encoding="utf-8") as shows_fh:
+        shows_fh.writelines(json.dumps(entry) + "\n" for entry in entries)
+        shows_fh.write(partial)
+
+
+def test_the_review_reads_every_modules_show_in_one_process_and_each_reads_as_its_own_run(
+        tmp_path):
+    answer = {"module": "alpha", "returncode": 0, "stdout": json.dumps(ASKED), "stderr": ""}
+    beta = {"module": "beta", "returncode": 2, "stdout": "", "stderr": "moxi: beta is not installed\n"}
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        _written(argv[4], {"start": "alpha"}, answer, {"start": "beta"}, beta,
+                 {"start": "gamma"}, {"module": "gamma", "returncode": "0", "stdout": "[]",
+                                      "stderr": ""},
+                 {"start": "delta"}, partial=json.dumps({"module": "delta"})[:9])
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    written = str(tmp_path / "shows")
     done = settings.read_shows(["alpha", "beta", "gamma", "delta", "Not A Module"], cwd="/rt",
-                               env={"A": "1"}, run=run)
-    # A module the process gave no answer for, or none of the right shape, is left out.
+                               env={"A": "1"}, written=written, run=run)
+    # A module the process gave no answer for, one of the wrong shape or a line it has not
+    # ended yet, is left out.
     assert sorted(done) == ["alpha", "beta"]
-    [(argv, kwargs)] = run.calls
+    [(argv, kwargs)] = calls
     assert argv[:3] == [str(python()), "-P", "-c"]
-    assert argv[4:] == ["alpha", "beta", "gamma", "delta"]
+    assert argv[4:] == [written, "alpha", "beta", "gamma", "delta"]
     assert kwargs == {"timeout_s": settings.CONFIG_TIMEOUT, "cwd": "/rt", "env": {"A": "1"}}
+    assert settings._shows_written(written, ["alpha", "beta", "gamma", "delta"])[1] == "delta"
     alone = settings.read_section("alpha", cwd="/rt", env=None,
                                   run=Run(stdout=json.dumps(ASKED).encode(), schema=None))
     assert settings.read_section("alpha", cwd="/rt", env=None, run=_shown(done["alpha"])) == alone
     gone = settings.read_section("beta", cwd="/rt", env=None, run=_shown(done["beta"]))
     assert gone["readonly"] and gone["error"] == "beta is not installed"
-    # A process that ran past its limit, could not run, failed or printed no answer gives
-    # none, and a list of no module name runs nothing.
-    for bad in (Run(raises=subprocess.TimeoutExpired("x", 10), schema=None),
-                Run(raises=OSError("no python"), schema=None),
-                Run(code=1, stdout=json.dumps(shows).encode(), schema=None),
-                Run(stdout=b"Traceback", schema=None), Run(stdout=b"[]", schema=None)):
+
+    # What the process answered before it ran past its limit or failed is kept; one that
+    # could not run, or wrote nothing, gives none.
+    def past(argv, **_kwargs):
+        _written(argv[4], {"start": "alpha"}, answer, {"start": "beta"})
+        raise subprocess.TimeoutExpired(argv, 10)
+
+    assert sorted(settings.read_shows(["alpha", "beta"], cwd="/rt", env=None, run=past)) == [
+        "alpha"]
+    for bad in (Run(raises=OSError("no python"), schema=None),
+                Run(code=1, stdout=b"Traceback", schema=None)):
         assert settings.read_shows(["alpha"], cwd="/rt", env=None, run=bad) == {}
     assert settings.read_shows(["Not A Module"], cwd="/rt", env=None, run=run) == {}
-    assert len(run.calls) == 1
+    assert len(calls) == 1
 
 
-def test_a_failed_one_process_falls_back_inside_the_original_read_deadline(monkeypatch):
-    read_timeouts = []
+#: A fake read's second, in real seconds.
+SCALE = 0.1
 
-    monkeypatch.setattr(settings, "read_shows", lambda *_args, **_kwargs: {})
 
-    def read_section(module, **kwargs):
-        read_timeouts.append((module, kwargs["timeout_s"]))
-        return {"module": module, "keys": []}
+class Shows:
+    """The review's runs, faked: the one process writes each module's start and answer to
+    its file as `_SHOWS` does and stops at its mark, and a module read alone answers as
+    its own `show`. A module in `hang` runs past the read's limit (`timeout_s` fake
+    seconds from the run's start), one in `fail` exits 2 at once, one in `crash` ends the
+    one process without an answer, and every other one answers `ASKED`."""
 
-    monkeypatch.setattr(settings, "read_section", read_section)
-    ticks = iter((100.0, 107.5))
-    sections = asyncio.run(settings._review_sections(
-        ["alpha"], cwd="/rt", env=None, listing={}, locked=(), clock=lambda: next(ticks)))
-    assert sections == [{"module": "alpha", "keys": []}]
-    assert read_timeouts == [("alpha", 2.5)]
+    def __init__(self, *, hang=(), fail=(), crash=()):
+        self.hang, self.fail, self.crash = set(hang), set(fail), set(crash)
+        self.batches, self.alone = [], []
 
-    read_timeouts.clear()
-    ticks = iter((200.0, 210.0))
-    sections = asyncio.run(settings._review_sections(
-        ["alpha"], cwd="/rt", env=None, listing={}, locked=(), clock=lambda: next(ticks)))
-    assert sections[0]["readonly"] and "ran past 10 s" in sections[0]["error"]
-    assert read_timeouts == []
+    def _answer(self, module):
+        if module in self.fail:
+            return 2, "", f"moxi: {module} failed\n"
+        return 0, json.dumps(ASKED), ""
+
+    def _past(self, argv, timeout_s, started):
+        time.sleep(max(0.0, started + timeout_s * SCALE - time.monotonic()))
+        raise subprocess.TimeoutExpired(argv, timeout_s)
+
+    def __call__(self, argv, *, timeout_s, cwd, env):
+        started = time.monotonic()
+        if argv[3] != settings._SHOWS:
+            self.alone.append(argv[5])
+            if argv[5] in self.hang:
+                self._past(argv, timeout_s, started)
+            return subprocess.CompletedProcess(argv, *self._answer(argv[5]))
+        written, modules = argv[4], argv[5:]
+        self.batches.append(modules)
+        for module in modules:
+            if os.path.exists(written + settings._SHOWS_STOP):
+                break
+            _written(written, {"start": module})
+            if module in self.hang:
+                self._past(argv, timeout_s, started)
+            if module in self.crash:
+                return subprocess.CompletedProcess(argv, 1, "", "Segmentation fault")
+            code, out, err = self._answer(module)
+            _written(written, {"module": module, "returncode": code, "stdout": out,
+                               "stderr": err})
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+
+NAMES = ["alpha", "beta", "gamma", "delta", "epsilon"]
+
+
+def _review(shows):
+    """The review's sections of `NAMES` read through `shows`, on the shell's own loop and
+    pool, and the real seconds they took."""
+    from moxi import aio
+    from moxi_ui.serve import WORKERS
+
+    async def read():
+        return await settings._review_sections(
+            NAMES, cwd="/rt", env=None, listing={}, locked=(),
+            alone_after=settings.REVIEW_ALONE_AFTER * SCALE, run=shows)
+
+    started = time.monotonic()
+    sections = aio.run(read, workers=WORKERS)
+    return sections, time.monotonic() - started
+
+
+def _each():
+    """The choices one module's `ASKED` leaves to review."""
+    return settings.review_of([settings.read_section(
+        "alpha", cwd="/rt", env=None, run=Run(stdout=json.dumps(ASKED).encode(),
+                                               schema=None))])["count"]
+
+
+def test_one_hanging_module_costs_the_review_only_its_own_choices_and_its_own_read():
+    shows = Shows(hang={"beta"})
+    sections, took = _review(shows)
+    # Every other module's choices are counted, and beta's read counts as ran past.
+    assert [section["module"] for section in sections] == NAMES
+    assert settings.review_of(sections) == {"count": 4 * _each(), "module": "alpha"}
+    assert sections[1]["readonly"] and sections[1]["error"] == "moxi config beta show ran past 10 s"
+    # One process, which stopped after beta; what it had not reached was read alone, and
+    # beta was not read a second time.
+    assert shows.batches == [NAMES]
+    assert sorted(shows.alone) == ["delta", "epsilon", "gamma"]
+    # The review ends when beta's one read would have ended alone, not a second limit later.
+    limit = settings.CONFIG_TIMEOUT * SCALE
+    assert limit <= took < limit + settings.REVIEW_ALONE_AFTER * SCALE + 0.5 < 2 * limit
+
+
+def test_every_module_hanging_ends_the_review_no_later_than_reading_each_alone():
+    shows = Shows(hang=set(NAMES))
+    sections, took = _review(shows)
+    assert all(section["readonly"] and "ran past 10 s" in section["error"]
+               for section in sections)
+    assert settings.review_of(sections) == {"count": 0, "module": None}
+    assert shows.batches == [NAMES]
+    assert sorted(shows.alone) == sorted(NAMES[1:])
+    # Each module read alone, four at a time, took two limits for five modules.
+    limit = settings.CONFIG_TIMEOUT * SCALE
+    assert took < 2 * limit + 0.5
+
+
+def test_one_module_failing_fast_costs_only_its_own_choices():
+    shows = Shows(fail={"beta"})
+    sections, _ = _review(shows)
+    assert settings.review_of(sections) == {"count": 4 * _each(), "module": "alpha"}
+    assert sections[1]["readonly"] and sections[1]["error"] == "beta failed"
+    # The one process answered every module, so none was read alone.
+    assert shows.batches == [NAMES] and shows.alone == []
+
+    # No folder for the process's answers: every module is read alone.
+    def no_shows_dir():
+        raise OSError("no temp folder")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(settings, "_shows_dir", no_shows_dir)
+        shows = Shows()
+        sections, _ = _review(shows)
+        assert settings.read_shows(["alpha"], cwd="/rt", env=None, run=shows) == {}
+    assert settings.review_of(sections) == {"count": 5 * _each(), "module": "alpha"}
+    assert shows.batches == [] and sorted(shows.alone) == sorted(NAMES)
+
+    # A process that dies at beta leaves beta and the modules after it to their own runs.
+    shows = Shows(crash={"beta"})
+    sections, _ = _review(shows)
+    assert settings.review_of(sections) == {"count": 5 * _each(), "module": "alpha"}
+    assert shows.batches == [NAMES]
+    assert sorted(shows.alone) == ["beta", "delta", "epsilon", "gamma"]
 
 
 # --- a real `moxi config` ----------------------------------------------------------------
@@ -537,7 +667,7 @@ def test_a_write_runs_moxi_config_in_a_child_and_a_refused_value_carries_its_tex
     assert keys["idle_s"]["source"] == "default"
 
 
-def test_one_process_reads_each_question_modules_section_as_its_own_run_does():
+def test_one_process_reads_each_question_modules_section_as_its_own_run_does(tmp_path):
     from moxi import proc
 
     cwd = str(Layout("ui").runtime_dir(create=True))
@@ -560,6 +690,10 @@ def test_one_process_reads_each_question_modules_section_as_its_own_run_does():
         assert joined == alone, name
         sections[name] = joined
     assert sections["nosuch"]["readonly"] and sections["ui"]["keys"]
+    # The stop mark there before it starts, the process reads no module.
+    written = str(tmp_path / "shows")
+    open(written + settings._SHOWS_STOP, "w").close()
+    assert settings.read_shows(names, cwd=cwd, env=None, written=written) == {}
 
 
 def test_the_settings_routes_are_on_the_shells_page():
