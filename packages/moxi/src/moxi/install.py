@@ -20,7 +20,10 @@
    by the module, the requirement is each such extra (`moxi-comms[cache]`), so every
    depending module's version range applies. `--from` gives requirements with a direct
    URL (`moxi-turns @ git+...`), for before PyPI holds the modules: give one for each Moxi
-   distribution the module needs that the environment lacks. On Windows the executables
+   distribution the module needs that the environment lacks. A uv call ignores the uv
+   sources of a checkout for Moxi's distributions (`moxi._sources`), so a `--from` of a
+   checkout never swaps the installed moxi for the checkout's; in a uv tool environment
+   the names join the receipt's `no-sources-package` list. On Windows the executables
    the running `moxi` can be are moved aside for the command's run (`_moxi_moved_aside`),
    since Windows refuses to remove or write over a running one.
 3. Run the settle step of each module the step installed, in a fresh process
@@ -74,7 +77,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import names
+from . import _sources, names
 from ._settle import SETUP_ONLY
 from .cli import normalize, speakers_of
 from .exit import REFUSED
@@ -152,18 +155,10 @@ def parse_from(spec: str) -> Req:
                            f"'<distribution> @ git+https://...'")
     if req.marker is not None or ";" in spec:
         raise InstallError(f"--from {spec!r} carries a marker; give the requirement alone")
-    if not _is_moxi_distribution(req.name):
+    if not _sources.is_moxi_distribution(req.name):
         raise InstallError(f"--from {spec!r} is not a Moxi distribution (moxi or "
                            f"moxi-<module>)")
     return Req(normalize(req.name), sorted(normalize(e) for e in req.extras), url=req.url)
-
-
-def _is_moxi_distribution(name: str) -> bool:
-    name = normalize(name)
-    if name == names.HARNESS:
-        return True
-    prefix = f"{names.HARNESS}-"
-    return name.startswith(prefix) and names.is_module_name(name[len(prefix):])
 
 
 # -- the uv tool receipt ------------------------------------------------------------------
@@ -299,6 +294,8 @@ def tool_command(receipt: dict, prefix: Path, added: list[Req], uv: str,
 
     Returns the argv, the environment variables to set, and the requirements it installs.
     Files for the receipt's constraints, overrides and excludes are written in `scratch`.
+    The names whose uv sources the run ignores (`moxi._sources.ignored`) join the
+    receipt's `no-sources-package` list.
     """
     tool = receipt.get("tool")
     if not isinstance(tool, dict):
@@ -352,7 +349,7 @@ def tool_command(receipt: dict, prefix: Path, added: list[Req], uv: str,
     options = tool.get("options") or {}
     if not isinstance(options, dict):
         raise InstallError("the uv receipt's [tool.options] is not a table")
-    argv += receipt_options(options)
+    argv += receipt_options(_with_ignored(options, _sources.ignored(reqs).names))
 
     env = {"UV_TOOL_DIR": str(prefix.parent)}
     bins = {str(Path(e["install-path"]).parent) for e in tool.get("entrypoints") or ()
@@ -360,6 +357,21 @@ def tool_command(receipt: dict, prefix: Path, added: list[Req], uv: str,
     if len(bins) == 1:
         env["UV_TOOL_BIN_DIR"] = bins.pop()
     return argv, env, reqs
+
+
+def _with_ignored(options: dict, ignored: list[str]) -> dict:
+    """`options` with `ignored` added to its `no-sources-package` list, each name once,
+    the receipt's own names first."""
+    key = "no-sources-package"
+    held = options.get(key, [])
+    if not ignored or not isinstance(held, list) or not all(isinstance(n, str)
+                                                            for n in held):
+        return options  # nothing to add, or a list `receipt_options` refuses
+    merged: list[str] = []
+    for name in [*held, *ignored]:
+        if normalize(name) not in map(normalize, merged):
+            merged.append(name)
+    return {**options, key: merged}
 
 
 # -- the environment ----------------------------------------------------------------------
@@ -914,8 +926,9 @@ class Installer:
             if uv is None:
                 raise InstallError("this is a uv tool environment, and uv is not on PATH")
             with tempfile.TemporaryDirectory(prefix="moxi-install-") as scratch:
-                argv, extra_env, _ = tool_command(env.receipt, env.prefix, reqs, uv,
-                                                  Path(scratch))
+                argv, extra_env, ran = tool_command(env.receipt, env.prefix, reqs, uv,
+                                                    Path(scratch))
+                _check_uv(argv)
                 with _moxi_moved_aside(env):
                     code = run(argv, extra_env)
         else:
@@ -923,8 +936,9 @@ class Installer:
             for req in reqs:
                 source = None if req.url or req.editable else installed_source(req.name)
                 sourced.append(source.merged(req) if source else req)
-            reqs = sourced
+            reqs = ran = sourced
             argv = _plain_command(reqs)
+            _check_uv(argv)
             with _moxi_moved_aside(env):
                 code = run(argv)
         if code != 0:
@@ -934,6 +948,8 @@ class Installer:
                 print("Before PyPI holds the modules, give one --from for each Moxi "
                       "distribution the module needs that this environment lacks; one "
                       "left out is looked for on the index.", file=sys.stderr)
+            if _sources.FLAG in argv and _sources.ignored(ran, have=()).by_url:
+                print(_sources.URL_HINT, file=sys.stderr)
             return False
         if env.kind == TOOL:
             # The re-run rewrote the receipt; read it again for the next run.
@@ -1100,8 +1116,18 @@ def _plain_command(reqs: list[Req]) -> list[str]:
     texts = [req.text() for req in reqs]
     uv = shutil.which("uv")
     if uv is not None:
-        return [uv, "pip", "install", "--python", sys.executable, *texts]
+        return [uv, "pip", "install", "--python", sys.executable,
+                *_sources.ignored(reqs).flags(), *texts]
     return [sys.executable, "-m", "pip", "install", *texts]
+
+
+def _check_uv(argv: list[str]) -> None:
+    """Refuse, naming the uv it needs, a uv call that ignores sources with a uv too old
+    to take the flag."""
+    if _sources.FLAG in argv:
+        why = _sources.uv_too_old(argv[0])
+        if why is not None:
+            raise InstallError(why)
 
 
 def _by_name(info: dict) -> dict[str, dict]:
