@@ -301,8 +301,15 @@ The lanes, in the order a copy of the same request is claimed when two files hol
 - `codex`: the Codex rollouts;
 - `opencode`: OpenCode's database, one source, its requests filed under one row per
   session;
+- `muse`, `grok`, `antigravity` and `pi`: those harnesses' session files. A Pi fork's file
+  copies its parent's requests: each is counted once, and kept apart from the fork's own;
 - `archive:<id>`: each archive root in the config, in config order: a directory holding a
   `projects/` tree, such as a backup of an older machine's Claude Code files.
+
+The order only ranks one lane against another. Every pass gives each archive lane's rows
+the rank its config place gives now, an unplugged or held archive's too, so a reorder of
+the archive roots, or a new live lane ahead of them, moves every archive at once and two
+archives holding the same session never swap.
 
 ```toml
 [[claude.archive_roots]]
@@ -411,8 +418,9 @@ context, and each call costs a cache read of a context that keeps growing. Each 
 (the main session, and each of its agents) works its own out from its own calls as they
 come, so a fresh install has marks from its first session and every reader is warned at
 its own point. A reader's calls are the requests on its own chain, in file order:
-sidechain, synthetic, and a fork's `forkedFrom` parent requests are left out of the main
-session's. The first request the child owns still reports the whole prompt it sent,
+sidechain, synthetic, and a fork's parent requests are left out of the main session's: a
+Claude fork's `forkedFrom` requests and a Pi fork's copied ones, which sessions' Pi reader
+marks carried on every read, also one that starts past the copy. The first request the child owns still reports the whole prompt it sent,
 including the copied base context, so that request is the fork's starting context. The
 calls fall into cycles: a
 cycle starts at the first call, and again at a call whose context is under 60% of the
@@ -1067,8 +1075,8 @@ be; while a tab's new reads are out, what it showed stays, faded, until they ans
 only tab: under any limits read it says `Nothing counted yet`, what usage does, and gives
 `moxi usage index` to copy, and offers no pass. With an index that holds no request yet,
 it says `Usage hasn't read any sessions yet`, what it reads, naming the harnesses the index
-lists (`It reads the sessions Claude, Codex, OpenCode, Muse Code, Grok Build and
-Antigravity keep on this machine.`), when it
+lists (`It reads the sessions Claude, Codex, OpenCode, Muse Code, Grok Build, Antigravity
+and Pi keep on this machine.`), when it
 last looked if it has, and `Read sessions now`; once a pass counts a request, the other
 tabs come in. When the index fails (a harness not read, files held back, a pass that
 failed or was refused), the band says so with `Read again`, and the plan limits stay
@@ -1228,7 +1236,8 @@ app-server: the stream's poller pulls and publishes the `limits` topic. `window`
 the readings store only when it exists, and `restart-point` reads the index and the
 model table. It reads every request of the session's main file (or its agent's files), in
 order, whether the index counts its tokens to that file or to another one, except a
-fork's `forkedFrom` parent requests. The first child request keeps the copied context as
+fork's parent requests (a Claude fork's `forkedFrom` ones, a Pi fork's carried ones). The
+first child request keeps the copied context as
 its whole prompt, matching the live warn-at fold. A session's `context` is the whole prompt of the newest request of its
 main file and the window it ran against, null when that is not known, and `resume`, what
 a cold resume would pay to write that context to the cache again: `{dollars, write, model,

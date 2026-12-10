@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The person guard judges only a call that can run a command: a shell tool's command, or
+  any other tool's `command`, `cmd`, `script`, `argv`, `program` or `exec` field, as an
+  exact key at any depth. A call that only carries text, such as a cloud trigger's saved
+  prompt or a comms message that names `agy`, is no longer refused.
 - `moxi launcher relaunch --stop` reads a job as ended through `moxi.proc.alive`: on
   Windows a job that has exited while a handle on it is still open is refused `job-gone`
   instead of failing with an access error. A running job this user may not signal is

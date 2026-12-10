@@ -10,8 +10,7 @@ config key that names it when one does, else the harness's own default over the
 environment the caller hands in (this process's when it hands in none). Claude can then
 have more live projects roots, one for each account folder in `claude.account_dirs`.
 No reader reaches a root its caller did not give or configure. Pi's root is read by
-`pi_root`, from config `pi.root` or Pi's own rule, and is not yet one of the roots
-`root()` and `roots()` give.
+`pi_root`, from config `pi.root` or Pi's own rule.
 """
 
 from __future__ import annotations
@@ -29,7 +28,7 @@ from typing import Any, BinaryIO, NamedTuple
 from moxi import harnesses as harness_table
 
 from . import claude, codex, grok, pi
-from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE,
+from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE, PI,
                     UNKNOWN)
 
 #: How far a header looks into a file's head for its facts: the first lines, up to this
@@ -428,7 +427,8 @@ def _codex_file_header(source: Source, handle: BinaryIO, end: int) -> Header:
 
 #: The file-header reader for each harness; OpenCode reads a database row instead.
 FILE_HEADERS = {CLAUDE: claude_header, CODEX: _codex_file_header, OPENCODE: None,
-                MUSE: simple_header, GROK: grok_header, ANTIGRAVITY: simple_header}
+                MUSE: simple_header, GROK: grok_header, ANTIGRAVITY: simple_header,
+                PI: pi_header}
 
 
 # --- the roots ------------------------------------------------------------------------------
@@ -436,10 +436,12 @@ FILE_HEADERS = {CLAUDE: claude_header, CODEX: _codex_file_header, OPENCODE: None
 #: The config key that names each harness's root.
 ROOT_KEYS = {CLAUDE: "claude.projects", CODEX: "codex.sessions",
              OPENCODE: "opencode.database", MUSE: "muse.sessions",
-             GROK: "grok.sessions", ANTIGRAVITY: "antigravity.sessions"}
+             GROK: "grok.sessions", ANTIGRAVITY: "antigravity.sessions",
+             PI: "pi.root"}
 #: The built-in rows' home variables whose presence `root_origin` reports.
 CLAUDE_HOME_ENV = harness_table.built_in()["claude"].own_dir_env
 CODEX_HOME_ENV = harness_table.built_in()["codex"].own_dir_env
+PI_HOME_ENV = harness_table.built_in()["pi"].own_dir_env
 
 
 def _home(env: Mapping[str, str]) -> str:
@@ -545,30 +547,83 @@ def _pi_normalized(value: str, *, windows: bool) -> str | None:
     return value
 
 
+#: What Node's URL parser drops from a URL's end: a control character or a space.
+_URL_TRAILING = "".join(map(chr, range(0x21)))
+#: A host Node's URL parser refuses: one holding a forbidden domain code point.
+_URL_BAD_HOST = re.compile(r"[\x00-\x20\x7f#%/:<>?@\[\\\]^|]")
+#: A Windows drive letter as a URL reads one, `C:` or `C|`.
+_URL_DRIVE = re.compile(r"[a-zA-Z][:|]")
+
+
+def _url_host(given: str) -> str | None:
+    """A `file:` URL's host as Node's URL parser reads it: percent escapes decoded, a name
+    mapped to lower-case ASCII (IDNA), `localhost` read as no host; None where the parser
+    refuses it."""
+    if not given:
+        return ""
+    if given.startswith("["):
+        return given.lower() if given.endswith("]") else None
+    try:
+        host = urllib.parse.unquote_to_bytes(given).decode("utf-8")
+        host = (host if host.isascii() else host.encode("idna").decode("ascii")).lower()
+    except UnicodeError:
+        return None
+    if not host or _URL_BAD_HOST.search(host):
+        return None
+    return "" if host == "localhost" else host
+
+
 def _pi_file_path(rest: str, *, windows: bool) -> str | None:
-    """The path a `file://` URL names, given what follows `file://`, as Node's
-    `fileURLToPath` gives it: percent escapes decoded, a host other than `localhost` a
-    share on Windows; None where Node refuses the URL (a host elsewhere, an escaped
-    separator or a bad escape, on Windows a path with no drive)."""
-    rest = re.split(r"[?#]", rest.replace("\\", "/"), maxsplit=1)[0]
-    host, _, path = rest.partition("/")
-    host, path = host.lower(), "/" + path
-    if host == "localhost":
-        host = ""
-    bad = r"%(?![0-9a-f]{2})|%2f|%5c" if windows else r"%(?![0-9a-f]{2})|%2f"
-    if re.search(bad, path, re.IGNORECASE):
+    """The path a `file://` URL names, given what follows `file://`, as Node reads it.
+    First its URL parser: a trailing control character or space dropped, every tab, LF
+    and CR removed, a backslash a separator on every system, the host read by `_url_host`
+    or, when it is a drive letter, taken as the path's first segment, and `.` and `..`
+    segments (escaped too) removed, never past a leading drive. Then `fileURLToPath`:
+    percent escapes decoded, on Windows a host a share. None where Node refuses the URL (a
+    host off Windows, an escaped separator or a bad escape, on Windows a path with no drive
+    and no host)."""
+    rest = re.sub(r"[\t\n\r]", "", rest.rstrip(_URL_TRAILING)).replace("\\", "/")
+    rest = re.split(r"[?#]", rest, maxsplit=1)[0]
+    host, slash, path = rest.partition("/")
+    if _URL_DRIVE.fullmatch(host):
+        host, path = "", host + slash + path
+    else:
+        host = _url_host(host)
+        if host is None:
+            return None
+    segments: list[str] = []
+    parts = path.split("/")
+    for n, part in enumerate(parts):
+        last = n == len(parts) - 1
+        if part.lower() in ("..", ".%2e", "%2e.", "%2e%2e"):
+            if segments and not (len(segments) == 1
+                                 and re.fullmatch(r"[a-zA-Z]:", segments[0])):
+                segments.pop()
+            if last:
+                segments.append("")
+        elif part.lower() in (".", "%2e"):
+            if last:
+                segments.append("")
+        else:
+            if not segments and _URL_DRIVE.fullmatch(part):
+                part = part[0] + ":"
+            segments.append(part)
+    path = "/" + "/".join(segments)
+    if not windows and host:
+        return None
+    bad = r"%(?![0-9a-fA-F]{2})|%2[fF]|%5[cC]" if windows else r"%(?![0-9a-fA-F]{2})|%2[fF]"
+    if re.search(bad, path):
         return None
     try:
         path = urllib.parse.unquote(path, errors="strict")
     except UnicodeDecodeError:
         return None
     if not windows:
-        return None if host else path
+        return path
+    path = path.replace("/", "\\")
     if host:
-        return "\\\\" + host + path.replace("/", "\\")
-    if not re.match(r"/[a-z]:", path, re.IGNORECASE):
-        return None
-    return path[1:].replace("/", "\\")
+        return "\\\\" + host + path
+    return path[1:] if re.match(r"\\[a-zA-Z]:", path) else None
 
 
 def _pi_placed(value: str, env: Mapping[str, str]) -> Path:
@@ -628,8 +683,24 @@ def pi_root(env: Mapping[str, str] | None = None) -> Path:
     return agent_dir / "sessions"
 
 
+def pi_session_dir(work_dir: str, env: Mapping[str, str] | None = None) -> Path:
+    """The folder Pi itself looks in for the id `pi --session` is given when it runs in
+    `work_dir`: the session folder `PI_CODING_AGENT_SESSION_DIR` or Pi's own `sessionDir`
+    setting names, else `<agent folder>/sessions/--<work_dir>--`, placed as `pi_root`
+    places them, over `env` (this process's environment with None). Sessions' own
+    `pi.root` is not read: Pi doesn't look there. Never raises."""
+    env = os.environ if env is None else env
+    found = pi_root(env)
+    agent_dir = harness_table.own_dir(pi.PI, env)
+    assert agent_dir is not None  # the core's row ships a default folder
+    if env.get("PI_CODING_AGENT_SESSION_DIR") or _pi_settings_dir(agent_dir) is not None:
+        return found
+    return found / pi.cwd_dir_name(work_dir)
+
+
 def root(harness: str, env: Mapping[str, str] | None = None) -> Path:
-    """The harness's root (see `claude.projects_root`, `codex_root`, `opencode_root`)."""
+    """The harness's root (see `claude.projects_root`, `codex_root`, `opencode_root`,
+    `pi_root`)."""
     if harness == CLAUDE:
         return claude.projects_root(env)
     if harness == CODEX:
@@ -642,6 +713,8 @@ def root(harness: str, env: Mapping[str, str] | None = None) -> Path:
         return grok_root(env)
     if harness == ANTIGRAVITY:
         return antigravity_root(env)
+    if harness == PI:
+        return pi_root(env)
     raise ValueError(f"{harness!r} is not a harness sessions reads")
 
 
@@ -703,11 +776,31 @@ def root_origin(harness: str) -> RootOrigin:
         return RootOrigin(harness, path, "default", "~/.local/share/muse/sessions")
     if harness == ANTIGRAVITY:
         return RootOrigin(harness, path, "default", "~/.gemini/antigravity-cli")
+    if harness == PI:
+        return _pi_origin(path)
     if os.environ.get("XDG_DATA_HOME"):
         return RootOrigin(harness, path, "environment",
                           "XDG_DATA_HOME/opencode/opencode.db")
     return RootOrigin(harness, path, "default",
                       "~/.local/share/opencode/opencode.db (XDG_DATA_HOME is unset)")
+
+
+def _pi_origin(path: Path) -> RootOrigin:
+    """Where Pi's root came from when sessions' config doesn't name it, in `pi_root`'s
+    order. Pi's own `sessionDir` setting is Pi's default rule, so its source is
+    `default`."""
+    if os.environ.get("PI_CODING_AGENT_SESSION_DIR"):
+        return RootOrigin(PI, path, "environment", "PI_CODING_AGENT_SESSION_DIR")
+    agent_dir = harness_table.own_dir(PI, os.environ)
+    assert agent_dir is not None  # the core's row ships a default folder
+    if _pi_settings_dir(agent_dir) is not None:
+        return RootOrigin(PI, path, "default",
+                          f"sessionDir in {agent_dir / 'settings.json'}")
+    if os.environ.get(PI_HOME_ENV):
+        return RootOrigin(PI, path, "environment", f"{PI_HOME_ENV}/sessions")
+    default = "%USERPROFILE%/.pi/agent/sessions" if sys.platform == "win32" \
+        else "~/.pi/agent/sessions"
+    return RootOrigin(PI, path, "default", f"{default} ({PI_HOME_ENV} is unset)")
 
 
 #: Each root kind (`held_in`): where sessions holds a harness's sessions.
@@ -813,7 +906,7 @@ __all__ = ["HEAD_LINES", "HEAD_BYTES", "Source", "Header", "unpack", "sidecar_la
            "file_header", "claude_header", "claude_head_name", "claude_named_head",
            "codex_header", "codex_head", "opencode_header",
            "codex_root", "opencode_root", "muse_root", "grok_root", "antigravity_root",
-           "pi_root", "grok_header", "pi_header", "simple_header",
+           "pi_root", "pi_session_dir", "grok_header", "pi_header", "simple_header",
            "root",
            "root_origin", "RootOrigin", "ROOT_KEYS", "FILE_HEADERS",
            "LIVE", "COWORK", "CLOUD", "UPLOADED", "ARCHIVE", "HELD_IN",

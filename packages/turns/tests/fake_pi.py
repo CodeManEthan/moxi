@@ -18,7 +18,9 @@ handlers each copy registers, and runs Pi's flows through them, every handler aw
   next request (or after the boundary), clears the steering queue and settles `aborted`.
 - `sendUserMessage`: rejected while streaming; a `/name` with `expandPromptTemplates`
   runs the registered command with a command context (`newSession`, `waitForIdle`);
-  anything else starts a prompt of source `extension`.
+  anything else starts a prompt of source `extension`. As in Pi 1.9.0, a command name
+  two copies register is known only by occurrence (`name:1`, `name:2`), so `/name`
+  finds neither and goes in as a prompt.
 - `sendMessage`: a steer is queued while streaming or starts a run when idle with
   `triggerTurn`; with no option an idle session stores it with its message events.
 - `newSession` and `reload`: `session_shutdown` to the loaded copies, the file loaded
@@ -101,7 +103,7 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms))
 class FakePi {
   constructor() {
     this.handlers = []          // [{copy, event, fn}]
-    this.commands = new Map()
+    this.commands = []          // [{copy, name, opts}]
     this.loads = 0
     this.trace = []
     this.requests = []
@@ -133,7 +135,10 @@ class FakePi {
     const self = this
     return {
       on(event, fn) { self.handlers.push({ copy, event, fn }) },
-      registerCommand(name, opts) { self.commands.set(name, opts) },
+      registerCommand(name, opts) {
+        self.commands = self.commands.filter(c => !(c.copy === copy && c.name === name))
+        self.commands.push({ copy, name, opts })
+      },
       sendMessage(msg, opts) { return self.sendMessage(msg, opts ?? {}) },
       sendUserMessage(content, opts) { return self.sendUserMessage(content, opts ?? {}) },
       appendEntry(customType, data) { self.entries.push({ type: 'custom', customType, data }) },
@@ -194,6 +199,19 @@ class FakePi {
     const last = `${this.loads}.`
     return this.handlers.filter(h => h.copy.startsWith(last))
   }
+  /** The last load's commands by the names Pi 1.9.0 invokes them by. */
+  invocations() {
+    const last = `${this.loads}.`
+    const live = this.commands.filter(c => c.copy.startsWith(last))
+    const counts = new Map()
+    for (const c of live) counts.set(c.name, (counts.get(c.name) ?? 0) + 1)
+    const seen = new Map()
+    return live.map(c => {
+      const n = (seen.get(c.name) ?? 0) + 1
+      seen.set(c.name, n)
+      return { name: counts.get(c.name) > 1 ? `${c.name}:${n}` : c.name, opts: c.opts }
+    })
+  }
   async emit(event, payload, ctx) {
     const out = []
     const c = ctx ?? this.ctx()
@@ -211,7 +229,7 @@ class FakePi {
   async replace(reason) {
     await this.emit('session_shutdown', { reason })
     this.handlers = []
-    this.commands = new Map()
+    this.commands = []
     if (reason !== 'reload') this.newSessionState()
     await this.load()
     await this.emit('session_start', { reason })
@@ -236,8 +254,8 @@ class FakePi {
   sendUserMessage(content, opts) {
     if (opts.expandPromptTemplates && content.startsWith('/')) {
       const name = content.slice(1).split(' ')[0]
-      const cmd = this.commands.get(name)
-      if (cmd) return (async () => { await cmd.handler('', this.commandCtx()) })()
+      const cmd = this.invocations().find(c => c.name === name)
+      if (cmd) return (async () => { await cmd.opts.handler('', this.commandCtx()) })()
     }
     if (this.streaming && !opts.deliverAs) throw new Error('Agent is already processing')
     const run = this.prompt(content, 'extension')
@@ -387,7 +405,7 @@ try {
 }
 const handlers = [...new Set(pi.handlers.map(h => h.event))].sort()
 console.log(JSON.stringify({ result, error, trace: pi.trace, requests: pi.requests,
-  status: pi.status, notices: pi.notices, handlers, commands: [...pi.commands.keys()],
+  status: pi.status, notices: pi.notices, handlers, commands: pi.invocations().map(c => c.name),
   shutdowns: pi.shutdowns, compacts: pi.compacts, results: pi.results }))
 process.exit(0)
 """

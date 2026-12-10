@@ -7,7 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from moxi_usage import cli, context, harnesses, index, limits, mark, page, reports, stop, windows
+from moxi.config import check_text
+from moxi_usage import (accounts, cli, context, harnesses, index, limits, mark, page, reports,
+                        settings, stop, windows)
 from moxi_usage.connector import answer
 
 WEB = Path(__file__).parents[1] / "web" / "src" / "harnesses.ts"
@@ -15,7 +17,7 @@ WEB = Path(__file__).parents[1] / "web" / "src" / "harnesses.ts"
 
 def test_the_lists_name_the_harnesses_usage_has_readers_for():
     assert harnesses.SESSIONS == ("claude", "codex", "opencode", "muse", "grok",
-                                  "antigravity")
+                                  "antigravity", "pi")
     assert harnesses.LIMITS == ("claude", "codex", "grok")
 
 
@@ -32,6 +34,24 @@ def test_the_index_and_the_limit_windows_read_the_same_harnesses():
     harness whose limits it reads has a main limit."""
     assert tuple(index.RANKS) == harnesses.SESSIONS
     assert tuple(windows.MAIN_LIMIT) == harnesses.LIMITS
+
+
+def test_the_lanes_rank_in_the_list_order_and_every_archive_after_them():
+    assert list(index.RANKS.values()) == list(range(len(harnesses.SESSIONS)))
+    assert index.ARCHIVE_RANK == len(harnesses.SESSIONS) == 7
+
+
+def test_every_session_harness_has_an_account_home_and_a_display_name(tmp_path):
+    """A configured account's home gives each session harness's root, and the page's
+    status answer names each one."""
+    env = {"HOME": str(tmp_path)}
+    for name in harnesses.SESSIONS:
+        text = (f'[[usage_account]]\nid = "a"\nname = "A"\nharness = "{name}"\n'
+                f'home = {json.dumps(str(tmp_path / name))}\n')
+        (account,) = accounts.configured(check_text("usage", settings.schema(), text),
+                                         env=env)
+        assert account.harness == name
+    assert set(page.STATUS["harness_names"].items) == set(harnesses.SESSIONS)
 
 
 @pytest.mark.parametrize(("argv", "names"), [

@@ -10,12 +10,13 @@ import pytest
 from moxi_dev.testing import toml_string
 
 from conftest import write_config
-from moxi_sessions import pi
+from moxi_sessions import find, pi, readguard, source
+from moxi_sessions.find import Listed
 from moxi_sessions.shape import (Malformed, Marker, Message, Other, Request, ToolCall,
                                  ToolResult, UNKNOWN)
-from moxi_sessions.source import Header, Source, pi_header, pi_root
+from moxi_sessions.source import Header, Source, pi_header, pi_root, pi_session_dir
 from moxi_sessions.testing import PiSession, fork, pi_usage, research_pair
-from moxi_sessions.testing.pi import FORK_OWN_COST, PARENT_COST
+from moxi_sessions.testing.pi import FORK_OWN_COST, PARENT_COST, START
 
 
 def mapped(path, session_id=None):
@@ -525,6 +526,18 @@ def test_a_session_dir_in_pis_settings_wins_over_the_default(monkeypatch, tmp_pa
     assert pi_root(env) == Path("relative/kept")
 
 
+def test_pi_looks_for_an_id_in_its_session_dir_else_under_the_work_dirs_name(
+        monkeypatch, tmp_path):
+    os_rules(monkeypatch, windows=False)
+    agent = tmp_path / "agent"
+    env = {"HOME": "/home/you", "PI_CODING_AGENT_DIR": str(agent)}
+    assert pi_session_dir("/work/site", env) == agent / "sessions" / "--work-site--"
+    pi_settings(agent, json.dumps({"sessionDir": str(tmp_path / "from-settings")}))
+    assert pi_session_dir("/work/site", env) == tmp_path / "from-settings"
+    named = {**env, "PI_CODING_AGENT_SESSION_DIR": str(tmp_path / "from-env")}
+    assert pi_session_dir("/work/site", named) == tmp_path / "from-env"
+
+
 @pytest.mark.parametrize("text", [
     "{not json", "[1, 2]", '"a string"', json.dumps({"sessionDir": ""}),
     json.dumps({"sessionDir": 7}), json.dumps({"sessionDir": None}),
@@ -634,6 +647,68 @@ def test_a_shell_drive_path_or_url_is_placed_as_pi_does_on_windows(monkeypatch, 
     assert pi_root(env) == Path(placed)
 
 
+#: File URLs, each with the path Node gives for it, off Windows and on Windows, which is the
+#: path Pi 1.9.0 joins to its working directory (`normalizePath`): Node 22.22.2's
+#: `fileURLToPath` with `windows` off and on, Pi's own reader on Linux, and Pi's own reader
+#: on Windows under Node 26.13.0 gave these. None where Node refuses the URL. turns' tests
+#: hold the same table for its own copy of the reader.
+PI_FILE_URLS = [
+    ("file:///w/proj/a", "/w/proj/a", None),
+    ("file://localhost/w/proj/a", "/w/proj/a", None),
+    ("file:///w/a%20b", "/w/a b", None),
+    ("file:///w/proj/..\\x", "/w/x", None),
+    ("file:///w/proj/.\t./x", "/w/x", None),
+    ("file:///w/proj/.\n./x", "/w/x", None),
+    ("file:///w/proj/.\r./x", "/w/x", None),
+    ("file:///w/proj/x \x01 ", "/w/proj/x", None),
+    ("file:///w/proj/..%5cx", "/w/proj/..\\x", None),
+    ("file:///w/proj/a%2Fb", None, None),
+    ("file:///w/proj/a%2fb", None, None),
+    ("file:///w/proj/%2e%2E/x", "/w/x", None),
+    ("file:///w/proj/.%2e/x", "/w/x", None),
+    ("file:///w/proj/%2e/x", "/w/proj/x", None),
+    ("file:///w/proj/..", "/w/", None),
+    ("file:///w/proj/a?b/../../x", "/w/proj/a", None),
+    ("file:///w/proj/a#/../x", "/w/proj/a", None),
+    ("file:///w/%zz", None, None),
+    ("file:///w/%ff", None, None),
+    ("file:///w/%C3%A9", "/w/\xe9", None),
+    ("file://host/w", None, "\\\\host\\w"),
+    ("file://LOCALHOST/w", "/w", None),
+    ("file://%6cocalhost/w", "/w", None),
+    ("file://\uff4cocalhost/w", "/w", None),
+    ("file://local\xadhost/w", "/w", None),
+    ("file://loc\talhost/w", "/w", None),
+    ("file://localhost:80/w", None, None),
+    ("file://user@localhost/w", None, None),
+    ("file:////w/proj", "//w/proj", None),
+    ("file://\\\\w/proj", "//w/proj", None),
+    ("file:///C:/work/a%20b.py", "/C:/work/a b.py", "C:\\work\\a b.py"),
+    ("file://C:/x/../y", "/C:/y", "C:\\y"),
+    ("file://C|/x", "/C:/x", "C:\\x"),
+    ("file:///C|/x", "/C:/x", "C:\\x"),
+    ("file:///C:/../../x", "/C:/x", "C:\\x"),
+    ("file:///C:", "/C:", "C:"),
+    ("file://c:\\w\\x", "/c:/w/x", "c:\\w\\x"),
+    ("file:///c:\\w\\..\\..\\x", "/c:/x", "c:\\x"),
+    ("file://C:\\w\\..\\x", "/C:/x", "C:\\x"),
+    ("file://server/share/a", None, "\\\\server\\share\\a"),
+    ("file://server/C:/x", None, "\\\\server\\C:\\x"),
+    ("file://host/C|/x", None, "\\\\host\\C:\\x"),
+    ("file:///work/a", "/work/a", None),
+    ("file:///C:/a%5cb", "/C:/a\\b", None),
+    ("file:///C:/w/.\t./x", "/C:/x", "C:\\x"),
+    ("file://localhost/C:/w", "/C:/w", "C:\\w"),
+]
+
+
+@pytest.mark.parametrize("url, posix, windows", PI_FILE_URLS)
+def test_a_file_url_is_read_as_node_reads_it(url, posix, windows):
+    rest = url[len("file://"):]
+    assert source._pi_file_path(rest, windows=False) == posix
+    assert source._pi_file_path(rest, windows=True) == windows
+
+
 def test_the_readers_names_hold_no_root_helper():
     assert not hasattr(pi, "home_placed")
     assert "home_placed" not in pi.__all__
@@ -686,3 +761,83 @@ def test_an_unreadable_head_names_the_harness_and_ids_alone(tmp_path, first_line
     out = header.as_dict()
     assert json.loads(json.dumps(out)) == out
     assert {"cwd", "started", "version"} <= set(out["unknown"])
+
+
+# --- the listing ------------------------------------------------------------------------------
+
+def flat(session: PiSession) -> PiSession:
+    """`session` kept flat in its root, as Pi keeps it under a set session folder."""
+    session.path = session.root / session.path.name
+    return session
+
+
+def listed(root) -> dict[str, Listed]:
+    listing = find.sources(pi.PI, root=root)
+    assert listing.ok and not listing.unreadable
+    return {entry.source.session_id: entry for entry in listing}
+
+
+def test_the_listing_reads_both_layouts_alike(tmp_path):
+    root = tmp_path / "sessions"
+    foldered = PiSession(root, session_id="foldered1").write()
+    flat_file = flat(PiSession(root, session_id="flat1", start=START + 60)).write()
+    drive = PiSession(root, session_id="drive1", cwd="C:\\work").write()
+    entries = listed(root)
+    assert set(entries) == {"foldered1", "flat1", "drive1"}
+    assert entries["foldered1"].rel_path == f"--home-you-work--/{foldered.name}"
+    assert entries["flat1"].rel_path == flat_file.name
+    assert entries["drive1"].rel_path == f"--C--work--/{drive.name}"
+    assert all(entry.kind == "main" and entry.source.harness == "pi"
+               for entry in entries.values())
+    assert entries["drive1"].header.cwd == "C:\\work"
+    assert entries["flat1"].header.cwd == "/home/you/work"
+
+
+def test_the_listing_leaves_out_a_name_that_is_not_pis(tmp_path):
+    root = tmp_path / "sessions"
+    session = PiSession(root, session_id="kept1").write()
+    name = session.name
+    (root / "notes.jsonl").write_text("{}\n", encoding="utf-8")
+    (root / "kept1.jsonl").write_text("{}\n", encoding="utf-8")
+    (session.parent / name.replace(".jsonl", ".json")).write_text("{}\n", encoding="utf-8")
+    (root / name.replace("kept1", "dir1")).mkdir()
+    (root / "other").mkdir()
+    (root / "other" / name.replace("kept1", "elsewhere1")).write_text(
+        session.read_text(encoding="utf-8"), encoding="utf-8")
+    assert set(listed(root)) == {"kept1"}
+
+
+def test_the_listing_names_a_fork_and_its_parent(tmp_path):
+    parent, child = research_pair(tmp_path)
+    entries = listed(tmp_path)
+    assert set(entries) == {"parent1", "fork1"}
+    assert entries["parent1"].header.parent is None
+    assert entries["fork1"].header.parent == "parent1"
+    assert entries["fork1"].header.extra["parent_session"] == str(parent.path)
+    assert entries["fork1"].source.path == str(child.path)
+
+
+def test_find_finds_a_session_in_either_layout(tmp_path):
+    root = tmp_path / "sessions"
+    foldered = PiSession(root, session_id="foldered1").write()
+    flat_file = flat(PiSession(root, session_id="flat1")).write()
+    for session_id, path in (("foldered1", foldered), ("flat1", flat_file)):
+        found = find.find(pi.PI, session_id, root=root)
+        assert found.found
+        assert [hit.source for hit in found.hits] == [Source(pi.PI, str(path), session_id)]
+
+
+def test_find_misses_a_name_that_only_partly_matches(tmp_path):
+    root = tmp_path / "sessions"
+    PiSession(root, session_id="abc_wanted1").write()
+    flat(PiSession(root, session_id="x-wanted1")).write()
+    found = find.find(pi.PI, "wanted1", root=root)
+    assert [probe.outcome for probe in found.probes] == ["miss"]
+
+
+def test_the_guard_knows_pis_root(tmp_path):
+    named = tmp_path / "pi-sessions"
+    roots = readguard.transcript_roots({"HOME": str(tmp_path),
+                                        "USERPROFILE": str(tmp_path),
+                                        "PI_CODING_AGENT_SESSION_DIR": str(named)})
+    assert ("pi", str(named)) in roots

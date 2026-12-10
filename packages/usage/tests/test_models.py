@@ -414,3 +414,42 @@ def test_a_request_provider_still_comes_before_the_xai_and_meta_prefixes():
     }))
     assert step(table.lookup("grok-z-1")) == (3, "xai/grok-z-1")
     assert step(table.lookup("grok-z-1", provider="kyma")) == (3, "kyma/grok-z-1")
+
+
+# --- Pi's models ----------------------------------------------------------------------
+
+def pi_request_rows(tmp_path, *calls):
+    """The request rows sessions' Pi reader gives for one assistant message per
+    `(provider, model, api)`."""
+    from moxi_sessions import api as sessions
+    from moxi_usage import store
+
+    session = sessions.testing.PiSession(tmp_path)
+    for provider, model, request_api in calls:
+        session.user("Go.")
+        session.assistant("Done.", provider=provider, model=model, api=request_api)
+    path = str(session.write())
+    source = sessions.Source("pi", path, session.session_id)
+    return [store.request_row(record, lane="pi", path=path)
+            for record in sessions.records(source, kinds={"request"})]
+
+
+def test_a_pi_model_is_kept_as_its_provider_and_id_and_priced_by_them(tmp_path):
+    rows = pi_request_rows(tmp_path, ("anthropic", "claude-a-1", "anthropic-messages"),
+                           ("azure", "gpt-c", "azure-openai-responses"),
+                           ("openrouter", "gpt-c", "openai-completions"))
+    assert [(row.provider, row.model) for row in rows] == [
+        ("anthropic", "claude-a-1"), ("azure", "gpt-c"), ("openrouter", "gpt-c")]
+    table = models.Table(base())
+    found = [table.lookup(row.model, provider=row.provider) for row in rows]
+    assert [step(facts) for facts in found] == [(2, "claude-a-1"), (3, "azure/gpt-c"),
+                                               (7, None)]
+    assert found[0].priced and found[1].priced and not found[2].priced
+
+
+def test_the_research_pairs_pi_model_is_priced_by_the_shipped_table(tmp_path):
+    [row] = pi_request_rows(tmp_path, ("anthropic", "claude-haiku-5-5",
+                                       "anthropic-messages"))
+    facts = api.model_facts(row.model, provider=row.provider)
+    assert facts.priced and step(facts) == (2, "claude-haiku-5-5")
+    assert facts.provider == "anthropic"
