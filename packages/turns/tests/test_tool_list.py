@@ -236,7 +236,7 @@ GUARD = {g.name: g for g in GUARDS}["tool-list"]
 
 def test_the_guard_covers_every_call_fails_closed_and_runs_by_the_stamp():
     assert GUARD.problems() == []
-    assert GUARD.calls == {"claude": ("*",)} and GUARD.who == guards.WHO[0]
+    assert GUARD.calls == {"claude": ("*",), "pi": ("*",)} and GUARD.who == guards.WHO[0]
     assert (GUARD.judge, GUARD.on_error, GUARD.sessions, GUARD.switch) == (
         "moxi_turns.tool_list:judge", "deny", "moxi_turns.tool_list:stamped", None)
 

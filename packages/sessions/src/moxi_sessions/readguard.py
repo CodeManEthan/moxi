@@ -212,7 +212,9 @@ def decide(call, *, roots: Iterable[tuple] | None = None,
                         if isinstance(croot, str) and _isabs(croot))
     if not known and not kept and not cowork_kept:
         return None
-    for what, path, reaches_below in _named(harness, tool, tool_input, cwd, home):
+    pi_home = _pi_home(env) if harness == "pi" else None
+    for what, path, reaches_below in _named(harness, tool, tool_input, cwd, home,
+                                            pi_home=pi_home):
         hit = _under_written(path, kept)
         if hit is None and cowork_kept:
             hit = _under_cowork(path, cowork_kept, reaches_below=reaches_below)
@@ -224,14 +226,16 @@ def decide(call, *, roots: Iterable[tuple] | None = None,
 
 
 def _named(harness: str, tool: str, tool_input: Mapping, cwd: str | None,
-           home: str | None) -> Iterator[tuple[str, str, bool]]:
+           home: str | None, *, pi_home: str | None = None
+           ) -> Iterator[tuple[str, str, bool]]:
     """What the call names, as `(what it is, absolute path, reaches_below)` triples.
     `Read` and Pi's `read` reach only the file they name (`reaches_below=False`); `Grep`,
     `Glob`, Pi's `grep`, `find` and `ls`, and shell words reach what they name and
     everything below it (`reaches_below=True`). Pi's tools are told from Claude Code's by
-    the call's harness."""
+    the call's harness, and a Pi path tool's `~` is placed in `pi_home`, Pi's own home
+    (`_pi_home`)."""
     if harness == "pi":
-        yield from _pi_named(tool, tool_input, cwd, home)
+        yield from _pi_named(tool, tool_input, cwd, home, pi_home)
     elif tool == "Read":
         path = _path(tool_input.get("file_path"), cwd, home)
         if path is not None:
@@ -275,12 +279,21 @@ def _pi_tool_path(value: str) -> str | None:
     return _pi_normalized(value, windows=_WINDOWS)
 
 
-def _pi_named(tool: str, tool_input: Mapping, cwd: str | None,
-              home: str | None) -> Iterator[tuple[str, str, bool]]:
+def _pi_home(env: Mapping[str, str]) -> str | None:
+    """The home a Pi path tool places a leading `~` in, as Pi's Node does: `USERPROFILE`
+    on Windows, else `HOME`, from `env`, else this account's home (`source._os_home`)."""
+    from .source import _os_home
+
+    return _absolute(_os_home(env))
+
+
+def _pi_named(tool: str, tool_input: Mapping, cwd: str | None, home: str | None,
+              pi_home: str | None) -> Iterator[tuple[str, str, bool]]:
     """What a Pi call names: `read` its `path`; `grep`, `find` and `ls` their `path`, or
     the working directory when they name none (a `find`'s `pattern` is not joined), each
-    path read as Pi reads it (`_pi_tool_path`); `bash` its `command` read as `sh`,
-    `powershell` its `command` read as PowerShell."""
+    path read as Pi reads it (`_pi_tool_path`), its `~` placed in `pi_home`; `bash` its
+    `command` read as `sh`, `powershell` its `command` read as PowerShell, each `~` in
+    them placed in `home`, the guard's shared home, since a shell expands its own."""
     if tool in _PI_SAYS:
         given = tool_input.get("path")
         if isinstance(given, str) and given:
@@ -288,9 +301,9 @@ def _pi_named(tool: str, tool_input: Mapping, cwd: str | None,
             if given is None:
                 return
         if tool == "read":
-            path = _path(given, cwd, home)
+            path = _path(given, cwd, pi_home)
         else:
-            path = _path(given, cwd, home) if given else cwd
+            path = _path(given, cwd, pi_home) if given else cwd
         if path is not None:
             yield _PI_SAYS[tool], path, tool != "read"
     elif tool == "bash":
