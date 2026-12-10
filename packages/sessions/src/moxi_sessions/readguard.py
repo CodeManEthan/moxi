@@ -10,8 +10,15 @@ the call run) or turns' `Deny(reason)`, whose reason names `moxi sessions read <
 - Claude Code's `Read` by its `file_path`; `Grep` by its `path`, or the call's working
   directory when it names none; `Glob` by its `pattern` joined to its `path` (or the
   working directory), up to the pattern's first wildcard.
-- A shell command (Claude Code's `Bash`, and Codex's shell tool, which Codex's hooks also
-  name `Bash`): each simple command, as turns' shell reader (`read_shell`) reads it, is
+- Pi's `read` by its `path`; `grep`, `find` and `ls` by their `path`, or the call's
+  working directory when they name none (a `find`'s `pattern` is not joined). Pi's tool
+  names are lower case and Claude Code's capitalised; each harness's tools are judged by
+  the call's harness, so a `Read` under Pi, or a `read` under Claude Code, is not judged.
+  A call a script of Pi's codemode tool makes is judged as a call of its own; the
+  codemode call itself is not judged.
+- A shell command (Claude Code's `Bash`, Codex's shell tool, which Codex's hooks also
+  name `Bash`, and Pi's `bash`, read as `sh`, and `powershell`, read in turns'
+  PowerShell dialect): each simple command, as turns' shell reader (`read_shell`) reads it, is
   judged on its own, and so are the commands of each substitution in it, a `$(...)` in
   double quotes included; one is refused when one of its words, or the file one of its
   redirects names, is such a path. A word is read as a path when it starts with `/`, `~`, `$HOME`
@@ -45,8 +52,8 @@ transcript root too, compared by its path text alone: judging a call opens and s
 Desktop folder. Under a Cowork root, a session folder's `audit.jsonl` and its
 `.claude/projects` (and anything below it) are refused for every tool. The root, a path
 under it of fewer than `MAX_DEPTH` segments with no session folder among them, a session
-folder and its `.claude` are refused for `Grep`, `Glob` and shell words, which reach below
-them, and pass for `Read`. Everything else under it passes, `outputs`, `uploads` and a
+folder and its `.claude` are refused for `Grep`, `Glob`, Pi's `grep`, `find` and `ls`, and
+shell words, which reach below them, and pass for `Read` and Pi's `read`. Everything else under it passes, `outputs`, `uploads` and a
 session's `.json` file among them. Only a root whose path starts with `/` is kept.
 
 A refusal names `--harness <h>` in its `moxi sessions` commands for every harness but
@@ -87,7 +94,8 @@ NAME = "transcript-read"
 GUARD_ID = f"sessions.{NAME}"
 SWITCH = "guard.transcript_read"
 #: The tools it covers, per harness.
-CALLS = {"claude": ("Read", "Grep", "Glob", "Bash"), "codex": ("Bash",)}
+CALLS = {"claude": ("Read", "Grep", "Glob", "Bash"), "codex": ("Bash",),
+         "pi": ("read", "grep", "find", "ls", "bash", "powershell")}
 #: The logger a problem goes to.
 LOGGER = "moxi.sessions"
 #: The key naming the verbs of this environment's `moxi` that pass whatever paths they
@@ -202,7 +210,7 @@ def decide(call, *, roots: Iterable[tuple] | None = None,
                         if isinstance(croot, str) and _isabs(croot))
     if not known and not kept and not cowork_kept:
         return None
-    for what, path, reaches_below in _named(tool, tool_input, cwd, home):
+    for what, path, reaches_below in _named(harness, tool, tool_input, cwd, home):
         hit = _under_written(path, kept)
         if hit is None and cowork_kept:
             hit = _under_cowork(path, cowork_kept, reaches_below=reaches_below)
@@ -213,12 +221,16 @@ def decide(call, *, roots: Iterable[tuple] | None = None,
     return None
 
 
-def _named(tool: str, tool_input: Mapping, cwd: str | None,
+def _named(harness: str, tool: str, tool_input: Mapping, cwd: str | None,
            home: str | None) -> Iterator[tuple[str, str, bool]]:
     """What the call names, as `(what it is, absolute path, reaches_below)` triples.
-    `Read` reaches only the file it names (`reaches_below=False`); `Grep`, `Glob` and
-    shell words reach what they name and everything below it (`reaches_below=True`)."""
-    if tool == "Read":
+    `Read` and Pi's `read` reach only the file they name (`reaches_below=False`); `Grep`,
+    `Glob`, Pi's `grep`, `find` and `ls`, and shell words reach what they name and
+    everything below it (`reaches_below=True`). Pi's tools are told from Claude Code's by
+    the call's harness."""
+    if harness == "pi":
+        yield from _pi_named(tool, tool_input, cwd, home)
+    elif tool == "Read":
         path = _path(tool_input.get("file_path"), cwd, home)
         if path is not None:
             yield "this Read names", path, False
@@ -238,17 +250,49 @@ def _named(tool: str, tool_input: Mapping, cwd: str | None,
         if path is not None:
             yield "this Glob searches", path, True
     elif tool == "Bash":
-        for words in commands(tool_input.get("command")):
-            if escaped(words, home):
-                continue
-            named = (_past_assignments(words) or words)[0]
-            for word in words:
-                for value in _values(word):
-                    if not _pathlike(value):
-                        continue
-                    path = _path(value, cwd, home)
-                    if path is not None:
-                        yield f"the shell command `{named}` names", path, True
+        yield from _shell_named(tool_input.get("command"), "sh", cwd, home)
+
+
+#: What a refusal calls each of Pi's path tools' call.
+_PI_SAYS = {"read": "this read names", "grep": "this grep searches",
+            "find": "this find searches", "ls": "this ls lists"}
+
+
+def _pi_named(tool: str, tool_input: Mapping, cwd: str | None,
+              home: str | None) -> Iterator[tuple[str, str, bool]]:
+    """What a Pi call names: `read` its `path`; `grep`, `find` and `ls` their `path`, or
+    the working directory when they name none (a `find`'s `pattern` is not joined);
+    `bash` its `command` read as `sh`, `powershell` its `command` read as PowerShell."""
+    if tool == "read":
+        path = _path(tool_input.get("path"), cwd, home)
+        if path is not None:
+            yield _PI_SAYS[tool], path, False
+    elif tool in ("grep", "find", "ls"):
+        given = tool_input.get("path")
+        path = _path(given, cwd, home) if given else cwd
+        if path is not None:
+            yield _PI_SAYS[tool], path, True
+    elif tool == "bash":
+        yield from _shell_named(tool_input.get("command"), "sh", cwd, home)
+    elif tool == "powershell":
+        yield from _shell_named(tool_input.get("command"), "powershell", cwd, home)
+
+
+def _shell_named(text: object, dialect: str, cwd: str | None,
+                 home: str | None) -> Iterator[tuple[str, str, bool]]:
+    """The paths a shell call's words name, each simple command judged on its own and an
+    escaped one passed (`escaped`)."""
+    for words in commands(text, dialect):
+        if escaped(words, home):
+            continue
+        named = (_past_assignments(words) or words)[0]
+        for word in words:
+            for value in _values(word):
+                if not _pathlike(value):
+                    continue
+                path = _path(value, cwd, home)
+                if path is not None:
+                    yield f"the shell command `{named}` names", path, True
 
 
 # --- the roots --------------------------------------------------------------------------
