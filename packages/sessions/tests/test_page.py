@@ -26,7 +26,7 @@ import pytest
 
 from moxi import modules
 from moxi_sessions import page, pagehandlers
-from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb
+from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb, research_pair
 from moxi_sessions.testing.claude import usage
 
 from conftest import write_config
@@ -114,6 +114,15 @@ def listing(harness: str, session: str) -> dict:
 
 
 # -- the roots, as the page server's environment names them ----------------------------------
+
+def test_a_pi_forks_window_names_its_parent_session(tmp_path, monkeypatch):
+    monkeypatch.delenv("PI_CODING_AGENT_DIR", raising=False)
+    monkeypatch.setenv("PI_CODING_AGENT_SESSION_DIR", str(tmp_path / "pi"))
+    research_pair(tmp_path / "pi")
+    body = window("pi", "fork1", "&turns=5")
+    (marker,) = [row for row in body["records"] if row.get("marker") == "fork"]
+    assert marker["parent"] == "parent1"
+    assert "parent_session" not in marker
 
 @pytest.fixture
 def roots(tmp_path, monkeypatch) -> dict[str, Path]:

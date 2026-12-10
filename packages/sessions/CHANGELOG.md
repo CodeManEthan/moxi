@@ -8,6 +8,29 @@
   root is refused even when `HOME` names another folder. Claude Code's and Codex's calls,
   and Pi's `bash` and `powershell` commands, keep the guard's shared home. Pi's row is
   declared now that turns' guard table lists Pi.
+- Both connector tools' descriptions name every harness sessions reads, Muse Code and
+  Antigravity with the rest, and the README's `list_sessions` harness choices list all
+  seven.
+- A Pi session filed outside the folder Pi looks in for an id, such as one found only
+  under `pi.root`, resumes by its file, `pi --session <file>`, as Pi's own resume line
+  gives it; `pi --session <id>` alone answered that no session was found.
+- The connector's `read_session` shows a Pi message's file bodies (`pi @file`) as one
+  `file` line each and a skill's body (`/skill:`) as one `skill` line, each with its size;
+  only what the person typed after them shows.
+- The sessions page shows a Pi session's resume command, `pi --session <id>`, run in the
+  session's folder. A Pi session whose header names no working directory shows none.
+- The connector's `read_session` reads Pi sessions under its usual rules: what a person
+  typed and the model's text show, the model's thinking only with `thoughts`, a tool call
+  as its one-line summary, a tool result as its size and whether it failed, and an
+  extension's or a system message as one `harness` line and its size. A Pi bash execution
+  is one `command output` line and its size, the command and its output both unshown. A
+  fork's read makes no row for its marker. Both connector tools name Pi in their
+  descriptions.
+- `moxi sessions read` shows a Pi fork's marker as `Forked from <parent>`, or `Forked`
+  when the header names no Pi session file, and the row carries `parent`, the parent's
+  session id. The page's record shape holds `parent` too.
+- The README tells how Pi's sessions are listed, read, resumed and shown in the connector.
+
 - Pi is one of the harnesses sessions reads. `find`, `list`, `read` and `root` take
   `--harness pi` where they take a harness, and the doctor rows, the page, the connector's
   harness choices and the catalog name Pi. Pi's root is the first live root `root()` and

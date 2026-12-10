@@ -683,6 +683,21 @@ def pi_root(env: Mapping[str, str] | None = None) -> Path:
     return agent_dir / "sessions"
 
 
+def pi_session_dir(work_dir: str, env: Mapping[str, str] | None = None) -> Path:
+    """The folder Pi itself looks in for the id `pi --session` is given when it runs in
+    `work_dir`: the session folder `PI_CODING_AGENT_SESSION_DIR` or Pi's own `sessionDir`
+    setting names, else `<agent folder>/sessions/--<work_dir>--`, placed as `pi_root`
+    places them, over `env` (this process's environment with None). Sessions' own
+    `pi.root` is not read: Pi doesn't look there. Never raises."""
+    env = os.environ if env is None else env
+    found = pi_root(env)
+    agent_dir = harness_table.own_dir(pi.PI, env)
+    assert agent_dir is not None  # the core's row ships a default folder
+    if env.get("PI_CODING_AGENT_SESSION_DIR") or _pi_settings_dir(agent_dir) is not None:
+        return found
+    return found / pi.cwd_dir_name(work_dir)
+
+
 def root(harness: str, env: Mapping[str, str] | None = None) -> Path:
     """The harness's root (see `claude.projects_root`, `codex_root`, `opencode_root`,
     `pi_root`)."""
@@ -891,7 +906,7 @@ __all__ = ["HEAD_LINES", "HEAD_BYTES", "Source", "Header", "unpack", "sidecar_la
            "file_header", "claude_header", "claude_head_name", "claude_named_head",
            "codex_header", "codex_head", "opencode_header",
            "codex_root", "opencode_root", "muse_root", "grok_root", "antigravity_root",
-           "pi_root", "grok_header", "pi_header", "simple_header",
+           "pi_root", "pi_session_dir", "grok_header", "pi_header", "simple_header",
            "root",
            "root_origin", "RootOrigin", "ROOT_KEYS", "FILE_HEADERS",
            "LIVE", "COWORK", "CLOUD", "UPLOADED", "ARCHIVE", "HELD_IN",
