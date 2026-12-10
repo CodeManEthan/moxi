@@ -1585,12 +1585,14 @@ files of one package are carried, and the check tests that package. The merges a
 git's own, on `<batch branch>-carry`; in a repo with `generated_files`, a merge whose
 every conflict is a generated file is rebuilt as the candidate's build rebuilds it, and
 any other conflict, a failed rebuild or a hook that refuses a merge ends the carry.
-The check of the merge starts as the last step of the pass that carries and runs in the
+The check of the merge starts at the carry's own step, and the rest of that pass is short
+as below, so nothing it builds stands on the head the carry is about to move. It runs in the
 background, in a thread of the lander, in a worktree of its own (`.queue-carry` beside
 the lander's, reset at the merge with nothing git doesn't ignore); a `carry check` run
 records its start. Each later pass reads its end first: a passed carry lands there, a
 refused one or a machine's end is recorded as below, and a target that moved off the
-head it carries onto, or a member gone, ends the check, which records no result, and
+head it carries onto, or a member gone, ends the check, which records its end (`carry
+check ended`) and no result, and
 the batch is carried again onto the new head with no CI run, or ends. While the check
 runs a pass is short: it reads CI, tells, reads the target with no push and takes a red
 batch's path as far as it needs no local run, build, push or ranking, a rerun, a failure
@@ -1598,10 +1600,13 @@ log and a ref's removal bounded by `ci.status_timeout_s` in place of 300 s (a fa
 log that runs out of it is read again at the next pass, not counted). It builds, merges,
 pushes, runs `ci.local`, retests, ranks and lands nothing, and takes no place of the
 check lock; the first pass after the check's end takes every step put off, in the usual
-order. A lander that ends while the check runs leaves the check's start with no end;
+order, up to the next carry's start if one starts, and the rest at the first pass that
+starts none. While carries follow one another (one for each batch already running, and
+again each time the target moves under a check), the lander builds no new batch. A lander that ends while the check runs leaves the check's start with no end;
 the next lander ends every process carrying its tag, says so once in `lander.log`,
-records nothing for it and carries the batch again; a process it can't end holds that
-batch's carry, said once, and no check starts until it has ended. The check holds a
+records its end (`carry check ended`), which counts nothing, and carries the batch again;
+a process it can't end holds that batch's carry, said once and named in that record, and
+no check starts until it has ended. The check holds a
 place first in the check line, waiting at most 15 minutes for one: it is the repo's
 `scoped` check with
 `{base}` the batch's base, for at most the check's `timeout_s`. When the merge's tree is
@@ -1841,8 +1846,10 @@ that landing did not go to. The notice timer retries one comms couldn't take. Wi
 runs, a pause and its reason, each running batch and its CI reading (a run still
 running is named; a stacked batch says `on` and the lower batch's id; a batch whose
 carry's check runs says `carry check at` the merge `onto` the head, `running for` how
-long, and the check's `carry.log`; a batch carried and not yet landed says `carrying
-onto` the head), the stack's count against
+long, and the check's `carry.log`, or `started` how long `ago by a lander that has
+ended` when no lander runs; a batch whose carry a process of an ended check holds says
+`carry held` and its pid; a batch carried and not yet landed says `carrying onto` the
+head), the stack's count against
 `batches_at_once` when members wait at the cap, a `beside:` line when members wait
 because two hunts run (naming their first batches) or because a tree with no halving
 holds the place beside a hunt,

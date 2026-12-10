@@ -353,7 +353,10 @@ def test_a_beside_batch_the_hunt_landed_under_is_carried_or_rebuilt_and_no_hunt_
     assert queue().batch(first.id).why == batching.LANDED_WHY
     assert not queue().batch(beside.id).ended
     fake.words[str(second.candidate)] = ci.RED
-    now = run_until(lander_pass, now + STEP_S, lambda: queue().batch(second.id).ended)
+    # A pass that starts the beside batch's carry builds nothing after it, so the
+    # halves are built at the pass that lands the carry, on the head it made.
+    now = run_until(lander_pass, now + STEP_S, lambda: queue().batch(second.id).ended
+                    and len(running_in(parent)) == 2)
     assert queue().batch(second.id).why == batching.HALVED_WHY
     ended = queue().batch(beside.id)
     halves = running_in(parent)
@@ -362,18 +365,10 @@ def test_a_beside_batch_the_hunt_landed_under_is_carried_or_rebuilt_and_no_hunt_
     assert not any(one.why == batching.MOVED_WHY or any(
         run.get("kind") == batching.CARRY for run in one.runs) for one in hunt)
     if carried:
-        # The beside batch's carry starts its check as the pass's last step, after the
-        # halves were built, so they stand on the head it was carried onto; the next
-        # pass lands it first.
-        built_on = repo.rev("main")
-        assert not ended.ended
-        lander_pass(now)
-        ended = queue().batch(beside.id)
         assert ended.why == batching.LANDED_WHY and state_of(fifth) == queue_file.LANDED
         (carry,) = [run for run in ended.runs if run.get("kind") == batching.CARRY]
         assert carry["carried"] is True and carry["check"]["kind"] == "scoped"
-        assert carry["onto"] == built_on
-        assert {one.main for one in halves} == {built_on}
+        assert {one.main for one in halves} == {repo.rev("main")}
     else:
         assert ended.why == batching.MOVED_WHY
         lander_pass(now)

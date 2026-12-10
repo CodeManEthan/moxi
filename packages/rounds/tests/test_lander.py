@@ -237,6 +237,39 @@ def test_the_queue_names_a_carrys_check_in_flight_and_then_the_carry_that_passed
     assert not any("carry check at" in line for line in said)
 
 
+def test_the_queue_says_no_carrys_check_runs_once_its_end_or_its_landers_is_known():
+    head, merge = "h" * 40, "k" * 40
+    batch = {"event": queue_file.BATCH, "state": queue_file.BUILT, "id": "hhh-1", "n": 1,
+             "main": "b" * 40, "branch": "queue-hhh-1", "candidate": "c" * 40,
+             "members": [{"round": ROUND, "stage": "B1", "tip": "t" * 40}]}
+    check = {"event": queue_file.RUN, "batch": "hhh-1", "kind": "carry check",
+             "at": "2026-12-10T05:00:00Z", "onto": head, "commit": merge,
+             "base": "b" * 40, "check_kind": "scoped", "argv": ["check"],
+             "place": "/q/.queue-carry", "tag": "rounds-check-1"}
+    ended = {"event": queue_file.RUN, "batch": "hhh-1", "kind": "carry check ended",
+             "onto": head, "commit": merge, "tag": "rounds-check-1",
+             "why": "the lander that started it ended"}
+    now_s = calendar.timegm((2026, 12, 10, 5, 14, 30, 0, 0, 0))
+    log = queue_file.queue_dir(REPO) / "carry.log"
+
+    def line(records, *, lander_runs: bool = True) -> str:
+        said = queue_view.lines(queue_file.fold(REPO, [batch, *records]),
+                                lander_runs=lander_runs, now_s=now_s)
+        (found,) = [one for one in said if one.startswith("batch hhh-1 ")]
+        return found
+
+    assert line([check], lander_runs=False) == (
+        f"batch hhh-1 on {'b' * 12}: 1 member(s), CI not read yet, carry check at "
+        f"{merge[:12]} onto {head[:12]} started 14m ago by a lander that has ended "
+        f"({log})")
+    assert "running" not in line([check, ended])
+    assert "carry" not in line([check, ended])
+    assert line([check, {**ended, "left": [4321]}]).endswith(
+        f", carry held: pid 4321 of the check at {merge[:12]} still runs")
+    assert "running for 14m" in line([check, {**ended, "left": [4321]}, {
+        **check, "tag": "rounds-check-2"}])
+
+
 def test_queue_without_a_repo_shows_every_queue_project(repo, configure, capsys):
     assert main(["queue"]) == 0
     assert "queue of proj-a" in capsys.readouterr().out

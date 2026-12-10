@@ -281,7 +281,6 @@ def fake():
         started.wait(FakeCi.GATE_S)
     batching._CARRYING.clear()
     batching._KNOWN_TAGS.clear()
-    batching._HELD_TAGS.clear()
 
 
 @pytest.fixture
@@ -1380,8 +1379,7 @@ def test_a_new_failure_splits_the_batch_and_the_earlier_green_half_lands_first(
     through(fake, lander_pass, batching.ABSENT_S)
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
     # The second half's change meets the first's on no path, so it is carried onto the
-    # first's landing: its check starts as that pass's last step and the next pass lands
-    # it.
+    # first's landing: its check starts at its carry's step and the next pass lands it.
     assert queue().member(OTHER, "B1").state == queue_file.LANDED
     assert queue().batch(second.id).why == batching.LANDED_WHY
     (carried,) = [one for one in queue().batch(second.id).runs
@@ -2203,8 +2201,13 @@ def test_a_second_hunts_green_half_waits_for_the_first_hunt_which_never_waits_fo
         now += STEP_S
         lander_pass(now)
     assert queue().batch(second.id).why == batching.HALVED_WHY
-    assert len([one for one in queue().running_batches()
-                if one.source and one.source[0] == second.id]) == 2
+    # The green half's carry started its check in the pass that halved the hunt, so that
+    # pass built nothing; the next lands it and builds the halves on the head it made.
+    lander_pass(now + STEP_S)
+    assert queue().batch(beside_halves[0].id).why == batching.LANDED_WHY
+    halves = [one for one in queue().running_batches()
+              if one.source and one.source[0] == second.id]
+    assert len(halves) == 2 and {one.main for one in halves} == {repo.rev("main")}
 
 
 def test_a_beside_tree_ranked_unique_holds_the_beside_place_until_its_groups_end(

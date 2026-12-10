@@ -49,10 +49,10 @@ check runs (a crash, a kill, a restart), the thread ends with it. In a transient
 systemd ends the check's processes with the unit; started detached, they run on with no
 limit, holding their place in the machine's check line. The next lander's first pass
 finds the `carry check` with no end and no check of its own (`batching._Pass.sweep_carry`):
-it ends every process carrying the tag and says so once in `lander.log`, records
-nothing for the killed run, and the batch is carried again as if it had not been. A
-process it can't end holds that batch's carry, said once, and no check starts until it
-has ended.
+it ends every process carrying the tag and says so once in `lander.log`, records the
+killed run's end (`carry check ended`), which counts nothing, and the batch is carried
+again as if it had not been. A process it can't end holds that batch's carry, said once
+and named in that record, and no check starts until it has ended.
 """
 
 from __future__ import annotations
