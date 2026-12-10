@@ -282,8 +282,14 @@ def test_a_newer_version_or_no_header_is_unreadable(tmp_path):
     session.write()
     found, records = pi.conversation(session.path)
     assert found.unreadable == pi.NEWER_VERSION and records == []
-    header = mapped(session.path)[0]
-    assert isinstance(header, Malformed) and header.why == "bad_structure"
+    every = mapped(session.path)
+    assert [r.at["line"] for r in every] == [1, 2]
+    assert all(isinstance(r, Malformed) and r.why == "bad_structure" for r in every)
+    resumed = pi.Mapper(session_id=session.session_id, path=session.path)
+    [(number, offset, line)] = numbered_lines(session.path)[1:]
+    [entry] = resumed.feed(line, line=number, offset=offset)
+    assert isinstance(entry, Malformed) and entry.why == "bad_structure"
+    assert resumed.head.unreadable == pi.NEWER_VERSION
     assert pi.head(io.BytesIO(b'{"type":"message"}\n')).unreadable == pi.NO_HEADER
     assert pi.head(io.BytesIO(b"")).unreadable == pi.NO_HEADER
     assert pi.head(io.BytesIO(b"not json\n")).unreadable == pi.NO_HEADER

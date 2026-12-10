@@ -316,7 +316,9 @@ class Mapper:
 
     Line 1, the header, gives the head the rest is read against (which entries a fork
     carried). A read that starts past line 1 hands the head in as `head`, or the file's
-    `path`, from which the mapper reads it when its first line is past line 1. The fork
+    `path`, from which the mapper reads it when its first line is past line 1. In a file
+    whose head is a newer version than 3, every line is `bad_structure` malformed, the
+    header included, as `conversation` reads none of such a file. The fork
     marker stands before the first entry of the fork's own that follows a carried one in
     the same read, so a read that starts past the copy shows none; an entry without a
     readable time is neither carried nor the fork's own for the marker. A turn is keyed by
@@ -357,6 +359,8 @@ class Mapper:
             if found.unreadable is not None:
                 return [self._malformed(at, data, unterminated=unterminated, why=BAD_STRUCTURE)]
             return [Other(**self._common(entry, at, "session"), recognised=True)]
+        if self.head is not None and self.head.unreadable == NEWER_VERSION:
+            return [self._malformed(at, entry, unterminated=unterminated, why=BAD_STRUCTURE)]
         version = self.head.version if self.head is not None else SESSION_VERSION
         if isinstance(version, int) and version < 3:
             entry = migrated([entry], 2)[0]
