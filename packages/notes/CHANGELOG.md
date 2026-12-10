@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- On Windows two `handoff` calls at once no longer refuse one of them as `write-failed`
+  with "the chat-handoffs folder is outside the notes folder". While one call made the
+  identifier's folder, the other could read it back in the `\\?\` long form, which failed
+  a plain test that its spelling began with the notes root's. The folder now lies under
+  the root when it, or a folder above it, is the root by identity, as the read tools
+  decide it, so a long form, case or a short name never moves it outside; a folder that
+  leads outside through a link is still refused. The call log names which check refused
+  and the two spellings it compared.
 - On Windows `moxi notes home-paths` finds a link whose target is under the home folder
   again (rule L): it read the target in the `\\?\` long form Windows reads a link back
   with, so no link matched and each was left as it was with no word. A link's target is

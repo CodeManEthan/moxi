@@ -282,6 +282,29 @@ def test_browser_other_runs_ui_s_webkit_tests_on_two_workers_and_the_rest_one_pe
     assert "-n ${{ matrix.workers || 'auto' }}" in run[0]
 
 
+#: The step that points git's global config at a file in the job's temp folder. A
+#: self-hosted runner keeps its user's own global config from job to job, so a job that
+#: writes a global git setting runs this step first.
+JOB_GIT_CONFIG = ("      - shell: bash\n"
+                  '        run: echo "GIT_CONFIG_GLOBAL=$RUNNER_TEMP/gitconfig" >> "$GITHUB_ENV"')
+
+
+def test_a_step_writes_global_git_settings_only_into_its_job_s_own_file():
+    written = []
+    for path in sorted(WORKFLOWS.glob("*.y*ml")):
+        for key, block in jobs(path.name).items():
+            if "\n    steps:\n" not in block:
+                continue
+            listed = steps(block)
+            for position, step in enumerate(listed):
+                if re.search(r"\bgit config --global\b", step):
+                    written.append(f"{path.name} {key}")
+                    assert JOB_GIT_CONFIG in listed[:position], \
+                        f"{path.name}'s {key} job writes git's global config without " \
+                        "pointing GIT_CONFIG_GLOBAL into its temp folder first"
+    assert written
+
+
 def test_the_browser_install_retries_only_an_apt_failure():
     for name in ("ci.yml", "queue.yml"):
         browser = jobs(name)["browser"]

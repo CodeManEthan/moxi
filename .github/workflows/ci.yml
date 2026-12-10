@@ -258,7 +258,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-latest]
-        part: [moxi, cache]
+        part: [moxi, cache, comms]
     runs-on: ${{ matrix.os == 'macos-latest' && vars.MOXI_MAC_RUNNER == 'mac-1' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
     timeout-minutes: 60
     steps:
@@ -297,7 +297,10 @@ jobs:
     steps:
       # A checkout that converts line endings must leave the built files and the stamp's
       # inputs alone, so conversion is turned on before it, on every system, rather than
-      # left to the image's default.
+      # left to the image's default. Git's global config is a file in the job's temp
+      # folder, so the setting never reaches a self-hosted runner user's own.
+      - shell: bash
+        run: echo "GIT_CONFIG_GLOBAL=$RUNNER_TEMP/gitconfig" >> "$GITHUB_ENV"
       - run: git config --global core.autocrlf true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
@@ -502,6 +505,9 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
+      # Git's global config is a file in the job's temp folder, as in the web job.
+      - shell: bash
+        run: echo "GIT_CONFIG_GLOBAL=$RUNNER_TEMP/gitconfig" >> "$GITHUB_ENV"
       - run: git config --global core.autocrlf true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0

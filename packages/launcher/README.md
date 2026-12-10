@@ -701,6 +701,22 @@ reported or ended, at most SECONDS (300 by default), and prints one line per chi
 its state: `fired` (no launch yet), `running`, `reported` or `ended`. It exits 1 when the
 bound passed first.
 
+A child preset with `status = "parent-tools"` puts a status line on its parent's tool
+results: while the child's newest firing is open, each tool result of the parent's main
+loop carries one line for the child and one for each of its own children fired since,
+`<label> <tags>: <state>`. The label is `status_label` (a few plain words; the child's
+name when unset). The tags are the words of `status_tags` (a list of single words) that
+the head of the child's fire text holds as whole words, in the list's order; the head is
+the text up to its first colon, and the text is read from below the heading of the
+child's launch brief, so a child with no launch yet shows none. The state is `fired`,
+`running`, `reported`, `ended` or `fired again` (a later firing of a child already fired
+since, until it reports or ends). No text a model wrote reaches the line: only the
+preset's words and the state words are printed. The lines stop once the child's report is
+delivered or it has ended. A session none of whose children sets `status` is never
+asked for these lines, and costs nothing per tool call. A part preset fired as `part 1, ruling sessions: <the part>`
+with `status_label = "part 1"` and `status_tags = ["ruling", "design", "sessions"]`
+reads `part 1 ruling sessions: running`.
+
 Every fired child's first turn holds the text that fired it. A `brief` or `brief_file`
 brief gets it below, after a blank line and the line `The text that fired you:`; a
 `brief_from` builder's brief gets it there unless the builder quoted it word for word on

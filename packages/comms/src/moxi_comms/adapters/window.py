@@ -12,10 +12,17 @@ on still answers, was closed by the person, and the wrapper then stops, so the i
 goes offline. A window opens only on the current generation, once that generation is
 ready. Every wait has a deadline, and every give-up exits loudly with its reason.
 
-Everything here runs on the main thread. The kernel's parent-death signal follows the
-thread that spawned a child, so the thread that spawns windows is the one that lives as
-long as the wrapper; and with one thread both recording causes and sending signals,
-the cause is always recorded before the signal is sent.
+Everything here runs on the main thread, so with one thread both recording causes and
+sending signals, the cause is always recorded before the signal is sent. A window is
+started through the core's `moxi.proc.tie`: it and everything it starts end when the
+wrapper does, by any death, and once a window has ended its lifeline is closed, so
+nothing it left runs on.
+
+On Windows a console has no job control. The window is a plain child in the wrapper's
+console, tied the same way; the wrapper ignores Ctrl-C while it runs (the console sends
+it to both, and it is the window's), ends it by closing its lifeline once the cause is
+recorded, and when the console's window is closed records the cause "console closed"
+and closes the lifeline before the system ends the wrapper (`console_closed`).
 """
 
 from __future__ import annotations
@@ -29,11 +36,14 @@ import sys
 import threading
 import time
 
+from moxi import proc as moxi_proc
+
 from . import terminal
+from .opencode_server import release
 from .terminal import TERM_GRACE
-from .terminal import die_with_parent as _die_with_parent
 from .terminal import (ENTER_ALT_SCREEN, JOB_CONTROL_SIGNALS, LEAVE_ALT_SCREEN,
-                       RESTORE_SCREEN, SHOW_CURSOR, in_terminal_foreground, terminal_fd)
+                       RESTORE_SCREEN, SHOW_CURSOR, WINDOWS, in_terminal_foreground,
+                       terminal_fd)
 
 log = logging.getLogger("comms.window")
 
@@ -53,6 +63,11 @@ EXIT_GAVE_UP = 3
 CAUSE_LOST = "generation lost"
 CAUSE_SHUTDOWN = "shutdown"
 CAUSE_HANGUP = "hangup"
+CAUSE_CONSOLE_CLOSED = "console closed"
+
+#: The console's interrupts a Windows wrapper leaves to its window while one runs.
+WINDOW_INTERRUPTS = tuple(getattr(signal, name) for name in ("SIGINT", "SIGBREAK")
+                          if hasattr(signal, name))
 
 
 class GaveUp(Exception):
@@ -75,15 +90,11 @@ class Window:
         self.pgid = proc.pid
         self.generation = generation
         self.cause: str | None = None
-        self.status: int | None = None        # the raw wait status, once it exited
+        self.exit_code: int | None = None     # once it exited
 
     @property
     def exited(self) -> bool:
-        return self.status is not None
-
-    @property
-    def exit_code(self) -> int | None:
-        return None if self.status is None else os.waitstatus_to_exitcode(self.status)
+        return self.exit_code is not None
 
 
 class WindowSession:
@@ -159,10 +170,19 @@ class WindowSession:
         """One window on `generation`. Returns "lost" when it ended with its generation
         (a new one is waited for), "operator" when the operator closed it, and "stop"
         when the wrapper is stopping."""
-        window = self.spawn(generation)
+        if not WINDOWS:
+            return self._supervise(self.spawn(generation), generation)
+        held = {sig: signal.signal(sig, signal.SIG_IGN) for sig in WINDOW_INTERRUPTS}
+        try:
+            return self._supervise(self.spawn(generation), generation)
+        finally:
+            for sig, handler in held.items():
+                signal.signal(sig, handler)
+
+    def _supervise(self, window: Window, generation) -> str:
         while True:
             if self.hangup.is_set():
-                window.cause = CAUSE_HANGUP
+                window.cause = window.cause or CAUSE_HANGUP
                 self.terminal.hung_up = True
                 self.end(window)
                 return "stop"
@@ -206,11 +226,17 @@ class WindowSession:
         raise NotImplementedError
 
     def spawn(self, generation) -> Window:
-        """Spawn a window in its own process group, give it the terminal, and return."""
+        """Spawn a window in its own process group, give it the terminal, and return.
+        On Windows a plain child in the wrapper's console."""
         argv = self.argv(generation)
         fd = self.terminal.fd
         self.terminal.save()
-        die_with_parent = _die_with_parent(os.getpid())
+        env = self._env if self._env is not None else self.agent.env()
+        if WINDOWS:
+            stdin, stdout, stderr = self.terminal.streams()
+            proc = moxi_proc.tie(argv, cwd=self.agent.cwd, env=env, stdin=stdin,
+                                 stdout=stdout, stderr=stderr)
+            return self._opened(proc, generation)
 
         def preexec():
             os.setpgid(0, 0)
@@ -220,15 +246,15 @@ class WindowSession:
                 os.tcsetpgrp(fd, os.getpid())
             for sig in JOB_CONTROL_SIGNALS:
                 signal.signal(sig, signal.SIG_DFL)
-            if die_with_parent is not None:
-                die_with_parent()
 
-        env = self._env if self._env is not None else self.agent.env()
-        proc = subprocess.Popen(argv, cwd=self.agent.cwd, env=env, stdin=fd, stdout=fd,
-                                stderr=fd, preexec_fn=preexec, close_fds=True)
+        proc = moxi_proc.tie(argv, cwd=self.agent.cwd, env=env, stdin=fd, stdout=fd,
+                             stderr=fd, preexec_fn=preexec, close_fds=True)
         with contextlib.suppress(OSError):
             os.setpgid(proc.pid, proc.pid)
         self.terminal.give(proc.pid)
+        return self._opened(proc, generation)
+
+    def _opened(self, proc: subprocess.Popen, generation) -> Window:
         window = Window(proc, generation)
         self.windows.append(window)
         log.info("window pid %s opened on generation %d (thread %s)", proc.pid,
@@ -241,10 +267,15 @@ class WindowSession:
         of a wrapper that cannot be suspended."""
         if window.exited:
             return True
+        if WINDOWS:
+            code = window.proc.poll()
+            if code is None:
+                return False
+            return self._exited(window, code)
         try:
             pid, status = os.waitpid(window.proc.pid, os.WNOHANG | os.WUNTRACED)
         except ChildProcessError:
-            window.status = 0
+            window.exit_code = 0
             window.proc.returncode = 0
             return True
         if pid == 0:
@@ -257,16 +288,33 @@ class WindowSession:
             with contextlib.suppress(OSError):
                 os.killpg(window.pgid, signal.SIGCONT)
             return False
-        window.status = status
         window.proc.returncode = os.waitstatus_to_exitcode(status)
-        log.info("window pid %s exited with status %s", window.proc.pid,
-                 window.proc.returncode)
+        return self._exited(window, window.proc.returncode)
+
+    @staticmethod
+    def _exited(window: Window, code: int) -> bool:
+        window.exit_code = code
+        log.info("window pid %s exited with status %s", window.proc.pid, code)
         return True
 
     def end(self, window: Window) -> None:
-        """SIGTERM to the window's group, then SIGKILL after the grace period. The cause
-        is recorded before this is called."""
+        """SIGTERM to the window's group, then SIGKILL after the grace period, then its
+        lifeline is closed, which ends what it started outside its group. The cause is
+        recorded before this is called. On Windows the lifeline's close ends the window
+        and all it started."""
         log.info("ending window pid %s: %s", window.proc.pid, window.cause)
+        if WINDOWS:
+            release(window.proc)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                window.proc.wait(TERM_GRACE)
+            self.poll(window)
+            return
+        try:
+            self._end_group(window)
+        finally:
+            release(window.proc)
+
+    def _end_group(self, window: Window) -> None:
         for sig in (signal.SIGTERM, signal.SIGKILL):
             if window.exited and not self._group_alive(window):
                 return
@@ -282,9 +330,12 @@ class WindowSession:
                 time.sleep(0.02)
 
     def reap_group(self, window: Window) -> None:
-        """After the window's leader exits, end anything left in its group."""
-        if self._group_alive(window):
+        """After the window's leader exits, end anything left in its group, then close
+        its lifeline. On Windows the lifeline's close ends what is left."""
+        if not WINDOWS and self._group_alive(window):
             self.end(window)
+        else:
+            release(window.proc)
 
     @staticmethod
     def _group_alive(window: Window) -> bool:
@@ -294,12 +345,26 @@ class WindowSession:
         except OSError:
             return False
 
+    def console_closed(self) -> None:
+        """Windows: the console's window was closed. Called on the system's thread for
+        the event, so it only records the cause on the window that runs and closes its
+        lifeline; the main thread sees `hangup` and stops, and the system ends the
+        wrapper once the caller returns."""
+        self.terminal.hung_up = True
+        window = self.windows[-1] if self.windows else None
+        if window is None or window.exited:
+            return
+        window.cause = window.cause or CAUSE_CONSOLE_CLOSED
+        log.info("ending window pid %s: %s", window.proc.pid, window.cause)
+        release(window.proc)
+
     def restore(self, window: Window) -> None:
         """The terminal back to the wrapper after a window ends, whatever ended it."""
         self.terminal.take_back()
 
 
 __all__ = ["READY_WAIT", "GENERATION_CHECK_WAIT", "EXIT_GAVE_UP", "ENTER_ALT_SCREEN",
-           "LEAVE_ALT_SCREEN", "SHOW_CURSOR", "RESTORE_SCREEN", "CAUSE_LOST", "CAUSE_SHUTDOWN", "CAUSE_HANGUP",
+           "LEAVE_ALT_SCREEN", "SHOW_CURSOR", "RESTORE_SCREEN", "CAUSE_CONSOLE_CLOSED",
+           "CAUSE_LOST", "CAUSE_SHUTDOWN", "CAUSE_HANGUP", "WINDOW_INTERRUPTS",
            "JOB_CONTROL_SIGNALS", "GaveUp", "Terminal", "Window", "WindowSession",
            "in_terminal_foreground", "terminal_fd"]

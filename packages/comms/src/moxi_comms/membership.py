@@ -1,7 +1,7 @@
 """Which session a process is in: the membership rule.
 
 A binding records its session's ROOTS in its claim file (`claimfile`), each a pid, that
-pid's start time (field 22 of `/proc/<pid>/stat`) and a reach: `tree` (the root and
+pid's start time (on Linux field 22 of `/proc/<pid>/stat`, elsewhere the core's) and a reach: `tree` (the root and
 everything descended from it) or `self` (that one process only). A process is inside
 the session of the first root met walking from the process itself up its ancestry,
 among the roots of every live claim file, where a `self` root counts only for the
@@ -13,8 +13,8 @@ that root, so a reused pid neither admits a stranger nor keeps a dead session's 
 live.
 
 Everything here reads processes and the claim files in the runtime dir, nothing on the
-daemon. `ProcView` is the one reader of processes: `/proc` where there is one, else
-psutil (`PsutilView`, macOS and Windows); a test hands in its own.
+daemon. Processes are read through the core's `moxi.proc` (`CoreView`, the default on
+every system); `ProcView` (a `/proc` tree) and `PsutilView` stay as seams a test hands in.
 
 `sessions_of(..., strict=True)` is the walk a check that must not guess makes: a live
 process it can't read before the walk reaches the top raises `Unplaceable`, where the
@@ -220,11 +220,60 @@ class Unplaceable(Exception):
         self.pid = pid
 
 
-def _default_view() -> ProcView:
-    return ProcView() if os.path.isdir("/proc/self") else PsutilView()
+class CoreView(ProcView):
+    """Reads a process through the core's `moxi.proc`, on every system: its parent from
+    `moxi.proc.parent`, its start time from `moxi.proc.identity`. A start time keeps
+    the spelling each system has always had, so a root written before reads the same:
+    on Linux the ticks since boot (field 22 of `/proc/<pid>/stat`, which the core
+    doesn't give), elsewhere `identity`'s start as `repr` spells it.
+
+    On macOS and Windows that start is wall-clock, so a backward clock step between a
+    parent's start and its child's can make the parent read as newer and end the walk
+    there early."""
+
+    def __init__(self):
+        super().__init__(root="/proc")
+        self._linux = sys.platform.startswith("linux")
+
+    def stat(self, pid: int):
+        return self.read_stat(pid).value
+
+    def read_stat(self, pid: int) -> _StatRead:
+        from moxi import proc as core
+
+        if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+            return _StatRead(None)
+        if self._linux:
+            read = self._read_proc_stat(pid)
+            if read.value is None:
+                return read
+            start = read.value[1]
+        else:
+            found = core.identity(pid)
+            if found is None:
+                return _StatRead(None, gone=_ended(pid))
+            start = repr(found.started)
+        ppid = core.parent(pid)
+        if ppid is None:
+            return _StatRead(None, gone=_ended(pid))
+        return _StatRead((ppid, start))
 
 
-DEFAULT_PROC = _default_view()
+def _ended(pid: int) -> bool:
+    """Whether `pid` is gone or a zombie: ended, its parent not yet told."""
+    if _pid_gone(pid):
+        return True
+    import psutil
+
+    try:
+        return psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return True
+    except (psutil.Error, OSError):
+        return False
+
+
+DEFAULT_PROC = CoreView()
 
 
 def gone(proc: ProcView, pid: int) -> bool:
@@ -291,5 +340,5 @@ def inside(pid: int, key: str, files, proc: ProcView | None = None) -> bool:
     return key in sessions_of(pid, files, proc)
 
 
-__all__ = ["DEFAULT_PROC", "REACHES", "SELF", "TREE", "ProcView", "PsutilView", "Root",
-           "Unplaceable", "gone", "inside", "root_of", "sessions_of"]
+__all__ = ["DEFAULT_PROC", "REACHES", "SELF", "TREE", "CoreView", "ProcView", "PsutilView",
+           "Root", "Unplaceable", "gone", "inside", "root_of", "sessions_of"]
