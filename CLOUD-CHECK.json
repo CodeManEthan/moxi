@@ -1,0 +1,45 @@
+{
+  "tip": "f0c783b0c32a4f925e67b3a26784d9ccf555e304",
+  "base": "1f3c4738150c79877b8d94fb56cecd7400188b05",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 1f3c4738150c79877b8d94fb56cecd7400188b05",
+  "exit": 1,
+  "packages": {
+    "moxi": "passed",
+    "sessions": "passed",
+    "turns": "passed",
+    "cache": "passed",
+    "comms": "passed",
+    "usage": "passed",
+    "moxi-dev": "failed",
+    "launcher": "passed",
+    "repo": "passed",
+    "secrets": "passed",
+    "projects": "passed",
+    "slots": "passed",
+    "services": "passed",
+    "ui": "passed",
+    "notes": "passed",
+    "loadout": "passed",
+    "tunnel": "passed",
+    "connector": "passed",
+    "rounds": "passed",
+    "publishing": "passed",
+    "memory": "passed",
+    "statusline": "passed",
+    "directories": "passed",
+    "fleet": "passed",
+    "cloud": "passed",
+    "machines": "passed",
+    "remote": "passed"
+  },
+  "failed_ids": [
+    "lint moxi-dev: undeclared dependencies in tests/ (deptry)"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "duration_s": 274,
+  "notes": "Static step lint failed in moxi-dev (deptry DEP003 on the new `import yaml` at packages/moxi-dev/tests/test_workflows.py:23, not in base; pyyaml was added only to the dev group), so the check ran no test suites ('no suites run'): other packages read 'passed' on static steps only, and browser tests were not reached (Chromium was set up and launches). git 2.43.0 (PPA blocked); no old-git failures since no tests ran.",
+  "failure_text": {
+    "lint moxi-dev: undeclared dependencies in tests/ (deptry)": "moxi-dev check: lint moxi-dev: undeclared dependencies in tests/\nScanning 47 files...\n\ntests/test_workflows.py:23:8: DEP003 'yaml' imported but it is a transitive dependency\nFound 1 dependency issue.\n\nFor more information, see the documentation: https://deptry.com/\nmoxi-dev check: a package's import rules failed, so the check runs no tests"
+  }
+}
