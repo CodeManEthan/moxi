@@ -250,16 +250,29 @@ def test_a_worker_makes_no_call_after_the_deadline(monkeypatch):
     kit.seed(HERE, "slow", live=True)
     kit.seed(HERE, "quick", live=True)
     calls: list[tuple[float, float]] = []
+    attempts: list[float] = []
+    refused: list[float] = []
     ended = {}
+    release = threading.Event()
 
     def directing(each, launch):
-        # A launch directing many agents, each read costing one slow call.
+        # A launch directing many agents, with its slow read held through the deadline.
         if launch.request_id == "quick":
             return {"covered": True}
+
+        def wait_for_publish():
+            if not release.wait(PROC_WAIT_S):
+                raise AssertionError("the publish did not release the slow read")
+
         try:
             for _ in range(20):
                 started = time.monotonic()
-                each.call(time.sleep, 0.2)
+                attempts.append(started)
+                try:
+                    each.call(wait_for_publish)
+                except joiner.Late:
+                    refused.append(started)
+                    raise
                 calls.append((started, each.deadline))
         finally:
             ended["at"] = time.monotonic()
@@ -271,16 +284,20 @@ def test_a_worker_makes_no_call_after_the_deadline(monkeypatch):
 
     async def publish():
         published.append((time.monotonic(), join.joined()))
+        release.set()
 
     one_pass(join, publish)
     deadline = calls[0][1]
     assert calls and all(started < deadline for started, _ in calls)
     assert len(calls) < 20
+    assert len(attempts) == 2 and refused == attempts[-1:]
+    assert refused[0] >= deadline
     assert ended["at"] <= deadline + 0.2 + 0.15
-    # The pass published at the deadline, with the launch that finished only, and
-    # returned only once the slow worker had ended.
+    # The bound above measures publish latency after the deadline plus the worker's
+    # hand-off. The pass published with the launch that finished only, then returned
+    # after the slow worker made its refused call and ended.
     [(at, facts)] = published
-    assert at < ended["at"] and set(facts) == {"quick"}
+    assert at < refused[0] < ended["at"] and set(facts) == {"quick"}
     assert set(join.kept) == {"quick"}
 
 
