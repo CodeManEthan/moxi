@@ -14,6 +14,13 @@
   shell's tab that holds the push stream now closes a stream sent with the old key when
   the new key is stored and opens it again with the new one. A refusal of the key stored
   now signs out as before.
+- For module authors: on Windows, the test kit loads a page once more when its first
+  load failed after Windows refused one of its requests for want of buffer space
+  (`net::ERR_NO_BUFFER_SPACE`). That covers a signed-in context's first page, a sign-in
+  and a phone's arrival on the shell's document; the kit runs that load's waits again
+  from their start, once, and a `LoadAgainWarning` in the run's warnings summary names
+  the test and the URL refused. Any other failure, any other system, and a second refusal
+  fail as before. The product doesn't change.
 - For module authors: a test that runs past a pytest-timeout bound of `method="thread"`
   in a pytest-xdist worker has its threads' stacks written to the worker's standard
   error, under a line naming the test and its bound, before pytest-timeout ends the

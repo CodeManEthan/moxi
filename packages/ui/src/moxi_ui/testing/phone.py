@@ -770,8 +770,15 @@ def pair_page(context: Any, shell: Any, *, passkey: bool = False, worker: bool =
     the desk's pair link, with a passkey or without one. Returns its page, on the
     signed-in shell document at `/m/ui/`: the context's first page, else a new one. With
     `worker`, the gateway's worker has taken that page and loaded it again; give
-    `worker=False` for a context that blocks workers."""
+    `worker=False` for a context that blocks workers.
+
+    The arrival on `/m/ui/` is a first load (`moxi_ui.testing._first_load`), watched on
+    `context` from the request for that document: loaded again, the page reloads where it
+    stands and the worker's wait, with a deadline of its own, and the panel's run again.
+    The pair pages before it are not loaded again."""
     from playwright.sync_api import expect
+
+    from . import _first_load
 
     if worker:
         watch_loads(context)
@@ -783,9 +790,21 @@ def pair_page(context: Any, shell: Any, *, passkey: bool = False, worker: bool =
     expect(page).to_have_title("Moxi: pair this phone")
     page.get_by_role("button", name="Continue").click()
     name = "Create a passkey" if passkey else "Pair without a passkey"
-    page.get_by_role("button", name=name).click()
-    page.wait_for_url(ORIGIN + "/m/ui/")
-    if worker:
-        loaded_by(page)
-    page.locator("#moxi-panel > moxi-ui-page").wait_for(state="attached")
+    document = ORIGIN + "/m/ui/"
+
+    def reach() -> None:
+        page.get_by_role("button", name=name).click()
+        page.wait_for_url(document)
+
+    def arrived() -> None:
+        if worker:
+            loaded_by(page, timeout_ms=WORKER_LOAD_MS)
+        page.locator("#moxi-panel > moxi-ui-page").wait_for(state="attached")
+
+    def again() -> None:
+        page.reload()
+        arrived()
+
+    _first_load(context, arrived, again, reach=reach,
+                begins=lambda request: request.url == document)
     return page
