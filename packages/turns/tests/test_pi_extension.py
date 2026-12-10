@@ -440,6 +440,93 @@ def test_a_refused_stop_continues_once_and_is_asked_again(tmp_path, turns_env):
     assert r.reports("turn.complete")[0]["answer"] == "two"
 
 
+REFUSE_ONCE = {"answers": {"/ask/stop": [{"reason": "check your work"}, {"reason": None}]}}
+
+
+def one_turn(r: fake_pi.Run) -> dict:
+    """The run's one turn.start, after checking it is the only one and that one
+    turn.complete names it."""
+    starts, ends = r.reports("turn.start"), r.reports("turn.complete")
+    assert len(starts) == 1, starts
+    assert [e["turn_id"] for e in ends] == [starts[0]["turn_id"]]
+    return starts[0]
+
+
+def test_the_run_after_a_refused_stop_is_the_same_turn(tmp_path, turns_env):
+    r = run(tmp_path, """
+        pi.model = [{ text: 'one' }, { text: 'two' }]
+        await pi.start('startup')
+        await pi.prompt('go')
+        await pi.idle()
+        await pi.quit()
+    """, plan=REFUSE_ONCE)
+    trace = r["trace"]
+    # Pi 1.9.0's order: the run ends, the boundary continues it, a new agent_start.
+    assert trace.index("request:1") < trace.index("agent_end") < trace.index(
+        "continued") < trace.index("agent_start") < trace.index("request:2")
+    start = one_turn(r)
+    stops = r.asked(leg.PATH_STOP)
+    assert [(b["turn_id"], b["stop_hook_active"]) for b in stops] == [
+        (start["turn_id"], False), (start["turn_id"], True)]
+    end = r.reports("turn.complete")[0]
+    assert (end["reason"], end["is_aborted"], end["answer"]) == ("answer", False, "two")
+
+
+def test_a_refused_stop_on_a_delivery_tied_turn_ends_that_delivery_once(tmp_path, turns_env):
+    r = run(tmp_path, """
+        pi.model = [{ text: 'one' }, { text: 'two' }]
+        await pi.start('startup')
+        await pi.emitLine({ op: 'submit', delivery: 'd1', kind: 'start', text: 'go' })
+        await pi.until(() => pi.runs.length > 0, 5000)
+        await pi.idle()
+        await pi.quit()
+    """, plan=REFUSE_ONCE)
+    start = one_turn(r)
+    assert start["delivery"] == "d1"
+    assert [b["stop_hook_active"] for b in r.asked(leg.PATH_STOP)] == [False, True]
+    assert r.reports("turn.complete")[0]["answer"] == "two"
+    assert r.reports("submit.close") == []
+
+
+def test_an_abort_during_the_refused_stops_run_ends_the_turn_once_aborted(
+        tmp_path, turns_env):
+    r = run(tmp_path, """
+        pi.model = [{ text: 'one' }, { text: 'two', wait: 5000 }]
+        await pi.start('startup')
+        const run = pi.prompt('go')
+        await pi.until(() => pi.requests.length > 1, 5000)
+        pi.controller.abort()
+        const out = await run
+        await pi.idle()
+        await pi.quit()
+        return out
+    """, plan=REFUSE_ONCE)
+    assert r["result"]["aborted"] is True
+    one_turn(r)
+    end = r.reports("turn.complete")[0]
+    assert (end["reason"], end["is_aborted"]) == ("aborted", True)
+    assert len(r.asked(leg.PATH_STOP)) == 1        # an aborted run is not asked
+
+
+def test_the_prompt_after_a_refused_turn_is_a_turn_of_its_own(tmp_path, turns_env):
+    r = run(tmp_path, """
+        pi.model = [{ text: 'one' }]
+        await pi.start('startup')
+        await pi.prompt('go')
+        await pi.idle()
+        await pi.prompt('again')
+        await pi.idle()
+        await pi.quit()
+    """, plan={"answers": {"/ask/stop": [{"reason": "check your work"}, {"reason": None},
+                                         {"reason": None}]}})
+    starts, ends = r.reports("turn.start"), r.reports("turn.complete")
+    first, second = (s["turn_id"] for s in starts)
+    assert first != second
+    assert [e["turn_id"] for e in ends] == [first, second]
+    assert [(b["turn_id"], b["stop_hook_active"]) for b in r.asked(leg.PATH_STOP)] == [
+        (first, False), (first, True), (second, False)]
+
+
 # -- compaction --------------------------------------------------------------------------
 
 COMPACTIONS = """
@@ -602,3 +689,26 @@ def test_turns_own_endpoint_holds_a_prompt_and_answers_the_hold(tmp_path, turns_
                            ["moxi-turns", None]]
     assert r["notices"] == []
     assert r.starts[0].endswith("--harness pi")
+
+
+def test_turns_own_endpoint_sees_a_refused_stop_as_one_turn_and_one_end(
+        tmp_path, turns_env):
+    # The stop row refuses every stop; turns holds on it only while stop_hook_active is
+    # false, as Claude's loop guard does, so the turn ends on the second ask.
+    r = run(tmp_path, """
+        const { readFileSync, existsSync } = await import('node:fs')
+        const { dirname, join } = await import('node:path')
+        const listened = join(dirname(pi.sessionFile), 'listened.jsonl')
+        pi.model = [{ text: 'one' }, { text: 'two' }]
+        await pi.start('startup')
+        await pi.prompt('go')
+        await pi.idle()
+        await pi.until(() => existsSync(listened) && readFileSync(listened, 'utf8').includes('"turn"'), 10000)
+        await pi.quit()
+    """, endpoint="real", plan={"refuse_stop": "check your work"}, timeout_s=60)
+    assert len(r["requests"]) == 2
+    assert "check your work" in texts(r["requests"][1])
+    heard = r.listened
+    assert [h["event"] for h in heard] == ["stop", "stop", "turn"]
+    assert len({h["turn_id"] for h in heard}) == 1
+    assert heard[-1]["outcome"] == "answer"

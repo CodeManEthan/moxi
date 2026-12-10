@@ -218,6 +218,33 @@ def test_a_submit_is_tied_by_the_runs_start_naming_its_delivery(pi):
     assert bare(d.wait_ended(2)) == turns.Ended("T1", "answer", answer="hi back")
 
 
+def refuse(event):
+    EVENTS.append(event)
+    return "check your work" if event.event == "stop" else None
+
+
+def test_a_refused_stop_keeps_the_delivery_tied_turn_and_ends_it_once(pi):
+    # The extension's order on a refused stop: one turn.start, Stop asked twice for the
+    # same turn (the second with stop_hook_active), one turn.complete.
+    ep, runner = pi(registry=Registry((Listener("rec", frozenset({"stop", "turn"}),
+                                                f"{__name__}:refuse"),)))
+    s = turns.find(session_id="s-1")
+    d = s.deliver("hello", only_if_idle=True, refuse_draft=True)
+    runner.next_line()
+    turn_start(runner, "T1", d.id)
+    assert bare(d.wait_started(2)) == turns.Started("T1")
+    stop = {"turn_id": "T1", "session_id": "s-1", "task_types": [], "crons": 0}
+    first = runner.post(leg.PATH_STOP, {**stop, "stop_hook_active": False})
+    second = runner.post(leg.PATH_STOP, {**stop, "stop_hook_active": True})
+    assert (first["reason"], second["reason"]) == ("check your work", None)
+    runner.report(leg.R_TURN_COMPLETE, turn_id="T1", reason="answer", is_aborted=False,
+                  answer="checked")
+    assert bare(d.wait_ended(2)) == turns.Ended("T1", "answer", answer="checked")
+    heard = recorded(3)
+    assert [(e.event, e.turn_id, e.outcome) for e in heard] == [
+        ("stop", "T1", None), ("stop", "T1", None), ("turn", "T1", "answer")]
+
+
 def test_the_next_submit_is_handed_only_once_the_window_closes(pi):
     ep, runner = pi()
     s = turns.find(session_id="s-1")

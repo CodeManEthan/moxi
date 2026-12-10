@@ -23,7 +23,8 @@
   after Pi wrote the session's file and sends the child's report as the first steer,
   holds a steer an aborted run never sent, matches nested tool calls against the guards,
   refuses removal by the record when no endpoint answers, asks the Stop at each settle
-  boundary, and cancels Pi's own threshold and overflow compactions under
+  boundary (the run Pi starts after a refused Stop is the same turn, so the Stop is
+  asked again with `stop_hook_active` and the turn ends once), and cancels Pi's own threshold and overflow compactions under
   `MOXI_TURNS_PI_COMPACTION=off`. It only appends to a session and never edits the
   system prompt. The doctor's "Pi extension" row reads `ok` with it shipped.
 - A `prompt` listener event carries `api`, the request API of the session's model where

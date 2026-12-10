@@ -47,13 +47,16 @@
 //                      the run's answer so far.
 //   agent_start        `turn.start`, with a new turn id, tied to the open submit window
 //                      (`delivery`) when the window's input came; else the person's turn.
+//                      An agent_start while a turn is open (no agent_settled yet) is Pi
+//                      running again inside the same prompt and continues that turn.
 //   tool_call          the guards (below).
 //   tool_result        after-tool, for a call the model made (no parentToolCallId), by
 //                      the floors rule of the leg; its answer and the guards' lines are
 //                      appended to the result's content. A nested result asks nothing.
 //   agent_before_settle `/ask/stop`. A reason returns one more entry with it and
 //                      `continue: true`; Pi raises the boundary again after the run it
-//                      continues, so a refused stop is asked again. None lets it settle.
+//                      continues, so a refused stop is asked again, in the same turn and
+//                      with `stop_hook_active` true. None lets it settle.
 //   agent_settled      `turn.complete` with the answer. An aborted run first reports
 //                      `append.held` for each of its steers whose message_end never came.
 //   turn_end           `/report/usage`: the request's usage and the context's reading.
@@ -1278,6 +1281,11 @@ export default function moxiTurns(pi: ExtensionAPI): void {
   on('agent_start', async (_event: Json, ctx: ExtensionContext) => {
     if (!active()) return
     remember(ctx)
+    // Pi runs again inside one prompt (after a refused stop's `continue`, a retry, a
+    // compaction's recovery, messages queued at agent_end), each with its own agent_start
+    // and agent_end, and settles once after the last. Such a run continues the open turn:
+    // same id, same refusal, no second turn.start.
+    if (S.turnId !== null) return
     S.turns += 1
     S.turnId = `pi-${randomUUID()}`
     S.answer = null

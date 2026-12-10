@@ -11,10 +11,11 @@ handlers each copy registers, and runs Pi's flows through them, every handler aw
   and each later message is appended to it. Then the loop: one queued steer taken before
   each model request (Pi's one-at-a-time steering), the request recorded with the
   messages it carries, the model's step played (`tool` calls with their `tool_call` and
-  `tool_result`, nested calls carrying `parentToolCallId`; or `text`), `turn_end`, and
-  at the end `agent_before_settle` (a `continue` runs another request), `agent_end` and
-  `agent_settled`. An abort stops the loop before its next request, clears the steering
-  queue and settles `aborted`.
+  `tool_result`, nested calls carrying `parentToolCallId`; or `text`), `turn_end`, then
+  `agent_end` and `agent_before_settle`. A `continue` there writes its entries, emits
+  `agent_start` again and runs another request, as Pi 1.9.0's `agent.continue()` does;
+  `agent_settled` comes once, after the last run. An abort stops the loop before its
+  next request (or after the boundary), clears the steering queue and settles `aborted`.
 - `sendUserMessage`: rejected while streaming; a `/name` with `expandPromptTemplates`
   runs the registered command with a command context (`newSession`, `waitForIdle`);
   anything else starts a prompt of source `extension`.
@@ -274,43 +275,54 @@ class FakePi {
     let answered = false
     let index = 0
     for (;;) {
-      if (signal.aborted) { aborted = true; break }
-      const steer = this.steerQueue.shift()
-      if (steer) await this.addMessage(steer)
-      if (signal.aborted) { aborted = true; break }
-      const carried = this.entries.filter(e => e.message).map(e => e.message)
-      this.requests.push(carried.map(m => ({ role: m.role, text: typeof m.content === 'string' ? m.content : (m.content ?? []).map(b => b.text ?? '').join(''), details: m.details ?? null })))
-      this.log(`request:${this.requests.length}`)
-      const step = this.model[Math.min(index, this.model.length - 1)]
-      index += 1
-      if (step.wait) {
-        const until = Date.now() + step.wait
-        while (Date.now() < until && !signal.aborted) await sleep(10)
+      // One low-level run: requests until the model answers with no steer queued.
+      for (;;) {
         if (signal.aborted) { aborted = true; break }
-      }
-      const toolResults = []
-      if (step.tools) {
-        const assistant = { role: 'assistant', content: [], usage: { input: 10, output: 5 } }
+        const steer = this.steerQueue.shift()
+        if (steer) await this.addMessage(steer)
+        if (signal.aborted) { aborted = true; break }
+        // A Stop refused for ever would run on without end: fail the scenario instead.
+        if (this.requests.length >= 100) throw new Error('fake Pi: a 101st model request; a refused stop never let go?')
+        const carried = this.entries.filter(e => e.message).map(e => e.message)
+        this.requests.push(carried.map(m => ({ role: m.role, text: typeof m.content === 'string' ? m.content : (m.content ?? []).map(b => b.text ?? '').join(''), details: m.details ?? null })))
+        this.log(`request:${this.requests.length}`)
+        const step = this.model[Math.min(index, this.model.length - 1)]
+        index += 1
+        if (step.wait) {
+          const until = Date.now() + step.wait
+          while (Date.now() < until && !signal.aborted) await sleep(10)
+          if (signal.aborted) { aborted = true; break }
+        }
+        const toolResults = []
+        if (step.tools) {
+          const assistant = { role: 'assistant', content: [], usage: { input: 10, output: 5 } }
+          await this.addMessage(assistant)
+          for (const t of step.tools) toolResults.push(...await this.callTool(t, null, index))
+          await this.emit('turn_end', { turnIndex: index, message: assistant, toolResults })
+          continue
+        }
+        const assistant = { role: 'assistant', content: [{ type: 'text', text: step.text ?? 'done' }], usage: { input: 10, output: 5 } }
         await this.addMessage(assistant)
-        for (const t of step.tools) toolResults.push(...await this.callTool(t, null, index))
+        answered = true
         await this.emit('turn_end', { turnIndex: index, message: assistant, toolResults })
-        continue
+        if (this.steerQueue.length > 0) continue
+        break
       }
-      const assistant = { role: 'assistant', content: [{ type: 'text', text: step.text ?? 'done' }], usage: { input: 10, output: 5 } }
-      await this.addMessage(assistant)
-      answered = true
-      await this.emit('turn_end', { turnIndex: index, message: assistant, toolResults })
-      if (this.steerQueue.length > 0) continue
+      if (aborted) this.steerQueue = []
+      await this.emit('agent_end', { messages: [] })
+      this.log('agent_end')
+      if (aborted) break
+      // Pi 1.9.0 asks the boundary after agent_end; a continue starts the run again with
+      // its own agent_start, and agent_settled comes once, after the last run.
       const settle = await this.emit('agent_before_settle', { entries: [], continue: false, context: {}, outcome: 'completed' })
+      if (signal.aborted) { aborted = true; break }
       const more = settle.find(r => r && r.continue)
-      if (more) {
-        for (const e of more.entries ?? []) if (e.type === 'custom_message') this.writeEntry({ role: 'custom', customType: e.customType, content: e.content, display: e.display })
-        continue
-      }
-      break
+      if (!more) break
+      for (const e of more.entries ?? []) if (e.type === 'custom_message') this.writeEntry({ role: 'custom', customType: e.customType, content: e.content, display: e.display })
+      this.log('continued')
+      await this.emit('agent_start', {})
+      this.log('agent_start')
     }
-    if (aborted) this.steerQueue = []
-    await this.emit('agent_end', { messages: [] })
     this.streaming = false
     this.controller = null
     await this.emit('agent_settled', { aborted })
@@ -465,7 +477,8 @@ def endpoint_main(work_dir: str) -> int:
 
 def real_endpoint_main(work_dir: str) -> int:
     """turns' own Pi endpoint (`pi_endpoint.run`), with one prompt row that fires the
-    child `plan.json`'s `fire` names, an `until-report` hold with its cap."""
+    child `plan.json`'s `fire` names, an `until-report` hold with its cap, and, when the
+    plan names `refuse_stop`, a stop and turn row (`stop_row`)."""
     from moxi_turns import listeners, pi_endpoint
     from moxi_turns.listeners import Listener, Registry
 
@@ -477,7 +490,10 @@ def real_endpoint_main(work_dir: str) -> int:
     with open(work / "starts.txt", "a") as fh:
         fh.write(f"{os.getpid()} {' '.join(sys.argv[1:])}\n")
     os.environ["FAKE_PI_WORK"] = str(work)
-    registry = Registry((Listener("rec", frozenset({"prompt"}), "fake_pi:fire_row"),))
+    rows = [Listener("rec", frozenset({"prompt"}), "fake_pi:fire_row")]
+    if json.loads((work / "plan.json").read_text()).get("refuse_stop"):
+        rows.append(Listener("stops", frozenset({"stop", "turn"}), "fake_pi:stop_row"))
+    registry = Registry(tuple(rows))
     listeners.load = lambda *a, **kw: registry
     return pi_endpoint.run(headless="--headless" in sys.argv)
 
@@ -490,12 +506,25 @@ def fire_row(event):
     work = Path(os.environ["FAKE_PI_WORK"])
     plan = json.loads((work / "plan.json").read_text())
     marker = work / "fired"
-    if marker.exists():
+    if marker.exists() or "fire" not in plan:
         return None
     marker.write_text("1")
     fire = plan["fire"]
     return [Fired(fire["invocation"], fire["child"], "until-report",
                   wait_s=fire["wait_s"])]
+
+
+def stop_row(event):
+    """The real endpoint's stop and turn row: records each `stop` and each `turn` end
+    (with its outcome) in `listened.jsonl`, and refuses every stop with the plan's
+    `refuse_stop`. turns holds a Stop on a listener's answer only on its first try, so the
+    second (`stop_hook_active`) lets the turn end."""
+    work = Path(os.environ["FAKE_PI_WORK"])
+    plan = json.loads((work / "plan.json").read_text())
+    with open(work / "listened.jsonl", "a") as fh:
+        fh.write(json.dumps({"event": event.event, "turn_id": event.turn_id,
+                             "outcome": event.outcome}) + "\n")
+    return plan["refuse_stop"] if event.event == "stop" else None
 
 
 def endpoint_script(work: Path, *, real: bool = False) -> Path:
@@ -534,6 +563,14 @@ class Run:
 
     def reports(self, kind: str | None = None) -> list[dict]:
         return [b for b in self.asked("/report") if kind is None or b["kind"] == kind]
+
+    @property
+    def listened(self) -> list[dict]:
+        """What `stop_row` recorded: each stop and turn end the real endpoint told it."""
+        path = self.work / "listened.jsonl"
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text().splitlines() if line]
 
     @property
     def starts(self) -> list[str]:
