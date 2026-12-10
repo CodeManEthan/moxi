@@ -72,3 +72,5 @@ packages/comms/src/moxi_comms/claimhold.py	CREATE_SUSPENDED	the Windows process 
 packages/moxi/tests/test_settle.py	nohup	the POSIX command that starts a program immune to hangups
 packages/moxi/src/moxi/_win.py	CREATE_SUSPENDED	the Windows API's creation flag that starts a process with its thread suspended
 packages/moxi/src/moxi/_win.py	CreateProcess	the Windows API function that starts a process
+packages/moxi/src/moxi/paths.py	normalizePath	the function of Pi's that places a path it is given
+packages/moxi/tests/test_paths.py	getAgentDir	the function of Pi's that gives its agent folder

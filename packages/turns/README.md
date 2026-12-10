@@ -129,6 +129,38 @@ returns carries both, and its environment names the endpoint command in
 package's own otherwise. Such a launch writes nothing, so it works from a read-only
 install with no setup run, and many can start at once.
 
+A Pi launch loads turns' extension the same way: the argv
+`moxi_turns.launch_additions("pi", ...)` returns starts with `-e` and the absolute path
+of the package's `pi-extension/moxi-turns.ts`, and its environment names the endpoint
+command in `MOXI_TURNS_ENDPOINT` (the one a Claude launch names) and the record of the
+last guard table in `MOXI_TURNS_GUARDS_SEEN`, which the extension reads before any
+settings file. The MCP servers other modules add to a launch go into one variable,
+`MOXI_TURNS_PI_MCP`, set only when one goes in: compact JSON with sorted keys,
+`{"<name>": {"url": "<url>", "token_env": "<VARIABLE>"}}`, `token_env` null for a server
+with no token. It names the token's variable, never its value, and nothing is written to
+Pi's `mcp.json`. Pi has no permission system, so a module's Pi tool rules are left out
+with a note while the rest of its contribution goes in. A Pi launch writes nothing
+either. `moxi_turns.mcp_server_names(harness, cwd=..., env=...)` answers which MCP server
+names a launch of that harness registers through these additions, each with the module
+that adds it, asking each module as `moxi doctor` does.
+
+`moxi install turns` also places turns' Pi extension where Pi is installed (`pi` on
+PATH): one folder, `extensions/moxi-turns` in Pi's agent folder (`PI_CODING_AGENT_DIR`,
+else `~/.pi/agent`, read as Pi reads it: a `file://` URL as its path, and on Windows a
+Git Bash or WSL drive path such as `/c/x` or `/mnt/c/x` as that drive's), holding
+`index.ts`, the package's extension, and
+`moxi-turns-pi.json`, which names the endpoint command, the record of the last guard
+table and Pi's hook-results folder. Pi loads it in every run, a hand-typed one too, so
+turns' guards hold there. A launch's `-e` copy and this one in one process are harmless:
+the second does nothing. Without Pi the setup skips this step with one line and makes no
+Pi folder; run `moxi install turns` again once Pi is installed. `moxi uninstall turns`
+takes the two files out, then the folder when it is empty, and leaves every other
+extension. `moxi doctor turns` reads the `Pi placed extension` row `off` while Pi isn't
+installed, and where it is names an extension that is missing or differs from the
+package's, or settings that name no endpoint command it can start, with
+`moxi install turns` as the fix. A Pi run started with `--no-extensions` loads no
+extension from the folder and is unguarded unless a launch's `-e` names it.
+
 ## The guards
 
 A guard refuses an agent's tool call before it runs, and the agent reads why. turns ships

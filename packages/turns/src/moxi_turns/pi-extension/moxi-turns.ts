@@ -28,6 +28,13 @@
 // `session_shutdown` with reason `quit` ends the endpoint; the endpoint also ends itself
 // when Pi's process does.
 //
+// The second copy registers nothing either. Pi names a command two extensions register
+// by occurrence (`moxi-turns-clear:1`, `:2`) and finds it only by that name, so two
+// copies would leave no `/moxi-turns-clear` to run. The first copy a load runs registers
+// the command (the holder keeps which); the owner's `session_shutdown` lets the next
+// load's first copy register it again, and a copy that takes the holder over with no
+// command of its load registered registers it then.
+//
 // Pi's events and what each asks or reports:
 //   session_start      startup, resume, new, fork: the `ready` of source start, resume,
 //                      clear, start. Spawns the endpoint once per process, reports
@@ -233,6 +240,8 @@ type Instance = {
 type State = {
   owner: Instance | null
   released: boolean
+  /** The instance whose load registered the clear command, until its session ends. */
+  command: Instance | null
   spawned: boolean
   child: ChildProcess | null
   hello: Hello | null
@@ -274,7 +283,7 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 
 function newState(): State {
   return {
-    owner: null, released: false, spawned: false, child: null, hello: null, ended: false,
+    owner: null, released: false, command: null, spawned: false, child: null, hello: null, ended: false,
     quitting: false, waiters: [], early: [], stderr: [], said: new Set(), seq: 0, queue: [],
     pumping: false, table: [], tableSeen: false, guardsOk: true, standInRemoval: false,
     record: undefined, floors: {}, contextTokens: null, sessionId: null, sessionFile: null,
@@ -881,6 +890,9 @@ export default function moxiTurns(pi: ExtensionAPI): void {
     S.owner = me
     S.released = false
     me.ctx = ctx
+    // A registrant other than this claimant is a copy of a load whose session ended
+    // without its shutdown reaching here: the first copy of a load claims.
+    if (S.command !== me) registerClear()
     const early = S.early
     S.early = []
     for (const line of early) void onLine(line)
@@ -1150,7 +1162,17 @@ export default function moxiTurns(pi: ExtensionAPI): void {
     }
   }
 
-  pi.registerCommand(CLEAR_COMMAND, {
+  /** Register the clear command as this load's one registrant. */
+  function registerClear(): void {
+    S.command = me
+    try {
+      pi.registerCommand(CLEAR_COMMAND, clearCommand as never)
+    } catch (err) {
+      log(`register ${CLEAR_COMMAND}: ${String(err)}`)
+    }
+  }
+
+  const clearCommand = {
     description: "turns' clear: start a new session",
     handler: async (_args: string, ctx: ExtensionContext) => {
       const c = ctx as ExtensionContext & { newSession: (o?: unknown) => Promise<{ cancelled?: boolean }> }
@@ -1165,7 +1187,10 @@ export default function moxiTurns(pi: ExtensionAPI): void {
         if (wanted !== undefined) await report('command.done', { request: wanted.request, state: 'failed', reason: String(err), new_session_id: null })
       }
     },
-  } as never)
+  }
+
+  // The first copy a load runs registers it; a second copy of the same load registers nothing.
+  if (S.command === null) registerClear()
 
   on('session_start', async (event: Json, ctx: ExtensionContext) => {
     const c = ctx as ExtensionContext
@@ -1184,6 +1209,8 @@ export default function moxiTurns(pi: ExtensionAPI): void {
 
   on('session_shutdown', async (event: Json) => {
     if (!active()) return
+    // The next load's first copy registers the clear command again.
+    S.command = null
     try {
       if (event.reason === 'quit') endEndpoint()
       else S.released = true

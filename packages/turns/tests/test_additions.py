@@ -166,10 +166,10 @@ def test_the_hosts_get_no_argv_and_no_options(group, harness, claude_root):
     assert not (claude_root / "moxi-turns" / "endpoint.json").exists()
 
 
-@pytest.mark.parametrize("harness", ["claude", "codex", "opencode"])
+@pytest.mark.parametrize("harness", ["claude", "codex", "opencode", "pi"])
 def test_commands_render_the_grant_in_a_fixed_order(group, harness):
     env = dict(adds(harness, commands=("compact", "exit", "compact")).env)
-    if harness == "claude":
+    if harness in ("claude", "pi"):
         assert env.pop("MOXI_TURNS_ENDPOINT") and env.pop("MOXI_TURNS_GUARDS_SEEN")
     assert env =={"MOXI_TURNS_COMMANDS": "exit,compact"}
     assert "MOXI_TURNS_COMMANDS" not in adds(harness, commands=()).env
@@ -439,12 +439,15 @@ def test_opencode_gets_the_server_in_its_config_beside_the_permissions(group):
                           "headers": {"Authorization": "Bearer {env:MOXI_COMMS_MCP_TOKEN}"}}}}
 
 
-@pytest.mark.parametrize("harness", ["claude", "codex", "opencode"])
+@pytest.mark.parametrize("harness", ["claude", "codex", "opencode", "pi"])
 def test_a_server_with_no_token_gets_no_header(group, harness):
     group["entries"] = [Entry("open", serves("open", token_env=None))]
     got = adds(harness)
     assert got.notes == ()
-    if harness == "claude":
+    if harness == "pi":
+        assert json.loads(got.env["MOXI_TURNS_PI_MCP"]) == {
+            "open": {"url": URL, "token_env": None}}
+    elif harness == "claude":
         assert mcp_config(got.argv) == {"open": {"type": "http", "url": URL}}
     elif harness == "codex":
         assert got.options["config"]["mcp_servers"]["open"] == {
@@ -454,7 +457,7 @@ def test_a_server_with_no_token_gets_no_header(group, harness):
                                               "enabled": True}
 
 
-@pytest.mark.parametrize("harness", ["claude", "codex", "opencode"])
+@pytest.mark.parametrize("harness", ["claude", "codex", "opencode", "pi"])
 def test_a_server_whose_variable_is_absent_is_left_out_and_the_rest_goes_in(
         group, harness):
     group["entries"] = [Entry("comms", serves(tool_permissions={
@@ -462,6 +465,7 @@ def test_a_server_whose_variable_is_absent_is_left_out_and_the_rest_goes_in(
     got = adds(harness, env={"HOME": "/home/someone"})
     assert not any(w.startswith("--mcp-config") for w in got.argv)
     assert "mcp" not in got.options and "config" not in got.options
+    assert "MOXI_TURNS_PI_MCP" not in got.env
     (note,) = got.notes
     assert note == ("additions of comms: MCP server 'comms' left out: "
                     "MOXI_COMMS_MCP_TOKEN is not in the launch's environment")
@@ -495,7 +499,7 @@ class PresenceOnly(Mapping):
         return len(self._names)
 
 
-@pytest.mark.parametrize("harness", ["claude", "codex", "opencode"])
+@pytest.mark.parametrize("harness", ["claude", "codex", "opencode", "pi"])
 def test_the_renderer_asks_only_whether_the_variable_is_there(harness):
     contribution = Contribution(mcp_servers={"comms": McpServer(URL, TOKEN_ENV)})
     rendered = additions.render(contribution, harness, PresenceOnly({TOKEN_ENV}))
@@ -509,7 +513,7 @@ def _files_holding(root, value):
             if p.is_file() and value.encode() in p.read_bytes()]
 
 
-@pytest.mark.parametrize("harness", ["claude", "codex", "opencode"])
+@pytest.mark.parametrize("harness", ["claude", "codex", "opencode", "pi"])
 def test_the_value_is_in_no_argv_word_option_or_file(group, harness, turns_env,
                                                      claude_root):
     group["entries"] = [Entry("comms", serves(tool_permissions={
@@ -520,7 +524,8 @@ def test_the_value_is_in_no_argv_word_option_or_file(group, harness, turns_env,
     assert not any(SECRET in value for value in got.env.values())
     assert SECRET not in json.dumps(got.options)
     assert SECRET not in "".join(got.notes)
-    assert TOKEN_ENV in (" ".join(got.argv) + json.dumps(got.options))
+    assert TOKEN_ENV in (" ".join(got.argv) + json.dumps(got.options)
+                         + json.dumps(dict(got.env)))
     for root in (turns_env, claude_root):
         assert _files_holding(root, SECRET) == []
 
@@ -576,7 +581,7 @@ def test_a_bad_name_url_or_variable_leaves_the_server_out(group, name, url, toke
 def test_a_server_name_an_earlier_module_has_is_left_out(group):
     group["entries"] = [Entry("beta", serves("shared", "http://localhost:2/mcp", None)),
                         Entry("alpha", serves("shared", "http://localhost:1/mcp", None))]
-    for harness in ("claude", "codex", "opencode"):
+    for harness in ("claude", "codex", "opencode", "pi"):
         got = adds(harness)
         (note,) = got.notes
         assert note == ("additions of beta: MCP server 'shared' left out: alpha already "
@@ -584,14 +589,15 @@ def test_a_server_name_an_earlier_module_has_is_left_out(group):
     assert mcp_config(adds("claude").argv)["shared"]["url"] == "http://localhost:1/mcp"
     rows = {r.name: r for r in additions.rows()}
     assert "additions alpha: mcp_servers" not in rows
-    assert rows["additions beta: mcp_servers"].detail.startswith("claude, codex, opencode: ")
+    assert rows["additions beta: mcp_servers"].detail.startswith(
+        "claude, codex, opencode, pi: ")
 
 
 def test_a_server_named_for_a_module_belongs_to_that_module(group):
     # `beta` sorts before `comms` and contributes a server named `comms`.
     group["entries"] = [Entry("comms", serves("comms", "http://localhost:3/mcp", None)),
                         Entry("beta", serves("comms", "http://localhost:2/mcp", None))]
-    for harness in ("claude", "codex", "opencode"):
+    for harness in ("claude", "codex", "opencode", "pi"):
         got = adds(harness)
         (note,) = got.notes
         assert note == ("additions of beta: MCP server 'comms' left out: the name belongs "
@@ -599,7 +605,8 @@ def test_a_server_named_for_a_module_belongs_to_that_module(group):
     assert mcp_config(adds("claude").argv)["comms"]["url"] == "http://localhost:3/mcp"
     rows = {r.name: r for r in additions.rows()}
     assert "additions comms: mcp_servers" not in rows
-    assert rows["additions beta: mcp_servers"].detail.startswith("claude, codex, opencode: ")
+    assert rows["additions beta: mcp_servers"].detail.startswith(
+        "claude, codex, opencode, pi: ")
     # The name stays the module's while its own additions don't load, so no other module
     # takes it.
     group["entries"] = [Entry("comms", RuntimeError("gone")),
@@ -656,13 +663,13 @@ def test_the_doctor_shows_a_server_left_out_and_none_when_all_go_in(group, monke
     assert rows["additions comms"].detail == "adds to claude"
     row = rows["additions comms: mcp_servers"]
     assert row.state == "warn" and row.module == "turns"
-    assert row.detail == ("claude, codex, opencode: MCP server 'comms' left out: "
+    assert row.detail == ("claude, codex, opencode, pi: MCP server 'comms' left out: "
                           "MOXI_COMMS_MCP_TOKEN is not in the launch's environment")
     assert row.fix
     monkeypatch.setenv(TOKEN_ENV, SECRET)
     rows = {r.name: r for r in additions.rows()}
     assert "additions comms: mcp_servers" not in rows
-    assert rows["additions comms"].detail == "adds to claude, codex, opencode"
+    assert rows["additions comms"].detail == "adds to claude, codex, opencode, pi"
     assert all(SECRET not in (r.detail or "") for r in rows.values())
 
 
@@ -686,6 +693,8 @@ def test_a_bad_rule_refuses_the_contribution_on_every_harness(group, permissions
     got = adds("opencode")
     assert got.options == {"permission": {"read": "allow"}}
     (note,) = got.notes
+    assert note.startswith("additions of bad skipped")
+    (note,) = adds("pi").notes
     assert note.startswith("additions of bad skipped")
     row = {r.name: r for r in additions.rows()}["additions bad"]
     assert row.state == "fail"
@@ -869,3 +878,246 @@ def test_additions_a_host_cannot_apply_are_refused(given, error, tmp_path, calls
     with pytest.raises(error):
         codex.launch(tmp_path, additions=given)
     assert calls["count"] == 0 and "harness" not in built
+
+
+# -- Pi --------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def pi_extension(tmp_path, monkeypatch):
+    """A copy of the package's Pi extension that `extension_path` names, so no test
+    changes the package's own folder."""
+    from moxi_turns import pi_endpoint
+
+    ext_dir = tmp_path / "pi-extension"
+    ext_dir.mkdir()
+    path = ext_dir / pi_endpoint.EXTENSION_FILE
+    path.write_bytes(pi_endpoint.extension_path().read_bytes())
+    monkeypatch.setattr(pi_endpoint, "extension_path", lambda: path)
+    return path
+
+
+def test_pi_gets_the_extension_with_e_first_and_the_endpoint_and_writes_nothing(
+        group, turns_env, pi_extension):
+    from moxi_turns import pi_endpoint
+    from moxi_turns.guards import seen
+
+    before = (_tree(turns_env), _tree(pi_extension.parent))
+    got = adds("pi")
+    assert got.argv == ("-e", str(pi_endpoint.extension_path()))
+    assert Path(got.argv[1]).is_absolute()
+    assert got.env == {"MOXI_TURNS_ENDPOINT": str(paths.script("moxi-turns-endpoint")),
+                       "MOXI_TURNS_GUARDS_SEEN": str(seen.record_path())}
+    assert got.options == {} and got.notes == ()
+    assert (_tree(turns_env), _tree(pi_extension.parent)) == before
+
+
+def test_pi_names_the_package_extension_without_a_stand_in(group):
+    from moxi_turns import pi_endpoint
+
+    got = turns.launch_additions("pi", cwd="/work", env={})
+    assert got.argv == ("-e", str(pi_endpoint.extension_path()))
+    assert pi_endpoint.extension_path().is_file()
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0,
+                    reason="needs POSIX modes that bind a non-root user")
+def test_pi_launches_from_a_read_only_install(group, pi_extension):
+    pi_extension.parent.chmod(0o555)
+    try:
+        got = adds("pi")
+    finally:
+        pi_extension.parent.chmod(0o755)
+    assert got.argv == ("-e", str(pi_extension))
+    assert "MOXI_TURNS_ENDPOINT" in got.env
+    assert sorted(p.name for p in pi_extension.parent.iterdir()) == [pi_extension.name]
+
+
+def test_pi_endpoint_reads_the_config_from_this_process_not_the_launch_env(
+        group, turns_env, tmp_path):
+    (tmp_path / "turns").mkdir()
+    (tmp_path / "turns" / "config.toml").write_text(
+        '[claude]\nendpoint = "/opt/other/moxi-turns-endpoint"\n')
+    got = adds("pi", env={"MOXI_TURNS_CONFIG_HOME": str(tmp_path)})
+    assert got.env["MOXI_TURNS_ENDPOINT"] == str(paths.script("moxi-turns-endpoint"))
+    elsewhere = os.path.abspath("/opt/elsewhere/moxi-turns-endpoint")
+    write_config(turns_env, f'[claude]\nendpoint = {toml_string(elsewhere)}\n')
+    assert adds("pi").env["MOXI_TURNS_ENDPOINT"] == elsewhere
+
+
+def test_pi_raises_when_there_is_no_endpoint_script(group, monkeypatch):
+    def missing(name):
+        raise FileNotFoundError(f"no {name} in this environment")
+
+    monkeypatch.setattr(paths, "script", missing)
+    with pytest.raises(turns.TurnsError, match="the Pi extension has no endpoint command"):
+        adds("pi")
+
+
+def test_pi_raises_when_the_extension_file_is_missing(group, pi_extension):
+    pi_extension.unlink()
+    with pytest.raises(turns.TurnsError, match="the Pi extension cannot be loaded"):
+        adds("pi")
+
+
+def test_pi_gets_the_servers_in_one_variable_naming_the_token_variable(group):
+    group["entries"] = [
+        Entry("comms", serves()),
+        Entry("alpha", contributes(Contribution(mcp_servers={
+            "alpha-open": McpServer("http://localhost:10/mcp"),
+            "alpha": McpServer("http://localhost:9/mcp", "ALPHA_TOKEN")}))),
+    ]
+    got = adds("pi", env=with_token(ALPHA_TOKEN="a"))
+    assert got.notes == () and got.options == {} and len(got.argv) == 2
+    text = got.env["MOXI_TURNS_PI_MCP"]
+    assert text == json.dumps(json.loads(text), separators=(",", ":"), sort_keys=True)
+    assert json.loads(text) == {
+        "alpha": {"url": "http://localhost:9/mcp", "token_env": "ALPHA_TOKEN"},
+        "alpha-open": {"url": "http://localhost:10/mcp", "token_env": None},
+        "comms": {"url": URL, "token_env": TOKEN_ENV}}
+    assert SECRET not in text and "\"a\"" not in text
+
+
+def test_pi_sets_no_server_variable_without_a_server(group):
+    group["entries"] = [Entry("mymod", contributes(None))]
+    assert "MOXI_TURNS_PI_MCP" not in adds("pi").env
+
+
+def test_pi_rules_are_left_out_with_a_note_and_the_rest_goes_in(group):
+    group["entries"] = [Entry("comms", serves(tool_permissions={
+        "pi": ("bash", "read"), "claude": ("mcp__comms__send",),
+        "codex": ("x",)}))]
+    got = adds("pi", env=with_token(), commands=("exit",))
+    assert got.notes == ("additions of comms: Pi has no permission system, so turns gives "
+                         "Pi no tool rule; its 2 Pi tool rule(s) are left out",)
+    assert json.loads(got.env["MOXI_TURNS_PI_MCP"]) == {
+        "comms": {"url": URL, "token_env": TOKEN_ENV}}
+    assert got.env["MOXI_TURNS_COMMANDS"] == "exit"
+    assert got.argv[0] == "-e" and len(got.argv) == 2
+    # Pi's rules change nothing on another harness.
+    assert adds("claude", env=with_token()).argv[4] == "--allowedTools=mcp__comms__send"
+
+
+def test_rules_for_other_harnesses_add_no_note_to_a_pi_launch(group):
+    group["entries"] = [Entry("comms", serves(tool_permissions={
+        "claude": ("mcp__comms__send",), "codex": ("x",)}))]
+    got = adds("pi", env=with_token())
+    assert got.notes == ()
+    assert "comms" in json.loads(got.env["MOXI_TURNS_PI_MCP"])
+
+
+@pytest.mark.parametrize("rules", [("",), ("bash", 3), "bash"])
+def test_a_malformed_pi_rule_still_refuses_the_contribution(group, rules):
+    group["entries"] = [Entry("comms", serves(tool_permissions={"pi": rules}))]
+    got = adds("pi", env=with_token())
+    assert "MOXI_TURNS_PI_MCP" not in got.env
+    (note,) = got.notes
+    assert note.startswith("additions of comms skipped: its pi tool permissions")
+    assert {r.name: r for r in additions.rows()}["additions comms"].state == "fail"
+
+
+def test_the_doctor_row_notes_the_pi_rules_left_out(group, monkeypatch):
+    monkeypatch.setenv(TOKEN_ENV, SECRET)
+    group["entries"] = [Entry("comms", serves(tool_permissions={"pi": ("bash",)}))]
+    row = {r.name: r for r in additions.rows()}["additions comms"]
+    assert row.state == "ok"
+    assert row.detail == ("adds to claude, codex, opencode, pi; pi: Pi has no permission "
+                          "system, so turns gives Pi no tool rule; its 1 Pi tool rule(s) "
+                          "are left out")
+
+
+def test_a_refused_pi_fragment_is_checked_with_its_variable(group):
+    group["entries"] = [Entry("comms", serves())]
+    seen = []
+
+    def refuse(fragment):
+        seen.append(fragment)
+        return "not this one"
+
+    got = adds("pi", env=with_token(), refuse=refuse)
+    (fragment,) = seen
+    assert json.loads(fragment.env["MOXI_TURNS_PI_MCP"]) == {
+        "comms": {"url": URL, "token_env": TOKEN_ENV}}
+    assert "MOXI_TURNS_PI_MCP" not in got.env
+    assert got.notes == ("additions of comms skipped: the launcher refuses it: not this one",)
+
+
+def test_pi_has_no_host_options():
+    with pytest.raises(ValueError):
+        additions.for_host("pi", LaunchAdditions("pi", argv=("-e", "/x.ts")), cwd="/work",
+                           env={}, options=None)
+
+
+# -- the names a launch registers --------------------------------------------------------
+
+
+def names(harness="pi", env=None):
+    return turns.mcp_server_names(harness, cwd="/work",
+                                  env=with_token() if env is None else env)
+
+
+def test_the_reader_names_every_server_with_its_module(group):
+    group["entries"] = [
+        Entry("comms", serves()),
+        Entry("mymod", serves("mymod-tools", "http://localhost:4/mcp", None)),
+        Entry("alpha", contributes(Contribution(mcp_servers={
+            "alpha": McpServer("http://localhost:1/mcp"),
+            "alpha-two": McpServer("http://localhost:2/mcp")}))),
+    ]
+    found = names()
+    assert found == {"alpha": "alpha", "alpha-two": "alpha", "comms": "comms",
+                     "mymod-tools": "mymod"}
+    assert "mymod" not in found
+    for harness in additions.HARNESSES:
+        assert names(harness) == found
+
+
+def test_the_reader_leaves_out_a_skipped_contribution_and_a_left_out_server(group):
+    def boom(request):
+        raise RuntimeError("no luck")
+
+    group["entries"] = [
+        Entry("bad", boom),
+        Entry("malformed", contributes({"mcp_servers": {"m": McpServer(URL)},
+                                        "tool_permissions": {"pi": ("",)}})),
+        Entry("codexish", serves("codexish", token_env=None,
+                                 tool_permissions={"codex": ("x",)})),
+        Entry("comms", serves()),
+    ]
+    assert names(env={}) == {"codexish": "codexish"}
+    assert names("codex") == {"comms": "comms"}
+    assert names() == {"codexish": "codexish", "comms": "comms"}
+
+
+def test_the_reader_gives_a_contested_name_to_the_module_a_launch_gives_it_to(group):
+    group["entries"] = [
+        Entry("comms", serves("comms", "http://localhost:3/mcp", None)),
+        Entry("beta", contributes(Contribution(mcp_servers={
+            "comms": McpServer("http://localhost:2/mcp"),
+            "shared": McpServer("http://localhost:2/mcp")}))),
+        Entry("alpha", serves("shared", "http://localhost:1/mcp", None)),
+    ]
+    found = names()
+    assert found == {"comms": "comms", "shared": "alpha"}
+    got = adds("pi", env=with_token())
+    assert json.loads(got.env["MOXI_TURNS_PI_MCP"])["shared"]["url"] == \
+        "http://localhost:1/mcp"
+
+
+def test_the_reader_asks_as_the_doctor_does(group):
+    fn = contributes(None)
+    group["entries"] = [Entry("mymod", fn)]
+    assert names(env={"A": "1"}) == {}
+    (request,) = fn.seen
+    assert (request.harness, request.cwd, request.session_id) == ("pi", "/work", None)
+    assert dict(request.env) == {"A": "1"}
+
+
+def test_the_reader_refuses_a_harness_turns_does_not_know(group):
+    with pytest.raises(ValueError, match="gemini"):
+        names("gemini")
+
+
+def test_the_package_exports_the_reader():
+    assert "mcp_server_names" in turns.__all__ and "mcp_server_names" in additions.__all__
+    assert turns.mcp_server_names is additions.mcp_server_names

@@ -5,6 +5,24 @@
 - Where the system lacks a signal Claude's endpoint ignores (Windows has no `SIGHUP`),
   `moxi-turns-endpoint` skips it, so on Windows it ends at its start with its `failed`
   line naming `mod.sock` and exit 2, in place of a traceback the runner never reads.
+- `moxi install turns` places turns' Pi extension in Pi's global extensions folder where
+  `pi` is on PATH: `extensions/moxi-turns` in Pi's agent folder (`PI_CODING_AGENT_DIR`,
+  else `~/.pi/agent`, read as Pi reads it, `moxi.paths.pi_agent_dir`), with `index.ts`
+  and `moxi-turns-pi.json`, so every Pi run on the
+  machine, a hand-typed one too, loads turns' guards. Without Pi the step is skipped with
+  one line. `moxi uninstall turns` takes the two files out, then the folder when it is
+  empty, and `moxi doctor turns` has a `Pi placed extension` row. When a Moxi launch's
+  `-e` copy loads beside the placed one, only one copy registers turns' clear command,
+  so `clear` still runs. Pi joins the
+  hook-results store's harnesses; nothing writes Pi records there yet.
+- `moxi_turns.launch_additions("pi", ...)`: a Pi launch gets `-e` and the package's
+  extension file, `MOXI_TURNS_ENDPOINT` and `MOXI_TURNS_GUARDS_SEEN`, the session
+  commands grant, and the MCP servers modules add in `MOXI_TURNS_PI_MCP` (compact JSON
+  naming each server's URL and its token's variable, never the value). Pi has no
+  permission system, so a module's Pi tool rules are left out with a note and the rest of
+  its contribution goes in. A Pi launch writes nothing.
+- `moxi_turns.mcp_server_names(harness, cwd=, env=)` answers each MCP server name a launch
+  of that harness registers through the launch additions, with the module that adds it.
 - Pi becomes a harness turns drives, experimental until a real Pi run confirms it.
   `moxi-turns-endpoint --harness pi` (with `--headless` for a session nobody attends)
   runs Pi's endpoint half, which speaks the Claude runner's leg (version 6, unchanged)
