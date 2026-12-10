@@ -19,7 +19,11 @@ The lookup ladder for a model id, the first match winning:
 1. `<synthetic>`, a harness's stand-in for a request no model made, is free.
 2. The id as it is.
 3. The id under a provider prefix the table uses: the request's provider, then
-   `anthropic/`, `openai/`, `xai/` and `meta/` (Grok and Muse record bare ids).
+   `anthropic/`, `openai/`, `xai/` and `meta/` (Grok and Muse record bare ids). OpenCode
+   and Pi record a model's provider and id apart, and the index keeps them apart (the
+   `provider` and `model` columns), so a model Pi names `<provider>/<id>` is found as its
+   bare id by step 2, else as `<provider>/<id>` here, and a Pi request records the same
+   model id another harness records for the same model.
 4. An id with a bracket suffix (`claude-opus-5-5[1m]`): the base id's facts (by steps 2,
    3, 5 and 6) with the supplement's variant for that suffix laid over them, or the base
    id's facts alone when there is no variant for it.

@@ -67,10 +67,13 @@ the markers: a prompt that drew no request (`/exit`, a local command) is kept to
 that two reads both meet is stored once. Codex and OpenCode reads give none.
 
 **Carried requests follow requests.** A Claude request's `forkedFrom` object becomes the
-indexed row's `carried` fact. `carried_read` stands at 0 after the schema gains that fact,
-so the file is read once from no cursor and every older row is classified. A held archive
-stays unsettled until it can be read; other harnesses settle at migration because they do
-not write Claude's marker.
+indexed row's `carried` fact, and so does the carried fact sessions' Pi reader sets on each
+request a Pi fork copied from its parent (`store.request_row`). Pi's fact is on every
+record, so a read from the cursor that starts past the fork's copy, and meets no fork
+marker, still marks each copied request. `carried_read` stands at 0 after the schema gains
+that fact, so the file is read once from no cursor and every older row is classified. A
+held archive stays unsettled until it can be read; the harnesses the index read when the
+schema gained the fact settled at migration because they do not write Claude's marker.
 
 **Loads follow requests.** The pass asks sessions for `skill_load` records beside the
 requests and keeps them in `loads`: every path that writes, replaces, deletes or holds a
