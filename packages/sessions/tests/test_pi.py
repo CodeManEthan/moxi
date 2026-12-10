@@ -435,6 +435,23 @@ def test_session_ids_come_from_pis_file_names():
     assert pi.session_id_of("2026-12-10T01-53-44-506Z_-bad.jsonl") is None
 
 
+def test_a_file_flat_in_a_set_session_dir_reads_as_in_a_cwd_dir(tmp_path):
+    session = PiSession(tmp_path / "agent" / "sessions")
+    session.user("Question.")
+    session.assistant("Answer.")
+    session.write()
+    assert session.path.parent.name == pi.cwd_dir_name(session.cwd)
+    flat = tmp_path / "set" / session.path.name
+    flat.parent.mkdir()
+    flat.write_bytes(session.path.read_bytes())
+    assert pi.session_id_of(flat) == session.session_id
+    found, records = pi.conversation(flat)
+    assert (found, records) == pi.conversation(session.path)
+    assert found.session_id == session.session_id and found.cwd == session.cwd
+    assert [r.text for r in records if isinstance(r, Message)] == ["Question.", "Answer."]
+    assert mapped(flat) == mapped(session.path)
+
+
 def test_files_lists_pis_session_files_only(tmp_path):
     parent, child = research_pair(tmp_path)
     other = PiSession(tmp_path, session_id="elsewhere", cwd="C:\\work")

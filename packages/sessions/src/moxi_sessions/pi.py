@@ -1,10 +1,16 @@
 """Read Pi's session files: the listing, the head, the branch along the leaf, the records.
 
-**Files.** Pi writes one JSONL file per session under its sessions root, in a folder named
-for the session's working directory: `<root>/--<cwd>--/<time>_<session id>.jsonl`. The
-folder name is the directory with its leading separator removed and every `/`, `\\` and
-`:` made `-` (`cwd_dir_name`), so a Windows directory `C:\\work` is `--C--work--`. `files`
-lists them; a file whose name does not have that shape is not Pi's.
+**Files.** Pi writes one JSONL file per session, named `<time>_<session id>.jsonl`; a file
+whose name does not have that shape is not Pi's, and `session_id_of` reads the id from a
+name that does. Pi keeps them in one of two layouts. With no session folder set, in its
+agent dir's `sessions` folder, under a folder named for the session's working directory:
+`<agent dir>/sessions/--<cwd>--/<time>_<session id>.jsonl`. That folder name is the
+directory with its leading separator removed and every `/`, `\\` and `:` made `-`
+(`cwd_dir_name`), so a Windows directory `C:\\work` is `--C--work--`. With a session folder
+set (Pi's session-dir flag, else `PI_CODING_AGENT_SESSION_DIR`, else the `sessionDir` key
+of Pi's settings), flat in that folder, with no working directory's folder. Listing them is
+sessions' walker's, in both layouts, as it is for every harness; this module reads a file
+it is handed, wherever it lies.
 
 **The head.** Line 1 is the session header: `{"type": "session", "version": 3, "id",
 "timestamp", "cwd"}`, with `parentSession`, the absolute path of the file it was forked or
