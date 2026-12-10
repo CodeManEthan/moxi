@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Pi becomes a harness turns drives, experimental until a real Pi run confirms it.
+  `moxi-turns-endpoint --harness pi` (with `--headless` for a session nobody attends)
+  runs Pi's endpoint half, which speaks the Claude runner's leg (version 6, unchanged)
+  to a Pi extension: submits tied at the run's start by their delivery, steers, held
+  steers handed back with their text, `clear`, `compact` and `exit`, live facts with no
+  subagents, guards, after-tool and usage. A prompt that holds for a fired child is
+  answered at once with the hold named, and the leg gains two paths for it: `/ask/hold`,
+  which waits on the hold once Pi has written the session's file, and
+  `/report/hold-release`, which lets it go (`aborted`, `no-file`); a hold nobody asks
+  for is let go at the session's prompt bound. A Claude request to either path is
+  answered 400. `moxi doctor turns` has Pi rows.
+- A `prompt` listener event carries `api`, the request API of the session's model where
+  the harness names it, and a `ready` event carries `record_path`, the file the harness
+  writes the session's records to.
 - An after-tool listener row may name tools in its new `tools` option. On Claude Code,
   for a call of a named tool, that row's event carries the call's input and the tool's
   result whole (`tool_input`, `tool_response`); other rows and other tools' calls get
