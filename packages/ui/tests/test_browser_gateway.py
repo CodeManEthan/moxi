@@ -898,21 +898,43 @@ def test_a_panel_script_dropped_while_the_worker_is_replaced_is_placed_on_one_mo
         shell.stop()
 
 
+PORT_ANSWER_TIMEOUT_S = 3.0
+
+
 def _port_answer(port: int) -> str:
-    """How a port on this machine answers a connection, read within a second."""
+    """How a port on this machine answers a connection, read within three seconds."""
     started = time.monotonic()
     try:
-        sock = socket.create_connection(("127.0.0.1", port), timeout=1.0)
+        sock = socket.create_connection(
+            ("127.0.0.1", port), timeout=PORT_ANSWER_TIMEOUT_S)
     except ConnectionRefusedError:
         how = "refused it"
     except TimeoutError:
-        how = "neither took it nor refused it"
+        return ("neither took it nor refused it within "
+                f"{PORT_ANSWER_TIMEOUT_S:.1f} s "
+                f"(waited {time.monotonic() - started:.3f} s)")
     except OSError as exc:
         how = f"failed it ({type(exc).__name__}: {exc})"
     else:
         sock.close()
         how = "took it"
     return f"{how} in {time.monotonic() - started:.3f} s"
+
+
+def test_a_port_answer_waits_past_windows_delayed_refusal(monkeypatch):
+    calls = []
+
+    def no_answer(address, timeout):
+        calls.append((address, timeout))
+        raise TimeoutError
+
+    monkeypatch.setattr(socket, "create_connection", no_answer)
+
+    answer = _port_answer(41234)
+
+    assert calls == [(("127.0.0.1", 41234), 3.0)]
+    assert answer.startswith(
+        "neither took it nor refused it within 3.0 s (waited ")
 
 
 def _goto_with_nothing_answering(page, bridge: PhoneBridge, listeners) -> None:
