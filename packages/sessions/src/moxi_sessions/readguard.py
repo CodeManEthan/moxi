@@ -280,8 +280,9 @@ def _pi_tool_path(value: str) -> str | None:
 
 
 def _pi_home(env: Mapping[str, str]) -> str | None:
-    """The home a Pi path tool places a leading `~` in, as Pi's Node does: `USERPROFILE`
-    on Windows, else `HOME`, from `env`, else this account's home (`source._os_home`)."""
+    """The home a Pi path tool places a leading `~` in, as Pi's Node does: the profile
+    folder on Windows, else the home variable, from `env`, else this account's home
+    (`source._os_home`)."""
     from .source import _os_home
 
     return _absolute(_os_home(env))
