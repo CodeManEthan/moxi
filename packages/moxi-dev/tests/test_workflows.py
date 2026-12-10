@@ -2,8 +2,10 @@
 scoped check of a merge queue's candidate on a `ci/queue-` branch; and check.yml, the
 scoped check of a branch's tip pushed to any other `ci/` branch but `ci/main`.
 
-The files are read as text, a job by its two-space key under `jobs:`, so no YAML
-library is needed. The tests need the repository; an sdist has no `.github`.
+The tests read the files as text, a job by its two-space key under `jobs:`. A text
+reader passes a file no YAML parser loads, so one row loads every workflow file with
+PyYAML's safe loader, as strict as the parser GitHub refuses a workflow by. The tests
+need the repository; an sdist has no `.github`.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+import yaml
 
 from moxi_dev import check
 
@@ -84,6 +87,30 @@ def browser_packages_of_queue() -> list[str]:
     line = re.search(r"^          BROWSER: (.*)$", jobs("queue.yml")["pick"],
                      re.MULTILINE).group(1)
     return line.split()
+
+
+def test_every_workflow_file_loads_with_a_strict_yaml_parser():
+    files = sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")])
+    assert files
+    refused = []
+    for path in files:
+        try:
+            loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except yaml.YAMLError as exc:
+            refused.append(f"{path.name}: {exc}")
+            continue
+        if not isinstance(loaded, dict) or "jobs" not in loaded:
+            refused.append(f"{path.name}: loads, but not as a workflow with jobs")
+    assert not refused, "\n".join(refused)
+
+
+def test_the_strict_parser_refuses_a_quoted_command_followed_by_its_arguments():
+    # The form a step's text reader passes and GitHub refuses: a double-quoted scalar
+    # with more text after it on the line.
+    with pytest.raises(yaml.YAMLError):
+        yaml.safe_load('steps:\n  - run: "$GITHUB_WORKSPACE/tools/ci/a.sh" retry\n')
+    assert yaml.safe_load('steps:\n  - run: |\n      "$GITHUB_WORKSPACE/tools/ci/a.sh" retry\n') \
+        == {"steps": [{"run": '"$GITHUB_WORKSPACE/tools/ci/a.sh" retry\n'}]}
 
 
 def test_ci_runs_on_every_branch_but_a_ci_one_and_on_ci_main():

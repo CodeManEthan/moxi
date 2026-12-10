@@ -49,8 +49,9 @@ Repository = "https://github.com/CodeManEthan/moxi"
 Issues = "https://github.com/CodeManEthan/moxi/issues"
 
 [dependency-groups]
-# The copied fence fixture imports the launcher and memory packages.
-dev = ["pytest", "moxi-launcher", "moxi-memory"]
+# The copied fence fixture imports the launcher and memory packages; the workflow tests
+# load each workflow file with PyYAML's strict loader.
+dev = ["pytest", "moxi-launcher", "moxi-memory", "pyyaml>=6.0,<7"]
 
 [build-system]
 requires = ["hatchling>=1.27"]
