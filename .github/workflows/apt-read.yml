@@ -1,0 +1,38 @@
+# Temporary read: which Linux runner images hold no Ubuntu archive source for apt, and what they hold instead.
+name: apt-read
+on:
+  push:
+    branches: ["ci-full/ci-b56-read"]
+permissions:
+  contents: read
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
+    steps:
+      - name: the runner image and apt sources
+        run: |
+          echo "runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+          cat /etc/os-release
+          echo "apt source files:"
+          ls -la /etc/apt /etc/apt/sources.list.d /etc/apt/apt-mirrors.txt 2>&1 || true
+          for source in /etc/apt/sources.list /etc/apt/sources.list.d/* /etc/apt/apt-mirrors.txt; do
+            [ -f "$source" ] || continue
+            echo "--- $source"
+            sed 's/^/  /' "$source"
+          done
+          echo "keyrings:"
+          ls -la /usr/share/keyrings /etc/apt/keyrings /etc/apt/trusted.gpg.d 2>&1 || true
+          echo "enabled apt entries before update:"
+          apt-cache policy
+      - name: apt update and one package
+        run: |
+          sudo apt-get update 2>&1 | sed 's/^/update: /'
+          echo "enabled apt entries after update:"
+          apt-cache policy
+          apt-cache policy libavcodec62 fonts-unifont xfonts-cyrillic fontconfig
+          if apt-cache show fonts-unifont >/dev/null 2>&1; then echo "READ: archive present"; else echo "READ: archive MISSING"; fi
