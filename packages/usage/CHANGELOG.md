@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Tests: the bench's downgrade takes the index back to a real version-1 store, every
+  later table, column, index and view gone, and checks it against version 1's schema,
+  so the timed upgrade row runs the real migration and gives a reading again.
 - A pass no longer deletes the rows another root read. With `CLAUDE_CONFIG_DIR`,
   `CODEX_HOME` or `XDG_DATA_HOME` set for one run, a pass listed that root and deleted
   the usual root's rows as gone. A live lane's pass now changes only the rows under the
