@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- `moxi install <module> --from <checkout>` no longer lets the checkout's uv sources pull
+  in Moxi's own distributions. Before, a `--from` of a module in a clone of Moxi's repo
+  reinstalled `moxi` (and any sibling module) editable from the clone under the running
+  command, which then stopped with `ModuleNotFoundError`. Now the install's uv call
+  ignores the sources of every Moxi distribution it can't vouch for
+  (`--no-sources-package`): the installed `moxi` satisfies the module, or uv takes a
+  released version from the index, or uv fails and the install says which `--from` to
+  add. A third-party module's own sources still apply. In a uv tool environment the
+  names join the receipt's `no-sources-package` list, so a later install or
+  `moxi uninstall` that re-runs the receipt keeps them. A `--from` by git or other URL of a workspace whose module
+  needs siblings Moxi doesn't list fails with uv's "not a workspace member"; the install
+  then says to clone the repository and give the module's folder to `--from`. This needs
+  uv 0.9.26 or later; an older uv is named before the call.
+- `moxi install` and `moxi uninstall` import no more of moxi once their uv call has run,
+  so an install whose uv call upgrades moxi still runs each module's settle step, in a
+  fresh process, and finishes.
+- Recovering a moxi that an earlier `--from` swapped for an editable copy of a checkout:
+  reinstall it from the index, `uv pip install --reinstall moxi` in a plain environment
+  or `uv tool install --reinstall moxi` for the uv tool.
 - The harness table ships a row for Pi (`pi`, display name Pi): program `pi`, its own
   folder `~/.pi/agent` moved by `PI_CODING_AGENT_DIR`, and tool marks `PI_CODING_AGENT`,
   `PI_SESSION_ID` and `PI_SESSION_FILE`. The agent test names a run under Pi, the

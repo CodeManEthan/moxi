@@ -26,6 +26,11 @@
    the names join the receipt's `no-sources-package` list. On Windows the executables
    the running `moxi` can be are moved aside for the command's run (`_moxi_moved_aside`),
    since Windows refuses to remove or write over a running one.
+
+   The uv call may replace the running moxi's files (an upgrade a module needs), so from
+   its start the install imports no module of moxi it hadn't imported before: what the
+   later steps use is loaded with this module, and they run each settle step in a fresh
+   process. `moxi uninstall` keeps the same rule from its re-run on.
 3. Run the settle step of each module the step installed, in a fresh process
    (`moxi._settle`): the move of its data out of an old host folder, its `SETUP`, and its
    units, with every daemon the move stopped started again however the step ends; then
@@ -77,7 +82,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import _sources, names
+# `units` is loaded here, before any uv call, since a step after the call uses it: the
+# settle child's command line names one of its flags (`moxi._settle.child_argv`).
+from . import _sources, names, units
 from ._settle import SETUP_ONLY
 from .cli import normalize, speakers_of
 from .exit import REFUSED
@@ -858,7 +865,7 @@ class Installer:
         """The module's unit step alone, in a child under the core lock; no environment
         check, catalogue, index or install. 0, 1 when a unit failed, 3 when a timer
         waits for the person at the keyboard."""
-        from . import modules, paths, units
+        from . import modules, paths
         from ._settle import guard_streams
         from .cli import install_hint
 
