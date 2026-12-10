@@ -3,7 +3,6 @@ chip cell, and nothing asks cache, though cache is installed beside comms."""
 
 from __future__ import annotations
 
-import sys
 
 from moxi_dev.testing import PROC_WAIT_S
 import pytest
@@ -16,9 +15,7 @@ from test_reply_enforcement import REVIEWER, R
 #: The shell's modules view, which places the roster block.
 MODULES = "/m/ui/modules"
 
-pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
-              pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                 reason="comms runs on Linux only")]
+pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
 
 
 @pytest.fixture(scope="module")
