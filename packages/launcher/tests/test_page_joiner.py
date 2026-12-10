@@ -504,23 +504,34 @@ def test_a_slow_first_pass_is_waited_for_once_then_base_fields_are_answered(monk
         return {"covered": True}
 
     monkeypatch.setattr(joiner, "READS", (held,))
+    waits = []
+    real_wait = pagehandlers._Feed._wait_first
+
+    async def counted(feed):
+        waits.append(feed)
+        await real_wait(feed)
+
+    monkeypatch.setattr(pagehandlers._Feed, "_wait_first", counted)
 
     async def go():
         try:
             started = time.monotonic()
             status, raw = await _send(served(), "GET", "/api/running", b"", None)
             waited = time.monotonic() - started
-            started = time.monotonic()
+            settled = pagehandlers._current._first_wait.done()
             again, _ = await _send(served(), "GET", "/api/running", b"", None)
-            later = time.monotonic() - started
         finally:
             release.set()
             stop(pagehandlers._current)
-        return status, raw, waited, again, later
+        return status, raw, waited, settled, again
 
-    status, raw, waited, again, later = asyncio.run(go())
+    status, raw, waited, settled, again = asyncio.run(go())
     assert status == again == 200
-    assert 0.4 <= waited < 2.0 and later < 0.3
+    # asyncio runs a timer once the monotonic clock is within one tick of it
+    early = time.get_clock_info("monotonic").resolution
+    assert 0.4 - early <= waited < 2.0
+    # the second call finds the first wait over and does not start another
+    assert settled and len(waits) == 1
     [entry] = json.loads(raw)["sessions"]
     assert entry["covered"] is False and entry["request_id"] == "r1"
 

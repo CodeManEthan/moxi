@@ -480,9 +480,10 @@ def test_another_thread_of_a_standalone_caller_waits_its_turn(core):
     one = threading.Thread(target=first)
     one.start()
     inside.wait(10)
-    started = time.monotonic()
+    started = time.perf_counter()
     second(0.2)
-    assert time.monotonic() - started >= 0.2
+    # the second thread's wait is a timed Lock.acquire, which waits the full time
+    assert time.perf_counter() - started >= 0.2
     two = threading.Thread(target=second, args=(None,))
     two.start()
     time.sleep(0.3)
