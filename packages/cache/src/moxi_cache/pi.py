@@ -6,11 +6,16 @@ for Pi. It reads the file backwards (`records_back`), an unterminated last line 
 and judges each record itself.
 
 **The last request** is the newest request in file order, whatever branch of the
-session's tree it is on: an assistant message, a `usage` entry (Pi's cache warming
-writes one for each refresh, and a refresh renews the cache's lifetime), or a summary
-that names its usage. A fork's file starts with its parent's entries, copied; a carried
-request counts here as the fork's own, since a fork's cache is the prefix its parent
-wrote, so a fork that has sent nothing yet reads by its parent's last request.
+session's tree it is on, that sent this session's context with caching on: an assistant
+message that did not end in error, or a `usage` entry of kind `cache_warm` (Pi's cache
+warming writes one for each refresh, and a refresh renews the cache's lifetime). Every
+other request is passed over, here and in the searches for its API and tier below: a
+compaction or branch summary (Pi sends it under a prompt of its own with caching off),
+a `usage` entry of any other kind (an extension's, such as a subagent's run in its own
+session), and an assistant message that ended in error. A fork's file starts with its
+parent's entries, copied; a carried request counts here as the fork's own, since a
+fork's cache is the prefix its parent wrote, so a fork that has sent nothing yet reads by
+its parent's last request.
 
 **The stamp** is the request's start where Pi records one: an assistant message's own
 time, which Pi takes before it sends the request, so the clock errs old. A `usage` entry
@@ -24,8 +29,8 @@ lifetimes Anthropic documents: five minutes, or an hour for a cache written for 
 (Pi's `PI_CACHE_RETENTION=long`). Every other API or provider, Anthropic's models through
 a gateway or another host among them, has no documented lifetime here and reads
 `no-cache`, code `no-row`, as a model with no lifetime row reads for Codex and OpenCode.
-A request that names no API (a `usage` entry, a summary) is judged by the newest
-assistant message before it, the request a refresh repeats: its API, and its provider and
+A request that names no API (a warming entry) is judged by the newest
+assistant message before it that did not end in error, the request a refresh repeats: its API, and its provider and
 model where the request names none. A request whose API can't be read that way reads
 `no-row` too.
 
@@ -41,11 +46,15 @@ cache can't see the session's environment, so Pi's retention setting itself is n
 **The next pair.** Pi writes a `model_change` entry when the session's model changes. One
 newer than the last request that names another provider or model reads `cold`, code
 `changed`: the next request starts a cache of its own. One that can't be read is
-`unknown`, code `no-pair`.
+`unknown`, code `no-pair`. A compaction newer than the last request also reads `cold`
+`changed`, as Codex's clock treats one as breaking continuation: the next prompt starts
+from the summary. So does a `thinking_level_change` newer than it, since a change of
+thinking parameters invalidates the cached messages on Anthropic's API.
 
 **`fresh` needs positive evidence**, as on every clock: with no session id, the caller's
 word that its next delivery starts a new session (`new_session`); or a session file read
-whole to its start, every line one the reader knows and none a request, while no prompt
+whole to its start, every line one the reader knows and none a request (a request
+passed over above included), while no prompt
 or turn end has been seen in the session (`turned` false). Pi writes no file until the
 session's first prompt, so a missing file says nothing either way and is `unknown`
 (`no-record`). A read that reaches its byte limit before the evidence it needs is
@@ -78,6 +87,11 @@ DEFAULT_TTL_S = 300
 #: Where a Pi read's lifetime came from when no request read named a tier.
 TTL_DEFAULT = "default"
 
+#: The kind of `usage` entry Pi's cache warming writes, the one kind that renews the cache.
+WARMING = "cache_warm"
+#: Pi's entry for a change of the session's thinking level.
+THINKING_CHANGE = "thinking_level_change"
+
 NO_SESSION_YET = "no session id reported yet"
 NO_REQUEST = "this session shows no request, but nothing confirms it has made none"
 CHANGED = ("the model or provider changed since the last request, so the next request "
@@ -85,6 +99,10 @@ CHANGED = ("the model or provider changed since the last request, so the next re
 NO_PAIR = ("a model change after the last request names no model that can be read, so "
            "which model the next request will use cannot be told")
 SPLIT = "more than one Pi session file holds this session"
+COMPACTED = ("the session was compacted since the last request, so the next request "
+             "starts a cache of its own")
+RETHOUGHT = ("the thinking level changed since the last request, so the next request "
+             "misses the cached messages")
 
 
 @dataclass(frozen=True)
@@ -92,8 +110,11 @@ class Read:
     """What one backward read of a session file found.
 
     `outcome` is `clock` (with the request, its stamp `ts`, the `tier` when a request at
-    or before it named one, `api`, `provider` and `model` as judged, and `change`, the
-    newest `model_change` newer than it), `none` (read to the start, no request), `limit`
+    or before it named one, `api`, `provider` and `model` as judged, `change`, the
+    newest `model_change` newer than it, and whether a compaction (`compacted`) or a
+    thinking level change (`rethought`) is newer than it), `none` (read to the start, no
+    request, with `unrecognised` when an entry was not known or a request was passed
+    over), `limit`
     (the limit stopped the read before a request, or before the API of a request that
     names none), `nostamp` (the newest request has no readable time) or `malformed`
     (read to the start, no request, and a line that would not parse)."""
@@ -106,6 +127,8 @@ class Read:
     model: object = UNKNOWN
     change: object = None
     unrecognised: bool = False
+    compacted: bool = False
+    rethought: bool = False
 
 
 def _named(value) -> bool:
@@ -124,12 +147,23 @@ def _is_change(record) -> bool:
     return record.kind == "marker" and record.marker == "settings"
 
 
+def _renews(record) -> bool:
+    """Whether a request sent this session's context with caching on: an assistant
+    message that did not end in error, or a warming entry."""
+    extra = record.extra if isinstance(record.extra, dict) else {}
+    if record.raw_kind == "message/assistant":
+        return extra.get("stopReason") != "error"
+    if record.raw_kind == "usage":
+        return extra.get("kind") == WARMING
+    return False
+
+
 def last_request(path, *, limit: int | None = None) -> Read:
     """Read a session file backwards to its last request, and past it to the tier and,
     for a request that names no API, the assistant message before it. Raises OSError on
     a read that fails."""
     limit = _clock.CLOCK_SCAN_LIMIT if limit is None else limit
-    malformed = unrecognised = False
+    malformed = unrecognised = compacted = rethought = False
     change = None
     with records_back(_source(path), block=_clock.CLOCK_BLOCK, limit=limit) as back:
         records = iter(back)
@@ -140,9 +174,16 @@ def last_request(path, *, limit: int | None = None) -> Read:
             if _is_change(record):
                 change = record if change is None else change
                 continue
+            if record.kind == "marker" and record.marker == "compaction":
+                compacted = True
+            if record.kind == "other" and record.raw_kind == THINKING_CHANGE:
+                rethought = True
             if record.kind == "other" and record.recognised is not True:
                 unrecognised = True
             if record.kind != "request":
+                continue
+            if not _renews(record):
+                unrecognised = True      # a request was made, so never fresh
                 continue
             ts = _stamp(record)
             if ts is None:
@@ -151,7 +192,7 @@ def last_request(path, *, limit: int | None = None) -> Read:
             api, provider, model = reader.request_api(record), record.provider, record.model
             source = None if api is not UNKNOWN else record
             for older in records:
-                if older.kind != "request":
+                if older.kind != "request" or not _renews(older):
                     continue
                 if tier is None:
                     tier = tier_of(older)
@@ -164,7 +205,8 @@ def last_request(path, *, limit: int | None = None) -> Read:
                     break
             if source is not None and back.ended == "limit":
                 return Read("limit")
-            return Read("clock", ts, tier, api, provider, model, change)
+            return Read("clock", ts, tier, api, provider, model, change,
+                        compacted=compacted, rethought=rethought)
         if back.ended == "limit":
             return Read("limit")
     if malformed:
@@ -240,6 +282,10 @@ def _judge(found: Read, *, turned: bool, now: float) -> Clock:
     if skew:
         return unknown(_clock.FUTURE_STAMP, skew)
     age = max(0.0, now - found.ts)
+    if found.compacted:
+        return Clock(COLD, age_s=age, reason=COMPACTED, code=_clock.CHANGED)
+    if found.rethought:
+        return Clock(COLD, age_s=age, reason=RETHOUGHT, code=_clock.CHANGED)
     provider, model = found.provider, found.model
     if found.change is not None:
         upcoming = (found.change.provider, found.change.model)
@@ -258,5 +304,6 @@ def _judge(found: Read, *, turned: bool, now: float) -> Clock:
                  provider=provider, model=model)
 
 
-__all__ = ["HARNESS", "API", "PROVIDER", "DEFAULT_TTL_S", "TTL_DEFAULT", "Read",
+__all__ = ["HARNESS", "API", "PROVIDER", "DEFAULT_TTL_S", "TTL_DEFAULT", "WARMING",
+           "THINKING_CHANGE", "Read",
            "last_request", "read"]

@@ -5,13 +5,15 @@
 - cache reads Pi sessions: `api.read("pi", session_id, cache_source=...)` and
   `moxi cache read --harness pi` give a Pi session's clock from its session file, found
   through sessions under the Pi sessions root the caller names, or every Pi root sessions
-  knows. The clock is the newest request in the file, a cache-warming usage entry or a
-  fork's copied request included, stamped at its start where Pi records one. Only
+  knows. The clock is the newest request in the file that renewed the session's cache (an
+  assistant message that did not end in error, a cache-warming usage entry, or a fork's
+  copied request), stamped at its start where Pi records one; summaries, other usage
+  entries and errored messages are passed over. Only
   `anthropic-messages` on the `anthropic` provider has a lifetime: an hour where a request
   wrote the hour tier, else five minutes (`ttl_source` `tier`, or `default` when no
   request named one); any other API or provider reads `no-cache`, `no-row`. A
-  `model_change` after the last request to another model or provider reads `cold`,
-  `changed`. `HARNESSES` gains `pi`, last, and cache's page names Pi sessions. The
+  `model_change` after the last request to another model or provider, a compaction or a
+  `thinking_level_change` reads `cold`, `changed`. `HARNESSES` gains `pi`, last, and cache's page names Pi sessions. The
   watcher and the timer don't time Pi sessions.
 - `api.last_requests(harness, session_id, *, projects_root=None, now=None)` reads the
   times of a Claude session's newest requests: its main conversation's, the request the

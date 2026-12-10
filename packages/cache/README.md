@@ -30,14 +30,17 @@ while the recipient's cache is cold), and it adds these commands:
 - `moxi cache doctor` checks the config, the lifetime table, the drift record and the
   watcher, and exits 1 when something there stops reads.
 
-A Pi session's clock is its newest request: an assistant message, stamped when Pi
-started it, or a usage entry Pi's own cache warming writes when it refreshes the cache. A
+A Pi session's clock is its newest request that renewed the session's cache: an
+assistant message that did not end in error, stamped when Pi started it, or a usage entry
+Pi's own cache warming writes when it refreshes the cache. Compaction and branch summaries,
+other usage entries and errored messages are passed over. A
 fork's requests copied from its parent count, so a new fork reads by its parent's last
 request. Only a request on Anthropic's own Messages API (`anthropic-messages` on the
 `anthropic` provider) has a lifetime, read from the cache tier the requests wrote as for
 Claude Code: an hour only where a request wrote the hour tier (`PI_CACHE_RETENTION=long`),
 else five minutes. A request on any other API or provider reads `no-cache`, code
-`no-row`, and a model change after the last request reads `cold`, code `changed`. For Pi,
+`no-row`. A model change, a compaction or a thinking level change after the last request
+reads `cold`, code `changed`. For Pi,
 `--source` is the Pi sessions root; with none, every Pi root sessions knows is asked. Pi
 keeps its own cache warm while idle, so the watcher and the timer don't time Pi sessions.
 

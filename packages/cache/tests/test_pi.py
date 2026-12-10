@@ -166,6 +166,117 @@ def test_a_fork_reads_by_its_own_request_once_it_sends_one(tmp_path):
     assert got.kind == "warm" and got.age_s == pytest.approx(30)
 
 
+# ---------------------------------------------------- requests that renew nothing
+
+def _ten_minutes_then(tmp_path, add) -> tuple[PiSession, float]:
+    """A request on opus, then `add(s)` ten minutes later; and the request's start."""
+    s = session(tmp_path)
+    s.user()
+    start = s.clock
+    s.assistant(model="claude-opus-5-5", usage=pi_usage(cache_write=900))
+    s.tick(600)
+    add(s)
+    s.write()
+    return s, start
+
+
+def _summary(kind):
+    def add(s):
+        fields = {"summary": "What happened so far.",
+                  "usage": pi_usage(fresh=900, output=200)}
+        if kind == "compaction":
+            fields.update(firstKeptEntryId=s.leaf, tokensBefore=900)
+        else:
+            fields.update(fromId=s.leaf)
+        s.add(kind, fields)
+    return add
+
+
+@pytest.mark.parametrize("add", [
+    _summary("branch_summary"),
+    lambda s: s.usage_entry(pi_usage(cache_write=900), kind="subagent"),
+    lambda s: s.assistant(text="", stop_reason="error", usage=pi_usage(fresh=0, output=0)),
+], ids=["branch-summary", "other-usage-kind", "errored-message"])
+def test_a_request_that_renewed_nothing_leaves_the_clock_on_the_one_before(tmp_path, add):
+    s, start = _ten_minutes_then(tmp_path, add)
+    got = asked(tmp_path, s, now=s.clock + 30)
+    assert (got.kind, got.ttl_s, got.ttl_source) == ("cold", 300, "tier")
+    assert got.age_s == pytest.approx(s.clock + 30 - start)
+    assert got.key == "pi anthropic/claude-opus-5-5"
+
+
+def test_a_compaction_after_the_last_request_reads_cold_changed(tmp_path):
+    s, start = _ten_minutes_then(tmp_path, _summary("compaction"))
+    got = asked(tmp_path, s, now=s.clock + 30)
+    assert (got.kind, got.code, got.reason) == ("cold", "changed", pi.COMPACTED)
+    assert got.age_s == pytest.approx(s.clock + 30 - start)
+
+
+def test_a_compaction_with_no_usage_still_reads_cold_changed(tmp_path):
+    s = session(tmp_path)
+    s.user()
+    s.assistant()
+    s.add("compaction", {"summary": "So far.", "firstKeptEntryId": s.leaf,
+                         "tokensBefore": 900})
+    s.write()
+    assert asked(tmp_path, s, now=s.clock + 5).code == "changed"
+
+
+def test_a_compaction_before_the_last_request_changes_nothing(tmp_path):
+    s = session(tmp_path)
+    s.user()
+    s.assistant()
+    _summary("compaction")(s)
+    s.user("Go on.")
+    start = s.clock
+    s.assistant()
+    s.write()
+    got = asked(tmp_path, s, now=start + 20)
+    assert (got.kind, got.age_s) == ("warm", pytest.approx(20))
+
+
+def test_a_passed_over_request_lends_no_api_or_tier(tmp_path):
+    s = session(tmp_path)
+    s.user()
+    s.assistant(usage=pi_usage(cache_write=900))
+    s.user("Again.")
+    s.assistant(text="", api="openai-responses", provider="openai", model="gpt-5",
+                stop_reason="error", usage=pi_usage(cache_write=900, cache_write_1h=900))
+    s.usage_entry(pi_usage(cache_read=900, output=1))
+    warmed = s.clock
+    s.write()
+    got = asked(tmp_path, s, now=warmed + 400)
+    assert (got.kind, got.ttl_s) == ("cold", 300)
+    assert (got.provider, got.model) == ("anthropic", "claude-haiku-5-5")
+
+
+def test_a_file_whose_only_request_renewed_nothing_is_never_fresh(tmp_path):
+    s = session(tmp_path)
+    s.user()
+    s.assistant(text="", stop_reason="error")
+    s.write()
+    got = asked(tmp_path, s, now=s.clock + 5, turned=False)
+    assert (got.kind, got.code) == ("unknown", "no-request")
+
+
+def test_a_thinking_level_change_after_the_last_request_reads_cold_changed(tmp_path):
+    s, start = _ten_minutes_then(
+        tmp_path, lambda s: s.add("thinking_level_change", {"thinkingLevel": "high"}))
+    got = asked(tmp_path, s, now=start + 60)
+    assert (got.kind, got.code, got.reason) == ("cold", "changed", pi.RETHOUGHT)
+    assert got.age_s == pytest.approx(60)
+
+
+def test_a_thinking_level_change_before_the_last_request_changes_nothing(tmp_path):
+    s = session(tmp_path)
+    s.add("thinking_level_change", {"thinkingLevel": "high"})
+    s.user()
+    start = s.clock
+    s.assistant()
+    s.write()
+    assert asked(tmp_path, s, now=start + 20).kind == "warm"
+
+
 # ------------------------------------------------------------------- the next pair
 
 def test_a_model_change_after_the_last_request_reads_cold_changed(tmp_path):
