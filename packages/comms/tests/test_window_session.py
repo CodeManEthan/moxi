@@ -118,6 +118,31 @@ def test_the_console_handler_after_the_exit_wins_the_lost_race(
     assert "ending window pid 4242: console closed" in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("cause", "outcome_decided"),
+    [
+        (window_mod.CAUSE_LOST, False),
+        (None, True),
+    ],
+    ids=["cause-recorded", "outcome-decided"],
+)
+def test_the_console_handler_leaves_an_ended_window_alone(
+        monkeypatch, caplog, cause, outcome_decided):
+    session, window, _generation, _hangup, terminal, steps = session_seam(
+        monkeypatch, windows=True)
+    window.exit_code = 1
+    window.cause = cause
+    window._outcome_decided = outcome_decided
+
+    with caplog.at_level(logging.INFO, logger="comms.window"):
+        session.console_closed()
+
+    assert window.cause == cause
+    assert terminal.hung_up
+    assert not steps
+    assert "ending window pid 4242" not in caplog.text
+
+
 @pytest.mark.parametrize("windows", [True, False], ids=["windows", "posix"])
 def test_an_exit_without_a_console_close_is_lost_at_its_systems_time(
         monkeypatch, windows):

@@ -92,6 +92,7 @@ class Window:
         self.generation = generation
         self.cause: str | None = None
         self.exit_code: int | None = None     # once it exited
+        self._outcome_decided = False
 
     @property
     def exited(self) -> bool:
@@ -217,6 +218,7 @@ class WindowSession:
                 self.restore(window)
                 self.say(self.text(self.EXITED_LOST))
                 return "lost"
+            window._outcome_decided = True
             self.restore(window)
             if window.exit_code:
                 self.say(self.text(self.EXIT_STATUS, status=window.exit_code))
@@ -360,9 +362,10 @@ class WindowSession:
         system ends the wrapper once the caller returns."""
         self.terminal.hung_up = True
         window = self.windows[-1] if self.windows else None
-        if window is None:
+        if (window is None or window.cause is not None
+                or (window.exited and window._outcome_decided)):
             return
-        window.cause = window.cause or CAUSE_CONSOLE_CLOSED
+        window.cause = CAUSE_CONSOLE_CLOSED
         log.info("ending window pid %s: %s", window.proc.pid, window.cause)
         if not window.exited:
             release(window.proc)
