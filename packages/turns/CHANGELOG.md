@@ -8,7 +8,9 @@
   and `moxi-turns-pi.json`, so every Pi run on the
   machine, a hand-typed one too, loads turns' guards. Without Pi the step is skipped with
   one line. `moxi uninstall turns` takes the two files out, then the folder when it is
-  empty, and `moxi doctor turns` has a `Pi placed extension` row. Pi joins the
+  empty, and `moxi doctor turns` has a `Pi placed extension` row. When a Moxi launch's
+  `-e` copy loads beside the placed one, only one copy registers turns' clear command,
+  so `clear` still runs. Pi joins the
   hook-results store's harnesses; nothing writes Pi records there yet.
 - `moxi_turns.launch_additions("pi", ...)`: a Pi launch gets `-e` and the package's
   extension file, `MOXI_TURNS_ENDPOINT` and `MOXI_TURNS_GUARDS_SEEN`, the session
