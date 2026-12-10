@@ -852,6 +852,10 @@ def test_a_panel_script_dropped_while_the_worker_is_replaced_is_placed_on_one_mo
         message = page.locator("#moxi-panel .moxi-message")
         for load in range(SWAP_LOADS):
             swap = f"/m/ui/swap/{load}/sw.js"
+            # The swap's worker takes the tab from the worker's own offline page, which
+            # registers no worker: a shell it loaded would register `/sw.js` at once, whose
+            # takeover would then race this row's own load.
+            page.goto("/offline")
             _taken(page, WORKER_AT, swap, by=swap)
             relay.hold("/m/ui/api/modules", until="/sw.js",
                        delay=SWAP_DELAYS[load % len(SWAP_DELAYS)])
