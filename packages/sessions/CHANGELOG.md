@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The transcript-read guard places a `~` in a Pi `read`, `grep`, `find` or `ls` path in
+  the home Pi itself uses, `USERPROFILE` on Windows and `HOME` elsewhere (this account's
+  home when the variable is unset), so on Windows a Pi read of `~/...` under a transcript
+  root is refused even when `HOME` names another folder. Claude Code's and Codex's calls,
+  and Pi's `bash` and `powershell` commands, keep the guard's shared home. Pi's row is
+  declared now that turns' guard table lists Pi.
 - Pi's root: `source.pi_root` reads config `pi.root`, else
   `PI_CODING_AGENT_SESSION_DIR`, else the `sessionDir` of the `settings.json` in Pi's
   agent folder, else `<agent dir>/sessions`, each placed as Pi places it: a leading `~`
