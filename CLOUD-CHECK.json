@@ -1,0 +1,19 @@
+{
+  "tip": "cf72bf718fe3238c4be5b746a861b0cb7f8452af",
+  "base": "6dac9f590809b76d71202e6114165c78015d0a46",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 6dac9f590809b76d71202e6114165c78015d0a46",
+  "exit": 1,
+  "packages": {
+    "moxi-dev": "failed"
+  },
+  "failed_ids": [
+    "lint moxi-dev: deptry (undeclared dependencies in tests/)"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "duration_s": 302,
+  "notes": "Static step failed: deptry DEP003 on packages/moxi-dev/tests/test_workflows.py:23 'import yaml' (line is new in this build; pyyaml was added to the dev group but deptry maps it as transitive, likely needs a pyyaml->yaml module map). The check therefore ran no test suites (browser tests not run, so nothing here counts as passed); all other static steps passed for the 27 scoped packages. git is 2.43.0 (git-core PPA blocked by proxy); Chromium 1248 not downloadable, symlinked preinstalled 1243 (smoke-tested OK).",
+  "failure_text": {
+    "lint moxi-dev: deptry (undeclared dependencies in tests/)": "Scanning 47 files...\n\ntests/test_workflows.py:23:8: DEP003 'yaml' imported but it is a transitive dependency\nFound 1 dependency issue.\n\nFor more information, see the documentation: https://deptry.com/\n\nmoxi-dev check: a package's import rules failed, so the check runs no tests"
+  }
+}
