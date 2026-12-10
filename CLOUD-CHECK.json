@@ -1,0 +1,107 @@
+{
+  "tip": "55058527dd5fdbdb8a4d9c152a4be8719e6075b4",
+  "base": "a975758a3e274463be130d294297c9a28d658cde",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base a975758a3e274463be130d294297c9a28d658cde",
+  "exit": 124,
+  "packages": {
+    "moxi": "failed",
+    "sessions": "passed",
+    "turns": "passed",
+    "cache": "passed",
+    "comms": "passed",
+    "usage": "passed",
+    "moxi-dev": "passed",
+    "launcher": "passed",
+    "repo": "failed",
+    "secrets": "passed",
+    "projects": "passed",
+    "slots": "passed",
+    "services": "passed",
+    "ui": "failed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/comms/tests/test_page_messages.py::test_no_connection_stays_open_after_the_read_answers",
+    "packages/slots/tests/test_live_launch.py::test_two_simultaneous_slots_with_space_and_non_ascii_cwd"
+  ],
+  "environment_failures": [
+    {
+      "id": "packages/moxi/tests/test_units_systemd.py::test_systemd_analyze_verifies_every_generated_file",
+      "kind": "no-ipv6",
+      "why": "systemd-analyze: 'Binding to IPv6 address not available since kernel does not support IPv6', socket unit left with no Listen setting (also no system bus)",
+      "rerun": "failed"
+    },
+    {
+      "id": "packages/moxi/tests/test_units_systemd.py::test_systemd_analyze_reads_the_path_line",
+      "kind": "no-system-bus",
+      "why": "systemd-analyze stderr: 'Failed to connect to system bus: No such file or directory'",
+      "rerun": "failed"
+    },
+    {
+      "id": "packages/repo/tests/test_browser_acts.py::test_a_piece_added_from_the_page_is_in_the_repos_git_config[12-hour]",
+      "kind": "old-git",
+      "why": "git 2.43.0 is older than 2.54 (repo fallback mode: hooks run from hooks folder, not git config)",
+      "rerun": "not run"
+    },
+    {
+      "id": "packages/repo/tests/test_browser_acts.py::test_a_piece_added_from_the_page_is_in_the_repos_git_config[24-hour]",
+      "kind": "old-git",
+      "why": "git 2.43.0 is older than 2.54 (repo fallback mode: hooks run from hooks folder, not git config)",
+      "rerun": "not run"
+    },
+    {
+      "id": "packages/repo/tests/test_browser_acts.py::test_refresh_puts_back_an_entry_taken_out_by_hand[12-hour]",
+      "kind": "old-git",
+      "why": "git 2.43.0 is older than 2.54 (repo fallback mode: hooks run from hooks folder, not git config)",
+      "rerun": "not run"
+    },
+    {
+      "id": "packages/repo/tests/test_browser_acts.py::test_refresh_puts_back_an_entry_taken_out_by_hand[24-hour]",
+      "kind": "old-git",
+      "why": "git 2.43.0 is older than 2.54 (repo fallback mode: hooks run from hooks folder, not git config)",
+      "rerun": "not run"
+    },
+    {
+      "id": "packages/repo/tests/test_browser_questions.py::test_an_opened_repo_says_what_runs_in_its_commits_and_pushes[12-hour]",
+      "kind": "old-git",
+      "why": "git 2.43.0 is older than 2.54 (repo fallback mode: hooks run from hooks folder, not git config)",
+      "rerun": "not run"
+    },
+    {
+      "id": "packages/repo/tests/test_browser_questions.py::test_an_opened_repo_says_what_runs_in_its_commits_and_pushes[24-hour]",
+      "kind": "old-git",
+      "why": "git 2.43.0 is older than 2.54 (repo fallback mode: hooks run from hooks folder, not git config)",
+      "rerun": "not run"
+    },
+    {
+      "id": "packages/repo/tests/test_browser_questions.py::test_each_repo_says_which_git_runs_its_pieces_and_how[12-hour]",
+      "kind": "old-git",
+      "why": "git 2.43.0 is older than 2.54 (repo fallback mode: hooks run from hooks folder, not git config)",
+      "rerun": "not run"
+    },
+    {
+      "id": "packages/repo/tests/test_browser_questions.py::test_each_repo_says_which_git_runs_its_pieces_and_how[24-hour]",
+      "kind": "old-git",
+      "why": "git 2.43.0 is older than 2.54 (repo fallback mode: hooks run from hooks folder, not git config)",
+      "rerun": "not run"
+    },
+    {
+      "id": "packages/repo/tests/test_browser_questions.py::test_a_repo_says_what_else_runs_on_its_commits[12-hour]",
+      "kind": "old-git",
+      "why": "git 2.43.0 is older than 2.54 (repo fallback mode: hooks run from hooks folder, not git config)",
+      "rerun": "not run"
+    },
+    {
+      "id": "packages/repo/tests/test_browser_questions.py::test_a_repo_says_what_else_runs_on_its_commits[24-hour]",
+      "kind": "old-git",
+      "why": "git 2.43.0 is older than 2.54 (repo fallback mode: hooks run from hooks folder, not git config)",
+      "rerun": "not run"
+    }
+  ],
+  "duration_s": 3601,
+  "failure_text": {
+    "packages/comms/tests/test_page_messages.py::test_no_connection_stays_open_after_the_read_answers": "_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\nself = <psutil._pslinux.Process object at 0x7f918bcb9580>, args = ()\nkwargs = {}\n\n    @functools.wraps(fun)\n    def wrapper(self, *args, **kwargs):\n        pid, name = self.pid, self._name\n        try:\n            return fun(self, *args, **kwargs)\n        except PermissionError as err:\n>           raise AccessDenied(pid, name) from err\nE           psutil.AccessDenied: (pid=15279)\n\n../../.moxi-dev/env-3.12/lib/python3.12/site-packages/psutil/_pslinux.py:1595: AccessDenied",
+    "packages/slots/tests/test_live_launch.py::test_two_simultaneous_slots_with_space_and_non_ascii_cwd": "\ncheck = <function test_two_simultaneous_slots_with_space_and_non_ascii_cwd.<locals>.<lambda> at 0x7f7885490860>\ntimeout = 20.0, what = 'slot 1 to return to home'\n\n    def wait_for(check, timeout: float = PROC_WAIT_S, what: str = \"the condition\"):\n        deadline = time.monotonic() + timeout\n        while time.monotonic() < deadline:\n            if value := check():\n                return value\n            time.sleep(0.02)\n>       raise AssertionError(f\"timed out waiting for {what}\")\nE       AssertionError: timed out waiting for slot 1 to return to home\n\ntests/slots_kit.py:108: AssertionError"
+  },
+  "notes": "Run hit the 3600s bound (exit 124) at 30% of the ui suite; ui and any packages after it did not finish. Static steps all passed; browser tests ran (Chromium 1243 symlinked as 1248). git 2.43.0 (git-core PPA blocked); moxi 'failed' only from sandbox env failures (no IPv6 / no system bus) that fail again alone; repo 'failed' only from old-git failures. The comms flake was psutil AccessDenied on an fd the runner's root-owned log redirect gave the test."
+}
