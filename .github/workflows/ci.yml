@@ -1,11 +1,16 @@
-# TEMPORARY diagnostic workflow for ui's two Windows Chromium settings rows that fail on a
-# refused loopback connect (branch ci-full/ci-b51-diag, never merged).
-# Runs only browser-other (ui, windows-latest, chromium), six times side by side, with -rA and
-# -v so every row's result is in the log, a sampler beside the tests (.github/b51-diag/
-# sampler.ps1: TCP states, bound-but-unconnected sockets, connect and failed-connect counts,
-# nonpaged pool and handles every 5 s), and the System log's Tcpip events 4227 and 4231 read
-# after the tests (.github/b51-diag/events.ps1). The kit on this branch also traces every
-# phone (bridge) browser context and keeps the trace of a failed test.
+# TEMPORARY diagnostic workflow for ui's three Windows Chromium settings rows that go red
+# inside the whole browser suite (branch ci-full/ci-b51-diag, never merged).
+# Runs only browser-other (ui, windows-latest, chromium), twelve times side by side. Each
+# copy runs ui's whole Chromium browser suite as main's job runs it (same command and
+# workers, main's 45-minute bound on the step), with -rA and -v so every row's result is in
+# the log, and with the two gateway rows whose known 30 s red is another stage's deselected
+# here only. Then it runs test_browser_settings.py alone five more times, whatever the
+# earlier passes gave, each pass's output and JUnit report in its own file. A sampler runs
+# beside all of it (.github/b51-diag/sampler.ps1: TCP states, bound-but-unconnected
+# sockets, connect and failed-connect counts, nonpaged pool and handles every 5 s), and the
+# System log's Tcpip events 4227 and 4231 are read before and after (.github/b51-diag/
+# events.ps1). The kit on this branch also traces every phone (bridge) browser context,
+# saves its trace when the context or its browser closes, and keeps it for a failed test.
 name: check
 
 on:
@@ -25,9 +30,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        copy: [1, 2, 3, 4, 5, 6]
+        copy: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
@@ -60,7 +65,42 @@ jobs:
           Get-Content $out
       - name: the browser tests
         working-directory: packages/ui
-        run: uv run --locked --all-packages --all-extras pytest -m browser --ui-browser chromium -n auto --ui-traces ui-traces -rA -v
+        timeout-minutes: 45
+        run: >-
+          uv run --locked --all-packages --all-extras pytest -m browser --ui-browser chromium -n auto
+          --ui-traces ui-traces/suite -rA -v --junitxml=../../diag/suite.xml
+          --deselect tests/test_browser_gateway.py::test_a_cached_start_page_and_client_js_planted_before_the_worker_never_run_after
+          --deselect tests/test_browser_gateway.py::test_a_page_a_squatter_cached_never_runs_in_the_tab_after_the_real_worker_takes_over
+      - name: settings pass 1
+        if: ${{ !cancelled() }}
+        working-directory: packages/ui
+        timeout-minutes: 15
+        shell: bash
+        run: bash ../../.github/b51-diag/settings-pass.sh 1
+      - name: settings pass 2
+        if: ${{ !cancelled() }}
+        working-directory: packages/ui
+        timeout-minutes: 15
+        shell: bash
+        run: bash ../../.github/b51-diag/settings-pass.sh 2
+      - name: settings pass 3
+        if: ${{ !cancelled() }}
+        working-directory: packages/ui
+        timeout-minutes: 15
+        shell: bash
+        run: bash ../../.github/b51-diag/settings-pass.sh 3
+      - name: settings pass 4
+        if: ${{ !cancelled() }}
+        working-directory: packages/ui
+        timeout-minutes: 15
+        shell: bash
+        run: bash ../../.github/b51-diag/settings-pass.sh 4
+      - name: settings pass 5
+        if: ${{ !cancelled() }}
+        working-directory: packages/ui
+        timeout-minutes: 15
+        shell: bash
+        run: bash ../../.github/b51-diag/settings-pass.sh 5
       - name: network state after the tests
         if: always()
         shell: pwsh
@@ -74,7 +114,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: b51-diag-${{ matrix.copy }}
+          name: b51-diag2-${{ matrix.copy }}
           path: |
             diag
             packages/ui/ui-traces

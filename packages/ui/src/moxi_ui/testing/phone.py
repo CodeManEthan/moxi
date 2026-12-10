@@ -414,8 +414,9 @@ _TRACE_NUMBERS = itertools.count()
 
 
 class _TracedBrowser:
-    """A bridge-launched browser whose every context is traced from its start; closing the
-    browser saves each context's trace into `where`, named for the running test."""
+    """A bridge-launched browser whose every context is traced from its start. A context's
+    trace is saved into `where`, named for the running test, when the context is closed
+    (the test closing it itself, or a `with` block ending) or else when the browser is."""
 
     def __init__(self, browser: Any, where: Path):
         self._browser = browser
@@ -429,20 +430,34 @@ class _TracedBrowser:
         context = self._browser.new_context(**options)
         context.tracing.start(screenshots=True, snapshots=True)
         self._contexts.append(context)
+        close = context.close
+
+        def close_saving_the_trace(**close_options: Any) -> None:
+            self._save(context)
+            close(**close_options)
+
+        # Stopping the trace after the context has closed fails ("Target page, context or
+        # browser has been closed"), so a context the test closes itself stops it first.
+        context.close = close_saving_the_trace
         return context
 
-    def close(self, **options: Any) -> None:
+    def _save(self, context: Any) -> None:
+        if not any(held is context for held in self._contexts):
+            return
+        self._contexts = [held for held in self._contexts if held is not context]
         test = os.environ.get("PYTEST_CURRENT_TEST", "no-test").rsplit(" ", 1)[0]
         name = re.sub(r"[^A-Za-z0-9_.-]+", "-", test).strip("-")
-        for context in self._contexts:
-            path = self._where / f"{name}-phone-{next(_TRACE_NUMBERS)}.zip"
-            try:
-                context.tracing.stop(path=str(path))
-            except Exception as exc:
-                print(f"phone trace {path.name} not saved: {exc}", file=sys.stderr)
-            else:
-                SAVED_TRACES.append(path)
-        self._contexts.clear()
+        path = self._where / f"{name}-phone-{next(_TRACE_NUMBERS)}.zip"
+        try:
+            context.tracing.stop(path=str(path))
+        except Exception as exc:
+            print(f"phone trace {path.name} not saved: {exc}", file=sys.stderr)
+        else:
+            SAVED_TRACES.append(path)
+
+    def close(self, **options: Any) -> None:
+        for context in list(self._contexts):
+            self._save(context)
         self._browser.close(**options)
 
 
