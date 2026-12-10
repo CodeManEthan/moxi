@@ -1,0 +1,49 @@
+{
+  "tip": "667c646ff1815fa2fb0c27c7d02f8f39f0566f13",
+  "base": "34c127d11e21bc48be7430b35b1f746ea12c302b",
+  "command": [
+    "uv run --locked moxi-dev check --base 34c127d11e21bc48be7430b35b1f746ea12c302b",
+    "uv run --locked moxi-dev check --base 34c127d11e21bc48be7430b35b1f746ea12c302b --package launcher",
+    "uv run --locked moxi-dev check --base 34c127d11e21bc48be7430b35b1f746ea12c302b --package memory"
+  ],
+  "exit": 0,
+  "packages": {
+    "sessions": "passed",
+    "turns": "passed",
+    "moxi-dev": "passed",
+    "launcher": "passed",
+    "memory": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "failure_text": {},
+  "duration_s": 2028,
+  "runs": [
+    {
+      "command": "uv run --locked moxi-dev check --base 34c127d11e21bc48be7430b35b1f746ea12c302b",
+      "exit": 0,
+      "duration_s": 810,
+      "failed_ids": [],
+      "flaky": [],
+      "environment_failures": []
+    },
+    {
+      "command": "uv run --locked moxi-dev check --base 34c127d11e21bc48be7430b35b1f746ea12c302b --package launcher",
+      "exit": 0,
+      "duration_s": 949,
+      "failed_ids": [],
+      "flaky": [],
+      "environment_failures": []
+    },
+    {
+      "command": "uv run --locked moxi-dev check --base 34c127d11e21bc48be7430b35b1f746ea12c302b --package memory",
+      "exit": 0,
+      "duration_s": 269,
+      "failed_ids": [],
+      "flaky": [],
+      "environment_failures": []
+    }
+  ],
+  "notes": "All three runs exit 0 (sessions 2092, turns 3672, moxi-dev 2594, launcher 7908, memory 726 passed); git 2.43.0 (git-core PPA blocked by proxy) but nothing failed from it. Env setup: Playwright 1248 Chromium symlinked to preinstalled 1243 (download blocked); npm ci and node on PATH added because the first run's web step failed for missing node_modules (that 242 s run was discarded)."
+}
