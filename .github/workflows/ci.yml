@@ -461,7 +461,8 @@ jobs:
     # main and to a ci-full/ branch. A row gates when it sets gate: cache's rows do, as
     # cache claims Windows and macOS; ui's gate nothing.
     if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/ci-full/')) && !github.event.deleted
-    # A row's name leaves its gate out.
+    # Named by these three alone: GitHub otherwise adds every matrix value, a row's
+    # gate and ui WebKit's worker count and durations included.
     name: browser-other (${{ matrix.package }}, ${{ matrix.os }}, ${{ matrix.engine }})
     continue-on-error: ${{ !matrix.gate }}
     strategy:
@@ -476,10 +477,15 @@ jobs:
             os: macos-latest
             engine: chromium
             gate: false
+          # ui's WebKit tests run on two workers, not one per core, and list their
+          # slowest rows: three WebKit workers on a hosted 3-core runner leave no core
+          # for the shells and page servers each row starts.
           - package: ui
             os: macos-latest
             engine: webkit
             gate: false
+            workers: 2
+            durations: --durations=40 --durations-min=15
           - package: cache
             os: windows-latest
             engine: chromium
@@ -511,7 +517,7 @@ jobs:
         run: uv run --locked --all-packages --all-extras playwright install --with-deps ${{ matrix.engine }}
       - name: the browser tests
         working-directory: packages/${{ matrix.package }}
-        run: uv run --locked --all-packages --all-extras pytest -m browser --ui-browser ${{ matrix.engine }} -n auto --ui-traces ui-traces
+        run: uv run --locked --all-packages --all-extras pytest -m browser --ui-browser ${{ matrix.engine }} -n ${{ matrix.workers || 'auto' }} ${{ matrix.durations }} --ui-traces ui-traces
       - name: a failed test's Playwright traces
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
