@@ -72,12 +72,13 @@ def test_installed_reads_this_process_path_without_an_env(fake_pi):
 
 
 def test_the_extension_dir_is_under_pi_coding_agent_dir_else_dot_pi_agent(tmp_path):
-    home = {"HOME": str(tmp_path / "h"), "USERPROFILE": str(tmp_path / "h")}
-    assert pi_setup.extension_dir({**home, "PI_CODING_AGENT_DIR": str(tmp_path / "a")}) == \
+    env = dict(os.environ)
+    assert pi_setup.extension_dir({**env, "PI_CODING_AGENT_DIR": str(tmp_path / "a")}) == \
         tmp_path / "a" / "extensions" / "moxi-turns"
+    env.pop("PI_CODING_AGENT_DIR", None)
     for unset in ({}, {"PI_CODING_AGENT_DIR": ""}):
-        assert pi_setup.extension_dir({**home, **unset}) == \
-            tmp_path / "h" / ".pi" / "agent" / "extensions" / "moxi-turns"
+        assert pi_setup.extension_dir({**env, **unset}) == \
+            paths.home(env) / ".pi" / "agent" / "extensions" / "moxi-turns"
 
 
 # -- place and remove ------------------------------------------------------------------------
