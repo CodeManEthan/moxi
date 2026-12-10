@@ -3,7 +3,9 @@
 OpenCode's plugin writes one JSON line for each refusal it throws, under
 ``STATE/turns/hook-results/opencode``. Each session has one current file and one older
 generation. The plugin owns writing and sweeping; this module owns the path, bounds and
-file-name rule it copies, and reads both generations for turns' page server.
+file-name rule it copies, and reads both generations for turns' page server. Pi's
+directory, ``STATE/turns/hook-results/pi``, is named in the settings beside Pi's placed
+extension (`pi_setup`); nothing writes records there, so a read of it is empty.
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ from pathlib import Path
 #: The store's name in `STORES`, and its directory under turns' state directory.
 STORE = "hook-results"
 #: Harnesses whose unmarked results turns keeps today.
-HARNESSES = ("opencode",)
+HARNESSES = ("opencode", "pi")
 #: The longest result text kept, in Unicode code points.
 TEXT_MAX_CHARS = 8_000
 #: The most bytes in one session-file generation.
