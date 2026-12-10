@@ -135,21 +135,53 @@ async function own(path: string): Promise<Response> {
   return await offline("away");
 }
 
+// PROBE (temporary, never merged): each navigation's fetch start, end or throw, and the
+// answer the worker gives, written with a timestamp and the request URL into a cache of
+// its own, which a page under the worker reads back. A WebKit worker's console can't be
+// read from Playwright.
+const PROBE_CACHE = "b46-probe";
+const PROBE_WORKER = Math.random().toString(36).slice(2, 8);
+let probeSeq = 0;
+
+/** Writes one probe mark; never throws. */
+function probe(event: FetchEvent, what: string, extra: Record<string, unknown> = {}): void {
+  const seq = ++probeSeq;
+  const mark = { worker: PROBE_WORKER, seq, what, at: Date.now(), url: event.request.url, ...extra };
+  event.waitUntil((async () => {
+    try {
+      const cache = await caches.open(PROBE_CACHE);
+      await cache.put(`/__b46-probe/${PROBE_WORKER}/${seq}`, new Response(JSON.stringify(mark)));
+    } catch {
+      // A probe that can't write leaves no mark.
+    }
+  })());
+}
+
 /** A navigation: sent on past the HTTP cache, marked as a navigation, its redirect left to
  * the browser. The offline page when there's no answer, or the tunnel's or the off one. */
 async function navigation(event: FetchEvent): Promise<Response> {
   const headers = new Headers(event.request.headers);
   headers.set(NAVIGATION_HEADER, "1");
   let answer: Response;
+  probe(event, "fetch-start");
   try {
     answer = await fetch(new Request(event.request, { cache: "reload", redirect: "manual", headers }));
-  } catch {
-    return await offline("away");
+  } catch (error) {
+    probe(event, "fetch-throw", { error: String(error) });
+    const shown = await offline("away");
+    probe(event, "respond", { reach: "away" });
+    return shown;
   }
+  probe(event, "fetch-end", { status: answer.status, type: answer.type });
   const reach = navigationReach(answer.status, answer.type);
-  if (reach !== "up") return await offline(reach);
+  if (reach !== "up") {
+    const shown = await offline(reach);
+    probe(event, "respond", { reach });
+    return shown;
+  }
   event.waitUntil(heard());
   if (isDocument(answer)) event.waitUntil(noteTimes(answer.clone()).catch(() => undefined));
+  probe(event, "respond", { reach });
   return answer;
 }
 
