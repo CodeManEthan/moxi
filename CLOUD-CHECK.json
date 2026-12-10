@@ -1,0 +1,30 @@
+{
+  "tip": "aae2c7db61d87c13235d84f468dc08420f3af251",
+  "base": "6563833023a7615d47d98a17c380a2c372f536fd",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 6563833023a7615d47d98a17c380a2c372f536fd --package comms --package usage --package cache --package memory --package connector",
+  "exit": 1,
+  "packages": {
+    "cache": "passed",
+    "comms": "passed",
+    "usage": "passed",
+    "connector": "passed",
+    "memory": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/comms/tests/test_connector_tools.py::test_send_and_wait_never_shows_a_reply_withdrawn_before_the_open"
+  ],
+  "environment_failures": [
+    {
+      "id": "packages/comms/tests/test_page_messages.py::test_no_connection_stays_open_after_the_read_answers",
+      "kind": "root-only",
+      "why": "psutil.AccessDenied: run's stdout was redirected to a root-owned log (/tmp/claude-0/check.log) the checker user cannot stat during open_files()",
+      "rerun": "passed"
+    }
+  ],
+  "failure_text": {
+    "packages/comms/tests/test_connector_tools.py::test_send_and_wait_never_shows_a_reply_withdrawn_before_the_open": "    def replies():\n        mid = sent_id(rig)\n        assert wait_until(lambda: any(p[\"message_id\"] == mid for p in shim.queue))\n        post(rig, [ME], \"withdrawn\", reply_to=mid)\n>       assert wait_until(lambda: dropped)\nE       assert []\nE        +  where [] = wait_until(<function test_send_and_wait_never_shows_a_reply_withdrawn_before_the_open.<locals>.replies.<locals>.<lambda> at 0x7fca64f92200>)\ntests/test_connector_tools.py:778: AssertionError"
+  },
+  "duration_s": 1134,
+  "notes": "All static steps passed; browser tests ran (Playwright chromium-1248 symlinked to preinstalled 1243; web step skipped by moxi-dev as untouched). git 2.43.0 (git-core PPA blocked) but no failure traced to old git; comms: 2 failed/6007 passed, both passed alone."
+}
