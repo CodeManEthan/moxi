@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The test kit knows Pi: the fence points `PI_CODING_AGENT_DIR` at `.pi/agent` under the
+  test's home, taken from the core's new Pi row, and the run-level clear removes every
+  `PI_` name, as it removes the other harnesses' prefixes.
 - The workflows' jobs that turn on line-ending conversion before their checkout first point
   `GIT_CONFIG_GLOBAL` at a file in the job's temp folder, so the setting stays in the job
   and never reaches a self-hosted runner user's own git config. A workflows test row
