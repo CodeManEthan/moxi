@@ -153,5 +153,6 @@ GUARDS = (
 )
 
 __all__ = ["ACTION_MATCH", "CALLS", "COMMAND_MATCH", "DEADLINE_MS", "DECLARED_CALLS",
-           "GUARDS", "MATCH", "NAME", "PI_POWERSHELL_TOOL", "POWERSHELL_TOOL", "TRIGGER_TOOL",
-           "WINDOWS", "judge", "setup_on", "shell_dialect"]
+           "GUARDS", "MATCH",
+           "NAME", "POWERSHELL_TOOL", "TRIGGER_TOOL", "WINDOWS", "judge", "setup_on",
+           "shell_dialect"]
