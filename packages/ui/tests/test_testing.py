@@ -5,6 +5,7 @@ tested in."""
 from __future__ import annotations
 
 import base64
+import importlib
 import os
 import re
 import subprocess
@@ -1517,7 +1518,7 @@ def _overrun_item() -> Any:
 
 def _bound(timeout_s: float, method: str = "thread", *, ignore_debugger: bool = False) -> Any:
     """pytest-timeout's settings for a bound of `timeout_s` by `method`."""
-    import pytest_timeout
+    pytest_timeout = importlib.import_module("pytest_timeout")
 
     return pytest_timeout.Settings(timeout=timeout_s, method=method, func_only=False,
                                    disable_debugger_detection=ignore_debugger)
@@ -1525,7 +1526,6 @@ def _bound(timeout_s: float, method: str = "thread", *, ignore_debugger: bool = 
 
 def test_a_thread_bound_in_a_worker_takes_the_plugins_timer_and_cancels_it():
     import moxi_ui.testing as kit
-    import pytest_timeout
 
     item = _overrun_item()
     assert kit.pytest_timeout_set_timer(item, _bound(3600)) is True
@@ -1538,7 +1538,7 @@ def test_a_thread_bound_in_a_worker_takes_the_plugins_timer_and_cancels_it():
 def test_a_pytest_timeout_without_its_timer_ending_keeps_the_bound_and_says_so_once(
         monkeypatch):
     import moxi_ui.testing as kit
-    import pytest_timeout
+    pytest_timeout = importlib.import_module("pytest_timeout")
 
     monkeypatch.setattr(kit, "_said_no_ending", False)
     monkeypatch.delattr(pytest_timeout, "timeout_timer")
@@ -1552,7 +1552,7 @@ def test_a_pytest_timeout_without_its_timer_ending_keeps_the_bound_and_says_so_o
 def test_a_pytest_timeout_whose_timer_ending_takes_other_arguments_keeps_the_bound(
         monkeypatch):
     import moxi_ui.testing as kit
-    import pytest_timeout
+    pytest_timeout = importlib.import_module("pytest_timeout")
 
     monkeypatch.setattr(kit, "_said_no_ending", False)
     monkeypatch.setattr(pytest_timeout, "timeout_timer", lambda item: None)
@@ -1563,7 +1563,6 @@ def test_a_pytest_timeout_whose_timer_ending_takes_other_arguments_keeps_the_bou
 
 def test_an_overrun_writes_its_stacks_then_hands_the_ending_to_pytest_timeout(capsys):
     import moxi_ui.testing as kit
-    import pytest_timeout
 
     item, ended = _overrun_item(), []
     settings = _bound(7)
@@ -1576,7 +1575,6 @@ def test_an_overrun_writes_its_stacks_then_hands_the_ending_to_pytest_timeout(ca
 
 def test_an_overrun_under_a_debugger_writes_nothing_and_ends_nothing(capsys):
     import moxi_ui.testing as kit
-    import pytest_timeout
 
     ended = []
     settings = _bound(7)
@@ -1590,7 +1588,6 @@ def test_an_overrun_under_a_debugger_writes_nothing_and_ends_nothing(capsys):
 
 def test_an_overrun_whose_hand_over_fails_ends_the_worker_itself(monkeypatch, capsys):
     import moxi_ui.testing as kit
-    import pytest_timeout
 
     class Ended(Exception):
         pass

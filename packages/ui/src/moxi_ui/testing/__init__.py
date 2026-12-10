@@ -179,6 +179,7 @@ with its own timer, and the plugin says so once per process in a warning.
 from __future__ import annotations
 
 import asyncio
+import importlib
 import inspect
 import json
 import os
@@ -429,8 +430,8 @@ def _pytest_timeouts_ending() -> tuple[Callable[[], bool], Callable[[Any, Any], 
     pytest-timeout has no such pair; its own timer then keeps the bound."""
     global _said_no_ending
     try:
-        import pytest_timeout
-
+        # By name: pytest-timeout is optional here and not one of ui's dependencies.
+        pytest_timeout = importlib.import_module("pytest_timeout")
         is_debugging = pytest_timeout.is_debugging
         timeout_timer = pytest_timeout.timeout_timer
         inspect.signature(timeout_timer).bind(None, None)
