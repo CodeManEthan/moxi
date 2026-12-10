@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- An act's and a read's wait for the core lock (an act's 30 s, the page's and a
+  row read's `ROWS_WAIT_S`) lasts its whole time before it says the lock stayed held.
+  On Windows a timed lock wait ends on the system's clock tick and could give up as
+  much as a tick (about 15.6 ms) early; a wait that ends before its deadline now waits
+  again for the time left.
+
 - `moxi services add NAME --unit REF --timer` takes `--every`, or `--at` with `--days`:
   the schedule the adopted unit already runs on, recorded on the row and never written
   into the unit. `list`, `show` and the page print it, and the alerts pass counts an
