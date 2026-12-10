@@ -1,0 +1,98 @@
+{
+  "tip": "1eef0f0235556df51fe2de8d19be0694a3dea57c",
+  "base": "34c127d11e21bc48be7430b35b1f746ea12c302b",
+  "command": "uv run --locked moxi-dev check --base 34c127d11e21bc48be7430b35b1f746ea12c302b ; uv run --locked moxi-dev check --package launcher ; uv run --locked moxi-dev check --package memory",
+  "exit": 1,
+  "packages": {
+    "sessions": "passed",
+    "turns": "failed",
+    "launcher": "passed",
+    "memory": "passed"
+  },
+  "failed_ids": [
+    "packages/turns/tests/test_browser_page.py::test_which_sessions_are_running_named_by_cwd_and_start_time[small-12-hour]",
+    "packages/turns/tests/test_browser_page.py::test_which_sessions_are_running_named_by_cwd_and_start_time[small-24-hour]",
+    "packages/turns/tests/test_browser_page.py::test_the_reach_line_asks_for_the_install_then_reads_start_with_no_reload[12-hour]",
+    "packages/turns/tests/test_browser_page.py::test_the_reach_line_asks_for_the_install_then_reads_start_with_no_reload[24-hour]",
+    "packages/turns/tests/test_browser_states.py::test_with_no_session_the_page_says_so_with_the_reach_line"
+  ],
+  "flaky": [],
+  "environment_failures": [
+    {
+      "id": "launcher: release step (moxi-dev check --package launcher)",
+      "kind": "static-unchanged-in-base",
+      "why": "release step compared versions/floors with a stale local main as the fork; every flagged pyproject line is unchanged in 34c127d (base)",
+      "rerun": "passed"
+    },
+    {
+      "id": "memory: release step (moxi-dev check --package memory)",
+      "kind": "static-unchanged-in-base",
+      "why": "release step compared versions/floors with a stale local main as the fork; every flagged pyproject line is unchanged in 34c127d (base)",
+      "rerun": "passed"
+    }
+  ],
+  "failure_text": {
+    "packages/turns/tests/test_browser_page.py::test_which_sessions_are_running_named_by_cwd_and_start_time[small-12-hour]": "        expect(foot.locator('[data-action=\"settings\"]')).to_have_text(\"Settings \u203a turns\")\n        reach = foot.locator('[data-line=\"reach\"]')\n        if panel.is_small:\n>           expect(reach).to_have_text(START_SMALL)\nE           AssertionError: Locator expected to have text 'Interactive Claude Code sessions show here from their start. Codex and OpenCode sessions started by hand don't.'\nE           Actual value: Interactive Claude Code sessions show here from their start. Codex, OpenCode and Pi sessions started by hand don't. \nE           Call log:\nE             - Expect \"to_have_text\" locator(\"#moxi-panel > moxi-turns-page\").locator(\"[data-part=\\\"foot\\\"]\").locator(\"[data-line=\\\"reach\\\"]\") with timeout 20000ms\nE             - waiting for locator(\"#moxi-panel > moxi-turns-page\").locator(\"[data-part=\\\"foot\\\"]\").locator(\"[data-line=\\\"reach\\\"]\")\nE               44 \u00d7 locator resolved to <span class=\"reach\" data-line=\"reach\">\u2026</span>\nE                  - unexpected value \"Interactive Claude Code sessions show here from their start. Codex, OpenCode and Pi sessions started by hand don't.\"\nE           \nE           Aria snapshot:\nE           - text: Interactive Claude Code sessions show here from their start. Codex, OpenCode and Pi sessions started by hand don't.\ntests/test_browser_page.py:108: AssertionError",
+    "packages/turns/tests/test_browser_page.py::test_which_sessions_are_running_named_by_cwd_and_start_time[small-24-hour]": "        expect(foot.locator('[data-action=\"settings\"]')).to_have_text(\"Settings \u203a turns\")\n        reach = foot.locator('[data-line=\"reach\"]')\n        if panel.is_small:\n>           expect(reach).to_have_text(START_SMALL)\nE           AssertionError: Locator expected to have text 'Interactive Claude Code sessions show here from their start. Codex and OpenCode sessions started by hand don't.'\nE           Actual value: Interactive Claude Code sessions show here from their start. Codex, OpenCode and Pi sessions started by hand don't. \nE           Call log:\nE             - Expect \"to_have_text\" locator(\"#moxi-panel > moxi-turns-page\").locator(\"[data-part=\\\"foot\\\"]\").locator(\"[data-line=\\\"reach\\\"]\") with timeout 20000ms\nE             - waiting for locator(\"#moxi-panel > moxi-turns-page\").locator(\"[data-part=\\\"foot\\\"]\").locator(\"[data-line=\\\"reach\\\"]\")\nE               44 \u00d7 locator resolved to <span class=\"reach\" data-line=\"reach\">\u2026</span>\nE                  - unexpected value \"Interactive Claude Code sessions show here from their start. Codex, OpenCode and Pi sessions started by hand don't.\"\nE           \nE           Aria snapshot:\nE           - text: Interactive Claude Code sessions show here from their start. Codex, OpenCode and Pi sessions started by hand don't.\ntests/test_browser_page.py:108: AssertionError",
+    "packages/turns/tests/test_browser_page.py::test_the_reach_line_asks_for_the_install_then_reads_start_with_no_reload[12-hour]": "            r\"Codex and OpenCode sessions started by hand don't\\.$\"))\nE       AssertionError: Locator expected to have text 're.compile(\"^Interactive Claude Code sessions can't show here yet: run moxi install turns ?Copy\\\\. Codex and OpenCode sessions started by hand don't\\\\.$\")'\nE       Actual value: Interactive Claude Code sessions can't show here yet: run moxi install turns Copy. Codex, OpenCode and Pi sessions started by hand don't. \nE       Call log:\nE         - Expect \"to_have_text\" locator(\"#moxi-panel > moxi-turns-page\").locator(\"[data-part=\\\"foot\\\"] [data-line=\\\"reach\\\"]\") with timeout 20000ms\nE         - waiting for locator(\"#moxi-panel > moxi-turns-page\").locator(\"[data-part=\\\"foot\\\"] [data-line=\\\"reach\\\"]\")\nE           42 \u00d7 locator resolved to <span class=\"reach\" data-line=\"reach\">\u2026</span>\nE              - unexpected value \"Interactive Claude Code sessions can't show here yet: run moxi install turns Copy. Codex, OpenCode and Pi sessions started by hand don't.\"\nE       \nE       Aria snapshot:\nE       - text: \"Interactive Claude Code sessions can't show here yet: run\"\nE       - code: moxi install turns\nE       - button \"Copy\"\nE       - text: . Codex, OpenCode and Pi sessions started by hand don't.\ntests/test_browser_page.py:359: AssertionError",
+    "packages/turns/tests/test_browser_page.py::test_the_reach_line_asks_for_the_install_then_reads_start_with_no_reload[24-hour]": "            r\"Codex and OpenCode sessions started by hand don't\\.$\"))\nE       AssertionError: Locator expected to have text 're.compile(\"^Interactive Claude Code sessions can't show here yet: run moxi install turns ?Copy\\\\. Codex and OpenCode sessions started by hand don't\\\\.$\")'\nE       Actual value: Interactive Claude Code sessions can't show here yet: run moxi install turns Copy. Codex, OpenCode and Pi sessions started by hand don't. \nE       Call log:\nE         - Expect \"to_have_text\" locator(\"#moxi-panel > moxi-turns-page\").locator(\"[data-part=\\\"foot\\\"] [data-line=\\\"reach\\\"]\") with timeout 20000ms\nE         - waiting for locator(\"#moxi-panel > moxi-turns-page\").locator(\"[data-part=\\\"foot\\\"] [data-line=\\\"reach\\\"]\")\nE           40 \u00d7 locator resolved to <span class=\"reach\" data-line=\"reach\">\u2026</span>\nE              - unexpected value \"Interactive Claude Code sessions can't show here yet: run moxi install turns Copy. Codex, OpenCode and Pi sessions started by hand don't.\"\nE       \nE       Aria snapshot:\nE       - text: \"Interactive Claude Code sessions can't show here yet: run\"\nE       - code: moxi install turns\nE       - button \"Copy\"\nE       - text: . Codex, OpenCode and Pi sessions started by hand don't.\ntests/test_browser_page.py:359: AssertionError",
+    "packages/turns/tests/test_browser_states.py::test_with_no_session_the_page_says_so_with_the_reach_line": "        _, root = open_panel(panel, ui_contexts)\n        expect(root.locator(\"div[data-state]\")).to_have_attribute(\"data-state\", \"empty\")\n        expect(root.locator('[data-line=\"empty\"]')).to_have_text(\"No session is running.\")\n>       expect(root.locator('[data-part=\"reach\"]')).to_have_text(START_SMALL)\nE       AssertionError: Locator expected to have text 'Interactive Claude Code sessions show here from their start. Codex and OpenCode sessions started by hand don't.'\nE       Actual value: Interactive Claude Code sessions show here from their start. Codex, OpenCode and Pi sessions started by hand don't. \nE       Call log:\nE         - Expect \"to_have_text\" locator(\"#moxi-panel > moxi-turns-page\").locator(\"[data-part=\\\"reach\\\"]\") with timeout 20000ms\nE         - waiting for locator(\"#moxi-panel > moxi-turns-page\").locator(\"[data-part=\\\"reach\\\"]\")\nE           44 \u00d7 locator resolved to <div class=\"first\" data-part=\"reach\">\u2026</div>\nE              - unexpected value \"Interactive Claude Code sessions show here from their start. Codex, OpenCode and Pi sessions started by hand don't.\"\nE       \nE       Aria snapshot:\nE       - paragraph: Interactive Claude Code sessions show here from their start. Codex, OpenCode and Pi sessions started by hand don't.\ntests/test_browser_states.py:208: AssertionError"
+  },
+  "duration_s": 2525,
+  "runs": {
+    "base": {
+      "exit": 1,
+      "duration_s": 799,
+      "failed_ids": [
+        "packages/turns/tests/test_browser_page.py::test_which_sessions_are_running_named_by_cwd_and_start_time[small-12-hour]",
+        "packages/turns/tests/test_browser_page.py::test_which_sessions_are_running_named_by_cwd_and_start_time[small-24-hour]",
+        "packages/turns/tests/test_browser_page.py::test_the_reach_line_asks_for_the_install_then_reads_start_with_no_reload[12-hour]",
+        "packages/turns/tests/test_browser_page.py::test_the_reach_line_asks_for_the_install_then_reads_start_with_no_reload[24-hour]",
+        "packages/turns/tests/test_browser_states.py::test_with_no_session_the_page_says_so_with_the_reach_line"
+      ],
+      "flaky": [],
+      "environment_failures": []
+    },
+    "launcher": {
+      "exit": 1,
+      "duration_s": 253,
+      "failed_ids": [],
+      "flaky": [],
+      "environment_failures": [
+        {
+          "id": "launcher: release step (moxi-dev check --package launcher)",
+          "kind": "static-unchanged-in-base",
+          "why": "release step compared versions/floors with a stale local main as the fork; every flagged pyproject line is unchanged in 34c127d (base)",
+          "rerun": "passed"
+        }
+      ],
+      "rerun": {
+        "command": "uv run --locked moxi-dev check --package launcher --base 34c127d11e21bc48be7430b35b1f746ea12c302b",
+        "exit": 0,
+        "duration_s": 970,
+        "result": "all steps pass, 7908 passed"
+      }
+    },
+    "memory": {
+      "exit": 1,
+      "duration_s": 243,
+      "failed_ids": [],
+      "flaky": [],
+      "environment_failures": [
+        {
+          "id": "memory: release step (moxi-dev check --package memory)",
+          "kind": "static-unchanged-in-base",
+          "why": "release step compared versions/floors with a stale local main as the fork; every flagged pyproject line is unchanged in 34c127d (base)",
+          "rerun": "passed"
+        }
+      ],
+      "rerun": {
+        "command": "uv run --locked moxi-dev check --package memory --base 34c127d11e21bc48be7430b35b1f746ea12c302b",
+        "exit": 0,
+        "duration_s": 260,
+        "result": "all steps pass, 726 passed, 1 skipped"
+      }
+    }
+  },
+  "notes": "turns: 5 browser tests fail, and fail again alone; they expect 'Codex and OpenCode sessions started by hand' but the page now says 'Codex, OpenCode and Pi sessions...' (the tests weren't updated for Pi). git 2.43.0 (PPA blocked), but no failure is tied to it. The web step needed npm ci: the first base run failed web for lack of node_modules and the rerun is the one reported. Run without --base, launcher/memory stopped at the release step (stale local main); rerun with --base 34c127d, every step and suite passed. Chromium 1243 was symlinked as 1248 and the browser tests ran."
+}
