@@ -37,6 +37,8 @@ packages/sessions/src/moxi_sessions/codex.py	interacted	a kind of Codex's SubAge
 packages/sessions/src/moxi_sessions/codex.py	security_risk_score	an event_msg payload type Codex can write to a rollout
 packages/sessions/src/moxi_sessions/codex.py	should_persist_event_msg	the function in Codex's rollout policy that picks the event_msg types it persists
 packages/sessions/src/moxi_sessions/codex.py	should_persist_response_item	the function in Codex's rollout policy that picks the response_item types it persists
+packages/sessions/src/moxi_sessions/pi.py	PI_CODING_AGENT_SESSION_DIR	the environment variable Pi reads its session folder from
+packages/sessions/src/moxi_sessions/pi.py	sessionDir	the key of Pi's settings that names its session folder
 packages/sessions/src/moxi_sessions/shape.py	gen_ai.conversation.id	an attribute name of the OpenTelemetry GenAI conventions
 packages/sessions/src/moxi_sessions/shape.py	gen_ai.provider.name	an attribute name of the OpenTelemetry GenAI conventions
 packages/sessions/src/moxi_sessions/shape.py	gen_ai.request.model	an attribute name of the OpenTelemetry GenAI conventions
