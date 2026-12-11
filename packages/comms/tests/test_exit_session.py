@@ -138,6 +138,43 @@ def test_two_closes_of_one_holder_remove_its_file_once(holders, monkeypatch):
     assert calls == [h.key]
 
 
+def test_a_close_whose_host_raises_removes_its_file_and_unblocks_waiters(holders, monkeypatch):
+    h = holders(listen=False, headless=True, exit=["done"])
+    calls: list = []
+    real_remove = claimhold.claimfile.remove
+
+    def record_remove(key):
+        calls.append(key)
+        real_remove(key)
+
+    class FailingHost:
+        def close(self):
+            raise PermissionError("access denied")
+
+    h._host = FailingHost()
+    monkeypatch.setattr(claimhold.claimfile, "remove", record_remove)
+    with pytest.raises(PermissionError, match="access denied"):
+        h.close()
+
+    second_returned = threading.Event()
+
+    def close_second():
+        h.close()
+        second_returned.set()
+
+    second = threading.Thread(target=close_second, daemon=True)
+    second.start()
+    try:
+        assert second_returned.wait(timeout=5)
+        second.join(timeout=5)
+    finally:
+        h._file_removal_done.set()
+        second.join(timeout=5)
+    assert not second.is_alive()
+    assert calls == [h.key]
+    assert claimhold.claimfile.read(h.key) is None
+
+
 def test_a_name_nobody_holds_is_refused(holders):
     holders(name="other", headless=True, exit=["done"])
     assert run("x", "--scope", "proj-a") == (moxi_exit.REFUSED, ["x@proj-a is not held"])

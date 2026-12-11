@@ -273,9 +273,9 @@ def test_a_run_past_its_bound_is_ended_tree_and_all_and_its_end_written(tmp_path
         if os.name != "nt":
             assert ended.detail["signal"] == signal.SIGTERM
         assert not live.alive(store.get(conn, "r1"))
-        if kid_written:
-            kid = proc.identity(int(kid_file.read_text()))
-            wait_for(lambda: kid is None or not proc.alive(kid), timeout=30)
+        assert kid_written, said
+        kid = proc.identity(int(kid_file.read_text()))
+        wait_for(lambda: kid is None or not proc.alive(kid), timeout=30)
     finally:
         if harness is not None and proc.alive(harness):
             proc.end_tree(harness)

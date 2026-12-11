@@ -394,17 +394,19 @@ class ClaimHolder:
         if wait_for_removal:
             self._file_removal_done.wait()
             return
-        host, self._host = self._host, None
-        if host is not None:
-            host.close()
-            # The socket's lock file is this process's alone (its name carries the
-            # holder's key), so it goes with the socket.
-            Path(ipc_lock_path(str(self.socket_path))).unlink(missing_ok=True)
-        if removal_owner:
-            try:
-                claimfile.remove(self.key)
-            finally:
-                self._file_removal_done.set()
+        try:
+            host, self._host = self._host, None
+            if host is not None:
+                host.close()
+                # The socket's lock file is this process's alone (its name carries the
+                # holder's key), so it goes with the socket.
+                Path(ipc_lock_path(str(self.socket_path))).unlink(missing_ok=True)
+        finally:
+            if removal_owner:
+                try:
+                    claimfile.remove(self.key)
+                finally:
+                    self._file_removal_done.set()
 
     def _call(self, conn, method: str, params: object):
         return self.dispatch(method, conn.peer.pid)
