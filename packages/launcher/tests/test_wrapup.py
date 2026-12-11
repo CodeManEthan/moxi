@@ -502,6 +502,156 @@ def test_what_a_watch_does_is_a_line_in_its_waiter_s_output(tmp_path):
     assert "a person is typing" in line
 
 
+# -- a plain harness's first turn, read from its own record ----------------------------------
+
+PLAIN_OPENING = "Brief from launcher, launched by a test\n\nDo the work."
+
+
+class PlainSessions:
+    """sessions' interface 9 as the watch reads it: reads queued up, then repeated."""
+
+    def __init__(self, *reads) -> None:
+        self.reads = list(reads)
+        self.calls: list = []
+
+    def turn_end(self, harness, *, opening, since, root=None):
+        self.calls.append((harness, opening, since))
+        if len(self.reads) > 1:
+            return self.reads.pop(0)
+        return self.reads[0] if self.reads else None
+
+
+def plain_row(*, state="started", pid_started=1_700_000_000.0, harness="antigravity"):
+    return SimpleNamespace(harness=harness, state=state,
+                           argv=["agy", "--prompt-interactive", PLAIN_OPENING],
+                           pid_started=pid_started)
+
+
+def ended_read(last=(5, 1_700_000_060.0)):
+    return SimpleNamespace(session="s1", ended=True, last=last, why="turn ended")
+
+
+def plain_watch(job, sessions, *, exits=None, clock=None, keep_open=False):
+    conn = store.connect()
+    exits = exits if exits is not None else []
+    watch = wrapup.Watch(conn, job.request_id, lock=tick.lock_path(), slot=True,
+                         keep_open=keep_open, sessions=sessions,
+                         settings=lambda: {"queue.enabled": True},
+                         exit_session=lambda rid: exits.append(rid) or SimpleNamespace(
+                             exit_code=0, data={"outcome": "exited"}),
+                         clock=clock or Clock())
+    return conn, watch, exits
+
+
+def poll(watch, row, clock, times=1):
+    for _ in range(times):
+        watch(row)
+        clock.now += wrapup.EXIT_POLL_S
+
+
+def test_a_plain_run_is_exited_only_after_two_ended_reads_with_the_same_last(tmp_path):
+    job = running(tmp_path, rule="")
+    sessions = PlainSessions(ended_read())
+    clock = Clock()
+    conn, watch, exits = plain_watch(job, sessions, clock=clock)
+    try:
+        poll(watch, plain_row(), clock)
+        assert exits == []
+        poll(watch, plain_row(), clock)
+        assert exits == [job.request_id]
+        assert watch.plain_session == "s1"
+        assert any("s1" in line and "shows its turn ended" in line
+                   for line in watch.lines)
+        poll(watch, plain_row(), clock)
+        assert exits == [job.request_id]
+    finally:
+        conn.close()
+    assert sessions.calls[0][1] == PLAIN_OPENING[:wrapup.OPENING_CHARS]
+    assert sessions.calls[0][2] == 1_700_000_000.0
+
+
+def test_a_plain_run_with_a_changed_last_record_waits_for_agreement(tmp_path):
+    job = running(tmp_path, rule="")
+    sessions = PlainSessions(ended_read(last=(5, 1_700_000_060.0)),
+                             ended_read(last=(6, 1_700_000_090.0)),
+                             ended_read(last=(6, 1_700_000_090.0)))
+    clock = Clock()
+    conn, watch, exits = plain_watch(job, sessions, clock=clock)
+    try:
+        poll(watch, plain_row(), clock, times=2)
+        assert exits == []
+        poll(watch, plain_row(), clock)
+        assert exits == [job.request_id]
+    finally:
+        conn.close()
+
+
+def test_a_plain_run_sessions_cant_read_is_never_exited(tmp_path, monkeypatch):
+    job = running(tmp_path, rule="")
+    clock = Clock()
+    conn, watch, exits = plain_watch(job, PlainSessions(), clock=clock)
+    try:
+        poll(watch, plain_row(), clock, times=3)
+        assert exits == []
+    finally:
+        conn.close()
+    # Not installed or too old: one line, no exit.
+    conn, watch, exits = plain_watch(job, SimpleNamespace(), clock=clock)
+    try:
+        poll(watch, plain_row(), clock, times=3)
+        assert exits == []
+        assert len([line for line in watch.lines if "sessions can't be read" in line]) == 1
+    finally:
+        conn.close()
+
+
+def test_a_plain_run_with_no_start_time_reads_nothing(tmp_path):
+    job = running(tmp_path, rule="")
+    sessions = PlainSessions(ended_read())
+    clock = Clock()
+    conn, watch, exits = plain_watch(job, sessions, clock=clock)
+    try:
+        poll(watch, plain_row(pid_started=None), clock, times=3)
+        assert exits == [] and sessions.calls == []
+        assert any("no start time" in line for line in watch.lines)
+    finally:
+        conn.close()
+
+
+def test_a_kept_open_plain_run_is_never_read(tmp_path):
+    job = running(tmp_path, rule="")
+    sessions = PlainSessions(ended_read())
+    clock = Clock()
+    conn, watch, exits = plain_watch(job, sessions, clock=clock, keep_open=True)
+    try:
+        poll(watch, plain_row(), clock, times=3)
+        assert exits == [] and sessions.calls == []
+    finally:
+        conn.close()
+
+
+def test_a_plain_exit_refused_is_not_tried_again(tmp_path):
+    from moxi_launcher import catalog
+
+    job = running(tmp_path, rule="")
+    sessions = PlainSessions(ended_read())
+    clock = Clock()
+    conn = store.connect()
+    try:
+        def refuse(rid):
+            raise catalog.Refused(None, "a person is typing", "try later")
+
+        watch = wrapup.Watch(conn, job.request_id, lock=tick.lock_path(), slot=True,
+                             keep_open=False, sessions=sessions,
+                             settings=lambda: {"queue.enabled": True},
+                             exit_session=refuse, clock=clock)
+        poll(watch, plain_row(), clock, times=4)
+        assert watch.exit_due is None
+        assert len([line for line in watch.lines if "refused" in line]) == 1
+    finally:
+        conn.close()
+
+
 # -- finding the run's session ---------------------------------------------------------------
 
 
