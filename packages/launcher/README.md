@@ -312,6 +312,15 @@ folder runs `trusted` for this launch only, written nowhere. A folder you want u
 needs one `trust_level = "untrusted"` entry there. `preview` prints which case applied,
 and the launch records it as its `trust` value. The launcher never writes Codex's config.
 
+**Antigravity folder trust.** Every Antigravity slot launch trusts its own folder for
+that launch through one private settings run file, so agy's folder-trust question no
+longer appears there. The file keeps the person's `settings` row object and trusted
+workspaces, then adds the launch folder and its distinct canonical path. The launcher
+reads agy's saved `~/.gemini/antigravity-cli/settings.json` for the launch record but
+never writes it or a file named by the row. A saved file or row value it cannot read as
+the needed JSON is refused `trust-unsettled` before agy starts. A terminal launch still
+passes the row as given and shows agy's own trust question for an unseen folder.
+
 **The brief.** Without turns, the brief (or the handoff) is the harness's opening prompt.
 With turns, a launch in this terminal or in a slot waits until the session is ready and
 sends the brief as its first turn, once. If turns cannot say whether it went in, the

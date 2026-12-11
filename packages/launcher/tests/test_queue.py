@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from moxi import exit as codes
@@ -241,6 +242,12 @@ def test_an_antigravity_job_starts_in_a_slot_with_its_brief_as_the_first_turn(
     prompt = launch.composition.prompt
     assert prompt is not None and brief.read_text().strip() in prompt
     assert launch.argv[:3] == ("agy", "--prompt-interactive", prompt)
+    assert launch.composition.settings_file is not None
+    settings_file = launch.composition.settings_file
+    assert launch.argv[3:5] == ("--settings", settings_file.path)
+    assert json.loads(settings_file.text)["trustedWorkspaces"] == [str(tmp_path)]
+    assert json.loads(Path(settings_file.path).read_text())["trustedWorkspaces"] == [
+        str(tmp_path)]
     assert launch.composition.brief_file is None
 
 

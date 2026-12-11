@@ -125,8 +125,10 @@ FIRST_RUN_HINT = ("Claude Code's first-run setup is not done for this config fol
 #: What gets a slot launch past each screen, for the line of a launch held on it.
 HINTS = {
     "AGY_TRUST_DIR":
-        "agy's folder-trust screen is waiting in the slot: attach to the slot and answer "
-        "it, or end the launch with moxi launcher exit-session",
+        "agy's folder-trust screen showed although the launch trusted this folder for "
+        "agy, so the installed agy did not take the launcher's --settings word: run "
+        "moxi doctor to check catalog.antigravity against agy --help, then attach to "
+        "the slot and answer it, or end the launch with moxi launcher exit-session",
     "CLAUDE_TRUST_DIR":
         "to let slot launches past it, run: moxi config set launcher startup.trust_dialog "
         "true",

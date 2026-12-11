@@ -4,6 +4,7 @@ and its plain-composer refusals."""
 from __future__ import annotations
 
 import importlib
+import json
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -46,6 +47,9 @@ def test_antigravity_is_a_plain_harness_anyone_may_start_in_the_three_lists():
     assert catalog.plain("antigravity") and cat.command == "agy"
     assert not hasattr(cat, "launched_by") and cat.links == ("slots",)
     assert not cat.passthrough
+    assert cat.trust == catalog.Trust(
+        "--settings", "trustedWorkspaces",
+        "~/.gemini/antigravity-cli/settings.json")
     assert list(cat.modes) == ["interactive"]
     mode = cat.modes["interactive"]
     assert mode.args == () and mode.targets == ("terminal", "slot")
@@ -77,6 +81,100 @@ def test_an_unset_launch_runs_agy_alone(work):
     got = composed(work, target="terminal")
     assert list(got.argv) == ["agy"]
     assert got.prompt is None and got.brief_file is None
+
+
+def trust_context(work: Path, *, brief: str | None = None,
+                  user_settings=None) -> Context:
+    record, forms = compose.folder_trust.settle(
+        str(work), dict(HOME=str(work / "home"), USERPROFILE=str(work / "home")),
+        catalog.load("antigravity").trust)
+    return Context(request_id="r1", actor="ann", runs_dir=str(work / "runs"),
+                   brief=brief, mode="interactive", plain_trust=record,
+                   trusted_workspaces=forms, user_settings=user_settings)
+
+
+@pytest.mark.parametrize("brief", [None, "do it"])
+def test_a_slot_launch_puts_one_private_settings_word_after_its_first_turn(
+        work, brief):
+    resolved = resolve(typed={"harness": "antigravity", "target": "slot"},
+                       cwd=str(work))
+    got = compose.compose(resolved.values, trust_context(work, brief=brief))
+    assert got.settings_file is not None
+    settings_at = got.argv.index("--settings")
+    assert got.argv.count("--settings") == 1
+    assert got.argv[settings_at + 1] == got.settings_file.path
+    if brief is None:
+        assert settings_at == 1
+    else:
+        assert got.argv[1] == "--prompt-interactive" and settings_at == 3
+    assert json.loads(got.settings_file.text)["trustedWorkspaces"] == [str(work)]
+    assert got.values["trust"]["case"] == "no-entry"
+
+
+def test_a_slot_launch_merges_the_settings_row_without_recording_the_merge(work):
+    own = work / "own.json"
+    own.write_text(json.dumps({"theme": "dark", "trustedWorkspaces": ["/kept"]}))
+    before = own.read_bytes()
+    resolved = resolve(typed={"harness": "antigravity", "target": "slot",
+                              "settings": str(own)}, cwd=str(work), off_posture=True)
+    user = common.read_settings(str(own), str(work))
+    got = compose.compose(resolved.values, trust_context(work, user_settings=user))
+    assert got.argv.count("--settings") == 1
+    assert got.argv[got.argv.index("--settings") + 1] == got.settings_file.path
+    assert json.loads(got.settings_file.text) == {
+        "theme": "dark", "trustedWorkspaces": ["/kept", str(work)]}
+    assert got.values["settings"] == str(own)
+    assert own.read_bytes() == before
+
+
+def test_a_non_list_trusted_workspaces_row_value_is_refused(work):
+    resolved = resolve(typed={"harness": "antigravity", "target": "slot",
+                              "settings": '{"trustedWorkspaces": {}}'},
+                       cwd=str(work), off_posture=True)
+    with pytest.raises(catalog.Refused) as caught:
+        compose.compose(resolved.values, trust_context(
+            work, user_settings={"trustedWorkspaces": {}}))
+    assert caught.value.code == "trust-unsettled" and caught.value.row == "settings"
+
+
+def test_context_settles_a_slot_and_reads_its_settings_row(work, monkeypatch):
+    own = work / "own.json"
+    own.write_text('{"theme": "dark"}')
+    resolved = resolve(typed={"harness": "antigravity", "target": "slot",
+                              "settings": str(own)}, cwd=str(work), off_posture=True)
+    monkeypatch.setattr(compose.settings, "current",
+                        lambda: {"compaction.enabled": True})
+    context = compose.context(
+        resolved.values, request_id="r1", by="ann", modules=frozenset(),
+        env=dict(HOME=str(work / "home"), USERPROFILE=str(work / "home"),
+                 MOXI_HOME=str(work / "moxi")))
+    assert context.plain_trust is not None
+    assert context.plain_trust.case == "no-entry"
+    assert context.trusted_workspaces == (str(work),)
+    assert context.user_settings == {"theme": "dark"}
+
+
+def test_context_maps_an_unreadable_slot_settings_row_to_trust_unsettled(
+        work, monkeypatch):
+    resolved = resolve(typed={"harness": "antigravity", "target": "slot",
+                              "settings": "{not json"}, cwd=str(work),
+                       off_posture=True)
+    monkeypatch.setattr(compose.settings, "current",
+                        lambda: {"compaction.enabled": True})
+    with pytest.raises(catalog.Refused) as caught:
+        compose.context(
+            resolved.values, request_id="r1", by="ann", modules=frozenset(),
+            env=dict(HOME=str(work / "home"), USERPROFILE=str(work / "home"),
+                     MOXI_HOME=str(work / "moxi")))
+    assert caught.value.code == "trust-unsettled" and caught.value.row == "settings"
+    assert caught.value.hint == "fix the value, or launch agy in a terminal"
+
+
+def test_a_terminal_settings_row_stays_as_given_without_launcher_trust(work):
+    settings = '{"trustedWorkspaces": ["/mine"]}'
+    got = composed(work, target="terminal", off_posture=True, settings=settings)
+    assert got.argv[-2:] == ("--settings", settings)
+    assert got.settings_file is None and "trust" not in got.values
 
 
 @pytest.mark.parametrize("target", ["terminal", "slot"])

@@ -5,6 +5,7 @@ batch-file refusal."""
 from __future__ import annotations
 
 import dataclasses
+import json
 import stat
 import sys
 from pathlib import Path
@@ -19,6 +20,7 @@ import launcher_fake_turns as fake_turns
 from launcher_fake_harness import FAKE_HARNESS, Harness
 from moxi_launcher import api, catalog, cli, compose, presets, store, targets
 from moxi_launcher.api import LaunchRequest
+from moxi_launcher.codex_trust import NO_ENTRY, TRUSTED, Trust
 from moxi_launcher.compose import Composition, Context, common, plain
 
 from test_presets import NONE, write
@@ -82,6 +84,38 @@ def test_a_flag_first_turn_follows_its_flag_and_sets_the_composition_prompt(
     text = common.first_turn("ann", brief="do it")
     assert list(got.argv[:3]) == ["toy", "--prompt-interactive", text]
     assert got.prompt == text and got.brief_file is None
+
+
+def test_workspace_trust_precedes_rows_and_merges_one_settings_run_file(
+        monkeypatch, work):
+    trust_row = """
+[settings]
+type = "string"
+default = ""
+posture = true
+doc = "Session settings."
+fork = "copy"
+flag = "--settings"
+modes = ["interactive"]
+"""
+    kit.install(
+        monkeypatch,
+        meta='[catalog.trust]\nflag = "--settings"\nkey = "trustedWorkspaces"\n'
+             'saved = "~/.toy/settings.json"',
+        rows=trust_row)
+    record = Trust(NO_ENTRY, TRUSTED, "trusted for this launch")
+    got = compose.compose(
+        values(work, target="slot", settings='{"theme":"dark"}'),
+        ctx(plain_trust=record, trusted_workspaces=(str(work),),
+            user_settings={"theme": "dark"}))
+    path = str(Path("/state/runs") / "r1.settings.json")
+    assert list(got.argv) == ["toy", "--settings", path, "--permission-mode", "default",
+                              "--cwd", str(work)]
+    assert got.settings_file is not None and got.settings_file.path == path
+    assert json.loads(got.settings_file.text) == {
+        "theme": "dark", "trustedWorkspaces": [str(work)]}
+    assert got.values["settings"] == '{"theme":"dark"}'
+    assert got.values["trust"] == record.recorded()
 
 
 def test_a_file_first_turn_goes_in_the_brief_run_file(work):
