@@ -142,6 +142,19 @@ class Decision:
                 "chose": self.chose, "record": self.record}
 
 
+#: The decisions last read from a round, with the history list itself and its length.
+#: Each value is replaced whole so concurrent readers never pair one history with
+#: another history's answer.
+_last_round: tuple[list[dict], int, tuple[Decision, ...]] | None = None
+#: The decisions of builds last read from one round. The build is part of each entry's
+#: key, and the entries are replaced together rather than changed in place.
+_last_builds: tuple[
+    list[dict],
+    int,
+    tuple[tuple[builds.Build, tuple[Decision, ...]], ...],
+] | None = None
+
+
 def listed(event: Mapping) -> Iterator[tuple[str, dict]]:
     """Each decision a verdict's event lists, with its stage: a majors report's gives
     its own, a build report's is the report's."""
@@ -218,19 +231,39 @@ def _of_round(state: states.State) -> tuple[Decision, ...]:
 
 def of_round(state: states.State) -> tuple[Decision, ...]:
     """Every decision of the round, in the order declared, as the reports, the lead's
-    raises and settlements, and the rulings that stand leave it."""
-    return _of_round(state)
+    raises and settlements, and the rulings that stand leave it. The answer for the
+    same history list at the same length is kept as one value."""
+    global _last_round
+    history = state.history
+    last = _last_round
+    if last is not None and last[0] is history and last[1] == len(history):
+        return last[2]
+    made = _of_round(state)
+    _last_round = (history, len(history), made)
+    return made
 
 
 def of_build(state: states.State, build: builds.Build) -> tuple[Decision, ...]:
     """The decisions of the round that a report recorded while `build` was its stage's
-    build declared or listed again, in the order declared."""
+    build declared or listed again, in the order declared. Answers are kept for each
+    build asked of the same history list at the same length."""
+    global _last_builds
+    history = state.history
+    last = _last_builds
+    kept = ()
+    if last is not None and last[0] is history and last[1] == len(history):
+        kept = last[2]
+        for cached_build, cached in kept:
+            if cached_build == build:
+                return cached
     keys = {f"{stage}.{one['id']}"
             for event in states.with_rereads(state)
             if event.get("type") == "verdict.recorded"
             and findings.within(state, build, event.get("n"))
             for stage, one in listed(event) if stage == build.stage}
-    return tuple(one for one in of_round(state) if one.key in keys)
+    made = tuple(one for one in of_round(state) if one.key in keys)
+    _last_builds = (history, len(history), (*kept, (build, made)))
+    return made
 
 
 def finished(state: states.State, build: builds.Build) -> bool:

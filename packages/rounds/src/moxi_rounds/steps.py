@@ -672,7 +672,8 @@ RATIFY_OFF = "off"
 
 def _ratify(state: states.State, about: Asked) -> Step:
     # The decisions that may be the operator's: open, of a finished build. Which are is
-    # read under the project's setting (`decisions.to_rule`).
+    # read under the project's setting (`decisions.to_rule`). Both readings share the
+    # decisions kept for this history.
     candidates = tuple(one for one in decisions.reached(state)
                        if one.state == decisions.OPEN)
     seen = (about.seen or {}).get(None)
@@ -700,7 +701,8 @@ RETRO = "retro"
 def _retro(state: states.State, about: Asked) -> Step:
     if any(one.kind == RETRO for one in state.verdicts):
         return Step(RETRO, DONE)
-    # Imported here: the close reads every step, this one among them.
+    # Imported here: the close reads every step, this one among them. This row reads the
+    # close with retro left out; its decision reads share the outer close's kept result.
     from . import closing
 
     seen = (about.seen or {}).get(None)

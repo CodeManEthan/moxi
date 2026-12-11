@@ -195,6 +195,8 @@ def waits(state: states.State, *, on_closed: Closed | None = None,
     is the project's `ratify` setting (`ratify_of`), `majors` when left out."""
     asked = _never if on_closed is None else on_closed
     setting = RATIFY_DEFAULT if ratify is None else ratify
+    # Step rows, including retro's nested read, and the remaining conditions ask the
+    # same history. The decision readers keep that shared computation for them.
     lines = list(_plan_done(state, asked, setting, seen=seen, every=every))
     for condition in CONDITIONS[1:]:
         lines += condition(state, asked, setting)
