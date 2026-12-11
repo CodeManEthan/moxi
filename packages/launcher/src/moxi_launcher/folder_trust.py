@@ -58,8 +58,22 @@ def _forms(cwd: str) -> tuple[str, ...]:
 def _canonical(path: Path) -> Path:
     try:
         return path.resolve(strict=True)
-    except OSError:
+    except (OSError, ValueError):
         return path
+
+
+def _is_dir(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except (OSError, ValueError):
+        return False
+
+
+def _is_file(path: Path) -> bool:
+    try:
+        return path.is_file()
+    except (OSError, ValueError):
+        return False
 
 
 def _one_line(path: Path) -> str | None:
@@ -119,11 +133,12 @@ def git_dirs(cwd: str) -> tuple[GitDirs | None, str]:
     if line is None or not line.startswith("gitdir:") or not line.removeprefix(
             "gitdir:").strip():
         return None, f"git: {dotgit} is unreadable or is not one gitdir line"
-    gitdir = _target(dotgit.parent, line.removeprefix("gitdir:").strip())
+    gitdir = Path(os.path.normpath(_target(
+        dotgit.parent, line.removeprefix("gitdir:").strip())))
     canonical_gitdir = _canonical(gitdir)
-    if not canonical_gitdir.is_dir():
+    if not _is_dir(canonical_gitdir):
         return None, f"git: {dotgit} names no git directory"
-    if not (canonical_gitdir / "HEAD").is_file():
+    if not _is_file(canonical_gitdir / "HEAD"):
         return None, f"git: {canonical_gitdir} has no HEAD"
 
     back_text = _one_line(canonical_gitdir / "gitdir")
@@ -136,13 +151,13 @@ def git_dirs(cwd: str) -> tuple[GitDirs | None, str]:
     common_text = _one_line(canonical_gitdir / "commondir")
     if common_text is None or not common_text.strip():
         return None, f"git: {canonical_gitdir} has no readable commondir"
-    common = _target(canonical_gitdir, common_text.strip())
+    common = Path(os.path.normpath(_target(canonical_gitdir, common_text.strip())))
     canonical_common = _canonical(common)
-    if not canonical_common.is_dir():
+    if not _is_dir(canonical_common):
         return None, f"git: {canonical_gitdir}'s commondir names no directory"
-    if not (canonical_common / "objects").is_dir():
+    if not _is_dir(canonical_common / "objects"):
         return None, f"git: {canonical_common} has no objects directory"
-    if not (canonical_common / "refs").is_dir():
+    if not _is_dir(canonical_common / "refs"):
         return None, f"git: {canonical_common} has no refs directory"
     if canonical_gitdir.parent != _canonical(canonical_common / "worktrees"):
         return None, (f"git: {canonical_gitdir} is not inside {canonical_common}'s "

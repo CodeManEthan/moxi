@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
+import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -221,28 +223,130 @@ def test_a_malformed_permission_set_refuses_without_dropping_its_rules(
         work, source, permissions, said):
     link_worktree(work)
     user = {"permissions": permissions} if source == "row" else {}
+    before = None
     if source == "saved":
         saved = work / "home" / ".gemini" / "antigravity-cli" / "settings.json"
         saved.parent.mkdir(parents=True)
         saved.write_text(json.dumps({"permissions": permissions}))
+        before = (saved.read_bytes(), saved.stat().st_mtime_ns)
     resolved = resolve(typed={"harness": "antigravity", "target": "slot"},
                        cwd=str(work))
     with pytest.raises(catalog.Refused, match=said) as caught:
         compose.compose(resolved.values, trust_context(
             work, user_settings=user, git=True))
     assert caught.value.code == "trust-unsettled"
+    if before is not None:
+        assert (saved.read_bytes(), saved.stat().st_mtime_ns) == before
+
+
+@POSIX
+def test_a_linked_worktree_keeps_only_the_saved_permission_set_then_adds_reads(work):
+    link_worktree(work)
+    saved = work / "home" / ".gemini" / "antigravity-cli" / "settings.json"
+    saved.parent.mkdir(parents=True)
+    saved.write_text(json.dumps({
+        "trustedWorkspaces": [str(work)],
+        "permissions": {
+            "allow": ["saved-allow"], "deny": ["saved-deny"], "ask": ["saved-ask"],
+            "savedOnly": 1,
+        },
+    }))
+    before = (saved.read_bytes(), saved.stat().st_mtime_ns)
+    user: dict = {}
+    resolved = resolve(typed={"harness": "antigravity", "target": "slot"},
+                       cwd=str(work))
+    got = compose.compose(resolved.values, trust_context(
+        work, user_settings=user, git=True))
+    settings = json.loads(got.argv[got.argv.index("--settings") + 1])
+    git_paths, _ = compose.folder_trust.git_dirs(str(work))
+    assert git_paths is not None
+    assert settings["permissions"] == {
+        "allow": [
+            "saved-allow",
+            *[f"read_file({path})" for path in git_paths.dotgit],
+            *[f"read_file({path})" for path in git_paths.common],
+        ],
+        "deny": ["saved-deny"], "ask": ["saved-ask"], "savedOnly": 1,
+    }
+    assert settings["showFeedbackSurvey"] is False
+    assert (saved.read_bytes(), saved.stat().st_mtime_ns) == before
+
+
+@POSIX
+def test_a_linked_worktree_keeps_only_the_row_permission_set_then_adds_reads(work):
+    link_worktree(work)
+    saved = work / "home" / ".gemini" / "antigravity-cli" / "settings.json"
+    saved.parent.mkdir(parents=True)
+    saved.write_text(json.dumps({"trustedWorkspaces": [str(work)]}))
+    before = (saved.read_bytes(), saved.stat().st_mtime_ns)
+    user = {"permissions": {
+        "allow": ["row-allow"], "deny": ["row-deny"], "ask": ["row-ask"],
+        "rowOnly": 2,
+    }}
+    resolved = resolve(typed={"harness": "antigravity", "target": "slot"},
+                       cwd=str(work))
+    got = compose.compose(resolved.values, trust_context(
+        work, user_settings=user, git=True))
+    settings = json.loads(got.argv[got.argv.index("--settings") + 1])
+    git_paths, _ = compose.folder_trust.git_dirs(str(work))
+    assert git_paths is not None
+    assert settings["permissions"] == {
+        "allow": [
+            "row-allow",
+            *[f"read_file({path})" for path in git_paths.dotgit],
+            *[f"read_file({path})" for path in git_paths.common],
+        ],
+        "deny": ["row-deny"], "ask": ["row-ask"], "rowOnly": 2,
+    }
+    assert (saved.read_bytes(), saved.stat().st_mtime_ns) == before
+
+
+def _git(*args, cwd: Path) -> None:
+    subprocess.run(
+        ["git", *args], cwd=cwd, check=True, capture_output=True,
+        env={"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+             "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+             "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"})
+
+
+@POSIX
+def test_a_slot_launch_in_a_real_git_worktree_carries_only_reads(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "f.txt").write_text("x\n")
+    _git("init", "-q", cwd=repo)
+    _git("add", ".", cwd=repo)
+    _git("commit", "-q", "-m", "one", cwd=repo)
+    linked = tmp_path / "linked"
+    _git("worktree", "add", "-q", str(linked), cwd=repo)
+    resolved = resolve(typed={"harness": "antigravity", "target": "slot"},
+                       cwd=str(linked))
+    got = compose.compose(resolved.values, trust_context(linked, git=True))
+    settings = json.loads(got.argv[got.argv.index("--settings") + 1])
+    git_paths, _ = compose.folder_trust.git_dirs(str(linked))
+    assert git_paths is not None
+    assert git_paths.common == (str((repo / ".git").resolve()),)
+    assert settings["permissions"] == {"allow": [
+        *[f"read_file({path})" for path in git_paths.dotgit],
+        *[f"read_file({path})" for path in git_paths.common],
+    ]}
+    assert not any(rule.startswith(("write_file(", "deny", "ask"))
+                   for rule in settings["permissions"]["allow"])
 
 
 def test_without_a_tied_git_set_saved_permissions_are_not_read(work):
     saved = work / "home" / ".gemini" / "antigravity-cli" / "settings.json"
     saved.parent.mkdir(parents=True)
     saved.write_text('{"permissions": [], "theme": "saved"}')
+    before = (saved.read_bytes(), saved.stat().st_mtime_ns)
     user = {"theme": "row"}
     resolved = resolve(typed={"harness": "antigravity", "target": "slot"},
                        cwd=str(work))
     got = compose.compose(resolved.values, trust_context(work, user_settings=user))
     settings = json.loads(got.argv[got.argv.index("--settings") + 1])
     assert "permissions" not in settings and settings["theme"] == "row"
+    assert (saved.read_bytes(), saved.stat().st_mtime_ns) == before
 
 
 def test_a_non_list_trusted_workspaces_row_value_is_refused(work):

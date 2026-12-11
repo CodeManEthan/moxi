@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -292,6 +293,62 @@ def test_an_uncarriable_written_form_is_dropped_when_the_canonical_form_is_clean
     assert found is not None
     assert found.dotgit == (str((work / ".git").resolve()),)
     assert "dropped uncarriable form" in line
+
+
+@POSIX
+def test_a_relative_commondir_is_carried_once_without_its_dot_segments(tmp_path):
+    work, gitdir, common = linked_worktree(tmp_path, relative=True)
+    assert (gitdir / "commondir").read_text().strip() == "../.."
+    found, line = folder_trust.git_dirs(str(work))
+    assert found is not None
+    assert found.common == (str(common.resolve()),)
+    assert all(".." not in Path(form).parts
+               for form in (*found.dotgit, *found.gitdir, *found.common))
+    assert "../.." not in line
+
+
+@POSIX
+@pytest.mark.parametrize("where", ["dotgit", "back", "common"])
+def test_a_git_line_holding_a_nul_gets_no_rules(tmp_path, where):
+    work, gitdir, _common = linked_worktree(tmp_path)
+    if where == "dotgit":
+        (work / ".git").write_bytes(b"gitdir: /no\x00such\n")
+    elif where == "back":
+        (gitdir / "gitdir").write_bytes(b"/no\x00such\n")
+    else:
+        (gitdir / "commondir").write_bytes(b"../\x00..\n")
+    found, line = folder_trust.git_dirs(str(work))
+    assert found is None and line.startswith("git:")
+
+
+def _git(*args, cwd: Path) -> None:
+    subprocess.run(
+        ["git", *args], cwd=cwd, check=True, capture_output=True,
+        env={"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+             "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+             "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"})
+
+
+@POSIX
+def test_a_real_git_worktree_gets_the_tied_paths_with_one_common_form(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "f.txt").write_text("x\n")
+    _git("init", "-q", cwd=repo)
+    _git("add", ".", cwd=repo)
+    _git("commit", "-q", "-m", "one", cwd=repo)
+    linked = tmp_path / "linked"
+    _git("worktree", "add", "-q", str(linked), cwd=repo)
+    sub = linked / "sub"
+    sub.mkdir()
+    found, line = folder_trust.git_dirs(str(sub))
+    assert found is not None
+    assert found.dotgit[-1] == str((linked / ".git").resolve())
+    assert found.common == (str((repo / ".git").resolve()),)
+    assert all(".." not in Path(form).parts
+               for form in (*found.dotgit, *found.gitdir, *found.common))
+    assert "git: reads" in line
 
 
 @POSIX
