@@ -312,6 +312,15 @@ folder runs `trusted` for this launch only, written nowhere. A folder you want u
 needs one `trust_level = "untrusted"` entry there. `preview` prints which case applied,
 and the launch records it as its `trust` value. The launcher never writes Codex's config.
 
+**Antigravity folder trust.** Every Antigravity slot launch trusts its own folder for
+that launch through one inline settings object, so agy's folder-trust question no longer
+appears there. The object keeps the person's `settings` row object and trusted workspaces,
+then adds the launch folder and its distinct canonical path. The launcher
+reads agy's saved `~/.gemini/antigravity-cli/settings.json` for the launch record but
+never writes it or a file named by the row. A saved file or row value it cannot read as
+the needed JSON is refused `trust-unsettled` before agy starts. A terminal launch still
+passes the row as given and shows agy's own trust question for an unseen folder.
+
 **The brief.** Without turns, the brief (or the handoff) is the harness's opening prompt.
 With turns, a launch in this terminal or in a slot waits until the session is ready and
 sends the brief as its first turn, once. If turns cannot say whether it went in, the
@@ -2009,7 +2018,11 @@ the earlier run's commit, because rewriting the job's history fails it. The run 
 the stop ends it with work left. Its stop is the queue's: the launch stamps the mark
 (`MOXI_USAGE_STOP_AT`), the way out `queue` (`MOXI_USAGE_STOP_WAY_OUT`) and the run's own
 absolute hand-off file (`MOXI_USAGE_STOP_HANDOFF`), and needs no slot and no
-`recycle_at_limit = relaunch`. What the stopped run is told and may still do is usage's
+`recycle_at_limit = relaunch`. When the marked job belongs to a round, the launch also
+stamps that round's existing folder (`MOXI_USAGE_STOP_ROOT`) where usage offers interface
+11. An explicit `--round` identifies it; otherwise the launcher reads the fixed line of a
+rounds-written brief, and stamps nothing unless rounds confirms the folder. What the
+stopped run is told and may still do is usage's
 (usage's README, "The stop").
 
 The tick reads which marks fired through usage interface 9, under the launch row's own
@@ -2931,7 +2944,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | sessions | the latest thing said in each running session, on Home's Sessions row; `Open` and `All sessions` go to the sessions page | the row shows when each session was launched; `Open` goes to the launch's row in Home's Launches list, and `All sessions` to turns' Live sessions, or without turns to Home's Launches list |
 | connector | the `work` section of the connector's `startup` tool in the Claude apps; it brings the `secrets` extra (see "In the Claude apps") | no section |
 | secrets | the chat redaction the `work` section's lines go through | the `work` section is off |
-| rounds | the watch tells a round's lead whose launched session went cold with work out (see "The watch"); the queue's memory gate counts a running check's scopes up to the peak the check line expects of it (a rounds that offers interface 3); `--round`, `--step` and `--stage` launch a round's step, and each tick pulls round work into the queue (interface 2, see "A round's step") | the watch tells no lead; it still tells a queue stop; the gate counts each check's scopes up to their own bounds; `--round` is refused (`needs-rounds`) and the tick pulls nothing |
+| rounds | the watch tells a round's lead whose launched session went cold with work out (see "The watch"); a marked job gets its confirmed round folder as a usage stop root; the queue's memory gate counts a running check's scopes up to the peak the check line expects of it (a rounds that offers interface 3); `--round`, `--step` and `--stage` launch a round's step, and each tick pulls round work into the queue (interface 2, see "A round's step") | no round stop root is stamped; the watch tells no lead, though it still tells a queue stop; the gate counts each check's scopes up to their own bounds; `--round` is refused (`needs-rounds`) and the tick pulls nothing |
 | fleet | the `lead_fleet` row: `--lead-fleet` (needs turns too) stamps `MOXI_FLEET_LEAD=1`, the variable fleet names, and fleet's start row gives the session the fleet lead's role, task paths and tool list; a relaunch and a resume keep the row, and a fork drops it | the row is not offered |
 
 An agent role a preset names is looked for in the harness's own agent folders, the user's

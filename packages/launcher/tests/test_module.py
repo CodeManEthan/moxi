@@ -76,7 +76,8 @@ def test_session_env_names_the_exact_stamps_not_the_prefix(found):
                                      "MOXI_USAGE_ACCOUNT",
                                      "MOXI_USAGE_CROSSING_AT", "MOXI_USAGE_WARN_AT",
                                      "MOXI_USAGE_STOP_AT", "MOXI_USAGE_STOP_HANDOFF",
-                                     "MOXI_USAGE_STOP_HANDOFFS", "MOXI_USAGE_STOP_WAY_OUT"}
+                                     "MOXI_USAGE_STOP_HANDOFFS", "MOXI_USAGE_STOP_ROOT",
+                                     "MOXI_USAGE_STOP_WAY_OUT"}
     assert not any(name.endswith("_") for name in found.session_env)
     assert {"MOXI_LAUNCHER_REQUEST", "MOXI_LAUNCHER_RELAUNCH"} <= modules.session_env()
 

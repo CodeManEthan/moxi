@@ -81,7 +81,7 @@ def started(result, seen, agy: Path) -> bool:
             and kind == "exec" and command == str(agy) and started_argv == ("agy",))
 
 
-def test_no_shipped_catalog_has_a_person_only_field():
+def test_no_shipped_catalog_has_a_launched_by_field():
     for harness in catalog.HARNESSES:
         assert not hasattr(catalog.load(harness), "launched_by")
 
