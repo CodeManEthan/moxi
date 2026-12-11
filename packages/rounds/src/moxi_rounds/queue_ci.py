@@ -49,7 +49,10 @@ takes any object with the same methods, so a test gives it a stand-in.
   full run's workflows (`ci.Declared.full_workflows`), so a candidate's scoped run at the
   same commit never stands in for it, while a candidate's run of those workflows there
   is that full run.
-- `rerun(place, runs, failed=...)` reruns each run, or only its failed jobs.
+- `latest_jobs(place, commit, runs)` reads each run's latest-attempt jobs, with the
+  run id beside every job.
+- `rerun(place, runs, failed=...)` reruns each run, or only its failed jobs;
+  `rerun_job(place, run, job)` reruns one job and its dependencies.
 - `cancel(place, runs)` cancels each run through GitHub, beside `rerun` and with the
   same repository and timeout.
 - `failures(place, commit, read)` lists the failures of a red read's runs at `commit`
@@ -597,6 +600,37 @@ class QueueCi:
             if said.code != 0:
                 return said
         return said
+
+    def latest_jobs(self, place: Path, commit: str,
+                    runs: Sequence[str]) -> list[dict]:
+        """The latest-attempt jobs of `runs`, each with its run id.
+
+        A job with no database id cannot be used for the host's job-specific rerun, so
+        it is a failed read rather than a partial answer.
+        """
+        found: list[dict] = []
+        for run in runs:
+            argv, jobs = ci.run_jobs(self.found, str(run), values={"tip": commit},
+                                     cwd=place)
+            for job in jobs:
+                if job.get("databaseId") is None:
+                    raise ci.ReadFailed(
+                        argv, f"printed a job with no databaseId: {job!r}")
+                found.append({
+                    "conclusion": job.get("conclusion"),
+                    "job": str(job["databaseId"]),
+                    "name": str(job.get("name")),
+                    "run": str(run),
+                    "status": job.get("status"),
+                })
+        return found
+
+    def rerun_job(self, place: Path, run: str, job: str, *,
+                  timeout_s: float | None = None) -> Said:
+        """Rerun one `job` of `run`, including its dependencies."""
+        return _said(["gh", "run", "rerun", run, "--job", job,
+                      *gh_repo(self.found)], cwd=place,
+                     timeout_s=timeout_s or PUSH_TIMEOUT_S)
 
     def cancel(self, place: Path, runs: Sequence[str], *,
                timeout_s: float | None = None) -> Said:

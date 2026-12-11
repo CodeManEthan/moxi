@@ -217,14 +217,17 @@ def test_queue_ci_gives_cancel_rerun_and_failed_log_the_settings_repo(tmp_path,
     queue = queue_ci.QueueCi(found, local_log=tmp_path / "local.log")
     assert queue.cancel(tmp_path, ["8"]).code == 0
     assert queue.rerun(tmp_path, ["7"], failed=True).code == 0
+    assert queue.rerun_job(tmp_path, "7", "70").code == 0
     queue.failures(tmp_path, "a" * 40,
                    queue_ci.Read(ci.RED, ("7",), ({"path": "ci.yml", "reading": ci.RED},)))
     ran = [json.loads(line) for line in calls.read_text().splitlines()]
     cancel = next(one for one in ran if "cancel" in one)
-    rerun = next(one for one in ran if "rerun" in one)
+    rerun = next(one for one in ran if "rerun" in one and "--failed" in one)
+    rerun_job = next(one for one in ran if "rerun" in one and "--job" in one)
     failed_log = next(one for one in ran if "--log-failed" in one)
     assert cancel[:3] == ["run", "cancel", "8"]
-    for argv in (cancel, rerun, failed_log):
+    assert rerun_job[:6] == ["run", "rerun", "7", "--job", "70", "--repo"]
+    for argv in (cancel, rerun, rerun_job, failed_log):
         assert argv[-2:] == ["--repo", "owner/name"], argv
     assert queue_ci.gh_repo(found) == ("--repo", "owner/name")
 
@@ -244,6 +247,22 @@ def test_queue_ci_gives_each_failure_the_job_it_stands_for(tmp_path, monkeypatch
         tmp_path, "a" * 40, read)
     assert got == [{**SCOPED_ONE, "stands_for": "linux"},
                    {"job": "web (ubuntu-latest)", "test": None}]
+
+
+def test_queue_ci_reads_latest_jobs_with_their_run_and_database_ids(
+        tmp_path, monkeypatch):
+    jobs = [{"name": "linux", "status": "completed", "conclusion": "failure",
+             "databaseId": 70, "url": "https://ci.example/jobs/70"}]
+    monkeypatch.setattr(ci, "run_jobs", lambda *args, **kwargs: (("jobs",), jobs))
+    found = ci.Declared(workflows=(), local=None, local_timeout_s=None,
+                        remote="origin", status=ci.STATUS, ids=ci.IDS,
+                        status_timeout_s=10)
+
+    got = queue_ci.QueueCi(found, local_log=tmp_path / "local.log").latest_jobs(
+        tmp_path, "a" * 40, ["7"])
+
+    assert got == [{"conclusion": "failure", "job": "70", "name": "linux",
+                    "run": "7", "status": "completed"}]
 
 
 # -- halving ------------------------------------------------------------------------------

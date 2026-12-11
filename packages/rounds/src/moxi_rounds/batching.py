@@ -358,6 +358,9 @@ REST, SUSPECT, HALF, EACH_ALONE, CONFIRMATION, SURVIVORS = (
 #: with no member named, a read that failed, a red candidate's failures, and the
 #: failures it lands with as the target's own.
 PUSHED, LOCAL, READ, RERUN = "pushed", "local", queue_file.READ_KIND, "rerun"
+#: A check of whether a failed-jobs rerun included every cancelled job, or one
+#: job-specific fallback rerun it owed.
+RERUN_CANCELLED = "rerun cancelled"
 #: One attempt to carry a batch onto a moved target, and a carry's check that ended for
 #: the machine, which leaves the batch for the next pass.
 CARRY, CARRY_WAIT = "carry", "carry wait"
@@ -1177,7 +1180,8 @@ class _Pass:
         queue = queue_file.read(self.repo, self.env)
         newest: dict[str, dict] = {}
         for event in queue.events:
-            if event.get("event") == queue_file.CANCEL and event.get("batch"):
+            if (event.get("event") == queue_file.CANCEL and event.get("batch")
+                    and event.get("purpose") != READ):
                 newest[str(event["batch"])] = event
         for batch_id, record in newest.items():
             batch = queue.batch(batch_id)
@@ -1192,7 +1196,8 @@ class _Pass:
         queue = queue_file.read(self.repo, self.env)
         latest = next((one for one in reversed(queue.events)
                        if one.get("event") == queue_file.CANCEL
-                       and one.get("batch") == batch.id), None)
+                       and one.get("batch") == batch.id
+                       and one.get("purpose") != READ), None)
         if latest is not None and latest.get("state") == "done":
             return
         if latest is None:
@@ -1516,6 +1521,10 @@ class _Pass:
                 read, batch=batch.id,
                 start=word in (ci.RED, queue_ci.CANCELLED) and bool(read.going)):
             return
+        rerun = _newest(batch.runs, RERUN, why=RED_WHY)
+        if (rerun is not None and self.rerun_cancelled_jobs(
+                batch.runs, rerun, read, commit=str(batch.candidate), batch=batch)):
+            return
         if word == ci.PENDING:
             return
         if word == ci.ABSENT:
@@ -1693,12 +1702,22 @@ class _Pass:
         if rerun is None:
             if local_red and self.short:
                 return
+            before_jobs = None
+            if ci_red:
+                try:
+                    before_jobs = self.ci.latest_jobs(
+                        self.place, str(batch.candidate), read.runs)
+                except ci.ReadFailed as exc:
+                    self.say(f"lander of {self.repo}: batch {batch.id}: its jobs could "
+                             f"not be read before the rerun: {exc}")
+                    return
             said = (self.ci.rerun(self.place, read.runs, failed=True,
                                   timeout_s=self.remote_bound()) if ci_red else None)
             if local_red:
                 if self.run_local(batch, str(batch.candidate)) is None:
                     return
             self.run_event(batch, RERUN, why=RED_WHY, runs=list(read.runs) if ci_red else [],
+                           before_jobs=before_jobs or [],
                            local=local_red, at_s=self.clock(),
                            code=None if said is None else said.code,
                            said=None if said is None else said.said)
@@ -2272,6 +2291,109 @@ class _Pass:
             return True
         return self.clock() - float(rerun.get("at_s") or 0) >= ABSENT_S
 
+    def rerun_cancelled_jobs(self, runs: list[dict], rerun: dict,
+                             read: queue_ci.Read, *, commit: str,
+                             batch: queue_file.Batch | None = None,
+                             head: str | None = None) -> bool:
+        """Rerun cancelled jobs omitted by a failed-jobs rerun; whether to wait.
+
+        The first latest-attempt job list whose ids differ from the pre-rerun list is
+        the failed-jobs rerun. Its omitted cancelled jobs are fixed in that check.
+        Job-specific reruns are then asked one at a time, only while no run is going.
+        """
+        before = list(rerun.get("before_jobs") or [])
+        cancelled = [one for one in before if one.get("conclusion") == ci.CANCELLED]
+        if not cancelled or rerun.get("code") not in (None, 0):
+            return False
+        start = next(index for index, one in enumerate(runs) if one is rerun) + 1
+        records = [one for one in runs[start:]
+                   if one.get("kind") == RERUN_CANCELLED]
+
+        rerun_runs = tuple(str(one) for one in rerun.get("runs") or ())
+        try:
+            latest = self.ci.latest_jobs(self.place, commit, rerun_runs)
+        except ci.ReadFailed as exc:
+            what = (f"batch {batch.id}" if batch is not None
+                    else f"the target at {str(head)[:12]}")
+            self.say(f"lander of {self.repo}: {what}: the rerun's jobs could not be "
+                     f"read: {exc}")
+            return True
+
+        checked = next((one for one in records if one.get("state") == "checked"), None)
+        if checked is None:
+            old_ids = {str(one.get("run")): {
+                str(job.get("job")) for job in before
+                if str(job.get("run")) == str(one.get("run"))
+            } for one in before}
+            changed_runs = {
+                str(one.get("run")) for one in latest
+                if str(one.get("job")) not in old_ids.get(str(one.get("run")), set())
+            }
+            cancelled_runs = {str(one.get("run")) for one in cancelled}
+            if not cancelled_runs <= changed_runs:
+                return True
+            present = {(str(one.get("run")), str(one.get("name"))) for one in latest}
+            missing = [one for one in cancelled
+                       if (str(one.get("run")), str(one.get("name"))) not in present]
+            fields = {"state": "checked", "jobs": missing}
+            if batch is not None:
+                self.run_event(batch, RERUN_CANCELLED, **fields)
+                runs = batch.runs
+            else:
+                queue_file.append(self.repo, {
+                    "event": queue_file.RUN, "head": head,
+                    "kind": RERUN_CANCELLED, **fields}, self.env)
+                runs = [one for one in queue_file.read(self.repo, self.env).head_runs
+                        if one.get("head") == head]
+            if not missing:
+                return False
+            checked = next(one for one in reversed(runs)
+                           if one.get("kind") == RERUN_CANCELLED
+                           and one.get("state") == "checked")
+            records = [one for one in runs[start:]
+                       if one.get("kind") == RERUN_CANCELLED]
+
+        missing = list(checked.get("jobs") or [])
+        asked = {str(one.get("job")) for one in records
+                 if one.get("state") == "asked" and one.get("code") == 0}
+        due = next((one for one in missing if str(one.get("job")) not in asked), None)
+        if due is None:
+            return False
+        previous = next((one for one in reversed(records)
+                         if one.get("state") == "asked" and one.get("code") == 0), None)
+        if previous is not None:
+            before_ids = {str(one) for one in previous.get("before_job_ids") or ()}
+            previous_run = str(previous.get("run"))
+            if not any(str(one.get("run")) == previous_run
+                       and str(one.get("job")) not in before_ids for one in latest):
+                return True
+        if read.going:
+            return True
+        said = self.ci.rerun_job(
+            self.place, str(due.get("run")), str(due.get("job")),
+            timeout_s=self.remote_bound())
+        state = "asked" if said.code == 0 else "refused"
+        fields = {"state": state, "run": str(due.get("run")),
+                  "job": str(due.get("job")), "name": str(due.get("name")),
+                  "before_job_ids": [str(one.get("job")) for one in latest
+                                     if str(one.get("run")) == str(due.get("run"))],
+                  "code": said.code, "said": said.said}
+        if batch is not None:
+            self.run_event(batch, RERUN_CANCELLED, **fields)
+            what = f"batch {batch.id}"
+        else:
+            queue_file.append(self.repo, {
+                "event": queue_file.RUN, "head": head,
+                "kind": RERUN_CANCELLED, **fields}, self.env)
+            what = f"the target at {str(head)[:12]}"
+        if said.code == 0:
+            self.say(f"lander of {self.repo}: {what}: rerunning cancelled job "
+                     f"{due.get('name')} by job")
+        else:
+            self.say(f"lander of {self.repo}: {what}: rerun of cancelled job "
+                     f"{due.get('name')} failed: {said.said}")
+        return True
+
     def target_failures(self, batch: queue_file.Batch, *, local: bool,
                         push: bool) -> tuple[list[dict] | None, bool]:
         """The target's failures at the batch's `M`: those of its full run there
@@ -2343,17 +2465,26 @@ class _Pass:
                 read, head=head,
                 start=read.word in (ci.RED, queue_ci.CANCELLED) and bool(read.going)):
             return None, True
+        rerun = _newest(runs, RERUN)
+        if (rerun is not None and self.rerun_cancelled_jobs(
+                runs, rerun, read, commit=head, head=head)):
+            return None, True
         if read.word == ci.GREEN:
             return self.main_read(queue_file.GREEN, head, read, []), False
         if read.word in (ci.RED, queue_ci.CANCELLED):
-            rerun = _newest(runs, RERUN)
             if rerun is None:
+                try:
+                    before_jobs = self.ci.latest_jobs(self.place, head, read.runs)
+                except ci.ReadFailed as exc:
+                    self.say(f"lander of {self.repo}: the target at {head[:12]}: its "
+                             f"jobs could not be read before the rerun: {exc}")
+                    return None, True
                 said = self.ci.rerun(self.place, read.runs, failed=True,
                                      timeout_s=self.remote_bound())
                 queue_file.append(self.repo, {
                     "event": queue_file.RUN, "head": head, "kind": RERUN,
                     "runs": list(read.runs), "at_s": self.clock(), "code": said.code,
-                    "said": said.said}, self.env)
+                    "said": said.said, "before_jobs": before_jobs}, self.env)
                 return None, True
             if not self.rerun_over(runs, rerun, head=head):
                 return None, True
