@@ -1,4 +1,4 @@
-"""What a session past its limit may still do: hand off, commit, return.
+r"""What a session past its limit may still do: hand off, commit, return.
 
 `allowed(tool, tool_input, cwd, *, handoff_roots, work_roots, commands, home)` answers
 `(True, "")` for a call that wraps the work up and `(False, reason)` for anything else,
