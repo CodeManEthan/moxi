@@ -35,16 +35,24 @@ there.
 
 The units go in the user unit directory (`$XDG_CONFIG_HOME/systemd/user`, else
 `~/.config/systemd/user`), each starting with the mark `# moxi-dev timed: <run
-directory>`:
+directory>`. No name is in Moxi's own unit namespace (`moxi-*`), so services can adopt
+them, and the mark is not the core's, so the core reads them as foreign:
 
-- `moxi-dev-timed.timer`: `OnCalendar=*-*-* 08..11:00:00`, `Persistent=false`;
-- `moxi-dev-timed.service`: `Type=oneshot` in the run directory, `SuccessExitStatus=3`,
-  `TimeoutStartSec=40min`, running the tick script with `-I` under the uv-managed Python
-  3.12 through `/bin/sh -c`, which first tests that the interpreter is there and, when it
-  isn't, prints `moxi-dev timed tick: <machine>: interpreter missing: <python> (Python
-  <version>); run schedule again` and exits 2;
-- with `--stamp`, `moxi-dev-timed-stamp.path`, `PathChanged=` main's reflog, and
-  `moxi-dev-timed-stamp.service`, which runs `tick.py --stamp-only` the same way.
+- `moxidev-timed.timer`: `OnCalendar=*-*-* 08..11:00:00`, `Persistent=false`;
+- `moxidev-timed.service`: `Type=oneshot` in the run directory, `TimeoutStartSec=40min`,
+  running the tick script with `-I` under the uv-managed Python 3.12 through `/bin/sh
+  -c`, which first tests that the interpreter is there and, when it isn't, prints
+  `moxi-dev timed tick: <machine>: interpreter missing: <python> (Python <version>); run
+  schedule again` and exits 2;
+- with `--stamp`, `moxidev-timed-stamp.timer`, `OnCalendar=*:0/5` (every 5 minutes),
+  `Persistent=false`, and `moxidev-timed-stamp.service`, which runs `tick.py
+  --stamp-only` the same way.
+
+Each timer is a row on the `moxi services` registry, adopted and off: `moxidev-timed`,
+and with `--stamp` `moxidev-timed-stamp` (`ROW`, `STAMP_ROW`). The row decides on and
+off; `schedule` never arms, enables or starts a timer, and never turns a row on. A
+person does, with `moxi services enable <row>`; on a machine without services, with
+`systemctl --user enable --now <timer>`.
 
 `schedule`, in order; each step that fails exits 2 with its reason and leaves no unit
 it wrote:
@@ -53,37 +61,62 @@ it wrote:
    rev-parse --show-toplevel` prints it.
 2. `uv`, Python 3.12 (`uv python find --system 3.12`, and its version) and, on a clone,
    `git` resolve to absolute paths.
-3. With `--stamp`, main's reflog exists; each `--take` folder exists. Before any of
+3. With `--stamp`, the source is a clone; each `--take` folder exists. Before any of
    these, each `--take` NAME is a machine of the machines record, when machines is
    installed and its record holds one (any `reach`; `--machine` is not checked).
-4. Linger: anything but `Linger=yes` from `loginctl show-user` prints that the timer fires
+4. The rows: `moxi services show <row> --json` for each row, `moxi` found on the PATH of
+   the environment `schedule` was given (`read_row`). Exit 0 gives the row: its
+   `row.unit` must be the unit `schedule` writes (the timer, or on Windows the task),
+   or `schedule` exits 2 naming the row and its unit; its `flag` is its on/off. Exit 3
+   is no row. Anything else, or no `moxi` on PATH, is no registry here, which
+   `schedule` says in one line and goes on.
+5. Linger: anything but `Linger=yes` from `loginctl show-user` prints that the timer fires
    only while the user is logged in, and goes on.
-5. The run tree: a leftover is removed first, taking no lock. In a made run directory
+6. The run tree: a leftover is removed first, taking no lock. In a made run directory
    whose tree exists, the run lock is taken first without waiting ("a timed run is
    measuring here" when it is held) and held until `schedule` ends, so a refused
    `schedule` writes nothing. A new run tree is made (the worktree, or the first verified
    copy, which stops at a tree not settled); then `uv sync --locked --python <python>` in
    it, `<python>` being the Python 3.12 of check 2, which `schedule.json` records.
-6. The units are written and each checked with `systemd-analyze --user verify`. A unit
+7. The units are written and each checked with `systemd-analyze --user verify`. A unit
    that fails puts back what each file held before (removing a new one); a run directory
    this `schedule` made is removed, and what of it stayed is added to the reason. Then
-   `tick.py` and `schedule.json`, the user manager's
-   reload, and `systemctl --user enable --now` of the timer and, with `--stamp`, the path
-   unit. Stamp units an earlier `schedule --stamp` wrote are stopped and removed when
-   `--stamp` is not given.
-7. The last lines name the one-tick test.
+   `tick.py` and `schedule.json`. Stamp units an earlier `schedule --stamp` from this
+   source wrote are removed when `--stamp` is not given: the row `moxidev-timed-stamp`
+   first (`moxi services remove`), then the timer is stopped and disabled and both files
+   deleted. Then the user manager's reload.
+8. The adds: for each row the registry doesn't hold, `moxi services add <row> --unit
+   <timer> --timer --disable` with `--at 08:00,09:00,10:00,11:00` for the tick or
+   `--every 5m` for the stamp, which record how often it runs. A row that exists, on or
+   off, gets no add and no enable or disable, and a timer already armed stays armed;
+   its runs pass the wrap's gate only while its row reads on. An add that fails prints
+   its output and the add lines to run again, and exits 2 with the units written and
+   off. With no registry, `schedule` prints the add lines to run once services is there.
+9. The old units: `moxi-dev-timed.timer`, `moxi-dev-timed.service`,
+   `moxi-dev-timed-stamp.path` and `moxi-dev-timed-stamp.service`, the names an earlier
+   `schedule` wrote. Those that carry a moxi-dev mark, whichever run directory it names,
+   are replaced: the timer and the path unit stopped and disabled, the files deleted,
+   the user manager reloaded. A file of an old name with no moxi-dev mark is not
+   moxi-dev's, and stays, with one line. A `schedule` that stops at or before its adds
+   leaves the old units as they were.
+10. The last lines say whether each row reads on or name `moxi services enable <row>`
+   as the person's step (with no registry, the line that turns the run on by hand), and
+   the one-tick test.
 
-A unit directory's drop-ins (`<unit>.d/`) are never touched. When the units serve
-another source's run directory, `schedule` takes them over and says so; that source's run
-directory stays until `unschedule` runs there.
+A unit directory's drop-ins (`<unit>.d/`) are never touched. When the units, new or old,
+serve another source's run directory, `schedule` takes them over and says so; that
+source's run directory stays until `unschedule` runs there.
 
 `moxi-dev timed unschedule`, from the source: takes the run lock without waiting when the
-run tree exists (refused, it changes nothing), stops and disables the timer and the path
-unit, removes the units that carry this run directory's mark, reloads the user manager,
-and removes the run directory, made or a leftover, by the removal above; what stayed
-exits 2 after the units are gone. With neither its units nor a run directory it says
-nothing is scheduled and removes nothing. It never touches the record, the source, a
-drop-in or units another source's `schedule` wrote.
+run tree exists (refused, it changes nothing), removes the row of each timer that carries
+this run directory's mark (`moxi services remove <row>`, which takes the wrap away),
+stops and disables the timers and the old path unit, removes the units, new and old
+names, that carry this run directory's mark, reloads the user manager, and removes the
+run directory, made or a leftover, by the removal above; what stayed exits 2 after the
+units are gone. A row that is another unit stays, with a line; with no registry it says
+that any rows stay. With neither its units nor a run directory it says nothing is
+scheduled and removes nothing. It never touches the record, the source, a drop-in or
+units another source's `schedule` wrote.
 
 On Windows the run directory is `<LocalAppData>/moxi-dev/timed/<12 hex of the source's
 path>`, holding the run tree, `schedule.json`, `tick.py` and `tick_win.py`, a byte copy of
@@ -91,10 +124,17 @@ the core's `_win.py` the tick loads beside `tick.py`. `schedule` registers one t
 through `moxi.units.register_task` (`moxi-dev-timed`, run with `pythonw.exe -I
 <run dir>/tick.py` in the run directory at 08:00, 09:00, 10:00 and 11:00, stopped after
 40 minutes) and starts no `schtasks` process itself; a missing `pythonw.exe` beside uv's
-Python 3.12 exits 2 before any registration. In place of linger it reads the Winlogon
+Python 3.12 exits 2 before any registration. The task, `\\moxi-dev-timed-<SID>`, is in
+the scheduler's root, outside Moxi's `\\Moxi\\`, and its mark is not the core's. Its row
+is `moxidev-timed` alone. It is registered enabled only when its row exists and reads
+on, and disabled otherwise; with no row, `schedule` then adds it (`moxi services add
+moxidev-timed --unit <task> --timer --disable --at 08:00,09:00,10:00,11:00`), so a
+re-run keeps a row that reads off off. With no registry the task is registered disabled
+and the last lines name `schtasks /change /tn <task> /enable`. In place of linger it reads the Winlogon
 `AutoAdminLogon` and `DefaultUserName` values and says the task fires only while the
 account is signed in when automatic sign-in is not set for it. `--stamp` stamps at each
-tick only. `unschedule` takes the run lock without waiting, removes the task through
+tick only. `unschedule` takes the run lock without waiting, removes the row
+`moxidev-timed` as on Linux, then removes the task through
 `moxi.units.remove_task` with this run directory's mark, and runs the removal every time,
 so it also drops a listed entry whose run directory is gone. When the core's task call
 raises `OSError` or `RuntimeError` (`NotImplementedError` off Task Scheduler and the
@@ -125,6 +165,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -134,16 +175,28 @@ from pathlib import Path
 
 from . import check, temp, tick, timed, timed_record
 
-TIMER = "moxi-dev-timed.timer"
-SERVICE = "moxi-dev-timed.service"
-STAMP_PATH = "moxi-dev-timed-stamp.path"
-STAMP_SERVICE = "moxi-dev-timed-stamp.service"
-UNITS = (TIMER, SERVICE, STAMP_PATH, STAMP_SERVICE)
+TIMER = "moxidev-timed.timer"
+SERVICE = "moxidev-timed.service"
+STAMP_TIMER = "moxidev-timed-stamp.timer"
+STAMP_SERVICE = "moxidev-timed-stamp.service"
+UNITS = (TIMER, SERVICE, STAMP_TIMER, STAMP_SERVICE)
+#: The names an earlier `schedule` wrote its units under, which it now replaces.
+OLD_TIMER = "moxi-dev-timed.timer"
+OLD_SERVICE = "moxi-dev-timed.service"
+OLD_STAMP_PATH = "moxi-dev-timed-stamp.path"
+OLD_STAMP_SERVICE = "moxi-dev-timed-stamp.service"
+OLD_UNITS = (OLD_TIMER, OLD_SERVICE, OLD_STAMP_PATH, OLD_STAMP_SERVICE)
+#: The rows on the services registry: the tick's, and the stamp's.
+ROW = "moxidev-timed"
+STAMP_ROW = "moxidev-timed-stamp"
 #: The first line of every unit `schedule` writes, followed by the run directory.
 MARK = "# moxi-dev timed: "
 TREE = "tree"
 TICK_SCRIPT = "tick.py"
 CALENDAR = "*-*-* 08..11:00:00"
+#: The stamp timer's calendar, every 5 minutes, and the same as services' `--every`.
+STAMP_CALENDAR = "*:0/5"
+STAMP_EVERY = "5m"
 SERVICE_TIMEOUT = "40min"
 #: What `/bin/sh -c` runs for a unit, given the interpreter, the tick script, the machine
 #: and the interpreter's version as `$0` to `$3`.
@@ -153,7 +206,7 @@ LINGER_LINE = ("the timer fires only while you are logged in; `loginctl enable-l
                "it firing")
 SIGNIN_LINE = ("the task fires only while you are signed in to Windows; signing in "
                "automatically at start keeps it firing")
-STAMP_TICKS_LINE = "on Windows --stamp writes the stamp at each tick, not when main moves"
+STAMP_TICKS_LINE = "on Windows --stamp writes the stamp at each tick only"
 #: The key `moxi.units.register_task` names the Windows task from, per account.
 TASK_KEY = "moxi-dev-timed"
 #: The mark of the Windows task, followed by the run directory.
@@ -161,6 +214,9 @@ TASK_MARK = "moxi-dev timed: "
 #: The Windows task's daily local times and its limit, in minutes.
 TASK_TIMES = ((8, 0), (9, 0), (10, 0), (11, 0))
 TASK_LIMIT_MINUTES = 40
+#: The tick's times as services' `--at` reads them, the same as `CALENDAR` and
+#: `TASK_TIMES`.
+ROW_AT = ",".join(f"{hour:02d}:{minute:02d}" for hour, minute in TASK_TIMES)
 MEASURING = "a timed run is measuring here"
 #: The directory beside the run directories that a removal on Windows moves a refused
 #: path into (module doc).
@@ -204,17 +260,24 @@ def _local_app_data() -> Path:
     return Path(_win.known_folder("local"))
 
 
-def register_task(key, command, *, at, mark, cwd, limit_minutes):
+def register_task(key, command, *, at, mark, cwd, limit_minutes, enabled):
     """The core's one writer for the Windows task (module doc); tests replace it."""
     from moxi.units import register_task as core_register_task
     return core_register_task(key, command, at=at, mark=mark, cwd=cwd,
-                              limit_minutes=limit_minutes)
+                              limit_minutes=limit_minutes, enabled=enabled)
 
 
 def remove_task(key, *, mark):
     """The core's removal of the Windows task by its mark; tests replace it."""
     from moxi.units import remove_task as core_remove_task
     return core_remove_task(key, mark=mark)
+
+
+def task_path() -> str:
+    """The Windows task's path, `\\<TASK_KEY>-<SID>`, as `register_task` names it; tests
+    replace it."""
+    from moxi import _win
+    return f"\\{TASK_KEY}-{_win.user_sid()}"
 
 
 def _win_py_bytes() -> bytes:
@@ -319,7 +382,6 @@ class Plan:
     git: str | None
     python: str
     python_version: str
-    common_dir: Path | None = None
     pythonw: str | None = None
 
     @property
@@ -349,14 +411,14 @@ class Plan:
             SERVICE: (f"{mark}[Unit]\nDescription=moxi-dev timed: one tick of the scheduled "
                       f"timed run\n\n[Service]\nType=oneshot\nWorkingDirectory={work}\n"
                       f"ExecStart={exec_line(self.python, script, self.machine, self.python_version)}\n"
-                      f"SuccessExitStatus=3\nTimeoutStartSec={SERVICE_TIMEOUT}\n"),
+                      f"TimeoutStartSec={SERVICE_TIMEOUT}\n"),
         }
-        if self.writes_stamp and self.common_dir is not None:
-            reflog = _escape(str(self.common_dir / "logs" / "refs" / "heads" / "main"))
-            out[STAMP_PATH] = (f"{mark}[Unit]\nDescription=moxi-dev timed: stamp the source "
-                               f"when main moves\n\n[Path]\nPathChanged={reflog}\n"
-                               f"Unit={STAMP_SERVICE}\n\n[Install]\n"
-                               f"WantedBy=default.target\n")
+        if self.writes_stamp:
+            out[STAMP_TIMER] = (f"{mark}[Unit]\nDescription=moxi-dev timed: stamp the "
+                                f"source every 5 minutes when main has moved\n\n[Timer]\n"
+                                f"OnCalendar={STAMP_CALENDAR}\nPersistent=false\n"
+                                f"Unit={STAMP_SERVICE}\n\n[Install]\n"
+                                f"WantedBy=timers.target\n")
             stamp_exec = exec_line(self.python, script, self.machine, self.python_version,
                                    ("--stamp-only",))
             out[STAMP_SERVICE] = (f"{mark}[Unit]\nDescription=moxi-dev timed: write the "
@@ -470,6 +532,87 @@ def _unit_mark(path: Path) -> str | None:
     return first[len(MARK):] if first.startswith(MARK) else None
 
 
+# --- the services registry -------------------------------------------------------------
+
+@dataclass(frozen=True)
+class RowRead:
+    """What `moxi services show NAME --json` said of one row: `moxi`, its absolute path,
+    with a registry (`why` None), and then `unit` and `is_on` when the row exists
+    (`found`); with no registry, `why` says why in one line."""
+
+    moxi: str | None
+    why: str | None = None
+    found: bool = False
+    unit: str | None = None
+    is_on: bool = False
+
+
+def read_row(name: str, env: Mapping[str, str]) -> RowRead:
+    """The row `name` (module doc): exit 0 gives it, exit 3 says there is none, and
+    anything else, or no `moxi` on the PATH of `env`, means no registry here. It reads
+    the JSON alone, never a refusal's text."""
+    found = shutil.which("moxi", path=env.get("PATH"))
+    if not found:
+        return RowRead(None, "moxi is not on PATH")
+    moxi = os.path.abspath(found)
+    try:
+        proc = subprocess.run([moxi, "services", "show", name, "--json"], env=dict(env),
+                              capture_output=True, text=True, check=False)
+    except OSError as exc:
+        return RowRead(None, f"moxi could not be run: {exc}")
+    if proc.returncode == 3:
+        return RowRead(moxi)
+    if proc.returncode != 0:
+        return RowRead(None, f"moxi services show {name} exited {proc.returncode}: "
+                             f"{_why(proc)}")
+    try:
+        data = json.loads(proc.stdout)
+        row = data["row"]
+        unit = row.get("unit") if isinstance(row, dict) else None
+        is_on = data.get("flag") is True
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return RowRead(None, f"moxi services show {name} --json gave no row")
+    return RowRead(moxi, found=True, unit=unit if isinstance(unit, str) else None,
+                   is_on=is_on)
+
+
+def _same_unit(held: str | None, unit: str) -> bool:
+    """Whether a row's unit is `unit`; a Windows task path is read without case."""
+    if held is None:
+        return False
+    return held.casefold() == unit.casefold() if _is_windows() else held == unit
+
+
+def add_argv(name: str, unit: str) -> list[str]:
+    """The `moxi services add` arguments that adopt `unit` as the row `name`, off, with
+    how often it runs (module doc)."""
+    every = ["--every", STAMP_EVERY] if name == STAMP_ROW else ["--at", ROW_AT]
+    return ["services", "add", name, "--unit", unit, "--timer", "--disable", *every]
+
+
+def command_line(argv: Sequence[str]) -> str:
+    """`argv` as a line a person types on this system."""
+    return subprocess.list2cmdline(list(argv)) if _is_windows() else shlex.join(argv)
+
+
+def remove_row(name: str, unit: str, env: Mapping[str, str],
+               say: Callable[[str], None]) -> RowRead:
+    """`moxi services remove NAME` when the row exists and is `unit`; what the read
+    said. A row that is another unit stays, with a line; a removal that fails is a
+    ScheduleError with its last line."""
+    read = read_row(name, env)
+    if read.why is not None or not read.found:
+        return read
+    if not _same_unit(read.unit, unit):
+        say(f"the row {name} is {read.unit}, not {unit}, and stays")
+        return read
+    proc = _call([read.moxi, "services", "remove", name], env)
+    if proc.returncode != 0:
+        raise ScheduleError(f"moxi services remove {name} exited {proc.returncode}: "
+                            f"{_why(proc)}")
+    return read
+
+
 # --- schedule --------------------------------------------------------------------------
 
 def _schedule_parser() -> argparse.ArgumentParser:
@@ -489,7 +632,8 @@ def _schedule_parser() -> argparse.ArgumentParser:
                         help="keep the record here (required for a tree with no git)")
     parser.add_argument("--stamp", action="store_true",
                         help="write the stamp a synced copy of this clone is verified "
-                             "against, whenever main moves and at each tick")
+                             "against, every 5 minutes when main has moved and at each "
+                             "tick")
     parser.add_argument("--take", metavar="NAME=DIR", action="append", default=[],
                         help="after each run, merge host NAME's results from DIR/NAME; may "
                              "be given more than once")
@@ -536,6 +680,10 @@ class _Schedule:
     env: Mapping[str, str]
     say: Callable[[str], None] = print
     wrote: dict[str, bytes | None] = field(default_factory=dict)
+    #: Each row read (check 4) and what services said of it.
+    rows: dict[str, RowRead] = field(default_factory=dict)
+    #: The run directories a takeover line was said for.
+    taken: set[str] = field(default_factory=set)
 
     def plan(self) -> Plan:
         """Checks 1 to 3, and the plan they give."""
@@ -568,12 +716,8 @@ class _Schedule:
             raise ScheduleError(f"{source} is not its clone's top level ({top})")
         # 2. the tools
         uv = _which("uv", env)
-        common_dir = None
-        if has_git:
-            if git is None:
-                raise ScheduleError("git is not on PATH, and the source is a clone")
-            common_dir = Path(_need([git, "rev-parse", "--path-format=absolute",
-                                     "--git-common-dir"], env, source).strip())
+        if has_git and git is None:
+            raise ScheduleError("git is not on PATH, and the source is a clone")
         base = check._base_env(env)
         python = _need([uv, "python", "find", "--system", check.PYTHON], base, source).strip()
         if not python or not os.path.isabs(python):
@@ -590,16 +734,13 @@ class _Schedule:
                 raise ScheduleError(f"pythonw.exe is missing beside {python} ({beside}); "
                                     f"the Windows task runs the tick with no window")
             pythonw = str(beside)
-        # 3. the stamp's reflog, the takes' folders, and what a tree with no git needs
+        # 3. the takes' folders, and what a tree with no git needs
         if not has_git:
             if args.stamp:
                 raise ScheduleError("--stamp needs a git clone; this source has no git")
             if not args.record_dir:
                 raise ScheduleError("a tree with no git keeps its record where --record-dir "
                                     "says; pass it")
-        if args.stamp and _call([git, "reflog", "exists", "refs/heads/main"], env,
-                                source).returncode != 0:
-            raise ScheduleError("--stamp watches main's reflog, and this clone has none")
         for name, where in takes.items():
             if not where.is_dir():
                 raise ScheduleError(f"--take {name}: {where} is not a folder")
@@ -608,11 +749,91 @@ class _Schedule:
                     record_dir=_absolute(args.record_dir) if args.record_dir else None,
                     slack=args.slack, idle_line=args.idle_line, takes=takes,
                     writes_stamp=args.stamp, uv=uv, git=git if has_git else None,
-                    python=python, python_version=found[1], common_dir=common_dir,
+                    python=python, python_version=found[1],
                     pythonw=pythonw)
 
+    def row_names(self, plan: Plan) -> list[str]:
+        """The rows of the units this `schedule` writes: the tick's, and on Linux with
+        `--stamp` the stamp's."""
+        return [ROW] + ([STAMP_ROW] if plan.writes_stamp and not _is_windows() else [])
+
+    @staticmethod
+    def row_unit(name: str) -> str:
+        """The unit the row `name` is: the timer on Linux, the task on Windows."""
+        if _is_windows():
+            return task_path()
+        return STAMP_TIMER if name == STAMP_ROW else TIMER
+
+    def read_rows(self, plan: Plan) -> None:
+        """Check 4: each row, read before anything is written. A row that is another
+        unit stops `schedule`; with no registry it goes on, and says so."""
+        for name in self.row_names(plan):
+            read = read_row(name, self.env)
+            if read.why is not None:
+                self.rows = {}
+                self.say(f"moxi-dev timed schedule: no services registry here "
+                         f"({read.why}); the units stay off until you turn them on")
+                self.rows[name] = read
+                return
+            if read.found and not _same_unit(read.unit, self.row_unit(name)):
+                raise ScheduleError(f"the row {name} is {read.unit}, and schedule writes "
+                                    f"{self.row_unit(name)}; nothing is written. Remove "
+                                    f"the row (moxi services remove {name}) or rename it")
+            self.rows[name] = read
+
+    @property
+    def registry(self) -> str | None:
+        """`moxi`'s path when the rows were read from a registry, else None."""
+        reads = list(self.rows.values())
+        return reads[0].moxi if reads and all(r.why is None for r in reads) else None
+
+    def missing_rows(self, plan: Plan) -> list[str]:
+        """The rows this `schedule` adds: those the registry doesn't hold, or every row
+        with no registry."""
+        return [name for name in self.row_names(plan)
+                if self.registry is None or not self.rows[name].found]
+
+    def add_rows(self, plan: Plan, units: Mapping[str, str]) -> None:
+        """Adopt each missing row's unit, off (module doc). With no registry, print the
+        lines to add them later and the line that turns the run on by hand; a failed
+        add is a ScheduleError, after its output and the line to run again."""
+        missing = self.missing_rows(plan)
+        lines = {name: add_argv(name, units[name]) for name in missing}
+        moxi = self.registry
+        if moxi is None:
+            for argv in lines.values():
+                self.say(f"moxi-dev timed schedule: once services is installed: "
+                         f"{command_line(['moxi', *argv])}")
+            return
+        for name in missing:
+            proc = _call([moxi, *lines[name]], self.env)
+            if proc.returncode != 0:
+                for text in (proc.stdout, proc.stderr):
+                    if text:
+                        sys.stderr.write(text if text.endswith("\n") else text + "\n")
+                sys.stderr.flush()
+                again = "; ".join(command_line(["moxi", *lines[left]])
+                                  for left in missing[missing.index(name):])
+                raise ScheduleError(f"moxi services add {name} exited {proc.returncode}; "
+                                    f"the units are written and off; run again: {again}")
+
+    def say_switch(self, plan: Plan, by_hand: str) -> None:
+        """The closing lines on the switch: each row on, or the turn-on as a person's
+        step; with no registry, the line that turns the run on by hand."""
+        if self.registry is None:
+            self.say(f"moxi-dev timed schedule: to turn the run on by hand without "
+                     f"services: {by_hand}")
+            return
+        for name in self.row_names(plan):
+            read = self.rows[name]
+            if read.found and read.is_on:
+                self.say(f"moxi-dev timed schedule: the row {name} reads on")
+            else:
+                self.say(f"moxi-dev timed schedule: the row {name} is off; to turn it on: "
+                         f"moxi services enable {name}")
+
     def linger(self) -> None:
-        """Check 4: say when linger is off; never stops."""
+        """Check 5: say when linger is off; never stops."""
         user = self.env.get("USER") or self.env.get("LOGNAME") or str(os.getuid())
         try:
             proc = _call([_which("loginctl", self.env), "show-user", user,
@@ -624,7 +845,7 @@ class _Schedule:
             self.say(f"moxi-dev timed schedule: {LINGER_LINE}")
 
     def signin(self) -> None:
-        """Check 4 on Windows: say when automatic sign-in is off; never stops."""
+        """Check 5 on Windows: say when automatic sign-in is off; never stops."""
         auto, user = read_winlogon()
         account = _account_name(self.env)
         signed = auto == "1" and user is not None and (
@@ -634,7 +855,7 @@ class _Schedule:
             self.say(f"moxi-dev timed schedule: {SIGNIN_LINE}")
 
     def make_tree(self, plan: Plan) -> None:
-        """Check 5, after the lock: the run tree, then its environment."""
+        """Check 6, after the lock: the run tree, then its environment."""
         if plan.has_git and not plan.tree.exists():
             if _listed(plan.git, plan.source, plan.tree, self.env):
                 # The tree was removed by hand and the clone still lists it: drop that one
@@ -656,7 +877,7 @@ class _Schedule:
               check._base_env(self.env), plan.tree)
 
     def write_units(self, plan: Plan) -> list[str]:
-        """Check 6: the units, written and verified; the names written."""
+        """Check 7: the units, written and verified; the names written."""
         where = unit_dir(self.env)
         units = plan.units()
         for name, text in units.items():
@@ -691,11 +912,13 @@ class _Schedule:
         try:
             try:
                 self.make_tree(plan)
+                row = self.rows[ROW]
                 registered = register_task(
                     TASK_KEY,
                     [plan.pythonw, "-I", str(plan.run_dir / TICK_SCRIPT)],
                     at=list(TASK_TIMES), mark=f"{TASK_MARK}{plan.run_dir}",
-                    cwd=str(plan.run_dir), limit_minutes=TASK_LIMIT_MINUTES)
+                    cwd=str(plan.run_dir), limit_minutes=TASK_LIMIT_MINUTES,
+                    enabled=self.registry is not None and row.found and row.is_on)
             except ScheduleError as exc:
                 raise self.failed(plan, str(exc), fresh=fresh) from None
             except (OSError, RuntimeError) as exc:
@@ -718,9 +941,11 @@ class _Schedule:
                  (json.dumps(plan.settings(), indent=1) + "\n").encode("utf-8"))
         finally:
             _release_lock(fd)
+        self.add_rows(plan, {ROW: registered.task})
         self.say(f"moxi-dev timed schedule: {plan.machine}: task {registered.task} "
                  f"registered; ticks at 08:00, 09:00, 10:00 and 11:00 local time, "
                  f"in {plan.run_dir}")
+        self.say_switch(plan, f"schtasks /change /tn {registered.task} /enable")
         self.say(f"moxi-dev timed schedule: one tick now: schtasks /run /tn "
                  f"{registered.task}")
         self.say(f"moxi-dev timed schedule: its lines: {plan.run_dir / tick.TICK_LOG}; "
@@ -730,6 +955,7 @@ class _Schedule:
     def go(self) -> int:
         empty_trash(self.env)
         plan = self.plan()
+        self.read_rows(plan)
         if _is_windows():
             return self.go_windows(plan)
         self.linger()
@@ -747,50 +973,76 @@ class _Schedule:
                 self.put_back()
                 self.failed(plan, None, fresh=fresh, say_line=True)
                 raise
-            self.say_takeover(plan)
+            before = self.wrote.get(SERVICE)
+            first = (before or b"").decode("utf-8", "replace").split("\n", 1)[0]
+            self.say_takeover(plan, first[len(MARK):] if first.startswith(MARK) else None)
             _put(plan.run_dir / TICK_SCRIPT, Path(tick.__file__).read_bytes())
             _put(plan.run_dir / tick.SCHEDULE_JSON,
                  (json.dumps(plan.settings(), indent=1) + "\n").encode("utf-8"))
-            started = [TIMER] + ([STAMP_PATH] if STAMP_PATH in written else [])
             self.drop_stamp_units(plan, written)
             _systemctl(self.env, "daemon-reload")
-            _systemctl(self.env, "enable", "--now", *started)
+            self.add_rows(plan, {ROW: TIMER, STAMP_ROW: STAMP_TIMER})
+            self.replace_old_units(plan)
         finally:
             if fd is not None:
                 os.close(fd)
-        self.say(f"moxi-dev timed schedule: {plan.machine}: {', '.join(started)} started; "
+        timers = [TIMER] + ([STAMP_TIMER] if STAMP_TIMER in written else [])
+        self.say(f"moxi-dev timed schedule: {plan.machine}: {', '.join(written)} written; "
                  f"ticks at 08:00, 09:00, 10:00 and 11:00 local time, in {plan.run_dir}")
+        self.say_switch(plan, f"systemctl --user enable --now {' '.join(timers)}")
         self.say("moxi-dev timed schedule: one tick now: systemctl --user start --no-block "
                  f"{SERVICE}")
         self.say(f"moxi-dev timed schedule: once `systemctl --user is-active {SERVICE}` no "
                  f"longer prints activating, its summary line: journalctl --user -u "
-                 f"moxi-dev-timed -n 5")
+                 f"{SERVICE.removesuffix('.service')} -n 5")
         return 0
 
-    def say_takeover(self, plan: Plan) -> None:
-        """Say when the units served another source's run directory."""
-        before = self.wrote.get(SERVICE)
-        first = (before or b"").decode("utf-8", "replace").split("\n", 1)[0]
-        held = first[len(MARK):] if first.startswith(MARK) else None
-        if held and held != str(plan.run_dir):
+    def say_takeover(self, plan: Plan, held: str | None) -> None:
+        """Say when the units served another source's run directory, `held`, once."""
+        if held and held != str(plan.run_dir) and held not in self.taken:
+            self.taken.add(held)
             self.say(f"moxi-dev timed schedule: the timer ran from {held}; it now measures "
                      f"{plan.source}, and that run directory stays until unschedule runs "
                      f"from its source")
 
     def drop_stamp_units(self, plan: Plan, written: Sequence[str]) -> None:
         """Stop and remove the stamp units an earlier `schedule --stamp` from this source
-        wrote, when this one has no `--stamp`."""
-        if STAMP_PATH in written:
+        wrote, when this one has no `--stamp`, its row first."""
+        if STAMP_TIMER in written:
             return
         where = unit_dir(self.env)
-        ours = [name for name in (STAMP_PATH, STAMP_SERVICE)
+        ours = [name for name in (STAMP_TIMER, STAMP_SERVICE)
                 if _unit_mark(where / name) == str(plan.run_dir)]
         if not ours:
             return
-        if STAMP_PATH in ours:
-            _systemctl(self.env, "disable", "--now", STAMP_PATH)
+        if STAMP_TIMER in ours:
+            remove_row(STAMP_ROW, STAMP_TIMER, self.env,
+                       lambda line: self.say(f"moxi-dev timed schedule: {line}"))
+            _systemctl(self.env, "disable", "--now", STAMP_TIMER)
         for name in ours:
             (where / name).unlink(missing_ok=True)
+
+    def replace_old_units(self, plan: Plan) -> None:
+        """Stop, disable and remove the units an earlier `schedule` wrote under the old
+        names, whichever run directory their mark names (module doc); a file of an old
+        name with no moxi-dev mark stays, with a line."""
+        where = unit_dir(self.env)
+        present = [name for name in OLD_UNITS if (where / name).is_file()]
+        marks = {name: _unit_mark(where / name) for name in present}
+        ours = [name for name in present if marks[name] is not None]
+        strange = [name for name in present if marks[name] is None]
+        if strange:
+            self.say(f"moxi-dev timed schedule: {', '.join(strange)} carry no moxi-dev "
+                     f"mark; they are not moxi-dev's and stay")
+        for name in ours:
+            self.say_takeover(plan, marks[name])
+        armed = [name for name in (OLD_TIMER, OLD_STAMP_PATH) if name in ours]
+        if armed:
+            _systemctl(self.env, "disable", "--now", *armed)
+        for name in ours:
+            (where / name).unlink(missing_ok=True)
+        if ours:
+            _systemctl(self.env, "daemon-reload")
 
     def clear_leftover(self, plan: Plan) -> bool:
         """Whether the run directory is fresh, holding no `schedule.json`; a fresh one's
@@ -889,6 +1141,13 @@ def remove_run_dir(source: Path, run_dir: Path, *, has_git: bool, git: str | Non
     return entry
 
 
+def _say_rows_stay(read: RowRead | None, say: Callable[[str], None]) -> None:
+    """With no registry, say that any rows stay."""
+    if read is not None and read.why is not None:
+        say(f"moxi-dev timed unschedule: no services registry here ({read.why}); any row "
+            f"{ROW} or {STAMP_ROW} stays")
+
+
 def _unschedule_windows(source: Path, env: Mapping[str, str],
                         say: Callable[[str], None]) -> int:
     empty_trash(env)
@@ -900,6 +1159,8 @@ def _unschedule_windows(source: Path, env: Mapping[str, str],
         raise ScheduleError(NO_GIT)
     fd = _lock(source, tree, has_git=has_git) if tree.exists() else None
     try:
+        read = remove_row(ROW, task_path(), env,
+                          lambda line: say(f"moxi-dev timed unschedule: {line}"))
         try:
             removed = remove_task(TASK_KEY, mark=f"{TASK_MARK}{run_dir}")
         except (OSError, RuntimeError) as exc:
@@ -908,6 +1169,7 @@ def _unschedule_windows(source: Path, env: Mapping[str, str],
             raise ScheduleError(str(exc)) from exc
     finally:
         _release_lock(fd)
+    _say_rows_stay(read, say)
     stayed = remove_run_dir(source, run_dir, has_git=has_git, git=git, env=env)
     if stayed is not None:
         raise ScheduleError(f"removed the task; {stayed}" if removed else stayed)
@@ -931,8 +1193,9 @@ def unschedule(source: Path, env: Mapping[str, str],
     tree = run_dir / TREE
     has_git, git, _ = find_clone(source, env)
     where = unit_dir(env)
-    ours = [name for name in UNITS if _unit_mark(where / name) == str(run_dir)]
-    others = [name for name in UNITS
+    every = UNITS + OLD_UNITS
+    ours = [name for name in every if _unit_mark(where / name) == str(run_dir)]
+    others = [name for name in every
               if name not in ours and _unit_mark(where / name) is not None]
     if not ours and not run_dir.exists():
         say(f"moxi-dev timed unschedule: nothing is scheduled from {source}")
@@ -940,8 +1203,14 @@ def unschedule(source: Path, env: Mapping[str, str],
     if has_git and git is None and run_dir.exists():
         raise ScheduleError(NO_GIT)
     fd = _lock(source, tree, has_git=has_git) if tree.exists() else None
+    read = None
     try:
-        started = [name for name in (TIMER, STAMP_PATH) if name in ours]
+        for row, timer in ((ROW, TIMER), (STAMP_ROW, STAMP_TIMER)):
+            if timer in ours and (read is None or read.why is None):
+                read = remove_row(row, timer, env,
+                                  lambda line: say(f"moxi-dev timed unschedule: {line}"))
+        started = [name for name in (TIMER, STAMP_TIMER, OLD_TIMER, OLD_STAMP_PATH)
+                   if name in ours]
         if started:
             _systemctl(env, "disable", "--now", *started)
         for name in ours:
@@ -952,6 +1221,7 @@ def unschedule(source: Path, env: Mapping[str, str],
     finally:
         if fd is not None:
             os.close(fd)
+    _say_rows_stay(read, say)
     if stayed is not None:
         raise ScheduleError(f"removed {', '.join(ours) or 'no unit'}; {stayed}")
     if others:

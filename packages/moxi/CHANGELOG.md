@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `moxi.units.register_task` takes `enabled` (default true), written as the task's
+  `Settings/Enabled`, so a tool can register its task off until a person turns it on.
+  The read-back check reads `Enabled` too: a task that reads back otherwise is put back
+  and raises, as for its mark, times, priority and limit.
 - `proc.identity`'s docstring now says that on Windows an ended process can still be
   named while a handle on it is open, and `alive` says whether it runs.
 

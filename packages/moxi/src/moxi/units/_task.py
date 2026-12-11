@@ -52,11 +52,13 @@ class Registered:
 
 
 def register_task(key: str, command: Sequence[str], *, at: Sequence[tuple[int, int]],
-                  mark: str, cwd: str, limit_minutes: int, runner=None) -> Registered:
+                  mark: str, cwd: str, limit_minutes: int, enabled: bool = True,
+                  runner=None) -> Registered:
     """Register this account's task `\\<key>-<SID>` to run `command` in `cwd` daily at
     each local time of `at` (`(hour, minute)`), stopped after `limit_minutes`, with
     `mark` as its `RegistrationInfo/Source`, replacing this account's earlier task of
-    that key.
+    that key. `enabled` is the task's `Settings/Enabled`: a task registered with it
+    false never fires until it is turned on.
 
     `command` is an absolute argv: its first item the action's `Command`, the rest its
     `Arguments`. `key` is lowercase letters, digits and hyphens, and `mark` one line;
@@ -77,13 +79,13 @@ def register_task(key: str, command: Sequence[str], *, at: Sequence[tuple[int, i
     fence = Fence("schtasks", runner)
     earlier = _read(task, fence)
     text = _xml(mark=mark, times=times, command=command, cwd=cwd,
-                limit_minutes=limit_minutes)
+                limit_minutes=limit_minutes, enabled=enabled)
     ran = _create(task, text, fence)
     if not ran.ok:
         raise OSError(f"{ran.failure()}; {_put_back(task, earlier, fence)}")
     try:
         problem = _differs(_read(task, fence), mark=mark, times=times,
-                           limit_minutes=limit_minutes)
+                           limit_minutes=limit_minutes, enabled=enabled)
     except OSError as exc:
         problem = f"it could not be read back: {exc}"
     if problem:
@@ -137,7 +139,8 @@ def _times(at: Sequence[tuple[int, int]]) -> tuple[tuple[int, int], ...]:
     return times
 
 
-def _xml(*, mark: str, times, command: Sequence[str], cwd: str, limit_minutes: int) -> str:
+def _xml(*, mark: str, times, command: Sequence[str], cwd: str, limit_minutes: int,
+         enabled: bool) -> str:
     settings = [
         "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
         "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>",
@@ -146,7 +149,7 @@ def _xml(*, mark: str, times, command: Sequence[str], cwd: str, limit_minutes: i
         "    <StartWhenAvailable>false</StartWhenAvailable>",
         f"    <Priority>{PRIORITY}</Priority>",
         "    <WakeToRun>false</WakeToRun>",
-        "    <Enabled>true</Enabled>",
+        f"    <Enabled>{'true' if enabled else 'false'}</Enabled>",
     ]
     return _schtasks.task_xml(
         source=mark, description=None, user=_schtasks._account(),
@@ -224,7 +227,8 @@ def _mark(text: str) -> str | None:
     return (found[0].text or "").strip() if found else None
 
 
-def _differs(text: str | None, *, mark: str, times, limit_minutes: int) -> str | None:
+def _differs(text: str | None, *, mark: str, times, limit_minutes: int,
+             enabled: bool) -> str | None:
     """What in the task read back differs from what was written, or None."""
     if text is None:
         return "Task Scheduler doesn't list it"
@@ -246,6 +250,12 @@ def _differs(text: str | None, *, mark: str, times, limit_minutes: int) -> str |
     limit = _find(root, "Settings/ExecutionTimeLimit")
     if not limit or not _same_limit((limit[0].text or "").strip(), limit_minutes):
         return f"its time limit reads back otherwise than {limit_minutes} minutes"
+    switch = _find(root, "Settings/Enabled")
+    # Task Scheduler may leave out a setting at its default, and Enabled's is true.
+    held = (switch[0].text or "").strip() if switch else "true"
+    want = "true" if enabled else "false"
+    if held != want:
+        return f"its Enabled reads back otherwise than {want}"
     return None
 
 

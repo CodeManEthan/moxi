@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- `moxi-dev timed schedule` puts the scheduled timed run on the `moxi services` registry,
+  off. Its Linux units are `moxidev-timed.timer` and `.service`, and with `--stamp`
+  `moxidev-timed-stamp.timer` and `.service`, outside Moxi's own unit namespace, so
+  services can adopt them. Before it writes anything it reads the rows `moxidev-timed`
+  and `moxidev-timed-stamp` (`moxi services show --json`); a row that is another unit
+  exits 2. After the reload it adopts each missing timer as a row that is off (`moxi
+  services add ... --timer --disable`, with the tick's `--at` or the stamp's `--every
+  5m`), so services' gate and alerts see each run. It no longer runs `systemctl --user
+  enable --now`: a person turns the run on with `moxi services enable moxidev-timed`. On
+  Windows the task keeps its name and is registered disabled unless its row reads on;
+  with no row it is added off. With no registry here the units stay unarmed (the task
+  disabled), and `schedule` prints the add lines and the line that turns the run on by
+  hand. An add that fails exits 2 with the units off. `unschedule` removes the rows
+  first.
+- The stamp's path unit on main's reflog is a timer every 5 minutes, so the stamp trails
+  main by up to 5 minutes; `--stamp` no longer needs main's reflog.
+- `schedule` replaces the units an earlier one wrote under the old names
+  (`moxi-dev-timed.timer`, `.service`, `moxi-dev-timed-stamp.path`, `.service`) once the
+  new ones and their rows are in place: it stops and disables them and deletes those that
+  carry a moxi-dev mark, whichever run directory it names. `unschedule` removes the old
+  names under its own mark too. A drop-in on the old service
+  (`moxi-dev-timed.service.d/`) is left: move it to `moxidev-timed.service.d/`.
+- A tick whose tree is not settled exits 0, not 3, so services doesn't read it as a failed
+  run; its tick file still records `not_settled`, and the service no longer sets
+  `SuccessExitStatus=3`. `TICK_VERSION` is 6: run `schedule` again on each machine.
 - The test of a scheduled thread-stack dump now waits for the main thread's frame before
   reading the dump. It could read as soon as the first thread header appeared, while the
   rest of the dump was still being written, and fail on a partial main-thread frame.
