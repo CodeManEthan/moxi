@@ -59,8 +59,9 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
         run = read or {}
         reading = run.get("reading") or "not read yet"
         url = f"   {run['url']}" if run.get("url") else ""
-        if run.get("running"):
-            reading = f"still running: {_running(run)}"
+        pending = _running(run)
+        if pending is not None:
+            reading = pending
         carrying = _carrying(queue.repo, running, now_s,
                              lander_runs=lander_runs or started is not None)
         stacked = f", on {running.on}" if running.on is not None else ""
@@ -118,10 +119,10 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
         said.append(landing)
     head_read = next((one for one in reversed(queue.head_runs)
                       if one.get("kind") == "read"), None)
-    if (head_read is not None and head_read.get("running")
+    if (head_read is not None and _running(head_read) is not None
             and queue.main_at(str(head_read.get("head"))) is None):
-        said.append(f"main's full run at {str(head_read.get('head'))[:12]}: still "
-                    f"running: {_running(head_read)}")
+        said.append(f"main's full run at {str(head_read.get('head'))[:12]}: "
+                    f"{_running(head_read)}")
     spell = spell_line(queue)
     if spell is not None:
         said.append(spell)
@@ -237,9 +238,17 @@ def _carrying(repo: str, running: queue_file.Batch, now_s: float, *,
             if carry is not None else "")
 
 
-def _running(read: dict) -> str:
-    """The runs a read event found still running, and since when."""
-    return f"run {', '.join(map(str, read['running']))}, since {times.moment(read.get('at'))}"
+def _running(read: dict) -> str | None:
+    """What a read event still waits for, and since when."""
+    since = f", since {times.moment(read.get('at'))}"
+    if read.get("waiting"):
+        return f"waiting for gating jobs {', '.join(map(str, read['waiting']))}{since}"
+    if read.get("cancelling"):
+        return (f"waiting for cancellation of run "
+                f"{', '.join(map(str, read['cancelling']))}{since}")
+    if read.get("running"):
+        return f"still running: run {', '.join(map(str, read['running']))}{since}"
+    return None
 
 
 def spell_line(queue: queue_file.Queue) -> str | None:

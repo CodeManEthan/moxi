@@ -142,7 +142,7 @@ IDS = {FLOW: 11, OTHER: 12}
     ({}, ci.GREEN),
     ({"status": "in_progress", "conclusion": ""}, ci.PENDING),
     ({"conclusion": "failure"}, ci.RED),
-    ({"conclusion": "cancelled"}, ci.RED),
+    ({"conclusion": "cancelled"}, ci.CANCELLED),
     ({"conclusion": "skipped"}, ci.RED),
     ({"headSha": "b" * 40}, ci.ABSENT),
 ])
@@ -164,13 +164,15 @@ def test_the_newest_run_at_the_tip_decides_and_the_first_listed_wins_a_tie():
 
 @pytest.mark.parametrize("words, whole", [
     ((ci.GREEN, ci.GREEN), ci.GREEN),
+    ((ci.CANCELLED, ci.RED), ci.CANCELLED),
     ((ci.PENDING, ci.RED), ci.RED),
     ((ci.PENDING, ci.ABSENT), ci.ABSENT),
     ((ci.GREEN, ci.PENDING), ci.PENDING),
 ])
 def test_the_whole_is_green_only_when_every_workflow_is(words, whole):
     shapes = {ci.GREEN: {}, ci.PENDING: {"status": "queued"},
-              ci.RED: {"conclusion": "failure"}}
+              ci.RED: {"conclusion": "failure"},
+              ci.CANCELLED: {"conclusion": "cancelled"}}
     runs = [run(workflowDatabaseId=wid, **shapes[word])
             for wid, word in zip((11, 12), words) if word != ci.ABSENT]
 
@@ -225,7 +227,7 @@ def test_a_workflow_read_by_its_jobs_reads_only_the_jobs_it_names():
 
 @pytest.mark.parametrize("fields, run_fields, word", [
     ({"status": "in_progress", "conclusion": ""}, {}, ci.PENDING),
-    ({"conclusion": "cancelled"}, {}, ci.RED),
+    ({"conclusion": "cancelled"}, {}, ci.CANCELLED),
     ({"conclusion": "skipped"}, {}, ci.RED),
     (None, {"status": "in_progress", "conclusion": ""}, ci.PENDING),
     (None, {}, ci.ABSENT),
@@ -363,11 +365,11 @@ def test_with_no_pick_a_skipped_job_reads_red_and_an_unmatched_pattern_absent():
     assert (whole, asked) == (ci.RED, [])
 
 
-def test_while_the_run_goes_an_unmatched_pattern_is_pending_and_the_log_unread():
-    flow, whole, asked = scoped(FIXED, status="in_progress", conclusion="")
+def test_while_the_run_goes_a_completed_pick_can_mark_an_unmatched_pattern_skipped():
+    flow, whole, asked = scoped(FIXED, picked=(), status="in_progress", conclusion="")
 
-    assert (readings(flow)[3], whole, asked) == (("browser (*)", ci.PENDING),
-                                                 ci.PENDING, [])
+    assert (readings(flow)[3], whole, asked) == (("browser (*)", ci.SKIPPED),
+                                                 ci.GREEN, ["pick"])
 
 
 @pytest.mark.parametrize("pattern, name, matched", [
@@ -515,6 +517,40 @@ def test_a_candidate_is_read_by_its_workflows_and_a_full_run_by_the_rest(monkeyp
     # With no workflow marked, a candidate is read as a full run is.
     plain = ci.Declared(**{**found.__dict__, "workflows": (full,)})
     assert plain.candidate_workflows == plain.full_workflows == (full,)
+
+
+def test_a_completed_pick_log_is_read_by_job_while_its_run_goes(
+        tmp_path, monkeypatch):
+    stub = Stub(tmp_path / "stub")
+    stub.runs([run(status="in_progress", conclusion="")])
+    stub.jobs([{**job("pick"), "databaseId": 5}, job("scoped"),
+               job("web (ubuntu-latest)")])
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    expected = ["api", "--allow-escape-sequences",
+                "repos/owner/name/actions/jobs/5/logs"]
+    source = ("import sys\n"
+              f"assert sys.argv[1:] == {expected!r}\n"
+              "print('pick\\tstep\\tpicked: []')\n")
+    console_script(bin_dir, "gh", source)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    found = ci.Declared(
+        workflows=(QUEUE,), local=None, local_timeout_s=None, remote=None,
+        status=(*stub.argv("status"), "--repo", "owner/name"),
+        ids=tuple(stub.argv("ids")), jobs=tuple(stub.argv("jobs")),
+        status_timeout_s=30)
+
+    reading, _runs = ci.read_runs(found, values={"tip": TIP}, cwd=tmp_path,
+                                  is_candidate=True)
+
+    assert reading.whole == ci.GREEN
+    assert readings(reading.workflows[0])[-1] == ("browser (*)", ci.SKIPPED)
+
+    monkeypatch.setattr(ci, "PICK_LOG",
+                        ("gh", "api", "repos/{slug}/actions/jobs/{job}/logs"))
+    with pytest.raises(ci.ReadFailed) as caught:
+        ci.read_runs(found, values={"tip": TIP}, cwd=tmp_path, is_candidate=True)
+    assert "exited 1" in str(caught.value)
 
 
 def whole_runs(*runs: dict) -> ci.Declared:

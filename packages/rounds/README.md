@@ -1566,19 +1566,23 @@ template filled with that branch), runs `ci.local` at it, holding a place of the
 machine's check lock like a check's run, its ticket ahead of every check's in line, and
 reads its CI each minute,
 by the `ci.workflows` marked `reads_candidates`, or by all of them where none is.
-A red, cancelled or absent reading counts only once the `status` command reads every
-run it names `completed`: until then the read is pending, nothing is rerun or pushed
-again, no failure log is read and nothing counts toward the failed reads, and the lander's log and `queue` name
-the run still running, with its id. A reading green on the jobs it reads stands at
-once, while other jobs of the run still go.
+A reading stays pending while a gating job or matrix is pending; the lander's log and
+`queue` name those gates. Green stands as soon as every gate is green or known skipped,
+while jobs that gate nothing may still go. Once every gate has ended and one is red or
+cancelled, the lander records a cancel of every run in the read that still goes. It
+waits for those runs to read completed, then on a later pass reruns their failed and
+cancelled jobs once. It asks again on the next pass after a cancel refusal, or after the
+recorded command bound after an accepted ask. The lander's own recorded cancel is not
+read as a cancelled gate. A run cancelled by someone else after its gates ended green
+still reads green; a gating job cancelled elsewhere is rerun.
 A batch that ends without landing re-reads its candidate and asks GitHub to cancel
 every run that has not completed. A failed read or cancellation stays owed in the
 queue file and is retried on later passes until no run is going. A landed batch is
 never cancelled, so jobs outside the candidate reading may finish after the landing.
 A push refusal that names a member's tip or path ejects it; one that names none is tried
-again once, then pauses the queue. A cancelled run is rerun once and an absent one
-pushed again once under the next number; a second of either pauses the queue, as do
-five failed reads in a row. A read whose command says a server error (an HTTP status of
+again once, then pauses the queue. An absent run is pushed again once under the next
+number; a second absent pauses the queue, as do five failed reads in a row. A read whose
+command says a server error (an HTTP status of
 500 to 599, or its name, such as `HTTP 502: Server Error`) does not count: the lander
 waits a minute, then two, then four, and reads again, for up to the project's
 `ci_server_error_minutes` (15 by default); the next server error after that pauses the
@@ -2498,14 +2502,14 @@ CI is read with `status`, `ids` and `jobs`, each bounded by `status_timeout_s` (
 list --all --json id,path`. With no `jobs` command, rounds reads every page of the
 run's latest-attempt jobs through `gh api`, at 50 jobs a page. A configured `jobs`
 command is run as written, with `{run}` replaced by the run's id, and prints one JSON
-array as before. A workflow reads `green`, `pending`, `red` or `absent` at the
+array as before. A workflow reads `green`, `pending`, `red`, `cancelled` or `absent` at the
 tip; one read by its jobs reads each job it names, and each its `matrix` patterns
 match, and is `green` only when each is `green` or `skipped`. A job the run lacks, or a
 pattern no job matches, reads `pending` until the run completes and `absent` after, and
 with no run at the tip each job it names reads `absent`. Only a job of a `matrix`
 pattern can read `skipped`, which counts as green, and only where the workflow names a
-`pick` job and that job reads green: a matrix job the run reports skipped, and, once the
-run has completed, a pattern no job matches that the pick picked nothing for. A pattern
+`pick` job and that job reads green: a matrix job the run reports skipped, and a pattern
+no job matches that the completed pick picked nothing for, even while the run goes. A pattern
 no job matches that the pick picked something for reads `absent`. A job the workflow
 names as itself never reads `skipped`: one the run reports skipped reads `red`, since a
 skip there means the workflow lost that check, and one that is missing reads `absent`.
@@ -2513,8 +2517,10 @@ With the pick job red or missing, a skipped matrix job reads `red` and an unmatc
 pattern `absent`. The pick job's log names the packages it picked on a line
 `picked: <JSON list>`, and what it picked for a pattern on a line
 `picked for <pattern>: <JSON list>` (a pattern with no such line takes the packages);
-both are read with `gh run view --job <id> --log`, with the `--repo` the setting's
-commands give. The packages are recorded with the workflow in `ci.read` as `picked`, and
+both are read through the jobs-log REST API with
+`gh api --allow-escape-sequences repos/<owner>/<repo>/actions/jobs/<id>/logs`, using the
+repository the setting's commands give. The packages are recorded with the workflow in
+`ci.read` as `picked`, and
 a green pick job whose log has no `picked:` line is a failed read. The check step is done once
 every workflow reads green there, the workflows and jobs named are the ones the setting
 names now, and the local run passed at the tip with the command it declares now. The
