@@ -28,6 +28,31 @@ def test_default_home_ignores_the_process_harness_override(tmp_path):
         tmp_path / "home" / ".claude" / "projects", env)
 
 
+def test_a_pi_account_home_is_its_agent_dir(tmp_path):
+    """A Pi account's home is the folder `PI_CODING_AGENT_DIR` names, and its sessions
+    root is `sessions` under it, as Pi keeps them there by default; `home = "default"`
+    is Pi's own folder, whatever the process's variable says."""
+    env = {"HOME": str(tmp_path / "home"),
+           "PI_CODING_AGENT_DIR": str(tmp_path / "queue")}
+    text = (f'[[usage_account]]\nid = "work"\nname = "Work"\nharness = "pi"\n'
+            f'home = {toml_path(tmp_path / "work")}\n'
+            '[[usage_account]]\nid = "own"\nname = "Own"\nharness = "pi"\n'
+            'home = "default"\ndefault = true\n')
+    work, own = parsed(text, env)
+    assert work.source_root == accounts.normalize(tmp_path / "work" / "sessions", env)
+    assert own.source_root == accounts.normalize(
+        tmp_path / "home" / ".pi" / "agent" / "sessions", env)
+
+
+def test_launcher_account_home_names_pis_own_dir_variable(tmp_path):
+    write_config(f'[[usage_account]]\nid = "work"\nname = "Work"\nharness = "pi"\n'
+                 f'home = {toml_path(tmp_path / "work")}\n')
+    selected = client.account_home("pi", "work")
+    assert (selected.usage_account_id, selected.variable, selected.value) == (
+        "work", "PI_CODING_AGENT_DIR", accounts.normalize(tmp_path / "work"))
+    assert selected.source_root == accounts.normalize(tmp_path / "work" / "sessions")
+
+
 def test_alternate_home_and_plan_are_checked_and_fingerprinted(tmp_path):
     text = (f'[[usage_account]]\nid = "max"\nname = "Max"\nharness = "claude"\n'
             f'home = {toml_path(tmp_path / "max")}\n'
@@ -79,7 +104,10 @@ def test_implicit_accounts_and_exact_root_resolution(tmp_path):
     env = {"HOME": str(tmp_path), "XDG_DATA_HOME": str(tmp_path / "data")}
     found = accounts.all_accounts(check_text("usage", settings.schema(), ""), env=env)
     assert {account.id for account in found} == {
-        "claude", "codex", "opencode", "muse", "grok", "antigravity"}
+        "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi"}
+    pi = next(account for account in found if account.harness == "pi")
+    assert pi.source_root == accounts.normalize(
+        tmp_path / ".pi" / "agent" / "sessions", env)
     claude = next(account for account in found if account.harness == "claude")
     assert accounts.resolve("claude", claude.source_root,
                             check_text("usage", settings.schema(), ""), env=env) == claude

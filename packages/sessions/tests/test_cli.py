@@ -15,7 +15,7 @@ from conftest import THREAD, assistant_line, write_config, write_rollout, write_
 from moxi import cli as umbrella, modules
 from moxi_sessions import catalog, cli, view
 from moxi_sessions.shape import SHAPE
-from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb, PiSession, research_pair
+from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb, PiSession, fork, research_pair
 
 SID = "aaaaaaaa-1111-4111-8111-111111111111"
 
@@ -309,8 +309,27 @@ def test_read_a_pi_fork_shows_where_it_began(pi_env, capsys):
     first_own = rows[forks[0] + 1]
     assert first_own["at"] == rows[forks[0]]["at"] and first_own["kind"] != "marker"
     assert all(row["at"]["line"] < first_own["at"]["line"] for row in rows[:forks[0]])
+    assert rows[forks[0]]["parent"] == "parent1"
+    assert "parent_session" not in rows[forks[0]]
     code, out, _ = run(capsys, "read", "fork1", "--harness", "pi", "--all")
-    assert code == 0 and "-- Marker fork --" in out
+    assert code == 0 and "-- Forked from parent1 --" in out
+
+
+def test_read_a_pi_fork_whose_parent_file_isnt_pis_says_only_forked(pi_env, capsys):
+    root = pi_env / ".pi" / "agent" / "sessions"
+    parent = PiSession(root, session_id="parent2", start=1796867600.0)
+    parent.user("First.")
+    parent.write()
+    child = fork(parent, session_id="fork2", at=1796867700.0)
+    child.header["parentSession"] = str(root / "notes.txt")
+    child.user("Second.")
+    child.write()
+    code, out, _ = run(capsys, "read", "fork2", "--harness", "pi", "--all", "--json")
+    assert code == 0
+    (marker,) = [row for row in json.loads(out)["records"] if row.get("marker") == "fork"]
+    assert marker["parent"] is None
+    code, out, _ = run(capsys, "read", "fork2", "--harness", "pi", "--all")
+    assert code == 0 and "-- Forked --" in out
 
 
 def test_a_bad_config_file_is_reported_and_exits_2(env, capsys, own_config):

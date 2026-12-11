@@ -8,15 +8,21 @@ for in the session's subagent listing (`find.subagents`) and, where a harness's 
 holds direct children only (Codex, OpenCode), down each child's listing in turn. The
 turns come from `view.turns_last`, or `view.turns_around` when `around` names a time.
 
-Each record becomes at most one row:
+Each record becomes at most one row, but for a Pi message that carries text Pi put
+before what the person typed:
 
 * A message whose text shows: one whose writer is the person at the prompt, the model
   writing its own turn, or another agent's session (`peer`, `coordinator`, named on the
   row), and one whose writer sessions doesn't know when its text doesn't open with `<` and
   a letter. Its text goes through the chat redaction whole and is then cut at
   `MESSAGE_MAX_CHARS`, the cut said. A text that opens with an output wrapper never shows:
-  it is one line of kind `command output`. A bash-mode command line that names a secret
-  path shows as `Bash(<path>)` only.
+  it is one line of kind `command output`, and so is a Pi bash execution (a command run
+  with Pi's `!` and its output), the command line too. A bash-mode command line that
+  names a secret path shows as `Bash(<path>)` only.
+* A Pi message of the person's that opens with a file's body (`pi @file`, `PI_FILE`) or a
+  skill's body (`/skill:`, `PI_SKILL`): one line of that kind and its size for each file
+  and for the skill, never a word of the body, then what the person typed after it, as
+  their text shows.
 * The model's thoughts, only when `thoughts` is asked, as the model's text is.
 * Any other message: one line of its kind (`HIDDEN_KINDS`, or `command output`) and its
   size in characters, never a word of its text.
@@ -57,6 +63,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -69,7 +76,7 @@ from ..errors import Unreadable
 from ..find import UNREADABLE, subagents
 from ..locate import locate
 from ..pathcut import cut_local
-from ..shape import CLAUDE, HARNESSES, Record, one_line
+from ..shape import CLAUDE, HARNESSES, PI, Record, one_line
 from ..view import fits, harness_label
 from ..writer import (CHANNEL, COORDINATOR, HARNESS, HOOK, MODEL, PEER, PERSON, SUMMARY,
                       TASK, UNKNOWN_WRITER, opening, opens_with_output, opens_with_tag,
@@ -99,6 +106,18 @@ COMMAND_OUTPUT = "command output"
 _KEPT_KINDS = frozenset({CHANNEL, HOOK, TASK, SUMMARY})
 #: The tag Claude Code puts around a command typed in bash mode.
 BASH_INPUT = "<bash-input>"
+#: The content kind of a command run with Pi's `!`, with its output.
+PI_BASH = "bashExecution"
+#: The kinds of a body Pi puts before what the person typed: a file named with `pi @file`
+#: and a skill called with `/skill:`.
+PI_FILE = "file"
+PI_SKILL = "skill"
+#: How Pi opens and closes each: a file's `<file name="...">`, one after another and
+#: each closed by a line break, and a skill's `<skill name="..." location="...">`, closed
+#: on a line of its own and followed by the call's arguments after an empty line.
+_PI_FILE_OPEN, _PI_FILE_CLOSE = '<file name="', "</file>\n"
+_PI_SKILL_OPEN, _PI_SKILL_CLOSE = '<skill name="', "\n</skill>"
+_PI_FILES = re.compile(r'(?<=</file>\n)(?=<file name=")')
 #: The harnesses whose subagent listing of a session holds every agent, nested ones too.
 WHOLE_LISTINGS = {CLAUDE: True, "codex": False, "opencode": False, "muse": False,
                   "grok": False, "antigravity": False, "pi": False}
@@ -109,7 +128,8 @@ _LIMIT_REFUSALS = frozenset({"busy", "timeout"})
 
 READ_DESCRIPTION = (
     "Read part of one agent session's transcript on this machine (Claude Code, Codex, "
-    "OpenCode, Grok Build): the last turns, or the turns around a time. What the person "
+    "OpenCode, Muse Code, Grok Build, Antigravity, Pi): the last turns, or the turns "
+    "around a time. What the person "
     "typed, the "
     "model's own turns and mail from other agents' sessions show as redacted text; every "
     "other message, tool output included, shows only as its kind and size, and a tool "
@@ -304,6 +324,8 @@ def _message(record: Record, redact: Clean, *, thoughts: bool) -> _Row | None:
         if not thoughts or who != MODEL:
             return None
         return _shown(record, text, "thoughts", who, redact)
+    if record.harness == PI and PI_BASH in (record.content_kinds or ()):
+        return _hidden(record, COMMAND_OUTPUT, len(text))
     if who in SHOWN and (who != UNKNOWN_WRITER or not opens_with_tag(text)):
         if opens_with_output(text):
             return _hidden(record, COMMAND_OUTPUT, len(text))
@@ -317,8 +339,57 @@ def _message(record: Record, redact: Clean, *, thoughts: bool) -> _Row | None:
     return _hidden(record, HIDDEN_KINDS.get(who, HIDDEN_KINDS[HARNESS]), len(text))
 
 
-def row_of(record: Record, redact: Clean, *, thoughts: bool = False) -> _Row | None:
-    """The row `record` shows as, or None for a record that shows as none."""
+def _pi_bodies(text: str) -> tuple[list[tuple[str, int]], str] | None:
+    """The bodies Pi put before what the person typed, each as its kind and size, and the
+    typed text after them; None when `text` opens with neither. A body is taken to its
+    last close, so a close inside a file or a skill hides more, never less, and a skill
+    whose close isn't followed as Pi follows it is all body."""
+    if text.startswith(_PI_SKILL_OPEN):
+        end = text.rfind(_PI_SKILL_CLOSE)
+        if end != -1:
+            end += len(_PI_SKILL_CLOSE)
+            rest = text[end:]
+            if not rest or rest.startswith("\n\n"):
+                return [(PI_SKILL, end)], rest[2:]
+        return [(PI_SKILL, len(text))], ""
+    if text.startswith(_PI_FILE_OPEN):
+        end = text.rfind(_PI_FILE_CLOSE)
+        if end == -1:
+            return [(PI_FILE, len(text))], ""
+        end += len(_PI_FILE_CLOSE)
+        return [(PI_FILE, len(body)) for body in _PI_FILES.split(text[:end])], text[end:]
+    return None
+
+
+def _pi_typed(record: Record, redact: Clean) -> list[_Row] | None:
+    """A Pi message of the person's that carries a file's or a skill's body: one hidden
+    line per body, then the typed text after them; None for any other record."""
+    if record.harness != PI or record.kind != "message" or record.reasoning:
+        return None
+    text = record.text if isinstance(record.text, str) else ""
+    found = _pi_bodies(text)
+    if found is None or writer(record) != PERSON:
+        return None
+    bodies, typed = found
+    rows = [_hidden(record, kind, size) for kind, size in bodies]
+    if typed.strip():
+        row = _shown(record, typed, "message", PERSON, redact)
+        if row is not None:
+            rows.append(row)
+    return rows
+
+
+def rows_of(record: Record, redact: Clean, *, thoughts: bool = False) -> list[_Row]:
+    """The rows `record` shows as: one at most, but for a Pi message of the person's that
+    carries a file's or a skill's body (`_pi_typed`)."""
+    rows = _pi_typed(record, redact)
+    if rows is not None:
+        return rows
+    row = _row_of(record, redact, thoughts=thoughts)
+    return [] if row is None else [row]
+
+
+def _row_of(record: Record, redact: Clean, *, thoughts: bool) -> _Row | None:
     kind = record.kind
     if kind == "message":
         return _message(record, redact, thoughts=thoughts)
@@ -598,8 +669,7 @@ class Reader:
         for n, group in enumerate(groups):
             rows, times = [], []
             for record in group:
-                row = row_of(record, redact, thoughts=thoughts)
-                if row is not None:
+                for row in rows_of(record, redact, thoughts=thoughts):
                     row.turn = n + 1
                     rows.append(row)
                     times.append(record.time)
@@ -665,4 +735,4 @@ def logged(result: Any, log: Mapping[str, Any]) -> dict[str, Any]:
 __all__ = ["ANSWER_MAX_CHARS", "COMMAND_OUTPUT", "HIDDEN_KINDS", "LISTINGS_MAX",
            "MESSAGE_MAX_CHARS", "READ_DESCRIPTION", "READ_INPUT", "READ_OUTPUT", "Reader",
            "SHOWN", "TURNS_DEFAULT", "TURNS_MAX", "cap", "logged",
-           "render_read_session", "row_of"]
+           "render_read_session", "rows_of"]

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- usage reads Pi's sessions. Pi joins usage's harness list, so the index gains a `pi`
+  lane (rank 6), the CLI's `--harness`, the page, the connector and the restart point
+  take `pi`, and a `[[usage_account]]` row for Pi takes Pi's agent folder as its `home`
+  (`PI_CODING_AGENT_DIR`), its sessions under `sessions`. Archive lanes now rank from 7,
+  and every pass gives each archive lane's rows the rank its config place gives, an
+  unplugged or held archive's too, so no claim moves when the ranks do. A Pi fork's file
+  names its parent, so its requests are listed under the parent's session. usage's
+  ceiling and stop guards don't run on Pi.
 - A Pi fork's copied requests count as carried, as a Claude fork's `forkedFrom` ones do.
   The index's request rows take sessions' per-record carried fact for a Pi request, so a
   read from the cursor that starts past the fork's copy still marks each copied request,
