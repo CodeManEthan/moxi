@@ -15,6 +15,10 @@
 - When a queue batch ends without landing, the lander now cancels each unfinished
   GitHub Actions run of its candidate and retries failed reads or cancellations until
   no run is going. Runs of a landed batch are left alone.
+- Round and project log locks are released before generated Markdown is rebuilt. A
+  render lock for each round and project orders those rebuilds across threads and
+  processes; a failed or timed-out render leaves the append in place, and the next
+  write rebuilds the files.
 - The built-in read of a run's jobs asks GitHub for at most 50 jobs per page and joins
   every page. A configured `ci.jobs` command still runs as written and prints one JSON
   array.
