@@ -121,8 +121,7 @@ def git_dirs(cwd: str) -> tuple[GitDirs | None, str]:
     except (OSError, RuntimeError):
         canonical_here = here
     dotgit = None
-    for candidate in dict.fromkeys(
-            (here, *here.parents, canonical_here, *canonical_here.parents)):
+    for candidate in (canonical_here, *canonical_here.parents):
         found = candidate / ".git"
         if found.is_symlink():
             return None, f"git: {found} is a symlink, not a worktree .git file"
@@ -133,6 +132,12 @@ def git_dirs(cwd: str) -> tuple[GitDirs | None, str]:
             break
     if dotgit is None:
         return None, f"git: no .git file at or above {cwd}"
+    for candidate in (here, *here.parents):
+        found = candidate / ".git"
+        if found.is_symlink() or found.is_dir() or found.is_file():
+            if found.is_file() and _canonical(found) == _canonical(dotgit):
+                dotgit = found
+            break
 
     line = _one_line(dotgit)
     if line is None or not line.startswith("gitdir:") or not line.removeprefix(
