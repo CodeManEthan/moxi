@@ -1723,7 +1723,8 @@ class ProcId:
 
 def identity(pid: int) -> ProcId | None:
     """The process `pid` as a `ProcId`, or None when there is no such process (or it
-    can't be read)."""
+    can't be read). On Windows an ended process can still be named while a handle on
+    it is open, and `alive` says whether it runs."""
     if pid <= 0:
         return None
     import psutil

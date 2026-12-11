@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The waiter's bound and record tests now name the harness's pid, its start time, how
+  long the run took and whether the harness still lives (and whether its child or its
+  `ran` line was written) when an end is wrong, so a later failure shows which process
+  the end came from.
 - Antigravity slot launches trust their own folder for that session through one inline
   `--settings` object. A person's `settings` row and `trustedWorkspaces` entries are
   preserved, and neither that file nor agy's saved settings is changed. A settings value
