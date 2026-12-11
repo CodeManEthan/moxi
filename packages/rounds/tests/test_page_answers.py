@@ -18,9 +18,9 @@ from test_page_acts import (  # noqa: F401 -- the kit is a fixture
 
 from moxi_rounds import (actors, asking, corrections, folders, listing, log, marking,
                          opening, pageacts, pointers, questions, ruling, settling, state,
-                         write)
+                         switches, write)
 from moxi_rounds.pageacts import (ACCEPT, CORRECT, DONE, EACH, EXPLAIN, KEPT, NOT_TOLD,
-                                  PARK, PICK, RECORDED, REFUSED, REJECT, SENT,
+                                  OFF, ON, PARK, PICK, RECORDED, REFUSED, REJECT, SENT,
                                   UNPARK, WORDS, ANSWERED_BY, Draft, Receipts)
 
 #: A second round of atlas, with a lead of its own.
@@ -308,7 +308,7 @@ LEADLESS_DRAFTS = [
 ]
 #: A draft of every kind, for a round with no lead.
 EVERY_LEADLESS_DRAFT = LEADLESS_DRAFTS + [
-    (ACCEPT, "B1.M1", {}), (REJECT, "B1.M1", {}),
+    (ACCEPT, "B1.M1", {}), (REJECT, "B1.M1", {}), (ON, "N1", {}), (OFF, "N1", {}),
     (DONE, "B1.W1", {"text": "done by hand"}), (UNPARK, "Q1", {}),
     (CORRECT, "C1", {"text": "monthly, not weekly"}), (ANSWERED_BY, "Q1", {"ruling": "C1"}),
 ]
@@ -441,6 +441,78 @@ def test_send_again_refused_again_runs_again_on_its_next_try(rounds, comms):
     [receipt] = send([again], comms=comms, receipts=receipts)["receipts"]
 
     assert receipt["state"] == RECORDED and len(comms.sent) == 1
+
+
+# -- a switch's on or off ----------------------------------------------------------------
+
+def switched(round_dir) -> None:
+    """The switch N1 of the kit's round, keyless and not answered."""
+    log.append(log.round_log(round_dir), switches.RECORDED,
+               {"id": "N1", "what": "a row in the export table", "how": "fill it in",
+                "needs": "lead"}, by="atlas-lead")
+
+
+@pytest.mark.parametrize("kind", [ON, OFF])
+def test_on_and_off_are_recorded_as_the_switch_s_ruling_with_a_page_pointer(
+        rounds, comms, kind):
+    switched(rounds)
+    one = draft(kind, item="N1")
+
+    [receipt] = send([one], comms=comms)["receipts"]
+
+    [event] = by_act(ROUND, one.act)
+    assert (event["type"], event["rules"]) == ("ruling.recorded", f"N1={kind}")
+    assert event["record"].startswith("page:rounds/") and event["actor"] == actors.default()
+    assert receipt["state"] == RECORDED and receipt["ruling"]["id"] == event["id"]
+    assert switches.find(folded(rounds), "N1").answer == kind
+    [message] = comms.to("atlas-lead")
+    assert f"- {ROUND} N1: {kind}, recorded as {event['id']}" in message
+
+
+def test_an_on_posted_twice_runs_once_before_and_after_a_restart(rounds, comms):
+    switched(rounds)
+    receipts = Receipts()
+    one = draft(ON, item="N1")
+    first = send([one], comms=comms, receipts=receipts)["receipts"][0]
+    before = everything_logged(rounds)
+
+    [again] = send([one], comms=comms, receipts=receipts)["receipts"]
+    receipts.clear()
+    [restarted] = send([one], comms=comms, receipts=receipts)["receipts"]
+
+    assert everything_logged(rounds) == before
+    assert again == {**first, "repeat": True}
+    assert restarted["state"] == RECORDED and restarted["again"]
+    assert len(by_act(ROUND, one.act)) == 1
+
+
+@pytest.mark.parametrize(("kind", "item", "says", "fix"), [
+    (ON, "B1.M1", "on answers a switch (N<n>), and B1.M1 is none", "accept or reject"),
+    (OFF, "Q1", "off answers a switch (N<n>), and Q1 is none", "pick an option"),
+    (ACCEPT, "N1", "accept answers a decision, and N1 is a switch", "answer N1 on or off"),
+    (REJECT, "N1", "reject answers a decision, and N1 is a switch", "answer N1 on or off"),
+])
+def test_on_or_off_on_no_switch_and_accept_or_reject_on_one_are_refused(
+        rounds, comms, kind, item, says, fix):
+    switched(rounds)
+    before = everything_logged(rounds)
+
+    [receipt] = send([draft(kind, item=item)], comms=comms)["receipts"]
+
+    assert receipt["state"] == REFUSED and receipt["reason"] == says
+    assert fix in receipt["fix"]
+    assert everything_logged(rounds) == before
+
+
+def test_a_second_answer_of_a_switch_is_refused_as_the_ruling_refuses_it(rounds, comms):
+    switched(rounds)
+    send([draft(ON, item="N1")], comms=comms)
+
+    [receipt] = send([draft(OFF, item="N1")], comms=comms)["receipts"]
+
+    assert receipt["state"] == REFUSED
+    assert receipt["reason"].startswith("N1 is already answered, on, by ")
+    assert "--supersedes" in receipt["fix"]
 
 
 # -- an act posted twice runs once --------------------------------------------------------
@@ -636,6 +708,15 @@ def test_after_a_restart_an_unpark_is_not_recorded_twice(rounds, comms):
 
 
 # -- the post's body ----------------------------------------------------------------------
+
+def test_a_posts_body_takes_on_and_off():
+    one, two = act(), act()
+
+    made = pageacts.drafts_of({"act": [one, two], "holder": [ROUND, ROUND],
+                               "item": ["N1", "N2"], "kind": [ON, OFF]})
+
+    assert made == [Draft(one, ROUND, "N1", ON), Draft(two, ROUND, "N2", OFF)]
+
 
 def test_a_posts_body_is_read_as_parallel_lists():
     one, two = act(), act()

@@ -1061,7 +1061,48 @@ or not (`switch N1, open`). Until each is closed, `show` and the round's note re
 finished stage as `landed, still off: N1, N2`, and list every switch with its state, who
 needs it, how it is turned on, the operator's answer or the command that records one,
 its mark, and when its step is due with the command that marks it. Neither reads the
-config to do it.
+config to do it. The board reads the same way: a finished stage's finish cell says
+`still off` while a switch of that stage is open, its record lists the open ids, and it
+says `landed` again once the last is closed.
+
+**Who owes a step.** An open step is the operator's for `needs = "operator"` and for a
+key that switches a timer; the lead's for `needs = "lead"` with an `on` answer, and for a
+step that turns a switch off again. A `needs = "lead"` switch with no answer stays off at
+landing: the operator is asked on or off, and the step is the operator's until the
+answer comes. A key the core reads answered as an install question counts as answered.
+
+**What the operator hears.** A finish that lands a stage with switches says so in its
+Landed line (see The merge queue), sent to every `landed_to` name whenever it says
+anything of switches:
+
+```text
+Landed, still off: alpha/search B1 is on main (abc, batch 41). Yours: N2 install the unit: moxi install rounds. Lead's: N1 rounds:search.index; N7 turn off rounds:search.cache. Your answer, on or off: N3 rounds:search.fuzzy. Off by your ruling: N4. Not switches: N5 rounds:search.limit (0 means no limit).
+```
+
+It starts `Landed:` when no step is open. A switch recorded after its stage landed, or
+given a stage that has landed, sends `Still off: alpha/search B1.` with the same groups,
+once. A mark that closes the last open step of a landed stage, or of the switches with no
+stage once they are due, sends `On: alpha/search B1, N1 N2 done.`. An `off` ruling that
+closes the last step sends no On line. With `landed_to` empty, as shipped, none of these
+lines goes anywhere: the switches still show wherever the operator looks.
+
+**Where the operator sees them.** Every open switch with no answer, due or not, and
+every due step that is the operator's, each once, is listed with what waits on the
+operator: `list --waiting` (under `Waiting on you`, each with its `how` and the `rule`
+or `mark` command that answers it), its `--summary` count, the read API's `waiting()`
+and `operator_items()`, the page's `waiting` and its `yours` group and close cell, and
+in the Claude apps the `startup` section and `open_questions`. A step the lead owes and
+a closed switch are not listed. These lists read the log and the core's timer fence in
+process, never a key's value: a `needs = "lead"` key with no answer on record is listed
+as waiting on the operator's answer even when the keyboard install answered it, until a
+mark records that answer. The page's answers route and the connector's `answer` tool
+take `on` and `off` for a switch, as they take `accept` and `reject` for a decision, and
+each records the ruling `N<n>=on|off`. A stall clock whose cause is a switch (`{"kind":
+"switch", "id": "N<n>"}`) counts as the operator's, and tells no one, while that step is
+the operator's or waits on the operator's answer.
+
+Nothing turns a switch on by itself: a step is done by whoever owes it, and a mark
+records it.
 
 ## Questions
 
@@ -1143,8 +1184,9 @@ is recorded. `list --waiting` says of each open question whether it has a curren
 ### What waits on the operator
 
 `list --waiting` lists the operator's own items first, under `Waiting on you`: open
-questions not marked answered, decisions put to the operator and jobs (waiting items not
-marked misfiled). Everything else is agents' work, under `Owed
+questions not marked answered, decisions put to the operator, jobs (waiting items not
+marked misfiled) and switches (each open switch with no answer, and each due step only
+the operator does; see Switches). Everything else is agents' work, under `Owed
 by agents, not you`: questions the operator answered that an agent is to word and record,
 fixes a rejected decision owes, misfiled waiting items, decisions not put to the
 operator, parked questions, and builds that are idle, gone, empty, unclear, sharing
@@ -1153,14 +1195,14 @@ commits or not read. `--json` gives the same rows, by kind.
 `--summary` counts only the operator's own items, in one line, and reads no git:
 
 ```text
-Waiting on you: 5 questions, 2 decisions, 1 job (alpha 6, beta 2).
+Waiting on you: 5 questions, 2 decisions, 1 job, 1 switch (alpha 7, beta 2).
 ```
 
 or `Nothing waits on you.`, with a line more when a round's log couldn't be read or a
 project's rounds folder couldn't be worked out, since the count may then be short.
 `--summary --json` gives the counts by kind and by project, their total, and what
 couldn't be read. A count anyone gives the operator is read from it, or from the page,
-when it is given. The page's count and the board's `yours` group count the same three
+when it is given. The page's count and the board's `yours` group count the same four
 kinds.
 
 **Rulings made since a question was asked.** Each open question carries the rulings
@@ -1861,7 +1903,9 @@ unseen.
 
 **The Landed line.** Every finish that puts a stage's build on its target sends one line,
 `Landed: <round> <stage> is on <target> (<commit>, batch <id>).`, to the comms names
-`defaults.landed_to` lists (a project's own `landed_to` replaces it). A plain `moxi
+`defaults.landed_to` lists (a project's own `landed_to` replaces it). Where the stage has
+switches the line names them, and starts `Landed, still off:` while a step is open (see
+Switches). A plain `moxi
 rounds finish` sends it once `finish.done` is recorded and a merge action is `ok` or
 `found`, to every name, with no batch, and prints `Landed line:` with the names comms
 reached; a finish with no merge on its target sends none. The lander sends it after a
@@ -1917,7 +1961,8 @@ Where comms offers the heads-up (its interface 6), the tell names the stall's su
 `<round> <stage> <step> ready, not started`, and comms sends one heads-up to its
 heads-up name when the lead's copy is held because the lead's session is cold or no
 session holds the name.
-Durable operator work is exempt. Open stalls appear in `moxi rounds list`, `moxi rounds
+Durable operator work is exempt, a switch step that is the operator's or waits on the
+operator's answer among it. Open stalls appear in `moxi rounds list`, `moxi rounds
 next --json` and the Rounds page even when comms is unavailable. The timer is off until
 `notices.timer = true` is set in rounds' config. While it is off, a failed notice waits
 for a later lander to retry it, and no stall is found, listed or told.
@@ -3470,6 +3515,11 @@ At a desk, an item's popover and the walk take the operator's answer:
   again;
 - a decision: accept or reject;
 - a job: `I've done it`, with an optional note when comms is installed;
+- a switch: `on` or `off`, the ruling `N<n>=on|off`, which the answers route
+  (`POST /api/answers`) records as it records an accept or a reject. The board carries
+  the operator's switches under `waiting.switches`, each with its `how` and the command
+  that answers it, and a record of one (`what=switch`); the page itself draws no
+  switch item and no `on` or `off` button;
 - a build in flight: `Drop this build…`, behind a confirm.
 
 A ruling's record and every receipt line that names a ruling offer `Not what I said…`
@@ -3555,7 +3605,15 @@ its command prints with `--json`:
 | `waiting()` | what waits on the operator: `moxi rounds list --waiting --json` |
 | `questions(name, view=None)` | the questions of a round or a project: `moxi rounds list NAME --questions --json` |
 | `builds(repo=None)` | the open builds of every project or of one repo, each with its state read from git now, whether it is idle, and the builds it shares commits with; no command prints it |
-| `operator_items()` | what waits on the operator's answer, read with no git: open questions (with rulings made since and any unpaired reply), decisions put to the operator, the operator's jobs and answered questions as items; those jobs plus misfiled waits, agents' owed work and unreadable logs as counts; no command prints it |
+| `operator_items()` | what waits on the operator's answer, read with no git: open questions (with rulings made since and any unpaired reply), decisions put to the operator, the operator's jobs, the operator's switches and answered questions as items; those jobs plus misfiled waits, agents' owed work and unreadable logs as counts; no command prints it |
+
+`waiting()` and `operator_items()` carry `switches`: each open switch of an open round
+that is the operator's, with its round, id, key or what, `how`, `needs`, stage, the
+answer on record, the way its step turns it, whether it is `due`, who recorded it and
+when, `asks` (`answer` for one that waits on the operator's on or off, `step` for a due
+step only the operator does) and `once_done`, the command that answers it. In
+`operator_items()` each is `{"project", "round", "id", "text", "at"}` with those fields,
+its `text` the key or what it is, then its `how`.
 
 Interface 3, `moxi.modules.load("rounds", interface=3)`, adds `check_runs()` for the
 core memory gate, which the launcher's queue hands it. It gives each run that holds a
@@ -3619,19 +3677,24 @@ search B1.M2, 2 hours ago: Keep the old flag for one release?
 page-filters Q2, 1 day ago: Should the page keep its filter after a reload?
 ```
 
-It counts the open questions and the decisions put to the operator; in one more line,
+It counts the open questions and the decisions put to the operator, and the
+operator's switches when there are any (`1 question, no decisions and 2 switches wait on
+you.`); in one more line,
 the operator's jobs and the waits marked as agents' work. The wait part says how many
 are marked as agents' own work; when all are marked, it says that instead of saying they
 may include agents' work. The line is left out when there are none. Then it
 names the rounds the questions and decisions are in, most first, says when a round log
-couldn't be read, and fills the rest with the newest items. A round is named by its
+couldn't be read, and fills the rest with the newest items, switches among them. A round is named by its
 slug, with its project when more than one project has items. It reads
 `operator_items()` with no git, so it answers in well under the connector's 1.5
 seconds. Parked questions and builds are not in it, and the waits are only counted.
 
-`open_questions` lists questions, decisions and jobs from the same read, with their ids.
-Questions that hold stages come first, most stages first, then the other questions,
-decisions and jobs; each group is oldest first. A question carries its choices, current
+`open_questions` lists questions, decisions, jobs and switches from the same read, with
+their ids and a count of each. Questions that hold stages come first, most stages
+first, then the other questions, decisions, jobs and switches; each group is oldest
+first. A switch's item is of kind `switch`, its text its key or what it is and how it is
+turned on, and `asks` says whether it waits on the operator's on or off (`answer`) or is
+a due step only the operator does (`step`). A question carries its choices, current
 prepared lean, any unpaired reply, the ids of rulings made since it was asked, and its
 references (`see`), each a `pointer` and a `note`. `note`, and `from_note` for the item's
 origin, is the path notes' `read_note` takes for a `file:` pointer of a round's
@@ -3651,8 +3714,9 @@ why.
 
 Rounds also serves the `answer` tool by default, the connector door to the same act
 engine the Rounds page uses. It takes one entry per item, at most ten, each with the
-user's own words in `said`: a pick, accept, reject, park, unpark or done is recorded at
-once with a `page:connector/` pointer, and the user's words on a question mark it
+user's own words in `said`: a pick, accept, reject, park, unpark or done, and an `on` or
+`off` for a switch (the ruling `N<n>=on|off`), is recorded at once with a
+`page:connector/` pointer, and the user's words on a question mark it
 answered and go to the agent who words it. A correction, an explain request, the user's
 words on an item that is not a question, and an `answered-by` are recorded by nobody
 here: each goes, quoted with the user's words, to the item's lead (its round's own, else

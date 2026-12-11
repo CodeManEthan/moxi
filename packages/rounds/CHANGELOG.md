@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+- Switches reach the operator where the operator already looks. A finish that lands a
+  stage with switches names them in its Landed line, `Landed, still off: <round>
+  <stage> is on <target> (...). Yours: ... Lead's: ... Your answer, on or off: ... Off
+  by your ruling: ... Not switches: ... (why).`, sent to every `landed_to` name whenever
+  it says anything of switches. A switch recorded after its stage landed, or given a
+  landed stage later, sends `Still off: <round> <stage>.` with the same groups, once; a
+  mark that closes a landed stage's last open step sends `On: <round> <stage>, N1 N2
+  done.`. With `landed_to` empty, as shipped, none is sent.
+- A stall clock whose cause is a switch (`{"kind": "switch", "id": "N<n>"}`) counts as
+  the operator's work, and tells no one, while that step is the operator's or waits on
+  the operator's answer.
+- What waits on the operator lists switches: each open switch with no answer, due or
+  not, and each due step only the operator does, once each, with its `how` and the
+  `rule` or `mark` command that answers it. A step the lead owes is not listed. `moxi
+  rounds list --waiting` lists them under `Waiting on you` and `--summary` counts them;
+  the read API's `waiting()` and `operator_items()` carry `switches`; the index keeps
+  each open switch as an item of kind `switch` (rows made before are made again). These
+  lists read no key's value, so a key the keyboard install answered is listed until a
+  mark records that answer.
+- The connector's `startup` section counts the operator's switches and lists them among
+  its newest items; `open_questions` lists them as kind `switch`, with `asks` and a
+  `switches` count; and the `answer` tool takes `on` and `off` for a switch, recorded as
+  the ruling `N<n>=on|off` with a `page:connector/` pointer. `on` or `off` on an item that
+  is no switch, and `accept` or `reject` on a switch, are refused.
+- The page's answers route takes the kinds `on` and `off`, recorded as the switch's
+  ruling with a page pointer. The board carries the operator's switches under
+  `waiting.switches` and as a record (`what=switch`); a round with any is in the `yours`
+  group and its close cell counts them, a due step the lead owes makes the close cell
+  `owed` with the word `switch`, and a finished stage with an open switch has a finish
+  cell worded `still off`, its record listing the open ids, until the last is closed.
+
 - The merge-queue lander now decides candidate and target runs by their gating jobs
   while the rest of a run continues. Once every gate has ended red, it records a cancel
   of unfinished runs, waits for completion, and reruns failed and cancelled jobs on a

@@ -139,6 +139,18 @@ WAIT = lb.Out("table", items={
     "report": _s("scrub"), "by": _s(), "at": _s(),
 })
 
+#: A switch of the operator's: the round that holds it, its id (`N<n>`), its key or
+#: what it is, how it is turned on, who it needs, its stage, the answer on record, the
+#: way its step turns it, whether it is due, who recorded it and when, what it waits on
+#: (`asks`: `answer` for the operator's on or off, `step` for a due step only the
+#: operator does) and the command that answers it (`once_done`).
+SWITCH = lb.Out("table", items={
+    "round": TEXT, "id": TEXT, "key": _s(), "what": _s("scrub"), "how": _s("scrub"),
+    "needs": _s(), "stage": _s(), "answer": _s(), "step": _s(),
+    "due": lb.Out("bool", nullable=True), "by": _s(), "at": _s(), "asks": _s(),
+    "once_done": _s("scrub"),
+})
+
 #: What a ruling answers: the question's or decision's id and sentence, the key or
 #: `accept` or `reject` it chose, and that option's line; null for a ruling that answers
 #: none.
@@ -146,11 +158,12 @@ ANSWERED = lb.Out("table", nullable=True, items={
     "id": TEXT, "text": _s("scrub"), "chose": _s(), "line": _s("scrub"),
 })
 
-#: What waits on the operator. Parked questions are not put to the operator: they are
-#: listed apart, in `parked_questions`, and counted in `parked`.
+#: What waits on the operator, the operator's switches among it. Parked questions are
+#: not put to the operator: they are listed apart, in `parked_questions`, and counted in
+#: `parked`.
 WAITING = lb.Out("table", items={
     "questions": _list(ENTRY), "parked_questions": _list(ENTRY), "decisions": _list(ENTRY),
-    "waits": _list(WAIT), "parked": INT,
+    "waits": _list(WAIT), "switches": _list(SWITCH), "parked": INT,
 })
 
 #: Where a build was started: the harness and session its commission ran in, its agent
@@ -324,7 +337,8 @@ RECORD = lb.Out("table", nullable=True, items={
     # none did)
     "what": TEXT,
     "item": lb.Out("table", items={
-        **ENTRY.items, **WAIT.items, "project": _s(), "ruling": _s("scrub"),
+        **ENTRY.items, **WAIT.items, **SWITCH.items, "project": _s(),
+        "ruling": _s("scrub"),
         "chose": _s(), "holder": _s(), "round": _s(), "id": TEXT}),
     "answer": lb.Out("string", mark="scrub"),
     "passage": _s("scrub"),
@@ -432,7 +446,7 @@ ANSWERS_BODY = {
 
 
 #: The record route's query: what the record is of (`step`, `card`, `question`,
-#: `decision`, `wait` or `ruling`), the round (`<project>/<slug>`, or the project alone
+#: `decision`, `wait`, `ruling` or `switch`), the round (`<project>/<slug>`, or the project alone
 #: for a project-level item), and the column and stage of a step or the id of an item.
 #: The handler checks which of these `what` needs.
 RECORD_QUERY = {key: lb.Field("string", required=False, max=QUERY_MAX)

@@ -26,7 +26,8 @@ and the last two of interface 1 have no command of their own:
 - `builds(repo=None)`: the open builds of every project, or of one repo, each with its
   state read from git now.
 - `operator_items()`: what waits on the operator's answer, short, with no git read: the
-  open questions and the decisions put to the operator as items, the rest as counts.
+  open questions, the decisions put to the operator, the jobs and the switches that are
+  the operator's as items, the rest as counts.
 
 Interface 2 adds two calls for launching round steps and pulling queued round work:
 
@@ -131,7 +132,7 @@ def round_data(name: str) -> dict:
 def waiting() -> dict:
     """What waits on the operator, across every project: `{"computed", "project",
     "open", "answered", "parked", "waits", "misfiled", "decisions", "builds",
-    "unreadable", "no_folder"}`.
+    "switches", "unreadable", "no_folder"}`.
     `open`, `answered` and `parked` hold the questions, each as the entry a questions
     export gives it: `open` those put to the operator, each with `since`, the rulings
     made since it was asked (`{"count", "newest"}`), and `replied` where a reply of the
@@ -139,8 +140,14 @@ def waiting() -> dict:
     word, each with its `answered` mark. `waits` each open waiting item of an open
     round, with its round, and `misfiled` those the lead marked agents' work;
     `decisions` each major decision of an open round not yet ruled, as its entry;
-    `builds` each open build to look at. `unreadable` names each log that can't
-    be read, whose rows are not here."""
+    `builds` each open build to look at. `switches` each open switch of an open round
+    that is the operator's, as `{"round", "id", "key", "what", "how", "needs", "stage",
+    "answer", "step", "due", "by", "at", "asks", "once_done"}`: `asks` is `answer` for
+    one that waits on the operator's on or off, due or not, and `step` for a due step
+    only the operator does; `once_done` is the command that answers it. It is read from
+    the log and the core's fence in process, never a key's value, so a key the keyboard
+    install answered is listed until a mark records that answer. `unreadable` names
+    each log that can't be read, whose rows are not here."""
     return listing.waiting(refresh=False).data()
 
 
@@ -201,7 +208,7 @@ def builds(repo: str | None = None) -> dict:
 def operator_items() -> dict:
     """What waits on the operator's answer across every project, read with git off: no
     git, no other process, and no build listed. `{"open", "decisions", "waits",
-    "unreadable", "jobs", "answered", "owed"}`.
+    "unreadable", "jobs", "answered", "owed", "switches"}`.
 
     `open` holds every open question and `decisions` every decision put to the operator,
     major or minor, as `waiting()` lists them. A decision not put to the operator is
@@ -212,7 +219,14 @@ def operator_items() -> dict:
     put it to the operator, `since`
     rulings and newest unpaired `replied` mark. `jobs` holds each open waiting item only
     the operator can do (`B<n>.W<k>`), not a fix a rejected decision owes, as
-    `{"holder", "id", "text", "at"}`. `answered` holds the open questions the operator
+    `{"holder", "id", "text", "at"}`. `switches` holds each open switch that is the
+    operator's, as `waiting()` lists them, as `{"project", "round", "id", "text", "at"}`
+    with the switch's fields (`key`, `what`, `how`, `needs`, `stage`, `answer`, `step`,
+    `due`, `by`, `asks`, `once_done`); its `text` is its key or what it is, then its
+    `how`. A switch is read from the log and the core's fence in process, never a key's
+    value: a `needs = "lead"` key with no answer on record waits on the operator's
+    answer even where the keyboard install answered it, until a mark records that
+    answer. `answered` holds the open questions the operator
     answered and an agent owes. `owed` counts the other work agents owe: those fixes and
     the waits marked as agents' work. `waits` counts the jobs and those marked waits, so
     subtracting the jobs leaves the marked count. `unreadable` is how many logs can't be
@@ -234,6 +248,7 @@ def operator_items() -> dict:
         "answered": [_item(entry) for entry in found["answered"]],
         "owed": (sum(not waits.is_job(entry["id"]) for entry in found["waits"])
                  + len(found["misfiled"])),
+        "switches": [_switch_item(entry) for entry in found["switches"]],
     }
 
 
@@ -270,6 +285,20 @@ def _wait_item(entry: dict) -> dict:
     """A waiting item only the operator can do."""
     return {"holder": entry["round"], "id": entry["id"], "text": entry.get("text"),
             "at": entry.get("at")}
+
+
+#: The fields of a switch `operator_items()` keeps beside an item's own.
+_SWITCH_FIELDS = ("key", "what", "how", "needs", "stage", "answer", "step", "due", "by",
+                 "asks", "once_done")
+
+
+def _switch_item(entry: dict) -> dict:
+    """A switch of the operator's: an item, with the switch's fields."""
+    said = entry.get("key") or entry.get("what")
+    how = entry.get("how")
+    return {"project": entry["round"].partition("/")[0], "round": entry["round"],
+            "id": entry["id"], "text": f"{said}: {how}" if how else said,
+            "at": entry.get("at"), **{key: entry.get(key) for key in _SWITCH_FIELDS}}
 
 
 def queue_work() -> list[dict]:

@@ -437,7 +437,7 @@ class Board:
             return self._question(name, item_id)
         if what == board.RULING:
             return self._ruling(name, item_id)
-        if what in (board.DECISION, board.WAIT):
+        if what in (board.DECISION, board.WAIT, board.SWITCH):
             entry = _item(held.waiting, what, name, item_id)
             if entry is None:
                 return None
@@ -580,7 +580,7 @@ def _empty(now: str) -> dict:
     return {"today": times.day(now), "home": _home(), "read_at": now,
             "state": "up", "detail": None, "columns": [],
             "waiting": {"questions": [], "parked_questions": [], "decisions": [],
-                        "waits": [], "parked": 0},
+                        "waits": [], "switches": [], "parked": 0},
             "recent": [], "rounds": [], "closed": [], "unreadable": []}
 
 
@@ -623,13 +623,15 @@ def _entry(data: Mapping) -> dict:
 def _waiting(waited: listing.Waiting) -> dict:
     """What waits on the operator, as the board carries it: the operator's open
     questions, the majors not ruled, the operator's jobs (not the fixes the lead owes),
-    and how many questions are parked. Parked questions are not put to the operator:
-    they are listed apart."""
+    the switches that are the operator's (waiting on an on or off, or a due step only the
+    operator does; not the lead's steps), and how many questions are parked. Parked
+    questions are not put to the operator: they are listed apart."""
     found = dict(waited.found)
     return {"questions": [_entry(one.data()) for one in found["open"]],
             "parked_questions": [_entry(one.data()) for one in found["parked"]],
             "decisions": [_entry(one.data()) for one in found["decisions"]],
             "waits": [one.data() for one in found["waits"] if waits.is_job(one.id)],
+            "switches": [one.data() for one in found["switches"]],
             "parked": len(found["parked"])}
 
 
@@ -642,8 +644,8 @@ def _closed(ended: listing.Rounds) -> list[dict]:
 
 def _item(waiting: Mapping, what: str, name: str, item_id: str | None) -> dict | None:
     listed = {board.QUESTION: "questions", board.DECISION: "decisions",
-              board.WAIT: "waits"}[what]
-    holder = "round" if what == board.WAIT else "holder"
+              board.WAIT: "waits", board.SWITCH: "switches"}[what]
+    holder = "round" if what in (board.WAIT, board.SWITCH) else "holder"
     return next((one for one in waiting.get(listed, ())
                  if one.get(holder) == name and one.get("id") == item_id), None)
 

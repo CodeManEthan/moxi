@@ -100,7 +100,8 @@ def test_renders_cover_exactly_the_tools_with_output_schemas():
 def test_with_nothing_the_counts_and_text_say_so():
     result = answer(found())
 
-    assert result.structured["counts"] == {"questions": 0, "decisions": 0, "jobs": 0}
+    assert result.structured["counts"] == {"questions": 0, "decisions": 0, "jobs": 0,
+                                           "switches": 0}
     assert result.structured["items"] == [] and result.structured["more"] == 0
     assert result.text.splitlines()[1] == "Nothing waits on you."
 
@@ -123,7 +124,8 @@ def test_each_kind_carries_its_fields_and_the_shown_zone_offset():
     assert question_item["asked_at_shown"] == moxi_times.moment(T1)
     assert decision_item["holder"] == A and decision_item["blocks"] is None
     assert job_item["holder"] == A and job_item["asked_by"] is None
-    assert result.structured["counts"] == {"questions": 1, "decisions": 1, "jobs": 1}
+    assert result.structured["counts"] == {"questions": 1, "decisions": 1, "jobs": 1,
+                                           "switches": 0}
 
 
 def test_questions_that_hold_more_stages_come_first_then_each_kind_oldest_first():
