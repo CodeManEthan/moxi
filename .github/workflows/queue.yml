@@ -25,11 +25,18 @@
 # pick's SCOPED_FIRST, in its order, then the rest in the workspace's order. No scoped
 # job waits for another. GitHub does not promise to start a matrix's jobs in its order,
 # so the list orders the queue and does not fix which job a runner takes first.
-# The web, browser, other, rounds-windows, rounds-macos, every-os, browser-other and
-# secrets-windows jobs are ci.yml's, line for line, so the lander compares a candidate's
-# failure with the job of the same name in its target's run; each per-package one runs
-# what the pick gives it and is skipped when that is nothing. The web job runs on all
-# three systems; it also checks the build stamps.
+# The web and browser jobs are ci.yml's, line for line, and the other, rounds-windows,
+# rounds-macos, every-os, browser-other and secrets-windows jobs are too but for their
+# needs line and their if line, so the lander compares a candidate's failure with the
+# job of the same name in its target's run; each per-package one runs what the pick
+# gives it and is skipped when that is nothing. The web job runs on all three systems;
+# it also checks the build stamps. Those six Windows and macOS jobs gate nothing yet, so
+# here they wait for the jobs that decide a landing: they need pick, scoped-tree, scoped
+# and browser, start once those have ended, and are skipped when one of them failed or
+# was cancelled. A needed matrix the pick skipped does not hold them back (the
+# !cancelled() in their if stops a skipped need from skipping them). web is not waited
+# for: it is one matrix over all three systems, so a red Windows or macOS web leg would
+# skip every leg. In ci.yml every system starts side by side.
 # A newer push to the same branch cancels its run still going. Every job skips the push
 # that deletes a branch.
 # Actions are pinned to a release commit, with its version beside it.
@@ -239,8 +246,8 @@ jobs:
           if-no-files-found: ignore
 
   other:
-    needs: pick
-    if: ${{ !github.event.deleted && needs.pick.outputs.other != '[]' }}
+    needs: [pick, scoped-tree, scoped, browser]
+    if: ${{ !cancelled() && !github.event.deleted && needs.pick.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.pick.outputs.other != '[]' }}
     strategy:
       fail-fast: false
       matrix:
@@ -292,8 +299,8 @@ jobs:
     # limit. rounds alone runs past one job's limit, so its test files are split over
     # legs: `first` runs the files named here, sized from per-file times on a Windows
     # machine, and `rest` runs every other file, one added later included.
-    needs: pick
-    if: ${{ !github.event.deleted && needs.pick.outputs.rounds_windows != '[]' }}
+    needs: [pick, scoped-tree, scoped, browser]
+    if: ${{ !cancelled() && !github.event.deleted && needs.pick.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.pick.outputs.rounds_windows != '[]' }}
     strategy:
       fail-fast: false
       matrix:
@@ -341,8 +348,8 @@ jobs:
 
   rounds-macos:
     # rounds' macOS check, in legs matching the Windows job's shape.
-    needs: pick
-    if: ${{ !github.event.deleted && needs.pick.outputs.rounds_macos != '[]' }}
+    needs: [pick, scoped-tree, scoped, browser]
+    if: ${{ !cancelled() && !github.event.deleted && needs.pick.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.pick.outputs.rounds_macos != '[]' }}
     strategy:
       fail-fast: false
       matrix:
@@ -390,8 +397,8 @@ jobs:
           if-no-files-found: ignore
 
   every-os:
-    needs: pick
-    if: ${{ !github.event.deleted && needs.pick.outputs.every_os != '[]' }}
+    needs: [pick, scoped-tree, scoped, browser]
+    if: ${{ !cancelled() && !github.event.deleted && needs.pick.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.pick.outputs.every_os != '[]' }}
     strategy:
       fail-fast: false
       matrix:
@@ -427,8 +434,8 @@ jobs:
   browser-other:
     # ui's and cache's tests in Chromium on Windows and macOS, and in WebKit on macOS, in
     # the full workspace like the Linux ones.
-    needs: pick
-    if: ${{ !github.event.deleted && needs.pick.outputs.browser_other != '[]' }}
+    needs: [pick, scoped-tree, scoped, browser]
+    if: ${{ !cancelled() && !github.event.deleted && needs.pick.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.pick.outputs.browser_other != '[]' }}
     strategy:
       fail-fast: false
       matrix:
@@ -470,11 +477,11 @@ jobs:
     # leave them alone, so line-ending conversion is turned on before the checkout.
     # Only secrets is synced, so another package failing on Windows does not fail
     # this job.
-    needs: pick
+    needs: [pick, scoped-tree, scoped, browser]
     # It runs once or not at all, so it has no matrix: GitHub adds a matrix's values to
     # a job's name that reads none of them, and the name the release gate and the pick
     # read is secrets-windows alone.
-    if: ${{ !github.event.deleted && needs.pick.outputs.secrets != '[]' }}
+    if: ${{ !cancelled() && !github.event.deleted && needs.pick.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.pick.outputs.secrets != '[]' }}
     name: secrets-windows
     runs-on: windows-latest
     timeout-minutes: 30
