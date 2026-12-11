@@ -328,10 +328,13 @@ def claude_stable_prefix_supported(
 CONTEXT_HANDOFF = (
     "When the 1x context notice arrives, finish the current unit and commit it. For a job "
     "that runs a build slice, the current unit is the whole slice: if the slice cannot be "
-    "finished before the 1.5x stop, commit nothing. If the job's work is finished, write "
-    "`state: done` and return. If the 1.5x stop ends the run with work left, write "
-    "`state: left` to this run's hand-off with done, left, and where, then return. The "
-    "queue starts a fresh run only for work that remains."
+    "finished before the 1.5x stop, commit nothing. Commit once means once in this run: "
+    "when an earlier run of this job has already committed, make a new commit on top of "
+    "it, and never amend or rebase a commit an earlier run made, since the queue fails a "
+    "job whose history was rewritten. If the job's work is finished, write `state: done` "
+    "and return. If the 1.5x stop ends the run with work left, write `state: left` to this "
+    "run's hand-off with done, left, and where, then return. The queue starts a fresh run "
+    "only for work that remains."
 )
 #: The marks a marked queue run is given: the notice at 1x of its own restart point and
 #: the queue stop at 1.5x. No preset or row shifts them.
@@ -2449,7 +2452,7 @@ def _context_handoffs(runs: Sequence[Mapping[str, Any]]) -> int:
 def handoff_path(job: queue_store.Job, run: Mapping[str, Any],
                  env: Mapping[str, str] | None = None) -> Path:
     """A run's own hand-off file: `queue/<job id>/<run n>.md` beside the launch log."""
-    return state_dir(env) / "queue" / job.job_id / f"{run.get('n') or 1}.md"
+    return (state_dir(env) / "queue" / job.job_id / f"{run.get('n') or 1}.md").absolute()
 
 
 def clear_handoff(job: queue_store.Job, run: Mapping[str, Any]) -> Path:

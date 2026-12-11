@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A marked queue run's hand-off stamp is absolute even when the launcher's state home is
+  relative. Its first turn now says that one commit means one in this run: a continuation
+  makes a new commit on top of an earlier run's commit instead of amending or rebasing it,
+  because rewriting the job's history fails it.
 - The launcher no longer carries the unused person-only fence or the catalog's
   `launched_by` and `reads` metadata. Its rotation checks, queue holds, doctor helpers
   and `loadout` optional link are gone. `store.launched_by`, which checks who started a
