@@ -313,9 +313,9 @@ needs one `trust_level = "untrusted"` entry there. `preview` prints which case a
 and the launch records it as its `trust` value. The launcher never writes Codex's config.
 
 **Antigravity folder trust.** Every Antigravity slot launch trusts its own folder for
-that launch through one private settings run file, so agy's folder-trust question no
-longer appears there. The file keeps the person's `settings` row object and trusted
-workspaces, then adds the launch folder and its distinct canonical path. The launcher
+that launch through one inline settings object, so agy's folder-trust question no longer
+appears there. The object keeps the person's `settings` row object and trusted workspaces,
+then adds the launch folder and its distinct canonical path. The launcher
 reads agy's saved `~/.gemini/antigravity-cli/settings.json` for the launch record but
 never writes it or a file named by the row. A saved file or row value it cannot read as
 the needed JSON is refused `trust-unsettled` before agy starts. A terminal launch still

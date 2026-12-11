@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- Antigravity slot launches trust their own folder for that session through one private
-  `--settings` run file. A person's `settings` row and `trustedWorkspaces` entries are
+- Antigravity slot launches trust their own folder for that session through one inline
+  `--settings` object. A person's `settings` row and `trustedWorkspaces` entries are
   preserved, and neither that file nor agy's saved settings is changed. A settings value
   that cannot be merged is refused `trust-unsettled`. Slot launches no longer show agy's
   folder-trust question; terminal launches still do.

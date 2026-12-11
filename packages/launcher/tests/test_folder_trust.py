@@ -74,6 +74,7 @@ def test_a_parent_or_git_root_does_not_trust_a_subfolder(tmp_path, entry):
     check()
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_symlinked_workspace_passes_the_given_and_canonical_forms(tmp_path):
     real = tmp_path / "real"
     real.mkdir()

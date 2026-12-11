@@ -266,7 +266,7 @@ class Context:
     launch's own `--settings` gives, read when the launcher needs to merge its own
     per-run settings into that layer. `plain_trust` records how a plain harness slot
     launch settled its folder trust, and `trusted_workspaces` are the directory forms its
-    settings run file carries. `compaction_enabled` is the launcher's setting;
+    inline settings object carries. `compaction_enabled` is the launcher's setting;
     false makes a composer apply its harness's per-run control. `codex_context_window`
     is the launch model's full window read from Codex's models cache, or None when it
     could not be read. `codex_trust` is how a Codex launch settles its

@@ -86,7 +86,7 @@ def test_a_flag_first_turn_follows_its_flag_and_sets_the_composition_prompt(
     assert got.prompt == text and got.brief_file is None
 
 
-def test_workspace_trust_precedes_rows_and_merges_one_settings_run_file(
+def test_workspace_trust_precedes_rows_and_merges_one_inline_settings_object(
         monkeypatch, work):
     trust_row = """
 [settings]
@@ -108,12 +108,11 @@ modes = ["interactive"]
         values(work, target="slot", settings='{"theme":"dark"}'),
         ctx(plain_trust=record, trusted_workspaces=(str(work),),
             user_settings={"theme": "dark"}))
-    path = str(Path("/state/runs") / "r1.settings.json")
-    assert list(got.argv) == ["toy", "--settings", path, "--permission-mode", "default",
-                              "--cwd", str(work)]
-    assert got.settings_file is not None and got.settings_file.path == path
-    assert json.loads(got.settings_file.text) == {
+    assert list(got.argv[:2]) == ["toy", "--settings"]
+    assert list(got.argv[3:]) == ["--permission-mode", "default", "--cwd", str(work)]
+    assert json.loads(got.argv[2]) == {
         "theme": "dark", "trustedWorkspaces": [str(work)]}
+    assert got.settings_file is None
     assert got.values["settings"] == '{"theme":"dark"}'
     assert got.values["trust"] == record.recorded()
 

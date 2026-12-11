@@ -1388,7 +1388,7 @@ def _meta(meta, harness, source, mode_names: Sequence[str], rows: Mapping[str, R
         if not _str_list(others) or not all(_FLAG.fullmatch(f) for f in others):
             raise bad(f"[catalog.help.{name}] others is not a list of flags")
         helps.append(Help(name, tuple(command), tuple(modes), frozenset(others)))
-    trust = _trust(meta.get("trust"), tuple(helps), rows, composer, bad)
+    trust = _trust(meta.get("trust"), tuple(helps), tables, rows, composer, bad)
     return {"checked": checked, "helps": tuple(helps),
             "modes": MappingProxyType(tables), "composer": composer, "command": program,
             "links": None if links is None else tuple(links),
@@ -1397,7 +1397,7 @@ def _meta(meta, harness, source, mode_names: Sequence[str], rows: Mapping[str, R
             "signin": _signin(meta.get("signin"), bad), "trust": trust}
 
 
-def _trust(raw, helps: Sequence[Help], rows: Mapping[str, Row],
+def _trust(raw, helps: Sequence[Help], modes: Mapping[str, Mode], rows: Mapping[str, Row],
            composer: str | None, bad) -> Trust | None:
     """`[catalog.trust]`, checked against the flags its help tables expect."""
     if raw is None:
@@ -1417,6 +1417,11 @@ def _trust(raw, helps: Sequence[Help], rows: Mapping[str, Row],
     flag = raw["flag"]
     if not _FLAG.fullmatch(flag):
         raise bad(f"[catalog.trust] flag {flag!r} is not a flag")
+    saved = raw["saved"]
+    if not (Path(saved).is_absolute() or saved == "~"
+            or saved.startswith(("~/", "~\\"))):
+        raise bad(f"[catalog.trust] saved {saved!r} is not an absolute path or one "
+                  "starting with ~")
     expected = {
         spelling.flag
         for help_ in helps
@@ -1427,7 +1432,17 @@ def _trust(raw, helps: Sequence[Help], rows: Mapping[str, Row],
     }
     if flag not in expected:
         raise bad(f"[catalog.trust] flag {flag!r} is not expected by its help tables")
-    return Trust(flag=flag, key=raw["key"], saved=raw["saved"])
+    for mode in modes.values():
+        if "slot" not in mode.targets:
+            continue
+        carries_flag = any(
+            (spelling := row_.modes.get(mode.name)) is not None
+            and spelling.flag == flag
+            for row_ in rows.values())
+        if not carries_flag:
+            raise bad(f"[catalog.trust] flag {flag!r} has no row in slot mode "
+                      f"{mode.name!r}")
+    return Trust(flag=flag, key=raw["key"], saved=saved)
 
 
 def _search(raw, bad) -> Mapping[str, tuple[str, ...]]:

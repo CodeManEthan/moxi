@@ -94,20 +94,19 @@ def trust_context(work: Path, *, brief: str | None = None,
 
 
 @pytest.mark.parametrize("brief", [None, "do it"])
-def test_a_slot_launch_puts_one_private_settings_word_after_its_first_turn(
+def test_a_slot_launch_puts_one_inline_settings_word_after_its_first_turn(
         work, brief):
     resolved = resolve(typed={"harness": "antigravity", "target": "slot"},
                        cwd=str(work))
     got = compose.compose(resolved.values, trust_context(work, brief=brief))
-    assert got.settings_file is not None
+    assert got.settings_file is None
     settings_at = got.argv.index("--settings")
     assert got.argv.count("--settings") == 1
-    assert got.argv[settings_at + 1] == got.settings_file.path
     if brief is None:
         assert settings_at == 1
     else:
         assert got.argv[1] == "--prompt-interactive" and settings_at == 3
-    assert json.loads(got.settings_file.text)["trustedWorkspaces"] == [str(work)]
+    assert json.loads(got.argv[settings_at + 1])["trustedWorkspaces"] == [str(work)]
     assert got.values["trust"]["case"] == "no-entry"
 
 
@@ -120,9 +119,9 @@ def test_a_slot_launch_merges_the_settings_row_without_recording_the_merge(work)
     user = common.read_settings(str(own), str(work))
     got = compose.compose(resolved.values, trust_context(work, user_settings=user))
     assert got.argv.count("--settings") == 1
-    assert got.argv[got.argv.index("--settings") + 1] == got.settings_file.path
-    assert json.loads(got.settings_file.text) == {
+    assert json.loads(got.argv[got.argv.index("--settings") + 1]) == {
         "theme": "dark", "trustedWorkspaces": ["/kept", str(work)]}
+    assert got.settings_file is None
     assert got.values["settings"] == str(own)
     assert own.read_bytes() == before
 

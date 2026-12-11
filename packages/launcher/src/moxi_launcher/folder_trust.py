@@ -1,10 +1,10 @@
 """Folder trust for plain harness slot launches, read from saved JSON and settled in a
-session-only settings file.
+session-only settings object.
 
 The saved settings file is read only. The launch trusts exactly its working directory
 and, when different, its canonical path. `settle` records whether the user's saved list
 already names either form and returns both the record and the forms the composer adds to
-the launch's settings run file.
+the launch's inline settings object.
 """
 
 from __future__ import annotations

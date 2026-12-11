@@ -21,10 +21,10 @@ pass on (`passthrough`) and the environment names taken out of the child's
    follows `prompt_flag`. A mode with no `prompt` takes none: a launch with a brief, a
    handoff or a relaunch's text is refused (`no-first-turn`). A headless launch with no
    first turn is refused (`NoBrief`).
-4. **Folder trust.** A slot launch whose catalog has `[catalog.trust]` writes one private
-   settings run file. Its trusted-folders list keeps the user's entries, then the launch
-   directory and its distinct canonical path. The file's flag and path follow the first
-   turn and precede every row; the user's settings row is not also passed.
+4. **Folder trust.** A slot launch whose catalog has `[catalog.trust]` passes one inline
+   settings object. Its trusted-folders list keeps the user's entries, then the launch
+   directory and its distinct canonical path. The flag and object follow the first turn
+   and precede every row; the user's settings row is not also passed.
 5. **Rows.** The harness's rows in file order, through the modes rule (`catalog.fit`),
    then the flags passed on, which `catalog.refuse_passthrough` checks first. A `config`
    row's items (Muse's `-c key=value`) are checked as a passed-on override is: a held key
@@ -54,12 +54,13 @@ refused (`catalog.PlainHarness`).
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
 from .. import catalog
 from . import common
-from .common import Composition, Context, NoBrief, PromptFile, SettingsFile
+from .common import Composition, Context, NoBrief, PromptFile
 
 #: The suffix of a plain launch's first-turn run file, after its request id.
 BRIEF_SUFFIX = ".brief.md"
@@ -251,7 +252,6 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         trust_row = next((row.name for row in cat
                           if (spelling := row.modes.get(mode.name)) is not None
                           and spelling.flag == cat.trust.flag), None)
-    settings_file: SettingsFile | None = None
     trust_words: list[str] = []
     if ctx.plain_trust is not None:
         assert cat.trust is not None and trust_row is not None
@@ -267,13 +267,12 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         for workspace in ctx.trusted_workspaces:
             if workspace not in merged:
                 merged.append(workspace)
-        settings_file = common.settings_file(
-            ctx.runs_dir, ctx.request_id, user_settings, {cat.trust.key: merged})
-        trust_words = [cat.trust.flag, settings_file.path]
+        merged_settings = {**user_settings, cat.trust.key: merged}
+        trust_words = [cat.trust.flag, json.dumps(merged_settings)]
 
     flags: list[str] = []
     for row in cat:
-        if row.name in fit.applied and not (settings_file is not None
+        if row.name in fit.applied and not (ctx.plain_trust is not None
                                             and row.name == trust_row):
             flags += row.tokens(mode.name, fit.applied[row.name], cwd=cwd)
     if control is not None:
@@ -303,8 +302,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                        is_windows=ctx.windows)
     return Composition(harness=harness, mode=mode.name, target=target, argv=tuple(argv),
                        env=env, values=recorded, prompt=prompt, brief=ctx.brief,
-                       settings_file=settings_file, brief_file=brief_file,
-                       not_applied=fit.not_applied,
+                       brief_file=brief_file, not_applied=fit.not_applied,
                        unset_env=cat.env_remove, compaction_controlled=control is not None)
 
 
