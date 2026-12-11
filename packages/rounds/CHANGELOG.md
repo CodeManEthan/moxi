@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The merge-queue lander now decides candidate and target runs by their gating jobs
+  while the rest of a run continues. Once every gate has ended red, it records a cancel
+  of unfinished runs, waits for completion, and reruns failed and cancelled jobs on a
+  later pass; green and skipped gates stand without that wait. Pick logs are read by
+  job through GitHub's REST API as soon as the pick ends. This removes the wait that
+  held one batch about 34 minutes after its last gate ended, 66 minutes from its first
+  red, on jobs that gated nothing.
 - On Windows a read of a check lock place's holder record that lands while the record is
   being replaced is made again for up to 0.2 s, so it gives the record instead of saying
   there is none: a served check's stop at its client's end and the guard against a second
