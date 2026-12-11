@@ -15,7 +15,6 @@ import threading
 import time
 from pathlib import Path
 
-import psutil
 import pytest
 from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S, wait_for
@@ -1412,6 +1411,15 @@ def test_a_background_local_run_runs_todays_held_run_under_its_tag(
     assert not tag_file.exists()
 
 
+def _written(path: Path) -> bool:
+    """Whether `path` holds something: a child's write_text makes the file before it
+    writes to it."""
+    try:
+        return bool(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return False
+
+
 def test_ending_a_background_check_ends_its_process_and_frees_its_place(
         fenced, git_repo, tmp_path):
     candidate_ci = local_ci(tmp_path, "pass")
@@ -1421,16 +1429,19 @@ def test_ending_a_background_check_ends_its_process_and_frees_its_place(
     handle = candidate_ci.start_check(git_repo.root, (sys.executable, "-c", code), VALUES,
                                    timeout_s=300)
     deadline = time.monotonic() + 60
-    while not began.exists() and time.monotonic() < deadline:
+    while not _written(began) and time.monotonic() < deadline:
         time.sleep(0.05)
-    assert began.exists()
+    me = proc.identity(int(began.read_text(encoding="utf-8")))
+    assert me is not None
     asked = time.monotonic()
 
     assert handle.end() == []
 
     assert time.monotonic() - asked < 30 and handle.ended()
     assert handle.result().duration_s < 60
-    assert not psutil.pid_exists(int(began.read_text(encoding="utf-8")))
+    # Windows signals an ended process's object in its own time after its exit.
+    wait_for(lambda: not proc.alive(me), timeout=PROC_WAIT_S,
+             what=f"the check's process {me.pid} to end")
     assert check_line.tickets(checking.lock_file()) == []
     assert not (rebuilding.git_dir(git_repo.root) / rebuilding.TAG_FILE).exists()
 

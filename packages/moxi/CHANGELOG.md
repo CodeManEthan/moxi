@@ -14,6 +14,11 @@
   refuses, and on Windows a URL whose host Node rewrites (an IPv6, international or
   numeric one other than a plain dotted IPv4 address). `pi_agent_dir` reads through it,
   and its `LookupError` names the variable only when the variable was set.
+- On Windows, `proc.run` with `end_leftovers` waits, after it terminates the run's job,
+  up to `grace_s` (`KILL_GRACE` when None) for the job to hold no running process, so it
+  returns only once the job's processes have exited; a job already empty costs one look,
+  and one still holding processes at the grace is logged as a warning with their count.
+  `_win.Job.running()` reads that count.
 - New `moxi.paths.pi_agent_dir(env)`: Pi's agent folder, `PI_CODING_AGENT_DIR` else
   `~/.pi/agent`, read by Pi's own path rule: `~` and `~/x` under the home Pi finds
   (`USERPROFILE`, else the profile folder, on Windows), a `file://` URL as the path it
