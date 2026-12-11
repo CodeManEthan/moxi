@@ -302,13 +302,45 @@ def test_the_browser_jobs_run_the_picked_packages_and_skip_when_none():
         assert (REPO / "packages" / name / "pyproject.toml").is_file(), name
 
 
+def but_needs_and_if(block: str) -> str:
+    """A job's block without its one `needs:` line and its one job-level `if:` line."""
+    lines = block.split("\n")
+    for prefix in ("    needs:", "    if:"):
+        found = [at for at, line in enumerate(lines) if line.startswith(prefix)]
+        assert len(found) == 1, (prefix, block)
+        del lines[found[0]]
+    return "\n".join(lines)
+
+
 def test_queue_s_shared_jobs_are_ci_s_line_for_line():
     ci, queue = jobs("ci.yml"), jobs("queue.yml")
-    for key in ("pick", "web", "browser", *SYSTEM_JOBS):
+    for key in ("pick", "web", "browser"):
         assert queue[key] == ci[key], key
+    # The six Windows and macOS jobs differ from their twins in two lines alone: the
+    # needs line and the if line, which make them wait in a candidate's run for the
+    # jobs that decide its landing.
+    for key in SYSTEM_JOBS:
+        assert queue[key] != ci[key], key
+        assert but_needs_and_if(queue[key]) == but_needs_and_if(ci[key]), key
     # web needs no pick and runs on all three systems.
     assert "needs:" not in ci["web"]
     assert "        os: [ubuntu-latest, macos-latest, windows-latest]" in ci["web"]
+
+
+#: The jobs that decide a candidate's landing and that queue.yml's Windows and macOS
+#: jobs wait for. web gates too, but is not waited for: it is one matrix over all three
+#: systems, so a red Windows or macOS web leg would skip every leg.
+GATING_NEEDS = ["pick", "scoped-tree", "scoped", "browser"]
+
+
+def waits_for_the_gating_jobs(output: str) -> str:
+    """The if line of a queue.yml Windows or macOS job reading the pick's `output`: it
+    runs once its needs have ended, a skipped one included, and none failed or was
+    cancelled."""
+    return ("    if: ${{ !cancelled() && !github.event.deleted && needs.pick.result == "
+            "'success' && !contains(needs.*.result, 'failure') && "
+            "!contains(needs.*.result, 'cancelled') && "
+            f"needs.pick.outputs.{output} != '[]' }}}}")
 
 
 def test_each_per_package_job_reads_the_pick_and_none_may_fail():
@@ -316,18 +348,39 @@ def test_each_per_package_job_reads_the_pick_and_none_may_fail():
         found = jobs(name)
         for key, output in {"browser": "browser", **SYSTEM_JOBS}.items():
             block = found[key]
-            assert needs_of(block) == ["pick"], (name, key)
-            assert (f"    if: ${{{{ !github.event.deleted && needs.pick.outputs.{output} "
-                    f"!= '[]' }}}}") in block, (name, key)
+            if name == "queue.yml" and key in SYSTEM_JOBS:
+                # Until the Windows and macOS jobs gate, a candidate's run starts them
+                # only after the jobs that decide its landing, so those take the
+                # account's job slots first.
+                assert needs_of(block) == GATING_NEEDS, (name, key)
+                condition = waits_for_the_gating_jobs(output)
+                assert f"\n{condition}\n" in f"{block}\n", (name, key)
+                assert "always()" not in block, (name, key)
+                assert [line for line in block.splitlines()
+                        if "cancelled()" in line] == [condition], (name, key)
+            else:
+                assert needs_of(block) == ["pick"], (name, key)
+                assert (f"    if: ${{{{ !github.event.deleted && needs.pick.outputs.{output} "
+                        f"!= '[]' }}}}") in block, (name, key)
+                assert "always()" not in block and "cancelled()" not in block
             if key == "secrets-windows":
                 # One run or none: a matrix would add its value to the shown name.
                 assert "    strategy:" not in block, (name, key)
             else:
                 assert f"fromJSON(needs.pick.outputs.{output})" in block, (name, key)
-            assert "always()" not in block and "cancelled()" not in block
         for key, block in found.items():
             assert "continue-on-error" not in block, (name, key)
             assert "github.ref" not in block, (name, key)
+
+
+def test_no_job_waits_for_web_and_ci_s_jobs_wait_for_no_gating_job():
+    """web is waited for by no job of either workflow, and every system in ci.yml's run
+    starts side by side: no ci.yml job needs scoped-tree, scoped or browser."""
+    for name in ("ci.yml", "queue.yml"):
+        for key, block in jobs(name).items():
+            assert "web" not in needs_of(block), (name, key)
+    for key, block in jobs("ci.yml").items():
+        assert not {"scoped-tree", "scoped", "browser"} & set(needs_of(block)), key
 
 
 def test_each_system_job_is_named_as_the_table_names_its_runs():
