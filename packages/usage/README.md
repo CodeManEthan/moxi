@@ -552,7 +552,11 @@ commit was a lander's or another agent's. With no warn mark stamped the switch d
 nothing.
 
 From then on usage's guard `usage.stop` refuses every tool call of the main session
-except the wrap-up: git's status, diff, add and commit forms in its working directory;
+except the wrap-up: git's fixed status, diff and read forms; `git add -A`, `git add -u`
+or `git add [--] <path>...`; and a new `git commit` with `-a`/`--all`,
+`-i`/`--include` or `-o`/`--only`, at least one `-m`/`--message`, and an optional
+`-- <path>...` tail. The repository and every path must stay in its working directory,
+and history-rewriting forms such as `--amend` are refused;
 writing, editing and reading (with a `limit`) `.md` files under the handoff folder and
 under the round folder (when it names an existing folder), and Codex's `apply_patch` of
 such files;
@@ -673,9 +677,10 @@ paths are read from the agent's working directory, as Codex applies them.
 One gap remains on Codex. Its shell tool can be told to run in another directory
 (`workdir`), but Codex doesn't pass that directory to the guard, so the guard judges a
 Codex shell call by the agent's working directory alone. A latched Codex agent can
-therefore run git's status, diff, add and commit forms in a repository outside its
-working directory and `ceiling.work_roots`. It can't push or run any other command that
-way. If a later Codex passes the directory, the guard holds it to the same rule.
+therefore run the fixed git reads, path-form add and non-rewriting commit forms in a
+repository outside its working directory and `ceiling.work_roots`. It still can't amend,
+push or run another command that way. If a later Codex passes the directory, the guard
+holds it to the same rule.
 
 ## Settings
 

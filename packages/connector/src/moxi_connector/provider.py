@@ -1,6 +1,6 @@
 """What a module gives the connector to serve its tools, its section of `startup` and its
 part in that tool's session hand-off, and what the connector gives each call: the
-connector's interfaces 1 to 6, the one part of it a provider reaches.
+connector's interfaces 1 to 7, the one part of it a provider reaches.
 
 A provider that has the connector only through an extra reaches this module through
 `moxi.modules.load("connector", interface=N).api`, the way any module reaches an optional
@@ -23,6 +23,10 @@ Interface 6 lets a section of any kind be keyed, and adds
 session id. A provider that keys a section other than `last-handoff`, or declares
 `on_identified_session`, loads interface 6, and without it builds its `Provider` as an
 interface 3 or 4 provider does.
+Interface 7 adds `Ctx.tracks()` and `Ctx.did(text, key=None)`. A provider may use them to
+record what a call has already done, so a connector restart can answer a cut call with
+the effects that must not be repeated. Providers built for older interfaces work
+unchanged; an untracked writing tool is reported as possibly partly done.
 
 A module offers a provider as an entry of the group `moxi.connector.providers`, named by
 the module and pointing at a `Provider` in its package:
@@ -204,6 +208,10 @@ TITLE_MAX_CHARS = 60
 WHY_MAX_CHARS = 120
 #: A provider's note's longest length (interface 3).
 NOTE_MAX_CHARS = 160
+#: Keyless effects one call keeps before one final omission line.
+_DID_MAX_LINES = 16
+#: The final effect line after a call records more than `_DID_MAX_LINES` keyless effects.
+_DID_OVERFLOW = "Further completed work was omitted."
 #: Interface 4's exact identifier form and longest length.
 IDENTIFIER_PATTERN = r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?"
 IDENTIFIER_MAX_CHARS = 64
@@ -431,6 +439,11 @@ class Ctx:
       raised or answered an error (the module's text above has the whole rule). A caller
       that hangs up also cancels the call: the tool sees `CancelledError` at its next
       await. `fn` may be a coroutine function;
+    - `tracks()`: declares that the call records its effects with `did`;
+    - `did(text, key=None)`: records one scrubbed line of work already done. A later line
+      with the same key replaces it; a line without a key is added. The host keeps at
+      most `NOTE_MAX_CHARS` characters of each line and at most 16 keyless lines,
+      followed by one omission line when there were more;
     - `log(**fields)`: adds fields to the call's log row. A field name the log refuses
       (`FORBIDDEN`, at any depth), or one the connector writes itself (`HOST_FIELDS`),
       raises `ValueError` naming it, and nothing is added.
@@ -441,11 +454,37 @@ class Ctx:
     request_id: str
     _after: list[Callable[[bool], Any]] = field(default_factory=list, repr=False)
     _fields: dict[str, Any] = field(default_factory=dict, repr=False)
+    _tracked: list[bool] = field(default_factory=lambda: [False], repr=False)
+    _did: dict[object, str] = field(default_factory=dict, repr=False)
+    _did_keyless: list[int] = field(default_factory=lambda: [0], repr=False)
 
     def after_answer(self, fn: Callable[[bool], Any]) -> None:
         if not callable(fn):
             raise TypeError("after_answer takes a function of one argument, written")
         self._after.append(fn)
+
+    def tracks(self) -> None:
+        """Declare that this call records each effect that a restart must report."""
+        self._tracked[0] = True
+
+    def did(self, text: str, key: object | None = None) -> None:
+        """Record one bounded line of work this call has already done."""
+        from .scrub import scrub_text
+
+        if not isinstance(text, str):
+            raise TypeError("did takes text")
+        line = " ".join(scrub_text(text).split())[:NOTE_MAX_CHARS]
+        if not line:
+            raise ValueError("did takes a nonempty line")
+        if key is not None:
+            self._did[key] = line
+            return
+        if self._did_keyless[0] < _DID_MAX_LINES:
+            self._did[object()] = line
+            self._did_keyless[0] += 1
+        elif self._did_keyless[0] == _DID_MAX_LINES:
+            self._did[object()] = _DID_OVERFLOW
+            self._did_keyless[0] += 1
 
     def log(self, **fields: Any) -> None:
         bad = refused_field(fields)

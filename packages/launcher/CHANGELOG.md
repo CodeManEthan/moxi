@@ -6,6 +6,11 @@
   long the run took and whether the harness still lives (and whether its child or its
   `ran` line was written) when an end is wrong, so a later failure shows which process
   the end came from.
+- Antigravity slot launches trust their own folder for that session through one inline
+  `--settings` object. A person's `settings` row and `trustedWorkspaces` entries are
+  preserved, and neither that file nor agy's saved settings is changed. A settings value
+  that cannot be merged is refused `trust-unsettled`. Slot launches no longer show agy's
+  folder-trust question; terminal launches still do.
 - A marked queue run's hand-off stamp is absolute even when the launcher's state home is
   relative. Its first turn now says that one commit means one in this run: a continuation
   makes a new commit on top of an earlier run's commit instead of amending or rebasing it,
