@@ -40,7 +40,9 @@ it.
 * `run_pass(env, deadline=..., ...)` starts the child from this Python (`sys.executable`,
   no shell) with `env`, waits for it until `GRACE_S` seconds past `deadline`, and says
   what the pass did: a child that ended by then by its one outcome line; one still
-  running is ended (terminated, then killed `KILL_S` seconds later) and is `cut`; one that
+  running is ended (terminated, then killed `KILL_S` seconds later) and is `cut`, and its
+  warning ends with the last step line the child wrote to its standard error, or says the
+  child wrote none, which means it never reached its `main`; one that
   ended with no outcome line, or couldn't start, is `failed`. It reaps the child in every
   case before it returns.
 * `machine_zone()` is the zone used when the caller names none: the core's
@@ -540,7 +542,9 @@ def run_pass(env: Mapping[str, str] | None, *, deadline: float,
 
     In order: a child that ends by `grace_s` seconds past `deadline` with one outcome
     line on standard output (`CHILD_LINES`) gives that outcome; one still running then is
-    ended (`end_child`) and is `cut`, whatever it printed; one that ends with no outcome
+    ended (`end_child`) and is `cut`, whatever it printed, and the warning for it ends
+    with the last step line from its standard error, or says the child wrote none, which
+    means it never reached its `main`; one that ends with no outcome
     line, or any other output, or that can't start, is `failed`, logged with the end of
     its standard error. The child is reaped in every case before this returns. Nothing
     the child prints reaches the answer but the outcome word."""
@@ -557,9 +561,12 @@ def run_pass(env: Mapping[str, str] | None, *, deadline: float,
     try:
         out, err = proc.communicate(timeout=max(deadline + grace_s - timer(), 0.0))
     except subprocess.TimeoutExpired:
-        end_child(proc, kill_s=kill_s)
+        err = end_child(proc, kill_s=kill_s)
+        last = last_step(err)
         log.warning("refresh_usage: the index pass's child was still running %s s past "
-                    "its deadline, so it was ended", grace_s)
+                    "its deadline, so it was ended; %s", grace_s,
+                    f"last step: {last}" if last is not None
+                    else "the child wrote none (it never reached main)")
         return PASS_CUT
     except BaseException:
         end_child(proc, kill_s=kill_s)
@@ -573,17 +580,26 @@ def run_pass(env: Mapping[str, str] | None, *, deadline: float,
     return PASS_FAILED
 
 
-def end_child(proc: subprocess.Popen, *, kill_s: float = KILL_S) -> None:
+def last_step(err: bytes) -> str | None:
+    """The last step line in a child's standard error, or None when it wrote none."""
+    for line in reversed(err.decode("utf-8", "replace").splitlines()):
+        if line.startswith("index pass child:"):
+            return line.strip()
+    return None
+
+
+def end_child(proc: subprocess.Popen, *, kill_s: float = KILL_S) -> bytes:
     """End a child that is still running and reap it: terminate it, then kill it when it
-    hasn't ended `kill_s` seconds later."""
+    hasn't ended `kill_s` seconds later. It gives back the child's standard error."""
     proc.terminate()
     try:
-        proc.communicate(timeout=kill_s)
-        return
+        _out, err = proc.communicate(timeout=kill_s)
+        return err or b""
     except subprocess.TimeoutExpired:
         pass
     proc.kill()
-    proc.communicate()
+    _out, err = proc.communicate()
+    return err or b""
 
 
 def today_part(env: Mapping[str, str] | None, now: float, *,
@@ -999,4 +1015,4 @@ __all__ = ["OUTPUT", "Answer", "build", "text", "span", "ago", "window_name", "r
            "offset_text", "pass_step", "today_part", "utc", "whole_s", "why",
            "zone_name",
            "CHILD", "CHILD_ERROR_LOGGED_CHARS", "CHILD_LINES", "GRACE_S", "KILL_S",
-           "child_command", "end_child", "run_pass"]
+           "child_command", "end_child", "last_step", "run_pass"]

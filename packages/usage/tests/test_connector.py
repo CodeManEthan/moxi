@@ -1347,6 +1347,22 @@ def test_a_child_that_ignores_terminate_is_killed_and_gives_cut(env, children):
     assert proc.returncode == -signal.SIGKILL
 
 
+def test_a_cut_childs_warning_names_its_last_step(env, children, caplog):
+    stale_index()
+    source = ('sys.stderr.write("index pass child: imports done at 0.000 s\\n")\n'
+              "sys.stderr.flush()\n" + SLEEPS)
+    assert judged(env, source) == "cut"
+    assert all(proc.returncode is not None for proc in children)
+    assert "was ended; last step: index pass child: imports done" in caplog.text
+
+
+def test_a_cut_child_that_wrote_no_step_says_so_in_the_warning(env, children, caplog):
+    stale_index()
+    assert judged(env, SLEEPS) == "cut"
+    assert all(proc.returncode is not None for proc in children)
+    assert "the child wrote none (it never reached main)" in caplog.text
+
+
 def test_a_child_ended_after_it_printed_its_line_is_still_cut(env, children):
     stale_index()
     assert judged(env, f'print("ran", flush=True)\n{SLEEPS}') == "cut"
@@ -1424,7 +1440,13 @@ def child_out(monkeypatch, capsys):
 
 
 def test_the_child_runs_the_pass_with_no_wait_no_pool_and_its_own_env(child_out, env):
-    assert child_out(index.PassResult(), "30") == (0, "ran\n", "")
+    status, out, err = child_out(index.PassResult(), "30")
+    assert (status, out) == (0, "ran\n")
+    assert [re.sub(r" at .*", "", line) for line in err.splitlines()] == [
+        "index pass child: started", "index pass child: imports done",
+        "index pass child: pass begun", "index pass child: pass ended"]
+    assert all(re.fullmatch(r"index pass child: .+ at \d+\.\d{3} s", line)
+               for line in err.splitlines())
     (kw,) = child_out.calls
     assert (kw["wait"], kw["workers"], kw["env"]) == (0, 1, dict(os.environ))
     assert set(kw) == {"env", "wait", "workers", "cancel"}

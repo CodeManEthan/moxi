@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The index pass's child writes a flushed step line to its standard error as it reaches
+  each step (started, imports done, the pass begun, the pass ended), each with its seconds
+  since the child's `main` started, and `refresh_usage`'s warning for a child it ends past
+  its deadline ends with the last of those lines, or says the child wrote none, which means
+  it never reached `main`. Its one outcome line on standard output is unchanged.
+
 - usage reads Pi's sessions. Pi joins usage's harness list, so the index gains a `pi`
   lane (rank 6), the CLI's `--harness`, the page, the connector and the restart point
   take `pi`, and a `[[usage_account]]` row for Pi takes Pi's agent folder as its `home`
