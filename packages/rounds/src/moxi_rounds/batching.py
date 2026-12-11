@@ -358,8 +358,8 @@ REST, SUSPECT, HALF, EACH_ALONE, CONFIRMATION, SURVIVORS = (
 #: with no member named, a read that failed, a red candidate's failures, and the
 #: failures it lands with as the target's own.
 PUSHED, LOCAL, READ, RERUN = "pushed", "local", queue_file.READ_KIND, "rerun"
-#: A check of whether a failed-jobs rerun included every cancelled job, or one
-#: job-specific fallback rerun it owed.
+#: A check of whether a failed-jobs rerun left a cancelled job carried from its old
+#: attempt, or one job-specific fallback rerun it owed.
 RERUN_CANCELLED = "rerun cancelled"
 #: One attempt to carry a batch onto a moved target, and a carry's check that ended for
 #: the machine, which leaves the batch for the next pass.
@@ -2295,10 +2295,11 @@ class _Pass:
                              read: queue_ci.Read, *, commit: str,
                              batch: queue_file.Batch | None = None,
                              head: str | None = None) -> bool:
-        """Rerun cancelled jobs omitted by a failed-jobs rerun; whether to wait.
+        """Rerun cancelled jobs carried through a failed-jobs rerun; whether to wait.
 
         The first latest-attempt job list whose ids differ from the pre-rerun list is
-        the failed-jobs rerun. Its omitted cancelled jobs are fixed in that check.
+        the failed-jobs rerun. A cancelled job with its old start time was carried
+        instead of rerun, so its latest job id is fixed in that check.
         Job-specific reruns are then asked one at a time, only while no run is going.
         """
         before = list(rerun.get("before_jobs") or [])
@@ -2332,10 +2333,17 @@ class _Pass:
             cancelled_runs = {str(one.get("run")) for one in cancelled}
             if not cancelled_runs <= changed_runs:
                 return True
-            present = {(str(one.get("run")), str(one.get("name"))) for one in latest}
-            missing = [one for one in cancelled
-                       if (str(one.get("run")), str(one.get("name"))) not in present]
-            fields = {"state": "checked", "jobs": missing}
+            by_name = {(str(one.get("run")), str(one.get("name"))): one
+                       for one in latest}
+            carried = []
+            for old in cancelled:
+                current = by_name.get((str(old.get("run")), str(old.get("name"))))
+                if (current is not None
+                        and current.get("conclusion") == ci.CANCELLED
+                        and old.get("started_at") is not None
+                        and current.get("started_at") == old.get("started_at")):
+                    carried.append(current)
+            fields = {"state": "checked", "jobs": carried}
             if batch is not None:
                 self.run_event(batch, RERUN_CANCELLED, **fields)
                 runs = batch.runs
@@ -2345,7 +2353,7 @@ class _Pass:
                     "kind": RERUN_CANCELLED, **fields}, self.env)
                 runs = [one for one in queue_file.read(self.repo, self.env).head_runs
                         if one.get("head") == head]
-            if not missing:
+            if not carried:
                 return False
             checked = next(one for one in reversed(runs)
                            if one.get("kind") == RERUN_CANCELLED
@@ -2353,12 +2361,9 @@ class _Pass:
             records = [one for one in runs[start:]
                        if one.get("kind") == RERUN_CANCELLED]
 
-        missing = list(checked.get("jobs") or [])
+        carried = list(checked.get("jobs") or [])
         asked = {str(one.get("job")) for one in records
                  if one.get("state") == "asked" and one.get("code") == 0}
-        due = next((one for one in missing if str(one.get("job")) not in asked), None)
-        if due is None:
-            return False
         previous = next((one for one in reversed(records)
                          if one.get("state") == "asked" and one.get("code") == 0), None)
         if previous is not None:
@@ -2367,6 +2372,9 @@ class _Pass:
             if not any(str(one.get("run")) == previous_run
                        and str(one.get("job")) not in before_ids for one in latest):
                 return True
+        due = next((one for one in carried if str(one.get("job")) not in asked), None)
+        if due is None:
+            return False
         if read.going:
             return True
         said = self.ci.rerun_job(

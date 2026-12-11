@@ -833,8 +833,9 @@ def gh_repo(found: Declared) -> tuple[str, ...]:
 def run_jobs(found: Declared, run: str, *, values: Mapping[str, str],
              cwd) -> tuple[tuple[str, ...], list[dict]]:
     """The jobs of the run `run` by its configured command, or by the built-in paged
-    read, each with `name`, `status`, `conclusion`, `databaseId` and `url`, and the argv
-    that ran. Raises `ReadFailed` for a failed read."""
+    read, each with `name`, `status`, `conclusion`, `databaseId`, `url` and, when the
+    host gives it, `startedAt`; and the argv that ran. Raises `ReadFailed` for a failed
+    read."""
     if found.jobs is not None:
         argv = tuple(word.replace(RUN, run) for word in checking.fill(found.jobs, values))
         return argv, _jobs(argv, _json(argv, cwd=cwd, timeout_s=found.status_timeout_s))
@@ -848,7 +849,8 @@ def run_jobs(found: Declared, run: str, *, values: Mapping[str, str],
     except ValueError:
         raise ReadFailed(argv, "printed something that is not pages of jobs") from None
     jobs = [{**{field: one[field] for field in _JOB_FIELDS if field in one},
-             "databaseId": one.get("id"), "url": one.get("html_url")}
+             "databaseId": one.get("id"), "startedAt": one.get("started_at"),
+             "url": one.get("html_url")}
             for one in pages]
     return argv, _jobs(argv, jobs)
 

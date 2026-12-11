@@ -252,7 +252,8 @@ def test_queue_ci_gives_each_failure_the_job_it_stands_for(tmp_path, monkeypatch
 def test_queue_ci_reads_latest_jobs_with_their_run_and_database_ids(
         tmp_path, monkeypatch):
     jobs = [{"name": "linux", "status": "completed", "conclusion": "failure",
-             "databaseId": 70, "url": "https://ci.example/jobs/70"}]
+             "databaseId": 70, "startedAt": "2026-12-11T01:00:00Z",
+             "url": "https://ci.example/jobs/70"}]
     monkeypatch.setattr(ci, "run_jobs", lambda *args, **kwargs: (("jobs",), jobs))
     found = ci.Declared(workflows=(), local=None, local_timeout_s=None,
                         remote="origin", status=ci.STATUS, ids=ci.IDS,
@@ -262,7 +263,8 @@ def test_queue_ci_reads_latest_jobs_with_their_run_and_database_ids(
         tmp_path, "a" * 40, ["7"])
 
     assert got == [{"conclusion": "failure", "job": "70", "name": "linux",
-                    "run": "7", "status": "completed"}]
+                    "run": "7", "started_at": "2026-12-11T01:00:00Z",
+                    "status": "completed"}]
 
 
 # -- halving ------------------------------------------------------------------------------

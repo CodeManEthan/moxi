@@ -858,7 +858,8 @@ class Stub:
 def api_job(name: str, number: int) -> dict:
     """One job as GitHub's REST API prints it."""
     return {"id": number, "name": name, "status": "completed",
-            "conclusion": "success", "html_url": f"https://ci.example/jobs/{number}"}
+            "conclusion": "success", "html_url": f"https://ci.example/jobs/{number}",
+            "started_at": "2026-12-11T01:00:00Z"}
 
 
 def default_jobs_read(tmp_path, monkeypatch, pages: str, *, code: int = 0,
@@ -904,10 +905,12 @@ def test_the_builtin_jobs_read_joins_every_page_and_maps_the_fields(
     assert argv[-1] == (
         "repos/owner/name/actions/runs/77/jobs?filter=latest&per_page=50")
     assert [one["name"] for one in jobs] == names
-    assert all(set(one) == {"name", "status", "conclusion", "databaseId", "url"}
+    assert all(set(one) == {"name", "status", "conclusion", "databaseId",
+                            "startedAt", "url"}
                for one in jobs)
     if jobs:
         assert jobs[0]["databaseId"] == 1
+        assert jobs[0]["startedAt"] == "2026-12-11T01:00:00Z"
         assert jobs[0]["url"] == "https://ci.example/jobs/1"
 
 

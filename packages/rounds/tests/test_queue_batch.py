@@ -1597,17 +1597,17 @@ def test_a_red_gating_read_cancels_ungated_work_then_reruns_in_a_later_pass(
     assert fake.reruns == [(("101",), True)] and fake.failure_reads == []
 
 
-def test_cancelled_jobs_missing_from_the_failed_rerun_are_rerun_by_job(
+def test_cancelled_jobs_carried_by_the_failed_rerun_are_rerun_by_latest_job(
         repo, ready, fake, lander_pass, tmp_path):
     ready()
     fake.word = queue_ci.CANCELLED
     fake.jobs = [
         {"run": "101", "job": "1", "name": "linux",
-         "status": "completed", "conclusion": "failure"},
+         "status": "completed", "conclusion": "failure", "started_at": "1"},
         {"run": "101", "job": "2", "name": "macos",
-         "status": "completed", "conclusion": "cancelled"},
+         "status": "completed", "conclusion": "cancelled", "started_at": "2"},
         {"run": "101", "job": "3", "name": "windows",
-         "status": "completed", "conclusion": "cancelled"},
+         "status": "completed", "conclusion": "cancelled", "started_at": "3"},
     ]
     lander_pass()
     lander_pass()
@@ -1616,30 +1616,49 @@ def test_cancelled_jobs_missing_from_the_failed_rerun_are_rerun_by_job(
     fake.word = ci.GREEN
     fake.jobs = [
         {"run": "101", "job": "4", "name": "linux",
-         "status": "completed", "conclusion": "success"},
+         "status": "completed", "conclusion": "success", "started_at": "4"},
+        {"run": "101", "job": "5", "name": "macos",
+         "status": "completed", "conclusion": "cancelled", "started_at": "2"},
+        {"run": "101", "job": "6", "name": "windows",
+         "status": "completed", "conclusion": "cancelled", "started_at": "3"},
     ]
     lander_pass()
-    assert fake.job_reruns == [("101", "2")]
+    assert fake.job_reruns == [("101", "5")]
     assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
 
     # The host has accepted the first job rerun but its attempt is not visible yet.
     lander_pass()
-    assert fake.job_reruns == [("101", "2")]
+    assert fake.job_reruns == [("101", "5")]
 
     # Once visible, a running attempt holds the next job-specific rerun.
     fake.going = lambda: True
     fake.jobs = [
+        {"run": "101", "job": "4", "name": "linux",
+         "status": "completed", "conclusion": "success", "started_at": "4"},
         {"run": "101", "job": "5", "name": "macos",
-         "status": "in_progress", "conclusion": ""},
+         "status": "completed", "conclusion": "cancelled", "started_at": "2"},
+        {"run": "101", "job": "6", "name": "windows",
+         "status": "completed", "conclusion": "cancelled", "started_at": "3"},
+        {"run": "101", "job": "7", "name": "macos",
+         "status": "in_progress", "conclusion": "", "started_at": "7"},
     ]
     lander_pass()
-    assert fake.job_reruns == [("101", "2")]
+    assert fake.job_reruns == [("101", "5")]
 
     fake.going = lambda: False
+    fake.jobs[-1].update(status="completed", conclusion="success")
     lander_pass()
-    assert fake.job_reruns == [("101", "2"), ("101", "3")]
+    assert fake.job_reruns == [("101", "5"), ("101", "6")]
     assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
 
+    # The last job-specific rerun must also become visible before the batch lands.
+    lander_pass()
+    assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
+
+    fake.jobs.append({
+        "run": "101", "job": "8", "name": "windows",
+        "status": "completed", "conclusion": "success", "started_at": "8",
+    })
     lander_pass()
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
     checks = [one for one in queue().batches[0].runs
@@ -1657,11 +1676,11 @@ def test_a_cancelled_job_waits_for_its_runs_new_attempt(
             fake.going is not None and fake.going()) else ())
     fake.jobs = [
         {"run": "101", "job": "1", "name": "linux",
-         "status": "completed", "conclusion": "failure"},
+         "status": "completed", "conclusion": "failure", "started_at": "1"},
         {"run": "102", "job": "2", "name": "macos",
-         "status": "completed", "conclusion": "cancelled"},
+         "status": "completed", "conclusion": "cancelled", "started_at": "2"},
         {"run": "102", "job": "3", "name": "linux",
-         "status": "completed", "conclusion": "failure"},
+         "status": "completed", "conclusion": "failure", "started_at": "3"},
     ]
     lander_pass()
     lander_pass()
@@ -1669,34 +1688,36 @@ def test_a_cancelled_job_waits_for_its_runs_new_attempt(
     fake.word = ci.GREEN
     fake.jobs = [
         {"run": "101", "job": "4", "name": "linux",
-         "status": "completed", "conclusion": "success"},
+         "status": "completed", "conclusion": "success", "started_at": "4"},
         {"run": "102", "job": "2", "name": "macos",
-         "status": "completed", "conclusion": "cancelled"},
+         "status": "completed", "conclusion": "cancelled", "started_at": "2"},
         {"run": "102", "job": "3", "name": "linux",
-         "status": "completed", "conclusion": "failure"},
+         "status": "completed", "conclusion": "failure", "started_at": "3"},
     ]
     lander_pass()
     assert fake.job_reruns == []
 
     fake.jobs = [
         {"run": "101", "job": "4", "name": "linux",
-         "status": "completed", "conclusion": "success"},
+         "status": "completed", "conclusion": "success", "started_at": "4"},
         {"run": "102", "job": "5", "name": "linux",
-         "status": "completed", "conclusion": "success"},
+         "status": "completed", "conclusion": "success", "started_at": "5"},
+        {"run": "102", "job": "6", "name": "macos",
+         "status": "completed", "conclusion": "cancelled", "started_at": "2"},
     ]
     lander_pass()
-    assert fake.job_reruns == [("102", "2")]
+    assert fake.job_reruns == [("102", "6")]
 
 
-def test_the_targets_green_rerun_retries_an_omitted_cancelled_job(
+def test_the_targets_green_rerun_retries_a_carried_cancelled_job(
         repo, fake):
     head = repo.rev("main")
     fake.full_word = queue_ci.CANCELLED
     fake.jobs = [
         {"run": "303", "job": "1", "name": "linux",
-         "status": "completed", "conclusion": "failure"},
+         "status": "completed", "conclusion": "failure", "started_at": "1"},
         {"run": "303", "job": "2", "name": "macos",
-         "status": "completed", "conclusion": "cancelled"},
+         "status": "completed", "conclusion": "cancelled", "started_at": "2"},
     ]
     lander = batching._Pass(
         "proj-a", settings=settings.load(), candidate_ci=fake, env=None, comms=None,
@@ -1706,22 +1727,24 @@ def test_the_targets_green_rerun_retries_an_omitted_cancelled_job(
     fake.full_word = ci.GREEN
     fake.jobs = [
         {"run": "303", "job": "3", "name": "linux",
-         "status": "completed", "conclusion": "success"},
+         "status": "completed", "conclusion": "success", "started_at": "3"},
+        {"run": "303", "job": "4", "name": "macos",
+         "status": "completed", "conclusion": "cancelled", "started_at": "2"},
     ]
     fake.job_rerun_refusal = "the host refused"
     assert lander.head_state(head) == (None, True)
-    assert fake.job_reruns == [("303", "2")]
+    assert fake.job_reruns == [("303", "4")]
 
     fake.job_rerun_refusal = None
     assert lander.head_state(head) == (None, True)
-    assert fake.job_reruns == [("303", "2"), ("303", "2")]
+    assert fake.job_reruns == [("303", "4"), ("303", "4")]
     assert queue().main_at(head) is None
 
     fake.jobs = [
         {"run": "303", "job": "3", "name": "linux",
-         "status": "completed", "conclusion": "success"},
-        {"run": "303", "job": "4", "name": "macos",
-         "status": "completed", "conclusion": "success"},
+         "status": "completed", "conclusion": "success", "started_at": "3"},
+        {"run": "303", "job": "5", "name": "macos",
+         "status": "completed", "conclusion": "success", "started_at": "5"},
     ]
     known, going = lander.head_state(head)
     assert going is False and known is not None and known["event"] == queue_file.GREEN

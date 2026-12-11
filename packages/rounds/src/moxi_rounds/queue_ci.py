@@ -50,7 +50,7 @@ takes any object with the same methods, so a test gives it a stand-in.
   same commit never stands in for it, while a candidate's run of those workflows there
   is that full run.
 - `latest_jobs(place, commit, runs)` reads each run's latest-attempt jobs, with the
-  run id beside every job.
+  run id and start time beside every job.
 - `rerun(place, runs, failed=...)` reruns each run, or only its failed jobs;
   `rerun_job(place, run, job)` reruns one job and its dependencies.
 - `cancel(place, runs)` cancels each run through GitHub, beside `rerun` and with the
@@ -603,7 +603,7 @@ class QueueCi:
 
     def latest_jobs(self, place: Path, commit: str,
                     runs: Sequence[str]) -> list[dict]:
-        """The latest-attempt jobs of `runs`, each with its run id.
+        """The latest-attempt jobs of `runs`, each with its run id and start time.
 
         A job with no database id cannot be used for the host's job-specific rerun, so
         it is a failed read rather than a partial answer.
@@ -621,6 +621,7 @@ class QueueCi:
                     "job": str(job["databaseId"]),
                     "name": str(job.get("name")),
                     "run": str(run),
+                    "started_at": job.get("startedAt"),
                     "status": job.get("status"),
                 })
         return found
