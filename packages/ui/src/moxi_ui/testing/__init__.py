@@ -135,6 +135,17 @@ nothing. A call a test makes itself is bounded by the test's own
 timeout (pytest-timeout's `method="thread"` ends even a call that waits on such a
 browser).
 
+A page's first load is the kit's opening of the shell's document, from the navigation
+that reaches it to the end of the waits the kit runs on it: a signed-in context's first
+page, `TestShell.sign_in`, and a phone's arrival in `phone.pair_page` (the worker's
+takeover, where it has one, then the panel). On Windows, when a wait of a first load fails
+after one of its requests failed with `net::ERR_NO_BUFFER_SPACE` (Windows refused the
+connect for want of buffer space), the kit loads the page once more and runs those waits
+again from their start, once, and leaves a `LoadAgainWarning` naming the test and the URL
+refused, which the run's warnings summary shows, even under `-W error`. Any other failure,
+any other system, a refusal in a load whose waits passed, and a second refusal fail as
+they would.
+
 A browser that has gone (it crashed, or something outside the run ended it) is launched
 again, with Playwright, before the next test that takes `ui_browser`, so one engine's
 death fails only the tests it ran under. Playwright's driver can close its whole
@@ -220,10 +231,20 @@ SHOT_WIDTHS = (390, 1280, 1440, 1920)
 DARK_WIDTHS = (1280,)
 
 
+#: The failure text of a request Windows refused at connect for want of buffer space
+#: (WSAENOBUFS): the one failure for which the kit loads a page's first load once more.
+NO_BUFFER_SPACE = "net::ERR_NO_BUFFER_SPACE"
+
+
 class BoundWarning(UserWarning):
     """One of the fixtures' calls to Playwright ran past `CALL_S`: the fixture ended the
     browser's processes, and the call then returned, so nothing failed. Or a browser had
     gone and ending its Playwright failed before both were launched again."""
+
+
+class LoadAgainWarning(UserWarning):
+    """On Windows a request of a page's first load failed with `NO_BUFFER_SPACE`, a wait of
+    that load then failed, and the kit loaded the page once more."""
 
 
 #: The module whose `expect` takes `WAIT_MS`.
@@ -791,37 +812,106 @@ def ui_contexts(ui_browser: Any, request: pytest.FixtureRequest,
                 driver.call("closing a context", context.close)
 
 
+def _load_again(failure: str, platform: str | None = None) -> bool:
+    """Whether a page's first load, one of whose requests failed with `failure` and one of
+    whose waits then failed, is loaded once more: only on Windows (`platform`, this
+    system's `sys.platform` unless given), and only for `NO_BUFFER_SPACE`."""
+    platform = sys.platform if platform is None else platform
+    return platform == "win32" and NO_BUFFER_SPACE in failure
+
+
+def _first_load(source: Any, first: Callable[[], None], again: Callable[[], None], *,
+                reach: Callable[[], None] | None = None,
+                begins: Callable[[Any], bool] | None = None) -> None:
+    """Run a page's first load, `first`: the kit's opening of the shell's document and every
+    wait the kit runs on it. `source`, the page or its context, is watched for failed
+    requests from before the opening. When a wait of the opening fails after a request
+    failed in a way `_load_again` takes, the kit records a `LoadAgainWarning` naming the
+    test and the URL refused, and runs `again` once: the page loaded once more and the
+    opening's waits run again from their start. What `again` comes to is the result. Any
+    other failure, and a refusal in an opening whose waits all passed, change nothing.
+
+    `reach`, run first and never again, takes the page to where its opening starts; a
+    failure there fails as it is. With `begins`, a failed request counts only from the
+    first request `begins` takes, that one included."""
+    failed: list[tuple[str, str]] = []
+    started = begins is None
+
+    def on_request(request: Any) -> None:
+        nonlocal started
+        if not started and begins is not None and begins(request):
+            started = True
+
+    def on_failed(request: Any) -> None:
+        if started:
+            failed.append((request.url, request.failure or ""))
+
+    if begins is not None:
+        source.on("request", on_request)
+    source.on("requestfailed", on_failed)
+    try:
+        if reach is not None:
+            reach()
+        try:
+            first()
+            return
+        except Exception as exc:
+            refused = next((url for url, failure in failed if _load_again(failure)), None)
+            if refused is None:
+                raise
+            first_exc = exc
+    finally:
+        if begins is not None:
+            source.remove_listener("request", on_request)
+        source.remove_listener("requestfailed", on_failed)
+    test = os.environ.get("PYTEST_CURRENT_TEST", "a test")
+    with warnings.catch_warnings():
+        warnings.simplefilter("always", LoadAgainWarning)
+        warnings.warn(f"{test}: {refused} was refused with {NO_BUFFER_SPACE} during the "
+                      "page's first load, so the page was loaded once more",
+                      LoadAgainWarning, stacklevel=2)
+    try:
+        again()
+    except Exception as exc:
+        raise exc from first_exc
+
+
 def _open_settled(page: Any, path: str) -> None:
     """Open the shell's document at `path`, and wait until ui's panel is placed and every
     request it began has finished, the push stream aside. A test that navigates at once
     would otherwise abort a script mid-load, and the document would log that it could not
-    load."""
-    pending: set[Any] = set()
+    load. It is a first load (`_first_load`): loaded again, the page goes to `path` again
+    and both waits run again."""
 
-    def begun(request: Any) -> None:
-        if "/m/ui/api/push" not in request.url:
-            pending.add(request)
+    def opening() -> None:
+        pending: set[Any] = set()
 
-    def on_ended(request: Any) -> None:
-        pending.discard(request)
+        def begun(request: Any) -> None:
+            if "/m/ui/api/push" not in request.url:
+                pending.add(request)
 
-    page.on("request", begun)
-    page.on("requestfinished", on_ended)
-    page.on("requestfailed", on_ended)
-    try:
-        page.goto(path)
-        page.locator("#moxi-panel > moxi-ui-page").wait_for(state="attached")
-        quiet = 0
-        for _ in range(WAIT_MS // 25):
-            # The sync API hands over request events only inside a call to it.
-            page.wait_for_timeout(25)
-            quiet = quiet + 1 if not pending else 0
-            if quiet >= 2:
-                break
-    finally:
-        page.remove_listener("request", begun)
-        page.remove_listener("requestfinished", on_ended)
-        page.remove_listener("requestfailed", on_ended)
+        def on_ended(request: Any) -> None:
+            pending.discard(request)
+
+        page.on("request", begun)
+        page.on("requestfinished", on_ended)
+        page.on("requestfailed", on_ended)
+        try:
+            page.goto(path)
+            page.locator("#moxi-panel > moxi-ui-page").wait_for(state="attached")
+            quiet = 0
+            for _ in range(WAIT_MS // 25):
+                # The sync API hands over request events only inside a call to it.
+                page.wait_for_timeout(25)
+                quiet = quiet + 1 if not pending else 0
+                if quiet >= 2:
+                    break
+        finally:
+            page.remove_listener("request", begun)
+            page.remove_listener("requestfinished", on_ended)
+            page.remove_listener("requestfailed", on_ended)
+
+    _first_load(page, opening, opening)
 
 
 def _stored_sign_in(browser: Any, shell: Any, driver: _Driver) -> dict[str, Any]:
