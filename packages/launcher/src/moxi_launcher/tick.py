@@ -3199,7 +3199,8 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> que
         running_data = [_running_facts(conn, j) for j in running]
         for j in running:
             relevant = [e for e in queue_store.events(conn, j.seq)
-                        if e.kind in ("held-screen", "held-screen-cleared")]
+                        if e.kind in ("held-screen", "held-screen-cleared")
+                        and e.detail.get("request_id") == j.request_id]
             if relevant and relevant[-1].kind == "held-screen":
                 detail = relevant[-1].detail
                 held_by_seq[j.seq] = (str(detail.get("screen", "")),

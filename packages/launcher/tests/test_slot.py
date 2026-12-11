@@ -1209,7 +1209,7 @@ def test_slots_exit_dialog_is_never_on_the_startup_list():
     names = [name for _, name in startup.SCREENS["claude"]]
     assert "CLAUDE_EXIT_DIALOG" not in names
     all_names = {name for entries in startup.SCREENS.values() for _, name in entries}
-    assert set(startup.HINTS) == all_names
+    assert set(startup.HINTS) == all_names | {"AGY_FILE_ACCESS"}
 
 
 def test_an_older_slots_skips_only_an_undeclared_screen_with_no_setting():

@@ -130,6 +130,9 @@ FIRST_RUN_HINT = ("Claude Code's first-run setup is not done for this config fol
 
 #: What gets a slot launch past each screen, for the line of a launch held on it.
 HINTS = {
+    "AGY_FILE_ACCESS":
+        "attach to the slot and answer it, or end the job with moxi launcher queue "
+        "remove --end <job>",
     "AGY_TRUST_DIR":
         "agy's folder-trust screen showed although the launch trusted this folder for "
         "agy, so the installed agy did not take the launcher's --settings word: run "

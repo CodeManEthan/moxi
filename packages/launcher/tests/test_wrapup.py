@@ -587,6 +587,19 @@ def test_a_held_screen_is_told_once_per_showing_and_cleared(tmp_path):
         conn.close()
 
 
+def test_listing_ignores_a_held_screen_from_an_earlier_run(tmp_path):
+    job = running(tmp_path, rule="")
+    conn = store.connect()
+    try:
+        queue_store.add_event(
+            conn, job, "held-screen",
+            {"screen": "AGY_FILE_ACCESS", "slot": "3",
+             "request_id": "earlier-run", "at": "2026-01-01T00:00:00Z"})
+    finally:
+        conn.close()
+    assert "held at AGY_FILE_ACCESS" not in "\n".join(tick.listing().lines)
+
+
 def test_a_fresh_watch_on_a_showing_screen_writes_nothing_again(tmp_path):
     job = running(tmp_path, rule="")
     api, clock = HeldApi(), Clock()

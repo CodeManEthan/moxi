@@ -181,12 +181,17 @@ def test_agy_trust_matches_each_capture_at_the_captured_widths(name, width):
 
 def agy_file_access_capture(width: int) -> str:
     rule = "─" * width
-    return ("work\n" + rule + "\nRead: /home/you/work/.git\n"
+    footer = "esc to cancel"
+    tail = "auto · Gemini 4 Neon · high"
+    footer += " " * max(1, width - len(footer) - len(tail)) + tail
+    return ("● Explored 1 file (.git) (ctrl+o to expand)\n"
+            "File access\n" + rule + "\nRead: /home/you/work/.git\n"
             "Allow access to this file?\n> 1. Yes, allow access\n"
-            "  2. No, deny access\n")
+            "  2. No, deny access\n"
+            "  ↑/↓ Navigate\n" + footer + "\n")
 
 
-@pytest.mark.parametrize("width", [160, 80])
+@pytest.mark.parametrize("width", [160, 80, 200])
 def test_agy_file_access_matches_at_captured_widths(width):
     held = match(AGY_FILE_ACCESS, agy_file_access_capture(width), width)
     assert held.present and held.full, held.why
