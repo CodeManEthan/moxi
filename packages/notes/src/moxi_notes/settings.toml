@@ -104,7 +104,7 @@ line = "Outside agent sessions, as well."
 [guard.home_paths]
 type = "bool"
 default = false
-doc = "Run the home-paths guard, which turns enforces: an agent's write of a file under the root (Claude Code's Write or Edit, Codex's apply_patch, OpenCode's write or edit) whose text spells your home folder or your login gets one line after it, telling it to write ~/ and session ids. It never refuses. Naming notes.home-paths on turns' guards.run runs it too. Off, nothing warns when such a note is written."
+doc = "Run the home-paths guard, which turns enforces: an agent's write of a file under the root (Claude Code's Write or Edit, Codex's apply_patch, OpenCode's or Pi's write or edit) whose text spells your home folder or your login gets one line after it, telling it to write ~/ and session ids. It never refuses. Naming notes.home-paths on turns' guards.run runs it too. Off, nothing warns when such a note is written."
 read = "use"
 label = "Home-paths guard"
 line = "Tells an agent when a note it writes spells your home folder or your login. Off, nothing warns."
