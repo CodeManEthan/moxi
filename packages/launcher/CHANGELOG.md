@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The launcher no longer carries the unused person-only fence or the catalog's
+  `launched_by` and `reads` metadata. Its rotation checks, queue holds, doctor helpers
+  and `loadout` optional link are gone. `store.launched_by`, which checks who started a
+  stored launch, is unchanged.
 - Agents, leads, the queue, presets and replays may start Antigravity, on any sign-in, as
   any other harness: its catalog no longer marks it `launched_by = "person"`, so no launch
   path refuses it `person-only`. It takes no first turn, so a queue job, which always
