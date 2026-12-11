@@ -133,8 +133,8 @@ def git_dirs(cwd: str) -> tuple[GitDirs | None, str]:
     if line is None or not line.startswith("gitdir:") or not line.removeprefix(
             "gitdir:").strip():
         return None, f"git: {dotgit} is unreadable or is not one gitdir line"
-    gitdir = Path(os.path.normpath(_target(
-        dotgit.parent, line.removeprefix("gitdir:").strip())))
+    gitdir = Path(os.path.normpath(_canonical(_target(
+        dotgit.parent, line.removeprefix("gitdir:").strip()))))
     canonical_gitdir = _canonical(gitdir)
     if not _is_dir(canonical_gitdir):
         return None, f"git: {dotgit} names no git directory"

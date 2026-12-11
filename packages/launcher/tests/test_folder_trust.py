@@ -352,6 +352,34 @@ def test_a_real_git_worktree_gets_the_tied_paths_with_one_common_form(tmp_path):
 
 
 @POSIX
+@pytest.mark.usefixtures("needs_symlinks")
+def test_a_relative_paths_worktree_opened_through_a_symlink_gets_rules(tmp_path):
+    base = tmp_path / "with space"
+    repo = base / "repo"
+    repo.mkdir(parents=True)
+    (repo / "f.txt").write_text("x\n")
+    _git("init", "-q", cwd=repo)
+    _git("add", ".", cwd=repo)
+    _git("commit", "-q", "-m", "one", cwd=repo)
+    linked = base / "wt-rel"
+    _git("worktree", "add", "-q", "--relative-paths", str(linked), cwd=repo)
+    assert (linked / ".git").read_text().startswith("gitdir: ../")
+    other = tmp_path / "other"
+    other.mkdir()
+    link = other / "wtlink"
+    link.symlink_to(linked, target_is_directory=True)
+    found, line = folder_trust.git_dirs(str(link))
+    assert found is not None
+    assert found.dotgit[-1] == str((linked / ".git").resolve())
+    assert found.gitdir[-1] == str(
+        (repo / ".git" / "worktrees" / "wt-rel").resolve())
+    assert found.common == (str((repo / ".git").resolve()),)
+    assert all(".." not in Path(form).parts
+               for form in (*found.dotgit, *found.gitdir, *found.common))
+    assert "git: reads" in line
+
+
+@POSIX
 def test_a_space_is_carried_but_no_carriable_dotgit_form_gets_no_rules(tmp_path):
     spaced, _, _ = linked_worktree(tmp_path / "with space")
     found, _ = folder_trust.git_dirs(str(spaced))
