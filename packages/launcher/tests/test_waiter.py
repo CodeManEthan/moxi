@@ -51,10 +51,33 @@ def events(conn, kind=waiter.ENDED):
     return [e for e in store.events(conn, "r1") if e.kind == kind]
 
 
-def test_the_waiter_records_the_harness_and_itself_and_writes_the_end(conn, tmp_path):
+def kept_codes_at_spawn(monkeypatch):
+    """Wrap `targets._spawn` and record, right after the harness spawn returns, the
+    kept codes `proc._codes` holds for its pid and how many the table held."""
+    real = targets._spawn
+    found: dict[str, object] = {"kept": None, "held": None}
+
+    def spawn(argv, *args, **kwargs):
+        pid = real(argv, *args, **kwargs)
+        with proc._detached_guard:
+            found["kept"] = [code for kept, code in proc._codes if kept == pid]
+            found["held"] = len(proc._codes)
+        return pid
+
+    monkeypatch.setattr(targets, "_spawn", spawn)
+    return found
+
+
+def kept_said(found) -> str:
+    return f"kept_at_start={found['kept']} codes_held={found['held']}"
+
+
+def test_the_waiter_records_the_harness_and_itself_and_writes_the_end(
+        conn, tmp_path, monkeypatch):
     db = tmp_path / "launcher.db"
     log = tmp_path / "r1.log"
     harness: proc.ProcId | None = None
+    kept = kept_codes_at_spawn(monkeypatch)
     try:
         started_at = time.monotonic()
         code = waiter.run("r1", db=str(db), log=str(log), cwd=str(tmp_path),
@@ -72,7 +95,7 @@ def test_the_waiter_records_the_harness_and_itself_and_writes_the_end(conn, tmp_
         ran_written = f"ran {tmp_path}" in log_text
         said = (f"pid={row.pid} pid_started={row.pid_started} "
                 f"seconds={seconds:.3f} harness_alive={harness_alive} "
-                f"ran_written={ran_written}")
+                f"ran_written={ran_written} {kept_said(kept)}")
         assert row.state == "started" and row.pid not in (None, os.getpid())
         assert row.pid_started is not None
         assert row.values["waiter"]["pid"] == os.getpid() and row.values["x"] == 1
@@ -242,12 +265,14 @@ def family_whole(kid_file: Path):
     return lambda conn, request_id: watch
 
 
-def test_a_run_past_its_bound_is_ended_tree_and_all_and_its_end_written(tmp_path):
+def test_a_run_past_its_bound_is_ended_tree_and_all_and_its_end_written(
+        tmp_path, monkeypatch):
     """The waiter ends the harness and the child it started at the bound, lives on, and
     writes the end with its cause; on every system."""
     conn = bounded_conn(tmp_path, 1)
     kid_file = tmp_path / "kid.pid"
     harness: proc.ProcId | None = None
+    kept = kept_codes_at_spawn(monkeypatch)
     try:
         started_at = time.monotonic()
         code = waiter.run("r1", db=str(tmp_path / "launcher.db"), log=str(tmp_path / "r1.log"),
@@ -267,7 +292,7 @@ def test_a_run_past_its_bound_is_ended_tree_and_all_and_its_end_written(tmp_path
         said = (ended.detail, (tmp_path / "r1.log").read_text(errors="replace")[-2000:],
                 f"pid={row.pid} pid_started={row.pid_started} "
                 f"seconds={seconds:.3f} harness_alive={harness_alive} "
-                f"kid_pid_written={kid_written}")
+                f"kid_pid_written={kid_written} {kept_said(kept)}")
         assert (ended.detail.get("cause"), ended.detail.get("bound_s"),
                 ended.detail.get("by")) == (waiter.WALL_CLOCK, 1, waiter.WAITER), said
         if os.name != "nt":
@@ -283,15 +308,22 @@ def test_a_run_past_its_bound_is_ended_tree_and_all_and_its_end_written(tmp_path
 
 
 @pytest.mark.parametrize("bound", [60, None])
-def test_a_run_under_its_bound_and_a_launch_with_none_are_not_touched(tmp_path, bound):
+def test_a_run_under_its_bound_and_a_launch_with_none_are_not_touched(
+        tmp_path, bound, monkeypatch):
     conn = bounded_conn(tmp_path, bound)
+    kept = kept_codes_at_spawn(monkeypatch)
     try:
+        started_at = time.monotonic()
         code = waiter.run("r1", db=str(tmp_path / "launcher.db"),
                           log=str(tmp_path / "r1.log"), cwd=str(tmp_path),
                           command=child("raise SystemExit(0)"))
+        seconds = time.monotonic() - started_at
         assert code == exits.OK
         [ended] = events(conn)
-        assert ended.detail["status"] == 0 and "cause" not in ended.detail
+        row = store.get(conn, "r1")
+        said = (f"pid={row.pid} pid_started={row.pid_started} "
+                f"seconds={seconds:.3f} {kept_said(kept)}")
+        assert ended.detail["status"] == 0 and "cause" not in ended.detail, said
     finally:
         conn.close()
 
