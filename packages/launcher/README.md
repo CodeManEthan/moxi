@@ -276,6 +276,10 @@ its run files, holding `skipDangerousModePermissionPrompt: true` for that launch
 A Codex launch settles its folder's trust on its own command line (below), so Codex's
 trust screen does not show. A Muse slot launch likewise passes its per-run workspace
 trust flag, so Muse's trust screen does not show and no saved trust choice is written.
+An Antigravity slot launch watches for agy's folder-trust screen but never answers it.
+If it appears, the launch ends `failed`, `screen-not-answered`, with the session left in
+its slot for you to attach and answer. Every Antigravity slot launch now waits up to
+`startup.wait_s` when the screen does not appear, then ends `started`, `ready-unknown`.
 
 Three more Claude Code screens are on the watch with no setting, and the launcher never
 answers them: the first-run theme picker and the welcome screen ("Security notes ... Press
@@ -307,6 +311,15 @@ the folder, or the git project it belongs to, a trust level; with no entry there
 folder runs `trusted` for this launch only, written nowhere. A folder you want untrusted
 needs one `trust_level = "untrusted"` entry there. `preview` prints which case applied,
 and the launch records it as its `trust` value. The launcher never writes Codex's config.
+
+**Antigravity folder trust.** Every Antigravity slot launch trusts its own folder for
+that launch through one inline settings object, so agy's folder-trust question no longer
+appears there. The object keeps the person's `settings` row object and trusted workspaces,
+then adds the launch folder and its distinct canonical path. The launcher
+reads agy's saved `~/.gemini/antigravity-cli/settings.json` for the launch record but
+never writes it or a file named by the row. A saved file or row value it cannot read as
+the needed JSON is refused `trust-unsettled` before agy starts. A terminal launch still
+passes the row as given and shows agy's own trust question for an unseen folder.
 
 **The brief.** Without turns, the brief (or the handoff) is the harness's opening prompt.
 With turns, a launch in this terminal or in a slot waits until the session is ready and
@@ -1998,12 +2011,15 @@ does any Claude run on an install without usage or turns. A Codex run whose work
 
 A marked run's first turn says: when the 1x notice arrives, finish the current unit and
 commit it; for a build slice the unit is the whole slice, so if it can't be finished
-before the 1.5x stop, commit nothing; write `state: done` when the work is finished, or
-`state: left` with done, left and where when the stop ends the run with work left. Its
-stop is the queue's: the launch stamps the mark (`MOXI_USAGE_STOP_AT`), the way out
-`queue` (`MOXI_USAGE_STOP_WAY_OUT`) and the run's own hand-off file
-(`MOXI_USAGE_STOP_HANDOFF`), and needs no slot and no `recycle_at_limit = relaunch`. What
-the stopped run is told and may still do is usage's (usage's README, "The stop").
+before the 1.5x stop, commit nothing. Commit once means once in that run: when an earlier
+run of the job already committed, it makes a new commit on top and never amends or rebases
+the earlier run's commit, because rewriting the job's history fails it. The run writes
+`state: done` when the work is finished, or `state: left` with done, left and where when
+the stop ends it with work left. Its stop is the queue's: the launch stamps the mark
+(`MOXI_USAGE_STOP_AT`), the way out `queue` (`MOXI_USAGE_STOP_WAY_OUT`) and the run's own
+absolute hand-off file (`MOXI_USAGE_STOP_HANDOFF`), and needs no slot and no
+`recycle_at_limit = relaunch`. What the stopped run is told and may still do is usage's
+(usage's README, "The stop").
 
 The tick reads which marks fired through usage interface 9, under the launch row's own
 environment, counting a mark only when it fired between the row's start and the run's
@@ -3013,7 +3029,7 @@ Set with `moxi config set launcher <key> <value>`:
   fails `screen-not-answered`; one bypass launch in a terminal, accepted there, makes the
   same write.
 - `startup.wait_s` (20): how long a slot launch watches for those screens. Without turns,
-  a Claude slot launch takes this long before it returns.
+  a Claude or Antigravity slot launch takes this long before it returns.
 - `runs.keep_days` (30): how long run logs, prompt files and settings run files are kept.
 - `relaunch.wait_s` (900): how long a self relaunch waits for its session to be quiet.
 - `park.wait_s` (300): how long park waits for each session to be quiet.

@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Antigravity slot launches trust their own folder for that session through one inline
+  `--settings` object. A person's `settings` row and `trustedWorkspaces` entries are
+  preserved, and neither that file nor agy's saved settings is changed. A settings value
+  that cannot be merged is refused `trust-unsettled`. Slot launches no longer show agy's
+  folder-trust question; terminal launches still do.
+- A marked queue run's hand-off stamp is absolute even when the launcher's state home is
+  relative. Its first turn now says that one commit means one in this run: a continuation
+  makes a new commit on top of an earlier run's commit instead of amending or rebasing it,
+  because rewriting the job's history fails it.
+- Antigravity slot launches watch for agy's folder-trust screen. If it appears, the
+  launch fails `screen-not-answered` with the session left in its slot and nothing
+  pressed. Every Antigravity slot launch waits up to `startup.wait_s` (20 s by default)
+  when the screen does not appear. This watch needs a slots release that declares
+  `AGY_TRUST_DIR`; with an older slots release, it watches no screen, as before.
+
 - The launcher no longer carries the unused person-only fence or the catalog's
   `launched_by` and `reads` metadata. Its rotation checks, queue holds, doctor helpers
   and `loadout` optional link are gone. `store.launched_by`, which checks who started a

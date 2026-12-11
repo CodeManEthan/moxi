@@ -94,6 +94,11 @@ command = "agy"
 links = ["slots"]
 passthrough = false
 
+[catalog.trust]
+flag = "--settings"
+key = "trustedWorkspaces"
+saved = "~/.gemini/antigravity-cli/settings.json"
+
 [catalog.modes.interactive]
 words = "agy"
 args = []
