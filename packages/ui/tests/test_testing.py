@@ -779,21 +779,20 @@ _END_THE_BROWSER = """
 """
 
 
-def _run_inner(tmp_path: Path, ui_browser: Any, tests: str) -> str:
-    """Run `tests`, after `_END_THE_BROWSER`, in an inner pytest on `ui_browser`'s engine,
-    and give its output, asserting the run exited 0; a browser process it listed and left
-    running is killed."""
+def _run_inner_for(tmp_path: Path, engine: str, browsers_dir: Path, tests: str) -> str:
+    """Run `tests`, after `_END_THE_BROWSER`, in an inner pytest on `engine`, and give
+    its output, asserting the run exited 0; a browser process it listed and left running
+    is killed."""
     import psutil
 
     inner = tmp_path / "inner"
     ended = inner / "ended"
     (tmp_path / "test_gone.py").write_text(textwrap.dedent(_END_THE_BROWSER)
                                            + textwrap.dedent(tests))
-    browsers_dir = _browsers_dir(ui_browser.browser_type.executable_path)
     try:
         done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
                                "--basetemp", str(inner),
-                               "--ui-browser", ui_browser.browser_type.name, str(tmp_path)],
+                               "--ui-browser", engine, str(tmp_path)],
                               cwd=tmp_path, capture_output=True, text=True,
                               timeout=_INNER_RUN_S,
                               env={**os.environ, "PLAYWRIGHT_BROWSERS_PATH": str(browsers_dir)})
@@ -809,6 +808,12 @@ def _run_inner(tmp_path: Path, ui_browser: Any, tests: str) -> str:
     # "2 passed, 1 error" (a relaunched browser's teardown raising) exits 1.
     assert done.returncode == 0, out
     return out
+
+
+def _run_inner(tmp_path: Path, ui_browser: Any, tests: str) -> str:
+    """Run `_run_inner_for` on `ui_browser`'s engine and browser installation."""
+    browsers_dir = _browsers_dir(ui_browser.browser_type.executable_path)
+    return _run_inner_for(tmp_path, ui_browser.browser_type.name, browsers_dir, tests)
 
 
 @pytest.mark.browser
@@ -840,11 +845,13 @@ def test_an_inner_run_whose_teardown_errors_fails_the_row(tmp_path, ui_browser):
 
 
 @pytest.mark.browser
-def test_a_browser_and_its_playwright_that_have_gone_are_launched_again(tmp_path, ui_browser):
+def test_a_browser_and_its_playwright_that_have_gone_are_launched_again(tmp_path, request):
     # The first inner test ends the browser and its driver after a successful call; the
     # next one gets a fresh Playwright and a browser that opens a page, without a
     # teardown warning.
-    out = _run_inner(tmp_path, ui_browser, """
+    engine = request.config.getoption("--ui-browser")
+    browsers_dir = Path(os.environ["PLAYWRIGHT_BROWSERS_PATH"])
+    out = _run_inner_for(tmp_path, engine, browsers_dir, """
         import asyncio
         from greenlet import GreenletExit
 
