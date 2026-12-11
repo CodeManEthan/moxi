@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -81,7 +82,7 @@ def turns(tmp_path, monkeypatch):
                                  if name is None or c["call"] == name])
 
 
-def settings_file(*, wait_s: float = 3, **startup_keys) -> None:
+def settings_file(*, wait_s: int = 3, **startup_keys) -> None:
     lines = ["[startup]", f"wait_s = {wait_s}"]
     lines += [f"{key} = {str(value).lower()}" for key, value in startup_keys.items()]
     path = Layout("launcher").config_file()
@@ -159,8 +160,8 @@ AGY_HINT = ("agy's folder-trust screen is waiting in the slot: attach to the slo
             "answer it, or end the launch with moxi launcher exit-session")
 
 
-def test_agy_trust_screen_fails_a_fresh_launch_without_pressing_anything(work, rig):
-    settings_file(wait_s=0.1)
+def test_agy_trust_screen_fails_a_fresh_launch_without_pressing_anything(work, rig,
+                                                                         caplog):
     rig.plan(frames=[{"screen": "AGY_TRUST_DIR", "rows": AGY_ROWS}])
     started, now = direct(work, harness_name="antigravity")
     assert (started.state, started.reason, started.exit_code) == (
@@ -172,15 +173,20 @@ def test_agy_trust_screen_fails_a_fresh_launch_without_pressing_anything(work, r
     [seen] = events(kind=startup.EVENT)
     assert (seen.detail["screen"], seen.detail["outcome"], seen.detail["setting"]) == (
         "AGY_TRUST_DIR", startup.NOT_ANSWERED, None)
+    assert "settings can't be read" not in caplog.text
 
 
-def test_agy_without_a_trust_screen_ends_ready_unknown_at_the_watch_bound(work, rig):
-    settings_file(wait_s=0.1)
+def test_agy_without_a_trust_screen_ends_ready_unknown_at_the_watch_bound(work, rig,
+                                                                          caplog):
+    began = time.monotonic()
     started, now = direct(work, harness_name="antigravity")
+    elapsed_s = time.monotonic() - began
     assert (started.state, started.reason, started.exit_code) == (
         "started", targets.READY_UNKNOWN, exits.OK)
     assert (now.state, now.reason) == ("started", targets.READY_UNKNOWN)
     assert rig.calls("read_screen") and rig.calls("answer_screen") == []
+    assert 0.4 < elapsed_s < 2
+    assert "settings can't be read" not in caplog.text
 
 
 @pytest.mark.slot_target

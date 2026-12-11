@@ -198,6 +198,16 @@ def test_claude_and_agy_trust_screens_do_not_match_each_other():
     assert not match(CLAUDE_TRUST_DIR, agy, 200).present
 
 
+@pytest.mark.parametrize(("screen", "name", "width"), [
+    (CLAUDE_EXIT_DIALOG, "claude-2.1.314-exit-shell-120x40.plain.txt", 120),
+    (CLAUDE_TRUST_DIR, "claude-2.1.325-trust-200.plain.txt", 200),
+    (CLAUDE_DEV_CHANNELS, "claude-2.1.314-dev-channels-120x40.plain.txt", 120),
+])
+def test_a_claude_dialog_wins_when_agy_trust_text_is_above_it(screen, name, width):
+    text = agy_capture("trust-200-root") + fixture(name)
+    assert find(SCREENS, text, width).screen is screen
+
+
 def test_the_screen_command_names_agy_trust(monkeypatch, capsys):
     def read_screen(slot, choices):
         assert slot == 1 and AGY_TRUST_DIR in choices

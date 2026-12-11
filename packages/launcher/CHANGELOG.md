@@ -4,8 +4,9 @@
 
 - Antigravity slot launches watch for agy's folder-trust screen. If it appears, the
   launch fails `screen-not-answered` with the session left in its slot and nothing
-  pressed. This watch needs a slots release that declares `AGY_TRUST_DIR`; with an older
-  slots, the launcher skips this read-only screen as it did before.
+  pressed. Every Antigravity slot launch waits up to `startup.wait_s` (20 s by default)
+  when the screen does not appear. This watch needs a slots release that declares
+  `AGY_TRUST_DIR`; with an older slots release, it watches no screen, as before.
 
 - The launcher no longer carries the unused person-only fence or the catalog's
   `launched_by` and `reads` metadata. Its rotation checks, queue holds, doctor helpers
