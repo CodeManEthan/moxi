@@ -1781,7 +1781,7 @@ The settings, each a flag of `queue add`:
 |---|---|---|
 | `--brief-file FILE` | required | the brief |
 | `--id ID` | the brief's file stem, then `-<n>` | the job's name: letters, digits, `.`, `_`, `-`; it names the job's hand-off folder, so it may not be all dots, end in a dot, or be a name Windows keeps for a device (`CON`, `NUL`, `COM1` and the like, with or without an extension). A job not yet ended holds its id in any case (`id-in-use`) |
-| `--harness H[,H...]` | `any` | the harnesses it may run on, in the order you prefer them; `any` is every rotation entry in rotation order, and one harness pins the job to it. Each is one the catalog has, named once; one only a person may start is refused (`person-only`) |
+| `--harness H[,H...]` | `any` | the harnesses it may run on, in the order you prefer them; `any` is every rotation entry in rotation order, and one harness pins the job to it. Each is one the catalog has, named once |
 | `--model M`, `--effort E` | the preset's | checked by the catalog's rows on every harness the job may run on (below); `--model` takes a one-harness list (`needs-one-harness`) |
 | `--cwd DIR`, `--add-dir DIR` | the preset's place, none | the working folder, and more folders the session may reach |
 | `--target headless\|slot` | the rotation entry's | `terminal` is refused (`no-terminal`): the tick that starts a job has none |
@@ -2279,7 +2279,7 @@ the launch log as it leaves (when, its outcome and whether the switch was on), t
    before the walk, on `after <id>`, `after-failed <id>`,
    `after-unknown <id>`, `folder-busy <id>` (one unfinished job per repository, or per
    folder with `--one-per folder`; a job with no `--cwd` is checked once the walk gives it
-   an entry, against the folder its preset resolves to), `person-only <h>`, `harness-not-in-rotation <h>...`
+   an entry, against the folder its preset resolves to), `harness-not-in-rotation <h>...`
    (only when no harness of its list has a rotation entry in rotation) or
    `no-entry-accepts <work>`. Then the walk: its harnesses in its order (every entry, for
    `any`), each harness's entries in rotation order. A harness with no entry is skipped,
@@ -2293,7 +2293,7 @@ the launch log as it leaves (when, its outcome and whether the switch was on), t
    after it, a base-only pass makes and walks the base jobs asked for;
 4. tells a job that has waited without an entry past `queue.stall_notice_minutes`, once
    for each set of reasons (their codes and entries, never usage's words), when room or
-   an entry holds it: the walk's reasons, `person-only` or `harness-not-in-rotation`. A
+   an entry holds it: the walk's reasons or `harness-not-in-rotation`. A
    job held by hand, behind its `after` chain or by a busy folder, and a base job, is not
    told a stall. A job waiting `no-entry-accepts` (an entry taken out of rotation after it
    was added, say) is told sooner, whatever else holds it: once it has waited on it 5

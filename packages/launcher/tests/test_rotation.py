@@ -1,17 +1,16 @@
 """Rotation entries (`rotation`) and the room question (`room`): the entry's keys and
-checks, person-only read from the catalog, writing one entry through `presets set|remove
-rotation` with every other byte kept, `presets list|check|show` showing entries, and
-usage asked with the rule unchanged, missing, raising or overrunning."""
+checks, writing one entry through `presets set|remove rotation` with every other byte
+kept, `presets list|check|show` showing entries, and usage asked with the rule unchanged,
+missing, raising or overrunning."""
 
 from __future__ import annotations
 
-import dataclasses
 import json
 import time
 
 import pytest
 
-from moxi_launcher import catalog, cli, presets, room, rotation
+from moxi_launcher import cli, presets, room, rotation
 
 FILE = """\
 # Mine.
@@ -131,33 +130,6 @@ def test_a_preset_of_another_harness_or_off_posture_without_leave_is_refused():
     assert [p.code for p in off] == ["off-posture-preset"]
     assert rotation.check_entry(rotation.entry(
         "codex", {"preset": "project.codex-queue", "off_posture": True}), found) == []
-
-
-def test_a_person_only_harness_is_refused_by_its_catalog_never_its_name(monkeypatch):
-    write(FILE)
-    found = presets.read()
-    assert rotation.check_entry(rotation.entry("codex", {}), found) == []
-    monkeypatch.setattr(catalog, "launched_by",
-                        lambda harness: "person" if harness == "codex" else "anyone",
-                        raising=False)
-    [problem] = rotation.check_entry(rotation.entry("codex", {}), found)
-    assert (problem.code, problem.level) == ("person-only", "error")
-    assert rotation.check_entry(rotation.entry("claude", {}), found) == []
-
-
-def test_a_catalog_field_says_who_may_start_a_harness(monkeypatch):
-    # The shipped catalogs carry the rule; none is person-only.
-    assert not hasattr(catalog, "launched_by")
-    assert {h: rotation.launched_by(h) for h in catalog.HARNESSES} == {
-        h: "anyone" for h in catalog.HARNESSES}
-    write(FILE)
-    found = presets.read()
-    real = catalog.load
-    monkeypatch.setattr(catalog, "load", lambda harness: dataclasses.replace(
-        real(harness), launched_by="person") if harness == "codex" else real(harness))
-    assert rotation.person_only("codex") and not rotation.person_only("claude")
-    [problem] = rotation.check_entry(rotation.entry("codex", {}), found)
-    assert (problem.code, problem.level) == ("person-only", "error")
 
 
 def test_usage_checks_the_rule_and_its_absence_is_a_warning():
