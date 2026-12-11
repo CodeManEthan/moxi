@@ -196,19 +196,10 @@ def test_the_page_form_offers_every_row_and_takes_a_preset():
     assert preset["refused"] is None
 
 
-def test_a_request_file_with_or_without_the_page_mark_is_read(work):
-    data = {"typed": {"harness": "antigravity", "target": "slot", "cwd": str(work)},
-            "extra": [], "left_out": [], "filled": []}
-    assert job.launch_request("r1", data).typed["harness"] == "antigravity"
-    assert job.launch_request("r1", {**data, "via": "page"}).typed["harness"] == \
-        "antigravity"
-
-
 def test_a_page_job_under_an_agent_starts(work, agy, no_exec, an_agent, monkeypatch):
     monkeypatch.setattr(targets, "WINDOWS", False)
     page_request = job.launch_request("r1", {
-        "via": "page", "typed": {"harness": "antigravity", "target": "terminal",
-                                    "cwd": str(work)},
+        "typed": {"harness": "antigravity", "target": "terminal", "cwd": str(work)},
         "extra": [], "left_out": [], "filled": [],
     })
     result = api.launch(page_request)
@@ -242,7 +233,7 @@ def test_the_page_path_starts_with_no_person_at_the_keyboard(
 
 def test_the_job_launches_the_page_request(work, monkeypatch):
     path = job.write_request("r1", {
-        "act": "launch", "request_id": "r1", "via": "page",
+        "act": "launch", "request_id": "r1",
         "typed": {"harness": "antigravity", "target": "slot", "cwd": str(work)},
         "extra": [], "left_out": [], "filled": [],
     })

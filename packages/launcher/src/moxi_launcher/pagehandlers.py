@@ -2901,7 +2901,7 @@ def launched(body: Mapping[str, Any]) -> Any:
         "project_preset": request.project_preset, "typed": dict(request.typed),
         "extra": list(request.extra), "left_out": list(request.left_out),
         "filled": list(request.filled), "off_posture": request.off_posture,
-        "via": "page"})
+    })
 
 
 def _run_job(request_id: str, data: Mapping[str, Any], used: str = USED) -> Any:
