@@ -690,9 +690,22 @@ class _Pass:
         if self.declared is None or self.declared.move is None:
             return False
         events = self.move_events(batch=batch, head=head)
-        if any(one.get("event") == queue_file.RUN and one.get("kind") == MOVE
-               for one in events):
-            return False
+        completed = next((one for one in reversed(events)
+                          if one.get("event") == queue_file.RUN
+                          and one.get("kind") == MOVE), None)
+        if completed is not None:
+            rerun = next((one for one in reversed(events)
+                          if one.get("event") == queue_file.RUN
+                          and one.get("kind") == MOVE_RERUN), None)
+            if rerun is not None and rerun.get("code") == 0:
+                return False
+            runs = tuple(str(one) for one in completed.get("runs") or ())
+            said = self.ci.rerun(self.place, runs, failed=True,
+                                 timeout_s=self.remote_bound())
+            self.append_move_run(MOVE_RERUN, batch=batch, head=head,
+                                 runs=list(runs), code=said.code, said=said.said,
+                                 restoring=True)
+            return True
         cancels = [one for one in events if one.get("event") == queue_file.CANCEL
                    and one.get("purpose") == MOVE]
         if cancels:
@@ -801,23 +814,21 @@ class _Pass:
             MOVE_ROUTE, **fields, code=route.code, said=route.said, at_s=started_s,
             runs=list(runs), jobs=[dataclasses.asdict(one) for one in jobs],
             label_count=label_count)
-        state = "route refused"
+        rerun = self.ci.rerun(self.place, runs, failed=True,
+                              timeout_s=self.remote_bound())
+        self.append_move_run(MOVE_RERUN, **fields, runs=list(runs),
+                             code=rerun.code, said=rerun.said)
+        state = "route refused" if route.code != 0 else "rerun refused"
         latest: list[dict] = []
         try:
-            if route.code == 0:
-                rerun = self.ci.rerun(self.place, runs, failed=True,
-                                      timeout_s=self.remote_bound())
-                self.append_move_run(MOVE_RERUN, **fields, runs=list(runs),
-                                     code=rerun.code, said=rerun.said)
-                state = "rerun refused"
-                if rerun.code == 0:
-                    try:
-                        moved, latest = self.ci.wait_moved(self.place, commit, runs, jobs)
-                    except ci.ReadFailed as exc:
-                        state = "read refused"
-                        latest = [{"said": str(exc)}]
-                    else:
-                        state = "moved" if moved else "did not take"
+            if route.code == 0 and rerun.code == 0:
+                try:
+                    moved, latest = self.ci.wait_moved(self.place, commit, runs, jobs)
+                except ci.ReadFailed as exc:
+                    state = "read refused"
+                    latest = [{"said": str(exc)}]
+                else:
+                    state = "moved" if moved else "did not take"
         finally:
             unroute = self.ci.route(self.place, undo=True)
             ended_s = self.clock()
@@ -1400,7 +1411,7 @@ class _Pass:
         newest: dict[str, dict] = {}
         for event in queue.events:
             if (event.get("event") == queue_file.CANCEL and event.get("batch")
-                    and event.get("purpose") != READ):
+                    and event.get("purpose") is None):
                 newest[str(event["batch"])] = event
         for batch_id, record in newest.items():
             batch = queue.batch(batch_id)
@@ -1416,7 +1427,7 @@ class _Pass:
         latest = next((one for one in reversed(queue.events)
                        if one.get("event") == queue_file.CANCEL
                        and one.get("batch") == batch.id
-                       and one.get("purpose") != READ), None)
+                       and one.get("purpose") is None), None)
         if latest is not None and latest.get("state") == "done":
             return
         if latest is None:

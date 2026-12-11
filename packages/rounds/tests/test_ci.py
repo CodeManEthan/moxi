@@ -1077,16 +1077,45 @@ def test_a_job_not_queued_for_a_runner_is_not_counted(
 
 
 @pytest.mark.parametrize("missing", ["createdAt", "labels", "runner"])
-def test_a_configured_jobs_row_without_a_move_field_is_refused(
+def test_a_jobs_row_without_a_move_field_is_refused_only_by_the_move_read(
         tmp_path, monkeypatch, missing):
     job = move_job(101)
     del job[missing]
     move_host(monkeypatch, [job], [])
     queue = queue_ci.QueueCi(move_declared(), local_log=tmp_path / "local.log")
 
+    assert len(queue.latest_jobs(tmp_path, "a" * 40, ("101",))) == 1
     with pytest.raises(ci.ReadFailed, match="createdAt, labels and runner"):
         queue.move_check(tmp_path, "a" * 40,
                          queue_ci.Read(ci.PENDING, ("101",), ()), 1.0)
+
+
+def test_a_move_source_job_carries_only_the_source_label(tmp_path, monkeypatch):
+    candidate = move_job(101)
+    candidate["labels"] = ["hosted", "self-hosted"]
+    calls = move_host(monkeypatch, [candidate], [])
+    queue = queue_ci.QueueCi(move_declared(), local_log=tmp_path / "local.log")
+    now_s = datetime(2026, 12, 11, 0, 21, tzinfo=timezone.utc).timestamp()
+
+    assert queue.move_check(tmp_path, "a" * 40,
+                            queue_ci.Read(ci.PENDING, ("101",), ()), now_s) == \
+        queue_ci.MoveCheck()
+    assert calls == [("101", "a" * 40)]
+
+
+def test_a_multi_label_active_job_does_not_fill_the_source_label(
+        tmp_path, monkeypatch):
+    active = [move_job(number, status="in_progress") for number in range(1, 6)]
+    active[-1]["labels"] = ["hosted", "self-hosted"]
+    move_host(monkeypatch, [move_job(101)], active)
+    queue = queue_ci.QueueCi(move_declared(), local_log=tmp_path / "local.log")
+    now_s = datetime(2026, 12, 11, 0, 21, tzinfo=timezone.utc).timestamp()
+
+    assert queue.move_check(tmp_path, "a" * 40,
+                            queue_ci.Read(ci.PENDING, ("101",), ()), now_s) == \
+        queue_ci.MoveCheck(
+            label_count=4,
+            missed=(queue_ci.MoveJob("101", "mac tests", 1260),))
 
 
 def test_an_invalid_creation_time_is_a_failed_move_read(tmp_path, monkeypatch):

@@ -1294,8 +1294,9 @@ def test_a_failed_ended_batch_cancel_is_retried_until_the_run_is_done(
     assert fake.reruns == reruns and queue().paused is None
 
 
-def test_an_ended_batch_cancel_ignores_read_cancel_records_and_stays_owed(
-        repo, ready, fake, lander_pass):
+@pytest.mark.parametrize("purpose", [batching.READ, batching.MOVE])
+def test_an_ended_batch_cancel_ignores_other_cancel_records_and_stays_owed(
+        purpose, repo, ready, fake, lander_pass):
     fake.word = ci.PENDING
     fake.going = lambda: True
     fake.cancel_refusal = "GitHub refused the cancel"
@@ -1303,7 +1304,7 @@ def test_an_ended_batch_cancel_ignores_read_cancel_records_and_stays_owed(
     lander_pass()
     batch = queue().running()
     queue_file.append("proj-a", {
-        "event": queue_file.CANCEL, "state": "done", "purpose": batching.READ,
+        "event": queue_file.CANCEL, "state": "done", "purpose": purpose,
         "batch": batch.id, "runs": ["101"]})
 
     lander = batching._Pass(
@@ -1314,10 +1315,10 @@ def test_an_ended_batch_cancel_ignores_read_cancel_records_and_stays_owed(
     assert next(one for one in reversed(queue().events)
                 if one.get("event") == queue_file.CANCEL
                 and one.get("batch") == batch.id
-                and one.get("purpose") != batching.READ)["state"] == "owed"
+                and one.get("purpose") is None)["state"] == "owed"
 
     queue_file.append("proj-a", {
-        "event": queue_file.CANCEL, "state": "refused", "purpose": batching.READ,
+        "event": queue_file.CANCEL, "state": "refused", "purpose": purpose,
         "batch": batch.id, "runs": ["101"]})
     fake.cancel_refusal = None
     lander_pass(2.0)
@@ -1925,12 +1926,12 @@ def test_a_route_left_on_is_unrouted_before_any_other_pass_work(
     assert any("removed a queued-job route left on" in line for line in said)
 
 
-@pytest.mark.parametrize(("refusal", "state", "reruns"), [
-    ("route", "route refused", []),
-    ("rerun", "rerun refused", [(("101",), True)]),
+@pytest.mark.parametrize(("refusal", "state", "move_reruns"), [
+    ("route", "route refused", 1),
+    ("rerun", "rerun refused", 2),
 ])
-def test_a_route_or_rerun_refusal_still_unroutes_and_ends_the_move(
-        refusal, state, reruns, repo, ready, configure, fake, lander_pass):
+def test_a_route_or_rerun_refusal_restores_the_run_without_spending_the_red_rerun(
+        refusal, state, move_reruns, repo, ready, configure, fake, lander_pass):
     configure(MOVE_CI)
     ready()
     fake.word = ci.PENDING
@@ -1948,10 +1949,24 @@ def test_a_route_or_rerun_refusal_still_unroutes_and_ends_the_move(
         lander_pass(now)
 
     assert fake.routes == ["route", "unroute"]
-    assert fake.reruns == reruns
     moves = [one for one in queue().batch(batch.id).runs
              if one.get("kind") == batching.MOVE]
     assert len(moves) == 1 and moves[0]["state"] == state
+
+    fake.route_refusal = None
+    fake.rerun_refusal = None
+    fake.going = lambda: False
+    lander_pass(1263.0)
+    batch = queue().batch(batch.id)
+    assert batch is not None
+    assert len([one for one in batch.runs
+                if one.get("kind") == batching.MOVE_RERUN]) == move_reruns
+    assert not any(one.get("kind") == batching.RERUN for one in batch.runs)
+
+    fake.word = ci.RED
+    lander_pass(1264.0)
+    assert any(one.get("kind") == batching.RERUN
+               and one.get("why") == batching.RED_WHY for one in queue().batch(batch.id).runs)
 
 
 def test_a_failed_unroute_is_retried_before_each_pass_until_it_succeeds(

@@ -644,6 +644,11 @@ class QueueCi:
         A job with no database id cannot be used for the host's job-specific rerun, so
         it is a failed read rather than a partial answer.
         """
+        return self._latest_jobs(place, commit, runs, check_move_fields=False)
+
+    def _latest_jobs(self, place: Path, commit: str, runs: Sequence[str], *,
+                     check_move_fields: bool) -> list[dict]:
+        """`latest_jobs`, with the move's three raw fields checked when requested."""
         found: list[dict] = []
         for run in runs:
             argv, jobs = ci.run_jobs(self.found, str(run), values={"tip": commit},
@@ -652,7 +657,7 @@ class QueueCi:
                 if job.get("databaseId") is None:
                     raise ci.ReadFailed(
                         argv, f"printed a job with no databaseId: {job!r}")
-                if self.found.move is not None:
+                if check_move_fields:
                     _check_move_fields(job, argv)
                 result = {
                     "conclusion": job.get("conclusion"),
@@ -681,11 +686,11 @@ class QueueCi:
         move = self.found.move
         if move is None:
             return MoveCheck()
-        jobs = self.latest_jobs(place, commit, read.runs)
+        jobs = self._latest_jobs(place, commit, read.runs, check_move_fields=True)
         aged: list[MoveJob] = []
         for job in jobs:
             if (str(job.get("status")) != "queued" or job.get("runner")
-                    or move.label not in _labels(job)
+                    or _labels(job) != (move.label,)
                     or not any(ci.matches(pattern, str(job.get("name")))
                                for pattern in move.patterns)):
                 continue
@@ -705,7 +710,7 @@ class QueueCi:
         label_count = sum(
             1 for job in self._active_jobs(place)
             if str(job.get("status")) == "in_progress"
-            and move.label in _labels(job))
+            and _labels(job) == (move.label,))
         if label_count < move.slots:
             return MoveCheck(label_count=label_count, missed=tuple(aged))
         to_free = any(
