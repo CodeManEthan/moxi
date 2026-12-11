@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The opencode model-refresh timing row sets its short limit only for the slow case;
+  the fake can delay a fetch-fail or exit answer, and a row pins that a delayed answer
+  keeps its own reason instead of reading as the slow case.
 - `moxi comms opencode` (`moxi-comms-opencode`) runs on Windows. The OpenCode window is
   a plain child in the wrapper's console, in a job that ends it and all it started if
   the wrapper is killed. Ctrl-C goes to the window, not the wrapper; the console's

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Rounds' Windows and macOS jobs run three legs (`first`, `second`, `rest`): the old
+  first leg's files are split between the first two by hosted-scaled time, so each leg
+  stays well inside its hour on a hosted runner; `rest` still runs every other file.
 - `ci.yml`'s `browser-other` job is named by its package, system and engine alone, so
   a leg's added matrix values stay out of its name. Its ui WebKit leg runs two workers
   and lists its slowest tests; `test_workflows.py` holds both.

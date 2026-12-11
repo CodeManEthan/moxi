@@ -40,6 +40,8 @@ driven by the environment:
     FAKE_OPENCODE_REFRESH  how the refresh fails, as 1.18.34 can: "fetch-fail" (exit 0,
                            the `Failed to fetch models.dev` line on stderr, the list
                            unchanged), "exit" (exit 1) or "slow" (sleeps 30 s)
+    FAKE_OPENCODE_REFRESH_DELAY
+                           seconds to wait before a "fetch-fail" or "exit" answer
 
 and a control route on the server itself, `POST /__fake/<op>` with a JSON body.
 """
@@ -569,6 +571,9 @@ def refresh(argv) -> int:
           password=bool(os.environ.get("OPENCODE_SERVER_PASSWORD")))
     if mode == "slow":
         time.sleep(30)
+    delay = os.environ.get("FAKE_OPENCODE_REFRESH_DELAY", "")
+    if delay and mode in ("fetch-fail", "exit"):
+        time.sleep(float(delay))
     if mode == "exit":
         print("fake opencode: refresh crashed", file=sys.stderr)
         return 1

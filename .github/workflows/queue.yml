@@ -329,7 +329,12 @@ jobs:
         if: matrix.leg == 'first'
         env:
           MOXI_TEST_SUITE_BOUND_S: "3240"
-        run: uv run --locked moxi-dev check --full --package rounds --test-file test_finish.py --test-file test_queue_batch.py --test-file test_queue_main.py --test-file test_ci_refs.py --test-file test_sweep.py --test-file test_queue_stack.py --test-file test_private_files.py --test-file test_stacked_finish.py --test-file test_page_answers.py --test-file test_queue_carry.py --test-file test_check.py --test-file test_finish_actions.py --test-file test_queue_telling.py --test-file test_waits.py
+        run: uv run --locked moxi-dev check --full --package rounds --test-file test_queue_batch.py --test-file test_sweep.py --test-file test_stacked_finish.py --test-file test_queue_carry.py --test-file test_finish_actions.py
+      - name: check rounds' second leg of its test files, its run bounded by what the job's limit leaves
+        if: matrix.leg == 'second'
+        env:
+          MOXI_TEST_SUITE_BOUND_S: "3240"
+        run: uv run --locked moxi-dev check --full --package rounds --test-file test_finish.py --test-file test_queue_main.py --test-file test_ci_refs.py --test-file test_queue_stack.py --test-file test_private_files.py --test-file test_page_answers.py --test-file test_check.py --test-file test_queue_telling.py --test-file test_waits.py
       - name: check the rest of rounds' test files, its run bounded by what the job's limit leaves
         if: matrix.leg == 'rest'
         env:
@@ -379,7 +384,12 @@ jobs:
         if: matrix.leg == 'first'
         env:
           MOXI_TEST_SUITE_BOUND_S: "3240"
-        run: uv run --locked moxi-dev check --full --package rounds --test-file test_finish.py --test-file test_queue_batch.py --test-file test_queue_main.py --test-file test_ci_refs.py --test-file test_sweep.py --test-file test_queue_stack.py --test-file test_private_files.py --test-file test_stacked_finish.py --test-file test_page_answers.py --test-file test_queue_carry.py --test-file test_check.py --test-file test_finish_actions.py --test-file test_queue_telling.py --test-file test_waits.py
+        run: uv run --locked moxi-dev check --full --package rounds --test-file test_queue_batch.py --test-file test_sweep.py --test-file test_stacked_finish.py --test-file test_queue_carry.py --test-file test_finish_actions.py
+      - name: check rounds' second leg of its test files, its run bounded by what the job's limit leaves
+        if: matrix.leg == 'second'
+        env:
+          MOXI_TEST_SUITE_BOUND_S: "3240"
+        run: uv run --locked moxi-dev check --full --package rounds --test-file test_finish.py --test-file test_queue_main.py --test-file test_ci_refs.py --test-file test_queue_stack.py --test-file test_private_files.py --test-file test_page_answers.py --test-file test_check.py --test-file test_queue_telling.py --test-file test_waits.py
       - name: check the rest of rounds' test files, its run bounded by what the job's limit leaves
         if: matrix.leg == 'rest'
         env:
