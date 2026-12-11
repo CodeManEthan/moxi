@@ -149,10 +149,13 @@ working directory, the start and, for a fork, the parent session's id from line 
 Pi's root (`source.pi_root`) is, in this order: sessions' `pi.root` setting;
 `PI_CODING_AGENT_SESSION_DIR` when it is set and not empty; the `sessionDir` key of the
 `settings.json` in Pi's agent folder (`PI_CODING_AGENT_DIR`, else `~/.pi/agent`) when it
-is a non-empty string; else `<agent dir>/sessions`. The variable and `sessionDir` are
-placed as Pi places them: a leading `~` under the home of the environment read (on
-Windows `USERPROFILE`), a `file://` URL as its path and, on Windows, a Git Bash or WSL
-drive path (`/c/...`, `/mnt/c/...`) as `C:\...`. A settings file that is missing, can't be
+is a non-empty string; else `<agent dir>/sessions`. The agent folder, the variable and
+`sessionDir` are read by the core's Pi path reader (`moxi.paths.pi_path`) as Pi reads
+them: a leading `~` under Pi's home (on Windows `USERPROFILE`), a `file://` URL as its
+path and, on Windows, a Git Bash or WSL drive path (`/c/...`, `/mnt/c/...`) as `C:\...`.
+A folder that reader can't place, such as a `file://` URL Pi can't open, is taken as
+given, so the listing finds nothing there, and `moxi sessions root` says it can't be
+placed and what named it. A settings file that is missing, can't be
 read or isn't a JSON object gives no folder, and the rule goes on; one that starts with a
 byte-order mark is read past it, as Pi reads it.
 
@@ -587,9 +590,10 @@ When it is on, turns refuses, before it runs, an agent's call that names a path 
 transcript root: Claude Code's Read, Grep and Glob, and a shell command on Claude Code or
 Codex. Pi's tools are judged too, once turns runs Pi's calls through its guards: `read`,
 `grep`, `find` and `ls` by their `path` (`grep`, `find` and `ls` by the working directory
-when they name none), each path read as Pi reads it (a leading `@` dropped, a `file://`
-URL taken as its path and, on Windows, `/c/...` or `/mnt/c/...` as `C:\...`), and the
-commands of `bash` (read as sh) and `powershell` (read as
+when they name none), each path read as Pi reads it by the core's Pi path reader (a
+leading `@` dropped, a `file://` URL taken as its path and, on Windows, `/c/...` or
+`/mnt/c/...` as `C:\...`), a path that reader can't place refused, and the commands of
+`bash` (read as sh) and `powershell` (read as
 PowerShell). Each harness's tools are told apart by the call's harness, so Claude Code's
 capitalised names on Pi, or Pi's lower-case ones on Claude Code, are not judged. A call a
 script of Pi's codemode tool makes is judged as a call of its own. sessions declares Pi's
