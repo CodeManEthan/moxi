@@ -693,6 +693,10 @@ def test_a_failed_browser_test_keeps_its_trace_where_ui_traces_says(tmp_path, ui
 _INNER_CALL_S = 5
 #: Seconds the inner run may take in all; past it the run is taken to hang.
 _INNER_RUN_S = 90
+#: Seconds an inner run that launches its engine first may take: past Playwright's own
+#: 180 s launch timeout, so an engine whose launch times out skips rather than ending the
+#: subprocess early.
+_INNER_LAUNCH_RUN_S = 210
 
 
 @pytest.mark.browser
@@ -779,10 +783,25 @@ _END_THE_BROWSER = """
 """
 
 
-def _run_inner_for(tmp_path: Path, engine: str, browsers_dir: Path, tests: str) -> str:
+def _inner_skip_reason(stdout: str) -> str | None:
+    """The skip reason of an inner pytest run with -rs that skipped every test, or None
+    when any test ran or the summary names another outcome."""
+    lines = [line.strip() for line in stdout.splitlines() if line.strip()]
+    if not lines:
+        return None
+    summary = lines[-1]
+    if not re.fullmatch(r"[1-9]\d* skipped(?:, \d+ warnings?)? in [\d.]+s(?:\s*\([^)]*\))?",
+                        summary):
+        return None
+    match = re.search(r"^SKIPPED \[\d+\] .+?:\d+: (.+)$", stdout, re.MULTILINE)
+    return match.group(1).strip() if match is not None else summary
+
+
+def _run_inner_for(tmp_path: Path, engine: str, browsers_dir: Path, tests: str, *,
+                   timeout_s: float = _INNER_RUN_S) -> str:
     """Run `tests`, after `_END_THE_BROWSER`, in an inner pytest on `engine`, and give
-    its output, asserting the run exited 0; a browser process it listed and left running
-    is killed."""
+    its output, asserting the run exited 0; skip with the inner run's reason when every
+    inner test skipped, and kill any browser process it listed and left running."""
     import psutil
 
     inner = tmp_path / "inner"
@@ -790,11 +809,11 @@ def _run_inner_for(tmp_path: Path, engine: str, browsers_dir: Path, tests: str) 
     (tmp_path / "test_gone.py").write_text(textwrap.dedent(_END_THE_BROWSER)
                                            + textwrap.dedent(tests))
     try:
-        done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-                               "--basetemp", str(inner),
+        done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-rs", "-p",
+                               "no:cacheprovider", "--basetemp", str(inner),
                                "--ui-browser", engine, str(tmp_path)],
                               cwd=tmp_path, capture_output=True, text=True,
-                              timeout=_INNER_RUN_S,
+                              timeout=timeout_s,
                               env={**os.environ, "PLAYWRIGHT_BROWSERS_PATH": str(browsers_dir)})
     finally:
         for found in _stopped(ended):
@@ -803,6 +822,10 @@ def _run_inner_for(tmp_path: Path, engine: str, browsers_dir: Path, tests: str) 
             except psutil.Error:
                 pass
     out = done.stdout + done.stderr
+    if done.returncode == 0 and not ended.exists():
+        reason = _inner_skip_reason(done.stdout)
+        if reason is not None:
+            pytest.skip(reason)
     assert ended.exists() and ended.read_text().split(), \
         f"the inner test ended no browser process:\n{out}"
     # "2 passed, 1 error" (a relaunched browser's teardown raising) exits 1.
@@ -844,6 +867,54 @@ def test_an_inner_run_whose_teardown_errors_fails_the_row(tmp_path, ui_browser):
     assert re.search(r"\b2 passed, 1 error", str(raised.value)), raised.value
 
 
+def test_an_inner_run_that_skips_every_test_skips_the_row_with_its_reason(tmp_path):
+    # When the inner run skips every test (for example, an engine that cannot start on
+    # this machine), `_run_inner_for` skips the outer row with the inner run's reason; a
+    # run that skips only part of its tests still fails.
+    reason = "webkit can't start on this machine: missing library"
+    all_skipped = tmp_path / "all_skipped"
+    all_skipped.mkdir()
+    with pytest.raises(pytest.skip.Exception) as skipped:
+        _run_inner_for(all_skipped, "webkit", tmp_path, f"""
+            import pytest
+
+            @pytest.fixture(scope="session")
+            def engine():
+                pytest.skip({reason!r})
+
+            def test_first(engine):
+                pass
+
+            def test_second(engine):
+                pass
+        """)
+    assert str(skipped.value) == reason
+
+    partial = tmp_path / "partial"
+    partial.mkdir()
+    with pytest.raises(AssertionError, match="the inner test ended no browser process"):
+        _run_inner_for(partial, "webkit", tmp_path, """
+            import pytest
+
+            def test_first():
+                pass
+
+            def test_second():
+                pytest.skip("only this one")
+        """)
+
+    long_out = (
+        "ss [100%]\n"
+        "=========================== short test summary info ============================\n"
+        "SKIPPED [1] test_gone.py:21: webkit can't start on this machine: "
+        "BrowserType.launch: Timeout 180000ms exceeded\n"
+        "2 skipped, 1 warning in 180.42s (0:03:00)\n"
+    )
+    assert _inner_skip_reason(long_out) == (
+        "webkit can't start on this machine: BrowserType.launch: Timeout 180000ms exceeded")
+    assert _INNER_LAUNCH_RUN_S > 180
+
+
 @pytest.mark.browser
 def test_a_browser_and_its_playwright_that_have_gone_are_launched_again(tmp_path, request):
     # The first inner test ends the browser and its driver after a successful call; the
@@ -866,7 +937,7 @@ def test_a_browser_and_its_playwright_that_have_gone_are_launched_again(tmp_path
             page = ui_browser.new_page()
             assert page.evaluate("1 + 1") == 2
             page.close()
-    """)
+    """, timeout_s=_INNER_LAUNCH_RUN_S)
     assert re.search(r"\b2 passed", out), out
     assert "ending its Playwright failed" not in out
     assert "Cannot run the event loop while another loop is running" not in out
