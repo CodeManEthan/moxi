@@ -264,7 +264,9 @@ class Context:
     identity block names, None without a handoff key; `role_found` is False when the
     `agent` role was asked for and did not resolve. `user_settings` are the settings the
     launch's own `--settings` gives, read when the launcher needs to merge its own
-    per-run settings into that layer. `compaction_enabled` is the launcher's setting;
+    per-run settings into that layer. `plain_trust` records how a plain harness slot
+    launch settled its folder trust, and `trusted_workspaces` are the directory forms its
+    inline settings object carries. `compaction_enabled` is the launcher's setting;
     false makes a composer apply its harness's per-run control. `codex_context_window`
     is the launch model's full window read from Codex's models cache, or None when it
     could not be read. `codex_trust` is how a Codex launch settles its
@@ -307,6 +309,8 @@ class Context:
     role_found: bool | None = None
     additions: Additions | None = None
     user_settings: Mapping[str, object] | None = None
+    plain_trust: Trust | None = None
+    trusted_workspaces: tuple[str, ...] = ()
     compaction_enabled: bool = True
     codex_context_window: int | None = None
     codex_trust: Trust | None = None
@@ -356,8 +360,7 @@ class PromptFile:
 
 @dataclass(frozen=True)
 class SettingsFile:
-    """The settings file a Claude launch passes with `--settings`: where it goes and what it
-    holds."""
+    """A per-run settings file a launch passes: where it goes and what it holds."""
 
     path: str
     text: str
@@ -375,7 +378,7 @@ class Composition:
     launch log keeps for the sender. `values` are the launch's values as the launch
     records them (`values_json`): the resolved values with the `mode` and the rows
     `not_applied`. `prompt_file` is Claude's system prompt file, and `settings_file` the
-    per-run settings file a Claude launch passes, each written before the start;
+    per-run settings file a launch passes, each written before the start;
     `brief_file` the run file a plain launch's first turn goes in, when its mode takes it
     in a file, also written before the start. `unset_env` names the variables taken out of
     the child's environment after the scrub (the catalog's `env_remove`). `warnings` are

@@ -156,8 +156,11 @@ AGY_ROWS = ["Accessing workspace:", "/work/project",
             "Do you trust the contents of this project?",
             "Antigravity CLI requires permission to read, edit, and execute files here.",
             "> Yes, I trust this folder", "  No, exit"]
-AGY_HINT = ("agy's folder-trust screen is waiting in the slot: attach to the slot and "
-            "answer it, or end the launch with moxi launcher exit-session")
+AGY_HINT = ("agy's folder-trust screen showed although the launch trusted this folder "
+            "for agy, so the installed agy did not take the launcher's --settings word: "
+            "run moxi doctor to check catalog.antigravity against agy --help, then "
+            "attach to the slot and answer it, or end the launch with moxi launcher "
+            "exit-session")
 
 
 def test_agy_trust_screen_fails_a_fresh_launch_without_pressing_anything(work, rig,
