@@ -897,7 +897,7 @@ HELD_LOG = """(() => {
 HELD_RECORDS = "() => JSON.parse(sessionStorage.getItem('moxi-test-held') || '[]')"
 #: The document's own loads, which a held shell may start: its styles, `client.js`, the
 #: worker's script and the browser's icons.
-DOCUMENT_OWN = re.compile(r"\.css$|^/m/ui/client\.js$|^/sw\.js$|^/favicon\.ico$|^/icon-\d+\.png$|^/manifest\.json$")
+DOCUMENT_OWN = re.compile(r"\.css$|^/m/ui/client\.js$|^/sw\.js$|^/favicon\.ico$|^/icon-\d+\.png$|^/manifest\.webmanifest$")
 
 
 def test_a_shell_under_another_gateway_worker_fetches_nothing_until_sw_js_takes_its_tab(
