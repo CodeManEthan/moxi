@@ -262,10 +262,25 @@ def test_a_usage_without_the_queue_stop_gets_no_queue_stamps(monkeypatch):
     assert common.option_stamps(QUEUED, queue_stop="/state/queue/j/1.md") == {}
 
 
+def test_a_relative_state_home_gives_the_queue_an_absolute_hand_off(
+        tmp_path, monkeypatch):
+    stop = pytest.importorskip("moxi_usage.stop", reason="usage is not installed")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MOXI_LAUNCHER_STATE_HOME", "state")
+    path = tick.clear_handoff(SimpleNamespace(job_id="j"), {"n": 1})
+    stamps = common.option_stamps(QUEUED, queue_stop=str(path))
+    assert path == tmp_path / "state" / "launcher" / "queue" / "j" / "1.md"
+    assert path.is_absolute() and path.parent.is_dir()
+    assert stop.handoff_roots(stamps) == (str(path.parent),)
+
+
 def test_the_slice_words_ask_for_the_whole_slice_or_nothing():
     words = tick.CONTEXT_HANDOFF
     assert "the current unit is the whole slice" in words
     assert "if the slice cannot be finished before the 1.5x stop, commit nothing" in words
+    assert "Commit once means once in this run" in words
+    assert "make a new commit on top of it" in words
+    assert "never amend or rebase a commit an earlier run made" in words
     assert "If the job's work is finished, write `state: done` and return." in words
     assert "with work left, write `state: left`" in words
     assert "only for work that remains" in words

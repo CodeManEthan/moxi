@@ -462,8 +462,8 @@ def slow_tar(tmp_path: Path, monkeypatch, before: str) -> None:
 @pytest.mark.skipif(sys.platform == "win32",
                     reason="on Windows the far tar.exe's progress lines come from its I/O")
 @pytest.mark.parametrize(("before", "silence_s"), [
-    ("for n in 1 2 3 4; do echo entry-$n; sleep 1; done", 2),
-    ("echo one-large-entry; sleep 9", 7),
+    ("for n in 1 2 3 4 5 6 7 8 9 10; do echo entry-$n; sleep 1; done", 5),
+    ("echo one-large-entry; sleep 16", 8),
 ], ids=["listing-grows", "one-slow-entry"])
 def test_far_progress_lines_keep_prepare_waiting_past_its_silence(
         tmp_path, monkeypatch, capfd, before, silence_s):

@@ -2,7 +2,56 @@
 
 ## Unreleased
 
+- The tool-list guard reads a Pi `write` or `edit` path through the core's reader,
+  `moxi.paths.pi_path`, in place of its own copy: the same paths are admitted, and a path
+  the reader can't place is refused as before, now also where Pi's home can't be found
+  (no `HOME` and no account home) and, on Windows, a `file://` URL whose host Node
+  rewrites (an IPv6, international or numeric one).
+- Where the system lacks a signal Claude's endpoint ignores (Windows has no `SIGHUP`),
+  `moxi-turns-endpoint` skips it, so on Windows it ends at its start with its `failed`
+  line naming `mod.sock` and exit 2, in place of a traceback the runner never reads.
+- `moxi install turns` places turns' Pi extension in Pi's global extensions folder where
+  `pi` is on PATH: `extensions/moxi-turns` in Pi's agent folder (`PI_CODING_AGENT_DIR`,
+  else `~/.pi/agent`, read as Pi reads it, `moxi.paths.pi_agent_dir`), with `index.ts`
+  and `moxi-turns-pi.json`, so every Pi run on the
+  machine, a hand-typed one too, loads turns' guards. Without Pi the step is skipped with
+  one line. `moxi uninstall turns` takes the two files out, then the folder when it is
+  empty, and `moxi doctor turns` has a `Pi placed extension` row. When a Moxi launch's
+  `-e` copy loads beside the placed one, only one copy registers turns' clear command,
+  so `clear` still runs. Pi joins the
+  hook-results store's harnesses; nothing writes Pi records there yet.
+- `moxi_turns.launch_additions("pi", ...)`: a Pi launch gets `-e` and the package's
+  extension file, `MOXI_TURNS_ENDPOINT` and `MOXI_TURNS_GUARDS_SEEN`, the session
+  commands grant, and the MCP servers modules add in `MOXI_TURNS_PI_MCP` (compact JSON
+  naming each server's URL and its token's variable, never the value). Pi has no
+  permission system, so a module's Pi tool rules are left out with a note and the rest of
+  its contribution goes in. A Pi launch writes nothing.
+- `moxi_turns.mcp_server_names(harness, cwd=, env=)` answers each MCP server name a launch
+  of that harness registers through the launch additions, with the module that adds it.
+- turns' Pi extension registers the servers `MOXI_TURNS_PI_MCP` names with Pi as it loads,
+  as `direct` servers whose tools reach the model like Pi's own, unless a `--tools` list
+  leaves them out (Pi then declares only the tools the list names), each token's
+  header a `${VARIABLE}` reference Pi expands; a server whose variable is missing, whose
+  entry is malformed or whose registration Pi refuses is left out with one notice. A line
+  a guard adds to a `codemode` script's call (the run limit's warning, a judge's allow
+  line) now also reaches the `codemode` call's own result, once, so the model reads it.
+  `mcp_server_names` also answers each module that adds to launches under its own name in
+  any environment, and `MOXI_TURNS_PI_MCP` is a per-launch stamp a launcher scrubs from
+  what it inherits.
 - Pi becomes a harness turns drives, experimental until a real Pi run confirms it.
+- turns' guards cover Pi. `moxi_turns.guards.HARNESSES` lists `pi`, so a guard may name
+  Pi's tools in `calls.pi` (Pi has no ask step, so an ask-step guard naming a Pi pattern
+  is refused). The removal guard covers Pi's `bash` and `powershell` by `command`, with
+  the reason for a harness nobody watches, and the tool-list and run-limit guards cover
+  every Pi call, so each call a `codemode` script makes is judged and counted as its own.
+  `touched_files` reads Pi's `write` and `edit`. `tool_map("pi")` is live: `read` admits
+  `read`, `search` `grep`, `find` and `ls`, `edit` `write` and `edit` inside the starting
+  folder with each path read as Pi reads it, every list `tool_search`, a new `codemode`
+  entry Pi's `codemode` (whose scripts can also make model calls no guard sees), and only
+  a command entry reaches Pi's `bash`. `run_limit_covers("pi")` is true and the run
+  limit marks Pi sessions. `/api/shells` takes `harness=pi` (it answers no shells), and
+  the page names Pi among the sessions started by hand that don't show.
+- Pi becomes a harness turns drives.
   `moxi-turns-endpoint --harness pi` (with `--headless` for a session nobody attends)
   runs Pi's endpoint half, which speaks the Claude runner's leg (version 6, unchanged)
   to a Pi extension: submits tied at the run's start by their delivery, steers, held
@@ -16,8 +65,7 @@
   `pi -p`, has the origin `composer`, so it counts as yours, as on Claude Code and Codex.
   Where Python has no Unix socket server (Windows), Pi's endpoint refuses at its start,
   naming the socket it could not listen on, and Pi runs on without turns.
-- turns ships its Pi extension, `pi-extension/moxi-turns.ts`, experimental until a real
-  Pi run confirms it: one TypeScript file Pi loads with no build step, which spawns the
+- turns ships its Pi extension, `pi-extension/moxi-turns.ts`: one TypeScript file Pi loads with no build step, which spawns the
   endpoint (`MOXI_TURNS_ENDPOINT`, else `moxi-turns-pi.json` beside it) and runs every
   part of the leg from inside Pi, one endpoint per process. It places the prompt's hold
   after Pi wrote the session's file and sends the child's report as the first steer,

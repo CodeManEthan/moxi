@@ -40,7 +40,7 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    entry and runs on its own lane, up to `queue.commands_max`; past it the job waits
    `commands-full`. An agent job follows the rotation walk. Every job is held, before the
    walk, by `after <id>`, `after-failed <id>`, `after-unknown <id>`,
-   `folder-busy <id>`, `person-only <h>`, `harness-not-in-rotation <h>...` (only when no
+   `folder-busy <id>`, `harness-not-in-rotation <h>...` (only when no
    harness of its list has an entry in rotation) and `no-entry-accepts <work>`. Otherwise
    the walk: a list's harnesses in its order, each harness's entries in rotation order
    (every entry, for `any`); a harness with no entry is skipped with its
@@ -83,7 +83,7 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
 8. tells a job that has waited without an entry past `queue.stall_notice_minutes`, once
    per cause (the set of its reasons' codes and entries, never usage's words), when what
    holds it is room or an entry: the walk's reasons, or a hold no entry can lift
-   (`person-only`, `harness-not-in-rotation`). A job held by hand, behind its `after`
+   (`harness-not-in-rotation`). A job held by hand, behind its `after`
    chain or by a busy folder is not told a stall, nor is a base job. A job waiting
    `no-entry-accepts`, whatever else holds it, is told instead once it has waited on it
    `NO_ENTRY_FIRST_MINUTES`, then again every `NO_ENTRY_EVERY_MINUTES` while it still
@@ -328,10 +328,13 @@ def claude_stable_prefix_supported(
 CONTEXT_HANDOFF = (
     "When the 1x context notice arrives, finish the current unit and commit it. For a job "
     "that runs a build slice, the current unit is the whole slice: if the slice cannot be "
-    "finished before the 1.5x stop, commit nothing. If the job's work is finished, write "
-    "`state: done` and return. If the 1.5x stop ends the run with work left, write "
-    "`state: left` to this run's hand-off with done, left, and where, then return. The "
-    "queue starts a fresh run only for work that remains."
+    "finished before the 1.5x stop, commit nothing. Commit once means once in this run: "
+    "when an earlier run of this job has already committed, make a new commit on top of "
+    "it, and never amend or rebase a commit an earlier run made, since the queue fails a "
+    "job whose history was rewritten. If the job's work is finished, write `state: done` "
+    "and return. If the 1.5x stop ends the run with work left, write `state: left` to this "
+    "run's hand-off with done, left, and where, then return. The queue starts a fresh run "
+    "only for work that remains."
 )
 #: The marks a marked queue run is given: the notice at 1x of its own restart point and
 #: the queue stop at 1.5x. No preset or row shifts them.
@@ -352,7 +355,7 @@ HEADS_UP_MAX = 200
 ENDED_WITHOUT_POST = ("refused", "error", "unknown", "unsent")
 
 #: The reasons that hold a job before the walk, by their code.
-HOLDS = ("held", "after", "after-failed", "after-unknown", "folder-busy", "person-only",
+HOLDS = ("held", "after", "after-failed", "after-unknown", "folder-busy",
          "harness-not-in-rotation", "no-entry-accepts")
 #: The hold of a job no entry in rotation takes: told by its own clock, not as a stall.
 NO_ENTRY = "no-entry-accepts"
@@ -964,9 +967,6 @@ class _Tick:
         if job.is_command:
             return out
         harnesses = job.harnesses
-        for name in harnesses or ():
-            if rotation.person_only(name):
-                out.append(f"person-only {name}")
         usable = self._usable()
         if harnesses and not any(e.harness in harnesses for e in usable):
             out.append("harness-not-in-rotation " + " ".join(harnesses))
@@ -2452,7 +2452,7 @@ def _context_handoffs(runs: Sequence[Mapping[str, Any]]) -> int:
 def handoff_path(job: queue_store.Job, run: Mapping[str, Any],
                  env: Mapping[str, str] | None = None) -> Path:
     """A run's own hand-off file: `queue/<job id>/<run n>.md` beside the launch log."""
-    return state_dir(env) / "queue" / job.job_id / f"{run.get('n') or 1}.md"
+    return (state_dir(env) / "queue" / job.job_id / f"{run.get('n') or 1}.md").absolute()
 
 
 def clear_handoff(job: queue_store.Job, run: Mapping[str, Any]) -> Path:

@@ -4,17 +4,18 @@ from __future__ import annotations
 
 import io
 import json
+import os
 from pathlib import Path
 
 import pytest
 from moxi_dev.testing import toml_string
 
 from conftest import write_config
-from moxi_sessions import find, pi, readguard
+from moxi_sessions import find, pi, readguard, source
 from moxi_sessions.find import Listed
 from moxi_sessions.shape import (Malformed, Marker, Message, Other, Request, ToolCall,
                                  ToolResult, UNKNOWN)
-from moxi_sessions.source import Header, Source, pi_header, pi_root
+from moxi_sessions.source import Header, Source, pi_header, pi_root, pi_session_dir
 from moxi_sessions.testing import PiSession, fork, pi_usage, research_pair
 from moxi_sessions.testing.pi import FORK_OWN_COST, PARENT_COST, START
 
@@ -484,8 +485,9 @@ def pi_settings(agent_dir: Path, text: str) -> None:
 
 
 def os_rules(monkeypatch, *, windows: bool) -> None:
-    """Pi's root found by Windows' rules, or by Linux's, on every system: the core's agent
-    folder and sessions' own placing of a named folder."""
+    """Pi's root found by Windows' rules, or by Linux's, on every system: the core places
+    every folder by the rule given; the platform patch only picks `root_origin`'s default
+    text and Grok's home."""
     monkeypatch.setattr("moxi.paths._WINDOWS", windows)
     monkeypatch.setattr("moxi_sessions.source.sys.platform", "win32" if windows else "linux")
 
@@ -511,6 +513,7 @@ def test_the_variable_wins_over_pis_settings_and_an_empty_one_reads_as_unset(
     assert pi_root({**env, "PI_CODING_AGENT_SESSION_DIR": ""}) == tmp_path / "from-settings"
     assert pi_root({**env, "PI_CODING_AGENT_SESSION_DIR": "~/pi-sessions"}) == \
         Path("/home/you/pi-sessions")
+    # A bare `~` is Pi's home itself, as the core's reader gives it.
     assert pi_root({**env, "PI_CODING_AGENT_SESSION_DIR": "~"}) == Path("/home/you")
 
 
@@ -524,6 +527,18 @@ def test_a_session_dir_in_pis_settings_wins_over_the_default(monkeypatch, tmp_pa
     assert pi_root(env) == Path("/home/you/kept")
     pi_settings(agent, json.dumps({"sessionDir": "relative/kept"}))
     assert pi_root(env) == Path("relative/kept")
+
+
+def test_pi_looks_for_an_id_in_its_session_dir_else_under_the_work_dirs_name(
+        monkeypatch, tmp_path):
+    os_rules(monkeypatch, windows=False)
+    agent = tmp_path / "agent"
+    env = {"HOME": "/home/you", "PI_CODING_AGENT_DIR": str(agent)}
+    assert pi_session_dir("/work/site", env) == agent / "sessions" / "--work-site--"
+    pi_settings(agent, json.dumps({"sessionDir": str(tmp_path / "from-settings")}))
+    assert pi_session_dir("/work/site", env) == tmp_path / "from-settings"
+    named = {**env, "PI_CODING_AGENT_SESSION_DIR": str(tmp_path / "from-env")}
+    assert pi_session_dir("/work/site", named) == tmp_path / "from-env"
 
 
 @pytest.mark.parametrize("text", [
@@ -578,7 +593,9 @@ def test_the_root_on_windows(monkeypatch, tmp_path):
     os_rules(monkeypatch, windows=True)
     profile = r"C:\Users\you"
     env = {"HOME": "/home/wrong", "USERPROFILE": profile}
-    assert pi_root(env) == Path(profile + "/.pi/agent") / "sessions"
+    # The core's reader joins the default `~/.pi/agent` under the profile as Node does on
+    # Windows, with backslashes (sessions' own placing kept the `/`s as written).
+    assert pi_root(env) == Path(profile + "\\.pi\\agent") / "sessions"
     assert pi_root({**env, "PI_CODING_AGENT_SESSION_DIR": "~\\pi"}) == \
         Path(r"C:\Users\you\pi")
     for given in (r"D:\pi\sessions", r"\\server\share\pi"):
@@ -607,7 +624,6 @@ def test_a_settings_file_with_a_byte_order_mark_is_read_as_pi_reads_it(monkeypat
     ("file:///srv/pi", "/srv/pi"), ("file://localhost/srv/pi", "/srv/pi"),
     ("file:///srv/a%20b", "/srv/a b"),
     ("/c/pi", "/c/pi"),  # a drive path only on Windows
-    ("file://elsewhere/srv/pi", "file://elsewhere/srv/pi"),  # Pi refuses: as given
 ])
 def test_a_url_in_the_variable_or_pis_settings_is_placed_as_pi_does(monkeypatch, tmp_path,
                                                                      given, placed):
@@ -633,6 +649,67 @@ def test_a_shell_drive_path_or_url_is_placed_as_pi_does_on_windows(monkeypatch, 
     assert pi_root({**env, "PI_CODING_AGENT_SESSION_DIR": given}) == Path(placed)
     pi_settings(agent, json.dumps({"sessionDir": given}))
     assert pi_root(env) == Path(placed)
+
+
+def test_the_root_under_a_file_url_agent_dir_is_the_dir_it_names(monkeypatch, tmp_path):
+    # The URL is this system's own (file:///C:/... on Windows), so it is read by this
+    # system's rule: under the other rule it names another folder.
+    os_rules(monkeypatch, windows=os.name == "nt")
+    agent = tmp_path / "agent"
+    env = {"HOME": str(tmp_path), "USERPROFILE": str(tmp_path),
+           "PI_CODING_AGENT_DIR": agent.as_uri()}
+    assert pi_root(env) == agent / "sessions"
+    # Pi's settings are read in the folder the URL names.
+    pi_settings(agent, json.dumps({"sessionDir": str(tmp_path / "from-settings")}))
+    assert pi_root(env) == tmp_path / "from-settings"
+
+
+@pytest.mark.parametrize("given, placed", [
+    ("/c/Users/you/agent", r"C:\Users\you\agent"),
+    ("/mnt/d/pi/agent", r"D:\pi\agent"),
+    ("file:///C:/Users/you/agent", r"C:\Users\you\agent"),
+])
+def test_the_root_under_a_drive_form_agent_dir_on_windows(monkeypatch, given, placed):
+    os_rules(monkeypatch, windows=True)
+    env = {"USERPROFILE": r"C:\Users\you", "PI_CODING_AGENT_DIR": given}
+    assert pi_root(env) == Path(placed) / "sessions"
+    assert pi_session_dir("C:\\work", env) == \
+        Path(placed) / "sessions" / pi.cwd_dir_name("C:\\work")
+
+
+@pytest.mark.parametrize("variable", ["PI_CODING_AGENT_SESSION_DIR", "sessionDir",
+                                      "PI_CODING_AGENT_DIR"])
+def test_a_dir_the_core_reader_can_t_place_is_said_and_taken_as_given(
+        own_config, monkeypatch, tmp_path, variable):
+    # The core's reader raises for a URL Pi refuses; sessions' own placing took it as
+    # given and said nothing. pi_root still takes it as given, so the listing goes on
+    # and finds nothing there, and the root's origin says it can't be placed.
+    os_rules(monkeypatch, windows=False)
+    agent = tmp_path / "agent"
+    monkeypatch.delenv("PI_CODING_AGENT_SESSION_DIR", raising=False)
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(agent))
+    given = "file://elsewhere/srv/pi"
+    if variable == "sessionDir":
+        pi_settings(agent, json.dumps({"sessionDir": given}))
+        expected, named = Path(given), f"sessionDir in {agent / 'settings.json'}"
+    elif variable == "PI_CODING_AGENT_DIR":
+        monkeypatch.setenv("PI_CODING_AGENT_DIR", given)
+        expected, named = Path(given) / "sessions", "PI_CODING_AGENT_DIR"
+    else:
+        monkeypatch.setenv("PI_CODING_AGENT_SESSION_DIR", given)
+        expected, named = Path(given), "PI_CODING_AGENT_SESSION_DIR"
+    assert pi_root() == expected
+    assert pi_session_dir("/work/site") in (expected, expected / "--work-site--")
+    origin = source.root_origin(pi.PI)
+    assert origin.path == expected
+    assert origin.detail.startswith(named)
+    assert "can't be placed" in origin.detail and "file://elsewhere/srv/pi" in origin.detail
+    assert f"so {named} is read as given" in origin.detail
+
+
+# The file URL table this file held for sessions' own copy of Pi's path reader moved to the
+# core's tests (`moxi.paths.pi_path`), which hold every row it had; sessions reads Pi's
+# paths through the core's reader now.
 
 
 def test_the_readers_names_hold_no_root_helper():

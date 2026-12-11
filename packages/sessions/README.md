@@ -1,7 +1,7 @@
 # moxi-sessions
 
-Moxi's sessions module reads the records Claude Code, Codex, OpenCode and Grok Build keep
-of their own sessions, and turns each into one set of record kinds with one set of field
+Moxi's sessions module reads the records Claude Code, Codex, OpenCode, Grok Build and Pi
+keep of their own sessions, and turns each into one set of record kinds with one set of field
 names. It never changes a harness record. It keeps one bounded state file: an ended Claude Code
 shell's output tail, copied because Claude Code can clean that temporary output file before
 its transcript. It leaves what a record or a miss means to the caller.
@@ -18,7 +18,10 @@ It starts from one root per harness:
   on Windows), where each session folder has `updates.jsonl` and may have
   `summary.json`. The default was observed on Linux; the macOS and Windows locations
   follow Grok Build's own documentation. Grok's per-profile daemon stores under
-  `<grok home>/daemon/run/<profile>` are not read.
+  `<grok home>/daemon/run/<profile>` are not read;
+- Pi's sessions root, by default `~/.pi/agent/sessions`, where each session is one JSONL
+  file (see Pi under [The records](#the-records) for how the root is chosen and the two
+  layouts under it).
 
 For Claude Code and Codex it reads an ordered list of roots per harness (`roots()`), each
 with its kind (`held_in`). Claude starts with the reading process's account, then the
@@ -134,18 +137,25 @@ stands where the fork's own entries begin, none on a read resumed past the copy.
 1 and 2 are read as Pi migrates them; a newer version is unreadable. This is the reader
 module `moxi_sessions.pi`, which reads a file it is handed in either layout, with the test
 kit's `PiSession`, `fork`, `pi_usage` and `research_pair`. It is on the api as
-`moxi_sessions.api.pi`, which reads a file it is handed; no listing or command of sessions
-reads Pi's files yet. A Pi file's header (`source.pi_header`) holds the session id, the
+`moxi_sessions.api.pi`, which reads a file it is handed. The listing reads both layouts
+alike under the one root: a session file in a `--<cwd>--` folder and one kept flat in the
+root; a file whose name isn't a Pi session file's is not listed. `find`, `list`, `read`
+and `root` take Pi, and so do the doctor, the page and the connector. A read of a fork
+shows where it began, `Forked from <parent session id>`, and the row's `parent` names the
+parent session. A Pi file's header (`source.pi_header`) holds the session id, the
 working directory, the start and, for a fork, the parent session's id from line 1; its
 `version` is unknown, since line 1 writes the format's version, not Pi's.
 
 Pi's root (`source.pi_root`) is, in this order: sessions' `pi.root` setting;
 `PI_CODING_AGENT_SESSION_DIR` when it is set and not empty; the `sessionDir` key of the
 `settings.json` in Pi's agent folder (`PI_CODING_AGENT_DIR`, else `~/.pi/agent`) when it
-is a non-empty string; else `<agent dir>/sessions`. The variable and `sessionDir` are
-placed as Pi places them: a leading `~` under the home of the environment read (on
-Windows `USERPROFILE`), a `file://` URL as its path and, on Windows, a Git Bash or WSL
-drive path (`/c/...`, `/mnt/c/...`) as `C:\...`. A settings file that is missing, can't be
+is a non-empty string; else `<agent dir>/sessions`. The agent folder, the variable and
+`sessionDir` are read by the core's Pi path reader (`moxi.paths.pi_path`) as Pi reads
+them: a leading `~` under Pi's home (on Windows `USERPROFILE`), a `file://` URL as its
+path and, on Windows, a Git Bash or WSL drive path (`/c/...`, `/mnt/c/...`) as `C:\...`.
+A folder that reader can't place, such as a `file://` URL Pi can't open, is taken as
+given, so the listing finds nothing there, and `moxi sessions root` says it can't be
+placed and what named it. A settings file that is missing, can't be
 read or isn't a JSON object gives no folder, and the rule goes on; one that starts with a
 byte-order mark is read past it, as Pi reads it.
 
@@ -158,7 +168,7 @@ byte-order mark is read past it, as Pi reads it.
 - The root is one folder. After a session folder is set, the files Pi wrote before in the
   other layout (under `<agent dir>/sessions/--<cwd>--/`) stay where they were, and are
   found only through `pi.root` or by path. Pi itself lists only the one folder too.
-- `pi.root` is a setting nothing lists from yet: no listing of sessions reads Pi's root.
+- `pi.root`, when set, is the root the listing reads.
 
 Nothing is dropped without its fact represented: a line sessions cannot map still comes
 back as `malformed` or `other`. A paginated Codex history's completed `HookPrompt` item
@@ -460,8 +470,7 @@ same session. Empty keeps the one-account default. For example:
 
     moxi config set sessions claude.account_dirs '["~/.claude", "~/.claude-work"]'
 
-`pi.root` names Pi's sessions root (see Pi under "The records"); nothing lists from it
-yet.
+`pi.root` names Pi's sessions root (see Pi under "The records").
 
 `moxi config sessions` shows all five settings.
 
@@ -581,9 +590,10 @@ When it is on, turns refuses, before it runs, an agent's call that names a path 
 transcript root: Claude Code's Read, Grep and Glob, and a shell command on Claude Code or
 Codex. Pi's tools are judged too, once turns runs Pi's calls through its guards: `read`,
 `grep`, `find` and `ls` by their `path` (`grep`, `find` and `ls` by the working directory
-when they name none), each path read as Pi reads it (a leading `@` dropped, a `file://`
-URL taken as its path and, on Windows, `/c/...` or `/mnt/c/...` as `C:\...`), and the
-commands of `bash` (read as sh) and `powershell` (read as
+when they name none), each path read as Pi reads it by the core's Pi path reader (a
+leading `@` dropped, a `file://` URL taken as its path and, on Windows, `/c/...` or
+`/mnt/c/...` as `C:\...`), a path that reader can't place refused, and the commands of
+`bash` (read as sh) and `powershell` (read as
 PowerShell). Each harness's tools are told apart by the call's harness, so Claude Code's
 capitalised names on Pi, or Pi's lower-case ones on Claude Code, are not judged. A call a
 script of Pi's codemode tool makes is judged as a call of its own. sessions declares Pi's
@@ -758,7 +768,9 @@ each with its time and cut at 600 characters; up to eight of its subagents, the 
 changed last, each with what it was asked, its type, when it ran and the newest thing it
 said; the `Session` line (the harness, the model, from the start to the last change); the
 `Cache` line, with cache's or launcher's fact (above); and `Resume`, the harness's own command for picking the session up again, with the folder to
-run it in where the harness needs one, and `Copy`, which puts the command on the
+run it in where the harness needs one (Pi's is `pi --session <id>`, run in the session's
+folder; a Pi session filed outside the folder Pi looks in for an id, such as one found only
+under `pi.root`, is given by its file, `pi --session <file>`), and `Copy`, which puts the command on the
 clipboard. A folder under your home folder is written with `~`, here and in the Folder
 menu; any other folder is written whole. A piece the record does not give is not drawn. Under them,
 where launcher can resume the session, `Resume` opens Home's box on it (`/m/ui/box/resume/<session
@@ -1128,7 +1140,8 @@ or one of its chat sets can't run, every tool refuses `redaction-off` and the
 `sessions redaction` row of `moxi doctor connector` says why.
 
 **`list_sessions`** lists recent sessions, newest change first. Inputs: `harness`
-(`claude`, `codex` or `opencode`), `since` (an age such as `7d` or `12h`, or an ISO 8601
+(`claude`, `codex`, `opencode`, `muse`, `grok`, `antigravity` or `pi`), `since` (an age
+such as `7d` or `12h`, or an ISO 8601
 time) and `limit` (1 to 30, default 10). Each row gives `session`, `harness`, `kind`
 (`main`, or `program` for one a program started), `started` and `changed` in UTC, `name`
 and `folder`. `folder` is the last part of the session's folder only, never its full
@@ -1156,6 +1169,12 @@ records, since only a record says who wrote a message (`writer`, under Interface
 - A tool call is its one-line summary, redacted before its cut. A call whose input names
   a secret path shows as its tool and that path only: `cat ~/.env` shows `Bash(.env)`.
 - A tool result is its size and whether it failed. No tool output shows.
+- A Pi bash execution (a command run with Pi's `!`, with its output) is one line of kind
+  `command output` and its size: neither the command nor its output shows.
+- A file's body that `pi @file` puts in the person's message is one line of kind `file`
+  and its size for each file, and a skill's body that `/skill:` puts there is one line
+  of kind `skill` and its size. Only what the person typed after them shows, as their
+  text.
 
 The header gives `session`, `harness`, `kind`, `title` and `folder` (its last part), and
 `earlier` and `later` say whether turns were left out on either side. A whole answer,

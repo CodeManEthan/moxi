@@ -2,10 +2,10 @@
 
 turns reads `GUARDS` from the `moxi.turns.guards` entry `rounds`, so the guard's id is
 `rounds.watched-paths`. It covers the file-writing tools (Claude Code's Write and Edit,
-Codex's apply_patch, OpenCode's write and edit), the main loop's and every subagent's,
-and runs only when turned on: by rounds' switch `watched_paths_guard.enabled`, which the
-install asks about, or by naming `rounds.watched-paths` on turns' `guards.run`. A
-project's `watched_paths` say what it matches once it runs, never whether it runs. It
+Codex's apply_patch, OpenCode's and Pi's write and edit), the main loop's and every
+subagent's, and runs only when turned on: by rounds' switch `watched_paths_guard.enabled`,
+which the install asks about, or by naming `rounds.watched-paths` on turns' `guards.run`.
+A project's `watched_paths` say what it matches once it runs, never whether it runs. It
 adds a line and never refuses; a break lets the call run, as the judge itself does on
 any error.
 

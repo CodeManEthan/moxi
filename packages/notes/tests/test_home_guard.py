@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import importlib
 import io
+import logging
+import os
 
 import moxi.config
 import pytest
@@ -142,6 +144,49 @@ def test_patch_hunks_outside_the_root_are_ignored_and_relative_paths_join_cwd():
     removed_only = (f"*** Begin Patch\n*** Update File: a.md\n@@\n-{HOME}/x\n+~/x\n"
                     "*** End Patch\n")
     assert patch(removed_only, cwd=str(root())) is None
+
+
+# -- Pi ------------------------------------------------------------------------------------
+
+def pi(tool: str, path: str, text: str, *, cwd=None, env=None) -> object:
+    tool_input = ({"path": path, "content": text} if tool == "write"
+                  else {"path": path, "edits": [{"oldText": "old", "newText": text}]})
+    call = ToolCall(harness="pi", session_id="s1", agent_id=None, tool=tool,
+                    input=tool_input, cwd=cwd or str(home()), env=env or {"HOME": HOME})
+    return homeguard.judge(call)
+
+
+def test_pi_write_and_edit_under_the_root_get_the_line_and_nothing_else():
+    note = str(root() / "a.md")
+    assert pi("write", note, f"see {HOME}/x\n") == LINE
+    assert pi("edit", note, f"see {HOME}/x\n") == LINE
+    assert pi("write", "sub/a.md", f"ask {LOGIN} about it\n", cwd=str(root())) == LINE
+    assert pi("write", str(home() / "elsewhere.md"), f"see {HOME}/x\n") is None
+    assert pi("edit", note, "see ~/x\n") is None
+    assert pi("read", note, f"see {HOME}/x\n") is None
+
+
+def test_a_pi_path_is_read_as_pi_reads_it():
+    assert pi("write", "@" + str(root() / "a.md"), f"see {HOME}/x\n") == LINE
+    assert pi("edit", (root() / "a.md").as_uri(), f"see {HOME}/x\n") == LINE
+    own_home = str(home())
+    env = {"HOME": own_home, "USERPROFILE": own_home}
+    spelled = f"see {os.path.join(own_home, 'x')}\n"
+    assert pi("write", "~/notes/a.md", spelled, env=env) == LINE
+    assert pi("write", "~/elsewhere.md", spelled, env=env) is None
+
+
+def test_a_pi_path_the_reader_cannot_place_is_outside_and_said_in_a_debug_line(caplog):
+    caplog.set_level(logging.DEBUG, logger="moxi.notes")
+    assert pi("write", "file:///notes/%zz", f"see {HOME}/x\n", cwd=str(root())) is None
+    said = [r for r in caplog.records if r.name == "moxi.notes"]
+    assert [r.levelno for r in said] == [logging.DEBUG]
+    assert "file:///notes/%zz" in said[0].getMessage()
+
+
+def test_the_guard_covers_pi_write_and_edit():
+    (guard,) = GUARDS
+    assert guard.calls["pi"] == ("write", "edit")
 
 
 # -- the guard as turns loads it ------------------------------------------------------------

@@ -1,9 +1,10 @@
 """turns' Pi extension, run under Node in a stub of Pi's extension API (`fake_pi`): the
 prompt's hold placed after Pi wrote the session's file, held steers, the submit's tie,
-one endpoint per process, the guards and their removal stand-in, the Stop, compaction,
-the commands, and the copies of the Python constants it keeps. Most cases talk to a fake
-endpoint on the leg's own server; one runs turns' own Pi endpoint end to end. Those skip
-where this Python can't serve the leg (Windows); the copies, the cases with no endpoint
+one endpoint per process, the guards and their removal stand-in, the lines carried from
+nested results, the Stop, compaction, the commands, a launch's MCP servers, and the
+copies of the Python constants it keeps. Most cases talk to a fake endpoint on the leg's
+own server; one runs turns' own Pi endpoint end to end. Those skip where this Python
+can't serve the leg (Windows); the copies, the MCP servers, the cases with no endpoint
 or one refused at its first line, and turns' own endpoint failing at its start run on
 every system."""
 
@@ -17,6 +18,7 @@ import pytest
 import fake_pi
 from moxi_turns import claude_leg as leg
 from moxi_turns import pi_endpoint
+from moxi_turns.additions import PI_MCP_ENV
 from moxi_turns.guards import REMOVAL_MATCH, seen
 
 NODE, WHY = fake_pi.node_argv()
@@ -75,6 +77,7 @@ def test_its_leg_and_settings_file_are_the_endpoints():
     assert int(_const("LEG")) == leg.LEG
     assert json.loads(_const("SETTINGS_FILE").replace("'", '"')) == pi_endpoint.SETTINGS_FILE
     assert json.loads(_const("CUSTOM_TYPE").replace("'", '"')) == "moxi-turns"
+    assert json.loads(_const("PI_MCP_ENV").replace("'", '"')) == PI_MCP_ENV
 
 
 def test_it_never_returns_a_system_prompt_or_registers_a_context_handler():
@@ -355,6 +358,106 @@ def test_guards_judge_every_call_a_nested_one_included_and_after_tool_skips_nest
     assert usage and usage[0]["usage"]["context"]["tokens"] == 1200
 
 
+# -- lines on nested results -------------------------------------------------------------
+
+#: A judge on every bash call, whose allow lines go after the call's result.
+LINES_JUDGE = {**JUDGE, "id": "t.lines", "match": None}
+#: A data-only guard that refuses every write.
+NO_WRITES = {"id": "t.nowrite", "calls": ["write"], "who": "any", "match": None,
+             "match_flags": "", "judge": False, "deny": "no writes here",
+             "on_error": "allow", "deadline_ms": 300, "step": "call"}
+#: The fake endpoint's plan for them: the judge's answers in the order its calls come.
+LINES_PLAN = {"hello": {"guards": [LINES_JUDGE, NO_WRITES], "floors": {"row.a": 0}},
+              "answers": {"/ask/guard": [{"lines": ["line A"]}, {"lines": ["line B"]},
+                                         {"lines": ["line A"]}],
+                          "/ask/after-tool": {"context": "after text"}}}
+#: A run that returns each tool result's text by its call's id.
+RESULTS_BY_ID = """
+    await pi.start('startup')
+    await pi.prompt('go')
+    await pi.idle()
+    await pi.quit()
+    return Object.fromEntries(pi.entries.filter(e => e.message.role === 'toolResult')
+      .map(e => [e.message.toolCallId, e.message.content.map(b => b.text)]))
+"""
+
+
+def test_a_nested_results_lines_reach_the_root_calls_result_once_at_every_depth(
+        tmp_path, turns_env):
+    r = run(tmp_path, """
+        pi.model = [{ tools: [
+            { name: 'codemode', input: { code: 'x' }, nested: [
+                { name: 'bash', n: 1, input: { command: 'ls' } },
+                { name: 'codemode', n: 2, input: { code: 'y' }, nested: [
+                    { name: 'bash', n: 1, input: { command: 'ls' } }] },
+                { name: 'bash', n: 3, input: { command: 'ls' } },
+                { name: 'write', n: 4, input: { path: 'a.txt', content: 'x' } }] },
+            { name: 'read', input: { path: 'a.txt' } },
+          ] }, { text: 'done' }]
+    """ + RESULTS_BY_ID, plan=LINES_PLAN)
+    got = r["result"]
+    root = "call-1-codemode"
+    # The script's own calls keep their lines; a refused one's reason is its error.
+    assert got[f"{root}/1"] == ["ran bash", "line A"]
+    assert got[f"{root}/2/1"] == ["ran bash", "line B"]
+    assert got[f"{root}/2"] == ["ran codemode"]
+    assert got[f"{root}/3"] == ["ran bash", "line A"]
+    assert got[f"{root}/4"] == ["blocked: no writes here"]
+    # The model's call gets each line once, after its after-tool answer, and no refusal.
+    assert got[root] == ["ran codemode", "after text", "line A", "line B"]
+    # A call beside it gets none of them.
+    assert got["call-1-read"] == ["ran read", "after text"]
+    assert [b["call"]["tool"] for b in r.asked(leg.PATH_GUARD)] == ["bash"] * 3
+
+
+def test_a_refused_call_leaves_no_entry_behind(tmp_path, turns_env):
+    # Pi gives a refused call no tool_result, so its entries go where it is refused.
+    r = run(tmp_path, """
+        pi.model = [{ tools: [
+            { name: 'write', input: { path: 'a.txt', content: 'x' } },
+            { name: 'codemode', input: { code: 'x' }, nested: [
+                { name: 'write', n: 1, input: { path: 'b.txt', content: 'x' } },
+                { name: 'read', n: 2, input: { path: 'a.txt' } }] },
+          ] }, { text: 'done' }]
+        await pi.start('startup')
+        await pi.prompt('go')
+        await pi.idle()
+        const s = globalThis[Symbol.for('moxi.turns.pi')]
+        const kept = { blocked: [...s.blocked], toolNames: [...s.toolNames.keys()],
+                       roots: [...s.roots.keys()], chains: [...s.chains.keys()] }
+        await pi.quit()
+        const results = Object.fromEntries(pi.entries.filter(e => e.message.role === 'toolResult')
+          .map(e => [e.message.toolCallId, e.message.content.map(b => b.text)]))
+        return { kept, results }
+    """, plan={"hello": {"guards": [NO_WRITES]}})
+    got = r["result"]
+    assert got["results"]["call-1-write"] == ["blocked: no writes here"]
+    assert got["results"]["call-1-codemode/1"] == ["blocked: no writes here"]
+    assert got["results"]["call-1-codemode/2"] == ["ran read"]
+    assert got["kept"] == {"blocked": [], "toolNames": [], "roots": [], "chains": []}
+
+
+def test_a_nested_line_that_comes_after_its_root_answered_is_dropped(tmp_path, turns_env):
+    r = run(tmp_path, """
+        pi.model = [
+          { tools: [{ name: 'codemode', input: { code: 'x' }, nested: [
+              { name: 'bash', n: 1, late: true, input: { command: 'ls' } }] }] },
+          { tools: [{ name: 'codemode', input: { code: 'y' }, nested: [
+              { name: 'read', n: 1, input: { path: 'a.txt' } }] }] },
+          { text: 'done' }]
+    """ + RESULTS_BY_ID, plan=LINES_PLAN)
+    got = r["result"]
+    first, second = "call-1-codemode", "call-2-codemode"
+    # The root answered before its nested call did: nothing of the late call reaches it,
+    # nor the late call's own result, nor the next root.
+    assert got[first] == ["ran codemode", "after text"]
+    assert got[f"{first}/1"] == ["ran bash"]
+    assert got[second] == ["ran codemode", "after text"]
+    assert got[f"{second}/1"] == ["ran read"]
+    # The guard was asked for the late call all the same.
+    assert len(r.asked(leg.PATH_GUARD)) == 1
+
+
 REMOVAL_STEPS = """
     pi.model = [{ tools: [
         { name: 'bash', input: { command: 'cd build && rm -rf *' } },
@@ -602,6 +705,37 @@ def test_clear_runs_the_extensions_command_and_a_new_session_reports_its_ready(
     assert kinds(r)[-2:] == ["turn.start", "turn.complete"]
 
 
+def test_two_copies_register_one_clear_and_clear_runs_after_a_clear_and_a_reload(
+        tmp_path, turns_env):
+    # A launch's -e copy beside the placed one: Pi would name two registrations
+    # moxi-turns-clear:1 and :2, and /moxi-turns-clear would reach the model as a prompt.
+    r = run(tmp_path, """
+        const names = () => pi.invocations().map(c => c.name)
+        const seen = []
+        await pi.start('startup')
+        seen.push(names())
+        await pi.emitLine({ op: 'command', request: 'c1', name: 'clear', stop_shells: false })
+        await pi.until(() => pi.sessions > 1, 5000)
+        await pi.until(() => false, 300)
+        seen.push(names())
+        await pi.replace('reload')
+        seen.push(names())
+        await pi.emitLine({ op: 'command', request: 'c2', name: 'clear', stop_shells: false })
+        await pi.until(() => pi.sessions > 2, 5000)
+        await pi.until(() => false, 300)
+        seen.push(names())
+        await pi.quit()
+        return seen
+    """, copies=2)
+    assert r["error"] is None
+    assert r["result"] == [["moxi-turns-clear"]] * 4
+    assert [(b["request"], b["state"], b["new_session_id"])
+            for b in r.reports("command.done")] == [("c1", "ran", "pi-s-2"),
+                                                     ("c2", "ran", "pi-s-3")]
+    assert r["requests"] == []
+    assert len([s for s in r.starts if not s.endswith("ended")]) == 1
+
+
 def test_live_answers_the_editor_as_the_box(tmp_path, turns_env):
     r = run(tmp_path, """
         await pi.start('startup')
@@ -668,6 +802,108 @@ def test_turns_own_endpoint_that_cannot_serve_the_leg_leaves_pi_with_the_stand_i
     assert r["stderr"].count("moxi-turns: turns' endpoint could not start") == 1
     assert len(r["requests"]) == 2                # Pi ran on
     assert r["result"] == [f"blocked: {seen.STAND_IN_REASONS['removal']}", "ran bash"]
+
+
+# -- a launch's MCP servers ---------------------------------------------------------------
+
+#: A run with no endpoint that returns what each load registered.
+MCP_RUN = """
+    await pi.start('startup')
+    await pi.quit()
+    return pi.mcp
+"""
+TOKEN = "PI_TEST_TOKEN"
+COMMS = {"url": "http://127.0.0.1:9/mcp", "token_env": TOKEN}
+OPEN = {"url": "http://127.0.0.1:9/open", "token_env": None}
+
+
+def mcp_run(tmp_path, servers, body=MCP_RUN, **kw) -> fake_pi.Run:
+    """Run `body` with `servers` as the launch's MOXI_TURNS_PI_MCP (a string as given),
+    where no endpoint runs, so it runs on every system."""
+    value = servers if isinstance(servers, str) else json.dumps(servers)
+    env = {PI_MCP_ENV: value, **kw.pop("env", {})}
+    return run(tmp_path, body, endpoint="none", leg_served=False, env=env, **kw)
+
+
+def mcp_notices(r: fake_pi.Run) -> list[str]:
+    """The notices about the launch's servers, each said as an error."""
+    said = [n for n in r["notices"] if "MCP server" in n[0] or PI_MCP_ENV in n[0]]
+    assert all(level == "error" for _, level in said)
+    return [text for text, _ in said]
+
+
+@pytest.fixture
+def no_token(monkeypatch):
+    monkeypatch.delenv(TOKEN, raising=False)
+
+
+def test_a_launchs_servers_are_registered_as_direct_tools_with_a_variable_reference(
+        tmp_path, turns_env, no_token):
+    r = mcp_run(tmp_path, {"comms": COMMS, "open": OPEN},
+                env={TOKEN: "s3cret-token-value"})
+    assert [(m["load"], m["name"], m["config"]) for m in r["result"]] == [
+        (1, "comms", {"url": COMMS["url"], "exposure": "direct",
+                      "headers": {"Authorization": "Bearer ${PI_TEST_TOKEN}"}}),
+        (1, "open", {"url": OPEN["url"], "exposure": "direct"})]
+    assert mcp_notices(r) == []
+    # Pi expands the reference; the value is nowhere in what the extension handed on.
+    assert "s3cret-token-value" not in json.dumps(r.out)
+
+
+def test_a_server_whose_token_variable_is_unset_is_left_out_with_one_notice(
+        tmp_path, turns_env, no_token):
+    r = mcp_run(tmp_path, {"comms": COMMS, "open": OPEN})
+    assert [m["name"] for m in r["result"]] == ["open"]
+    assert mcp_notices(r) == ["moxi-turns: the MCP server \"comms\" is left out: its "
+                              f"token's variable {TOKEN} is not in Pi's environment"]
+
+
+@pytest.mark.parametrize("value", ["not json", "[1, 2]", '"comms"', "null"])
+def test_a_value_that_is_not_an_object_of_servers_registers_none(tmp_path, turns_env,
+                                                                 value):
+    r = mcp_run(tmp_path, value)
+    assert r["result"] == []
+    assert mcp_notices(r) == [f"moxi-turns: {PI_MCP_ENV} is not a JSON object of servers, "
+                              "so no server it names is registered"]
+
+
+def test_each_malformed_entry_is_left_out_with_its_own_notice(tmp_path, turns_env):
+    r = mcp_run(tmp_path, {"a": "http://127.0.0.1:9/a", "b": {"url": 3},
+                           "c": {"url": "http://127.0.0.1:9/c", "token_env": "not a name"},
+                           "d": {"url": "", "token_env": None}, "e": OPEN})
+    assert [m["name"] for m in r["result"]] == ["e"]
+    notices = mcp_notices(r)
+    assert [n.split('"')[1] for n in notices] == ["a", "b", "c", "d"]
+    assert all("is not {\"url\": \"<url>\", \"token_env\": \"<VAR>\" or null}" in n
+               for n in notices)
+
+
+def test_a_refused_registration_is_left_out_once_and_each_load_registers_again(
+        tmp_path, turns_env):
+    # Two copies (a launch's -e beside the placed one): only the first copy of each load
+    # registers, so Pi never refuses the second for a name the first holds.
+    r = mcp_run(tmp_path, {"bad name": OPEN, "comms": OPEN, "open": OPEN}, body="""
+        pi.mcpRefuse = { comms: 'MCP server "comms" conflicts with registered server "co-mms"' }
+        await pi.start('startup')
+        await pi.replace('reload')
+        await pi.replace('new')
+        await pi.quit()
+        return pi.mcp
+    """, copies=2)
+    assert [(m["load"], m["copy"], m["name"]) for m in r["result"]] == [
+        (1, "1.0", "open"), (2, "2.0", "open"), (3, "3.0", "open")]
+    notices = mcp_notices(r)
+    assert notices == [
+        'moxi-turns: the MCP server "bad name" is left out: Pi refused its registration '
+        f'(Invalid MCP server registered by extension "{r.work / "ext" / EXTENSION.name}": '
+        'bad name)',
+        'moxi-turns: the MCP server "comms" is left out: Pi refused its registration '
+        '(MCP server "comms" conflicts with registered server "co-mms")']
+
+
+def test_with_no_servers_named_nothing_is_registered_or_said(tmp_path, turns_env):
+    r = mcp_run(tmp_path, "")
+    assert r["result"] == [] and mcp_notices(r) == []
 
 
 # -- end to end --------------------------------------------------------------------------

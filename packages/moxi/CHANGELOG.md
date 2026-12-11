@@ -2,6 +2,66 @@
 
 ## Unreleased
 
+- Announcement schema 5 adds a daemon's optional `stop_command`. On Windows, the Task
+  Scheduler backend resolves that console script inside Moxi's tool environment and runs
+  it before the scheduler's hard `/end`, so a daemon with a private control channel can
+  finish a bounded graceful stop without trusting the working directory or `PATH`.
+- New `moxi.paths.pi_path(value, env, *, tool=False, windows=None)`: a path as Pi reads it
+  before it joins it to its working directory, the one reader for every guard and module
+  that judges a path Pi opens. On Windows a Git Bash, MSYS, Cygwin or WSL drive path is
+  that drive's; `~` and `~/x` are placed under the home Pi finds, joined as Node joins
+  them (a bare `~` is the home itself, and a trailing separator stays); a `file://` URL
+  is the path Node's URL parser and `fileURLToPath` make of it, a host spelled in
+  fullwidth letters or holding a soft hyphen that maps to `localhost` included. The tool
+  form (`tool=True`) first makes odd spaces plain and drops one leading `@`, as Pi's
+  tools do. It raises `LookupError` for a path it can't place: no home, a URL Node
+  refuses, and on Windows a URL whose host Node rewrites (an IPv6, international or
+  numeric one other than a plain dotted IPv4 address). `pi_agent_dir` reads through it,
+  and its `LookupError` names the variable only when the variable was set.
+- On Windows, `proc.run` with `end_leftovers` waits, after it terminates the run's job,
+  up to `grace_s` (`KILL_GRACE` when None) for the job to hold no running process, so it
+  returns only once the job's processes have exited; a job already empty costs one look,
+  and one still holding processes at the grace is logged as a warning with their count.
+  `_win.Job.running()` reads that count.
+- `moxi install <module> --from <checkout>` no longer lets the checkout's uv sources pull
+  in Moxi's own distributions. Before, a `--from` of a module in a clone of Moxi's repo
+  reinstalled `moxi` (and any sibling module) editable from the clone under the running
+  command, which then stopped with `ModuleNotFoundError`. Now the install's uv call
+  ignores the sources of every Moxi distribution it can't vouch for
+  (`--no-sources-package`): the installed `moxi` satisfies the module, or uv takes a
+  released version from the index, or uv fails and the install says which `--from` to
+  add. A third-party module's own sources still apply, apart from one case below. In a
+  uv tool environment the names join the receipt's `no-sources-package` list, so a later
+  install or `moxi uninstall` that re-runs the receipt keeps them. A `--from` by git or
+  other URL of a workspace whose module needs siblings Moxi doesn't list fails with uv's
+  "not a workspace member"; the install then says to clone the repository and give the
+  module's folder to `--from`. Once a uv tool environment's receipt holds the list, uv
+  drops every workspace's membership in that environment, so a third-party module given
+  as a folder whose workspace siblings come from its workspace can't be installed there
+  (and one already there stops a later install that adds names to the list); uv refuses,
+  nothing is swapped, and the install says to put that module in a separate uv tool
+  environment. This needs uv 0.9.26 or later; an older uv is named before the call.
+- `moxi install` and `moxi uninstall` import no more of moxi once their uv call has run,
+  so an install whose uv call upgrades moxi still runs each module's settle step, in a
+  fresh process, and finishes. When run from a terminal, this includes the terminal and
+  agent modules the final report can reach on every system.
+- Recovering a moxi that an earlier `--from` swapped for an editable copy of a checkout:
+  reinstall it from the index. In a plain environment, `uv pip install --reinstall moxi`.
+  For the uv tool, `uv tool upgrade moxi --reinstall-package moxi --no-sources-package moxi`
+  keeps the tool's modules. If uv refuses it with "not a workspace member" (a module from
+  the checkout needs a sibling from it), `uv tool install --reinstall moxi` works but
+  removes every module from the tool; install them again with `moxi install`.
+- New `moxi.paths.pi_agent_dir(env)`: Pi's agent folder, `PI_CODING_AGENT_DIR` else
+  `~/.pi/agent`, read by Pi's own path rule: `~` and `~/x` under the home Pi finds
+  (`USERPROFILE`, else the profile folder, on Windows), a `file://` URL as the path it
+  names, and on Windows a Git Bash, MSYS, Cygwin or WSL drive path (`/c/x`, `/mnt/c/x`,
+  `/cygdrive/c/x`) as that drive's; `~user` is taken as given, as Pi takes it. It raises
+  `LookupError` for a `file://` URL Pi can't read.
+- The write guard counts Pi's agent folder as a harness home: a write there from Moxi
+  code while a pytest run is active is refused, at `pi_agent_dir`'s folder from the
+  account's home and, in a process no test could have chosen, from its
+  `PI_CODING_AGENT_DIR` or `HOME`. The refusal's fix names `PI_CODING_AGENT_DIR` beside
+  `CLAUDE_CONFIG_DIR` and `CODEX_HOME` as a harness home's own variable.
 - The harness table ships a row for Pi (`pi`, display name Pi): program `pi`, its own
   folder `~/.pi/agent` moved by `PI_CODING_AGENT_DIR`, and tool marks `PI_CODING_AGENT`,
   `PI_SESSION_ID` and `PI_SESSION_FILE`. The agent test names a run under Pi, the

@@ -25,6 +25,8 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
                                  reason="usage's page is checked in a browser on Linux; the "
                                         "Windows and macOS runs are owed")]
 
+ZONE = pytest.importorskip("moxi_ui.testing.times", reason="ui is not installed").ZONE
+
 TIME = r"\d{1,2}:\d\d(?: [AP]M)?"
 MONEY = r"(?:at least )?\$\d[\d,]*\.\d\d"
 SESSION_ROUTE = f"sessions/claude/{DEAREST}"
@@ -45,7 +47,7 @@ def page(shell, ui_contexts):
 def times_shell(ui_shells, ui_shell_options):
     """The same shell again, for the tests run in ui's time arrangements (`ui_times`),
     which set its zone and clock."""
-    return seed_shell(ui_shells, SESSIONS, **ui_shell_options)
+    return seed_shell(ui_shells, SESSIONS, zone=ZONE, **ui_shell_options)
 
 
 @pytest.fixture

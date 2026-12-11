@@ -15,12 +15,12 @@ import threading
 import time
 from pathlib import Path
 
-import psutil
 import pytest
 from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 from test_queue_batch import (  # noqa: F401 -- fixtures
-    OTHER, ROUND, configure, events, fake, lander_pass, queue, ready, repo, through)
+    OTHER, ROUND, busy_round, configure, events, fake, lander_pass, queue, ready,
+    release_busy, repo, through)
 from test_queue_local import VALUES, local_ci, recorded
 from test_queue_stack import configure_cap, make_stack, pass_obj
 from test_queue_telling import FakeComms
@@ -693,6 +693,33 @@ def test_a_carry_recorded_and_not_landed_lands_later_with_no_new_check(
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
     assert len(fake.checks) == 1
     assert len(carry_events()) == 1
+    assert repo.git("branch", "--list", f"{branch}-carry") == ""
+
+
+def test_a_busy_lock_holds_a_running_carry_until_a_free_pass_lands_it_with_no_new_check(
+        repo, ready, fake, lander_pass, holder):
+    _base, _candidate, branch, head = moved(repo, ready, lander_pass)
+    gate = gated(fake)
+    pushes = list(fake.pushes)
+    lander_pass()
+    (started,) = carry_checks()
+    busy = busy_round(holder)
+    try:
+        lander_pass()
+    finally:
+        release_busy(busy)
+
+    assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
+    assert carry_checks() == [started] and ended_checks() == []
+    assert carry_events() == [] and repo.rev("main") == head
+    assert not fake.started[0].ended()
+
+    gate.set()
+    wait_for(fake.started[0].ended, PROC_WAIT_S)
+    lander_pass()
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert len(fake.checks) == 1 and len(carry_events()) == 1
+    assert repo.rev("main") == started["commit"] and fake.pushes == pushes
     assert repo.git("branch", "--list", f"{branch}-carry") == ""
 
 
@@ -1412,6 +1439,15 @@ def test_a_background_local_run_runs_todays_held_run_under_its_tag(
     assert not tag_file.exists()
 
 
+def _written(path: Path) -> bool:
+    """Whether `path` holds something: a child's write_text makes the file before it
+    writes to it."""
+    try:
+        return bool(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return False
+
+
 def test_ending_a_background_check_ends_its_process_and_frees_its_place(
         fenced, git_repo, tmp_path):
     candidate_ci = local_ci(tmp_path, "pass")
@@ -1421,16 +1457,19 @@ def test_ending_a_background_check_ends_its_process_and_frees_its_place(
     handle = candidate_ci.start_check(git_repo.root, (sys.executable, "-c", code), VALUES,
                                    timeout_s=300)
     deadline = time.monotonic() + 60
-    while not began.exists() and time.monotonic() < deadline:
+    while not _written(began) and time.monotonic() < deadline:
         time.sleep(0.05)
-    assert began.exists()
+    me = proc.identity(int(began.read_text(encoding="utf-8")))
+    assert me is not None
     asked = time.monotonic()
 
     assert handle.end() == []
 
     assert time.monotonic() - asked < 30 and handle.ended()
     assert handle.result().duration_s < 60
-    assert not psutil.pid_exists(int(began.read_text(encoding="utf-8")))
+    # Windows signals an ended process's object in its own time after its exit.
+    wait_for(lambda: not proc.alive(me), timeout=PROC_WAIT_S,
+             what=f"the check's process {me.pid} to end")
     assert check_line.tickets(checking.lock_file()) == []
     assert not (rebuilding.git_dir(git_repo.root) / rebuilding.TAG_FILE).exists()
 

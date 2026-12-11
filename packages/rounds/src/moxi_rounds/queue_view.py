@@ -23,7 +23,7 @@ from collections.abc import Callable
 
 from moxi import times
 
-from . import queue_file, queue_log, retesting, telling
+from . import queue_file, queue_log, retesting, telling, write
 
 #: How many of the messages that reached no name are listed, newest last.
 UNDELIVERED_SHOWN = 5
@@ -59,8 +59,9 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
         run = read or {}
         reading = run.get("reading") or "not read yet"
         url = f"   {run['url']}" if run.get("url") else ""
-        if run.get("running"):
-            reading = f"still running: {_running(run)}"
+        pending = _running(run)
+        if pending is not None:
+            reading = pending
         carrying = _carrying(queue.repo, running, now_s,
                              lander_runs=lander_runs or started is not None)
         stacked = f", on {running.on}" if running.on is not None else ""
@@ -82,8 +83,10 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
                  else "")
         urgent = (f", urgent (by {member.urgent_by or member.by})" if member.urgent
                    else "")
+        waits = _lock_waits(queue, member)
+        waiting = "" if not waits else ", " + "; ".join(waits)
         said.append(f"  {position}. {member.name} {member.stage} at {member.tip[:12]}"
-                    f"{urgent}{where}")
+                    f"{urgent}{where}{waiting}")
     out = [one for one in queue.members.values()
            if one.state in (queue_file.EJECTED, queue_file.LEFT) and one.urgent
            and (still_urgent is None or still_urgent(one.name, one.stage))]
@@ -116,10 +119,10 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
         said.append(landing)
     head_read = next((one for one in reversed(queue.head_runs)
                       if one.get("kind") == "read"), None)
-    if (head_read is not None and head_read.get("running")
+    if (head_read is not None and _running(head_read) is not None
             and queue.main_at(str(head_read.get("head"))) is None):
-        said.append(f"main's full run at {str(head_read.get('head'))[:12]}: still "
-                    f"running: {_running(head_read)}")
+        said.append(f"main's full run at {str(head_read.get('head'))[:12]}: "
+                    f"{_running(head_read)}")
     spell = spell_line(queue)
     if spell is not None:
         said.append(spell)
@@ -235,9 +238,19 @@ def _carrying(repo: str, running: queue_file.Batch, now_s: float, *,
             if carry is not None else "")
 
 
-def _running(read: dict) -> str:
-    """The runs a read event found still running, and since when."""
-    return f"run {', '.join(map(str, read['running']))}, since {times.moment(read.get('at'))}"
+def _running(read: dict) -> str | None:
+    """What a read event still waits for, and since when."""
+    since = f", since {times.moment(read.get('at'))}"
+    if read.get("waiting"):
+        jobs = ", ".join(map(str, read["waiting"]))
+        return f"waiting for gating jobs {jobs}{since}"  # noqa: MX7 -- times.moment above
+    if read.get("cancelling"):
+        runs = ", ".join(map(str, read["cancelling"]))
+        return f"waiting for cancellation of run {runs}{since}"  # noqa: MX7 -- times.moment above
+    if read.get("running"):
+        runs = ", ".join(map(str, read["running"]))
+        return f"still running: run {runs}{since}"  # noqa: MX7 -- times.moment above
+    return None
 
 
 def spell_line(queue: queue_file.Queue) -> str | None:
@@ -295,6 +308,28 @@ def told_lines(queue: queue_file.Queue) -> list[str]:
         said += [f"    fix: {fix}" for fix in dict.fromkeys(
             fix for fix in map(_fix, sends) if fix is not None)]
     return said
+
+
+def _lock_waits(queue: queue_file.Queue, member: queue_file.Member) -> list[str]:
+    """The active read and write lock waits shown on one member's queue line."""
+    newest: dict[str, dict] = {}
+    for event in queue.events:
+        if (event.get("event") == queue_file.LOCK_WAIT
+                and event.get(write.ROUND) == member.name
+                and event.get("stage") == member.stage
+                and event.get("tip") == member.tip
+                and event.get("action") in ("read", "write")):
+            newest[str(event["action"])] = event
+    found = []
+    for action in ("read", "write"):
+        event = newest.get(action)
+        if event is None or event.get("state") != "waiting":
+            continue
+        holder = (f"pid {event['holder']}" if event.get("holder")
+                  else "another process")
+        since = event.get("since") or event.get("at") or "an unknown time"
+        found.append(f"{action} lock wait since {since}: {event.get('file')} ({holder})")  # noqa: MX7 -- since is a recorded timestamp
+    return found
 
 
 def _send(record: dict) -> str:

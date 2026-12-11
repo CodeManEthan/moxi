@@ -96,7 +96,7 @@ def test_read_never_raises(monkeypatch):
     def boom(*a, **k):
         raise RuntimeError("inside")
 
-    for name in ("claude", "codex", "opencode"):
+    for name in ("claude", "codex", "opencode", "pi"):
         target = getattr(api, name)
         monkeypatch.setattr(target, "read", boom)
         got = api.read(name, "x")

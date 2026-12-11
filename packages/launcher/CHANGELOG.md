@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- A marked queue run's hand-off stamp is absolute even when the launcher's state home is
+  relative. Its first turn now says that one commit means one in this run: a continuation
+  makes a new commit on top of an earlier run's commit instead of amending or rebasing it,
+  because rewriting the job's history fails it.
+- Antigravity slot launches watch for agy's folder-trust screen. If it appears, the
+  launch fails `screen-not-answered` with the session left in its slot and nothing
+  pressed. Every Antigravity slot launch waits up to `startup.wait_s` (20 s by default)
+  when the screen does not appear. This watch needs a slots release that declares
+  `AGY_TRUST_DIR`; with an older slots release, it watches no screen, as before.
+
+- The launcher no longer carries the unused person-only fence or the catalog's
+  `launched_by` and `reads` metadata. Its rotation checks, queue holds, doctor helpers
+  and `loadout` optional link are gone. `store.launched_by`, which checks who started a
+  stored launch, is unchanged.
+- Agents, leads, the queue, presets and replays may start Antigravity, on any sign-in, as
+  any other harness: its catalog no longer marks it `launched_by = "person"`, so no launch
+  path refuses it `person-only`. A launch with a first turn passes it as the value of
+  `--prompt-interactive`; a queued job therefore starts in its slot with its brief as the
+  first turn. A launch without one remains bare `agy`, and no headless mode is added. The
+  person guard (`launcher.person`) is gone, so an agent's tool call that starts `agy` is
+  no longer refused. The command-starter reader the scope-leave guard uses moved,
+  unchanged, into `moxi_launcher.starters`. `moxi doctor` no longer warns about Moxi
+  placements in the folders Antigravity reads.
 - `moxi launcher relaunch --stop` reads a job as ended through `moxi.proc.alive`: on
   Windows a job that has exited while a handle on it is still open is refused `job-gone`
   instead of failing with an access error. A running job this user may not signal is

@@ -66,6 +66,9 @@ def template(tmp_path_factory) -> Path:
     repo = where / "proj-a"
     for args in (("init", "-q", str(repo)),):
         subprocess.run(["git", *args], check=True, env=env, capture_output=True)
+    for key, value in (("maintenance.auto", "false"), ("gc.auto", "0")):
+        subprocess.run(["git", "config", key, value], cwd=repo, check=True, env=env,
+                       capture_output=True)
     (repo / "README.md").write_text("proj-a\n", encoding="utf-8")
     for args in (("add", "README.md"), ("commit", "-q", "-m", "start")):
         subprocess.run(["git", *args], cwd=repo, check=True, env=env, capture_output=True)

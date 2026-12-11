@@ -5,10 +5,10 @@ itself after about two minutes (1:45 on its countdown) when nobody answers, so a
 unattended agent loses that long and then the command.
 
 It covers the shell call on each harness: `Bash` on Claude Code and Codex, `bash` on
-OpenCode 1 and `shell` on OpenCode 2, each with its `command` as a string. Codex and
-OpenCode have no such approval
-stop, so there the reason says why the guard still refuses: with nobody watching, a `*`
-after a change of folder can delete files in a folder nobody checked. The fixes it names
+OpenCode 1 and `shell` on OpenCode 2, and `bash` and `powershell` on Pi, each with its
+`command` as a string. Codex, OpenCode and Pi have no such approval stop, so there the
+reason says why the guard still refuses: with nobody watching, a `*` after a change of
+folder can delete files in a folder nobody checked. The fixes it names
 are the same on every harness.
 
 One coarse text rule, rule T, no shell parsing. It reads the command with the body of each
@@ -70,7 +70,7 @@ REASON_T = (
     "feed it to cat through a heredoc whose delimiter is quoted: the guard skips only the "
     "body of a quoted heredoc (<<'EOF') fed to cat, tee, python3 - or node -."
 )
-#: Rule T's reason on a harness with no approval stop (Codex, OpenCode).
+#: Rule T's reason on a harness with no approval stop (Codex, OpenCode, Pi).
 REASON_T_UNWATCHED = (
     "Refused before it ran (turns removal guard). This command's text mentions a directory "
     "change (cd, pushd, popd or chdir), a removal (rm or rmdir) and a `*`. After a change "
@@ -89,7 +89,7 @@ REASONS = {"T": REASON_T}
 #: Each rule's letter and its reason, per harness; a harness not named here gets
 #: `REASONS`.
 HARNESS_REASONS = {"claude": REASONS, "codex": {"T": REASON_T_UNWATCHED},
-                   "opencode": {"T": REASON_T_UNWATCHED}}
+                   "opencode": {"T": REASON_T_UNWATCHED}, "pi": {"T": REASON_T_UNWATCHED}}
 
 # Rule T's searches.
 CD = re.compile(r"(?<![A-Za-z0-9_])(cd|pushd|popd|chdir)(?![A-Za-z0-9_])")
