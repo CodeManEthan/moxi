@@ -1065,9 +1065,9 @@ def test_the_reader_names_every_server_with_its_module(group):
             "alpha-two": McpServer("http://localhost:2/mcp")}))),
     ]
     found = names()
+    # mymod's own name is answered too, though its one server goes by another name.
     assert found == {"alpha": "alpha", "alpha-two": "alpha", "comms": "comms",
-                     "mymod-tools": "mymod"}
-    assert "mymod" not in found
+                     "mymod": "mymod", "mymod-tools": "mymod"}
     for harness in additions.HARNESSES:
         assert names(harness) == found
 
@@ -1084,9 +1084,12 @@ def test_the_reader_leaves_out_a_skipped_contribution_and_a_left_out_server(grou
                                  tool_permissions={"codex": ("x",)})),
         Entry("comms", serves()),
     ]
-    assert names(env={}) == {"codexish": "codexish"}
-    assert names("codex") == {"comms": "comms"}
-    assert names() == {"codexish": "codexish", "comms": "comms"}
+    # Each module's own name is answered whatever renders; their servers only as they do.
+    own = {"bad": "bad", "codexish": "codexish", "comms": "comms", "malformed": "malformed"}
+    assert names(env={}) == own
+    assert names("codex") == own
+    assert names() == own
+    assert "m" not in names()
 
 
 def test_the_reader_gives_a_contested_name_to_the_module_a_launch_gives_it_to(group):
@@ -1098,7 +1101,8 @@ def test_the_reader_gives_a_contested_name_to_the_module_a_launch_gives_it_to(gr
         Entry("alpha", serves("shared", "http://localhost:1/mcp", None)),
     ]
     found = names()
-    assert found == {"comms": "comms", "shared": "alpha"}
+    # beta adds no server of its own, but its own name is still its own.
+    assert found == {"alpha": "alpha", "beta": "beta", "comms": "comms", "shared": "alpha"}
     got = adds("pi", env=with_token())
     assert json.loads(got.env["MOXI_TURNS_PI_MCP"])["shared"]["url"] == \
         "http://localhost:1/mcp"
@@ -1107,10 +1111,27 @@ def test_the_reader_gives_a_contested_name_to_the_module_a_launch_gives_it_to(gr
 def test_the_reader_asks_as_the_doctor_does(group):
     fn = contributes(None)
     group["entries"] = [Entry("mymod", fn)]
-    assert names(env={"A": "1"}) == {}
+    assert names(env={"A": "1"}) == {"mymod": "mymod"}
     (request,) = fn.seen
     assert (request.harness, request.cwd, request.session_id) == ("pi", "/work", None)
     assert dict(request.env) == {"A": "1"}
+
+
+def test_the_reader_answers_each_modules_own_name_in_a_plain_env(group):
+    # A plain shell: comms renders no server without its token, memory registers none,
+    # and a broken entry loads nothing. Each name is still its module's, since a launch
+    # keeps a server of that name to that module.
+    group["entries"] = [Entry("comms", serves()), Entry("memory", contributes(None)),
+                        Entry("broken", ImportError("gone"))]
+    plain = {"TERM": "dumb"}
+    for harness in additions.HARNESSES:
+        assert names(harness, env=plain) == {"broken": "broken", "comms": "comms",
+                                             "memory": "memory"}
+    # Under a launch's env comms' server answers under the same name, by the same module.
+    assert names(env=with_token()) == {"broken": "broken", "comms": "comms",
+                                       "memory": "memory"}
+    # An env holding nothing at all answers the same.
+    assert names(env={}) == names(env=plain)
 
 
 def test_the_reader_refuses_a_harness_turns_does_not_know(group):

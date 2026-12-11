@@ -84,6 +84,10 @@ def test_the_announcement_declares_the_doctor_budget_and_store():
 
     assert COMMANDS_ENV in found.session_env and COMMANDS_ENV in module.INTERNAL_ENV
     assert FORK_OF_ENV in fork_found.session_env and FORK_OF_ENV in module.INTERNAL_ENV
+    # A Pi launch's servers: stamped per launch and read by turns' Pi extension.
+    from moxi_turns.additions import PI_MCP_ENV
+
+    assert PI_MCP_ENV in found.session_env and PI_MCP_ENV in module.INTERNAL_ENV
     import moxi_turns
 
     assert callable(shell_found.api.codex_command_lookup)
