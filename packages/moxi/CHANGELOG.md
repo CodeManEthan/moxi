@@ -39,7 +39,8 @@
   environment. This needs uv 0.9.26 or later; an older uv is named before the call.
 - `moxi install` and `moxi uninstall` import no more of moxi once their uv call has run,
   so an install whose uv call upgrades moxi still runs each module's settle step, in a
-  fresh process, and finishes.
+  fresh process, and finishes. On Windows this includes the terminal and agent modules
+  the final report can reach.
 - Recovering a moxi that an earlier `--from` swapped for an editable copy of a checkout:
   reinstall it from the index. In a plain environment, `uv pip install --reinstall moxi`.
   For the uv tool, `uv tool upgrade moxi --reinstall-package moxi --no-sources-package moxi`

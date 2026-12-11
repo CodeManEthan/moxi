@@ -477,6 +477,12 @@ def _quote(arg: str) -> str:
     return shlex.quote(arg)
 
 
+def _preload_later_steps() -> None:
+    """Load the terminal-agent path the report can reach before an install's uv call."""
+    from . import config, harnesses, place, proc  # noqa: F401 -- importing is the preload
+    from .terminal import _walk  # noqa: F401 -- importing is the preload
+
+
 #: Put between a `moxi` executable's name and a hex part when it is moved aside on Windows.
 _ASIDE_MARK = ".old-"
 _WINDOWS = sys.platform == "win32"
@@ -923,6 +929,7 @@ class Installer:
 
     # the route ---------------------------------------------------------------------
     def _install(self, reqs: list[Req], before: dict) -> bool:
+        _preload_later_steps()
         env = self.env
         reqs = union(reqs, self.froms)
         if env.kind == TOOL:
