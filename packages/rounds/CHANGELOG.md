@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- On Windows a read of a check lock place's holder record that lands while the record is
+  being replaced is made again for up to 0.2 s, so it gives the record instead of saying
+  there is none: a served check's stop at its client's end and the guard against a second
+  check of the same stage no longer pass over a live holder for that moment. A record not
+  there, one that can't be parsed, and one still refused after 0.2 s read as none, as
+  before; on Linux and macOS the read is unchanged.
 - The built-in read of a run's jobs asks GitHub for at most 50 jobs per page and joins
   every page. A configured `ci.jobs` command still runs as written and prints one JSON
   array.

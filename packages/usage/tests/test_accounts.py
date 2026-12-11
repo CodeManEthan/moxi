@@ -101,7 +101,9 @@ def test_bad_rows_are_refused(text, problem):
 
 
 def test_implicit_accounts_and_exact_root_resolution(tmp_path):
-    env = {"HOME": str(tmp_path), "XDG_DATA_HOME": str(tmp_path / "data")}
+    # USERPROFILE too: on Windows Pi's home is it, else the profile folder, never HOME.
+    env = {"HOME": str(tmp_path), "USERPROFILE": str(tmp_path),
+           "XDG_DATA_HOME": str(tmp_path / "data")}
     found = accounts.all_accounts(check_text("usage", settings.schema(), ""), env=env)
     assert {account.id for account in found} == {
         "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi"}

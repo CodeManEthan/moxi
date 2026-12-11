@@ -155,6 +155,11 @@ the doctor may, Windows refuses to remove it for a moment: it is tried again for
 `REMOVE_RETRY_S`, then left. A ticket left is removed by the next poll of any waiter
 once its process has ended, and a holder record left is trusted only while its
 process lives, and is replaced by the next run's.
+
+A read of a holder record (`holder`, `read_holder`) gives the record whenever its file
+is there. Windows refuses an open for the moment a new record is renamed over the file,
+so there a refused open is made again for `HOLDER_READ_RETRY_S`; the read says there is
+none when the file is not there, can't be parsed, or is still refused then.
 """
 
 from __future__ import annotations
@@ -201,6 +206,12 @@ QUIET_S = 1800.0
 STALL_S = 6 * 3600.0
 #: How long a removal another process's open handle refuses is tried again, in seconds.
 REMOVE_RETRY_S = 1.0
+#: How long, in all, a read of a holder record Windows refuses is made again, in seconds:
+#: a rename over the record (`files.atomic_write`) refuses an open for a moment there. A
+#: record that stays refused costs each read this whole wait.
+HOLDER_READ_RETRY_S = 0.2
+#: The wait between two tries of a refused read of a holder record, in seconds.
+HOLDER_READ_STEP_S = 0.005
 #: How many digits a ticket's number is padded to.
 _DIGITS = 12
 #: How often the holder of a place samples its run's memory, in seconds.
@@ -1233,11 +1244,8 @@ def sampling(lock_path: Path, *, peak_runs: int = Limits.peak_runs) -> Iterator[
 
 def holder(lock_path: Path) -> dict | None:
     """The holder record, while a live process has its pid and start time; else None."""
-    try:
-        found = json.loads(holder_file(lock_path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return found if isinstance(found, dict) and _alive(found) else None
+    found = _holder_record(lock_path)
+    return found if found is not None and _alive(found) else None
 
 
 def lock_pid(lock_path: Path) -> int | None:
@@ -1254,10 +1262,27 @@ def lock_pid(lock_path: Path) -> int | None:
 def read_holder(lock_path: Path) -> dict | None:
     """The holder record of the place whose lock file is `lock_path` as the file holds
     it, whether or not its process lives; None when there is none or it can't be read."""
-    try:
-        found = json.loads(holder_file(lock_path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
+    return _holder_record(lock_path)
+
+
+def _holder_record(lock_path: Path) -> dict | None:
+    """The holder record beside `lock_path` as its file holds it; None when the file is
+    not there, can't be parsed or holds no mapping, or can't be opened. On Windows an
+    open refused with `PermissionError`, as one is while `files.atomic_write` renames a
+    new record over the file, is made again every `HOLDER_READ_STEP_S` for
+    `HOLDER_READ_RETRY_S` in all before it gives None; elsewhere one read."""
+    path = holder_file(lock_path)
+    deadline = _monotonic() + HOLDER_READ_RETRY_S
+    while True:
+        try:
+            found = json.loads(path.read_text(encoding="utf-8"))
+            break
+        except PermissionError:
+            if not _WINDOWS or _monotonic() >= deadline:
+                return None
+            _sleep(HOLDER_READ_STEP_S)
+        except (OSError, ValueError):
+            return None
     return found if isinstance(found, dict) else None
 
 
