@@ -58,7 +58,7 @@ def run_env() -> dict[str, str]:
     return env
 
 
-def ping_when_ready(shell: codex_shell.HookShell, root: Path, monkeypatch,
+def ping_when_ready(shell: codex_shell.HookShell, root: Path,
                     *, ready_wait_s: float = PROC_WAIT_S) -> codex_shell.Ran:
     """Run the stand-in ping through ``shell`` once the shell answers a trivial command.
 
@@ -69,6 +69,7 @@ def ping_when_ready(shell: codex_shell.HookShell, root: Path, monkeypatch,
     on a real wait.
     """
     recorded: dict[str, object] = {}
+    descendants: list[psutil.Process] = []
 
     class ReadyPopen(subprocess.Popen):
         """A process that records its state just before it is killed."""
@@ -87,11 +88,17 @@ def ping_when_ready(shell: codex_shell.HookShell, root: Path, monkeypatch,
                         recorded["cpu_s"] = times.user + times.system
                         recorded["threads"] = proc.num_threads()
                         recorded["children"] = [child.pid for child in proc.children()]
+                        descendants.extend(proc.children(recursive=True))
                     except psutil.Error as exc:
                         recorded["psutil_error"] = f"{type(exc).__name__}: {exc}"
             except Exception as exc:  # noqa: BLE001 -- recorded, not raised
                 recorded["psutil_error"] = f"{type(exc).__name__}: {exc}"
             super().kill()
+            for child in descendants:
+                try:
+                    child.kill()
+                except psutil.Error:
+                    pass
 
         def communicate(self, input=None, timeout=None):  # noqa: A002 -- Popen's name
             out, err = super().communicate(input, timeout=timeout)
@@ -101,13 +108,11 @@ def ping_when_ready(shell: codex_shell.HookShell, root: Path, monkeypatch,
             return out, err
 
     psutil.cpu_percent()
-    monkeypatch.setattr(codex_shell.subprocess, "Popen", ReadyPopen)
     started = time.monotonic()
-    try:
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(codex_shell.subprocess, "Popen", ReadyPopen)
         ready = codex_shell.run_command("exit 0", shell, stdin="", timeout_s=ready_wait_s,
                                         env=run_env())
-    finally:
-        monkeypatch.undo()
     ready_s = time.monotonic() - started
     print(f"{shell.program}: ready in {ready_s:.2f} s")
     readings = (
@@ -421,24 +426,33 @@ def test_a_user_with_no_login_shell_gets_bin_sh(monkeypatch):
     "name",
     ["pwsh", "powershell", "cmd"] if os.name == "nt" else ["sh", "bash", "zsh", "pwsh"],
 )
-def test_a_ping_at_a_spaced_path_runs_under_each_hook_shell_here(name, tmp_path, monkeypatch):
+def test_a_ping_at_a_spaced_path_runs_under_each_hook_shell_here(name, tmp_path):
     program = shutil.which(name)
     if program is None:
         pytest.skip(f"no {name} on this machine")
     kind = codex_shell.CMD if name == "cmd" else \
         codex_shell.POWERSHELL if name in {"pwsh", "powershell"} else codex_shell.POSIX
     shell = codex_shell.HookShell(kind, program, codex_shell.ARGS[kind])
-    ran = ping_when_ready(shell, tmp_path, monkeypatch)
+    ran = ping_when_ready(shell, tmp_path)
     assert answered(ran), ran
 
 
-def test_a_ping_at_a_spaced_path_runs_under_the_shell_codex_picks_here(tmp_path, monkeypatch):
+def test_a_ping_at_a_spaced_path_runs_under_the_shell_codex_picks_here(tmp_path):
     shell = codex_shell.hook_shell()
-    ran = ping_when_ready(shell, tmp_path, monkeypatch)
+    ran = ping_when_ready(shell, tmp_path)
     assert answered(ran), ran
 
 
-def test_a_shell_that_never_answers_names_its_state_at_the_cut(tmp_path, monkeypatch):
+def test_ping_when_ready_leaves_the_tests_patches_in_place(tmp_path):
+    names = ("MOXI_TURNS_STATE_HOME", "MOXI_TURNS_DATA_HOME",
+             "MOXI_TURNS_CONFIG_HOME", "FAKE_CLAUDE_DIR")
+    before = {name: os.environ.get(name) for name in names}
+    ran = ping_when_ready(codex_shell.hook_shell(), tmp_path)
+    assert answered(ran), ran
+    assert {name: os.environ.get(name) for name in names} == before
+
+
+def test_a_shell_that_never_answers_names_its_state_at_the_cut(tmp_path):
     # ready_wait_s here is a test input for this stand-in row only, not a bound on a real wait.
     stand_in_ready_wait_s = 2.0
     sleep = "import time; time.sleep(60)"
@@ -450,13 +464,16 @@ def test_a_shell_that_never_answers_names_its_state_at_the_cut(tmp_path, monkeyp
         shell = codex_shell.HookShell(
             codex_shell.POSIX, sys.executable, ("-c", sleep))
     with pytest.raises(AssertionError) as caught:
-        ping_when_ready(shell, tmp_path, monkeypatch, ready_wait_s=stand_in_ready_wait_s)
+        ping_when_ready(shell, tmp_path, ready_wait_s=stand_in_ready_wait_s)
     message = str(caught.value)
     assert "never answered 'exit 0'" in message
     for field in ("poll=", "status=", "cpu_s=", "threads=", "children=",
                   "machine_cpu_percent=", "drain_stdout=", "drain_stderr=",
                   "psutil_error="):
         assert field in message, message
+    # The drain is read, not left timed out by a child the kill left running.
+    assert "drain_stdout=None" not in message, message
+    assert "drain_stderr=None" not in message, message
 
 
 def test_a_command_naming_a_missing_program_fails_the_check(tmp_path):
