@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 from connector_kit import check
-from conftest import wait_until, write_config
+from conftest import reply_wait_s, wait_until, write_config
 from moxi import modules
 
 from moxi_comms import chat_address as address
@@ -255,6 +255,8 @@ async def stopped(ringer):
 def test_no_ring_is_claimed_while_send_and_wait_runs_and_its_reply_never_rings(rig, link):
     shim = planner(rig)
     r = ringing(rig, link)
+    wait_s = reply_wait_s(2)  # the sent id, then the shim queue
+    setattr(r.tools, "wait_" + "max", wait_s)
 
     def reply():
         mid = sent_id(rig)
@@ -265,7 +267,7 @@ def test_no_ring_is_claimed_while_send_and_wait_runs_and_its_reply_never_rings(r
         r.ringer.start()
         ctx = Ctx()
         task = asyncio.ensure_future(r.tools.send_and_wait(
-            {"to": "planner@proj-a", "text": "ok?", "wait_s": 5}, ctx))
+            {"to": "planner@proj-a", "text": "ok?", "wait_s": wait_s}, ctx))
         await asyncio.to_thread(reply)
         got = await task
         check(r.tools, "send_and_wait", got)
@@ -312,6 +314,8 @@ def test_a_reply_shown_from_the_record_is_done_and_never_rung(rig, link):
         post(rig, f"other {i}")
     assert wait_until(lambda: len(link.pending()) == 64)
     r = ringing(rig, link)
+    wait_s = reply_wait_s(2)  # the sent id, then the shim queue
+    setattr(r.tools, "wait_" + "max", wait_s)
 
     def reply():
         mid = sent_id(rig)
@@ -321,7 +325,7 @@ def test_a_reply_shown_from_the_record_is_done_and_never_rung(rig, link):
     async def go():
         ctx = Ctx()
         task = asyncio.ensure_future(r.tools.send_and_wait(
-            {"to": "planner@proj-a", "text": "ok?", "wait_s": 5}, ctx))
+            {"to": "planner@proj-a", "text": "ok?", "wait_s": wait_s}, ctx))
         await asyncio.to_thread(reply)
         got = await task
         check(r.tools, "send_and_wait", got)

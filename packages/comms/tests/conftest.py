@@ -26,6 +26,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import math
 import os
 import re
 import sys
@@ -901,6 +902,15 @@ def wait_until(predicate, timeout: float = PROC_WAIT_S, interval: float = 0.01):
             return value
         time.sleep(interval)
     return predicate()
+
+
+def reply_wait_s(helper_waits: int) -> int:
+    """A tool wait long enough for every bounded wait before a helper's reply."""
+    from moxi_comms.connector.tools import RECORD_EVERY
+
+    wait_s = math.ceil(helper_waits * PROC_WAIT_S + RECORD_EVERY)
+    assert wait_s <= config.CONNECTOR_WAIT_CEILING
+    return wait_s
 
 
 def wait_for_queue(shim, count: int, timeout: float = PROC_WAIT_S):
