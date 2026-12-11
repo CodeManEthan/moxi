@@ -58,12 +58,13 @@ command or argument may follow it.
 
 **Paths.** `edit` admits a write call only when every file it touches (`touched_files`,
 and a `NotebookEdit`'s `notebook_path`) resolves, against the call's directory, inside
-the session's starting folder. A Pi path is first read as Pi reads it (`_pi_path`): its
-odd spaces made plain, one leading `@` dropped, on Windows a Git Bash, MSYS, Cygwin or WSL
-drive path made the drive's, a leading `~` placed in Pi's home (`USERPROFILE` on Windows,
-else `HOME`), and a `file://` URL made its path as Node's URL parser and `fileURLToPath`
-make it (`_pi_file_path`); one Pi can't make a path of is not admitted. Its `..` is taken
-before any link is followed, as Node's `path.resolve` takes it before Pi writes.
+the session's starting folder. A Pi path is first read as Pi's tools read it, by the
+core's reader (`moxi.paths.pi_path`, its tool form, in the call's environment): odd
+spaces made plain, one leading `@` dropped, on Windows a Git Bash, MSYS, Cygwin or WSL
+drive path made the drive's, a leading `~` placed in Pi's home, and a `file://` URL made
+its path as Node makes it. A path the reader can't place (it raises `LookupError`) is
+not admitted, so the call is refused. Its `..` is taken before any link is followed, as
+Node's `path.resolve` takes it before Pi writes.
 
 **The guard.** `turns.tool-list` covers every call of every harness whose column is live
 (Claude Code and Pi), main loop and agents alike. It runs in a session whose launch stamped `TOOLS_ENV`
@@ -85,7 +86,6 @@ import os
 import re
 import shutil
 import sys
-import urllib.parse
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -438,7 +438,7 @@ def _shell_refusal(tool: str, entries: Iterable[str]) -> str:
 
 def _inside(path: str, base: str, start_dir: str, *, pi: bool = False) -> bool:
     """Whether `path`, joined to `base`, lies inside `start_dir`: a Claude Code path with
-    its `~` expanded; a Pi path, already read by `_pi_path`, with its `..` taken before any
+    its `~` expanded; a Pi path, already read by the core's reader, with its `..` taken before any
     link is followed, as Node's `path.resolve` takes it before Pi writes."""
     if pi:
         full = os.path.normpath(os.path.join(base, path))
@@ -453,121 +453,6 @@ def _inside(path: str, base: str, start_dir: str, *, pi: bool = False) -> bool:
     return common == os.path.normcase(root)
 
 
-#: The spaces Pi reads in a path as a plain space.
-_PI_SPACES = dict.fromkeys((0xA0, *range(0x2000, 0x200B), 0x202F, 0x205F, 0x3000), " ")
-#: A Git Bash, MSYS, Cygwin or WSL drive path, which Pi reads on Windows as the drive's.
-_PI_SHELL_DRIVE = re.compile(r"/(?:mnt/|cygdrive/)?([a-zA-Z])(?:/(.*))?", re.DOTALL)
-
-
-def _pi_home(env: Mapping[str, str] | None) -> str:
-    """Pi's home, as Node's `os.homedir()` finds it: `USERPROFILE` on Windows, else
-    `HOME`, from `env`; else this account's."""
-    env = os.environ if env is None else env
-    return env.get("USERPROFILE" if sys.platform == "win32" else "HOME") \
-        or os.path.expanduser("~")
-
-
-def _pi_path(value: str, env: Mapping[str, str] | None) -> str | None:
-    """A Pi `write` or `edit` path as Pi 1.9.0 reads it before it joins it to the working
-    directory: odd spaces made plain, one leading `@` dropped, on Windows a shell drive
-    path (`/c/x`, `/mnt/c/x`, `/cygdrive/c/x`) made `C:\\x`, a leading `~` placed in Pi's
-    home, else a `file://` URL made its path (`_pi_file_path`). None for a URL Pi can't
-    make a path of."""
-    windows = sys.platform == "win32"
-    value = value.translate(_PI_SPACES)
-    if value.startswith("@"):
-        value = value[1:]
-    if windows and value.startswith("/") and not value.startswith("//") \
-            and "\\" not in value:
-        found = _PI_SHELL_DRIVE.fullmatch(value)
-        if found:
-            value = found[1].upper() + ":\\" + (found[2] or "").replace("/", "\\")
-    if value == "~" or value.startswith("~/") or (windows and value.startswith("~\\")):
-        return os.path.join(_pi_home(env), value[2:])
-    if value.startswith("file://"):
-        return _pi_file_path(value[len("file://"):], windows=windows)
-    return value
-
-
-#: What Node's URL parser drops from a URL's end: a control character or a space.
-_URL_TRAILING = "".join(map(chr, range(0x21)))
-#: A host Node's URL parser refuses: one holding a forbidden domain code point.
-_URL_BAD_HOST = re.compile(r"[\x00-\x20\x7f#%/:<>?@\[\\\]^|]")
-#: A Windows drive letter as a URL reads one, `C:` or `C|`.
-_URL_DRIVE = re.compile(r"[a-zA-Z][:|]")
-
-
-def _url_host(given: str) -> str | None:
-    """A `file:` URL's host as Node's URL parser reads it: percent escapes decoded, a name
-    mapped to lower-case ASCII (IDNA), `localhost` read as no host; None where the parser
-    refuses it."""
-    if not given:
-        return ""
-    if given.startswith("["):
-        return given.lower() if given.endswith("]") else None
-    try:
-        host = urllib.parse.unquote_to_bytes(given).decode("utf-8")
-        host = (host if host.isascii() else host.encode("idna").decode("ascii")).lower()
-    except UnicodeError:
-        return None
-    if not host or _URL_BAD_HOST.search(host):
-        return None
-    return "" if host == "localhost" else host
-
-
-def _pi_file_path(rest: str, *, windows: bool) -> str | None:
-    """The path a `file://` URL names, given what follows `file://`, as Node reads it.
-    First its URL parser: a trailing control character or space dropped, every tab, LF
-    and CR removed, a backslash a separator on every system, the host read by `_url_host`
-    or, when it is a drive letter, taken as the path's first segment, and `.` and `..`
-    segments (escaped too) removed, never past a leading drive. Then `fileURLToPath`:
-    percent escapes decoded, on Windows a host a share. None where Node refuses the URL (a
-    host off Windows, an escaped separator or a bad escape, on Windows a path with no drive
-    and no host)."""
-    rest = re.sub(r"[\t\n\r]", "", rest.rstrip(_URL_TRAILING)).replace("\\", "/")
-    rest = re.split(r"[?#]", rest, maxsplit=1)[0]
-    host, slash, path = rest.partition("/")
-    if _URL_DRIVE.fullmatch(host):
-        host, path = "", host + slash + path
-    else:
-        host = _url_host(host)
-        if host is None:
-            return None
-    segments: list[str] = []
-    parts = path.split("/")
-    for n, part in enumerate(parts):
-        last = n == len(parts) - 1
-        if part.lower() in ("..", ".%2e", "%2e.", "%2e%2e"):
-            if segments and not (len(segments) == 1
-                                 and re.fullmatch(r"[a-zA-Z]:", segments[0])):
-                segments.pop()
-            if last:
-                segments.append("")
-        elif part.lower() in (".", "%2e"):
-            if last:
-                segments.append("")
-        else:
-            if not segments and _URL_DRIVE.fullmatch(part):
-                part = part[0] + ":"
-            segments.append(part)
-    path = "/" + "/".join(segments)
-    if not windows and host:
-        return None
-    bad = r"%(?![0-9a-fA-F]{2})|%2[fF]|%5[cC]" if windows else r"%(?![0-9a-fA-F]{2})|%2[fF]"
-    if re.search(bad, path):
-        return None
-    try:
-        path = urllib.parse.unquote(path, errors="strict")
-    except UnicodeDecodeError:
-        return None
-    if not windows:
-        return path
-    path = path.replace("/", "\\")
-    if host:
-        return "\\\\" + host + path
-    return path[1:] if re.match(r"\\[a-zA-Z]:", path) else None
-
-
 def _edit_paths(call) -> list[str] | None:
     """The paths a write call touches, or None when it names none it can read."""
     from .guards import touched_files
@@ -577,8 +462,12 @@ def _edit_paths(call) -> list[str] | None:
         return [path] if isinstance(path, str) and path else None
     paths = [t.path for t in touched_files(call)]
     if getattr(call, "harness", None) == "pi":
-        read = [_pi_path(p, getattr(call, "env", None)) for p in paths]
-        return None if any(p is None for p in read) else read or None
+        from moxi.paths import pi_path
+
+        try:
+            return [pi_path(p, getattr(call, "env", None), tool=True) for p in paths] or None
+        except LookupError:
+            return None
     return paths or None
 
 

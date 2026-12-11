@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- New `moxi.paths.pi_path(value, env, *, tool=False, windows=None)`: a path as Pi reads it
+  before it joins it to its working directory, the one reader for every guard and module
+  that judges a path Pi opens. On Windows a Git Bash, MSYS, Cygwin or WSL drive path is
+  that drive's; `~` and `~/x` are placed under the home Pi finds, joined as Node joins
+  them (a bare `~` is the home itself, and a trailing separator stays); a `file://` URL
+  is the path Node's URL parser and `fileURLToPath` make of it, a host spelled in
+  fullwidth letters or holding a soft hyphen that maps to `localhost` included. The tool
+  form (`tool=True`) first makes odd spaces plain and drops one leading `@`, as Pi's
+  tools do. It raises `LookupError` for a path it can't place: no home, a URL Node
+  refuses, and on Windows a URL whose host Node rewrites (an IPv6, international or
+  numeric one other than a plain dotted IPv4 address). `pi_agent_dir` reads through it,
+  and its `LookupError` names the variable only when the variable was set.
 - New `moxi.paths.pi_agent_dir(env)`: Pi's agent folder, `PI_CODING_AGENT_DIR` else
   `~/.pi/agent`, read by Pi's own path rule: `~` and `~/x` under the home Pi finds
   (`USERPROFILE`, else the profile folder, on Windows), a `file://` URL as the path it
