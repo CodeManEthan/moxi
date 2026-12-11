@@ -10,6 +10,12 @@
   its last turn has ended and no background command it started is still to come back,
   read twice 30 seconds apart with the same last record. A run whose record can't be
   read that way, or whose row has no start time, runs to its wall clock as before.
+- Antigravity slot launches in linked worktrees add session-only read rules for the
+  worktree's `.git` file and common git directory when git's files tie all paths together
+  in both directions. Saved and per-launch permission rules are preserved, no write rule
+  is added, unsafe path forms get no rule, and agy's feedback survey is off unless the
+  settings row set it. The common-directory read exposes every branch and the repository
+  config; nothing is written to Antigravity's saved settings.
 - Antigravity slot launches trust their own folder for that session through one inline
   `--settings` object. A person's `settings` row and `trustedWorkspaces` entries are
   preserved, and neither that file nor agy's saved settings is changed. A settings value

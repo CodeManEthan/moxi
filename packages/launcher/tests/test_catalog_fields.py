@@ -98,6 +98,52 @@ def test_a_plain_catalog_takes_exact_workspace_trust_metadata():
                                       "~/.toy/settings.json")
 
 
+def test_a_plain_catalog_takes_only_linked_worktree_reads_and_quiet_values():
+    cat = kit.parse(
+        meta='[catalog.trust]\nflag = "--settings"\nkey = "trustedWorkspaces"\n'
+             'saved = "~/.toy/settings.json"\n'
+             '[catalog.trust.git]\nkey = "permissions"\n'
+             'allow = ["read_file({dotgit})", "read_file({common})"]\n'
+             '[catalog.trust.quiet]\nshowFeedbackSurvey = false',
+        rows=TRUST_ROW)
+    assert cat.trust is not None
+    assert cat.trust.git == catalog.TrustGit(
+        "permissions", ("read_file({dotgit})", "read_file({common})"))
+    assert dict(cat.trust.quiet) == {"showFeedbackSurvey": False}
+
+
+@pytest.mark.parametrize(("extra", "said"), [
+    ('deny = ["read_file({common})"]', "unknown field.*deny"),
+    ('allow = ["write_file({common})"]', "not one read_file"),
+    ('allow = ["read_file({dotgit}) read_file({common})"]', "not one read_file"),
+    ('allow = ["read_file({dotgit})tail"]', "not one read_file"),
+    ('allow = ["read_file({other})"]', "not one read_file"),
+    ('allow = ["read_file({dotgit})\\n"]', "not one read_file"),
+])
+def test_linked_worktree_catalog_rules_cannot_name_another_act_or_target(extra, said):
+    allow = "" if extra.startswith("allow") else 'allow = ["read_file({dotgit})"]\n'
+    with pytest.raises(CatalogError, match=said):
+        kit.parse(
+            meta='[catalog.trust]\nflag = "--settings"\nkey = "trustedWorkspaces"\n'
+                 'saved = "~/.toy/settings.json"\n'
+                 f'[catalog.trust.git]\nkey = "permissions"\n{allow}{extra}',
+            rows=TRUST_ROW)
+
+
+@pytest.mark.parametrize(("quiet", "said"), [
+    ("", "lacks field.*showFeedbackSurvey"),
+    ("other = false", "unknown field.*other"),
+    ('showFeedbackSurvey = "no"', "not a bool"),
+])
+def test_quiet_catalog_values_are_exact(quiet, said):
+    with pytest.raises(CatalogError, match=said):
+        kit.parse(
+            meta='[catalog.trust]\nflag = "--settings"\nkey = "trustedWorkspaces"\n'
+                 'saved = "~/.toy/settings.json"\n'
+                 f"[catalog.trust.quiet]\n{quiet}",
+            rows=TRUST_ROW)
+
+
 @pytest.mark.parametrize(("trust", "said"), [
     ('flag = "--settings"\nkey = "trustedWorkspaces"', "lacks field.*saved"),
     ('flag = "--settings"\nkey = "trustedWorkspaces"\n'
