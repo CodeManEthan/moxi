@@ -93,7 +93,6 @@ composer = "plain"
 command = "agy"
 links = ["slots"]
 passthrough = false
-reads = ["~/.agents", "~/.gemini", ".agents"]
 
 [catalog.modes.interactive]
 words = "agy"

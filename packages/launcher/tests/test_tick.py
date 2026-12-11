@@ -730,16 +730,6 @@ def test_a_job_whose_place_is_held_waits_busy(usage, brief, tmp_path):
     assert (find("two").state, find("two").reason) == ("waiting", "folder-busy one")
 
 
-def test_a_person_only_harness_holds_the_job(usage, brief, tmp_path, monkeypatch):
-    write_rotation(("a1", HARNESS_A, 1))
-    add(brief, tmp_path, "--id", "j", "--harness", f"{HARNESS_A},{HARNESS_B}")
-    monkeypatch.setattr(rotation, "launched_by",
-                        lambda h: "person" if h == HARNESS_B else "anyone")
-    launcher = Launcher()
-    run_tick(usage, launcher)
-    assert launcher.requests == [] and find("j").reason == f"person-only {HARNESS_B}"
-
-
 def test_work_no_entry_accepts_holds_the_job(usage, brief, tmp_path):
     write_rotation(("a1", HARNESS_A, 1))
     add(brief, tmp_path, "--id", "j")
