@@ -1633,32 +1633,34 @@ def test_cancelled_jobs_carried_by_the_failed_rerun_are_rerun_by_latest_job(
     # Once visible, a running attempt holds the next job-specific rerun.
     fake.going = lambda: True
     fake.jobs = [
-        {"run": "101", "job": "4", "name": "linux",
-         "status": "completed", "conclusion": "success", "started_at": "4"},
-        {"run": "101", "job": "5", "name": "macos",
-         "status": "completed", "conclusion": "cancelled", "started_at": "2"},
-        {"run": "101", "job": "6", "name": "windows",
-         "status": "completed", "conclusion": "cancelled", "started_at": "3"},
+        {"run": "101", "job": "9", "name": "linux",
+         "status": "completed", "conclusion": "success", "started_at": "9"},
         {"run": "101", "job": "7", "name": "macos",
          "status": "in_progress", "conclusion": "", "started_at": "7"},
+        {"run": "101", "job": "10", "name": "windows",
+         "status": "completed", "conclusion": "cancelled", "started_at": "3"},
     ]
     lander_pass()
     assert fake.job_reruns == [("101", "5")]
 
     fake.going = lambda: False
-    fake.jobs[-1].update(status="completed", conclusion="success")
+    fake.jobs[1].update(status="completed", conclusion="success")
     lander_pass()
-    assert fake.job_reruns == [("101", "5"), ("101", "6")]
+    assert fake.job_reruns == [("101", "5"), ("101", "10")]
     assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
 
     # The last job-specific rerun must also become visible before the batch lands.
     lander_pass()
     assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
 
-    fake.jobs.append({
-        "run": "101", "job": "8", "name": "windows",
-        "status": "completed", "conclusion": "success", "started_at": "8",
-    })
+    fake.jobs = [
+        {"run": "101", "job": "11", "name": "linux",
+         "status": "completed", "conclusion": "success", "started_at": "11"},
+        {"run": "101", "job": "12", "name": "macos",
+         "status": "completed", "conclusion": "success", "started_at": "12"},
+        {"run": "101", "job": "13", "name": "windows",
+         "status": "completed", "conclusion": "success", "started_at": "13"},
+    ]
     lander_pass()
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
     checks = [one for one in queue().batches[0].runs

@@ -2299,8 +2299,9 @@ class _Pass:
 
         The first latest-attempt job list whose ids differ from the pre-rerun list is
         the failed-jobs rerun. A cancelled job with its old start time was carried
-        instead of rerun, so its latest job id is fixed in that check.
-        Job-specific reruns are then asked one at a time, only while no run is going.
+        instead of rerun, so its run and name are fixed in that check. Its job id is
+        read from the latest attempt before each job-specific rerun, which is asked one
+        at a time, only while no run is going.
         """
         before = list(rerun.get("before_jobs") or [])
         cancelled = [one for one in before if one.get("conclusion") == ci.CANCELLED]
@@ -2362,7 +2363,7 @@ class _Pass:
                        if one.get("kind") == RERUN_CANCELLED]
 
         carried = list(checked.get("jobs") or [])
-        asked = {str(one.get("job")) for one in records
+        asked = {(str(one.get("run")), str(one.get("name"))) for one in records
                  if one.get("state") == "asked" and one.get("code") == 0}
         previous = next((one for one in reversed(records)
                          if one.get("state") == "asked" and one.get("code") == 0), None)
@@ -2372,19 +2373,25 @@ class _Pass:
             if not any(str(one.get("run")) == previous_run
                        and str(one.get("job")) not in before_ids for one in latest):
                 return True
-        due = next((one for one in carried if str(one.get("job")) not in asked), None)
+        due = next((one for one in carried
+                    if (str(one.get("run")), str(one.get("name"))) not in asked), None)
         if due is None:
             return False
         if read.going:
             return True
+        due_key = (str(due.get("run")), str(due.get("name")))
+        current = next((one for one in latest
+                        if (str(one.get("run")), str(one.get("name"))) == due_key), None)
+        if current is None:
+            return True
         said = self.ci.rerun_job(
-            self.place, str(due.get("run")), str(due.get("job")),
+            self.place, str(current.get("run")), str(current.get("job")),
             timeout_s=self.remote_bound())
         state = "asked" if said.code == 0 else "refused"
-        fields = {"state": state, "run": str(due.get("run")),
-                  "job": str(due.get("job")), "name": str(due.get("name")),
+        fields = {"state": state, "run": str(current.get("run")),
+                  "job": str(current.get("job")), "name": str(current.get("name")),
                   "before_job_ids": [str(one.get("job")) for one in latest
-                                     if str(one.get("run")) == str(due.get("run"))],
+                                     if str(one.get("run")) == str(current.get("run"))],
                   "code": said.code, "said": said.said}
         if batch is not None:
             self.run_event(batch, RERUN_CANCELLED, **fields)
