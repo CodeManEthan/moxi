@@ -42,7 +42,7 @@ def test_claude_and_codex_keep_their_own_composer_and_every_default(harness):
     cat = catalog.load(harness)
     assert not catalog.plain(harness)
     assert (cat.composer, cat.command, cat.links, cat.passthrough,
-            cat.env_remove, cat.reads) == (None, None, None, True, (), ())
+            cat.env_remove) == (None, None, None, True, ())
     assert catalog.linked(harness) is None and catalog.passes_on(harness)
 
 
@@ -66,12 +66,10 @@ def test_claude_and_codex_modes_name_no_prompt_flag_target_or_args(harness):
 # -- a plain harness's table ------------------------------------------------------------
 
 def test_a_plain_catalog_parses_with_its_fields():
-    cat = kit.parse(meta='passthrough = false\nenv_remove = ["TOY_KEY"]\n'
-                         'reads = ["~/.toy/skills", ".toy/rules"]')
+    cat = kit.parse(meta='passthrough = false\nenv_remove = ["TOY_KEY"]')
     assert cat.composer == catalog.PLAIN and cat.command == "toy"
     assert cat.links == ("slots", "projects")
     assert (cat.passthrough, cat.env_remove) == (False, ("TOY_KEY",))
-    assert cat.reads == ("~/.toy/skills", ".toy/rules")
     single = cat.modes["single"]
     assert (single.words, single.args, single.targets, single.prompt,
             single.prompt_flag) == ("toy --prompt-file", ("--quiet",), ("headless",),
@@ -111,7 +109,7 @@ def test_a_bad_target_value_is_refused(replacement, said):
     ('launched_by = "agents"', "unknown field"),
     ('passthrough = "yes"', "passthrough is 'yes', not a bool"),
     ('env_remove = ["NOT-A-NAME"]', "env_remove is not a list of environment names"),
-    ('reads = ["/etc/toy"]', "reads is not a list of folders"),
+    ('reads = ["~/.toy/skills"]', "unknown field"),
     ('colour = "red"', "unknown field"),
 ])
 def test_a_malformed_catalog_field_is_refused(meta, said):

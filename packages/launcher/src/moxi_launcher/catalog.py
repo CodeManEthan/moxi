@@ -85,8 +85,6 @@ and `COMMANDS` are read from them. Its other fields, each optional:
                  false any flag passed on is refused (`NoPassthrough`), and
                  `[defaults] extra_flags` is left out of the harness's launches
     env_remove   environment names taken out of the child's environment, after the scrub
-    reads        the folders the harness reads skills, rules, hooks or settings from:
-                 `~/...` for the account's, a bare relative path for a project's
     search       `[catalog.search]`: per system (`linux`, `macos`, `windows`), the folders
                  the harness's own installers use, tried in order after `PATH` for a
                  launch or a sign-in read asked from another machine (`targets.locate`)
@@ -957,10 +955,9 @@ class Catalog:
     for the general composer or None for the harness's own; `command`, the program a plain
     launch runs; `links`, the Moxi modules its launches use (None for every one);
     `passthrough`, whether unknown flags pass on;
-    `env_remove`, the names taken out of the child's environment; `reads`, the folders
-    the harness reads skills, rules, hooks or settings from; `search`, per system, the
-    folders its installers use; and `signin`, how its sign-in is read (None when its
-    file says nothing of it)."""
+    `env_remove`, the names taken out of the child's environment; `search`, per system,
+    the folders its installers use; and `signin`, how its sign-in is read (None when
+    its file says nothing of it)."""
 
     harness: str
     rows: Mapping[str, Row]
@@ -973,7 +970,6 @@ class Catalog:
     links: tuple[str, ...] | None = None
     passthrough: bool = True
     env_remove: tuple[str, ...] = ()
-    reads: tuple[str, ...] = ()
     search: Mapping[str, tuple[str, ...]] = field(
         default_factory=lambda: MappingProxyType({}))
     signin: Signin | None = None
@@ -1156,7 +1152,7 @@ def parse_text(text: str, *, harness: str, source: str = "catalog") -> Catalog:
 
 #: The `[catalog]` table's fields.
 META_FIELDS = ("harness", "checked", "help", "composer", "command", "links",
-               "passthrough", "env_remove", "reads", "modes", "search", "signin")
+               "passthrough", "env_remove", "modes", "search", "signin")
 #: The systems `[catalog.search]` and `[catalog.signin.keychain]` name.
 SYSTEMS = ("linux", "macos", "windows")
 #: The fields of `[catalog.signin]`.
@@ -1352,13 +1348,6 @@ def _meta(meta, harness, source, mode_names: Sequence[str]) -> dict:
     env_remove = meta.get("env_remove", [])
     if not _str_list(env_remove) or not all(_ENV_NAME.fullmatch(n) for n in env_remove):
         raise bad("[catalog] env_remove is not a list of environment names")
-    reads = meta.get("reads", [])
-    if not _str_list(reads) or not all(
-            item.strip() and (item.startswith("~/") or not (
-                item.startswith(("/", "\\", "~")) or re.match(r"[A-Za-z]:", item)))
-            for item in reads):
-        raise bad("[catalog] reads is not a list of folders, each ~/... or a path "
-                  "relative to the project")
     checked = meta.get("checked")
     if checked is not None and not (isinstance(checked, str)
                                     and _VERSION.fullmatch(checked)):
@@ -1384,7 +1373,7 @@ def _meta(meta, harness, source, mode_names: Sequence[str]) -> dict:
             "modes": MappingProxyType(tables), "composer": composer, "command": program,
             "links": None if links is None else tuple(links),
             "passthrough": passthrough, "env_remove": tuple(env_remove),
-            "reads": tuple(reads), "search": _search(meta.get("search"), bad),
+            "search": _search(meta.get("search"), bad),
             "signin": _signin(meta.get("signin"), bad)}
 
 

@@ -178,10 +178,6 @@ def test_opencode_is_a_plain_harness_in_the_three_lists():
     assert cat.modes["run"].targets == ("headless",)
     assert cat.modes["run"].prompt == "argv" and cat.modes["run"].args == ("run",)
     assert [help_.name for help_ in cat.helps] == ["opencode", "run"]
-    # OpenCode reads Claude Code's folders too, as well as its own.
-    assert {"~/.config/opencode", ".opencode", "~/.claude", ".claude"} <= set(cat.reads)
-
-
 def test_each_system_searches_where_opencodes_installers_put_it():
     search = catalog.load(HARNESS).search
     assert set(search) == {"linux", "macos", "windows"}

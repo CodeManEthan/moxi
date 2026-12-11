@@ -45,7 +45,7 @@ def test_antigravity_is_a_plain_harness_anyone_may_start_in_the_three_lists():
     cat = catalog.load("antigravity")
     assert catalog.plain("antigravity") and cat.command == "agy"
     assert not hasattr(cat, "launched_by") and cat.links == ("slots",)
-    assert not cat.passthrough and cat.reads == ("~/.agents", "~/.gemini", ".agents")
+    assert not cat.passthrough
     assert list(cat.modes) == ["interactive"]
     mode = cat.modes["interactive"]
     assert mode.args == () and mode.targets == ("terminal", "slot")
