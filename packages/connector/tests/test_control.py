@@ -93,6 +93,20 @@ def test_more_methods_join_by_name_and_see_the_peer(make_host):
     assert seen == [(os.getpid(), uid, {"label": "phone"})]
 
 
+def test_the_stop_method_sets_the_serve_event_and_refuses_parameters(make_host):
+    from moxi import ipc
+    from moxi_connector.daemon import _stop_method
+
+    stopping = asyncio.Event()
+    with Running(started_host(make_host), ORIGIN,
+                 methods={"stop": _stop_method(stopping)}):
+        assert checks.ask("stop") == {"stopping": True}
+        assert stopping.is_set()
+        with pytest.raises(ipc.RpcError) as got:
+            checks.ask("stop", {"now": True})
+    assert got.value.code == -32602
+
+
 def test_the_probe_sees_only_a_nonce_it_registered(make_host):
     with Running(started_host(make_host), ORIGIN) as d:
         nonce = checks.ask("probe_expect")["nonce"]

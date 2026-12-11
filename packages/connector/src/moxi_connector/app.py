@@ -169,13 +169,26 @@ class Call:
     dropped: bool = False
     #: The tasks running this request's tool calls, cancelled when the caller hangs up.
     tasks: set[asyncio.Task] = field(default_factory=set, repr=False)
+    #: Set when the stop drain cuts this call, or when it arrived during the drain.
+    cut: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
+    cut_wait_s: float = 0.0
+    restarting: bool = False
+    arrived_during_drain: bool = False
+    read_only: bool = False
+    tool_started: bool = False
+    tracked: list[bool] = field(default_factory=lambda: [False], repr=False)
+    did_lines: dict[object, str] = field(default_factory=dict, repr=False)
+    did_keyless: list[int] = field(default_factory=lambda: [0], repr=False)
+    done: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
     body: bytearray = field(default_factory=bytearray, repr=False)
 
     def ctx(self) -> Ctx:
         grant = self.grant
         return Ctx(grant_id=grant.id if grant else None,
                    grant_label=grant.label if grant else None,
-                   request_id=self.request_id, _after=self.after, _fields=self.fields)
+                   request_id=self.request_id, _after=self.after, _fields=self.fields,
+                   _tracked=self.tracked, _did=self.did_lines,
+                   _did_keyless=self.did_keyless)
 
     def row(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -291,8 +304,29 @@ def _error(text: str, refusal: str | None = None) -> types.CallToolResult:
     return to_mcp(_refused(text, refusal))
 
 
+def _restarting(call: Call) -> Result:
+    """The restart refusal for `call`, from what its provider recorded."""
+    if call.arrived_during_drain:
+        text = ("Moxi's connector is restarting. Nothing was done; call again in a few "
+                "seconds.")
+    elif call.did_lines:
+        lines = "\n".join(f"- {line}" for line in call.did_lines.values())
+        text = f"Moxi's connector restarted during this call. It had already:\n{lines}"
+    elif call.tracked[0] or call.read_only or not call.tool_started:
+        text = ("Moxi's connector restarted during this call. Nothing was done; call "
+                "again.")
+    else:
+        text = ("Moxi's connector restarted during this call, and the tool may have done "
+                "part of its work: check before you call it again.")
+    return _refused(text, "restarting")
+
+
 #: What a tool call the host cancelled answers, carrying no reminder: nobody reads it.
 _HUNG_UP = _refused(HUNG_UP, "hung-up")
+
+
+class _Restarted(Exception):
+    """The stop drain cut this call after its grace period."""
 
 
 class Tools:
@@ -359,6 +393,9 @@ class Tools:
             return _refused(f"There is no tool named {clean(name)}.", "unknown-tool")
         module, tool = entry
         call.provider = module
+        call.read_only = bool((tool.annotations or {}).get("readOnlyHint", False))
+        if call.restarting:
+            return _restarting(call)
         args = dict(params.arguments or {})
         try:
             jsonschema.validate(args, dict(tool.input_schema))
@@ -372,9 +409,11 @@ class Tools:
             log.error("the tool %s of %s declares a schema that doesn't read", name, module)
             return await self._failed(call, module, name, "its input schema doesn't read")
         try:
-            result = await _run(call, tool.call(args, call.ctx()))
+            result = await _run(call, tool.call, args, call.ctx())
             if not isinstance(result, Result):
                 raise TypeError(f"the tool answered {type(result).__name__}, not a Result")
+        except _Restarted:
+            result = _restarting(call)
         except asyncio.CancelledError:
             if not call.dropped or _cancelling():
                 raise
@@ -401,15 +440,46 @@ class Tools:
         return _refused(TOOL_FAILED, "tool-error")
 
 
-async def _run(call: Call, work) -> Any:
+async def _run(call: Call, fn, args: dict[str, Any], ctx: Ctx) -> Any:
     """Await one tool call in a task of its own, kept on the request's `Call`, so a
     hang-up cancels the tool wherever the SDK runs its handler."""
-    task = asyncio.ensure_future(work)
+    async def invoke() -> Any:
+        if call.restarting:
+            raise _Restarted
+        call.tool_started = True
+        return await fn(args, ctx)
+
+    task = asyncio.create_task(invoke())
+    cut = asyncio.ensure_future(call.cut.wait())
     call.tasks.add(task)
     try:
-        return await task
+        done, _ = await asyncio.wait({task, cut}, return_when=asyncio.FIRST_COMPLETED)
+        if task in done and not call.restarting:
+            return task.result()
+        if not call.restarting:
+            return task.result()
+        task.cancel()
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=call.cut_wait_s)
+        except (TimeoutError, asyncio.CancelledError):
+            pass
+        except Exception:  # noqa: BLE001 - the cut answer supersedes the tool's failure
+            pass
+        if not task.done():
+            task.add_done_callback(_take_task_result)
+        raise _Restarted
+    except asyncio.CancelledError:
+        task.cancel()
+        raise
     finally:
+        cut.cancel()
         call.tasks.discard(task)
+
+
+def _take_task_result(task: asyncio.Task) -> None:
+    """Take a cut tool's eventual result or exception after its answer has gone."""
+    with contextlib.suppress(asyncio.CancelledError, Exception):
+        task.result()
 
 
 def _cancelling() -> bool:
@@ -615,6 +685,8 @@ class Front:
         self.app = app
         self.host = host
         self._retiring: set[asyncio.Task] = set()
+        self._calls: set[Call] = set()
+        self._draining = False
 
     @property
     def origin(self) -> Origin | None:
@@ -644,6 +716,20 @@ class Front:
                 await task
         await self.app.stop()
 
+    async def drain(self, wait_s: float, cut_wait_s: float) -> None:
+        """Let calls in flight finish, then cut and answer the ones still running."""
+        self._draining = True
+        calls = {call for call in self._calls if call.route == "mcp"}
+        await _wait_calls(calls, wait_s)
+        running = {call for call in calls if not call.done.is_set()}
+        for call in running:
+            call.cut_wait_s = cut_wait_s
+            call.restarting = True
+            call.cut.set()
+            for task in list(call.tasks):
+                task.cancel()
+        await _wait_calls(running, cut_wait_s)
+
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] == "lifespan":
             await _lifespan(receive, send)
@@ -655,6 +741,10 @@ class Front:
                     time.monotonic(),
                     user_agent=clean(header(scope, b"user-agent")),
                     forwarded_for=clean(header(scope, b"x-forwarded-for")))
+        if self._draining and call.route == "mcp":
+            call.restarting = True
+            call.arrived_during_drain = True
+        self._calls.add(call)
         # Before the Host gate: the check asks whether its request reached this process
         # at all. Only a nonce the check registered counts.
         self.host.probes.saw(header(scope, PROBE_HEADER))
@@ -731,6 +821,8 @@ class Front:
                 call.rpc = _rpc_method(call.body)
             call.body = bytearray()
             await self._log(call)
+            call.done.set()
+            self._calls.discard(call)
 
     async def _log(self, call: Call) -> None:
         status = call.status or 0
@@ -740,6 +832,21 @@ class Front:
         collapse = None if call.grant is not None else f"{call.route}-{status}"
         durable = call.tool is not None and call.grant is not None
         await write(self.host.calllog, call.row(), durable=durable, collapse=collapse)
+
+
+async def _wait_calls(calls: set[Call], wait_s: float) -> None:
+    """Wait at most `wait_s` for every call in `calls` to leave the front."""
+    pending = [asyncio.create_task(call.done.wait()) for call in calls
+               if not call.done.is_set()]
+    if not pending:
+        return
+    try:
+        await asyncio.wait_for(asyncio.gather(*pending), timeout=wait_s)
+    except TimeoutError:
+        pass
+    finally:
+        for task in pending:
+            task.cancel()
 
 
 async def _settle(call: Call, *, written: bool) -> None:
