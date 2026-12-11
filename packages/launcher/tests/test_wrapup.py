@@ -570,6 +570,18 @@ def test_a_plain_run_is_exited_only_after_two_ended_reads_with_the_same_last(tmp
     assert sessions.calls[0][2] == 1_700_000_000.0
 
 
+def test_a_plain_opening_longer_than_opening_chars_is_cut_to_opening_chars():
+    sessions = PlainSessions(ended_read())
+    long_word = PLAIN_OPENING + " and then more work" * 200
+    assert len(long_word) > wrapup.OPENING_CHARS
+    row = plain_row()
+    row.argv = ["agy", "--prompt-interactive", long_word]
+    found = wrapup.plain_turn_ended(row, sessions=sessions)
+    assert found.ended is True
+    assert sessions.calls[0][1] == long_word[:wrapup.OPENING_CHARS]
+    assert len(sessions.calls[0][1]) == wrapup.OPENING_CHARS
+
+
 def test_a_plain_run_with_a_changed_last_record_waits_for_agreement(tmp_path):
     job = running(tmp_path, rule="")
     sessions = PlainSessions(ended_read(last=(5, 1_700_000_060.0)),

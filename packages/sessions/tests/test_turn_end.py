@@ -66,17 +66,41 @@ def test_a_system_message_then_a_final_answer_is_ended(tmp_path):
 
 
 def test_the_last_record_with_tool_calls_or_a_generic_is_not_ended(tmp_path):
-    _write(tmp_path, "s1", [_user(), _final(tool_calls=[{"name": "run"}])])
+    _write(tmp_path / "tool", "s1", [_user(), _final(tool_calls=[{"name": "run"}])])
     assert turn_end("antigravity", opening=OPENING, since=SINCE,
-                    root=tmp_path).ended is False
-    _write(tmp_path, "s2", [
+                    root=tmp_path / "tool").ended is False
+    _write(tmp_path / "generic", "s1", [
         _user(),
         {"type": "GENERIC", "source": "SYSTEM", "status": "DONE",
          "created_at": LATER},
     ])
-    # s1 also matches by its first record, so the pair reads as more than one.
+    found = turn_end("antigravity", opening=OPENING, since=SINCE,
+                     root=tmp_path / "generic")
+    assert found.session == "s1" and found.ended is False
+    assert "not a final answer" in found.why
+
+
+def test_two_matches_are_named_and_none_is_read_as_ended(tmp_path):
+    _write(tmp_path, "s1", [_user(), _final()])
+    _write(tmp_path, "s2", [_user(), _final()])
     found = turn_end("antigravity", opening=OPENING, since=SINCE, root=tmp_path)
-    assert found.ended is False and "s1" in found.why and "s2" in found.why
+    assert found.ended is False and found.session is None
+    assert "more than one record matches" in found.why
+    assert "s1" in found.why and "s2" in found.why
+
+
+def test_a_fractional_since_is_taken_down_to_the_whole_second(tmp_path):
+    _write(tmp_path, "s1", [_user(), _final()])
+    found = turn_end("antigravity", opening=OPENING, since=SINCE + 0.7,
+                     root=tmp_path)
+    assert found.session == "s1" and found.ended is True
+
+
+def test_a_transcript_changed_before_since_is_skipped(tmp_path):
+    _write(tmp_path, "s1", [_user(), _final()], mtime=SINCE - 10)
+    found = turn_end("antigravity", opening=OPENING, since=SINCE, root=tmp_path)
+    assert found.ended is False and found.session is None
+    assert found.why == "no record yet"
 
 
 def test_a_first_input_before_since_or_without_the_opening_is_no_match(tmp_path):
