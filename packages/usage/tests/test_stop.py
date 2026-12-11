@@ -282,6 +282,50 @@ def test_a_forks_carried_parent_requests_do_not_latch_the_stop(where, carried, l
     assert (stop.latched("claude", SESSION) is not None) is latches
 
 
+def pi_forked_record(root, *, parent_peak, forked):
+    """A Pi session at `SESSION`: its parent's four settled requests and its
+    `parent_peak` request, then four of its own. With `forked` the session is a fork, so
+    the parent's five are its carried copy; else they are its own."""
+    model = "claude-small-window"
+    write_config(f'''[[model]]
+id = "{model}"
+input = 10.0
+output = 50.0
+cache_read = 0.5
+window = 100000
+''')
+    testing = sessions.testing
+
+    def request(session, tokens):
+        session.user("go")
+        session.assistant("ok", model=model, usage=testing.pi_usage(
+            fresh=tokens - 1_000, cache_read=1_000))
+
+    first = testing.PiSession(root, session_id="pi-parent" if forked else SESSION)
+    for tokens in (40_000, 40_000, 40_000, 40_000, parent_peak):
+        request(first, tokens)
+    first.write()
+    session = (testing.fork(first, session_id=SESSION, at=first.tick(60)) if forked
+               else first)
+    for _ in range(4):
+        request(session, 40_000)
+    session.write()
+    return session
+
+
+@pytest.mark.parametrize("forked,past", [(True, False), (False, True)])
+def test_a_pi_forks_carried_parent_requests_do_not_pass_the_stop_mark(
+        where, forked, past):
+    session = pi_forked_record(Path(where.root) / "pi", parent_peak=95_000, forked=forked)
+    env = {**stamps(where, "1.5x"), "MOXI_USAGE_WARN_AT": "1x"}
+    pi_call = SimpleNamespace(**{**vars(call(where, env=env, record_path=str(session.path))),
+                                 "harness": "pi"})
+    assert (stop._read_cause(pi_call, "1.5x", env, None) is not None) is past
+    state = stop.stop_state(SESSION, harness="pi", stamps=env,
+                            record_path=str(session.path))
+    assert state.past_mark is past
+
+
 def test_a_session_with_no_stop_mark_never_reads_its_record(where, monkeypatch):
     monkeypatch.setattr(sessions, "records_since",
                         lambda *args, **kwargs: pytest.fail("record read"))

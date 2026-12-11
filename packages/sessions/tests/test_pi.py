@@ -10,11 +10,11 @@ import pytest
 from moxi_dev.testing import toml_string
 
 from conftest import write_config
-from moxi_sessions import find, pi, readguard
+from moxi_sessions import find, pi, readguard, source
 from moxi_sessions.find import Listed
 from moxi_sessions.shape import (Malformed, Marker, Message, Other, Request, ToolCall,
                                  ToolResult, UNKNOWN)
-from moxi_sessions.source import Header, Source, pi_header, pi_root
+from moxi_sessions.source import Header, Source, pi_header, pi_root, pi_session_dir
 from moxi_sessions.testing import PiSession, fork, pi_usage, research_pair
 from moxi_sessions.testing.pi import FORK_OWN_COST, PARENT_COST, START
 
@@ -526,6 +526,18 @@ def test_a_session_dir_in_pis_settings_wins_over_the_default(monkeypatch, tmp_pa
     assert pi_root(env) == Path("relative/kept")
 
 
+def test_pi_looks_for_an_id_in_its_session_dir_else_under_the_work_dirs_name(
+        monkeypatch, tmp_path):
+    os_rules(monkeypatch, windows=False)
+    agent = tmp_path / "agent"
+    env = {"HOME": "/home/you", "PI_CODING_AGENT_DIR": str(agent)}
+    assert pi_session_dir("/work/site", env) == agent / "sessions" / "--work-site--"
+    pi_settings(agent, json.dumps({"sessionDir": str(tmp_path / "from-settings")}))
+    assert pi_session_dir("/work/site", env) == tmp_path / "from-settings"
+    named = {**env, "PI_CODING_AGENT_SESSION_DIR": str(tmp_path / "from-env")}
+    assert pi_session_dir("/work/site", named) == tmp_path / "from-env"
+
+
 @pytest.mark.parametrize("text", [
     "{not json", "[1, 2]", '"a string"', json.dumps({"sessionDir": ""}),
     json.dumps({"sessionDir": 7}), json.dumps({"sessionDir": None}),
@@ -633,6 +645,68 @@ def test_a_shell_drive_path_or_url_is_placed_as_pi_does_on_windows(monkeypatch, 
     assert pi_root({**env, "PI_CODING_AGENT_SESSION_DIR": given}) == Path(placed)
     pi_settings(agent, json.dumps({"sessionDir": given}))
     assert pi_root(env) == Path(placed)
+
+
+#: File URLs, each with the path Node gives for it, off Windows and on Windows, which is the
+#: path Pi 1.9.0 joins to its working directory (`normalizePath`): Node 22.22.2's
+#: `fileURLToPath` with `windows` off and on, Pi's own reader on Linux, and Pi's own reader
+#: on Windows under Node 26.13.0 gave these. None where Node refuses the URL. turns' tests
+#: hold the same table for its own copy of the reader.
+PI_FILE_URLS = [
+    ("file:///w/proj/a", "/w/proj/a", None),
+    ("file://localhost/w/proj/a", "/w/proj/a", None),
+    ("file:///w/a%20b", "/w/a b", None),
+    ("file:///w/proj/..\\x", "/w/x", None),
+    ("file:///w/proj/.\t./x", "/w/x", None),
+    ("file:///w/proj/.\n./x", "/w/x", None),
+    ("file:///w/proj/.\r./x", "/w/x", None),
+    ("file:///w/proj/x \x01 ", "/w/proj/x", None),
+    ("file:///w/proj/..%5cx", "/w/proj/..\\x", None),
+    ("file:///w/proj/a%2Fb", None, None),
+    ("file:///w/proj/a%2fb", None, None),
+    ("file:///w/proj/%2e%2E/x", "/w/x", None),
+    ("file:///w/proj/.%2e/x", "/w/x", None),
+    ("file:///w/proj/%2e/x", "/w/proj/x", None),
+    ("file:///w/proj/..", "/w/", None),
+    ("file:///w/proj/a?b/../../x", "/w/proj/a", None),
+    ("file:///w/proj/a#/../x", "/w/proj/a", None),
+    ("file:///w/%zz", None, None),
+    ("file:///w/%ff", None, None),
+    ("file:///w/%C3%A9", "/w/\xe9", None),
+    ("file://host/w", None, "\\\\host\\w"),
+    ("file://LOCALHOST/w", "/w", None),
+    ("file://%6cocalhost/w", "/w", None),
+    ("file://\uff4cocalhost/w", "/w", None),
+    ("file://local\xadhost/w", "/w", None),
+    ("file://loc\talhost/w", "/w", None),
+    ("file://localhost:80/w", None, None),
+    ("file://user@localhost/w", None, None),
+    ("file:////w/proj", "//w/proj", None),
+    ("file://\\\\w/proj", "//w/proj", None),
+    ("file:///C:/work/a%20b.py", "/C:/work/a b.py", "C:\\work\\a b.py"),
+    ("file://C:/x/../y", "/C:/y", "C:\\y"),
+    ("file://C|/x", "/C:/x", "C:\\x"),
+    ("file:///C|/x", "/C:/x", "C:\\x"),
+    ("file:///C:/../../x", "/C:/x", "C:\\x"),
+    ("file:///C:", "/C:", "C:"),
+    ("file://c:\\w\\x", "/c:/w/x", "c:\\w\\x"),
+    ("file:///c:\\w\\..\\..\\x", "/c:/x", "c:\\x"),
+    ("file://C:\\w\\..\\x", "/C:/x", "C:\\x"),
+    ("file://server/share/a", None, "\\\\server\\share\\a"),
+    ("file://server/C:/x", None, "\\\\server\\C:\\x"),
+    ("file://host/C|/x", None, "\\\\host\\C:\\x"),
+    ("file:///work/a", "/work/a", None),
+    ("file:///C:/a%5cb", "/C:/a\\b", None),
+    ("file:///C:/w/.\t./x", "/C:/x", "C:\\x"),
+    ("file://localhost/C:/w", "/C:/w", "C:\\w"),
+]
+
+
+@pytest.mark.parametrize("url, posix, windows", PI_FILE_URLS)
+def test_a_file_url_is_read_as_node_reads_it(url, posix, windows):
+    rest = url[len("file://"):]
+    assert source._pi_file_path(rest, windows=False) == posix
+    assert source._pi_file_path(rest, windows=True) == windows
 
 
 def test_the_readers_names_hold_no_root_helper():

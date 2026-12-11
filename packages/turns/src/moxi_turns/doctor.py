@@ -12,7 +12,8 @@ Codex host last saw the account's rate limits (`codex limits`), the hook times,
 and each harness adapter's rows (`ADAPTER_ROWS`: the Claude plugins, the placed copy,
 `endpoint.json` and the Claude Code version; Codex, with the guards hook in the user's
 Codex config; the OpenCode host's binary and the guards plugin in the user's OpenCode
-plugin folder; Pi's extension file in the package and `pi` on PATH). turns
+plugin folder; Pi's extension file in the package, `pi` on PATH and turns' extension in
+Pi's global extensions folder). turns
 has no doctor command of its own.
 
 The guard rows read the list as an endpoint would, in the doctor's own process (a guard's
@@ -26,8 +27,9 @@ or (the removal guard) when the installed Claude Code is newer than the one its 
 checked against; `guard <id>: <harness>` says, as information, that a guard on covers no
 call there, that the harness has no pre-tool point, that turns' plugin for it (OpenCode's)
 isn't in place, or that the harness is not installed here. A harness that is not installed
-(`GUARD_SETUPS`) is said so in the words of its plugin, hook or runner rows, and `guards`
-names no guard running there, whatever plugin or hook of turns' is left from before. A guard's
+(`GUARD_SETUPS`) is said so in the words of its plugin, hook, extension or runner rows, and
+`guards` names no guard running there, whatever plugin or hook of turns' is left from before.
+A guard's
 breaks are records the core shows.
 The doctor adds readings and denies nothing.
 """
@@ -51,7 +53,7 @@ MODULE = "turns"
 #: `"package.module:function"` of each adapter's rows, in the order they are shown.
 ADAPTER_ROWS: tuple[str, ...] = (
     "moxi_turns.claude_setup:rows", "moxi_turns.codex:rows", "moxi_turns.opencode:rows",
-    "moxi_turns.pi_endpoint:rows",
+    "moxi_turns.pi_endpoint:rows", "moxi_turns.pi_setup:rows",
 )
 #: `"package.module:Class"` of each harness's adapter, whose `tool_points` say where a
 #: guard can run there.
@@ -73,7 +75,8 @@ GUARD_PLUGINS: dict[str, str] = {"opencode": "moxi_turns.opencode_plugin:is_plac
 #: say too.
 GUARD_SETUPS: dict[str, str] = {"claude": "moxi_turns.claude_setup",
                                 "codex": "moxi_turns.codex_user",
-                                "opencode": "moxi_turns.opencode_plugin"}
+                                "opencode": "moxi_turns.opencode_plugin",
+                                "pi": "moxi_turns.pi_setup"}
 #: A guard's import (its module's guards, then its judge) slower than this, in
 #: milliseconds, is a warn.
 IMPORT_WARN_MS = 10.0

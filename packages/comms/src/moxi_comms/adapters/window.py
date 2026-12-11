@@ -21,8 +21,12 @@ nothing it left runs on.
 On Windows a console has no job control. The window is a plain child in the wrapper's
 console, tied the same way; the wrapper ignores Ctrl-C while it runs (the console sends
 it to both, and it is the window's), ends it by closing its lifeline once the cause is
-recorded, and when the console's window is closed records the cause "console closed"
-and closes the lifeline before the system ends the wrapper (`console_closed`).
+recorded, and when the console's window is closed acts on its last window in two cases.
+A running window with no cause gets "console closed" and its lifeline is closed. An
+exited window with no cause gets "console closed" only when the handler runs within
+`GENERATION_CHECK_WAIT` of the wrapper first observing its exit, and its lifeline stays
+closed. A window that already has a cause, or whose observed exit is older, is left
+alone (`console_closed`).
 """
 
 from __future__ import annotations
@@ -82,7 +86,7 @@ class Terminal(terminal.Terminal):
 
 
 class Window:
-    """One window: its process, the generation it was opened on, and the cause the
+    """One window: its process, generation, observed exit time, and the cause the
     wrapper recorded before ending it (None until then)."""
 
     def __init__(self, proc: subprocess.Popen, generation):
@@ -90,6 +94,7 @@ class Window:
         self.pgid = proc.pid
         self.generation = generation
         self.cause: str | None = None
+        self.exited_at: float | None = None
         self.exit_code: int | None = None     # once it exited
 
     @property
@@ -201,9 +206,16 @@ class WindowSession:
                 time.sleep(POLL)
                 continue
             # The window exited by itself.
+            assert window.exited_at is not None
             self.reap_group(window)
             if window.cause is None and not self.adapter.generation_answers(
                     generation, GENERATION_CHECK_WAIT):
+                if WINDOWS:
+                    wait_s = max(0.0, GENERATION_CHECK_WAIT -
+                                 (time.monotonic() - window.exited_at))
+                    if self.hangup.wait(wait_s):
+                        window.cause = CAUSE_CONSOLE_CLOSED
+                        return "stop"
                 window.cause = CAUSE_LOST
                 self.adapter.drop_generation(generation)
                 self.restore(window)
@@ -275,6 +287,7 @@ class WindowSession:
         try:
             pid, status = os.waitpid(window.proc.pid, os.WNOHANG | os.WUNTRACED)
         except ChildProcessError:
+            window.exited_at = time.monotonic()
             window.exit_code = 0
             window.proc.returncode = 0
             return True
@@ -293,6 +306,7 @@ class WindowSession:
 
     @staticmethod
     def _exited(window: Window, code: int) -> bool:
+        window.exited_at = time.monotonic()
         window.exit_code = code
         log.info("window pid %s exited with status %s", window.proc.pid, code)
         return True
@@ -347,16 +361,23 @@ class WindowSession:
 
     def console_closed(self) -> None:
         """Windows: the console's window was closed. Called on the system's thread for
-        the event, so it only records the cause on the window that runs and closes its
-        lifeline; the main thread sees `hangup` and stops, and the system ends the
-        wrapper once the caller returns."""
+        the event. A cause-less running last window is recorded as "console closed" and
+        has its lifeline closed. A cause-less exited last window is recorded only within
+        `GENERATION_CHECK_WAIT` of its observed exit, without another lifeline close. A
+        window with a cause or an older exit is left alone. The main thread sees
+        `hangup` and stops, and the system ends the wrapper once the caller returns."""
         self.terminal.hung_up = True
         window = self.windows[-1] if self.windows else None
-        if window is None or window.exited:
+        if window is None or window.cause is not None:
             return
-        window.cause = window.cause or CAUSE_CONSOLE_CLOSED
+        if (window.exited and (window.exited_at is None
+                               or time.monotonic() - window.exited_at
+                               > GENERATION_CHECK_WAIT)):
+            return
+        window.cause = CAUSE_CONSOLE_CLOSED
         log.info("ending window pid %s: %s", window.proc.pid, window.cause)
-        release(window.proc)
+        if not window.exited:
+            release(window.proc)
 
     def restore(self, window: Window) -> None:
         """The terminal back to the wrapper after a window ends, whatever ended it."""

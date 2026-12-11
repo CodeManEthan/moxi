@@ -220,7 +220,13 @@ a launch from Home's box may start it, on every sign-in; presets, agents, the qu
 replays and other launcher paths are refused. Moxi adds no first turn, system text, hook,
 MCP server or settings of its own to the session. The person guard also refuses a hosted
 agent's tool call that would start or drive `agy`, directly or through the command
-starters it reads.
+starters it reads. It judges only a call that can run a command: a shell tool's command,
+or, for any other tool, a field named `command`, `cmd`, `script`, `argv`, `program` or
+`exec` (an exact key at any depth of the call's input). Every other call carries text,
+such as a cloud trigger's saved prompt or a comms message, and is left alone however it
+names `agy`. A script tool (Codex's code-mode `exec`, Pi's `codemode`) is text too; each
+tool its script calls is judged as a call of its own. A tool that runs a command from a
+field named otherwise is not judged, and prose in a field so named is read as a command.
 
 Its rows are `model` (`--model`), `effort` (`--effort`), `mode` (`--mode`),
 `terminal_sandbox` (`--sandbox`), `skip_permissions`

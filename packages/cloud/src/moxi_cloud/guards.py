@@ -2,10 +2,19 @@
 
 turns reads `GUARDS` from the `moxi.turns.guards` entry `cloud`, so the guard's id is
 `cloud.triggers`. It covers Claude Code's `RemoteTrigger` and each harness's shell call
-(Claude Code's `Bash` and `PowerShell`, Codex's `Bash`, OpenCode's `bash` and `shell`),
-the main loop's and every subagent's. A shell call is read as PowerShell when it is Claude
-Code's `PowerShell` or Codex's `Bash` on Windows, where Codex runs PowerShell, and as `sh`
-otherwise (`shell_dialect`), as launcher's shell guards read theirs. It runs while cloud's switch `triggers_guard.round` is on, in a session
+(Claude Code's `Bash` and `PowerShell`, Codex's `Bash`, OpenCode's `bash` and `shell`,
+Pi's `bash` and `powershell`), the main loop's and every subagent's. A shell call is read
+as PowerShell when it is Claude Code's `PowerShell`, Pi's `powershell` or Codex's `Bash`
+on Windows, where Codex runs PowerShell, and as `sh` otherwise, Pi's `bash` included,
+which runs a POSIX shell (Git Bash on Windows) (`shell_dialect`), as launcher's shell
+guards read theirs.
+
+The guard declares the rows of `CALLS` whose harness turns' guard table
+(`moxi_turns.guards.HARNESSES`) lists when this module is imported (`DECLARED_CALLS`),
+since turns' loader refuses a whole guard that names a harness it doesn't know. Pi's row
+is declared only once turns' table lists Pi, and then judged with nothing more to change.
+A call a Pi `codemode` script makes reaches the judge as the same call the model's would,
+so it is judged as the model's is; the guard doesn't list `codemode` itself. It runs while cloud's switch `triggers_guard.round` is on, in a session
 whose start found `triggers_guard.setup` on (`setup_on`), or when turns' `guards.run`
 names it.
 
@@ -31,6 +40,7 @@ turns' loader is the only importer of this module, so turns is there when it run
 
 from __future__ import annotations
 
+import importlib
 import logging
 import re
 import sys
@@ -53,9 +63,16 @@ NAME = "triggers"
 TRIGGER_TOOL = "RemoteTrigger"
 #: Claude Code's shell call that runs PowerShell.
 POWERSHELL_TOOL = "PowerShell"
+#: Pi's shell call that runs PowerShell.
+PI_POWERSHELL_TOOL = "powershell"
 #: The calls the guard covers, per harness.
 CALLS = {"claude": ("Bash", POWERSHELL_TOOL, TRIGGER_TOOL), "codex": ("Bash",),
-         "opencode": ("bash", "shell")}
+         "opencode": ("bash", "shell"), "pi": ("bash", PI_POWERSHELL_TOOL)}
+#: The harnesses turns' guards may name, as turns says at import.
+_TURNS_HARNESSES = importlib.import_module("moxi_turns.guards").HARNESSES
+#: The rows of `CALLS` turns can register.
+DECLARED_CALLS = {harness: tools for harness, tools in CALLS.items()
+                  if harness in _TURNS_HARNESSES}
 #: The platform, as `sys.platform` names it, where Codex's shell call runs PowerShell.
 WINDOWS = "win32"
 #: The pre-filter's halves: a shell command that names cloud, and a word that is no read
@@ -92,10 +109,12 @@ def judge(call):
 
 def shell_dialect(harness: str, tool: str, *, system: str | None = None) -> str:
     """The dialect turns' shell reader reads a shell call in: `powershell` for Claude
-    Code's `PowerShell` and for Codex's `Bash` on Windows, `sh` otherwise. `system` is
-    the platform as `sys.platform` names it, this one's when None."""
+    Code's `PowerShell`, for Pi's `powershell` and for Codex's `Bash` on Windows, `sh`
+    otherwise. `system` is the platform as `sys.platform` names it, this one's when
+    None."""
     system = system or sys.platform
-    if tool == POWERSHELL_TOOL or (harness == "codex" and system == WINDOWS):
+    if (tool == POWERSHELL_TOOL or (harness == "pi" and tool == PI_POWERSHELL_TOOL)
+            or (harness == "codex" and system == WINDOWS)):
         return "powershell"
     return "sh"
 
@@ -124,7 +143,7 @@ def setup_on(env: Mapping[str, str]) -> bool:
 
 GUARDS = (
     _turns.api.Guard(
-        name=NAME, calls=CALLS, who="any",
+        name=NAME, calls=DECLARED_CALLS, who="any",
         match={"*": MATCH}, judge="moxi_cloud.guards:judge",
         on_error="deny", deadline_ms=DEADLINE_MS, switch=ROUND_SWITCH,
         sessions="moxi_cloud.guards:setup_on",
@@ -133,6 +152,7 @@ GUARDS = (
             "without the named environment or the loadout repo."),
 )
 
-__all__ = ["ACTION_MATCH", "CALLS", "COMMAND_MATCH", "DEADLINE_MS", "GUARDS", "MATCH",
+__all__ = ["ACTION_MATCH", "CALLS", "COMMAND_MATCH", "DEADLINE_MS", "DECLARED_CALLS",
+           "GUARDS", "MATCH",
            "NAME", "POWERSHELL_TOOL", "TRIGGER_TOOL", "WINDOWS", "judge", "setup_on",
            "shell_dialect"]

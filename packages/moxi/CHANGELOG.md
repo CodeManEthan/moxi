@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- New `moxi.paths.pi_agent_dir(env)`: Pi's agent folder, `PI_CODING_AGENT_DIR` else
+  `~/.pi/agent`, read by Pi's own path rule: `~` and `~/x` under the home Pi finds
+  (`USERPROFILE`, else the profile folder, on Windows), a `file://` URL as the path it
+  names, and on Windows a Git Bash, MSYS, Cygwin or WSL drive path (`/c/x`, `/mnt/c/x`,
+  `/cygdrive/c/x`) as that drive's; `~user` is taken as given, as Pi takes it. It raises
+  `LookupError` for a `file://` URL Pi can't read.
+- The write guard counts Pi's agent folder as a harness home: a write there from Moxi
+  code while a pytest run is active is refused, at `pi_agent_dir`'s folder from the
+  account's home and, in a process no test could have chosen, from its
+  `PI_CODING_AGENT_DIR` or `HOME`. The refusal's fix names `PI_CODING_AGENT_DIR` beside
+  `CLAUDE_CONFIG_DIR` and `CODEX_HOME` as a harness home's own variable.
 - The harness table ships a row for Pi (`pi`, display name Pi): program `pi`, its own
   folder `~/.pi/agent` moved by `PI_CODING_AGENT_DIR`, and tool marks `PI_CODING_AGENT`,
   `PI_SESSION_ID` and `PI_SESSION_FILE`. The agent test names a run under Pi, the

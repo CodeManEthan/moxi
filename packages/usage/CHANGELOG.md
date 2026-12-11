@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- usage reads Pi's sessions. Pi joins usage's harness list, so the index gains a `pi`
+  lane (rank 6), the CLI's `--harness`, the page, the connector and the restart point
+  take `pi`, and a `[[usage_account]]` row for Pi takes Pi's agent folder as its `home`
+  (`PI_CODING_AGENT_DIR`), its sessions under `sessions`. Archive lanes now rank from 7,
+  and every pass gives each archive lane's rows the rank its config place gives, an
+  unplugged or held archive's too, so no claim moves when the ranks do. A Pi fork's file
+  names its parent, so its requests are listed under the parent's session. usage's
+  ceiling and stop guards don't run on Pi.
+- A Pi fork's copied requests count as carried, as a Claude fork's `forkedFrom` ones do.
+  The index's request rows take sessions' per-record carried fact for a Pi request, so a
+  read from the cursor that starts past the fork's copy still marks each copied request,
+  and the warn-at marks, the stop's fold and the restart point leave a Pi fork's copied
+  requests out and count its own, its cache-warming entries among them. A Pi request keeps
+  its provider and model id apart, as OpenCode's does, and is priced by its bare id, else
+  by `<provider>/<id>`. No usage list names Pi yet, so no pass or page reads a Pi session.
 - Tests: the bench's downgrade takes the index back to a real version-1 store, every
   later table, column, index and view gone, and checks it against version 1's schema,
   so the timed upgrade row runs the real migration and gives a reading again.

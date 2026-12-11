@@ -142,7 +142,7 @@ CODES = frozenset({
 class Clock:
     """What a read found: a kind, the cache's age when there is a clock, the lifetime the
     read used (`ttl_s`, None when it used none) and where it came from
-    (`ttl_source`, Claude only), what the lifetime was looked up by (`key`, in words),
+    (`ttl_source`, Claude and Pi), what the lifetime was looked up by (`key`, in words),
     and why (`reason` in words, `code` from `CODES`) when the read is `unknown`,
     `no-cache`, or a `cold` with no lifetime.
 

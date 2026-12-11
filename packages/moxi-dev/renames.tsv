@@ -2697,6 +2697,7 @@ moxi	packages/moxi/tests/test_unfenced.py	places = _guard.places_of({"HOME": str
 moxi	packages/moxi/tests/test_unfenced.py	env = {"HOME": str(tmp_path / "h"), variable: str(value)}	keep	HOME	HOME
 moxi	packages/moxi/tests/test_unfenced.py	xdg = {"HOME": str(tmp_path / "h"), "XDG_CONFIG_HOME": str(tmp_path / "x")}	keep	HOME	HOME
 moxi	packages/moxi/tests/test_unfenced.py	places = _guard.places_of({"HOME": str(tmp_path), "XDG_CONFIG_HOME": "rel",	keep	HOME	HOME
+moxi	packages/moxi/tests/test_unfenced.py	places = _guard.places_of({"HOME": str(home), "PI_CODING_AGENT_DIR": value},	keep	HOME	HOME
 moxi	packages/moxi/tests/test_unfenced.py	assert env["HOME"] == str(account)	keep	HOME	HOME
 moxi	packages/moxi/tests/test_unfenced.py	assert set(env) <= {"HOME", "XDG_RUNTIME_DIR"}	keep	HOME	HOME
 moxi	packages/moxi/tests/test_unfenced.py	snapshot = {"HOME": str(tmp_path / "other"), paths.ANCHOR_HOME_ENV: str(tmp_path / "a"),	keep	HOME	HOME

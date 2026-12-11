@@ -25,6 +25,7 @@ from conftest import assistant_line, queued, wait_until, write_transcript
 from test_queue import HOUR, REVIEWER_Q, Peer, peers, post, row_for, rows  # noqa: F401
 
 from moxi_comms import cache, daemon as daemon_mod
+from moxi_dev.testing import PROC_WAIT_S
 
 #: A window that runs out in a fraction of a second, for the tests that wait it out.
 SHORT_STEPS = (0.05, 0.1, 0.2)
@@ -287,18 +288,20 @@ def test_a_newer_turn_whose_read_passes_closes_the_old_window(rig, seam, peers):
 
 
 def test_a_cold_look_inside_the_window_does_not_close_it(rig, seam, peers):
-    """A `look` 100 ms into the window reads cold and releases nothing; the
-    window's later pass hands the row."""
+    """A cold `look` releases nothing; warming the name later lets the still-open
+    window hand the row."""
     seam.table[REVIEWER_Q] = cache.COLD
     peer = peers()
     held = post(rig, [REVIEWER_Q], "for your next turn", held=True)
     row_for(rig, REVIEWER_Q, held)
-    seam.cold_until(REVIEWER_Q, time.monotonic() + 0.3)
+    seam.cold_until(REVIEWER_Q, time.monotonic() + PROC_WAIT_S)
     peer.turn()
-    time.sleep(0.1)
+    reads = seam.reads(REVIEWER_Q)
     peer.activity(kind="look")
+    assert seam.reads(REVIEWER_Q) > reads, "the look did not read the cold name"
     assert peer.held() == []
-    assert wait_until(lambda: peer.held() == [held], timeout=2.0)
+    seam.table[REVIEWER_Q] = cache.WARM
+    assert wait_until(lambda: peer.held() == [held])
 
 
 def test_a_window_hands_nothing_once_its_binding_is_gone(rig, seam, peers):
