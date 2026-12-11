@@ -1,6 +1,6 @@
 """What a module gives the connector to serve its tools, its section of `startup` and its
 part in that tool's session hand-off, and what the connector gives each call: the
-connector's interfaces 1 to 6, the one part of it a provider reaches.
+connector's interfaces 1 to 7, the one part of it a provider reaches.
 
 A provider that has the connector only through an extra reaches this module through
 `moxi.modules.load("connector", interface=N).api`, the way any module reaches an optional
@@ -23,6 +23,10 @@ Interface 6 lets a section of any kind be keyed, and adds
 session id. A provider that keys a section other than `last-handoff`, or declares
 `on_identified_session`, loads interface 6, and without it builds its `Provider` as an
 interface 3 or 4 provider does.
+Interface 7 adds `Ctx.tracks()` and `Ctx.did(text, key=None)`. A provider may use them to
+record what a call has already done, so a connector restart can answer a cut call with
+the effects that must not be repeated. Providers built for older interfaces work
+unchanged; an untracked writing tool is reported as possibly partly done.
 
 A module offers a provider as an entry of the group `moxi.connector.providers`, named by
 the module and pointing at a `Provider` in its package:
@@ -431,6 +435,10 @@ class Ctx:
       raised or answered an error (the module's text above has the whole rule). A caller
       that hangs up also cancels the call: the tool sees `CancelledError` at its next
       await. `fn` may be a coroutine function;
+    - `tracks()`: declares that the call records its effects with `did`;
+    - `did(text, key=None)`: records one scrubbed line of work already done. A later line
+      with the same key replaces it; a line without a key is added. The host keeps at
+      most `NOTE_MAX_CHARS` characters of each line;
     - `log(**fields)`: adds fields to the call's log row. A field name the log refuses
       (`FORBIDDEN`, at any depth), or one the connector writes itself (`HOST_FIELDS`),
       raises `ValueError` naming it, and nothing is added.
@@ -441,11 +449,28 @@ class Ctx:
     request_id: str
     _after: list[Callable[[bool], Any]] = field(default_factory=list, repr=False)
     _fields: dict[str, Any] = field(default_factory=dict, repr=False)
+    _tracked: list[bool] = field(default_factory=lambda: [False], repr=False)
+    _did: dict[object, str] = field(default_factory=dict, repr=False)
 
     def after_answer(self, fn: Callable[[bool], Any]) -> None:
         if not callable(fn):
             raise TypeError("after_answer takes a function of one argument, written")
         self._after.append(fn)
+
+    def tracks(self) -> None:
+        """Declare that this call records each effect that a restart must report."""
+        self._tracked[0] = True
+
+    def did(self, text: str, key: object | None = None) -> None:
+        """Record one bounded line of work this call has already done."""
+        from .scrub import scrub_text
+
+        if not isinstance(text, str):
+            raise TypeError("did takes text")
+        line = " ".join(scrub_text(text).split())[:NOTE_MAX_CHARS]
+        if not line:
+            raise ValueError("did takes a nonempty line")
+        self._did[object() if key is None else key] = line
 
     def log(self, **fields: Any) -> None:
         bad = refused_field(fields)

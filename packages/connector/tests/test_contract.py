@@ -11,18 +11,20 @@ def test_the_package_keeps_the_module_contract():
     assert [str(finding) for finding in check(ROOT)] == []
 
 
-def test_interfaces_one_through_six_are_the_provider_module():
+def test_interfaces_one_through_seven_are_the_provider_module():
     from moxi import modules
 
     import moxi_connector.provider as provider
 
-    for interface in (1, 2, 3, 4, 5, 6):
+    from moxi_connector import module
+
+    for interface in range(1, max(module.INTERFACES) + 1):
         found = modules.load("connector", interface=interface)
         assert found.state == modules.PRESENT, found.reason
         assert found.api is provider
         for name in provider.__all__:
             assert hasattr(found.api, name), name
-    assert modules.load("connector", interface=7).state != modules.PRESENT
+    assert modules.load("connector", interface=max(module.INTERFACES) + 1).state != modules.PRESENT
 
 
 def test_interface_six_adds_the_identified_session_to_a_provider():
@@ -30,7 +32,22 @@ def test_interface_six_adds_the_identified_session_to_a_provider():
 
     from moxi_connector import module
 
-    assert module.INTERFACES == {1, 2, 3, 4, 5, 6}
+    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7}
     api = modules.load("connector", interface=6).api
     assert api.Provider().on_identified_session is None
     assert api.Provider().on_chat_session is None
+
+
+def test_highest_interface_offers_restart_activity_on_the_context():
+    from moxi import modules
+
+    from moxi_connector import module
+
+    api = modules.load("connector", interface=max(module.INTERFACES)).api
+    ctx = api.Ctx(grant_id=None, grant_label=None, request_id="0123456789ab")
+    ctx.tracks()
+    ctx.did("sent msg 12", key="send")
+    ctx.did("sent msg 13", key="send")
+
+    assert ctx._tracked == [True]
+    assert list(ctx._did.values()) == ["sent msg 13"]

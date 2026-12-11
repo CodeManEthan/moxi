@@ -55,6 +55,10 @@ log = logging.getLogger("moxi.connector")
 MODULE = "connector"
 #: The doctor record a run leaves when it can't listen.
 LISTEN_RECORD = "listen"
+#: Seconds calls in flight get to finish before the stop cuts them.
+DRAIN_S = 5.0
+#: Seconds a cut tool gets to end before its restart answer goes out anyway.
+CUT_WAIT_S = 5.0
 
 
 class Daemon:
@@ -132,6 +136,8 @@ class Daemon:
             self._poller.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._poller
+        if self.front is not None:
+            await self.front.drain(DRAIN_S, CUT_WAIT_S)
         if self.endpoint is not None:
             await self.endpoint.stop()
         with contextlib.suppress(Exception):
@@ -227,4 +233,4 @@ def main(argv: list[str] | None = None) -> int:
     return aio.run(lambda: _serve(daemon))
 
 
-__all__ = ["Daemon", "LISTEN_RECORD", "main"]
+__all__ = ["CUT_WAIT_S", "DRAIN_S", "Daemon", "LISTEN_RECORD", "main"]
