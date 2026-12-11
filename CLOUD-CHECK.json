@@ -1,0 +1,19 @@
+{
+  "tip": "fddb2e0534226b0d2d2bafa8d9851a8f5d1d8980",
+  "base": "8a5bc9f4289f399a1bfef954726544a2569c6fd9",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 8a5bc9f4289f399a1bfef954726544a2569c6fd9",
+  "exit": 1,
+  "packages": {
+    "ui": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/ui/tests/test_browser_gateway.py::test_a_page_a_squatter_cached_never_runs_in_the_tab_after_the_real_worker_takes_over"
+  ],
+  "environment_failures": [],
+  "duration_s": 643,
+  "failure_text": {
+    "packages/ui/tests/test_browser_gateway.py::test_a_page_a_squatter_cached_never_runs_in_the_tab_after_the_real_worker_takes_over": "E                   AssertionError: the worker at https://gw.moxi.test/sw.js wasn't installed and activated within 30000 ms\nE                   read 30.0 s into the wait:\nE                   its document was loaded by https://gw.moxi.test/m/ui/x/y/sw.js, readyState complete\nE                   its controller is https://gw.moxi.test/m/ui/x/y/sw.js\nE                   the registration's slots, as its events say: {'active': ['https://gw.moxi.test/m/ui/x/y/sw.js', 'activated'], 'waiting': ['https://gw.moxi.test/sw.js', 'installed'], 'installing': None}\nE                   its URL is https://gw.moxi.test/m/ui/, its title 'Home - Moxi'\nE                   no worker took it over after its load\nE                   no load of the tab began or showed during the wait\n\nsrc/moxi_ui/testing/phone.py:726: AssertionError"
+  },
+  "notes": "git 2.43.0 (git-core PPA blocked by proxy), no failure tied to it. First run stopped at the web step (no node_modules); ran npm ci, then reran: ui 2357 passed, 1 failed (browser gateway SW test), 24 skipped, browser tests ran. The failed test passed alone in 7.7s."
+}
