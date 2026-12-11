@@ -171,7 +171,7 @@ def test_opencode_is_a_plain_harness_in_the_three_lists():
     cat = catalog.load(HARNESS)
     assert catalog.plain(HARNESS) and cat.command == "opencode"
     assert cat.links is None and cat.passthrough and cat.signin is None
-    assert cat.launched_by == "anyone"
+    assert not hasattr(cat, "launched_by")
     assert list(cat.modes) == ["interactive", "run"]
     assert cat.modes["interactive"].targets == ("terminal", "slot")
     assert cat.modes["interactive"].prompt is None and cat.modes["interactive"].args == ()

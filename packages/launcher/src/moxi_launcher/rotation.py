@@ -44,8 +44,6 @@ fresh naming why.
 `save` and `remove` write one entry through the presets file's locked writer, keeping
 every other byte; `moxi launcher presets set|remove rotation NAME` runs them.
 
-A harness only a person may start is refused by the code `person-only`, read from its
-catalog's `launched_by` and never from its name (`launched_by`).
 """
 
 from __future__ import annotations
@@ -91,13 +89,6 @@ MAX_RUNNING = (1, 20)
 #: The bounds of a queued run's wall clock, in seconds, and an entry's default.
 WALL_CLOCK_S = (60, 86400)
 WALL_CLOCK_DEFAULT_S = 14400
-#: A harness's `launched_by` that only a person may start.
-PERSON = "person"
-PERSON_ONLY = "person-only"
-PERSON_ONLY_WORDS = ("only a person may start {harness}: its catalog says launched_by = "
-                     "\"person\", so the queue never queues or launches it")
-
-
 @dataclass(frozen=True)
 class ForkBase:
     """One fork-base table of an entry, each key's default filled in. Values are taken as
@@ -218,37 +209,6 @@ def entries(found: presets.Presets) -> list[Entry]:
     return [entry(name, values) for name, values in found.rotation.items()]
 
 
-# -- the person-only fence --------------------------------------------------------------
-
-
-def launched_by(harness: str) -> str:
-    """Who may start `harness`, as its catalog says: `person`, or anyone. Read from the
-    catalog's `launched_by` (the module function when the catalog offers one, else the
-    loaded catalog's field); a catalog that says nothing is anyone's."""
-    reader = getattr(catalog, "launched_by", None)
-    if callable(reader):
-        return str(reader(harness) or "anyone")
-    try:
-        loaded = catalog.load(harness)
-    except ValueError:
-        return "anyone"
-    return str(getattr(loaded, "launched_by", None) or "anyone")
-
-
-def person_only(harness: str) -> bool:
-    return launched_by(harness) == PERSON
-
-
-class PersonOnly(Refused):
-    """A rotation entry or queued job names a harness only a person may start."""
-
-    code = PERSON_ONLY
-
-    def __init__(self, harness: str) -> None:
-        super().__init__("harness", PERSON_ONLY_WORDS.format(harness=harness),
-                         "start it yourself with moxi launcher run in your own terminal")
-
-
 # -- checking ---------------------------------------------------------------------------
 
 
@@ -275,8 +235,8 @@ def check_entry(item: Entry, found: presets.Presets, *,
                 check_account: AccountChecker | None = None,
                 available: Callable[[str], bool] | None = None) -> list[Problem]:
     """One entry's problems: an unknown key, a harness the catalog lacks
-    (`unknown-harness`), a person-only harness (`person-only`), a preset that is missing
-    or of another harness, a preset whose posture rows differ from `[defaults]` without
+    (`unknown-harness`), a preset that is missing or of another harness, a preset whose
+    posture rows differ from `[defaults]` without
     `off_posture` (`off-posture-preset`), a value of the wrong type or out of range, and
     what `check_rule` says of the limit rule. A `check_rule` that raises `LookupError`
     (usage missing) gives the warning `usage-missing`, any other raise `usage-error`.
@@ -304,11 +264,6 @@ def check_entry(item: Entry, found: presets.Presets, *,
             f"name one of {', '.join(catalog.HARNESSES)} with harness = ...",
             "unknown-harness")
         harness = None
-    elif person_only(harness):
-        bad("harness" if "harness" in values else None,
-            PERSON_ONLY_WORDS.format(harness=harness),
-            "take the entry out with moxi launcher presets remove rotation " + item.name,
-            PERSON_ONLY)
     if "usage_account" in values and (
             not isinstance(values["usage_account"], str)
             or not values["usage_account"].strip()):
@@ -850,16 +805,12 @@ def line(item: Entry, problems: Sequence[Problem] = ()) -> str:
             f"{item.max_running}, {accepts}, {rule}, wall clock {item.wall_clock_s} s, preset {item.preset or '-'}")
 
 
-__all__ = ["BUILDS_PER_DAY", "BUILDS_PER_DAY_DEFAULT", "FORK_BASE_KEYS",
-           "IGNORED",
-           "IGNORED_FORK_BASE_KEYS",
-           "KEYS",
-           "LIMIT_KEYS", "REF_WAIT_S", "UNREADABLE",
-           "ForkBase",
-           "fork_base", "fork_base_problems", "ref_commit", "MAX_RUNNING", "PERSON", "PERSON_ONLY", "TARGETS",
-           "WALL_CLOCK_DEFAULT_S", "WALL_CLOCK_S", "WORKS", "Entry", "NoEntry", "PersonOnly",
-           "Saved", "WARNING", "check", "check_entry", "entries", "entry", "launched_by",
-           "line", "off_posture_rows", "parse_value", "person_only", "remove",
-           "pair_holds", "preset_run_limit", "preset_run_limits", "run_limit_of",
-           "run_limit_unreachable", "run_limit_value", "run_pair",
-           "save", "steer_unreachable", "wall_clock_ok"]
+__all__ = ["BUILDS_PER_DAY", "BUILDS_PER_DAY_DEFAULT", "Entry", "FORK_BASE_KEYS",
+           "ForkBase", "IGNORED", "IGNORED_FORK_BASE_KEYS", "KEYS", "LIMIT_KEYS",
+           "MAX_RUNNING", "NoEntry", "REF_WAIT_S", "Saved", "TARGETS", "UNREADABLE",
+           "WARNING", "WALL_CLOCK_DEFAULT_S", "WALL_CLOCK_S", "WORKS", "check",
+           "check_entry", "entries", "entry", "fork_base", "fork_base_problems", "line",
+           "off_posture_rows", "pair_holds", "parse_value", "preset_run_limit",
+           "preset_run_limits", "ref_commit", "remove", "run_limit_of",
+           "run_limit_unreachable", "run_limit_value", "run_pair", "save",
+           "steer_unreachable", "wall_clock_ok"]

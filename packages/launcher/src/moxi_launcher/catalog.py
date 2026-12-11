@@ -78,8 +78,6 @@ and `COMMANDS` are read from them. Its other fields, each optional:
     composer     "plain" for the general composer (`compose/plain.py`), which composes
                  the harness from this file alone; absent for a harness with its own
     command      the program a plain launch runs, required with `composer = "plain"`
-    launched_by  "anyone" (the default) or "person": whether only the person may start
-                 the harness's launches
     links        the Moxi modules the harness's launches use; a launch of it composes as
                  if no other were installed, so a launcher row that `requires` another is
                  not offered for it (`Row.unoffered`). Absent: every module
@@ -957,8 +955,8 @@ class Catalog:
     `LAUNCHER`). A harness's file also says, in its `[catalog]` table, how its launches
     are made: `modes`, its `[catalog.modes.*]` tables in file order; `composer`, `plain`
     for the general composer or None for the harness's own; `command`, the program a plain
-    launch runs; `launched_by`, `anyone` or `person`; `links`, the Moxi modules its
-    launches use (None for every one); `passthrough`, whether unknown flags pass on;
+    launch runs; `links`, the Moxi modules its launches use (None for every one);
+    `passthrough`, whether unknown flags pass on;
     `env_remove`, the names taken out of the child's environment; `reads`, the folders
     the harness reads skills, rules, hooks or settings from; `search`, per system, the
     folders its installers use; and `signin`, how its sign-in is read (None when its
@@ -972,7 +970,6 @@ class Catalog:
     modes: Mapping[str, Mode] = field(default_factory=lambda: MappingProxyType({}))
     composer: str | None = None
     command: str | None = None
-    launched_by: str = "anyone"
     links: tuple[str, ...] | None = None
     passthrough: bool = True
     env_remove: tuple[str, ...] = ()
@@ -1158,7 +1155,7 @@ def parse_text(text: str, *, harness: str, source: str = "catalog") -> Catalog:
 
 
 #: The `[catalog]` table's fields.
-META_FIELDS = ("harness", "checked", "help", "composer", "command", "launched_by", "links",
+META_FIELDS = ("harness", "checked", "help", "composer", "command", "links",
                "passthrough", "env_remove", "reads", "modes", "search", "signin")
 #: The systems `[catalog.search]` and `[catalog.signin.keychain]` name.
 SYSTEMS = ("linux", "macos", "windows")
@@ -1179,8 +1176,6 @@ MODE_FIELDS = (
 COMPACTION_FIELDS = ("args", "env")
 #: The composer a plain harness names: the general one, `compose/plain.py`.
 PLAIN = "plain"
-#: Who may start a harness's launches (`launched_by`): anyone, or only the person.
-LAUNCHED_BY = ("anyone", "person")
 #: Where a plain mode puts a launch's first turn (`prompt`): the first word after its
 #: `args`, or a run file whose path follows `prompt_flag`.
 PROMPTS = ("argv", "file")
@@ -1347,10 +1342,6 @@ def _meta(meta, harness, source, mode_names: Sequence[str]) -> dict:
     if composer == PLAIN and "modes" not in meta:
         raise bad("[catalog] has no modes tables, which a plain harness needs")
     tables = _mode_tables(meta.get("modes"), composer, bad)
-    launched_by = meta.get("launched_by", "anyone")
-    if launched_by not in LAUNCHED_BY:
-        raise bad(f"[catalog] launched_by is {launched_by!r}; use one of "
-                  f"{', '.join(LAUNCHED_BY)}")
     links = meta.get("links")
     if links is not None and (not _str_list(links) or len(set(links)) != len(links)
                               or not all(names.is_module_name(m) for m in links)):
@@ -1391,7 +1382,7 @@ def _meta(meta, harness, source, mode_names: Sequence[str]) -> dict:
         helps.append(Help(name, tuple(command), tuple(modes), frozenset(others)))
     return {"checked": checked, "helps": tuple(helps),
             "modes": MappingProxyType(tables), "composer": composer, "command": program,
-            "launched_by": launched_by, "links": None if links is None else tuple(links),
+            "links": None if links is None else tuple(links),
             "passthrough": passthrough, "env_remove": tuple(env_remove),
             "reads": tuple(reads), "search": _search(meta.get("search"), bad),
             "signin": _signin(meta.get("signin"), bad)}
