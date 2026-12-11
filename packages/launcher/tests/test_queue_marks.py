@@ -328,6 +328,67 @@ def test_an_explicit_round_decides_over_the_brief_line(brief, tmp_path, monkeypa
     assert asked == ["p/explicit"]
 
 
+@pytest.mark.parametrize("case", ["gone", "relative", "file"])
+def test_an_explicit_round_is_not_stamped_when_its_confirmed_dir_is_not_a_dir(
+        case, brief, tmp_path, monkeypatch):
+    write_rotation(("a1", HARNESS_A, 1))
+    if case == "gone":
+        confirmed = tmp_path / "rounds" / "gone"
+    elif case == "relative":
+        confirmed = Path("rounds") / "relative-confirmed"
+    else:
+        confirmed = tmp_path / "rounds" / "confirmed-file"
+        confirmed.parent.mkdir(parents=True)
+        confirmed.write_text("not a dir\n")
+    asked = []
+
+    def round_data(name):
+        asked.append(name)
+        return {tick._ROUND_DIR_FIELD: str(confirmed)}
+
+    monkeypatch.setattr(round_step, "rounds_api",
+                        lambda: SimpleNamespace(round_data=round_data))
+    job = add(brief, tmp_path, "--id", "j")
+    job = dataclasses.replace(job, settings={
+        **job.settings,
+        round_step.ROUND_STEP: {"round": "p/explicit", "stage": "B3",
+                                "step": "build", "role": "builder"},
+    })
+    request = tick.launch_request(job, entry(HARNESS_A), "r", first=True)
+    assert "MOXI_USAGE_STOP_ROOT" not in request.stamps, case
+    assert asked == ["p/explicit"]
+
+
+@pytest.mark.parametrize("case", ["gone", "relative", "file"])
+def test_a_brief_round_is_not_stamped_when_its_matching_confirmed_dir_is_not_a_dir(
+        case, brief, tmp_path, monkeypatch):
+    write_rotation(("a1", HARNESS_A, 1))
+    round_name = "p/r"
+    if case == "gone":
+        confirmed = tmp_path / "rounds" / "gone"
+    elif case == "relative":
+        confirmed = Path("rounds") / "relative-confirmed"
+    else:
+        confirmed = tmp_path / "rounds" / "confirmed-file"
+        confirmed.parent.mkdir(parents=True)
+        confirmed.write_text("not a dir\n")
+    brief.write_text(
+        f"Brief for round {round_name}, stage B3, role build; lead lead-a; "
+        f"round folder {confirmed}.\n")
+    asked = []
+
+    def round_data(name):
+        asked.append(name)
+        return {tick._ROUND_DIR_FIELD: str(confirmed)}
+
+    monkeypatch.setattr(round_step, "rounds_api",
+                        lambda: SimpleNamespace(round_data=round_data))
+    job = add(brief, tmp_path, "--id", "j")
+    request = tick.launch_request(job, entry(HARNESS_A), "r", first=True)
+    assert "MOXI_USAGE_STOP_ROOT" not in request.stamps, case
+    assert asked == [round_name]
+
+
 @pytest.mark.parametrize("case", ["unmarked", "old-usage", "missing", "mismatch"])
 def test_a_round_dir_is_not_stamped_without_every_condition(
         case, brief, tmp_path, monkeypatch):
