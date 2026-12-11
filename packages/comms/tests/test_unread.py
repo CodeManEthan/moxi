@@ -54,10 +54,13 @@ def test_unread_returns_the_window_and_overflow_in_either_order_without_changing
 
     newest = unread(client, order="newest")
     oldest = unread(client, order="oldest")
-    brief = unread(client, order="oldest", upto=ids[4], limit=3, brief=True)
+    bounded = unread(client, order="oldest", upto=ids[4])
+    brief = unread(client, order="oldest", limit=3, brief=True)
 
     assert [m["message_id"] for m in newest["messages"]] == list(reversed(ids))
     assert [m["message_id"] for m in oldest["messages"]] == ids
+    assert all(m["may_repeat"] is False for m in oldest["messages"])
+    assert [m["message_id"] for m in bounded["messages"]] == ids[:5]
     assert newest["total"] == 70 and newest["front_total"] == 0
     assert newest["backlog_upto"] == ids[-1]
     assert [m["message_id"] for m in brief["messages"]] == ids[:3]

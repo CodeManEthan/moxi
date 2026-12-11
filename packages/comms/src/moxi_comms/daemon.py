@@ -1922,8 +1922,8 @@ class Daemon:
     def _agents_query(self, frame: dict) -> dict:
         self._drop_reserved()
         with self._lock:
-            # `handed`: the ids handed to the binding and not yet acked (pushed, waiting
-            # in its overflow, or in a digest not settled), which `waiting` leaves out.
+            # `handed`: the ids handed to the binding and not yet acked (pushed, in its
+            # overflow, or in a digest not settled). A released id can also be waiting.
             bindings = [{"qualified": b.qualified, "name": b.name, "scope": b.scope,
                          "tier": b.tier, "adapter": b.adapter,
                          "endpoint": b.endpoint, "endpoint_since": b.endpoint_since,
