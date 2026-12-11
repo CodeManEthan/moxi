@@ -13,7 +13,8 @@ from types import SimpleNamespace
 import pytest
 from moxi import modules
 
-from moxi_launcher import catalog, presets, queue, queue_store, rotation, store, tick
+from moxi_launcher import (catalog, presets, queue, queue_store, rotation, round_step,
+                           store, tick)
 from moxi_launcher.compose import common
 from test_tick import (HARNESS_A, Comms, Launcher, Usage, add, end_row, find,
                        write_brief_result, write_rotation)
@@ -272,6 +273,94 @@ def test_a_relative_state_home_gives_the_queue_an_absolute_hand_off(
     assert path == tmp_path / "state" / "launcher" / "queue" / "j" / "1.md"
     assert path.is_absolute() and path.parent.is_dir()
     assert stop.handoff_roots(stamps) == (str(path.parent),)
+
+
+def test_a_marked_round_brief_stamps_its_confirmed_existing_dir(
+        brief, tmp_path, monkeypatch):
+    write_rotation(("a1", HARNESS_A, 1))
+    round_name = "p/from-brief"
+    round_dir = tmp_path / "rounds" / "p" / "from-brief"
+    round_dir.mkdir(parents=True)
+    brief.write_text(
+        '```toml rounds\nstage = "B3"\n```\n\n'
+        f"Brief for round {round_name}, stage B3, role build; lead lead-a; "
+        f"round folder {round_dir}.\n")
+    asked = []
+
+    def round_data(name):
+        asked.append(name)
+        return {tick._ROUND_DIR_FIELD: str(round_dir)}
+
+    monkeypatch.setattr(round_step, "rounds_api",
+                        lambda: SimpleNamespace(round_data=round_data))
+    job = add(brief, tmp_path, "--id", "j")
+    request = tick.launch_request(job, entry(HARNESS_A), "r", first=True)
+    assert request.stamps["MOXI_USAGE_STOP_ROOT"] == str(round_dir)
+    assert asked == ["p/from-brief"]
+
+
+def test_an_explicit_round_decides_over_the_brief_line(brief, tmp_path, monkeypatch):
+    write_rotation(("a1", HARNESS_A, 1))
+    round_name = "p/brief"
+    brief_dir = tmp_path / "rounds" / "brief"
+    explicit_dir = tmp_path / "rounds" / "explicit"
+    brief_dir.mkdir(parents=True)
+    explicit_dir.mkdir()
+    brief.write_text(
+        f"Brief for round {round_name}, stage B3, role build; lead lead-a; "
+        f"round folder {brief_dir}.\n")
+    asked = []
+
+    def round_data(name):
+        asked.append(name)
+        return {tick._ROUND_DIR_FIELD: str(explicit_dir)}
+
+    monkeypatch.setattr(round_step, "rounds_api",
+                        lambda: SimpleNamespace(round_data=round_data))
+    job = add(brief, tmp_path, "--id", "j")
+    job = dataclasses.replace(job, settings={
+        **job.settings,
+        round_step.ROUND_STEP: {"round": "p/explicit", "stage": "B3",
+                                "step": "build", "role": "builder"},
+    })
+    request = tick.launch_request(job, entry(HARNESS_A), "r", first=True)
+    assert request.stamps["MOXI_USAGE_STOP_ROOT"] == str(explicit_dir)
+    assert asked == ["p/explicit"]
+
+
+@pytest.mark.parametrize("case", ["unmarked", "old-usage", "missing", "mismatch"])
+def test_a_round_dir_is_not_stamped_without_every_condition(
+        case, brief, tmp_path, monkeypatch):
+    write_rotation(("a1", HARNESS_A, 1), ("x1", "codex", 1))
+    round_name = "p/r"
+    round_dir = tmp_path / "rounds" / "confirmed"
+    round_dir.mkdir(parents=True)
+    named_dir = round_dir if case != "mismatch" else tmp_path / "rounds" / "other"
+    if case == "mismatch":
+        named_dir.mkdir()
+    brief.write_text(
+        f"Brief for round {round_name}, stage B3, role build; lead lead-a; "
+        f"round folder {named_dir}.\n")
+    monkeypatch.setattr(round_step, "rounds_api", lambda: SimpleNamespace(
+        round_data=lambda name: {tick._ROUND_DIR_FIELD: str(
+            tmp_path / "rounds" / "gone" if case == "missing" else round_dir)}))
+    if case == "old-usage":
+        real = modules.load
+
+        def load(name, *, interface=None):
+            if name == "usage" and interface == tick.STOP_ROOT_USAGE_INTERFACE:
+                return SimpleNamespace(ok=False, state=modules.BROKEN, api=None)
+            return real(name, interface=interface)
+
+        monkeypatch.setattr(modules, "load", load)
+    if case == "unmarked":
+        job = add(brief, tmp_path, "--id", "j", "--harness", "codex", "--work", "check")
+        item = entry("codex")
+    else:
+        job = add(brief, tmp_path, "--id", "j")
+        item = entry(HARNESS_A)
+    request = tick.launch_request(job, item, "r", first=True)
+    assert "MOXI_USAGE_STOP_ROOT" not in request.stamps
 
 
 def test_the_slice_words_ask_for_the_whole_slice_or_nothing():

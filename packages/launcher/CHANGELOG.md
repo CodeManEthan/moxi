@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A marked queued run that belongs to a round now carries the round's confirmed,
+  existing folder as a usage stop root. An explicit round decides over the fixed line in
+  a rounds-written brief; an older usage, an unavailable rounds read, or an unconfirmed folder
+  leaves the stamp off.
 - A marked queue run's hand-off stamp is absolute even when the launcher's state home is
   relative. Its first turn now says that one commit means one in this run: a continuation
   makes a new commit on top of an earlier run's commit instead of amending or rebasing it,
