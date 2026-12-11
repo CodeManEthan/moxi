@@ -316,6 +316,8 @@ import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from moxi import times
+
 from . import (bookkeeping, builds, check_line, check_wait, checking, ci, claiming, drift,
                finish_gates, finish_lock, finishing, folders, landed, leads, log, places,
                queue_ci, queue_file, queue_log, rebuilding, removal, retesting, step_workers,
@@ -671,14 +673,15 @@ class _Pass:
                 else f"the target at {str(route.get('head'))[:12]}")
         if said.code != 0:
             self.say(f"lander of {self.repo}: {what}: a queued-job route has been on "
-                     f"since {route.get('at')}; unroute failed: {said.said}")
+                     f"since {times.moment(route.get('at'))}; unroute failed: "
+                     f"{said.said}")
             return False
         self.append_move_run(
             MOVE, **fields, state="recovered", jobs=list(route.get("jobs") or ()),
             runs=list(route.get("runs") or ()), label_count=route.get("label_count"),
             window_start_s=route.get("at_s"), window_end_s=ended_s)
         self.say(f"lander of {self.repo}: {what}: removed a queued-job route left on "
-                 f"since {route.get('at')}")
+                 f"since {times.moment(route.get('at'))}")
         return True
 
     def move_read(self, read: queue_ci.Read, commit: str, *,

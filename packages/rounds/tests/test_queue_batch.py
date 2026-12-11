@@ -1827,6 +1827,16 @@ def test_a_waiting_job_is_cancelled_then_routed_rerun_and_unrouted(
                and "route window" in line
                for line in queue_view.lines(queue(), lander_runs=True, now_s=1262.0))
 
+    fake.going = lambda: False
+    fake.word = ci.RED
+    lander_pass(1263.0)
+    assert fake.reruns == [(("101",), True), (("101",), True)]
+    assert any(one.get("kind") == batching.RERUN
+               for one in queue().batch(batch.id).runs)
+    fake.word = ci.GREEN
+    lander_pass(1264.0)
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+
 
 def test_a_move_that_does_not_take_is_unrouted_and_never_tried_again(
         repo, ready, configure, fake, lander_pass):
