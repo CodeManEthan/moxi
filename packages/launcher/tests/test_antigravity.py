@@ -1,5 +1,5 @@
-"""Antigravity's bare catalog, which every launcher path and agent may start, and its
-plain-composer refusals."""
+"""Antigravity's catalog, which every launcher path and agent may start, its first turn,
+and its plain-composer refusals."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from moxi_launcher import catalog, compose, presets, store
-from moxi_launcher.compose import Context
+from moxi_launcher.compose import Context, common
 from moxi_launcher.presets import Request
 
 from test_presets import NONE, write
@@ -44,13 +44,16 @@ def test_antigravity_is_a_plain_harness_anyone_may_start_in_the_three_lists():
     assert "antigravity" in catalog.HARNESSES
     cat = catalog.load("antigravity")
     assert catalog.plain("antigravity") and cat.command == "agy"
-    assert cat.launched_by == "anyone" and cat.links == ("slots",)
-    assert not cat.passthrough and cat.reads == ("~/.agents", "~/.gemini", ".agents")
+    assert not hasattr(cat, "launched_by") and cat.links == ("slots",)
+    assert not cat.passthrough
     assert list(cat.modes) == ["interactive"]
     mode = cat.modes["interactive"]
     assert mode.args == () and mode.targets == ("terminal", "slot")
-    assert mode.prompt is None
+    assert (mode.prompt, mode.prompt_flag) == ("flag", "--prompt-interactive")
+    assert cat.checked == "1.5.28"
     assert [help_.name for help_ in cat.helps] == ["agy"]
+    assert "--prompt-interactive" not in cat.helps[0].others
+    assert "-i" in cat.helps[0].others
 
 
 @pytest.mark.parametrize("target", ["terminal", "slot"])
@@ -76,21 +79,33 @@ def test_an_unset_launch_runs_agy_alone(work):
     assert got.prompt is None and got.brief_file is None
 
 
-@pytest.mark.parametrize(("kind", "code"), [
-    ("brief", "no-first-turn"),
-    ("handoff", "no-first-turn"),
-    ("instructions", "not-carried"),
-])
-def test_a_launch_refuses_a_first_turn_or_standing_instructions(work, kind, code):
+@pytest.mark.parametrize("target", ["terminal", "slot"])
+def test_a_launch_takes_its_brief_as_the_prompt_interactive_value(work, target):
+    got = composed(work, brief="do it", target=target)
+    text = common.first_turn("ann", brief="do it")
+    assert got.argv[:3] == ("agy", "--prompt-interactive", text)
+    assert got.prompt == text and got.brief_file is None
+
+
+@pytest.mark.parametrize("kind", ["brief", "handoff"])
+def test_a_launch_takes_a_brief_or_handoff_as_its_first_turn(work, kind):
     brief = "do it" if kind == "brief" else None
-    typed = {"instructions": "stay quiet"} if kind == "instructions" else {}
+    typed = {}
     if kind == "handoff":
         handoff = work / "handoff.md"
         handoff.write_text("continue")
         typed["handoff"] = str(handoff)
+    got = composed(work, brief=brief, target="terminal", **typed)
+    assert got.argv[:2] == ("agy", "--prompt-interactive")
+    assert got.argv[2] == got.prompt and got.brief_file is None
+    expected = "do it" if kind == "brief" else "Handoff from launcher"
+    assert expected in got.prompt
+
+
+def test_a_launch_refuses_standing_instructions(work):
     with pytest.raises(catalog.Refused) as caught:
-        composed(work, brief=brief, target="terminal", **typed)
-    assert caught.value.code == code
+        composed(work, target="terminal", instructions="stay quiet")
+    assert caught.value.code == "not-carried"
 
 
 @pytest.mark.parametrize("extra", [
