@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A claim holder's file is removed once: the first close that asks for removal does
+  it, a close that comes while it runs waits for it to finish and removes nothing,
+  and a later close removes nothing. Two closes of one holder no longer race to
+  delete the same file.
+- The clean-home test now names an audit line that does not split into four fields,
+  with its line number and the lines on each side, before it reads the fields.
 - `moxi comms opencode` (`moxi-comms-opencode`) runs on Windows. The OpenCode window is
   a plain child in the wrapper's console, in a job that ends it and all it started if
   the wrapper is killed. Ctrl-C goes to the window, not the wrapper; the console's

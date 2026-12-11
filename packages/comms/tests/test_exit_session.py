@@ -14,7 +14,7 @@ import threading
 import pytest
 
 from moxi import exit as moxi_exit
-from moxi_comms import cli
+from moxi_comms import claimhold, cli
 from moxi_comms.claimhold import ClaimHolder
 from moxi_comms.paths import claim_socket
 from moxi_comms.membership import SELF, TREE, root_of
@@ -94,6 +94,48 @@ def test_a_bare_name_is_the_global_identity(holders):
     h = holders(name="herald", scope="global", headless=True, exit=["done"])
     h.on_end = lambda: threading.Timer(0.2, h.close).start()
     assert run("herald")[0] == moxi_exit.OK
+
+
+def test_two_closes_of_one_holder_remove_its_file_once(holders, monkeypatch):
+    h = holders(listen=False, headless=True, exit=["done"])
+    calls: list = []
+    entered = threading.Event()
+    release = threading.Event()
+    second_returned = threading.Event()
+
+    def held_remove(key):
+        calls.append(key)
+        if len(calls) == 1:
+            entered.set()
+            release.wait(timeout=30)
+
+    monkeypatch.setattr(claimhold.claimfile, "remove", held_remove)
+    first = threading.Thread(target=h.close)
+    second = None
+    try:
+        first.start()
+        assert entered.wait(timeout=30)
+
+        def close_second():
+            h.close()
+            second_returned.set()
+
+        second = threading.Thread(target=close_second)
+        second.start()
+        # One short bounded negative wait: the second close has not returned
+        # while the first is held inside its removal.
+        assert not second_returned.wait(timeout=0.5)
+        release.set()
+        first.join(timeout=30)
+        second.join(timeout=30)
+    finally:
+        release.set()
+        first.join(timeout=30)
+        if second is not None:
+            second.join(timeout=30)
+    assert not first.is_alive() and second is not None and not second.is_alive()
+    assert second_returned.is_set()
+    assert calls == [h.key]
 
 
 def test_a_name_nobody_holds_is_refused(holders):
