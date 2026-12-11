@@ -1529,11 +1529,15 @@ def test_a_start_time_moved_by_a_clock_adjustment_is_still_alive(monkeypatch, sh
     assert proc.alive(me) is expected
 
 
-def test_an_ended_process_has_no_identity():
+def test_an_ended_process_is_not_alive_and_off_windows_has_no_identity():
     child = subprocess.Popen([PY, "-c", "pass"])
     ident = proc.identity(child.pid)
     child.wait()
-    assert proc.identity(child.pid) is None or proc.identity(child.pid) != ident
+    found = proc.identity(child.pid)
+    if sys.platform == "win32":
+        assert found in (None, ident)
+    else:
+        assert found is None or found != ident
     assert not proc.alive(ident)
 
 
@@ -1591,6 +1595,7 @@ def test_on_windows_an_exited_child_psutil_still_lists_is_not_alive(monkeypatch)
     ident = proc.identity(child.pid)
     assert child.wait(timeout=PROC_WAIT_S) == 0
     monkeypatch.setattr(psutil, "Process", lambda pid: _Listed(ident.started))
+    assert proc.identity(child.pid) == ident
     assert not proc.alive(ident)
     assert child.returncode == 0  # the Popen, and its handle, outlive the read
 
