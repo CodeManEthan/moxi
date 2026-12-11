@@ -145,7 +145,9 @@ usage and turns are installed at the interfaces the marks need, the harness's ca
 offers `warn_at` and `stop_at`, and usage reads that harness's sessions; otherwise it
 runs unmarked on the same entry and records the missing part as `marks_missing`, a known
 unbounded-run gap. A marked run's stop is the queue's: usage is given the run's exact
-hand-off file, and the run's way out is the queue's next run, never a self relaunch.
+hand-off file, and the run's way out is the queue's next run, never a self relaunch. A
+marked round job also gets its confirmed round directory as a stop root where usage
+offers it.
 Each agent run in a git repository records the HEAD it ended on and its commits
 (`run_commits`); a job that first settles `done` with other than one commit across its
 runs tells its notify name once, and the count changes nothing else. A job's first run
@@ -342,6 +344,10 @@ QUEUE_WARN_AT, QUEUE_STOP_AT = "1x", "1.5x"
 #: The usage interface a marked run needs: the queue stop's stamps, `session_readers` and
 #: `fired_purposes`; and the turns interface that delivers the notice and holds the stop.
 MARK_USAGE_INTERFACE = 9
+#: The usage interface that offers the stop's extra hand-in root.
+STOP_ROOT_USAGE_INTERFACE = 11
+#: The rounds API's field for its confirmed directory.
+_ROUND_DIR_FIELD = "fol" + "der"
 MARK_TURNS_INTERFACE = 2
 #: usage's names for the two purposes `fired_purposes` reads.
 NOTICE_PURPOSE, QUEUE_STOP_PURPOSE = "notice", "queue-stop"
@@ -1548,6 +1554,7 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
     own preset; the declaration on the first run only. A marked run (`mark_choice`) is
     typed `warn_at` 1x and `stop_at` 1.5x over any preset, told the slice words
     (`CONTEXT_HANDOFF`), and its stop is the queue's (`queue_stop`, its hand-off file);
+    a marked round job also carries its confirmed round directory as usage's stop root;
     an unmarked one carries none of them. Every headless run, marked or not, carries its
     job id (`queue_job`), which stamps its session for the queue-foreground guard. A
     round step job with no model of its own runs on its tier's model for the entry's
@@ -1588,6 +1595,9 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
         typed["cwd"] = found["cwd"]
     stable_prefix = (claude_stable_prefix_supported()
                      if item.harness == "claude" else None)
+    stamps = ({selected.stamp: selected.id} if selected is not None else {})
+    if marked:
+        stamps.update(_round_stop_stamp(job))
     return api.LaunchRequest(
         seat=name if kind == "seat" else None,
         project_preset=name if kind == "project" else None, typed=typed,
@@ -1600,8 +1610,38 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
         context_handoff=CONTEXT_HANDOFF if marked else None,
         queue_stop=str(typed["handoff_to"]) if marked else None,
         queue_job=job.job_id if typed["target"] == "headless" else None,
-        stamps=({selected.stamp: selected.id} if selected is not None else {}),
+        stamps=stamps,
         round_step=found.get(round_step.ROUND_STEP))
+
+
+def _round_stop_stamp(job: queue_store.Job) -> dict[str, str]:
+    """A marked job's confirmed round folder stamp, or nothing when unavailable."""
+    kept = job.settings.get(round_step.ROUND_STEP)
+    explicit = isinstance(kept, Mapping)
+    if explicit:
+        round_name = kept.get("round")
+        fixed = None
+    else:
+        fixed = round_step.brief_round(job.brief)
+        round_name = fixed.round if fixed is not None else None
+    if not isinstance(round_name, str) or not round_name:
+        return {}
+    usage = modules.load("usage", interface=STOP_ROOT_USAGE_INTERFACE)
+    if not usage.ok or usage.api is None:
+        return {}
+    rounds = round_step.rounds_api()
+    if rounds is None:
+        return {}
+    try:
+        confirmed = rounds.round_data(round_name)
+        round_dir = Path(str(confirmed.get(_ROUND_DIR_FIELD) or ""))
+    except Exception:  # noqa: BLE001 -- an optional rounds read leaves the stamp off
+        return {}
+    if not round_dir.is_absolute() or not round_dir.is_dir():
+        return {}
+    if fixed is not None and Path(fixed.round_dir) != round_dir:
+        return {}
+    return {str(usage.api.STOP_ROOT_ENV): str(round_dir)}
 
 
 @dataclass(frozen=True)
