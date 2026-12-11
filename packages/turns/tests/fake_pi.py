@@ -11,7 +11,8 @@ handlers each copy registers, and runs Pi's flows through them, every handler aw
   and each later message is appended to it. Then the loop: one queued steer taken before
   each model request (Pi's one-at-a-time steering), the request recorded with the
   messages it carries, the model's step played (`tool` calls with their `tool_call` and
-  `tool_result`, nested calls carrying `parentToolCallId`; or `text`), `turn_end`, then
+  `tool_result`, a refused call with none, nested calls carrying `parentToolCallId`; or
+  `text`), `turn_end`, then
   `agent_end` and `agent_before_settle`. A `continue` there writes its entries, emits
   `agent_start` again and runs another request, as Pi 1.9.0's `agent.continue()` does;
   `agent_settled` comes once, after the last run. An abort stops the loop before its
@@ -25,10 +26,16 @@ handlers each copy registers, and runs Pi's flows through them, every handler aw
   `triggerTurn`; with no option an idle session stores it with its message events.
 - `newSession` and `reload`: `session_shutdown` to the loaded copies, the file loaded
   again as a fresh module, `session_start` to the new copies.
+- `registerMcpServer`: recorded with the load and copy that called it (`mcp`). As in Pi
+  1.9.0, each load starts with no server registered, and it throws for a name another copy
+  of the load registered, for a name a scenario lists in `mcpRefuse` (its message), and
+  for a server name with characters other than letters, digits, `_` and `-`.
+- A nested call marked `late` gets its `tool_result` after its root's, as a call Pi
+  cancelled when its script ended would.
 
 A scenario is a JavaScript module whose default export gets the stub (`pi`) and returns
 what the test reads; the driver prints `{result, trace, requests, status, notices,
-handlers, commands, shutdown, compacts}` as its last line.
+handlers, commands, shutdown, compacts, mcp}` as its last line.
 
 `endpoint_main` is the fake endpoint: a Python process on the leg's own `LegServer` that
 writes the hello a plan names, records every request (with whether the session's file
@@ -104,6 +111,8 @@ class FakePi {
   constructor() {
     this.handlers = []          // [{copy, event, fn}]
     this.commands = []          // [{copy, name, opts}]
+    this.mcp = []               // [{load, copy, name, config}]
+    this.mcpRefuse = {}         // name -> the message its registration throws
     this.loads = 0
     this.trace = []
     this.requests = []
@@ -142,7 +151,17 @@ class FakePi {
       sendMessage(msg, opts) { return self.sendMessage(msg, opts ?? {}) },
       sendUserMessage(content, opts) { return self.sendUserMessage(content, opts ?? {}) },
       appendEntry(customType, data) { self.entries.push({ type: 'custom', customType, data }) },
+      registerMcpServer(name, config) { self.registerMcpServer(copy, name, config) },
     }
+  }
+  registerMcpServer(copy, name, config) {
+    const load = Number(copy.split('.')[0])
+    if (!/^[A-Za-z0-9_-]+$/.test(name)) throw new Error(`Invalid MCP server registered by extension "${extPath}": bad name`)
+    if (name in this.mcpRefuse) throw new Error(this.mcpRefuse[name])
+    const owner = this.mcp.find(m => m.load === load && m.name === name && m.copy !== copy)
+    if (owner) throw new Error(`MCP server "${name}" is already registered by extension "${extPath}"`)
+    this.mcp = this.mcp.filter(m => !(m.load === load && m.name === name))
+    this.mcp.push({ load, copy, name, config: structuredClone(config) })
   }
   ctx() {
     const self = this
@@ -347,21 +366,32 @@ class FakePi {
     this.log(`settled:${aborted}`)
     return { aborted, answered }
   }
-  async callTool(t, parent, index) {
+  async callTool(t, parent, index, late = []) {
     const id = parent ? `${parent}/${t.n ?? 1}` : `call-${index}-${t.name}`
     const event = { toolCallId: id, toolName: t.name, input: t.input ?? {} }
     if (parent) event.parentToolCallId = parent
     const verdicts = await this.emit('tool_call', event)
     const blocked = verdicts.find(v => v && v.block)
     const out = []
-    if (!blocked && t.nested) for (const n of t.nested) out.push(...await this.callTool(n, id, index))
-    let content = [{ type: 'text', text: blocked ? `blocked: ${blocked.reason}` : `ran ${t.name}` }]
-    const resultEvent = { toolCallId: id, input: t.input ?? {}, content, isError: !!blocked }
-    if (parent) resultEvent.parentToolCallId = parent
-    const changes = await this.emit('tool_result', resultEvent)
-    for (const c of changes) if (c && c.content) content = c.content
-    out.push({ id, parent, blocked: blocked ? blocked.reason : null, content })
-    this.writeEntry({ role: 'toolResult', toolCallId: id, content })
+    if (!blocked && t.nested) for (const n of t.nested) out.push(...await this.callTool(n, id, index, late))
+    const finish = async () => {
+      let content = [{ type: 'text', text: blocked ? `blocked: ${blocked.reason}` : `ran ${t.name}` }]
+      // As in Pi 1.9.0, a refused call's reason is its result at once, with no tool_result.
+      if (!blocked) {
+        const resultEvent = { toolCallId: id, input: t.input ?? {}, content, isError: false }
+        if (parent) resultEvent.parentToolCallId = parent
+        const changes = await this.emit('tool_result', resultEvent)
+        for (const c of changes) if (c && c.content) content = c.content
+      }
+      out.push({ id, parent, blocked: blocked ? blocked.reason : null, content })
+      this.writeEntry({ role: 'toolResult', toolCallId: id, content })
+    }
+    if (parent && t.late) {
+      late.push(finish)
+      return out
+    }
+    await finish()
+    if (!parent) for (const f of late.splice(0)) await f()
     return out
   }
   /** The bodies of the requests the fake endpoint got on `path` so far. */
@@ -406,7 +436,7 @@ try {
 const handlers = [...new Set(pi.handlers.map(h => h.event))].sort()
 console.log(JSON.stringify({ result, error, trace: pi.trace, requests: pi.requests,
   status: pi.status, notices: pi.notices, handlers, commands: pi.invocations().map(c => c.name),
-  shutdowns: pi.shutdowns, compacts: pi.compacts, results: pi.results }))
+  shutdowns: pi.shutdowns, compacts: pi.compacts, results: pi.results, mcp: pi.mcp }))
 process.exit(0)
 """
 
@@ -619,7 +649,7 @@ def run(work: Path, extension: Path, scenario: str, *, plan: dict | None = None,
     driver.write_text(DRIVER)
     run_env = {k: v for k, v in os.environ.items()
                if k not in ("MOXI_TURNS_ENDPOINT", "MOXI_TURNS_GUARDS_SEEN",
-                            "MOXI_TURNS_PI_COMPACTION")}
+                            "MOXI_TURNS_PI_COMPACTION", "MOXI_TURNS_PI_MCP")}
     from moxi_turns import pi_endpoint
 
     if endpoint == "fake":

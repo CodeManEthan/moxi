@@ -422,11 +422,16 @@ def _pi_endpoint() -> str:
 
 def mcp_server_names(harness: str, *, cwd, env: Mapping[str, str]) -> dict[str, str]:
     """Each MCP server name a launch of `harness` with this `cwd` and `env` registers
-    through turns' additions, mapped to the module that adds it. It asks each contributor
-    as the doctor does (no session id), so it has no side effects, and it never raises for
-    a contributor's fault: a skipped contribution's servers and a server left out are not
-    named, and a name two modules give goes to the one a launch gives it to. Raises
-    `ValueError` for a harness turns does not know."""
+    through turns' additions, mapped to the module that adds it, and each module of the
+    additions group (a broken entry's included) under its own name, mapped to itself,
+    whatever `env` holds: a launch keeps a server of that name to that module, so the name
+    is its own even where it renders no server here (a plain shell's env) or registers
+    none at all. It asks each contributor as the doctor does (no session id), so it has no
+    side effects, and it never raises for a contributor's fault: a skipped contribution's
+    servers and a server left out are not named, and a name two modules give goes to the
+    one a launch gives it to. A module's server under another name that renders only
+    under a launch's env is not named from an env without it. Raises `ValueError` for a
+    harness turns does not know."""
     if harness not in HARNESSES:
         raise ValueError(f"harness {harness!r} is not one of {', '.join(HARNESSES)}")
     request = AdditionsRequest(harness, os.fspath(cwd),
@@ -441,6 +446,9 @@ def mcp_server_names(harness: str, *, cwd, env: Mapping[str, str]) -> dict[str, 
         for name in rendered.servers:
             if _taken(name, contributor.module, owner, reserved) is None:
                 owner[name] = contributor.module
+    # No other module can hold a module's own name (`_taken`), so this keeps every answer.
+    for module in sorted(reserved):
+        owner.setdefault(module, module)
     return owner
 
 
