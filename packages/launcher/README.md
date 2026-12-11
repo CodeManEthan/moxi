@@ -217,8 +217,10 @@ ultra.
 **Antigravity.** Antigravity starts as bare `agy`, in a terminal or a slot, with nothing
 sent into it. Any launcher path may start it, on any sign-in, as it may any other
 harness: your own typed command, a launch from Home's box, a preset, an agent, the queue
-or a replay. It has no headless mode, so a queue job runs it in a slot. Moxi adds no
-first turn, system text, hook, MCP server or settings of its own to the session.
+or a replay. It has no headless mode and takes no first turn, so a queue job, which
+always carries a brief, is accepted with `--target slot` but refused when it launches
+(`no-first-turn`). Moxi adds no first turn, system text, hook, MCP server or settings of
+its own to the session.
 
 Its rows are `model` (`--model`), `effort` (`--effort`), `mode` (`--mode`),
 `terminal_sandbox` (`--sandbox`), `skip_permissions`

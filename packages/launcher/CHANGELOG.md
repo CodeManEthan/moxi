@@ -4,11 +4,12 @@
 
 - Agents, leads, the queue, presets and replays may start Antigravity, on any sign-in, as
   any other harness: its catalog no longer marks it `launched_by = "person"`, so no launch
-  path refuses it `person-only`, and a queue job runs it in a slot. The person guard
-  (`launcher.person`) is gone, so an agent's tool call that starts `agy` is no longer
-  refused. The command-starter reader the scope-leave guard uses moved, unchanged, into
-  `moxi_launcher.starters`. `moxi doctor` no longer warns about Moxi placements in the
-  folders Antigravity reads.
+  path refuses it `person-only`. It takes no first turn, so a queue job, which always
+  carries a brief, is accepted with `--target slot` but refused when it launches
+  (`no-first-turn`). The person guard (`launcher.person`) is gone, so an agent's tool call
+  that starts `agy` is no longer refused. The command-starter reader the scope-leave guard
+  uses moved, unchanged, into `moxi_launcher.starters`. `moxi doctor` no longer warns
+  about Moxi placements in the folders Antigravity reads.
 - `moxi launcher relaunch --stop` reads a job as ended through `moxi.proc.alive`: on
   Windows a job that has exited while a handle on it is still open is refused `job-gone`
   instead of failing with an access error. A running job this user may not signal is
