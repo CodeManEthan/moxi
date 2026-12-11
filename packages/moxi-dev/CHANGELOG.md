@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The test of a scheduled thread-stack dump now waits for the main thread's frame before
+  reading the dump. It could read as soon as the first thread header appeared, while the
+  rest of the dump was still being written, and fail on a partial main-thread frame.
 - `ci.yml`'s `browser-other` job is named by its package, system and engine alone, so
   a leg's added matrix values stay out of its name. Its ui WebKit leg runs two workers
   and lists its slowest tests; `test_workflows.py` holds both.
