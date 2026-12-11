@@ -27,6 +27,12 @@ here touches.
 A file that can't be written leaves the record as it is; the next write to the log
 writes the file again.
 
+A render reads its logs without their append locks, so it can meet a last line another
+writer is still writing. It reads the log again, a few times a lock's poll apart; while
+the line stays unfinished and a writer holds the log's lock, the note is made from the
+lines before it, and that writer renders again once its line is whole. A log cut short
+with no writer at work is unreadable, and said so as any other.
+
 What a file lists is what `showing` gives for the same state: the questions each with
 who asked it and when, the rulings each with its pointer, the operator's words kept
 with it, the question or decision it answers with the option it chose, and what it
@@ -47,6 +53,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -122,12 +129,16 @@ def on_append(written, *, wait_s: float | None = None, env=None) -> None:
                     write.round_render_lock(where.project, where.slug, env), wait_s):
                 round_log = log.round_log(rounds_dir / where.slug)
                 try:
-                    round_events = log.read_round(round_log)
+                    round_events = _read_log(
+                        round_log, log.parse_round,
+                        write.round_lock(where.project, where.slug, env))
                 except NoLog:
                     round_events = None
                 if round_events is not None:
                     try:
-                        project_events = log.read(where.project_log)
+                        project_events = _read_log(
+                            where.project_log, log.parse,
+                            write.project_lock(where.project, env))
                     except NoLog:
                         project_events = []
                     work = [put(rounds_dir / where.slug / NOTE_FILE, lambda: note(
@@ -149,7 +160,8 @@ def on_append(written, *, wait_s: float | None = None, env=None) -> None:
         try:
             with write._render_lock(write.project_render_lock(where.project, env), wait_s):
                 try:
-                    project_events = log.read(where.project_log)
+                    project_events = _read_log(where.project_log, log.parse,
+                                               write.project_lock(where.project, env))
                 except NoLog:
                     project_events = []
                 if project_events:
@@ -165,6 +177,54 @@ def on_append(written, *, wait_s: float | None = None, env=None) -> None:
             failed.append(exc)
     if failed:
         raise failed[0]
+
+
+#: How many times a render reads a log whose last line is unfinished, `files.POLL`
+#: apart, before it asks whether a writer holds the log's lock.
+_TRIES = 5
+
+
+def _read_log(path: Path, parse: Callable[[Path, bytes], list[dict]],
+              lock: Path) -> list[dict]:
+    """The events of the log `path` as `parse` gives them, read without its append lock
+    `lock`. Raises `NoLog` when no file is there.
+
+    A last line with no newline is an append in progress, or one a writer left cut
+    short when it died. It is read again `_TRIES` times. While it stays unfinished and
+    a writer holds `lock`, the lines before it are the log: that writer renders again
+    once its line is whole. With `lock` free, the log is read once more under it, and
+    a line still cut short raises `Unreadable` as `parse` says it."""
+    for _ in range(_TRIES):
+        data = _log_bytes(path)
+        if not _cut_short(data):
+            return parse(path, data)
+        time.sleep(files.POLL)
+    probe = files.lock(lock, timeout_s=0)
+    try:
+        probe.__enter__()
+    except (files.LockTimeout, RuntimeError):
+        # A writer holds it: another process, or another thread of this one, which the
+        # lock refuses outright.
+        data = _log_bytes(path)
+        whole = data[:data.rfind(b"\n") + 1]
+        if not whole:
+            raise NoLog(path) from None
+        return parse(path, whole)
+    try:
+        return parse(path, _log_bytes(path))
+    finally:
+        probe.__exit__(None, None, None)
+
+
+def _log_bytes(path: Path) -> bytes:
+    try:
+        return Path(path).read_bytes()
+    except FileNotFoundError:
+        raise NoLog(path) from None
+
+
+def _cut_short(data: bytes) -> bool:
+    return bool(data) and not data.endswith(b"\n")
 
 
 # -- a round's note ----------------------------------------------------------------------

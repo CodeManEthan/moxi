@@ -4,11 +4,12 @@ written whole after every write to the log each is made from."""
 from __future__ import annotations
 
 import threading
+from pathlib import Path
 
 import pytest
 
-from moxi_rounds import (asking, dropping, log, marking, opening, rendering, ruling, showing,
-                         state, write)
+from moxi_rounds import (asking, dropping, errors, log, marking, opening, rendering, ruling,
+                         showing, state, write)
 from moxi_rounds.cli import main
 
 A = "proj-a/a-round"
@@ -673,6 +674,101 @@ def test_a_dir_with_no_log_is_never_written_into(rounds):
 
     assert stamps(theirs) == before
     assert [path.name for path in theirs.parent.iterdir()] == ["round-note.md"]
+
+
+# -- a last line still being written ----------------------------------------------------
+
+def the_next_line(path, verb):
+    """The line `verb` appends to the log `path`, taken back off the log: what a writer
+    at work has yet to finish."""
+    before = path.read_bytes()
+    verb()
+    line = path.read_bytes()[len(before):]
+    path.write_bytes(before)
+    assert line.endswith(b"\n") and line.count(b"\n") == 1
+    return line
+
+
+def add_to(path, data):
+    """Append `data` to the file `path` as a writer at work does, a part of a line at
+    a time."""
+    with path.open("ab") as log_fh:
+        log_fh.write(data)
+
+
+def a_render_of(rounds, slug="a-round"):
+    """What a write to the round `slug` that appended nothing hands the render."""
+    where = write.Where("proj-a", rounds, slug)
+    view = write.View(where=where, events=[], state=state.fold([]), project_events=[],
+                      project_state=state.fold([]))
+    return write.Written(where=where, view=view, events=(), round_events=(),
+                         project_events=())
+
+
+def test_a_render_that_meets_a_line_being_finished_reads_it_again(rounds, monkeypatch):
+    ask()
+    path = log.round_log(rounds / "a-round")
+    line = the_next_line(path, lambda: ask(text=OTHER, at=T3))
+    half = len(line) // 2
+    add_to(path, line[:half])
+    real_read = Path.read_bytes
+    cut_reads = []
+
+    def writer_finishes_after_the_first_cut_read(self):
+        data = real_read(self)
+        if self == path and not data.endswith(b"\n"):
+            cut_reads.append(data)
+            add_to(path, line[half:])
+        return data
+
+    monkeypatch.setattr(Path, "read_bytes", writer_finishes_after_the_first_cut_read)
+    rendering.on_append(a_render_of(rounds))
+    monkeypatch.undo()
+
+    assert len(cut_reads) == 1
+    text = note(rounds).read_text(encoding="utf-8")
+    assert text == from_the_logs(rounds)[0]
+    assert f"- Q2: {OTHER}" in text
+
+
+def test_a_writer_at_work_on_the_last_line_is_no_failed_render(rounds, holder):
+    ask()
+    path = log.round_log(rounds / "a-round")
+    line = the_next_line(path, lambda: ask(text=OTHER, at=T3))
+    before_it = from_the_logs(rounds)[0]
+    assert note(rounds).read_text(encoding="utf-8") != before_it
+    writer = holder(write.round_lock("proj-a", "a-round"))
+    half = len(line) // 2
+    add_to(path, line[:half])
+
+    # The render meets the unfinished line for as long as it reads: the log as it stood
+    # before that line is what it renders.
+    rendering.on_append(a_render_of(rounds))
+    assert note(rounds).read_text(encoding="utf-8") == before_it
+
+    # The writer finishes its line, lets the lock go and renders.
+    add_to(path, line[half:])
+    writer.stdin.close()
+    writer.wait(timeout=30)
+    rendering.on_append(a_render_of(rounds))
+    text = note(rounds).read_text(encoding="utf-8")
+    assert text == from_the_logs(rounds)[0]
+    assert f"- Q2: {OTHER}" in text
+
+
+def test_a_line_cut_short_with_no_writer_at_work_is_still_unreadable(rounds):
+    ask()
+    path = log.round_log(rounds / "a-round")
+    line = the_next_line(path, lambda: ask(text=OTHER, at=T3))
+    kept = note(rounds).read_bytes()
+    add_to(path, line[:len(line) // 2])
+
+    with pytest.raises(errors.Unreadable) as raised:
+        rendering.on_append(a_render_of(rounds))
+
+    assert raised.value.file == path
+    assert "cut short" in raised.value.problem
+    assert note(rounds).read_bytes() == kept
 
 
 # -- the same log, the same bytes --------------------------------------------------------
