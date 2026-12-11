@@ -55,7 +55,7 @@ The kinds:
   state ends that wait.
 - `round write`: a mirror into a member's round log is owed or done.
 - `finish owed`, `finish done`: a landed member's finish and notices are owed, then
-  complete.
+  complete, or, with `refused`, given up for a cause other than a busy lock.
 - `cancel`: cancellation of an ended batch's unfinished CI runs is owed or done.
 - `paused`, `resumed`: the queue stopped taking members that are not urgent, with its
   `reason`, and started again.

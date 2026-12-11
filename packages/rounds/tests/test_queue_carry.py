@@ -20,7 +20,8 @@ import pytest
 from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 from test_queue_batch import (  # noqa: F401 -- fixtures
-    OTHER, ROUND, configure, events, fake, lander_pass, queue, ready, repo, through)
+    OTHER, ROUND, busy_round, configure, events, fake, lander_pass, queue, ready,
+    release_busy, repo, through)
 from test_queue_local import VALUES, local_ci, recorded
 from test_queue_stack import configure_cap, make_stack, pass_obj
 from test_queue_telling import FakeComms
@@ -693,6 +694,33 @@ def test_a_carry_recorded_and_not_landed_lands_later_with_no_new_check(
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
     assert len(fake.checks) == 1
     assert len(carry_events()) == 1
+    assert repo.git("branch", "--list", f"{branch}-carry") == ""
+
+
+def test_a_busy_lock_holds_a_running_carry_until_a_free_pass_lands_it_with_no_new_check(
+        repo, ready, fake, lander_pass, holder):
+    _base, _candidate, branch, head = moved(repo, ready, lander_pass)
+    gate = gated(fake)
+    pushes = list(fake.pushes)
+    lander_pass()
+    (started,) = carry_checks()
+    busy = busy_round(holder)
+    try:
+        lander_pass()
+    finally:
+        release_busy(busy)
+
+    assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
+    assert carry_checks() == [started] and ended_checks() == []
+    assert carry_events() == [] and repo.rev("main") == head
+    assert not fake.started[0].ended()
+
+    gate.set()
+    wait_for(fake.started[0].ended, PROC_WAIT_S)
+    lander_pass()
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert len(fake.checks) == 1 and len(carry_events()) == 1
+    assert repo.rev("main") == started["commit"] and fake.pushes == pushes
     assert repo.git("branch", "--list", f"{branch}-carry") == ""
 
 

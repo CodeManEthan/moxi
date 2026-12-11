@@ -5,6 +5,7 @@ records and finish, and a lander killed midway."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import shlex
 import subprocess
@@ -21,7 +22,7 @@ from moxi_rounds import (batching, check_line, checking, ci, commissioning, drop
                          queue_log, queue_view, settings, verdicts, write)
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
-from moxi_rounds.errors import Refused
+from moxi_rounds.errors import Refused, Unmet
 
 ROUND = "proj-a/a-round"
 OTHER = "proj-a/b-round"
@@ -341,6 +342,26 @@ def busy_round(holder, name: str = ROUND):
 def release_busy(process) -> None:
     process.stdin.close()
     process.wait(timeout=30)
+
+
+def forget_targets() -> None:
+    """Take the recorded target out of every batch in the queue's file, as a file
+    written before batches recorded one reads."""
+    path = queue_file.queue_file("proj-a")
+    kept = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        event = json.loads(line)
+        if event.get("event") == queue_file.BATCH:
+            event.pop("target", None)
+        kept.append(json.dumps(event))
+    path.write_text("\n".join(kept) + "\n", encoding="utf-8")
+
+
+def read_waits(name: str = ROUND) -> list[dict]:
+    """The queue's round-lock wait events of `name`'s reads, oldest first."""
+    return [one for one in queue().events
+            if one.get("event") == queue_file.LOCK_WAIT
+            and one.get(write.ROUND) == name and one.get("action") == "read"]
 
 
 def back_from(tmp_path: Path, name: str, batch: str) -> str:
@@ -829,6 +850,148 @@ def test_a_gone_member_ends_the_batch_without_ending_its_waited_survivor(
     assert found.member(OTHER, "B1").state == queue_file.LEFT
     assert not any(one.get("event") in (queue_file.LEFT, queue_file.EJECTED)
                    and one.get(write.ROUND) == ROUND for one in found.events)
+
+
+def test_a_busy_lock_at_the_local_run_of_a_batch_with_no_target_waits_for_that_batch(
+        repo, ready, fake, lander_pass, configure, monkeypatch, holder):
+    configure('ci = { workflows = ["ci.yml"], local = { command = "ci-local" } }')
+    ready()
+    real = batching._Pass.check
+    busy = []
+
+    def check_unrecorded(self, batch):
+        busy.append(busy_round(holder))
+        return real(self, dataclasses.replace(batch, target=None))
+
+    monkeypatch.setattr(batching._Pass, "check", check_unrecorded)
+    try:
+        lander_pass()
+    finally:
+        release_busy(busy.pop())
+    monkeypatch.setattr(batching._Pass, "check", real)
+
+    found = queue()
+    batch = found.running()
+    assert batch is not None and batch.ended is False
+    assert found.member(ROUND, "B1").state == queue_file.IN_BATCH
+    assert any(one.get("kind") == batching.PUSHED for one in batch.runs)
+    assert fake.locals == []
+    assert [one.get("state") for one in read_waits()] == ["waiting"]
+
+    lander_pass()
+    assert fake.locals == [str(batch.candidate)]
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert [one.get("state") for one in read_waits()] == ["waiting", "ready"]
+
+
+def test_the_target_name_of_a_batch_with_no_target_waits_on_a_busy_lock(
+        repo, ready, fake, lander_pass, holder):
+    fake.word = ci.PENDING
+    ready()
+    lander_pass()
+    forget_targets()
+    lander = batching._Pass(
+        "proj-a", settings=settings.load(), candidate_ci=fake, env=None, comms=None,
+        say=lambda _line: None, clock=lambda: 0.0, lock_wait_s=0)
+    busy = busy_round(holder)
+    try:
+        assert lander.target_name() is None
+        lander_pass()
+    finally:
+        release_busy(busy)
+    assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
+    assert queue().running().ended is False
+    assert lander.target_name() == "main"
+
+
+def test_a_finish_refused_for_another_cause_lands_the_member_untold_and_says_it_once(
+        repo, ready, fake, lander_pass, monkeypatch):
+    tip = ready().rev()
+    lander_pass()
+    batch = queue().running()
+    told = []
+    monkeypatch.setattr(batching._Pass, "tell_landed",
+                        lambda _self, *args, **_kwargs: told.append(args))
+
+    def refuse(*_args, **_kwargs):
+        raise Refused([Unmet("a gate turned", "moxi rounds finish")])
+
+    monkeypatch.setattr(finishing, "finish_member", refuse)
+    said = lander_pass()
+
+    found = queue()
+    assert found.batch(batch.id).why == batching.LANDED_WHY
+    assert found.member(ROUND, "B1").state == queue_file.LANDED
+    assert told == []
+    assert len([line for line in said
+                if "landed and is not finished" in line and "a gate turned" in line]) == 1
+    record = [(one["event"], "a gate turned" in str(one.get("refused") or ""))
+              for one in found.events
+              if one.get("id") == f"{batch.id}:{ROUND}:B1:{tip}"]
+    assert record == [(queue_file.FINISH_OWED, False), (queue_file.FINISH_DONE, True)]
+
+    again = lander_pass()
+    assert not any("is not finished" in line for line in again)
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert told == []
+
+
+def test_a_busy_lock_at_the_gate_holds_the_landing_until_a_free_pass_lands_its_run(
+        repo, ready, fake, lander_pass, monkeypatch, holder):
+    ready()
+    lander_pass()
+    batch = queue().running()
+    main, pushes, reruns = repo.rev("main"), list(fake.pushes), list(fake.reruns)
+    real = batching._Pass.gate_problem
+    busy = []
+
+    def gate_busy(self, member):
+        if not busy:
+            busy.append(busy_round(holder))
+        return real(self, member)
+
+    monkeypatch.setattr(batching._Pass, "gate_problem", gate_busy)
+    try:
+        lander_pass()
+    finally:
+        release_busy(busy.pop())
+    monkeypatch.setattr(batching._Pass, "gate_problem", real)
+
+    found = queue()
+    assert found.batch(batch.id).ended is False
+    assert found.member(ROUND, "B1").state == queue_file.IN_BATCH
+    assert repo.rev("main") == main
+    assert [one.get("state") for one in read_waits()] == ["waiting"]
+
+    lander_pass()
+    found = queue()
+    assert found.batch(batch.id).why == batching.LANDED_WHY
+    assert found.member(ROUND, "B1").state == queue_file.LANDED
+    assert repo.rev("main") == str(batch.candidate)
+    assert fake.pushes == pushes and fake.reruns == reruns
+
+
+def test_each_successful_member_read_of_a_pass_parses_the_queue_once_for_its_waits(
+        repo, ready, fake, lander_pass, monkeypatch):
+    fake.word = ci.PENDING
+    ready()
+    lander_pass()
+    member = queue().member(ROUND, "B1")
+    lander = batching._Pass(
+        "proj-a", settings=settings.load(), candidate_ci=fake, env=None, comms=None,
+        say=lambda _line: None, clock=lambda: 0.0, lock_wait_s=0)
+    lander.read_member(member)
+    real = queue_file.read
+    reads = []
+
+    def counted(*args, **kwargs):
+        reads.append(args)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(queue_file, "read", counted)
+    for _ in range(3):
+        lander.read_member(member)
+    assert reads == []
 
 
 def test_a_member_whose_branch_moved_is_left_as_moved_at_the_landing(

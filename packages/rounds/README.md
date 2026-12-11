@@ -1529,7 +1529,9 @@ than leaving the queue. The next pass retries the read or write. After ten minut
 lander tells the member's recipients once, and `moxi rounds queue` shows whether the
 wait is for a read or write, when it began, the lock file and its holder. A mirror or
 landed finish blocked by the lock is recorded in the queue file and retried; a landed
-member is not recorded complete until its finish is in the round log.
+member is not recorded complete until its finish is in the round log. A finish refused
+for any other cause is said once in the lander's log, and the member is recorded
+landed without its Landed notice.
 
 **The lander** is `moxi rounds land --repo KEY`, one per repo: it holds a lock on
 `lander.lock` in the repo's queue folder, so a second one exits at once, and the system
