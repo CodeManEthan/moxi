@@ -380,6 +380,24 @@ def test_a_relative_paths_worktree_opened_through_a_symlink_gets_rules(tmp_path)
 
 
 @POSIX
+@pytest.mark.usefixtures("needs_symlinks")
+def test_a_symlink_to_a_worktree_subfolder_gets_the_tied_git_paths(tmp_path):
+    work, gitdir, common = linked_worktree(tmp_path)
+    sub = work / "sub"
+    sub.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    link = other / "sublink"
+    link.symlink_to(sub, target_is_directory=True)
+    found, line = folder_trust.git_dirs(str(link))
+    assert found is not None
+    assert found.dotgit[-1] == str((work / ".git").resolve())
+    assert found.gitdir[-1] == str(gitdir.resolve())
+    assert found.common[-1] == str(common.resolve())
+    assert "git: reads" in line
+
+
+@POSIX
 def test_a_space_is_carried_but_no_carriable_dotgit_form_gets_no_rules(tmp_path):
     spaced, _, _ = linked_worktree(tmp_path / "with space")
     found, _ = folder_trust.git_dirs(str(spaced))

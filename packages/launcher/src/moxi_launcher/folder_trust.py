@@ -116,8 +116,13 @@ def git_dirs(cwd: str) -> tuple[GitDirs | None, str]:
     here = Path(cwd)
     if not here.is_dir():
         return None, f"git: {cwd} is not a folder"
+    try:
+        canonical_here = here.resolve()
+    except (OSError, RuntimeError):
+        canonical_here = here
     dotgit = None
-    for candidate in (here, *here.parents):
+    for candidate in dict.fromkeys(
+            (here, *here.parents, canonical_here, *canonical_here.parents)):
         found = candidate / ".git"
         if found.is_symlink():
             return None, f"git: {found} is a symlink, not a worktree .git file"
