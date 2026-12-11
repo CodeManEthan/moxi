@@ -555,6 +555,19 @@ def test_a_pi_tilde_with_no_home_pi_finds_is_refused_on_windows(pi_windows, monk
                            env=dict(HOME=WIN_HOME))
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Pi's home on Windows is the profile folder")
+@pytest.mark.parametrize("tool", ["read", "grep", "find", "ls"])
+def test_a_pi_home_path_is_refused_when_pi_home_is_relative(tool):
+    for given in ("$HOME/x", "${HOME}/x"):
+        reason = readguard.decide(turns.ToolCall(
+            harness="pi", session_id=SESSION, agent_id=None, tool=tool,
+            tool_use_id="toolu_1", input={"path": given}, cwd="/work/project",
+            env=dict(HOME="relative")), roots=[("claude", "/home/you/.claude/projects")],
+            archives=())
+        assert reason is not None, given
+        assert "can't place" in reason and repr(given) in reason, reason
+
+
 def test_a_claude_read_and_a_pi_shell_word_still_follow_home_on_windows(pi_windows):
     apart = dict(HOME="C:\\elsewhere", USERPROFILE=WIN_HOME)
     tilde = "~/.claude/projects/-p/a.jsonl"
