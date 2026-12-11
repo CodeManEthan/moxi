@@ -242,12 +242,14 @@ def _running(read: dict) -> str | None:
     """What a read event still waits for, and since when."""
     since = f", since {times.moment(read.get('at'))}"
     if read.get("waiting"):
-        return f"waiting for gating jobs {', '.join(map(str, read['waiting']))}{since}"
+        jobs = ", ".join(map(str, read["waiting"]))
+        return f"waiting for gating jobs {jobs}{since}"  # noqa: MX7 -- times.moment above
     if read.get("cancelling"):
-        return (f"waiting for cancellation of run "
-                f"{', '.join(map(str, read['cancelling']))}{since}")
+        runs = ", ".join(map(str, read["cancelling"]))
+        return f"waiting for cancellation of run {runs}{since}"  # noqa: MX7 -- times.moment above
     if read.get("running"):
-        return f"still running: run {', '.join(map(str, read['running']))}{since}"
+        runs = ", ".join(map(str, read["running"]))
+        return f"still running: run {runs}{since}"  # noqa: MX7 -- times.moment above
     return None
 
 
