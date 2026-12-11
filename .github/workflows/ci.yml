@@ -133,7 +133,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.pick.outputs.other) }}
     name: other (${{ matrix.os }}, ${{ matrix.group }})
-    runs-on: ${{ matrix.os == 'macos-latest' && vars.MOXI_MAC_RUNNER == 'mac-1' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && true && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -235,7 +235,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.pick.outputs.rounds_macos) }}
     name: rounds-macos (${{ matrix.leg }})
-    runs-on: ${{ vars.MOXI_MAC_RUNNER == 'mac-1' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || 'macos-latest' }}
+    runs-on: ${{ true && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || 'macos-latest' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -284,7 +284,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.pick.outputs.every_os) }}
     name: every-os (${{ matrix.os }}, ${{ matrix.part }})
-    runs-on: ${{ matrix.os == 'macos-latest' && vars.MOXI_MAC_RUNNER == 'mac-1' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && true && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -317,7 +317,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os == 'macos-latest' && vars.MOXI_MAC_RUNNER == 'mac-1' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && true && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
     timeout-minutes: 30
     steps:
       # A checkout that converts line endings must leave the built files and the stamp's
@@ -432,7 +432,7 @@ jobs:
     # Named by these three alone: GitHub otherwise adds every matrix value, ui WebKit's
     # worker count and durations included.
     name: browser-other (${{ matrix.package }}, ${{ matrix.os }}, ${{ matrix.engine }})
-    runs-on: ${{ matrix.os == 'macos-latest' && vars.MOXI_MAC_RUNNER == 'mac-1' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && true && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
