@@ -8,6 +8,12 @@
   its deadline ends with the last of those lines, or says the child wrote none, which means
   it never reached `main`. Its one outcome line on standard output is unchanged.
 
+- Past a stop or worker-ceiling latch, git may now stage named paths without a leading
+  `--` and make a new commit with the non-rewriting `-a`/`--all`, `-i`/`--include`,
+  `-o`/`--only` and `-m`/`--message` forms. Amend and the other commit options stay
+  refused. Hand-off paths may spell a root through an equivalent filesystem alias;
+  Windows comparisons also accept extended-length prefixes. Refusals name the accepted
+  git forms, or the rejected hand-off path and roots.
 - usage reads Pi's sessions. Pi joins usage's harness list, so the index gains a `pi`
   lane (rank 6), the CLI's `--harness`, the page, the connector and the restart point
   take `pi`, and a `[[usage_account]]` row for Pi takes Pi's agent folder as its `home`

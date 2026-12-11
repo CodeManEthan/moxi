@@ -56,7 +56,9 @@ The kinds:
 - `round write`: a mirror into a member's round log is owed or done.
 - `finish owed`, `finish done`: a landed member's finish and notices are owed, then
   complete, or, with `refused`, given up for a cause other than a busy lock.
-- `cancel`: cancellation of an ended batch's unfinished CI runs is owed or done.
+- `cancel`: cancellation of an ended batch's unfinished CI runs is owed or done; for a
+  running batch or target read, an ask is `asked` or `refused` with its run ids and
+  `asked_s`, then `done` once those runs have ended.
 - `paused`, `resumed`: the queue stopped taking members that are not urgent, with its
   `reason`, and started again.
 - `red`, `green`: a full run on the target at `head` as the lander read it, with its
