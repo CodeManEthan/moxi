@@ -1956,6 +1956,11 @@ def test_a_route_or_rerun_refusal_restores_the_run_without_spending_the_red_reru
     fake.route_refusal = None
     fake.rerun_refusal = None
     fake.going = lambda: False
+    if refusal == "rerun":
+        fake.jobs = [{
+            "run": "101", "job": "1", "name": "mac tests",
+            "status": "completed", "conclusion": "cancelled", "started_at": "1",
+        }]
     lander_pass(1263.0)
     batch = queue().batch(batch.id)
     assert batch is not None
@@ -1967,6 +1972,40 @@ def test_a_route_or_rerun_refusal_restores_the_run_without_spending_the_red_reru
     lander_pass(1264.0)
     assert any(one.get("kind") == batching.RERUN
                and one.get("why") == batching.RED_WHY for one in queue().batch(batch.id).runs)
+
+
+@pytest.mark.parametrize(("conclusion", "move_reruns", "stopped"), [
+    ("success", 1, False),
+    ("cancelled", 2, True),
+])
+def test_a_persistently_refused_move_rerun_reads_the_jobs_and_stops_once(
+        conclusion, move_reruns, stopped, repo, ready, configure, fake, lander_pass):
+    configure(MOVE_CI)
+    ready()
+    fake.word = ci.PENDING
+    fake.going = lambda: True
+    lander_pass()
+    batch = queue().running()
+    fake.move_checks[str(batch.candidate)] = queue_ci.MoveCheck(
+        (movable(),), 5, to_free=True)
+    fake.rerun_refusal = "the rerun refused"
+
+    for now in (1260.0, 1261.0, 1262.0):
+        lander_pass(now)
+
+    fake.going = lambda: False
+    fake.jobs = [{
+        "run": "101", "job": "1", "name": "mac tests",
+        "status": "completed", "conclusion": conclusion, "started_at": "1",
+    }]
+    said = lander_pass(1263.0) + lander_pass(1264.0)
+
+    records = [one for one in queue().batch(batch.id).runs
+               if one.get("kind") == batching.MOVE_RERUN]
+    assert len([one for one in records if not one.get("observed")]) == move_reruns
+    assert any(one.get("observed") for one in records) is not stopped
+    assert sum("stopped restoring the run after 2 refusals" in line
+               for line in said) == int(stopped)
 
 
 def test_a_failed_unroute_is_retried_before_each_pass_until_it_succeeds(

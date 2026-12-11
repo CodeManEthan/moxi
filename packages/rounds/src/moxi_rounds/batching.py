@@ -364,6 +364,8 @@ PUSHED, LOCAL, READ, RERUN = "pushed", "local", queue_file.READ_KIND, "rerun"
 #: own so none spends or clears the ordinary failed-job rerun.
 MOVE, MOVE_RERUN, MOVE_ROUTE, MOVE_UNROUTE, MOVE_WAIT = (
     "move", "move rerun", "move route", "move unroute", "move wait")
+#: How many refused reruns a move may record before its ordinary CI read continues.
+MOVE_RERUN_REFUSALS_MAX = 2
 #: A check of whether a failed-jobs rerun left a cancelled job carried from its old
 #: attempt, or one job-specific fallback rerun it owed.
 RERUN_CANCELLED = "rerun cancelled"
@@ -700,12 +702,57 @@ class _Pass:
             if rerun is not None and rerun.get("code") == 0:
                 return False
             runs = tuple(str(one) for one in completed.get("runs") or ())
+            jobs = tuple(queue_ci.MoveJob(
+                str(one["run"]), str(one["name"]), float(one.get("wait_s") or 0))
+                for one in completed.get("jobs") or ())
+            try:
+                latest = self.ci.latest_jobs(self.place, commit, runs)
+            except ci.ReadFailed as exc:
+                self.record_move_wait(
+                    "restoration read refused", jobs,
+                    int(completed.get("label_count") or 0), str(exc),
+                    batch=batch, head=head)
+                return True
+            job_keys = {(one.run, one.name) for one in jobs}
+            cancelled_keys = {
+                (str(one.get("run")), str(one.get("name"))) for one in latest
+                if one.get("conclusion") == ci.CANCELLED
+            }
+            if not job_keys & cancelled_keys:
+                self.append_move_run(
+                    MOVE_RERUN, batch=batch, head=head, runs=list(runs), code=0,
+                    said="", restoring=True, observed=True)
+                return False
+            refusals = [one for one in events
+                        if one.get("event") == queue_file.RUN
+                        and one.get("kind") == MOVE_RERUN
+                        and one.get("code") not in (None, 0)]
+            if any(one.get("stopped") for one in refusals):
+                return False
+            what = (f"batch {batch}" if batch is not None
+                    else f"the target at {str(head)[:12]}")
+            if len(refusals) >= MOVE_RERUN_REFUSALS_MAX:
+                self.append_move_run(
+                    MOVE_RERUN, batch=batch, head=head, runs=list(runs),
+                    code=rerun.get("code"), said=rerun.get("said"), restoring=True,
+                    stopped=True)
+                self.say(f"lander of {self.repo}: {what}: stopped restoring the run "
+                         f"after {MOVE_RERUN_REFUSALS_MAX} refusals: "
+                         f"{rerun.get('said')}")
+                return False
+            if any(one in read.going for one in runs):
+                return True
             said = self.ci.rerun(self.place, runs, failed=True,
                                  timeout_s=self.remote_bound())
+            stopped = (said.code != 0
+                       and len(refusals) + 1 >= MOVE_RERUN_REFUSALS_MAX)
             self.append_move_run(MOVE_RERUN, batch=batch, head=head,
                                  runs=list(runs), code=said.code, said=said.said,
-                                 restoring=True)
-            return True
+                                 restoring=True, **({"stopped": True} if stopped else {}))
+            if stopped:
+                self.say(f"lander of {self.repo}: {what}: stopped restoring the run "
+                         f"after {MOVE_RERUN_REFUSALS_MAX} refusals: {said.said}")
+            return not stopped
         cancels = [one for one in events if one.get("event") == queue_file.CANCEL
                    and one.get("purpose") == MOVE]
         if cancels:
