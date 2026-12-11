@@ -213,7 +213,7 @@ def w(site, tmp_path, monkeypatch):
         path = scripts / name
         path.write_text("")
         path.chmod(0o755)
-    for name in ("moxi-demo-relay", "moxi-demo-snap"):
+    for name in ("moxi-demo-relay", "moxi-demo-snap", "moxi-demo-stop"):
         console_script(scripts, name)
     clock = Clock()
     backend = SchtasksBackend(user="PC\\ana", clock=clock, sleep=clock.sleep)
@@ -711,17 +711,18 @@ def test_a_live_marked_daemon_runs_its_stop_command_before_restart(w):
     unit = registered(w, running=True)
     live_runtime("demo", "relay")
     calls = []
+    stop = str(moxi.paths.script("moxi-demo-stop"))
 
     def runner(cmd, *, env=None, timeout=None):
         calls.append(tuple(cmd))
-        if cmd == ["moxi-demo-stop"]:
+        if cmd == [stop]:
             return subprocess.CompletedProcess(cmd, 0, "", "")
         return w.sup(cmd, env=env, timeout=timeout)
 
     acted = w.backend.act("restart", unit, Fence("schtasks", runner))
 
     assert acted.ok and acted.lines == ()
-    assert calls[0] == ("moxi-demo-stop",)
+    assert calls[0] == (stop,)
     assert [call[1] for call in calls[1:]] == ["/end", "/run"]
 
 
@@ -732,21 +733,45 @@ def test_a_failed_stop_command_still_uses_task_schedulers_hard_stop(w):
     unit = registered(w, running=True)
     live_runtime("demo", "relay")
     calls = []
+    stop = str(moxi.paths.script("moxi-demo-stop"))
 
     def runner(cmd, *, env=None, timeout=None):
         calls.append(tuple(cmd))
-        if cmd == ["moxi-demo-stop"]:
+        if cmd == [stop]:
             return subprocess.CompletedProcess(cmd, 7, "", "control refused")
         return w.sup(cmd, env=env, timeout=timeout)
 
     acted = w.backend.act("stop", unit, Fence("schtasks", runner))
 
     assert acted.ok
-    assert calls[0] == ("moxi-demo-stop",) and calls[1][1] == "/end"
+    assert calls[0] == (stop,) and calls[1][1] == "/end"
     assert acted.lines == (
         "\\Moxi\\demo-relay: its stop command moxi-demo-stop failed (control refused); "
         "Task Scheduler's hard stop followed",
     )
+
+
+def test_a_stop_command_uses_the_environments_script_not_path_or_working_dir(
+        w, tmp_path, monkeypatch):
+    here = tmp_path / "here"
+    here.mkdir()
+    planted = console_script(here, "moxi-demo-stop")
+    monkeypatch.chdir(here)
+    monkeypatch.setenv("PATH", str(here))
+    expected = moxi.paths.script("moxi-demo-stop")
+    calls = []
+
+    def runner(cmd, *, env=None, timeout=None):
+        calls.append(tuple(cmd))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    problem = SchtasksBackend._run_stop_command(
+        "moxi-demo-stop", "\\Moxi\\demo-relay", Fence("schtasks", runner))
+
+    assert problem is None
+    assert calls == [(str(expected),)]
+    assert Path(calls[0][0]).is_absolute()
+    assert Path(calls[0][0]) != planted
 
 
 def test_ending_a_task_that_is_not_running_is_no_failure(w):
@@ -1586,7 +1611,7 @@ asyncio.run(main())
 
         assert acted.ok, acted.lines
         assert proof.read_text() == "drained"
-        assert calls[0] == ("moxi-connector-stop",)
+        assert calls[0] == (str(moxi.paths.script("moxi-connector-stop")),)
         assert calls[1][1] == "/end"
     finally:
         fence.run("/end", task)

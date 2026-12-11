@@ -699,19 +699,26 @@ class SchtasksBackend:
     @staticmethod
     def _run_stop_command(command: str, task: str, fence: Fence) -> str | None:
         runner = fence.runner or default_runner()
+        from .. import paths
+
         try:
-            done = runner([command], env=None, timeout=STOP_COMMAND_WAIT_S)
-        except subprocess.TimeoutExpired:
-            why = f"timed out after {STOP_COMMAND_WAIT_S:g} s"
-        except OSError as exc:
-            why = f"did not run: {exc}"
+            script = paths.script(command)
+        except FileNotFoundError:
+            why = f"no {command} in this environment"
         else:
-            if done.returncode == 0:
-                return None
-            stderr = _output_text(getattr(done, "stderr", ""))
-            stdout = _output_text(getattr(done, "stdout", ""))
-            said = (stderr.strip() or stdout.strip()).splitlines()
-            why = said[-1] if said else f"exit {done.returncode}"
+            try:
+                done = runner([str(script)], env=None, timeout=STOP_COMMAND_WAIT_S)
+            except subprocess.TimeoutExpired:
+                why = f"timed out after {STOP_COMMAND_WAIT_S:g} s"
+            except OSError as exc:
+                why = f"did not run: {exc}"
+            else:
+                if done.returncode == 0:
+                    return None
+                stderr = _output_text(getattr(done, "stderr", ""))
+                stdout = _output_text(getattr(done, "stdout", ""))
+                said = (stderr.strip() or stdout.strip()).splitlines()
+                why = said[-1] if said else f"exit {done.returncode}"
         return (f"{task}: its stop command {command} failed ({why}); Task Scheduler's "
                 "hard stop followed")
 

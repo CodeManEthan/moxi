@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Announcement schema 5 adds a daemon's optional `stop_command`. On Windows, the Task
+  Scheduler backend resolves that console script inside Moxi's tool environment and runs
+  it before the scheduler's hard `/end`, so a daemon with a private control channel can
+  finish a bounded graceful stop without trusting the working directory or `PATH`.
 - New `moxi.paths.pi_path(value, env, *, tool=False, windows=None)`: a path as Pi reads it
   before it joins it to its working directory, the one reader for every guard and module
   that judges a path Pi opens. On Windows a Git Bash, MSYS, Cygwin or WSL drive path is
