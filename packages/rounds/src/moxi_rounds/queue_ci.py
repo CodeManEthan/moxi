@@ -49,7 +49,10 @@ takes any object with the same methods, so a test gives it a stand-in.
   full run's workflows (`ci.Declared.full_workflows`), so a candidate's scoped run at the
   same commit never stands in for it, while a candidate's run of those workflows there
   is that full run.
-- `rerun(place, runs, failed=...)` reruns each run, or only its failed jobs.
+- `latest_jobs(place, commit, runs)` reads each run's latest-attempt jobs, with the
+  run id and start time beside every job.
+- `rerun(place, runs, failed=...)` reruns each run, or only its failed jobs;
+  `rerun_job(place, run, job)` reruns one job and its dependencies.
 - `cancel(place, runs)` cancels each run through GitHub, beside `rerun` and with the
   same repository and timeout.
 - `failures(place, commit, read)` lists the failures of a red read's runs at `commit`
@@ -96,8 +99,8 @@ PUSH_TIMEOUT_S = checking.PUSH_TIMEOUT_S
 LOCAL_TIMEOUT_S = 4 * 3600.0
 #: The step a carry's check names in the check lock's holder record.
 CARRY_STEP = "queue.carry"
-#: The reading of a run that was cancelled.
-CANCELLED = "cancelled"
+#: The reading of a run or gating job that was cancelled.
+CANCELLED = ci.CANCELLED
 #: The command that prints the logs of a run's failed jobs, `{run}` its id.
 LOG_FAILED = ("gh", "run", "view", ci.RUN, "--log-failed")
 #: How long `Background.end` tries to end a run, in seconds.
@@ -268,7 +271,9 @@ class Read:
     """A read of a candidate's CI: the whole reading (`ci.GREEN`, `ci.RED`, `ci.PENDING`,
     `ci.ABSENT` or `CANCELLED`), the ids of the runs read, each workflow as `ci.reading`
     gives it, the argvs that ran, the ids of every run not completed (`going`), and the
-    subset that holds the reading at pending (`running`)."""
+    subset that holds the reading at pending (`running`), the gating jobs still waited
+    for (`waiting`), the run read by each workflow (`workflow_runs`), and the runs whose
+    recorded cancellation is still taking effect (`cancelling`)."""
 
     word: str
     runs: tuple[str, ...] = ()
@@ -278,6 +283,48 @@ class Read:
     jobs_argvs: tuple[tuple[str, ...], ...] = ()
     running: tuple[str, ...] = ()
     going: tuple[str, ...] = ()
+    waiting: tuple[str, ...] = ()
+    workflow_runs: tuple[str | None, ...] = ()
+    cancelling: tuple[str, ...] = ()
+
+
+def _pending_names(workflows: Sequence[Mapping]) -> tuple[str, ...]:
+    """The names of the gating jobs or whole workflows still pending."""
+    found: list[str] = []
+    for workflow in workflows:
+        jobs = workflow.get("jobs")
+        if isinstance(jobs, Sequence) and not isinstance(jobs, (str, bytes)):
+            found.extend(str(job.get("name")) for job in jobs
+                         if isinstance(job, Mapping)
+                         and job.get("reading") == ci.PENDING)
+        elif workflow.get("reading") == ci.PENDING:
+            found.append(str(workflow.get("path")))
+    return tuple(found)
+
+
+def without_cancelled(read: Read, runs: set[str]) -> str:
+    """The gating reading with cancelled jobs of lander-cancelled `runs` left out."""
+    words: list[str] = []
+    workflow_runs = read.workflow_runs
+    if not workflow_runs and len(read.runs) == 1:
+        workflow_runs = tuple(read.runs[0] for _workflow in read.workflows)
+    for workflow, run in zip(read.workflows, workflow_runs, strict=True):
+        jobs = workflow.get("jobs")
+        if isinstance(jobs, Sequence) and not isinstance(jobs, (str, bytes)):
+            job_words = [str(job.get("reading")) for job in jobs
+                         if isinstance(job, Mapping)
+                         and not (run in runs and job.get("reading") == CANCELLED)]
+            word = (ci.GREEN if all(one in (ci.GREEN, ci.SKIPPED) for one in job_words)
+                    else next(one for one in (CANCELLED, ci.RED, ci.ABSENT, ci.PENDING)
+                              if one in job_words))
+        else:
+            word = str(workflow.get("reading"))
+            if run in runs and word == CANCELLED:
+                word = ci.GREEN
+        words.append(word)
+    return (ci.GREEN if all(one in (ci.GREEN, ci.SKIPPED) for one in words)
+            else next(one for one in (CANCELLED, ci.RED, ci.ABSENT, ci.PENDING)
+                      if one in words))
 
 
 #: The `--repo` argument the setting's own commands give gh.
@@ -498,18 +545,23 @@ class QueueCi:
         # A run with no id is still named, so it still holds the read at pending.
         going = tuple(str(run.get("databaseId", "unknown")) for run in runs
                       if run.get("status") != "completed")
+        waiting = _pending_names(reading.workflows)
         word = reading.whole
-        if any(run.get("conclusion") == CANCELLED for run in runs):
-            word = CANCELLED
-        # GitHub refuses a rerun and a failure log while a run goes, and a run not
-        # shown yet may still start, so only a green reading stands while one goes.
-        running = going if word != ci.GREEN else ()
+        # A red gating read stands once every gate has ended. Its still-going runs are
+        # cancelled by the lander before a rerun or a failure-log read.
+        running = going if waiting else ()
         if running:
             word = ci.PENDING
+        by_workflow = {
+            run.get("workflowDatabaseId"): str(run["databaseId"])
+            for run in runs if run.get("databaseId") is not None
+        }
         return Read(word, tuple(str(run.get("databaseId")) for run in runs
                                 if run.get("databaseId") is not None),
                     reading.workflows, reading.status_argv, reading.ids_argv,
-                    reading.jobs_argvs, running, going)
+                    reading.jobs_argvs, running, going, waiting,
+                    tuple(by_workflow.get(workflow.get("id"))
+                          for workflow in reading.workflows))
 
     def failures(self, place: Path, commit: str, read: Read, *,
                  timeout_s: float | None = None) -> list[dict]:
@@ -548,6 +600,38 @@ class QueueCi:
             if said.code != 0:
                 return said
         return said
+
+    def latest_jobs(self, place: Path, commit: str,
+                    runs: Sequence[str]) -> list[dict]:
+        """The latest-attempt jobs of `runs`, each with its run id and start time.
+
+        A job with no database id cannot be used for the host's job-specific rerun, so
+        it is a failed read rather than a partial answer.
+        """
+        found: list[dict] = []
+        for run in runs:
+            argv, jobs = ci.run_jobs(self.found, str(run), values={"tip": commit},
+                                     cwd=place)
+            for job in jobs:
+                if job.get("databaseId") is None:
+                    raise ci.ReadFailed(
+                        argv, f"printed a job with no databaseId: {job!r}")
+                found.append({
+                    "conclusion": job.get("conclusion"),
+                    "job": str(job["databaseId"]),
+                    "name": str(job.get("name")),
+                    "run": str(run),
+                    "started_at": job.get("startedAt"),
+                    "status": job.get("status"),
+                })
+        return found
+
+    def rerun_job(self, place: Path, run: str, job: str, *,
+                  timeout_s: float | None = None) -> Said:
+        """Rerun one `job` of `run`, including its dependencies."""
+        return _said(["gh", "run", "rerun", run, "--job", job,
+                      *gh_repo(self.found)], cwd=place,
+                     timeout_s=timeout_s or PUSH_TIMEOUT_S)
 
     def cancel(self, place: Path, runs: Sequence[str], *,
                timeout_s: float | None = None) -> Said:
@@ -590,4 +674,5 @@ __all__ = [
     "RetestRun",
     "Said",
     "gh_repo",
+    "without_cancelled",
 ]
