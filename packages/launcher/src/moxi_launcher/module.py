@@ -78,9 +78,6 @@ OPTIONAL = {
     "fleet": "The fleet lead: the lead_fleet row stamps the variable that makes a launch "
              "the fleet lead, whose start text gives its role, its task paths and the "
              "Moxi modules installed. A fork drops it. Without it the row isn't offered.",
-    "loadout": "Loadout's project placements: the doctor reads project_folders to say "
-               "when that setting still points at a folder a person-only harness reads. "
-               "Without it the doctor still warns about the stale placement but gives no repair.",
     "rounds": "Round leads for the cold-lead alert, the memory gate's check peaks, and "
               "round steps: the watch reads the open rounds' leads and tells one whose "
               "launched session went cold with work out, the queue's memory gate counts a "

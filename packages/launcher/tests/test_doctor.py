@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import json
 import os
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from moxi import config, paths, place, terminal, units
+from moxi import config, paths, terminal, units
 from moxi.doctor import Row
 
 # keep-sorted start
@@ -138,21 +137,6 @@ def test_the_announcement_names_these_rows():
     assert module.DOCTOR == "moxi_launcher.doctor:rows"
     assert catalog.HARNESSES == ("claude", "codex", "grok", "muse", "antigravity",
                                  "opencode")
-
-
-def seed_placed(path: Path, *, owner="skills", dest=False):
-    ledger = paths.core().state_dir() / place.LEDGER
-    ledger.parent.mkdir(parents=True, exist_ok=True)
-    entry = {"kind": "skill", "harness": "codex", "name": path.name}
-    if dest:
-        entry["dest"] = True
-    ledger.write_text(json.dumps({owner: {"placed": {str(path): entry}}}), encoding="utf-8")
-
-
-def test_a_placement_where_antigravity_reads_gives_no_warning():
-    seed_placed(paths.home() / ".agents" / "skills" / "commit")
-    row = rows_for(FakeHarness(every_matching()))["catalog.antigravity"]
-    assert row.state == "ok" and row.fix is None
 
 
 def test_antigravity_off_names_its_command():
