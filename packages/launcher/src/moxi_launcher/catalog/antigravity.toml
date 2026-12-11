@@ -1,6 +1,6 @@
 # The Antigravity CLI flag catalog. One table per row, keyed by the launcher's name for
 # it; moxi_launcher.catalog documents the fields. Antigravity is a plain harness: the
-# general composer launches bare agy in a terminal or slot, with no first turn.
+# general composer launches agy in a terminal or slot and may give it a first turn.
 # `moxi doctor` checks the rows against agy --help.
 
 [model]
@@ -88,7 +88,7 @@ modes = ["interactive"]
 
 [catalog]
 harness = "antigravity"
-checked = "1.5.20"
+checked = "1.5.28"
 composer = "plain"
 command = "agy"
 links = ["slots"]
@@ -99,6 +99,8 @@ reads = ["~/.agents", "~/.gemini", ".agents"]
 words = "agy"
 args = []
 targets = ["terminal", "slot"]
+prompt = "flag"
+prompt_flag = "--prompt-interactive"
 
 [catalog.help.agy]
 command = ["agy", "--help"]
@@ -106,6 +108,6 @@ modes = ["interactive"]
 others = [
   "--agent", "--continue", "--conversation", "--disable-slash-commands",
   "--input-format", "--json-schema", "--log-file", "--new-project", "--output-format",
-  "--print", "--print-timeout", "--project", "--prompt", "--prompt-interactive",
+  "--print", "--print-timeout", "--project", "--prompt",
   "--remote-agent", "--remote-control", "--resume", "-c", "-i", "-p", "-r",
 ]
