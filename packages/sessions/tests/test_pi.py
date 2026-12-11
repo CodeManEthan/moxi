@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -484,8 +485,9 @@ def pi_settings(agent_dir: Path, text: str) -> None:
 
 
 def os_rules(monkeypatch, *, windows: bool) -> None:
-    """Pi's root found by Windows' rules, or by Linux's, on every system: the core's agent
-    folder and sessions' own placing of a named folder."""
+    """Pi's root found by Windows' rules, or by Linux's, on every system: the core places
+    every folder by the rule given; the platform patch only picks `root_origin`'s default
+    text and Grok's home."""
     monkeypatch.setattr("moxi.paths._WINDOWS", windows)
     monkeypatch.setattr("moxi_sessions.source.sys.platform", "win32" if windows else "linux")
 
@@ -650,9 +652,12 @@ def test_a_shell_drive_path_or_url_is_placed_as_pi_does_on_windows(monkeypatch, 
 
 
 def test_the_root_under_a_file_url_agent_dir_is_the_dir_it_names(monkeypatch, tmp_path):
-    os_rules(monkeypatch, windows=False)
+    # The URL is this system's own (file:///C:/... on Windows), so it is read by this
+    # system's rule: under the other rule it names another folder.
+    os_rules(monkeypatch, windows=os.name == "nt")
     agent = tmp_path / "agent"
-    env = {"HOME": "/home/you", "PI_CODING_AGENT_DIR": agent.as_uri()}
+    env = {"HOME": str(tmp_path), "USERPROFILE": str(tmp_path),
+           "PI_CODING_AGENT_DIR": agent.as_uri()}
     assert pi_root(env) == agent / "sessions"
     # Pi's settings are read in the folder the URL names.
     pi_settings(agent, json.dumps({"sessionDir": str(tmp_path / "from-settings")}))
