@@ -315,8 +315,15 @@ and the launch records it as its `trust` value. The launcher never writes Codex'
 **Antigravity folder trust.** Every Antigravity slot launch trusts its own folder for
 that launch through one inline settings object, so agy's folder-trust question no longer
 appears there. The object keeps the person's `settings` row object and trusted workspaces,
-then adds the launch folder and its distinct canonical path. The launcher
-reads agy's saved `~/.gemini/antigravity-cli/settings.json` for the launch record but
+then adds the launch folder and its distinct canonical path. In a linked worktree, when
+the worktree's own git files point both ways between its `.git` file, git directory and
+common directory, the object also adds read-only rules for the `.git` file and common
+directory. That common-directory read exposes every branch's objects and refs and the
+repository's `config`, which may hold a credential in a remote URL. The person's saved
+and per-launch allow, deny and ask rules are kept; no launcher-supplied write rule is
+added. A path whose spelling cannot be carried safely gets no rule. The object also
+turns off agy's feedback survey unless the row set it. The launcher reads agy's saved
+`~/.gemini/antigravity-cli/settings.json` for the launch record and permission rules but
 never writes it or a file named by the row. A saved file or row value it cannot read as
 the needed JSON is refused `trust-unsettled` before agy starts. A terminal launch still
 passes the row as given and shows agy's own trust question for an unseen folder.

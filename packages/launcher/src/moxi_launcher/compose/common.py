@@ -36,6 +36,7 @@ from moxi import files, harnesses, modules, names, paths
 from .. import catalog, store
 from ..catalog import TAKES_POLICY
 from ..codex_trust import Trust
+from ..folder_trust import GitFolders
 from ..listeners import RELAUNCH_ENV, REQUEST_ENV
 from ..queue_foreground import QUEUE_JOB_ENV
 from ..skills import Skill
@@ -265,8 +266,11 @@ class Context:
     `agent` role was asked for and did not resolve. `user_settings` are the settings the
     launch's own `--settings` gives, read when the launcher needs to merge its own
     per-run settings into that layer. `plain_trust` records how a plain harness slot
-    launch settled its folder trust, and `trusted_workspaces` are the directory forms its
-    inline settings object carries. `compaction_enabled` is the launcher's setting;
+    launch settled its folder trust, `trusted_workspaces` are the directory forms its
+    inline settings object carries, and `saved_settings` is the saved object read without
+    writing it. `git_folders` holds a linked worktree's mutually tied paths, and
+    `git_line` records those paths or why none were used. `compaction_enabled` is the
+    launcher's setting;
     false makes a composer apply its harness's per-run control. `codex_context_window`
     is the launch model's full window read from Codex's models cache, or None when it
     could not be read. `codex_trust` is how a Codex launch settles its
@@ -311,6 +315,10 @@ class Context:
     user_settings: Mapping[str, object] | None = None
     plain_trust: Trust | None = None
     trusted_workspaces: tuple[str, ...] = ()
+    saved_settings: Mapping[str, object] = field(
+        default_factory=lambda: MappingProxyType({}))
+    git_folders: GitFolders | None = None
+    git_line: str | None = None
     compaction_enabled: bool = True
     codex_context_window: int | None = None
     codex_trust: Trust | None = None

@@ -139,12 +139,17 @@ def context(values: Mapping[str, object], *, request_id: str,
     cat = catalog.load(str(harness))
     plain_trust = None
     trusted_workspaces: tuple[str, ...] = ()
+    saved_settings: Mapping[str, object] = {}
+    git_folders = None
+    git_line = None
     trust_slot = (catalog.plain(harness) and cat.trust is not None
                   and defaults.get("target") == "slot" and bool(values.get("cwd")))
     if trust_slot:
         assert cat.trust is not None
-        plain_trust, trusted_workspaces = folder_trust.settle(
+        plain_trust, trusted_workspaces, saved_settings = folder_trust.settle(
             str(values["cwd"]), launch_env, cat.trust)
+        if cat.trust.git is not None:
+            git_folders, git_line = folder_trust.git_folders(str(values["cwd"]))
 
     user_settings = None
     if ((not compaction_enabled and harness == "claude")
@@ -208,6 +213,8 @@ def context(values: Mapping[str, object], *, request_id: str,
                    user_settings=user_settings, compaction_enabled=compaction_enabled,
                    codex_context_window=codex_context_window, codex_trust=trust,
                    plain_trust=plain_trust, trusted_workspaces=trusted_workspaces,
+                   saved_settings=saved_settings, git_folders=git_folders,
+                   git_line=git_line,
                    runs_dir=str(Layout(MODULE).state_dir(launch_env) / "runs"),
                    skills=listing,
                    skills_dir=str(Layout(MODULE).state_dir(launch_env) / skills.SETTINGS_DIR),
