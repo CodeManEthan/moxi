@@ -53,6 +53,7 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
                     "dealt with; urgent members still land meanwhile")
     if queue.waiting_on is not None:
         said.append(f"waiting: {queue.waiting_on.get('reason')}")
+    said.extend(move_lines(queue))
     for running in queue.running_batches():
         read = next((one for one in reversed(running.runs) if one.get("kind") == "read"),
                     None)
@@ -136,6 +137,68 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
             said.append(f"main's full run at {str(one.get('head'))[:12]} {what}, "
                         "and the ci setting names no ref to push it to")
     return said + told_lines(queue)
+
+
+def move_lines(queue: queue_file.Queue) -> list[str]:
+    """The queued-job move waits, open route, in-flight move and completed moves."""
+    waits: list[dict] = []
+    moves: list[dict] = []
+    cancels: dict[str, dict] = {}
+    routes: dict[str, dict] = {}
+    owed: set[tuple[str, str]] = set()
+    for event in queue.events:
+        move_id = event.get("move")
+        if not move_id:
+            continue
+        if event.get("event") == queue_file.CANCEL and event.get("purpose") == "move":
+            cancels[str(move_id)] = event
+            continue
+        if event.get("event") != queue_file.RUN:
+            continue
+        kind = event.get("kind")
+        if kind == "move wait":
+            waits.append(event)
+            if event.get("state") == "label under full":
+                owed.update((str(one[0]), str(one[1]))
+                            for one in event.get("job_keys") or ())
+        elif kind == "move route" and event.get("code") == 0:
+            routes[str(move_id)] = event
+        elif kind == "move unroute" and event.get("code") == 0:
+            routes.pop(str(move_id), None)
+        elif kind == "move":
+            moves.append(event)
+    found: list[str] = []
+    for route in routes.values():
+        found.append(f"queued-job route left on since {times.moment(route.get('at'))}: "
+                     f"{_move_place(route)}")
+    completed = {str(one.get("move")) for one in moves}
+    for move_id, cancel in cancels.items():
+        if move_id not in completed:
+            jobs = ", ".join(str(one.get("name")) for one in cancel.get("jobs") or ())
+            found.append(f"queued-job move in flight: {_move_place(cancel)}, "
+                         f"{cancel.get('state')}, {jobs or 'jobs unknown'}")
+    for wait in waits:
+        jobs = ", ".join(str(one.get("name")) for one in wait.get("jobs") or ())
+        count = wait.get("label_count")
+        found.append(f"queued-job move wait: {_move_place(wait)}, "
+                     f"{jobs or 'jobs unreadable'}: {wait.get('state')}"
+                     + ("" if count is None else f" ({count} on the label)"))
+    if owed:
+        found.append(f"queued-job waits owed after the switch: {len(owed)}")
+    for move in moves:
+        length = max(0.0, float(move.get("window_end_s") or 0)
+                     - float(move.get("window_start_s") or 0))
+        jobs = ", ".join(str(one.get("name")) for one in move.get("jobs") or ())
+        found.append(f"queued-job move: {_move_place(move)}, {jobs or 'jobs unknown'}: "
+                     f"{move.get('state')}, route window {times.duration(length)}")
+    return found
+
+
+def _move_place(event: dict) -> str:
+    """The candidate or target named by a move record."""
+    if event.get("batch") is not None:
+        return f"batch {event.get('batch')}"
+    return f"target at {str(event.get('head'))[:12]}"
 
 
 def beside_line(queue: queue_file.Queue, *, batches_at_once: int = 1) -> str | None:
