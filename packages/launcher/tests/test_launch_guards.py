@@ -81,8 +81,8 @@ def turns(tmp_path, monkeypatch):
                                  if name is None or c["call"] == name])
 
 
-def settings_file(**startup_keys) -> None:
-    lines = ["[startup]", "wait_s = 3"]
+def settings_file(*, wait_s: float = 3, **startup_keys) -> None:
+    lines = ["[startup]", f"wait_s = {wait_s}"]
     lines += [f"{key} = {str(value).lower()}" for key, value in startup_keys.items()]
     path = Layout("launcher").config_file()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -118,26 +118,28 @@ def no_key_sent(rig) -> bool:
 
 def direct(work: Path, *, rid: str = "r1", relaunch_of: str | None = None,
            resume_of: str | None = None, brief: str | None = None,
-           respawn: bool = False) -> tuple[targets.Started, store.LaunchRow]:
+           respawn: bool = False, harness_name: str = "claude"
+           ) -> tuple[targets.Started, store.LaunchRow]:
     """A Claude slot launch started on the target itself, its row inserted as a fresh
     launch, a resume or a relaunch would have it."""
     conn = store.connect()
     try:
         for parent in (relaunch_of, resume_of):
             if parent and store.get(conn, parent) is None:
-                store.insert(conn, request_id=parent, by="ann", harness="claude",
+                store.insert(conn, request_id=parent, by="ann", harness=harness_name,
                              target="slot", cwd=str(work), values={}, argv=["claude"],
                              env={}, posture="",
                              session_id="0b0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e60")
-        store.insert(conn, request_id=rid, by="ann", harness="claude", target="slot",
+        command = "agy" if harness_name == "antigravity" else "claude"
+        store.insert(conn, request_id=rid, by="ann", harness=harness_name, target="slot",
                      cwd=str(work), values={"slot": "1"} if respawn else {},
-                     argv=["claude"], env={}, posture="", session_id=SID, brief=brief,
+                     argv=[command], env={}, posture="", session_id=SID, brief=brief,
                      relaunch_of=relaunch_of, resume_of=resume_of)
         composition = compose.Composition(
-            harness="claude", mode="interactive", target="slot", argv=("claude",), env={},
+            harness=harness_name, mode="interactive", target="slot", argv=(command,), env={},
             values={"cwd": str(work), **({"slot": "1"} if respawn else {})}, first=brief)
         launch = targets.Launch(conn=conn, request_id=rid, composition=composition,
-                                argv=composition.argv, command="claude",
+                                argv=composition.argv, command=command,
                                 env=dict(os.environ), cwd=str(work),
                                 respawn=respawn)
         started = targets.Slot().start(launch)
@@ -147,6 +149,38 @@ def direct(work: Path, *, rid: str = "r1", relaunch_of: str | None = None,
 
 
 # -- a screen the launcher won't answer -----------------------------------------------------
+
+
+AGY_ROWS = ["Accessing workspace:", "/work/project",
+            "Do you trust the contents of this project?",
+            "Antigravity CLI requires permission to read, edit, and execute files here.",
+            "> Yes, I trust this folder", "  No, exit"]
+AGY_HINT = ("agy's folder-trust screen is waiting in the slot: attach to the slot and "
+            "answer it, or end the launch with moxi launcher exit-session")
+
+
+def test_agy_trust_screen_fails_a_fresh_launch_without_pressing_anything(work, rig):
+    settings_file(wait_s=0.1)
+    rig.plan(frames=[{"screen": "AGY_TRUST_DIR", "rows": AGY_ROWS}])
+    started, now = direct(work, harness_name="antigravity")
+    assert (started.state, started.reason, started.exit_code) == (
+        "failed", startup.SCREEN_NOT_ANSWERED, exits.ERROR)
+    assert AGY_HINT in started.line and "slot 1" in started.line
+    assert (now.state, now.reason) == ("failed", startup.SCREEN_NOT_ANSWERED)
+    assert [call["screens"] for call in rig.calls("read_screen")] == [["AGY_TRUST_DIR"]]
+    assert no_key_sent(rig)
+    [seen] = events(kind=startup.EVENT)
+    assert (seen.detail["screen"], seen.detail["outcome"], seen.detail["setting"]) == (
+        "AGY_TRUST_DIR", startup.NOT_ANSWERED, None)
+
+
+def test_agy_without_a_trust_screen_ends_ready_unknown_at_the_watch_bound(work, rig):
+    settings_file(wait_s=0.1)
+    started, now = direct(work, harness_name="antigravity")
+    assert (started.state, started.reason, started.exit_code) == (
+        "started", targets.READY_UNKNOWN, exits.OK)
+    assert (now.state, now.reason) == ("started", targets.READY_UNKNOWN)
+    assert rig.calls("read_screen") and rig.calls("answer_screen") == []
 
 
 @pytest.mark.slot_target
