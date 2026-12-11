@@ -538,7 +538,20 @@ def test_a_pi_tilde_with_no_home_pi_finds_is_refused_on_windows(pi_windows, monk
     # can't place the path and the call is refused.
     assert win_refused(tool, {"path": "~\\.claude\\projects\\-p\\a.jsonl"}, harness="pi",
                        env=dict(HOME=WIN_HOME))
+    # A leading `$HOME` or `${HOME}` is taken as Pi's home too, so with none it is
+    # refused the same way.
+    for given in ("$HOME\\.claude\\projects\\-p\\a.jsonl", "${HOME}/.claude/projects/-p",
+                  "$HOME"):
+        reason = readguard.decide(turns.ToolCall(
+            harness="pi", session_id=SESSION, agent_id=None, tool=tool,
+            tool_use_id="toolu_1", input={"path": given}, cwd="C:\\work\\project",
+            env=dict(HOME=WIN_HOME)), roots=[("claude", WIN_ROOT)], archives=())
+        assert reason is not None, given
+        assert "can't place" in reason and repr(given) in reason, reason
     assert not win_refused(tool, {"path": "C:\\work\\a.py"}, harness="pi",
+                           env=dict(HOME=WIN_HOME))
+    # `$HOMEX` is no home: a relative path, joined to the working directory.
+    assert not win_refused(tool, {"path": "$HOMEX\\a.py"}, harness="pi",
                            env=dict(HOME=WIN_HOME))
 
 

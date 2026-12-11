@@ -293,8 +293,8 @@ def _pi_named(tool: str, tool_input: Mapping, cwd: str | None, home: str | None,
     path read by the core's reader in its tool form (`moxi.paths.pi_path`): odd spaces made
     plain, one leading `@` dropped, Pi's Windows drive and `file://` rules, and a `~` in
     Pi's own home (a leading `$HOME` or `${HOME}` is taken as that home too). Raises
-    `_Unplaced` when the reader can't place it, so the call is refused rather than let
-    through. `bash` its `command` read as `sh`, `powershell` its
+    `_Unplaced` when the reader can't place it, or when it leads with `$HOME` or `${HOME}`
+    and the reader finds no home for Pi, so the call is refused rather than let through. `bash` its `command` read as `sh`, `powershell` its
     `command` read as PowerShell, each `~` in them placed in `home`, the guard's shared
     home, since a shell expands its own."""
     if tool in _PI_SAYS:
@@ -307,11 +307,13 @@ def _pi_named(tool: str, tool_input: Mapping, cwd: str | None, home: str | None,
             except LookupError as exc:
                 raise _Unplaced(_PI_SAYS[tool], tool_input["path"], str(exc)) from None
         pi_home = None
-        if isinstance(given, str) and given.startswith("$"):  # `$HOME`, `${HOME}`
+        if isinstance(given, str) and any(
+                given == prefix or (given.startswith(prefix) and given[len(prefix)] in _SEPS)
+                for prefix in ("${HOME}", "$HOME")):
             try:
                 pi_home = _absolute(pi_path("~", env, windows=_WINDOWS))
-            except LookupError:
-                pi_home = None
+            except LookupError as exc:
+                raise _Unplaced(_PI_SAYS[tool], tool_input["path"], str(exc)) from None
         if tool == "read":
             path = _path(given, cwd, pi_home)
         else:
