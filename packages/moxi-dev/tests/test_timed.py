@@ -964,6 +964,16 @@ def test_each_machines_newest_tick_and_an_older_tick_version(repo, rec, monkeypa
     assert "tick 1, this moxi-dev's 2; run schedule again on host-b" in text
 
 
+def test_a_tick_of_version_5_is_marked_run_schedule_again(repo, rec):
+    tip = commits(repo, 1)[0]
+    machine_file(rec, "host-b", tip, {"t": {"1": result("passed")}}, collected=["t"])
+    put(rec / "host-b" / "ticks" / "20261118T150000Z.json",
+        tick_file(exit=3, not_settled="differs README.md", tick_version=5))
+    _, by, _ = shown(repo, rec)
+    text = "\n".join(timed_show.render(list(by.values()), "main", tip, 7, "alpha"))
+    assert f"tick 5, this moxi-dev's {tick.TICK_VERSION}; run schedule again on host-b" in text
+
+
 def test_the_strict_line_states_coverage(repo, rec):
     tip = commits(repo, 1)[0]
     machine_file(rec, "host-b", tip, {name: {"3.1": result("passed")} for name in "abc"},

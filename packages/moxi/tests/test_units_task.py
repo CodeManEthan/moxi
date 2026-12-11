@@ -159,6 +159,26 @@ def test_the_xml_is_utf16_with_a_bom_and_holds_everything_written(fake):
         raw.decode("utf-16").encode())
 
 
+@pytest.mark.parametrize("enabled, written", [(None, "true"), (True, "true"),
+                                              (False, "false")])
+def test_enabled_is_written_and_reads_back_as_written(fake, enabled, written):
+    over = {} if enabled is None else {"enabled": enabled}
+    assert register(fake, **over) == units.Registered(TASK, None)
+    root = parsed(fake.tasks[TASK])
+    assert root.find("t:Settings/t:Enabled", N).text == written
+
+
+def test_a_task_registered_off_that_reads_back_on_is_put_back(fake):
+    register(fake, mark="moxi-dev timed: earlier")
+    earlier = fake.tasks[TASK]
+    fake.read_back = lambda t: (t if "earlier" in t else t.replace(
+        "<Enabled>false</Enabled>", "<Enabled>true</Enabled>"))
+    with pytest.raises(OSError, match="its Enabled reads back otherwise than false.*"
+                                      "earlier task was put back"):
+        register(fake, enabled=False)
+    assert fake.tasks[TASK] == earlier
+
+
 def test_the_limit_comes_from_limit_minutes(fake):
     register(fake, limit_minutes=7)
     root = parsed(fake.tasks[TASK])
@@ -194,16 +214,18 @@ def _read_back_changes(text, what):
         "triggers": lambda t: t.replace("T11:00:00", "T12:00:00"),
         "priority": lambda t: t.replace("<Priority>4</Priority>", "<Priority>7</Priority>"),
         "limit": lambda t: t.replace("PT40M", "PT72H"),
+        "enabled": lambda t: t.replace("<Enabled>true</Enabled>",
+                                       "<Enabled>false</Enabled>"),
     }[what](text)
 
 
-@pytest.mark.parametrize("what", ["mark", "triggers", "priority", "limit"])
+@pytest.mark.parametrize("what", ["enabled", "limit", "mark", "priority", "triggers"])
 def test_a_read_back_that_differs_puts_the_earlier_task_back_and_raises(fake, what):
     register(fake, mark="moxi-dev timed: earlier")
     earlier = fake.tasks[TASK]
     fake.read_back = lambda t: (t if "earlier" in t else _read_back_changes(t, what))
     said = {"mark": "mark", "triggers": "trigger times", "priority": "priority",
-            "limit": "time limit"}[what]
+            "limit": "time limit", "enabled": "Enabled"}[what]
     with pytest.raises(OSError, match=f"its {said} reads? back otherwise.*"
                                       "earlier task was put back"):
         register(fake)
@@ -290,15 +312,18 @@ def test_remove_task_raises_when_the_delete_fails(fake):
 
 
 def test_a_read_back_xml_in_another_form_still_matches():
-    """Task Scheduler may give the XML back with no declaration, or a time limit spelled
-    out in hours and seconds."""
+    """Task Scheduler may give the XML back with no declaration, a time limit spelled
+    out in hours and seconds, or no `Enabled`, which then reads as its default, true."""
     text = ('<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">'
             f"<RegistrationInfo><Source>{MARK}</Source></RegistrationInfo>"
             "<Triggers><CalendarTrigger><StartBoundary>2000-01-01T08:00:00"
             "</StartBoundary></CalendarTrigger></Triggers>"
             "<Settings><Priority>4</Priority><ExecutionTimeLimit>PT0H40M0S"
             "</ExecutionTimeLimit></Settings></Task>")
-    assert _task._differs(text, mark=MARK, times=((8, 0),), limit_minutes=40) is None
+    assert _task._differs(text, mark=MARK, times=((8, 0),), limit_minutes=40,
+                          enabled=True) is None
+    assert "Enabled" in _task._differs(text, mark=MARK, times=((8, 0),), limit_minutes=40,
+                                       enabled=False)
     assert _task._mark("﻿" + '<?xml version="1.0" encoding="UTF-16"?>' + text) == MARK
 
 

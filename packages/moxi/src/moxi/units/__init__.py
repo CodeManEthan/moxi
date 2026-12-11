@@ -18,7 +18,7 @@ file it did not mark unless told to move it aside (`replace=True`).
     declarations(module)           the module's merged declarations (`Declarations`)
     plan(module, only=None)        what writing them would change (`UnitChange` per unit)
     apply(changes, replace=False, restart=False)   carry a plan out (`Applied` per change)
-    register_task(key, command, at=, mark=, cwd=, limit_minutes=)
+    register_task(key, command, at=, mark=, cwd=, limit_minutes=, enabled=True)
                                    one command's timer task on Windows, `\\<key>-<SID>`,
                                    for a timer no module declares (`Registered`)
     remove_task(key, mark=)        end and delete that task when its mark is `mark`
