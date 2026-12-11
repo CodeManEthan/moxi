@@ -175,10 +175,10 @@ refused, `not-carried`), mints no session id, and starts no turns host; resume, 
 relaunch, keep-warm and clear-expired refuse it (`plain-harness`: use the harness itself),
 and park leaves it alone. `moxi launcher show` and `exit-session` take the launch's
 request id; exit-session ends a plain launch's process tree at once. A first turn on the
-command line of a command
-found as a Windows `.cmd` or `.bat` file is refused (`batch-prompt`); launch headless
-there. `moxi launcher preview` prints a `removes:` line naming the environment names a
-launch takes out.
+command line of a command found as a Windows `.cmd` or `.bat` file is refused
+(`batch-prompt`). A harness with a headless mode may launch headless; one without needs a
+non-batch form of its command. `moxi launcher preview` prints a `removes:` line naming the
+environment names a launch takes out.
 
 **Muse.** Muse is a plain harness too. `moxi launcher run --harness muse --model
 muse-wonder-1.0` starts it in this terminal, its first turn (from `--brief`) the first
