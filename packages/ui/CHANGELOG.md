@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- For module authors: when the test kit replaces a browser that has died between tests,
+  it now stops that browser's Playwright before starting the replacement. A failed
+  browser call could leave Playwright's event loop marked as running, so stopping it
+  tried to run the loop inside itself and left the dead connection in place for the
+  next test.
 - A page opened while the machine was busy no longer stays on "No module named ui". When
   the shell's first read of the modules ran past its 10 s limit, the page drew an empty
   list, and the shell read the modules again only when a later request asked for them,

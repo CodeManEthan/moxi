@@ -741,7 +741,9 @@ def ui_browser(request: pytest.FixtureRequest) -> Iterator[Any]:
             if driver.ended is None:
                 driver.call("closing the browser", browser.close)
     finally:
-        asyncio._set_running_loop(_playwright_loop)
+        # A failed browser call can leave Playwright's loop marked as running. Its stop
+        # drives that loop itself, so no running loop may be marked on this thread.
+        asyncio._set_running_loop(None)
         try:
             driver.call("stopping Playwright", playwright.stop)
         finally:

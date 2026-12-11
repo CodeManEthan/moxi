@@ -862,6 +862,8 @@ def test_a_browser_that_has_gone_is_launched_again_for_the_next_test(tmp_path, u
             page.close()
     """)
     assert re.search(r"\b2 passed", out), out
+    assert "Cannot run the event loop while another loop is running" not in out
+    assert "was never awaited" not in out
 
 
 @pytest.mark.browser
