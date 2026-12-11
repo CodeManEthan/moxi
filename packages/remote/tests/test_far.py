@@ -217,7 +217,10 @@ class FarRun:
     def wait(self, timeout_s: float = 60) -> int:
         code = wait_far(self.child, timeout_s, said=self.stderr)
         if self.child.stdin and not self.child.stdin.closed:
-            self.child.stdin.close()
+            try:
+                self.child.stdin.close()
+            except BrokenPipeError:
+                pass
         return code
 
     def close_stdin(self) -> None:

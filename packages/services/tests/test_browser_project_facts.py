@@ -12,6 +12,7 @@ import json
 import time
 from datetime import datetime, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -146,24 +147,50 @@ def test_it_reports_services_verdicts_for_the_given_projects_and_follows_the_top
     page.on("request", lambda request: asked.append(request.url))
     assert page.evaluate(_PLACE, [GIVEN, None]) == "moxi-services-project-facts"
     # In the root's zone and clock, not the browser's.
-    stopped = (f"preview stopped by hand at "
-               f"{shown_clock(STOPPED.timestamp(), ui_times.zone, ui_times.clock)}")
-    preview = {"text": stopped, "warn": True}
+    zone = ZoneInfo(ui_times.zone)
+
+    def stopped_now() -> str:
+        day = "yesterday " if STOPPED.astimezone(zone).date() < datetime.now(zone).date() else ""
+        return (f"preview stopped by hand at {day}"
+                f"{shown_clock(STOPPED.timestamp(), ui_times.zone, ui_times.clock)}")
 
     # Closed: each given project with a row; failed rows first, then the warning.
-    report = _reported(page, lambda r: r is not None and r["projects"]["atlas-api"].get("parts")
-                       == [DOCS, preview], "atlas-api's failed docs and stopped preview")
+    preview = {}
+
+    def has_closed_parts(found: dict | None) -> bool:
+        expected = {"text": stopped_now(), "warn": True}
+        if (found is not None
+                and found["projects"]["atlas-api"].get("parts") == [DOCS, expected]):
+            preview.update(expected)
+            return True
+        return False
+
+    report = _reported(page, has_closed_parts, "atlas-api's failed docs and stopped preview")
     assert (report["version"], report["order"], report["gathers"]) == (1, 60, "services")
     assert report["projects"] == {"atlas-api": {"parts": [DOCS, preview]}, "kestrel-web": {}}
 
     # Opened: the `Services` row, ranked while a row fails, its lines and its quiet line.
     page.evaluate(_SET, ["open", "atlas-api"])
-    report = _reported(page, lambda r: "sections" in r["projects"]["atlas-api"], "opened")
+    opened_stopped = ""
+
+    def has_opened_parts(found: dict) -> bool:
+        nonlocal opened_stopped
+        if "sections" not in found["projects"]["atlas-api"]:
+            return False
+        expected = stopped_now()
+        found_lines = [[part["text"] for part in line["parts"]]
+                       for line in _atlas_section(found)["lines"]]
+        if found_lines[:3] == [["docs down"], ["not running"], [expected]]:
+            opened_stopped = expected
+            return True
+        return False
+
+    report = _reported(page, has_opened_parts, "opened")
     section = _atlas_section(report)
     assert (section["label"], section["rank"], section["link"]) == ("Services", 30, SECTION_LINK)
     lines = [[part["text"] for part in line["parts"]] for line in section["lines"]]
     # The failed row's reason has a line of its own, so the warning under it isn't drawn dim.
-    assert lines[:3] == [["docs down"], ["not running"], [stopped]], lines
+    assert lines[:3] == [["docs down"], ["not running"], [opened_stopped]], lines
     assert len(lines) == 4 and sorted(lines[3])[0] == "spare off", lines
     assert sorted(lines[3])[1].startswith("web running"), lines
     for line in lines:
