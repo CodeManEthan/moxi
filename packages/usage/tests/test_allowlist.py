@@ -580,10 +580,13 @@ def test_refusals_name_the_wrap_up_forms_and_the_path_that_missed_its_roots(tmp_
     assert "status" in reason and "add [--] <path>" in reason
     assert "commit [-a] -m <text>" in reason
 
-    ok, reason = allowed("Bash", {"command": "git commit --amend --no-edit"},
-                         p["REPO"], work_roots=[p["WORK"]])
-    assert not ok and "rewrites a commit the queue already holds" in reason
-    assert "make a new commit" in reason
+    for command in ("git commit --amend --no-edit",
+                    "git commit --no-edit --amend",
+                    "git commit -C HEAD --amend"):
+        ok, reason = allowed("Bash", {"command": command}, p["REPO"],
+                             work_roots=[p["WORK"]])
+        assert not ok and "rewrites a commit the queue already holds" in reason
+        assert "make a new commit" in reason
 
     outside = p["ELSE"] + "/report.md"
     ok, reason = allowed("Write", {"file_path": outside}, p["CWD"],
@@ -604,7 +607,7 @@ def test_macos_var_aliases_name_the_same_root_but_case_does_not(tmp_path):
                    handoff_roots=[root]) == (True, "")
     assert allowed("Write", {"file_path": real_report}, root,
                    handoff_roots=[alias]) == (True, "")
-    wrong_case = alias_report.replace("/var/", "/Var/", 1)
+    wrong_case = os.path.join(os.path.dirname(alias), "Reports", "build.md")
     assert not allowed("Write", {"file_path": wrong_case}, root,
                        handoff_roots=[root])[0]
 
@@ -625,7 +628,7 @@ def test_windows_native_git_paths_long_prefixes_and_short_names(tmp_path):
 
     extended_repo = "\\\\?\\" + plain
     extended_file = extended_repo + "\\tracked file.py"
-    assert allowed("Bash", {"command": f'git add -- "{extended_file}"'}, plain) == (True, "")
+    assert allowed("Bash", {"command": f"git add -- '{extended_file}'"}, plain) == (True, "")
     assert allowed("Bash", {"command": "git status --short"}, plain,
                    work_roots=[extended_repo]) == (True, "")
 

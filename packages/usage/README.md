@@ -634,9 +634,8 @@ Past `warn_tokens` of growth the agent is told once, in one added line
 (`ceiling.warning_text`). Past `hard_tokens` the agent is latched: its tools are refused
 (`ceiling.deny_text`) until it returns, and this holds after a compaction. The warning
 says to finish the smallest safe unit, commit it and return; the refusal gives the wrap-up
-recipe (stage named paths with or without `--`; make a new commit with `-a`/`--all`,
-`-i`/`--include` or `-o`/`--only` and one or more `-m`/`--message` texts; never amend;
-use the commit line from `moxi repo rules`; put every trailer in the last paragraph) and asks for a
+recipe (commit with one `-m` in single quotes, with no heredoc, `$` or backtick; the commit
+line from `moxi repo rules`; every trailer in the last paragraph) and asks for a
 `CEILING HANDOFF` block: done, the commit or what is uncommitted, the report's path, what
 is left and the next first action. A latched agent
 may still call the return tools (`ceiling.return_tools`, `StructuredOutput`), write, edit

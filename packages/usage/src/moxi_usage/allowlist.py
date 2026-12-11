@@ -508,6 +508,19 @@ def _git_path(path: str, repo: str, *, act: str) -> None:
 
 def _git_commit(args: list[str], repo: str) -> None:
     """Take the non-rewriting commit flags, at least one message and an optional path tail."""
+    k = 0
+    while k < len(args):
+        word = args[k]
+        if word == "--":
+            break
+        if word in ("-m", "--message", "-am"):
+            k += 2
+            continue
+        if word == "--amend":
+            raise Refused("git commit --amend rewrites a commit the queue already holds; "
+                          "make a new commit")
+        k += 1
+
     messages = 0
     k = 0
     while k < len(args):
@@ -523,9 +536,6 @@ def _git_commit(args: list[str], repo: str) -> None:
         if word in ("-a", "--all", "-i", "--include", "-o", "--only"):
             k += 1
             continue
-        if word == "--amend":
-            raise Refused("git commit --amend rewrites a commit the queue already holds; "
-                          "make a new commit")
         if word in ("-m", "--message", "-am"):
             if k + 1 >= len(args):
                 break
