@@ -5,6 +5,8 @@
 - `AGY_TRUST_DIR` names Antigravity CLI's folder-trust screen in panes 80 columns and
   wider. `read_screen` and `moxi slots screen` can report it, while `answer_screen`
   refuses it because only a person answers that choice.
+- The live respawn regression row keeps its first pane running until the row releases
+  it, so the row no longer depends on a fixed process lifetime on a slow machine.
 
 - The exit dialog's item rows may list a scheduled task (`scheduled task · ...`), as
   well as shells and monitors: `CLAUDE_EXIT_DIALOG` matches it in full and `answer_screen`
