@@ -8,9 +8,13 @@ with yes as the default, or by naming the guard on turns' `guards.run`. It answe
 `LINE` after it. It never refuses.
 
 **What it reads.** Claude Code's `Write` (`content`) and `Edit` (`new_string`), OpenCode's
-`write` (`content`) and `edit` (`newString`), each by its file path, and Codex's
-`apply_patch`, whose patch text is `command`: the added lines of each file section, a
-relative path joined with the call's `cwd`. A file counts when it is under the notes root,
+`write` (`content`) and `edit` (`newString`), each by its file path, Pi's `write` and
+`edit` as turns' `touched_files` reads them (`path`, with `content` or each edit's
+`newText`), and Codex's `apply_patch`, whose patch text is `command`: the added lines of
+each file section. A relative path is joined with the call's `cwd`. A Pi path is first
+read as Pi's tools read it, by the core's reader (`moxi.paths.pi_path`, its tool form, in
+the call's environment); a path that reader can't place is outside the notes root, said
+in one debug line, and the call runs. A file counts when it is under the notes root,
 compared as absolute paths, normalized, never resolved.
 
 **When it tells.** When the text spells `H` (the home folder, from the call's `HOME`) where
@@ -45,7 +49,7 @@ GUARD_ID = f"notes.{NAME}"
 SWITCH = "guard.home_paths"
 #: The tools it covers, per harness.
 CALLS = {"claude": ("Write", "Edit"), "codex": ("apply_patch",),
-         "opencode": ("write", "edit")}
+         "opencode": ("write", "edit"), "pi": ("write", "edit")}
 #: The line the agent reads after a covered write that spells the home folder or login.
 LINE = ("This note spells your home folder or your login. Write `~/` for a path under your "
         "home, cite a session by its id, not its transcript's path, and write `{user}` "
@@ -90,7 +94,8 @@ def _tells(call) -> bool:
     places = _settings.read()
     root = os.path.normpath(str(places.root))
     cwd = call.cwd or os.getcwd()
-    texts = [text for path, text in written(call) if _under(_absolute(path, cwd), root)]
+    texts = [text for path, text in written(call)
+             if (placed := _placed(call, path, cwd)) is not None and _under(placed, root)]
     if not texts:
         return False
     home = call.env.get("HOME") or os.path.expanduser("~")
@@ -99,6 +104,10 @@ def _tells(call) -> bool:
 
 def written(call) -> list[tuple[str, str]]:
     """`(path, text)` for each file the call writes, as the call names it."""
+    if call.harness == "pi":
+        from moxi_turns import touched_files
+
+        return [(one.path, one.text) for one in touched_files(call)]
     tool_input = call.input if hasattr(call.input, "get") else {}
     if call.tool == "apply_patch":
         return patch_texts(tool_input.get("command"))
@@ -136,6 +145,22 @@ def patch_texts(text: object) -> list[tuple[str, str]]:
         if current is not None and line.startswith("+"):
             current.append(line[1:])
     return [(path, "\n".join(lines)) for path, lines in out]
+
+
+def _placed(call, path: str, cwd: str) -> str | None:
+    """`path` as the call's harness opens it, absolute and normalized; None for a Pi path
+    the core's reader can't place, which is outside every folder."""
+    if call.harness != "pi":
+        return _absolute(path, cwd)
+    from moxi.paths import pi_path
+
+    try:
+        pi_form = pi_path(path, call.env, tool=True)
+    except LookupError as exc:
+        log.debug("notes' home-paths guard read Pi's path %r as outside the notes root: "
+                  "the core's reader can't place it: %s", path, exc)
+        return None
+    return os.path.normpath(os.path.join(cwd, pi_form))
 
 
 def _absolute(path: str, cwd: str) -> str:

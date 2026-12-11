@@ -3601,6 +3601,8 @@ notes	packages/notes/src/moxi_notes/gates.py	_index_git	name	input	stdin_data
 notes	packages/notes/src/moxi_notes/gates.py	done = ctx.git("cat-file", "-e", f"{oid}^{{commit}}", timeout=blobs.TIMEOUT)	use	timeout=	timeout_s=
 notes	packages/notes/src/moxi_notes/gates.py	done = ctx.git("rev-parse", "-q", "--verify", "HEAD^{commit}", timeout=blobs.TIMEOUT)	use	timeout=	timeout_s=
 notes	packages/notes/src/moxi_notes/guards.py	Guard(name=NAME, calls=CALLS, who="any", judge="moxi_notes.homeguard:judge",	keep	any	any
+notes	packages/notes/src/moxi_notes/homeguard.py	**When it tells.** When the text spells `H` (the home folder, from the call's `HOME`) where	keep	HOME	HOME
+notes	packages/notes/src/moxi_notes/homeguard.py	home = call.env.get("HOME") or os.path.expanduser("~")	keep	HOME	HOME
 notes	packages/notes/src/moxi_notes/judge.py	return Finding(f"{hit.set}/{hit.rule}", hit.line)	keep	set	set
 notes	packages/notes/src/moxi_notes/listener.py	-	name	_folder	_session_dir
 notes	packages/notes/src/moxi_notes/projects_link.py	"""How many files `folder` holds, at any depth; links are not followed."""	keep	folder	folder
