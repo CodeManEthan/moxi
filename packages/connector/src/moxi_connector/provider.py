@@ -208,6 +208,10 @@ TITLE_MAX_CHARS = 60
 WHY_MAX_CHARS = 120
 #: A provider's note's longest length (interface 3).
 NOTE_MAX_CHARS = 160
+#: Keyless effects one call keeps before one final omission line.
+_DID_MAX_LINES = 16
+#: The final effect line after a call records more than `_DID_MAX_LINES` keyless effects.
+_DID_OVERFLOW = "Further completed work was omitted."
 #: Interface 4's exact identifier form and longest length.
 IDENTIFIER_PATTERN = r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?"
 IDENTIFIER_MAX_CHARS = 64
@@ -438,7 +442,8 @@ class Ctx:
     - `tracks()`: declares that the call records its effects with `did`;
     - `did(text, key=None)`: records one scrubbed line of work already done. A later line
       with the same key replaces it; a line without a key is added. The host keeps at
-      most `NOTE_MAX_CHARS` characters of each line;
+      most `NOTE_MAX_CHARS` characters of each line and at most 16 keyless lines,
+      followed by one omission line when there were more;
     - `log(**fields)`: adds fields to the call's log row. A field name the log refuses
       (`FORBIDDEN`, at any depth), or one the connector writes itself (`HOST_FIELDS`),
       raises `ValueError` naming it, and nothing is added.
@@ -451,6 +456,7 @@ class Ctx:
     _fields: dict[str, Any] = field(default_factory=dict, repr=False)
     _tracked: list[bool] = field(default_factory=lambda: [False], repr=False)
     _did: dict[object, str] = field(default_factory=dict, repr=False)
+    _did_keyless: list[int] = field(default_factory=lambda: [0], repr=False)
 
     def after_answer(self, fn: Callable[[bool], Any]) -> None:
         if not callable(fn):
@@ -470,7 +476,15 @@ class Ctx:
         line = " ".join(scrub_text(text).split())[:NOTE_MAX_CHARS]
         if not line:
             raise ValueError("did takes a nonempty line")
-        self._did[object() if key is None else key] = line
+        if key is not None:
+            self._did[key] = line
+            return
+        if self._did_keyless[0] < _DID_MAX_LINES:
+            self._did[object()] = line
+            self._did_keyless[0] += 1
+        elif self._did_keyless[0] == _DID_MAX_LINES:
+            self._did[object()] = _DID_OVERFLOW
+            self._did_keyless[0] += 1
 
     def log(self, **fields: Any) -> None:
         bad = refused_field(fields)

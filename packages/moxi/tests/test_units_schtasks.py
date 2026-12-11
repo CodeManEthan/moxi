@@ -704,6 +704,51 @@ def test_each_act_runs_the_verb_table(w, kind, act, before, calls, after):
     assert (w.sup.tasks[task]["enabled"], w.sup.tasks[task]["running"]) == after
 
 
+def test_a_live_marked_daemon_runs_its_stop_command_before_restart(w):
+    w.module(ANNOUNCES="5", DAEMONS=(
+        "{'relay': {'command': 'moxi-demo-relay', "
+        "'stop_command': 'moxi-demo-stop'}}"))
+    unit = registered(w, running=True)
+    live_runtime("demo", "relay")
+    calls = []
+
+    def runner(cmd, *, env=None, timeout=None):
+        calls.append(tuple(cmd))
+        if cmd == ["moxi-demo-stop"]:
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        return w.sup(cmd, env=env, timeout=timeout)
+
+    acted = w.backend.act("restart", unit, Fence("schtasks", runner))
+
+    assert acted.ok and acted.lines == ()
+    assert calls[0] == ("moxi-demo-stop",)
+    assert [call[1] for call in calls[1:]] == ["/end", "/run"]
+
+
+def test_a_failed_stop_command_still_uses_task_schedulers_hard_stop(w):
+    w.module(ANNOUNCES="5", DAEMONS=(
+        "{'relay': {'command': 'moxi-demo-relay', "
+        "'stop_command': 'moxi-demo-stop'}}"))
+    unit = registered(w, running=True)
+    live_runtime("demo", "relay")
+    calls = []
+
+    def runner(cmd, *, env=None, timeout=None):
+        calls.append(tuple(cmd))
+        if cmd == ["moxi-demo-stop"]:
+            return subprocess.CompletedProcess(cmd, 7, "", "control refused")
+        return w.sup(cmd, env=env, timeout=timeout)
+
+    acted = w.backend.act("stop", unit, Fence("schtasks", runner))
+
+    assert acted.ok
+    assert calls[0] == ("moxi-demo-stop",) and calls[1][1] == "/end"
+    assert acted.lines == (
+        "\\Moxi\\demo-relay: its stop command moxi-demo-stop failed (control refused); "
+        "Task Scheduler's hard stop followed",
+    )
+
+
 def test_ending_a_task_that_is_not_running_is_no_failure(w):
     unit = registered(w, running=False)
     acted = w.backend.act("stop", unit, w.fence)
@@ -1457,6 +1502,95 @@ windows = pytest.mark.skipif(
     sys.platform != "win32" or os.environ.get("MOXI_TEST_REAL_SUPERVISOR") != "1",
     reason="a real Task Scheduler row: Windows with MOXI_TEST_REAL_SUPERVISOR=1, as a "
            "non-admin account")
+
+
+@windows
+def test_a_real_stop_command_finishes_the_drain_before_task_scheduler_ends_the_task(
+        tmp_path, monkeypatch):
+    """A real task serves the connector's control protocol and records its drain before
+    the backend follows the successful stop command with `/end`."""
+    import secrets
+    import time
+
+    from moxi import ipc
+    from moxi.units._fence import Fence as RealFence, default_runner
+
+    proof = tmp_path / "drained.txt"
+    source = f"""
+import asyncio
+from pathlib import Path
+from moxi import ipc
+
+done = asyncio.Event()
+
+async def drain():
+    await asyncio.sleep(0.25)
+    Path({str(proof)!r}).write_text("drained")
+    done.set()
+
+async def handle(conn, method, params):
+    if method == "status":
+        return {{"serving": True}}
+    if method == "stop" and params in (None, {{}}):
+        asyncio.create_task(drain())
+        return {{"stopping": True}}
+    raise ipc.RpcError(-32602, "bad proof request")
+
+async def main():
+    server = await ipc.serve(ipc.address("connector", "control"), handle,
+                             hello=ipc.Hello((1, 1)))
+    await done.wait()
+    server.close()
+    await server.wait_closed()
+
+asyncio.run(main())
+"""
+    daemon = console_script(tmp_path, "moxi-stop-proof", source)
+    task_dir = f"\\MoxiStopProof{secrets.token_hex(4)}\\"
+    moxi_home = str(tmp_path / "moxi-home")
+    monkeypatch.setenv(moxi.paths.HOME_ENV, moxi_home)
+    backend = SchtasksBackend(task_dir=task_dir)
+    task = backend.task("connector", "server")
+    [rendered] = backend.render(Spec(
+        module="connector", name="server", kind="daemon", command=(str(daemon),),
+        doc="prove the connector stop drain", entry={"stop_command": "moxi-connector-stop"},
+        env=((moxi.paths.HOME_ENV, moxi_home),)))
+    xml = tmp_path / "stop-proof.xml"
+    xml.write_bytes(rendered.files[0][1].encode("utf-16"))
+    real = default_runner()
+    calls = []
+
+    def runner(cmd, *, env=None, timeout=None):
+        calls.append(tuple(cmd))
+        return real(cmd, env=env, timeout=timeout)
+
+    fence = RealFence("schtasks", runner)
+    try:
+        assert fence.run("/create", task, str(xml)).ok
+        assert fence.run("/run", task).ok
+        deadline = time.monotonic() + 20
+        while True:
+            try:
+                address = ipc.address("connector", "control")
+                with ipc.connect(address, timeout_s=0.5) as client:
+                    client.hello((1, 1))
+                    client.call("status", None, timeout_s=0.5)
+                break
+            except ipc.IpcError:
+                assert time.monotonic() < deadline, "the proof control socket did not start"
+                time.sleep(0.1)
+        calls.clear()
+
+        acted = backend.act(
+            "stop", UnitRef("connector", "server", "daemon", (task,)), fence)
+
+        assert acted.ok, acted.lines
+        assert proof.read_text() == "drained"
+        assert calls[0] == ("moxi-connector-stop",)
+        assert calls[1][1] == "/end"
+    finally:
+        fence.run("/end", task)
+        fence.run("/delete", task)
 
 
 @windows

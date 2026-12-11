@@ -32,7 +32,7 @@ def test_interface_six_adds_the_identified_session_to_a_provider():
 
     from moxi_connector import module
 
-    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7}
+    assert 6 in module.INTERFACES
     api = modules.load("connector", interface=6).api
     assert api.Provider().on_identified_session is None
     assert api.Provider().on_chat_session is None

@@ -175,8 +175,10 @@ class Call:
     restarting: bool = False
     arrived_during_drain: bool = False
     read_only: bool = False
+    tool_started: bool = False
     tracked: list[bool] = field(default_factory=lambda: [False], repr=False)
     did_lines: dict[object, str] = field(default_factory=dict, repr=False)
+    did_keyless: list[int] = field(default_factory=lambda: [0], repr=False)
     done: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
     body: bytearray = field(default_factory=bytearray, repr=False)
 
@@ -185,7 +187,8 @@ class Call:
         return Ctx(grant_id=grant.id if grant else None,
                    grant_label=grant.label if grant else None,
                    request_id=self.request_id, _after=self.after, _fields=self.fields,
-                   _tracked=self.tracked, _did=self.did_lines)
+                   _tracked=self.tracked, _did=self.did_lines,
+                   _did_keyless=self.did_keyless)
 
     def row(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -309,7 +312,7 @@ def _restarting(call: Call) -> Result:
     elif call.did_lines:
         lines = "\n".join(f"- {line}" for line in call.did_lines.values())
         text = f"Moxi's connector restarted during this call. It had already:\n{lines}"
-    elif call.tracked[0] or call.read_only:
+    elif call.tracked[0] or call.read_only or not call.tool_started:
         text = ("Moxi's connector restarted during this call. Nothing was done; call "
                 "again.")
     else:
@@ -406,7 +409,7 @@ class Tools:
             log.error("the tool %s of %s declares a schema that doesn't read", name, module)
             return await self._failed(call, module, name, "its input schema doesn't read")
         try:
-            result = await _run(call, tool.call(args, call.ctx()))
+            result = await _run(call, tool.call, args, call.ctx())
             if not isinstance(result, Result):
                 raise TypeError(f"the tool answered {type(result).__name__}, not a Result")
         except _Restarted:
@@ -437,10 +440,16 @@ class Tools:
         return _refused(TOOL_FAILED, "tool-error")
 
 
-async def _run(call: Call, work) -> Any:
+async def _run(call: Call, fn, args: dict[str, Any], ctx: Ctx) -> Any:
     """Await one tool call in a task of its own, kept on the request's `Call`, so a
     hang-up cancels the tool wherever the SDK runs its handler."""
-    task = asyncio.ensure_future(work)
+    async def invoke() -> Any:
+        if call.restarting:
+            raise _Restarted
+        call.tool_started = True
+        return await fn(args, ctx)
+
+    task = asyncio.create_task(invoke())
     cut = asyncio.ensure_future(call.cut.wait())
     call.tasks.add(task)
     try:

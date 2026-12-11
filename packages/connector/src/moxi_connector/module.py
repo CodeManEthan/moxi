@@ -8,6 +8,9 @@ sign-in, and the tools other modules provide through the group
 `moxi.connector.providers` (`moxi_connector.provider`). It is off until its switch is on.
 """
 
+#: Schema 5 adds a daemon's Windows stop command.
+ANNOUNCES = 5
+
 #: Interface 1, `moxi_connector.provider`: what a module gives to serve its tools, and the
 #: one part of the connector a provider reaches. Interface 2 is interface 1 plus a
 #: provider's section of `startup` (`Section`, `Reading`, `Provider.section`,
@@ -52,11 +55,19 @@ SEGMENT = None
 #: The door, behind its switch. Its socket unit holds 127.0.0.1:<port> while the process
 #: restarts, so a request in that gap waits in the backlog and no other local user can
 #: bind the port and collect bearer tokens. It starts at login while the switch is on.
-DAEMONS = {"server": {"command": "moxi-connector-server",
-                      "doc": "the public MCP door for the Claude apps",
-                      "switch": "enabled",
-                      "socket": {"setting": "port", "addresses": ["127.0.0.1"],
-                                 "start": "login"}}}
+DAEMONS = {
+    "server": {
+        "command": "moxi-connector-server",
+        "doc": "the public MCP door for the Claude apps",
+        "socket": {
+            "addresses": ["127.0.0.1"],
+            "setting": "port",
+            "start": "login",
+        },
+        "stop_command": "moxi-connector-stop",
+        "switch": "enabled",
+    },
+}
 #: The door's health: its control socket answers `status` within 2 s.
 HEALTH = {"server": "moxi_connector.checks:health"}
 #: The connector's doctor rows: the switch, the process, the address, the port, the edge,

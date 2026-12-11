@@ -9,8 +9,8 @@ from types import SimpleNamespace
 import pytest
 from kit import Fake, bearer, call, echo_tool, provider, request
 
-from moxi_connector.app import Call, _restarting
-from moxi_connector.provider import Result, Tool
+from moxi_connector.app import Call, _Restarted, _restarting, _run
+from moxi_connector.provider import _DID_MAX_LINES, _DID_OVERFLOW, Result, Tool
 
 
 def run(coro):
@@ -76,6 +76,37 @@ def test_a_call_cut_after_the_drain_reports_what_it_did_and_settles_false(front,
     run(main())
 
 
+def test_keyless_activity_is_bounded_in_the_restart_answer():
+    call_obj = Call("0123456789ab", "POST", "mcp", 0.0, tool_started=True)
+    for number in range(_DID_MAX_LINES + 20):
+        call_obj.ctx().did(f"sent msg {number}")
+
+    text = _restarting(call_obj).text
+    assert text.count("\n- ") == _DID_MAX_LINES + 1
+    assert text.endswith(f"- {_DID_OVERFLOW}")
+    assert f"sent msg {_DID_MAX_LINES - 1}" in text
+    assert f"sent msg {_DID_MAX_LINES}" not in text
+
+
+def test_a_writing_call_cut_before_the_provider_starts_says_nothing_was_done():
+    call_obj = Call("0123456789ab", "POST", "mcp", 0.0, restarting=True)
+
+    async def writing(args, ctx):
+        raise AssertionError("the provider started")
+
+    async def main():
+        with pytest.raises(_Restarted):
+            await _run(call_obj, writing, {}, call_obj.ctx())
+
+    run(main())
+
+    text = _restarting(call_obj).text
+
+    assert not call_obj.tool_started
+    assert "Nothing was done; call again." in text
+    assert "may have done part" not in text
+
+
 def test_a_call_arriving_during_the_drain_is_refused_before_its_tool_runs(front, fake):
     async def main():
         f = await front()
@@ -137,7 +168,8 @@ def test_a_tool_that_ignores_its_cancel_still_gets_a_restart_answer(front, fake)
 )
 def test_a_cut_calls_text_follows_its_activity_and_read_only_hint(
         tracked, read_only, lines, present, absent):
-    call_obj = Call("0123456789ab", "POST", "mcp", 0.0, read_only=read_only)
+    call_obj = Call("0123456789ab", "POST", "mcp", 0.0, read_only=read_only,
+                    tool_started=True)
     if tracked:
         call_obj.ctx().tracks()
     for line in lines:
@@ -185,3 +217,46 @@ def test_the_daemon_drains_before_it_stops_the_listener():
 
     assert order[:2] == [("drain", DRAIN_S, CUT_WAIT_S), "endpoint"]
     assert DRAIN_S + CUT_WAIT_S + STOP_WAIT == 15
+
+
+def test_daemon_stop_is_bounded_with_a_real_front_call_in_flight(front, fake):
+    from moxi_connector import listen
+    from moxi_connector.daemon import CUT_WAIT_S, DRAIN_S, Daemon
+    from moxi_connector.server import STOP_WAIT, Endpoint
+
+    began = asyncio.Event()
+    release = asyncio.Event()
+    ended = asyncio.Event()
+
+    async def stubborn(args, ctx):
+        began.set()
+        while not release.is_set():
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                continue
+        ended.set()
+        return Result("too late")
+
+    async def main():
+        f = await front(providers={"demo": provider(
+            fake, Tool("stubborn", "x", {}, stubborn))})
+        endpoint = Endpoint(listen.bind(0), f)
+        await endpoint.start()
+        daemon = Daemon(None, f.host, read_origin=lambda: None, switch=lambda: True)
+        daemon.front = f
+        daemon.endpoint = endpoint
+        pending = asyncio.create_task(request(
+            f, "POST", "/mcp", call("stubborn"), headers=bearer()))
+        await began.wait()
+        started = time.monotonic()
+        await asyncio.wait_for(daemon.stop(), DRAIN_S + CUT_WAIT_S + STOP_WAIT + 2)
+        elapsed = time.monotonic() - started
+        got = result(await pending)
+        assert elapsed >= DRAIN_S
+        assert elapsed < DRAIN_S + CUT_WAIT_S + STOP_WAIT + 2
+        assert got["isError"] and got["structuredContent"]["refusal"] == "restarting"
+        release.set()
+        await asyncio.wait_for(ended.wait(), 0.5)
+
+    run(main())
