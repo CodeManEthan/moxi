@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The daemon offers a binding-owned `unread` read for connector calls. It lists that
+  name's handed mail from both the pushed window and overflow, classifies recent late
+  replies and urgent messages, preserves the durable possible-repeat mark, reports one
+  waited reply's state, and counts held unread rows once without changing delivery
+  state. `open_digest` now removes an id from overflow too, so a message already taken
+  into a digest cannot be pushed later during a window top-up.
 - `moxi comms opencode` (`moxi-comms-opencode`) runs on Windows. The OpenCode window is
   a plain child in the wrapper's console, in a job that ends it and all it started if
   the wrapper is killed. Ctrl-C goes to the window, not the wrapper; the console's
