@@ -91,7 +91,6 @@ harness = "antigravity"
 checked = "1.5.20"
 composer = "plain"
 command = "agy"
-launched_by = "person"
 links = ["slots"]
 passthrough = false
 reads = ["~/.agents", "~/.gemini", ".agents"]

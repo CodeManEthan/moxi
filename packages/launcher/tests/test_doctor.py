@@ -149,61 +149,8 @@ def seed_placed(path: Path, *, owner="skills", dest=False):
     ledger.write_text(json.dumps({owner: {"placed": {str(path): entry}}}), encoding="utf-8")
 
 
-def test_a_built_in_placement_where_antigravity_reads_warns_to_install():
-    target = paths.home() / ".agents" / "skills" / "commit"
-    seed_placed(target)
-    row = rows_for(FakeHarness(every_matching()))["catalog.antigravity"]
-    assert (row.state, row.detail, row.fix) == (
-        "warn", "Moxi placed 1 skill where agy reads them: ~/.agents/skills/commit",
-        "run moxi install to move them")
-
-
-def test_a_placement_under_the_persons_setting_warns_naming_it():
-    target = paths.home() / ".gemini" / "skills" / "commit"
-    config = paths.core().config_file()
-    config.parent.mkdir(parents=True, exist_ok=True)
-    config.write_text(
-        f'harnesses = [{{ name = "codex", skills = {str(target.parent)!r}, agents = "" }}]\n',
-        encoding="utf-8")
-    seed_placed(target)
-    row = rows_for(FakeHarness(every_matching()))["catalog.antigravity"]
-    assert row.state == "warn"
-    assert row.detail.endswith("~/.gemini/skills/commit")
-    assert row.fix == ("your setting harnesses points there; point it at another folder "
-                       "and run moxi install")
-
-
-def test_an_old_built_in_project_relative_read_warns_to_install(tmp_path):
-    target = tmp_path / "project" / ".agents" / "skills" / "commit"
-    seed_placed(target, owner="loadout", dest=True)
-    row = rows_for(FakeHarness(every_matching()))["catalog.antigravity"]
-    assert row.state == "warn" and str(target) in row.detail
-    assert row.fix == "run moxi install to move them"
-
-
-def test_a_project_relative_read_names_an_explicit_loadout_setting(tmp_path):
-    config.set_value("loadout", "project_folders",
-                     {"codex": {"skills": ".agents/skills"}}, by="test")
-    target = tmp_path / "project" / ".agents" / "skills" / "commit"
-    seed_placed(target, owner="loadout", dest=True)
-    row = rows_for(FakeHarness(every_matching()))["catalog.antigravity"]
-    assert row.state == "warn" and str(target) in row.detail
-    assert row.fix == ("your setting project_folders points there; point it at another "
-                       "folder and run moxi install")
-
-
-def test_an_already_corrected_project_setting_warns_only_to_install(tmp_path):
-    config.set_value("loadout", "project_folders",
-                     {"codex": {"skills": ".codex/skills"}}, by="test")
-    target = tmp_path / "project" / ".agents" / "skills" / "commit"
-    seed_placed(target, owner="loadout", dest=True)
-    row = rows_for(FakeHarness(every_matching()))["catalog.antigravity"]
-    assert row.state == "warn" and str(target) in row.detail
-    assert row.fix == "run moxi install to move them"
-
-
-def test_a_placement_outside_every_read_location_gives_no_warning():
-    seed_placed(paths.home() / ".codex" / "skills" / "commit")
+def test_a_placement_where_antigravity_reads_gives_no_warning():
+    seed_placed(paths.home() / ".agents" / "skills" / "commit")
     row = rows_for(FakeHarness(every_matching()))["catalog.antigravity"]
     assert row.state == "ok" and row.fix is None
 

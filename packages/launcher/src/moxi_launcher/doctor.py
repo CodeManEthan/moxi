@@ -2,8 +2,7 @@
 
 The core already checks the launcher's settings and its declared stores. The launcher adds
 one row per harness, `catalog.<harness>`: the installed harness's `--help` against the
-shipped flag catalog (`moxi_launcher.catalog.diff`). A person-only harness's row also
-warns when the core placer still holds a target under a folder that harness reads.
+shipped flag catalog (`moxi_launcher.catalog.diff`).
 
 * `fail`: a flag a catalog row spells is no longer listed, so a launch that sets the row
   would be refused by the harness. This holds when another `--help` could not be read.
@@ -150,12 +149,11 @@ def catalog_row(diff: catalog.Diff) -> Row:
     if diff.missing:
         command = catalog.load(diff.harness).command or diff.harness
         return Row(MODULE, name, "off", f"{command} is not on PATH")
-    row = _catalog_diff_row(diff)
-    return _reads_row(diff.harness, row)
+    return _catalog_diff_row(diff)
 
 
 def _catalog_diff_row(diff: catalog.Diff) -> Row:
-    """One installed harness's catalog/help result, before its reads-folder check."""
+    """One installed harness's catalog/help result."""
     name = f"catalog.{diff.harness}"
     # A help that could not be read doesn't hide a flag removed from one that could.
     errors = [h.error for h in diff.helps if h.error]
@@ -181,46 +179,6 @@ def _catalog_diff_row(diff: catalog.Diff) -> Row:
                       else "is refused"))
     helps = " and ".join(h.command for h in diff.helps)
     return Row(MODULE, name, "ok", f"the catalog matches {helps}{_version(diff)}")
-
-
-def _reads_row(harness: str, row: Row) -> Row:
-    """Add the placed-target warning to a person-only catalog row."""
-    own = catalog.load(harness)
-    if own.launched_by != "person" or not own.reads:
-        return row
-    from moxi import place
-
-    found = [(target, read) for target in place.targets()
-             if (read := _read_location(target.path, own.reads)) is not None]
-    if not found:
-        return row
-    command = own.command or harness
-    count = len(found)
-    kinds = {target.kind for target, _read in found}
-    if kinds == {"skill"}:
-        things = "skill" if count == 1 else "skills"
-    elif kinds == {"agent"}:
-        things = "agent file" if count == 1 else "agent files"
-    else:
-        things = "target" if count == 1 else "targets"
-    paths = ", ".join(_shown_path(target.path) for target, _read in found)
-    warning = f"Moxi placed {count} {things} where {command} reads them: {paths}"
-    fixes: list[str] = []
-    sources = [(target, *_target_source(target, read)) for target, read in found]
-    if any(source == "built-in" for _target, source, _key in sources):
-        fixes.append("run moxi install to move them")
-    keys = []
-    for _target, source, key in sources:
-        if source != "setting":
-            continue
-        if key is not None and key not in keys:
-            keys.append(key)
-    fixes.extend(f"your setting {key} points there; point it at another folder and run "
-                 "moxi install" for key in keys)
-    detail = warning if row.state == "ok" else f"{row.detail}; {warning}"
-    fix = "; ".join(filter(None, (row.fix, *fixes))) or None
-    return Row(row.module, row.name, "warn" if row.state == "ok" else row.state,
-               detail, fix, needs=row.needs)
 
 
 def _target_source(target: Any, read: str) -> tuple[str | None, str | None]:

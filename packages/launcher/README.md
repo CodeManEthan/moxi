@@ -215,18 +215,12 @@ every Muse launch; its effort takes none, minimal, low, medium, high, xhigh, max
 ultra.
 
 **Antigravity.** Antigravity starts as bare `agy`, in a terminal or a slot, with nothing
-sent into it. Only your own typed `moxi launcher run --harness antigravity` command or
-a launch from Home's box may start it, on every sign-in; presets, agents, the queue,
-replays and other launcher paths are refused. Moxi adds no first turn, system text, hook,
-MCP server or settings of its own to the session. The person guard also refuses a hosted
-agent's tool call that would start or drive `agy`, directly or through the command
-starters it reads. It judges only a call that can run a command: a shell tool's command,
-or, for any other tool, a field named `command`, `cmd`, `script`, `argv`, `program` or
-`exec` (an exact key at any depth of the call's input). Every other call carries text,
-such as a cloud trigger's saved prompt or a comms message, and is left alone however it
-names `agy`. A script tool (Codex's code-mode `exec`, Pi's `codemode`) is text too; each
-tool its script calls is judged as a call of its own. A tool that runs a command from a
-field named otherwise is not judged, and prose in a field so named is read as a command.
+sent into it. Any launcher path may start it, on any sign-in, as it may any other
+harness: your own typed command, a launch from Home's box, a preset, an agent, the queue
+or a replay. It has no headless mode and takes no first turn, so a queue job, which
+always carries a brief, is accepted with `--target slot` but refused when it launches
+(`no-first-turn`). Moxi adds no first turn, system text, hook, MCP server or settings of
+its own to the session.
 
 Its rows are `model` (`--model`), `effort` (`--effort`), `mode` (`--mode`),
 `terminal_sandbox` (`--sandbox`), `skip_permissions`
@@ -235,10 +229,7 @@ Its rows are `model` (`--model`), `effort` (`--effort`), `mode` (`--mode`),
 session only). Nothing past those rows is passed on. `mode`, `terminal_sandbox`,
 `skip_permissions` and `settings` are permission posture rows, so setting one off its
 default needs `--off-posture`: Moxi can't tell which keys a settings object sets, so the
-whole row counts. `moxi doctor` warns
-while a Moxi placement remains in `~/.agents`, `~/.gemini` or a project's `.agents`,
-where Antigravity reads it, and says whether `moxi install` can move it or which setting
-you must point elsewhere first.
+whole row counts.
 
 **Where it runs.** `--target terminal` (the default) becomes the harness in this terminal:
 on Linux and macOS the launcher execs it, on Windows it starts the harness and waits for it.
