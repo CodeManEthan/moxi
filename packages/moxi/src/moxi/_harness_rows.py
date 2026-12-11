@@ -30,4 +30,7 @@ ROWS = (
      "tool_marks": ("MUSE_SESSION_ID", "MUSE_THREAD_ID", "MUSE_TOOL_USE_ID")},
     {"name": "antigravity", "display_name": "Antigravity", "programs": ("agy",),
      "own_dir_env": "", "own_dir": "", "tool_marks": ()},
+    {"name": "pi", "display_name": "Pi", "programs": ("pi",),
+     "own_dir_env": "PI_CODING_AGENT_DIR", "own_dir": "~/.pi/agent",
+     "tool_marks": ("PI_CODING_AGENT", "PI_SESSION_ID", "PI_SESSION_FILE")},
 )

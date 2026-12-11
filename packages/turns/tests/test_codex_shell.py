@@ -11,11 +11,13 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from moxi_dev.testing import PROC_WAIT_S
 from moxi_turns import codex_hooks, codex_shell, codex_user, guards_ping, opencode_shell
 
 
@@ -53,6 +55,28 @@ def run_env() -> dict[str, str]:
     env = dict(os.environ)
     env.pop(codex_hooks.HOST_ENV, None)
     return env
+
+
+def ping_when_ready(shell: codex_shell.HookShell, root: Path) -> codex_shell.Ran:
+    """Run the stand-in ping through ``shell`` once the shell answers a trivial command.
+
+    The shell's first start (Windows PowerShell 5.1 on a loaded machine is slow) is waited
+    for under the kit's process wait, so only the ping itself runs under the doctor's
+    budget. A shell that never answers fails the row here, named.
+    """
+    started = time.monotonic()
+    ready = codex_shell.run_command("exit 0", shell, stdin="", timeout_s=PROC_WAIT_S,
+                                    env=run_env())
+    ready_s = time.monotonic() - started
+    assert ready.error is None and ready.returncode == 0, \
+        f"{shell.program} never answered 'exit 0' within {PROC_WAIT_S:g} s: {ready}"
+    command = codex_shell.command_line(stand_in_ping(root), shell)
+    started = time.monotonic()
+    ran = codex_shell.run_command(command, shell, stdin="{}",
+                                  timeout_s=codex_shell.RUN_CHECK_S, env=run_env())
+    print(f"{shell.program}: ready in {ready_s:.2f} s, "
+          f"ping in {time.monotonic() - started:.2f} s")
+    return ran
 
 
 def test_the_posix_form_reads_back_to_the_same_words():
@@ -349,17 +373,13 @@ def test_a_ping_at_a_spaced_path_runs_under_each_hook_shell_here(name, tmp_path)
     kind = codex_shell.CMD if name == "cmd" else \
         codex_shell.POWERSHELL if name in {"pwsh", "powershell"} else codex_shell.POSIX
     shell = codex_shell.HookShell(kind, program, codex_shell.ARGS[kind])
-    command = codex_shell.command_line(stand_in_ping(tmp_path), shell)
-    ran = codex_shell.run_command(command, shell, stdin="{}",
-                                  timeout_s=codex_shell.RUN_CHECK_S, env=run_env())
+    ran = ping_when_ready(shell, tmp_path)
     assert answered(ran), ran
 
 
 def test_a_ping_at_a_spaced_path_runs_under_the_shell_codex_picks_here(tmp_path):
     shell = codex_shell.hook_shell()
-    command = codex_shell.command_line(stand_in_ping(tmp_path), shell)
-    ran = codex_shell.run_command(command, shell, stdin="{}",
-                                  timeout_s=codex_shell.RUN_CHECK_S, env=run_env())
+    ran = ping_when_ready(shell, tmp_path)
     assert answered(ran), ran
 
 

@@ -48,6 +48,11 @@ read and to append:
    name (or, under `wait`, didn't start) record nothing and refuse. A run the caller
    interrupts, and one past its limit, record nothing.
 
+**A build checked elsewhere.** In a queue project whose builds are checked by CI or in a
+cloud session (`checking.checked_elsewhere`), the run there is the build's check and no
+pre-check applies: `precheck` runs nothing, records nothing and gives `PASSED` with
+`not_needed` saying where the check runs.
+
 **What a part is handed.** `kept` gives the `precheck.ran` events of a build at one tip
 under one merge-base and one fingerprint, in the log's order; `handed` gives each one's
 `entry` with `commit` and `base` set from the event. A later event of the same part
@@ -236,7 +241,8 @@ class Ran:
     parts are still `owed`, whether the part runs on `detached`, the command's own
     `lines` (its stdout but the object), the last line of its stderr (`said`), the
     `output` file, and the event `recorded`, None when nothing was; `already` when the
-    result read is one recorded before."""
+    result read is one recorded before; `not_needed`, where the build is checked
+    elsewhere, where its check runs, and nothing else was read."""
 
     name: str
     stage: str
@@ -252,6 +258,7 @@ class Ran:
     already: bool = False
     failed: tuple = ()
     entry: dict = field(default_factory=dict)
+    not_needed: str | None = None
 
     @property
     def again(self) -> str:
@@ -320,6 +327,15 @@ def precheck(name: str, stage: str, *, by: str, part: str | None = None,
     again = f"moxi rounds precheck {name} {stage}"
     asked = WAIT if wait else (part or NEXT)
     first: list[_Look] = []
+    where = write.Where(home.project, home.rounds_dir, slug)
+    build = builds.current(write.look(where, wait_s=wait_s, env=env).state, stage)
+    if (build is not None and build.ended is None
+            and checking.checked_elsewhere(settings, build.repo)):
+        how = ("by CI" if checking.by_ci(settings, build.repo)
+               else "in a cloud session")
+        return Ran(name=name, stage=stage, commit="", exit_code=PASSED, part=None, owed=0,
+                   detached=False, lines=(), output=Path(),
+                   not_needed=f"its check runs {how}")
 
     def gate(view):
         found = _look(view, name=name, stage=stage, settings=settings, again=again)
@@ -334,8 +350,7 @@ def precheck(name: str, stage: str, *, by: str, part: str | None = None,
                       again=again, outcome=outcome)
 
     outcome: list[Ran] = []
-    written = write.record(write.Where(home.project, home.rounds_dir, slug), by=by,
-                           gates=[gate], act=act, event=event, long_act=True,
+    written = write.record(where, by=by, gates=[gate], act=act, event=event, long_act=True,
                            wait_s=wait_s, at=at, env=env)
     done = outcome[-1]
     if written.events:

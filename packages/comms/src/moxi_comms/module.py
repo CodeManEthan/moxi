@@ -9,8 +9,9 @@ module, dispatch `moxi comms`, offer its extras and check its contract.
 #: granted senders (`api.grant_sender`) and the teller (`api.tell`, `api.retry_told`,
 #: `api.told_records`); interface 5 adds the queue owner route (`api.queue_owner`,
 #: `api.tell(to_queue_owner=True)`); interface 6 adds the heads-up for an alert its
-#: recipient hasn't read (`api.tell(heads_up=...)`) and `[policy] heads_up_to`.
-INTERFACES = frozenset({2, 3, 4, 5, 6})
+#: recipient hasn't read (`api.tell(heads_up=...)`) and `[policy] heads_up_to`; interface
+#: 7 adds the operator tell, a copy and a ring in one call (`api.tell_operator`).
+INTERFACES = frozenset({2, 3, 4, 5, 6, 7})
 #: The module other code calls: sending, the reads, the names, `api.tokens`.
 API = "moxi_comms.api"
 #: What `moxi comms` runs, in process, as `main(argv, prog="moxi comms")`.

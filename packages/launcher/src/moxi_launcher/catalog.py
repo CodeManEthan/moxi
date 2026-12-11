@@ -78,8 +78,6 @@ and `COMMANDS` are read from them. Its other fields, each optional:
     composer     "plain" for the general composer (`compose/plain.py`), which composes
                  the harness from this file alone; absent for a harness with its own
     command      the program a plain launch runs, required with `composer = "plain"`
-    launched_by  "anyone" (the default) or "person": whether only the person may start
-                 the harness's launches
     links        the Moxi modules the harness's launches use; a launch of it composes as
                  if no other were installed, so a launcher row that `requires` another is
                  not offered for it (`Row.unoffered`). Absent: every module
@@ -87,8 +85,6 @@ and `COMMANDS` are read from them. Its other fields, each optional:
                  false any flag passed on is refused (`NoPassthrough`), and
                  `[defaults] extra_flags` is left out of the harness's launches
     env_remove   environment names taken out of the child's environment, after the scrub
-    reads        the folders the harness reads skills, rules, hooks or settings from:
-                 `~/...` for the account's, a bare relative path for a project's
     search       `[catalog.search]`: per system (`linux`, `macos`, `windows`), the folders
                  the harness's own installers use, tried in order after `PATH` for a
                  launch or a sign-in read asked from another machine (`targets.locate`)
@@ -97,15 +93,20 @@ and `COMMANDS` are read from them. Its other fields, each optional:
                  user runs to sign in; `env`, the harness's own sign-in names in the
                  environment; and `[catalog.signin.keychain]`, per system, the name of the
                  keychain item that holds the sign-in there
+    trust        `[catalog.trust]`: how a plain harness settles a slot launch's folder
+                 trust: `flag`, the session-only settings flag; `key`, the saved settings
+                 list holding trusted folders; and `saved`, the saved settings file read
+                 but never written
 
 A plain harness's mode tables also take `args` (the words after the command), `targets`
 (the launch targets that compose in the mode, each in one mode), `target_values` (row
 values the mode always sets for one target), `prompt` (where the first turn goes: `argv`,
-the first word after `args`; `file`, a run file whose path follows `prompt_flag`; absent,
-the mode takes none), `prompt_flag` and `compaction_off`: what a launch in the mode adds
-while the launcher's `compaction.enabled` is off, `args` (words after the rows) and `env`
-(names set in the child's environment), when the harness has a per-run control for its
-automatic compaction. A mode without one launches with a warning instead.
+the first word after `args`; `flag`, the word after `prompt_flag`; `file`, a run file
+whose path follows `prompt_flag`; absent, the mode takes none), `prompt_flag` and
+`compaction_off`: what a launch in the mode adds while the launcher's
+`compaction.enabled` is off, `args` (words after the rows) and `env` (names set in the
+child's environment), when the harness has a per-run control for its automatic
+compaction. A mode without one launches with a warning instead.
 
 What this module gives the rest of the launcher:
 
@@ -923,9 +924,10 @@ class Mode:
     """One `[catalog.modes.<mode>]` table: how a refusal names the mode's command
     (`words`), and for a plain harness the words after its command (`args`), the launch
     targets that compose in it (`targets`), row values fixed for one of those targets
-    (`target_values`), where the first turn goes (`prompt`: `argv`, `file`, or None when
-    the mode takes none), the flag a `file` prompt's path follows (`prompt_flag`) and its
-    harness's per-run compaction control (`compaction_off`, None when it has none)."""
+    (`target_values`), where the first turn goes (`prompt`: `argv`, `flag`, `file`, or
+    None when the mode takes none), the flag a `flag` prompt's text or a `file` prompt's
+    path follows (`prompt_flag`) and its harness's per-run compaction control
+    (`compaction_off`, None when it has none)."""
 
     name: str
     words: str
@@ -952,17 +954,26 @@ class Signin:
 
 
 @dataclass(frozen=True)
+class Trust:
+    """A plain harness's folder-trust metadata: its session settings `flag`, the `key`
+    holding trusted folders and the `saved` settings file read for the record."""
+
+    flag: str
+    key: str
+    saved: str
+
+
+@dataclass(frozen=True)
 class Catalog:
     """One parsed catalog file: a harness's rows, or the launcher's (`harness` is
     `LAUNCHER`). A harness's file also says, in its `[catalog]` table, how its launches
     are made: `modes`, its `[catalog.modes.*]` tables in file order; `composer`, `plain`
     for the general composer or None for the harness's own; `command`, the program a plain
-    launch runs; `launched_by`, `anyone` or `person`; `links`, the Moxi modules its
-    launches use (None for every one); `passthrough`, whether unknown flags pass on;
-    `env_remove`, the names taken out of the child's environment; `reads`, the folders
-    the harness reads skills, rules, hooks or settings from; `search`, per system, the
-    folders its installers use; and `signin`, how its sign-in is read (None when its
-    file says nothing of it)."""
+    launch runs; `links`, the Moxi modules its launches use (None for every one);
+    `passthrough`, whether unknown flags pass on;
+    `env_remove`, the names taken out of the child's environment; `search`, per system,
+    the folders its installers use; `signin`, how its sign-in is read; and `trust`, how
+    a plain harness settles folder trust (each None when its file says nothing of it)."""
 
     harness: str
     rows: Mapping[str, Row]
@@ -972,14 +983,13 @@ class Catalog:
     modes: Mapping[str, Mode] = field(default_factory=lambda: MappingProxyType({}))
     composer: str | None = None
     command: str | None = None
-    launched_by: str = "anyone"
     links: tuple[str, ...] | None = None
     passthrough: bool = True
     env_remove: tuple[str, ...] = ()
-    reads: tuple[str, ...] = ()
     search: Mapping[str, tuple[str, ...]] = field(
         default_factory=lambda: MappingProxyType({}))
     signin: Signin | None = None
+    trust: Trust | None = None
 
     def __getitem__(self, name: str) -> Row:
         return self.rows[name]
@@ -1147,7 +1157,7 @@ def parse_text(text: str, *, harness: str, source: str = "catalog") -> Catalog:
                 raise CatalogError(source, row_.name, f"is offered_with "
                                    f"{row_.offered_with!r}, which is not a launcher row")
         return Catalog(LAUNCHER, MappingProxyType(rows), source)
-    fields_ = _meta(meta, harness, source, mode_names)
+    fields_ = _meta(meta, harness, source, mode_names, rows)
     fields_["modes"] = _check_target_values(fields_["modes"], rows, source)
     catalog = Catalog(harness, MappingProxyType(rows), source, **fields_)
     covered = {mode for help_ in catalog.helps for mode in help_.modes}
@@ -1158,12 +1168,14 @@ def parse_text(text: str, *, harness: str, source: str = "catalog") -> Catalog:
 
 
 #: The `[catalog]` table's fields.
-META_FIELDS = ("harness", "checked", "help", "composer", "command", "launched_by", "links",
-               "passthrough", "env_remove", "reads", "modes", "search", "signin")
+META_FIELDS = ("harness", "checked", "help", "composer", "command", "links",
+               "passthrough", "env_remove", "modes", "search", "signin", "trust")
 #: The systems `[catalog.search]` and `[catalog.signin.keychain]` name.
 SYSTEMS = ("linux", "macos", "windows")
 #: The fields of `[catalog.signin]`.
 SIGNIN_FIELDS = ("status", "login", "env", "keychain")
+#: The fields of `[catalog.trust]`.
+TRUST_FIELDS = ("flag", "key", "saved")
 #: The fields of one `[catalog.modes.<mode>]` table; a harness with its own composer
 #: takes `words` alone.
 MODE_FIELDS = (
@@ -1179,11 +1191,9 @@ MODE_FIELDS = (
 COMPACTION_FIELDS = ("args", "env")
 #: The composer a plain harness names: the general one, `compose/plain.py`.
 PLAIN = "plain"
-#: Who may start a harness's launches (`launched_by`): anyone, or only the person.
-LAUNCHED_BY = ("anyone", "person")
 #: Where a plain mode puts a launch's first turn (`prompt`): the first word after its
-#: `args`, or a run file whose path follows `prompt_flag`.
-PROMPTS = ("argv", "file")
+#: `args`, the word after `prompt_flag`, or a run file whose path follows `prompt_flag`.
+PROMPTS = ("argv", "file", "flag")
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
@@ -1252,8 +1262,8 @@ def _mode_tables(raw, composer: str | None, bad) -> dict[str, Mode]:
         if prompt is not None and prompt not in PROMPTS:
             raise bad(f"{where} prompt is {prompt!r}; use one of {', '.join(PROMPTS)}, "
                       "or leave it out for a mode that takes no first turn")
-        if (prompt == "file") != (prompt_flag is not None):
-            raise bad(f"{where} has a prompt_flag exactly when its prompt is file")
+        if (prompt in ("file", "flag")) != (prompt_flag is not None):
+            raise bad(f"{where} has a prompt_flag exactly when its prompt is file or flag")
         if prompt_flag is not None and not (isinstance(prompt_flag, str)
                                             and _FLAG.fullmatch(prompt_flag)):
             raise bad(f"{where} prompt_flag {prompt_flag!r} is not a flag")
@@ -1320,7 +1330,7 @@ def _check_target_values(tables: Mapping[str, Mode], rows: Mapping[str, Row],
     return MappingProxyType(checked_tables)
 
 
-def _meta(meta, harness, source, mode_names: Sequence[str]) -> dict:
+def _meta(meta, harness, source, mode_names: Sequence[str], rows: Mapping[str, Row]) -> dict:
     """The `[catalog]` table's fields, as `Catalog` takes them."""
     def bad(problem):
         return CatalogError(source, None, problem)
@@ -1347,10 +1357,6 @@ def _meta(meta, harness, source, mode_names: Sequence[str]) -> dict:
     if composer == PLAIN and "modes" not in meta:
         raise bad("[catalog] has no modes tables, which a plain harness needs")
     tables = _mode_tables(meta.get("modes"), composer, bad)
-    launched_by = meta.get("launched_by", "anyone")
-    if launched_by not in LAUNCHED_BY:
-        raise bad(f"[catalog] launched_by is {launched_by!r}; use one of "
-                  f"{', '.join(LAUNCHED_BY)}")
     links = meta.get("links")
     if links is not None and (not _str_list(links) or len(set(links)) != len(links)
                               or not all(names.is_module_name(m) for m in links)):
@@ -1361,13 +1367,6 @@ def _meta(meta, harness, source, mode_names: Sequence[str]) -> dict:
     env_remove = meta.get("env_remove", [])
     if not _str_list(env_remove) or not all(_ENV_NAME.fullmatch(n) for n in env_remove):
         raise bad("[catalog] env_remove is not a list of environment names")
-    reads = meta.get("reads", [])
-    if not _str_list(reads) or not all(
-            item.strip() and (item.startswith("~/") or not (
-                item.startswith(("/", "\\", "~")) or re.match(r"[A-Za-z]:", item)))
-            for item in reads):
-        raise bad("[catalog] reads is not a list of folders, each ~/... or a path "
-                  "relative to the project")
     checked = meta.get("checked")
     if checked is not None and not (isinstance(checked, str)
                                     and _VERSION.fullmatch(checked)):
@@ -1389,12 +1388,61 @@ def _meta(meta, harness, source, mode_names: Sequence[str]) -> dict:
         if not _str_list(others) or not all(_FLAG.fullmatch(f) for f in others):
             raise bad(f"[catalog.help.{name}] others is not a list of flags")
         helps.append(Help(name, tuple(command), tuple(modes), frozenset(others)))
+    trust = _trust(meta.get("trust"), tuple(helps), tables, rows, composer, bad)
     return {"checked": checked, "helps": tuple(helps),
             "modes": MappingProxyType(tables), "composer": composer, "command": program,
-            "launched_by": launched_by, "links": None if links is None else tuple(links),
+            "links": None if links is None else tuple(links),
             "passthrough": passthrough, "env_remove": tuple(env_remove),
-            "reads": tuple(reads), "search": _search(meta.get("search"), bad),
-            "signin": _signin(meta.get("signin"), bad)}
+            "search": _search(meta.get("search"), bad),
+            "signin": _signin(meta.get("signin"), bad), "trust": trust}
+
+
+def _trust(raw, helps: Sequence[Help], modes: Mapping[str, Mode], rows: Mapping[str, Row],
+           composer: str | None, bad) -> Trust | None:
+    """`[catalog.trust]`, checked against the flags its help tables expect."""
+    if raw is None:
+        return None
+    if composer != PLAIN:
+        raise bad("[catalog] trust is only for a plain harness")
+    if not isinstance(raw, dict):
+        raise bad("[catalog.trust] is not a table")
+    unknown = sorted(set(raw) - set(TRUST_FIELDS))
+    missing = sorted(set(TRUST_FIELDS) - set(raw))
+    if unknown:
+        raise bad(f"[catalog.trust] has unknown field(s) {', '.join(unknown)}")
+    if missing:
+        raise bad(f"[catalog.trust] lacks field(s) {', '.join(missing)}")
+    if not all(isinstance(raw[name], str) and raw[name] for name in TRUST_FIELDS):
+        raise bad("[catalog.trust] flag, key and saved are not nonempty strings")
+    flag = raw["flag"]
+    if not _FLAG.fullmatch(flag):
+        raise bad(f"[catalog.trust] flag {flag!r} is not a flag")
+    saved = raw["saved"]
+    if not (Path(saved).is_absolute() or saved == "~"
+            or saved.startswith(("~/", "~\\"))):
+        raise bad(f"[catalog.trust] saved {saved!r} is not an absolute path or one "
+                  "starting with ~")
+    expected = {
+        spelling.flag
+        for help_ in helps
+        for mode in help_.modes
+        for row_ in rows.values()
+        for spelling in [row_.modes.get(mode)]
+        if spelling is not None
+    }
+    if flag not in expected:
+        raise bad(f"[catalog.trust] flag {flag!r} is not expected by its help tables")
+    for mode in modes.values():
+        if "slot" not in mode.targets:
+            continue
+        carries_flag = any(
+            (spelling := row_.modes.get(mode.name)) is not None
+            and spelling.flag == flag
+            for row_ in rows.values())
+        if not carries_flag:
+            raise bad(f"[catalog.trust] flag {flag!r} has no row in slot mode "
+                      f"{mode.name!r}")
+    return Trust(flag=flag, key=raw["key"], saved=saved)
 
 
 def _search(raw, bad) -> Mapping[str, tuple[str, ...]]:

@@ -147,11 +147,14 @@ def test_a_dead_adapter_no_new_one_can_replace_says_mail_has_stopped(rig, world)
     """A gone adapter is replaced at the session's next prompt (`adapters.respawn`).
     One that no new adapter can replace (this one is not the Claude wrapper's) leaves
     the session told at each prompt that mail has stopped and why, and doctor names the
-    identity."""
+    identity. On Windows the session's wrapper replaces its adapter itself
+    (`respawn.WRAPPER_REPLACES`), so the prompt starts none and says nothing; doctor
+    still names the identity until a new adapter binds it."""
     import os
     from types import SimpleNamespace
 
     from moxi_comms import checks, listener
+    from moxi_comms.adapters import respawn
 
     s = world.real("planner")
     # The event's environment is the session's: the launch's, with its stamps.
@@ -167,8 +170,11 @@ def test_a_dead_adapter_no_new_one_can_replace_says_mail_has_stopped(rig, world)
     adapter_dies(s)                                 # the adapter died; Claude lives on
     assert wait_for(lambda: PLANNER not in rig.daemon.bindings)
     said = " ".join(prompt().split())
-    assert said.startswith(f"comms: mail has stopped for {PLANNER}.")
-    assert "a new one can't be started" in said and "relaunch the session" in said
+    if respawn.WRAPPER_REPLACES:
+        assert said == ""
+    else:
+        assert said.startswith(f"comms: mail has stopped for {PLANNER}.")
+        assert "a new one can't be started" in said and "relaunch the session" in said
     (row,) = checks.adapter_rows()
     assert row.name == f"adapter: {PLANNER}" and row.state == "fail"
     assert "mail has stopped" in row.detail and row.fix

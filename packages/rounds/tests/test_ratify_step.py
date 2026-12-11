@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from moxi_rounds import checking, closing, log, opening, ruling, state, steps
+from moxi_rounds import checking, closing, decisions, log, opening, ruling, state, steps
 from moxi_rounds import settings as own
 from moxi_rounds.cli import main
 
@@ -165,6 +165,24 @@ def test_the_row_and_the_close_wait_for_the_same_decision(round_dir):
     now = folded(round_dir)
     assert ratify(round_dir).state == steps.READY
     assert closing.waits(now) == ("decision B1.M1, major and not yet ruled",)
+
+
+def test_one_close_computes_the_round_s_decisions_once(round_dir, monkeypatch):
+    for number in range(1, 4):
+        built(round_dir, f"B{number}", decisions=[("M1", "major")])
+    calls = 0
+    compute = decisions._of_round
+
+    def counted(found):
+        nonlocal calls
+        calls += 1
+        return compute(found)
+
+    monkeypatch.setattr(decisions, "_of_round", counted)
+
+    closing.waits(folded(round_dir))
+
+    assert calls == 1
 
 
 def test_next_gives_ratify_as_the_operator_s_step_with_the_command_that_rules(

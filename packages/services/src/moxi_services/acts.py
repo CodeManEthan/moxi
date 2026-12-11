@@ -51,6 +51,7 @@ from __future__ import annotations
 import os
 import shutil
 import sys
+import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
@@ -201,14 +202,31 @@ def _refuse_unless_actable(row: Row) -> None:
 
 # --- the core lock ----------------------------------------------------------------------
 
+def _take_core_lock(stack: ExitStack, timeout_s: float) -> None:
+    """The core lock, entered on `stack`, waited for the whole `timeout_s` seconds before
+    `moxi.files.LockTimeout`. A timed lock wait on Windows ends on the system's clock
+    tick (about 15.6 ms), so it can give up a tick early; a wait that ends before the
+    deadline, read on the performance counter, is waited again for the time left."""
+    deadline = time.perf_counter() + timeout_s
+    left = timeout_s
+    while True:
+        try:
+            stack.enter_context(moxi.files.lock(moxi.paths.core_lock(),
+                                                timeout_s=max(left, 0.0), nested=True))
+            return
+        except moxi.files.LockTimeout:
+            left = deadline - time.perf_counter()
+            if left <= 0:
+                raise
+
+
 @contextmanager
 def _locked() -> Iterator[None]:
     """The core lock, waited for `LOCK_TIMEOUT` seconds; then `Busy` (exit 75), with
     nothing written."""
     stack = ExitStack()
     try:
-        stack.enter_context(moxi.files.lock(moxi.paths.core_lock(), timeout_s=LOCK_TIMEOUT,
-                                            nested=True))
+        _take_core_lock(stack, LOCK_TIMEOUT)
     except moxi.files.LockTimeout as exc:
         who = f"pid {exc.holder}" if exc.holder else "another process"
         raise Busy(f"the core lock stayed held by {who} (an install, or another act) "
@@ -225,8 +243,7 @@ def between_acts(timeout_s: float) -> Iterator[None]:
     `Busy`."""
     stack = ExitStack()
     try:
-        stack.enter_context(moxi.files.lock(moxi.paths.core_lock(), timeout_s=timeout_s,
-                                            nested=True))
+        _take_core_lock(stack, timeout_s)
     except moxi.files.LockTimeout as exc:
         who = f"pid {exc.holder}" if exc.holder else "another process"
         raise Busy(f"the rows weren't read: the core lock stayed held by {who} (an "
@@ -641,11 +658,15 @@ def _forget(name: str) -> None:
 
 
 def add_adopted(name: str, ref: str, *, enable: bool | None, is_timer: bool = False,
+                every: str | None = None, at: Sequence[str] | None = None,
+                days: Sequence[str] | None = None,
                 health: Sequence[str] | None = None, project: str | None = None,
                 launches_session: bool = False, doc: str = "", by: str = BY) -> Outcome:
     """Adopt foreign unit `ref` as row `name`, recording `enable` as what is true at the
     supervisor and making the unit match it. Its own file is never written; a Linux timer
-    is wrapped by the core's drop-in, or not adopted.
+    is wrapped by the core's drop-in, or not adopted. A timer's `every`, or `at` with
+    `days`, is the schedule its unit runs on, recorded on the row and never written into
+    the unit; a timer given none has no period of its own.
 
     `enable` None is asked wrongly (exit 2), with what the supervisor reads now. A unit
     that is missing, whose on/off can't be read, in moxi's own namespace, or already held
@@ -653,18 +674,19 @@ def add_adopted(name: str, ref: str, *, enable: bool | None, is_timer: bool = Fa
     timer's Triggers to one another row holds: the service a timer triggers, or the timer
     that triggers a service."""
     return _outcome("add")(_add_adopted)(
-        name, ref, enable=enable, is_timer=is_timer, health=health, project=project,
-        launches_session=launches_session, doc=doc, by=by)
+        name, ref, enable=enable, is_timer=is_timer, every=every, at=at, days=days,
+        health=health, project=project, launches_session=launches_session, doc=doc, by=by)
 
 
-def _add_adopted(name, ref, *, enable, is_timer, health, project, launches_session, doc,
-                 by, lines):
+def _add_adopted(name, ref, *, enable, is_timer, every, at, days, health, project,
+                 launches_session, doc, by, lines):
     rows.check_name(name)
     backend = units.backend()
     if backend is None:
         raise Refused("no supervisor on this system, so there is no unit to adopt", None)
     kind = rows.check_ref(ref, backend, is_timer=is_timer)
-    fields = dict(name=name, form="adopted", kind=kind, unit=ref, health=_list(health),
+    fields = dict(name=name, form="adopted", kind=kind, unit=ref, every=every,
+                  at=rows.schedule_at(_list(at)), days=_list(days), health=_list(health),
                   project=project, platform=sys.platform, doc=doc,
                   launches_session=launches_session)
     rows.check_fields(fields)

@@ -1,0 +1,321 @@
+"""The CI pick, `tools/ci/pick.py`: its table's set picks, and the program run on a
+scratch repository with a stand-in `uv` that prints a set pick.
+
+The program is the repository's, not the package's; an sdist has no `tools/`.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from moxi_dev import check
+from moxi_dev.testing import console_script
+
+REPO = Path(__file__).resolve().parents[3]
+PROGRAM = REPO / "tools" / "ci" / "pick.py"
+
+pytestmark = pytest.mark.skipif(not PROGRAM.is_file(),
+                                reason="not run from the repository (an sdist has no tools/)")
+
+
+def load():
+    spec = importlib.util.spec_from_file_location("moxi_ci_pick", PROGRAM)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault("moxi_ci_pick", module)
+    spec.loader.exec_module(module)
+    return module
+
+
+PICK = load() if PROGRAM.is_file() else None
+
+
+def jobs(picked: list[str]) -> dict[str, list[str]]:
+    return {pattern: names for pattern, names in PICK.picked_for(picked).items() if names}
+
+
+def test_secrets_alone_runs_group_3_on_both_systems_and_its_windows_job():
+    assert jobs(["secrets"]) == {
+        "scoped (*)": ["secrets"],
+        "other (*)": ["other (windows-latest, group-3)", "other (macos-latest, group-3)"],
+        "secrets-windows": ["secrets-windows"],
+    }
+    assert [row["packages"] for row in PICK.rows(["secrets"])["other"]] == [["secrets"]] * 2
+
+
+def test_cache_alone_runs_its_group_every_os_part_and_browser_rows():
+    assert jobs(["cache"]) == {
+        "browser (*)": ["cache"],
+        "scoped (*)": ["cache"],
+        "other (*)": ["other (windows-latest, group-1)", "other (macos-latest, group-1)"],
+        "every-os (*)": ["every-os (windows-latest, cache)", "every-os (macos-latest, cache)"],
+        "browser-other (*)": ["browser-other (cache, windows-latest, chromium)",
+                              "browser-other (cache, macos-latest, chromium)",
+                              "browser-other (cache, macos-latest, webkit)"],
+    }
+    assert [row["packages"] for row in PICK.rows(["cache"])["other"]] == [["cache"]] * 2
+
+
+def test_only_ui_s_webkit_browser_row_sets_its_workers_and_durations():
+    rows = PICK.rows(["ui", "cache"])["browser_other"]
+    assert [row for row in rows if set(row) != {"package", "os", "engine"}] == [
+        {"package": "ui", "os": "macos-latest", "engine": "webkit", "workers": 2,
+         "durations": "--durations=40 --durations-min=15"}]
+    assert "browser-other (ui, macos-latest, webkit)" in jobs(["ui"])["browser-other (*)"]
+
+
+def test_rounds_alone_runs_its_four_legs():
+    assert jobs(["rounds"]) == {
+        "browser (*)": ["rounds"],
+        "scoped (*)": ["rounds"],
+        "rounds-windows (*)": ["rounds-windows (first)", "rounds-windows (rest)"],
+        "rounds-macos (*)": ["rounds-macos (first)", "rounds-macos (rest)"],
+    }
+
+
+def test_nothing_picked_runs_no_job_and_names_every_pattern():
+    assert PICK.picked_for([]) == {pattern: [] for pattern in PICK.PATTERNS}
+    assert all(found == [] for found in PICK.rows([]).values())
+
+
+def test_a_group_leg_holds_only_its_picked_packages_in_the_group_s_order():
+    [windows, macos] = PICK.rows(["ui", "turns"])["other"]
+    assert windows == {"os": "windows-latest", "group": "group-2", "packages": ["turns", "ui"]}
+    assert macos["os"] == "macos-latest" and macos["packages"] == ["turns", "ui"]
+
+
+def test_the_scoped_list_puts_the_slow_suites_first():
+    first = list(PICK.SCOPED_FIRST)
+    assert PICK.scoped(sorted([*first, "cache", "ui"])) == [*first, "cache", "ui"]
+    assert PICK.scoped(["ui", first[-1], "cache"]) == [first[-1], "ui", "cache"]
+
+
+# --- the program, on a scratch repository -----------------------------------------------
+
+def git(root: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.com",
+         "-c", "commit.gpgsign=false", *args],
+        cwd=root, check=True, capture_output=True, text=True).stdout.strip()
+
+
+STAND_IN = """\
+import json, os, sys
+from pathlib import Path
+with open(Path(__file__).parent / "calls.jsonl", "a", encoding="utf-8") as out:
+    out.write(json.dumps(sys.argv[1:]) + "\\n")
+print(os.environ["STAND_IN_PICK"])
+sys.exit(int(os.environ.get("STAND_IN_STATUS", "0")))
+"""
+
+
+@pytest.fixture
+def scratch(tmp_path):
+    """A repository with the workspace's member list, two commits on main (`base`, then
+    the tip), and a stand-in `uv` first on PATH."""
+    root = tmp_path / "r"
+    (root / ".github" / "workflows").mkdir(parents=True)
+    members = (REPO / "pyproject.toml").read_text(encoding="utf-8")
+    members = members[members.index("[tool.uv.workspace]"):]
+    members = members[:members.index("]\n", members.index("members = [")) + 2]
+    (root / "pyproject.toml").write_text(members, encoding="utf-8")
+    for name in ("ci.yml", "queue.yml"):
+        (root / ".github" / "workflows" / name).write_text("jobs:\n", encoding="utf-8")
+    git(root, "init", "-q", "-b", "main")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "base")
+    (root / "change.txt").write_text("x\n", encoding="utf-8")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "tip")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    console_script(bin_dir, "uv", STAND_IN)
+    return root, bin_dir
+
+
+def run(scratch, ref: str, pick=("remote",), status: int = 0):
+    """The program's exit status, log, outputs and the stand-in's calls, for a push of
+    `ref` whose `moxi-dev check --pick` prints `pick`."""
+    root, bin_dir = scratch
+    output = root.parent / f"out-{len(list(root.parent.glob('out-*')))}.txt"
+    output.write_text("", encoding="utf-8")
+    calls = bin_dir / "calls.jsonl"
+    calls.unlink(missing_ok=True)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+           "GITHUB_REF_NAME": ref, "GITHUB_OUTPUT": str(output),
+           "STAND_IN_PICK": json.dumps({"packages": list(pick)}),
+           "STAND_IN_STATUS": str(status)}
+    done = subprocess.run([sys.executable, str(PROGRAM)], cwd=root, env=env,
+                          capture_output=True, text=True, timeout=120, check=False)
+    outputs = dict(line.split("=", 1) for line in
+                   output.read_text(encoding="utf-8").splitlines())
+    called = ([json.loads(line) for line in calls.read_text(encoding="utf-8").splitlines()]
+              if calls.exists() else [])
+    return done.returncode, done.stdout + done.stderr, outputs, called
+
+
+def names_every_pattern(log: str) -> None:
+    lines = log.splitlines()
+    assert any(line.startswith("picked: [") for line in lines), log
+    for pattern in PICK.PATTERNS:
+        assert any(line.startswith(f"picked for {pattern}: [") for line in lines), \
+            (pattern, log)
+
+
+@pytest.mark.parametrize("ref", ["main", "ci/foo", "ci-full/foo", "ci-full/main-tip"])
+def test_main_ci_and_plain_ci_full_are_whole_without_the_check_s_pick(scratch, ref):
+    status, log, outputs, called = run(scratch, ref)
+    assert status == 0, log
+    assert called == []
+    assert outputs["whole"] == "true" and outputs["base"] == ""
+    every = PICK.workspace(scratch[0])
+    assert json.loads(outputs["scoped"]) == PICK.scoped(every)
+    assert [row["group"] for row in json.loads(outputs["other"])] == \
+        [group for _system in PICK.SYSTEMS for group in PICK.GROUPS]
+    names_every_pattern(log)
+    assert f"picked: {json.dumps(every)}" in log
+
+
+@pytest.mark.parametrize("form", ["ci-full/{b12}-foo", "ci/queue-{b12}-3"])
+def test_a_base_in_the_history_is_scoped_by_the_check_s_pick(scratch, form):
+    root, _bin = scratch
+    base = git(root, "rev-parse", "HEAD~1")
+    status, log, outputs, called = run(scratch, form.format(b12=base[:12]))
+    assert status == 0, log
+    assert called == [["run", "--locked", "--package", "moxi-dev", "moxi-dev", "check",
+                       "--pick", "--with-dependents", "--base", base]]
+    assert outputs["whole"] == "false" and outputs["base"] == base
+    assert json.loads(outputs["other"]) == [
+        {"os": system, "group": "group-3", "packages": ["remote"]}
+        for system in PICK.SYSTEMS]
+    for empty in ("browser", "rounds_windows", "rounds_macos", "every_os",
+                  "browser_other", "secrets"):
+        assert outputs[empty] == "[]", empty
+    names_every_pattern(log)
+    assert 'picked for browser (*): []' in log
+    assert 'picked: ["remote"]' in log
+
+
+def test_a_base_outside_the_history_is_whole_on_ci_full_and_fails_a_candidate(scratch):
+    status, log, outputs, called = run(scratch, "ci-full/0123456789ab-foo")
+    assert status == 0 and outputs["whole"] == "true" and called == [], log
+    status, log, outputs, called = run(scratch, "ci/queue-0123456789ab-3")
+    assert status != 0 and outputs == {} and called == []
+    assert "no commit 0123456789ab is in the candidate's history" in log
+
+
+def test_a_candidate_without_a_base_in_its_name_fails(scratch):
+    status, log, outputs, _called = run(scratch, "ci/queue-main-3")
+    assert status != 0 and outputs == {}
+    assert "names no base" in log
+
+
+@pytest.mark.parametrize("name", ["ci.yml", "queue.yml"])
+def test_a_tip_that_changes_a_workflow_is_whole(scratch, name):
+    root, _bin = scratch
+    base = git(root, "rev-parse", "HEAD")
+    (root / ".github" / "workflows" / name).write_text("jobs: {}\n", encoding="utf-8")
+    git(root, "commit", "-q", "-am", "workflow")
+    status, log, outputs, called = run(scratch, f"ci-full/{base[:12]}-foo")
+    assert status == 0, log
+    assert called == [] and outputs["whole"] == "true" and outputs["base"] == base
+    names_every_pattern(log)
+
+
+def test_a_pick_of_every_package_is_whole(scratch):
+    root, _bin = scratch
+    base = git(root, "rev-parse", "HEAD~1")
+    status, log, outputs, called = run(scratch, f"ci-full/{base[:12]}-foo",
+                                       pick=PICK.workspace(root))
+    assert status == 0 and len(called) == 1, log
+    assert outputs["whole"] == "true" and outputs["base"] == base
+
+
+def test_a_failed_check_pick_fails_the_program(scratch):
+    root, _bin = scratch
+    base = git(root, "rev-parse", "HEAD~1")
+    status, log, outputs, called = run(scratch, f"ci/queue-{base[:12]}-3", status=2)
+    assert status != 0 and len(called) == 1
+    assert outputs == {}
+    assert "moxi-dev check --pick exited 2" in log
+
+
+def test_another_branch_is_scoped_from_origin_main(scratch):
+    root, _bin = scratch
+    status, log, outputs, called = run(scratch, "work")
+    assert status != 0 and called == [] and "origin/main" in log
+    base = git(root, "rev-parse", "HEAD~1")
+    git(root, "update-ref", "refs/remotes/origin/main", base)
+    status, log, outputs, called = run(scratch, "work")
+    assert status == 0, log
+    assert called[0][-2:] == ["--base", base] and outputs["base"] == base
+    names_every_pattern(log)
+
+
+def scoped_checks(outputs: dict[str, str], package: str) -> list[list[str]]:
+    """The `moxi-dev check` arguments queue.yml's scoped job runs for `package`, given
+    the pick's `outputs`: each step's `if` on a pick output read as GitHub would."""
+    block = (REPO / ".github" / "workflows" / "queue.yml").read_text(encoding="utf-8")
+    block = block[block.index("\n  scoped:\n"):]
+    block = block[:re.search(r"\n  [\w-]+:\n", block[1:]).start() + 1]
+    found = []
+    for step in re.split(r"^      - ", block, flags=re.MULTILINE)[1:]:
+        command = re.search(r"^(?:        )?run: uv run --locked moxi-dev check (.*)$", step,
+                            re.MULTILINE)
+        if command is None:
+            continue
+        condition = re.search(r"^        if: (.*)$", step, re.MULTILINE)
+        if condition is not None:
+            read = re.fullmatch(r"needs\.pick\.outputs\.(\w+) (==|!=) '([^']*)'",
+                                condition.group(1))
+            assert read is not None, condition.group(1)
+            name, sign, value = read.groups()
+            if (outputs[name] == value) != (sign == "=="):
+                continue
+        line = command.group(1).replace("${{ matrix.package }}", package)
+        found.append([outputs["base"] if word == "$BASE" else word
+                      for word in shlex.split(line)])
+    return found
+
+
+def test_a_candidate_that_changes_only_a_workflow_runs_every_package_whole(scratch):
+    # A workflow is read by moxi-dev alone, so the check's own pick from the base holds
+    # only moxi-dev. A scoped job that kept that pick (--with-dependents --base) would
+    # refuse every other package; each must check its package without it.
+    root, _bin = scratch
+    base = git(root, "rev-parse", "HEAD")
+    (root / ".github" / "workflows" / "ci.yml").write_text("jobs: {}\n", encoding="utf-8")
+    git(root, "commit", "-q", "-am", "workflow")
+    status, log, outputs, called = run(scratch, f"ci/queue-{base[:12]}-3",
+                                       pick=("moxi-dev",))
+    assert status == 0, log
+    assert outputs["whole"] == "true" and called == []
+    every = PICK.workspace(root)
+    scoped = json.loads(outputs["scoped"])
+    assert sorted(scoped) == sorted(every) and len(scoped) == len(every)
+    for package in scoped:
+        runs = scoped_checks(outputs, package)
+        assert len(runs) == 1, (package, runs)
+        args = check._parser().parse_args(runs[0])
+        # Without --with-dependents a --package names the package itself, and no pick
+        # from a base can refuse it.
+        assert args.full and not args.with_dependents and args.base is None, runs[0]
+        assert args.package == [package], runs[0]
+
+
+def test_a_scoped_candidate_s_jobs_keep_the_pick_from_its_base(scratch):
+    root, _bin = scratch
+    base = git(root, "rev-parse", "HEAD~1")
+    status, log, outputs, _called = run(scratch, f"ci/queue-{base[:12]}-3")
+    assert status == 0 and outputs["whole"] == "false", log
+    assert json.loads(outputs["scoped"]) == ["remote"]
+    assert scoped_checks(outputs, "remote") == [
+        ["--with-dependents", "--base", base, "--package", "remote"]]

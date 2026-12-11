@@ -11,7 +11,8 @@ holds everything else a composer reads.
 `context(...)` gathers that `ctx` for one launch: the installed modules, the texts the
 launch names (its brief, handoff and instructions files are read here, and the settings
 its own `--settings` gives when the launcher merges per-run settings), a Codex
-launch's folder trust (`codex_trust`, which reads Codex's config) and full model window
+launch's folder trust (`codex_trust`, which reads Codex's config, or `folder_trust`,
+which reads a plain harness's saved JSON) and full model window
 from its models cache, the skills a launch with a `skills` row would see
 (`skills.installed`), the handoff
 folder, turns' Codex host, and, for a Claude launch without comms, turns' launch
@@ -37,7 +38,8 @@ from moxi import modules as moxi_modules
 from moxi import paths
 from moxi.paths import Layout
 
-from .. import catalog, codex_trust, first, handoffs, presets, settings, skills, slots
+from .. import (catalog, codex_trust, first, folder_trust, handoffs, presets, settings,
+                skills, slots)
 from . import claude, codex, common, plain
 from .common import (Additions, Composition, Context, NoBrief, NotYet, PromptFile,
                      SettingsFile, TooLong, TurnsAdditions, Unreadable, child_env, first_turn,
@@ -133,18 +135,38 @@ def context(values: Mapping[str, object], *, request_id: str,
     listing = (skills.installed(harness, str(values.get("cwd") or ""), launch_env,
                                 skills.added_dirs(values) if harness == "claude" else ())
                if keeps else None)
+    defaults = common.with_defaults(harness, values)
+    cat = catalog.load(str(harness))
+    plain_trust = None
+    trusted_workspaces: tuple[str, ...] = ()
+    trust_slot = (catalog.plain(harness) and cat.trust is not None
+                  and defaults.get("target") == "slot" and bool(values.get("cwd")))
+    if trust_slot:
+        assert cat.trust is not None
+        plain_trust, trusted_workspaces = folder_trust.settle(
+            str(values["cwd"]), launch_env, cat.trust)
+
     user_settings = None
-    if (not compaction_enabled and harness == "claude") or common.skip_key_owed(
-            harness, common.with_defaults(harness, values)) or (keeps and harness == "claude"):
+    if ((not compaction_enabled and harness == "claude")
+            or common.skip_key_owed(harness, defaults)
+            or (keeps and harness == "claude") or trust_slot):
         given = common.given_settings(values)
         if given is not None:
-            user_settings = common.read_settings(given, str(values.get("cwd") or "."))
+            try:
+                user_settings = common.read_settings(given, str(values.get("cwd") or "."))
+            except Unreadable as exc:
+                if not trust_slot:
+                    raise
+                raise folder_trust.TrustUnsettled(
+                    "settings", f"your settings value can't be read as a JSON object "
+                    f"({exc.problem}), so the launcher can't add this folder's trust to "
+                    "it", "fix the value, or launch agy in a terminal") from exc
 
     trust = None
     if harness == "codex" and values.get("cwd"):
         trust = codex_trust.settle(
             str(values["cwd"]), launch_env,
-            trust_cwd=bool(common.with_defaults(harness, values).get("trust_cwd")))
+            trust_cwd=bool(defaults.get("trust_cwd")))
     codex_context_window = None
     if harness == "codex" and not compaction_enabled:
         codex_context_window = codex.context_window(values.get("model"), launch_env)
@@ -185,6 +207,7 @@ def context(values: Mapping[str, object], *, request_id: str,
                    handoff_dir=handoff_dir, role_found=role_found, additions=additions,
                    user_settings=user_settings, compaction_enabled=compaction_enabled,
                    codex_context_window=codex_context_window, codex_trust=trust,
+                   plain_trust=plain_trust, trusted_workspaces=trusted_workspaces,
                    runs_dir=str(Layout(MODULE).state_dir(launch_env) / "runs"),
                    skills=listing,
                    skills_dir=str(Layout(MODULE).state_dir(launch_env) / skills.SETTINGS_DIR),

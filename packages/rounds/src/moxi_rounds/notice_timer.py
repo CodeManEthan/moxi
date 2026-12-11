@@ -13,7 +13,7 @@ import sys
 import time
 
 from . import (checking, folders, landed, leads, next_step, notices, queue_file, showing,
-               starting, telling)
+               starting, telling, write)
 from . import settings as own
 from .errors import RoundsError, UnfencedTest
 
@@ -37,6 +37,7 @@ def _retry_repo(repo: str, *, env=None, comms, settings) -> None:
     passer.repo, passer.settings, passer.env = repo, settings, env
     passer.say = lambda _line: None
     passer.clock = time.time
+    passer.lock_wait_s = write.WAIT_S
     passer.teller = telling.Teller(repo, env=env, comms=comms,
                                    say=lambda _line: None)
     try:

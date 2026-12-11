@@ -1,7 +1,7 @@
 # moxi-turns
 
-turns lets other Moxi modules drive a coding agent's session in Claude Code, Codex or
-OpenCode: put a new turn, a steer or a session command into it, and hear back when the
+turns lets other Moxi modules drive a coding agent's session in Claude Code, Codex,
+OpenCode or Pi: put a new turn, a steer or a session command into it, and hear back when the
 session is ready, when a turn starts and ends, and when the session is gone. It also runs
 guards, checks that refuse an agent's tool call before it runs.
 
@@ -61,6 +61,45 @@ answers every permission ask of its session and its subagents' at once, `reject`
 waits on one; with a window the person answers them. It needs Unix sockets, which some
 Windows Pythons lack; `moxi_turns.opencode_host_available()` says whether it can start.
 
+Pi sessions are reached through a Pi extension. It runs inside the Pi process and spawns the session's endpoint,
+`moxi-turns-endpoint --harness pi`, which speaks the Claude runner's own leg: the
+extension submits a delivery as a user message and ties it at the run's start, puts a
+steer in as a steering message, and runs `/clear`, `/compact` and `/exit`. A steer that an
+aborted run never sent comes back as a turn of its own, unless a request already carried
+it. Pi lists no subagents and has no background shells, so a stop of the shells names
+none. A prompt that holds for a child it fired is answered at once on Pi: Pi asks for a
+prompt's context before it has built the prompt, so the extension keeps the run from its
+first model request until the child reports, and that report goes in as a steer the first
+request carries. The endpoint keeps such a hold open by an id, which the extension asks
+for (`/ask/hold`) once Pi has written the session's file, or lets go
+(`/report/hold-release`) when the run is aborted or has no file; a hold nobody asks for is
+let go at the session's prompt bound. Its `mod.sock` is a Unix socket, as Claude's is, so
+where Python has no Unix socket server (Windows) Pi's endpoint refuses at its start: its
+first line says it could not listen on `mod.sock` and why, the extension says so once, in
+Pi and on Pi's stderr, and Pi runs on without turns, its removal guard kept by the
+extension's stand-in alone.
+
+The package ships the extension as `pi-extension/moxi-turns.ts`, a TypeScript file Pi
+loads itself, with no build step (with `-e <path>`, or from Pi's extensions folder). It
+finds the endpoint command in `MOXI_TURNS_ENDPOINT`, an absolute path, else in
+`moxi-turns-pi.json` beside it (`{"endpoint": [argv...], "guards_seen": path,
+"hook_results": dir}`); with neither, Pi runs on with one notice. One endpoint serves the
+whole Pi process: it outlives `/new`, `/resume`, `/fork` and `/reload`, each new session
+reports its own ready, and a second copy of the extension loaded in the same process does
+nothing. It matches every tool call against the guard table, a nested call (a codemode
+script's) included, so turns' guards judge each call a script makes as they judge the
+model's: the removal guard covers Pi's `bash` and `powershell`, and the tool-list and
+run-limit guards every Pi call. Pi has no permission system, so these guards are the only
+fence a Pi session has. A line a guard adds to a nested call's result (a judge's allow
+line, the run limit's warning) reaches the script and, once, the result of the call the
+model made, after its after-tool text, so the model reads it too; a line that comes after
+that call has given its result is dropped. A refused nested call's reason is that call's
+error in the script. When no endpoint answers in time, the extension refuses a shell
+call the removal guard covers by the record of the last table. With `MOXI_TURNS_PI_COMPACTION=off` in Pi's
+environment it cancels Pi's own threshold and overflow compactions and lets a requested
+one run. Everything it adds to a session is appended at the end: it never edits the
+system prompt.
+
 turns is a library with no command of its own; `moxi doctor turns` checks it. Its API is
 the `moxi_turns` package, and the wire under it is described in
 [contracts/socket-protocol.md](https://github.com/CodeManEthan/moxi/blob/moxi-turns-v0.2.11/packages/turns/contracts/socket-protocol.md).
@@ -96,6 +135,46 @@ returns carries both, and its environment names the endpoint command in
 package's own otherwise. Such a launch writes nothing, so it works from a read-only
 install with no setup run, and many can start at once.
 
+A Pi launch loads turns' extension the same way: the argv
+`moxi_turns.launch_additions("pi", ...)` returns starts with `-e` and the absolute path
+of the package's `pi-extension/moxi-turns.ts`, and its environment names the endpoint
+command in `MOXI_TURNS_ENDPOINT` (the one a Claude launch names) and the record of the
+last guard table in `MOXI_TURNS_GUARDS_SEEN`, which the extension reads before any
+settings file. The MCP servers other modules add to a launch go into one variable,
+`MOXI_TURNS_PI_MCP`, set only when one goes in: compact JSON with sorted keys,
+`{"<name>": {"url": "<url>", "token_env": "<VARIABLE>"}}`, `token_env` null for a server
+with no token. It names the token's variable, never its value, and nothing is written to
+Pi's `mcp.json`. The extension registers each server with Pi as it loads, as a `direct`
+server, so its tools reach the model like Pi's own whether or not the launch's tool list
+names `codemode`, with the header `Authorization: Bearer ${VARIABLE}`, which Pi expands
+itself. A server whose variable isn't in Pi's environment, whose entry is malformed, or
+whose registration Pi refuses is left out with one notice; a server of the same name in
+Pi's `mcp.json` takes precedence over it. Pi has no permission system, so a module's Pi
+tool rules are left out with a note while the rest of its contribution goes in. A Pi
+launch writes nothing either. `moxi_turns.mcp_server_names(harness, cwd=..., env=...)`
+answers which MCP server names a launch of that harness registers through these
+additions, each with the module that adds it, asking each module as `moxi doctor` does,
+and each module that adds to launches under its own name, whatever the environment: a
+launch keeps a server of that name to that module, so the name is its own even from a
+shell where the module renders no server, or for a module that adds none.
+
+`moxi install turns` also places turns' Pi extension where Pi is installed (`pi` on
+PATH): one folder, `extensions/moxi-turns` in Pi's agent folder (`PI_CODING_AGENT_DIR`,
+else `~/.pi/agent`, read as Pi reads it: a `file://` URL as its path, and on Windows a
+Git Bash or WSL drive path such as `/c/x` or `/mnt/c/x` as that drive's), holding
+`index.ts`, the package's extension, and
+`moxi-turns-pi.json`, which names the endpoint command, the record of the last guard
+table and Pi's hook-results folder. Pi loads it in every run, a hand-typed one too, so
+turns' guards hold there. A launch's `-e` copy and this one in one process are harmless:
+the second does nothing. Without Pi the setup skips this step with one line and makes no
+Pi folder; run `moxi install turns` again once Pi is installed. `moxi uninstall turns`
+takes the two files out, then the folder when it is empty, and leaves every other
+extension. `moxi doctor turns` reads the `Pi placed extension` row `off` while Pi isn't
+installed, and where it is names an extension that is missing or differs from the
+package's, or settings that name no endpoint command it can start, with
+`moxi install turns` as the fix. A Pi run started with `--no-extensions` loads no
+extension from the folder and is unguarded unless a launch's `-e` names it.
+
 ## The guards
 
 A guard refuses an agent's tool call before it runs, and the agent reads why. turns ships
@@ -114,15 +193,17 @@ example `moxi config set turns guards.removal true`:
   (`<<'EOF'`) fed to `cat`, `tee`, `python3 -` or `node -`, so file content can go there.
   Claude Code's other removal stops (your working directory or a directory above it, a
   path it can't read, a shell's `-c` script) can be refused by a guard of your own at the
-  ask step, below. The same rule covers Codex's shell call (`Bash`) and OpenCode's
-  (`bash` on OpenCode 1, `shell` on OpenCode 2). Neither has an approval stop, so there the reason says why the command is
-  still refused: with nobody watching, a `*` after a change of folder can delete files in
+  ask step, below. The same rule covers Codex's shell call (`Bash`), OpenCode's
+  (`bash` on OpenCode 1, `shell` on OpenCode 2) and Pi's (`bash` and `powershell`). None
+  of them has an approval stop, so there the reason says why the command is still
+  refused: with nobody watching, a `*` after a change of folder can delete files in
   a folder nobody checked.
 - **The no-nested-agents guard** (`turns.no-nested-agents`, switch
   `guards.no_nested_agents`): refuses a subagent's call to start a subagent of its own
   (Claude Code's `Agent` and `Task`; Codex's `collaborationspawn_agent`, the name Codex
   0.153.0's hook gives a spawn, and `spawn_agent`; OpenCode's `task`, `subagent` on OpenCode 2, from a child
-  session), and tells it to report to its parent instead.
+  session), and tells it to report to its parent instead. Pi has no subagents, so it
+  names no Pi call.
 - **Question mode** (`turns.question-mode`, switch `guards.question_mode`): lets Claude
   Code's `AskUserQuestion` run only in a turn where you typed something that mentions a
   question, and never from a subagent. A prompt that asks to go through open questions
@@ -132,11 +213,22 @@ example `moxi config set turns guards.removal true`:
 
 - **The tool-list guard** (`turns.tool-list`, no switch): on only in a session whose
   launch stamped a tool list in `MOXI_TURNS_TOOLS`, such as a launcher preset with
-  `tool_limit`. A tool list is written once, in one form: `read`, `search`, `edit` and
-  `command:<words>`. turns keeps the map from each entry to each harness's calls
-  (`moxi_turns.tool_map`): on Claude Code `read` admits `Read`, `search` `Grep` and
-  `Glob`, `edit` `Write`, `Edit` and `NotebookEdit` inside the session's starting folder,
-  and every list `TodoWrite`. A shell call is admitted only when it reads whole as a
+  `tool_limit`. A tool list is written once, in one form: `read`, `search`, `edit`,
+  `command:<words>` and, where the harness has a script tool, `codemode`. turns keeps the
+  map from each entry to each harness's calls (`moxi_turns.tool_map`): on Claude Code
+  `read` admits `Read`, `search` `Grep` and `Glob`, `edit` `Write`, `Edit` and
+  `NotebookEdit` inside the session's starting folder, and every list `TodoWrite`. On Pi
+  `read` admits `read`, `search` `grep`, `find` and `ls`, `edit` `write` and `edit` inside
+  the starting folder (each path read as Pi reads it, by the core's `moxi.paths.pi_path`:
+  one leading `@` dropped, a `file://` URL as Node reads it, `~` as Pi's home; a path it
+  can't place is refused), and every list `tool_search`. Only a list that
+  names `codemode` admits Pi's `codemode`. Its script reaches only the tools the list
+  admits, since each call it makes is judged as its own call, but a list that names
+  `codemode` also lets its scripts call `models.classify()` and `models.generateImages()`,
+  model calls that no guard sees and no list can refuse. A list that names `codemode` is
+  refused on a harness with no such tool. Pi's `read` and `search` reach no shell: its
+  `bash` is admitted only by a command entry, and its `powershell` by none. A shell call is
+  admitted only when it reads whole as a
   plain pipeline (no redirection, substitution, chaining, comment or background, only
   `|`) whose every command an entry admits: `read` admits `cat`, `head`, `tail`, `wc` and
   `cut`, `search` admits `grep` and `ls`, and `command:<words>` a command starting with
@@ -151,7 +243,7 @@ example `moxi config set turns guards.removal true`:
   Codex's column is written but not yet live, so a tool list on Codex is refused at
   launch.
 
-- **The run-limit guard** (`turns.run-limit`, no switch): on only in a Claude Code
+- **The run-limit guard** (`turns.run-limit`, no switch): on only in a Claude Code or Pi
   session whose launch stamped `MOXI_TURNS_RUN_LIMIT`, such as a child preset with
   `run_limit_s` or `run_limit_calls`. Seconds run from the turn's start; a call counts
   only after every guard admits it. At either bound every later call is refused with
@@ -163,7 +255,10 @@ example `moxi config set turns guards.removal true`:
   `run_limit.warning_text`. Its default names the bounds and says to finish the smallest
   safe unit, commit it, write the hand-off and stop: to the launch's hand-off file and
   its first line (`state: left`, `state: blocked: <why>` or `state: done`) when the stamp
-  names one, else into the report. A refusal at the bound, or a fail-closed one (a stamp
+  names one, else into the report. On Pi a `codemode` call and each call its script
+  makes count one each; when a script's call is the one that crosses the warning, the
+  line goes to that call's result, which the script reads, and once to the `codemode`
+  call's own result, which the model reads. A refusal at the bound, or a fail-closed one (a stamp
   or turn start that can't be read, or a guard that didn't load once the table came),
   marks the session under turns' state (`run-limit/<harness>/`), which
   `turns.run_limit_reached(harness, session_id)` reads: True, False, or None when it
@@ -191,7 +286,9 @@ environment, so a guard on only in certain sessions reads off there.
 A guard's judge that needs to know where a call writes reads it with
 `touched_files(call)`: one `TouchedFile(path, kind, text)` per file the call touches, in
 its order. Claude Code's `Write` and `Edit` and OpenCode's `write` and `edit` give one
-`write` entry, its path from OpenCode 1's `filePath` or OpenCode 2's `path`; a Codex `apply_patch` gives one per section, `add`, `update` or `delete`,
+`write` entry, its path from OpenCode 1's `filePath` or OpenCode 2's `path`; Pi's `write`
+gives one from its `path` and `content`, and Pi's `edit` one from its `path` and each of
+its `edits`' `newText`, joined by a newline; a Codex `apply_patch` gives one per section, `add`, `update` or `delete`,
 and an update with `*** Move to:` gives `moved-from` and `moved-to`. The path is as the
 call names it, not joined with its working directory, and any other call gives none.
 
@@ -439,6 +536,11 @@ notice of that round, so the agent reads it once. A prompt listener row may ask 
 the session's recent turns with its `recent_turns` option; turns reads them live
 from the harness and puts them on the prompt's event.
 
+A `prompt` event also carries `api`, the request API of the session's model where the
+harness names it (Pi's, such as `anthropic-messages`), and a `ready` event carries
+`record_path`, the file the harness writes the session's records to as turns knows it at
+the event (Claude Code's transcript, Pi's session file).
+
 ## After a tool call
 
 A registered module's `after-tool` listener row hears each tool call once it ran, and the
@@ -516,7 +618,9 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   `composer` is a prompt typed at this terminal, `bridge` one sent from the Claude apps
   through Remote Control. On Codex a prompt typed in the window is `composer`, except
   while a delivery the host handed in is still out and the prompt's text matches none:
-  then it carries no origin.
+  then it carries no origin. On Pi a prompt typed in its window, or passed to `pi -p`, is
+  `composer`; a prompt a program sends over Pi's RPC mode is `rpc`, and the extension's
+  own submit `extension`.
 - `question_mode.prose_words`: words that ask for prose: a prompt holding one gets no
   question-mode reminder. Default `["prose", "pros"]`.
 - `codex.program`: the Codex program turns' Codex host runs, read at each use: a name
@@ -686,6 +790,8 @@ the other modules give them.
   and warns on any other.
 - Codex sessions need Codex 0.153.0 or later, the first with `thread/inject_items`; an
   older Codex is refused with one line naming that version.
+- Pi sessions need Pi (`@earendil-works/pi-coding-agent`), written against 1.9.0's
+  extension API.
 - OpenCode sessions (experimental) need OpenCode 1.x, on PATH or in
   `~/.opencode/bin`; turns is measured on OpenCode 1.18 to 1.19. turns' OpenCode
   plugin loads on OpenCode 1.x and 2.x: on OpenCode 2 it loads and refuses covered
