@@ -51,6 +51,12 @@ The kinds:
   candidate whose run was read.
 - `waiting`: the lander waits on something outside the queue (`reason`), with `on`
   when a red stacked batch waits on its lower batch.
+- `lock wait`: a member's round lock was busy for a read or write; a later `ready`
+  state ends that wait.
+- `round write`: a mirror into a member's round log is owed or done.
+- `finish owed`, `finish done`: a landed member's finish and notices are owed, then
+  complete, or, with `refused`, given up for a cause other than a busy lock.
+- `cancel`: cancellation of an ended batch's unfinished CI runs is owed or done.
 - `paused`, `resumed`: the queue stopped taking members that are not urgent, with its
   `reason`, and started again.
 - `red`, `green`: a full run on the target at `head` as the lander read it, with its
@@ -113,7 +119,12 @@ BATCH = "batch"
 RUN = "run"
 LANDED = "landed"
 EJECTED = "ejected"
+CANCEL = "cancel"
 FLAKY = "flaky"
+FINISH_DONE = "finish done"
+FINISH_OWED = "finish owed"
+LOCK_WAIT = "lock wait"
+ROUND_WRITE = "round write"
 WAITING = "waiting"
 PAUSED = "paused"
 RESUMED = "resumed"
@@ -126,17 +137,22 @@ URGENT = "urgent"
 #: Every kind of event the file holds.
 KINDS = (
     BATCH,
+    CANCEL,
     EJECTED,
+    FINISH_DONE,
+    FINISH_OWED,
     FLAKY,
     GREEN,
     HOLD,
     JOIN,
     LANDED,
     LEFT,
+    LOCK_WAIT,
     PAUSED,
     RED,
     RELEASED,
     RESUMED,
+    ROUND_WRITE,
     RUN,
     TOLD,
     URGENT,
@@ -345,7 +361,11 @@ class Queue:
             if (name, stage) in self.members
             and self.members[(name, stage)].state == IN_BATCH
             and self.members[(name, stage)].batch == running.id]
-        return first + self.waiting()
+        first_keys = {one.key for one in first}
+        finishing = [one for one in self.members.values()
+                     if one.state == IN_BATCH and one.key not in first_keys]
+        finishing.sort(key=lambda one: one.line)
+        return first + finishing + self.waiting()
 
     def position(self, name: str, stage: str) -> int | None:
         """The member's place among those still in the queue, from 1; None when it is
@@ -509,9 +529,10 @@ def _apply(queue: Queue, event: dict, line: int) -> None:
                                   for group in groups]
                 batch.regroup_roles = [group.get("role") for group in groups]
                 batch.regroup_ids = [group.get("id") for group in groups]
-            for one in queue.members.values():
-                if one.state == IN_BATCH and one.batch == batch.id:
-                    one.state = QUEUED
+            if not event.get("keeps_members"):
+                for one in queue.members.values():
+                    if one.state == IN_BATCH and one.batch == batch.id:
+                        one.state = QUEUED
             if ((queue.waiting_on or {}).get("batch") == batch.id
                     or (queue.waiting_on or {}).get("on") == batch.id):
                 queue.waiting_on = None
@@ -591,8 +612,11 @@ __all__ = [
     "BUILT",
     "BY_HAND",
     "Batch",
+    "CANCEL",
     "EJECTED",
     "ENDED",
+    "FINISH_DONE",
+    "FINISH_OWED",
     "FLAKY",
     "GREEN",
     "HALVED",
@@ -603,6 +627,7 @@ __all__ = [
     "KINDS",
     "LANDED",
     "LEFT",
+    "LOCK_WAIT",
     "MOVED",
     "Member",
     "PAUSED",
@@ -614,6 +639,7 @@ __all__ = [
     "RED",
     "RELEASED",
     "RESUMED",
+    "ROUND_WRITE",
     "RUN",
     "TOLD",
     "Trees",

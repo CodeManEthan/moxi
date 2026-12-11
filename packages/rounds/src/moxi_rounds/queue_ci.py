@@ -50,6 +50,8 @@ takes any object with the same methods, so a test gives it a stand-in.
   same commit never stands in for it, while a candidate's run of those workflows there
   is that full run.
 - `rerun(place, runs, failed=...)` reruns each run, or only its failed jobs.
+- `cancel(place, runs)` cancels each run through GitHub, beside `rerun` and with the
+  same repository and timeout.
 - `failures(place, commit, read)` lists the failures of a red read's runs at `commit`
   (`failures.of_run`): each run's failed jobs by the setting's `jobs` command, of the
   jobs the setting names where every workflow is read by its jobs, and the tests their
@@ -58,7 +60,8 @@ takes any object with the same methods, so a test gives it a stand-in.
   command fails, and, running nothing, for a read with a run still running; `RanOut`, a
   `ci.ReadFailed`, when a failure log gave no answer within its bound.
 
-The two `gh` commands the setting does not give, the rerun and `LOG_FAILED`, take the
+The three `gh` commands the setting does not give, cancellation, the rerun and
+`LOG_FAILED`, take the
 repository the setting's own commands name (`ci.gh_repo`: the first `--repo` or `-R`
 of `status`, `ids` or `jobs`), so they read the runs those commands read.
 - `remove(place, ref)` deletes `ref` on the remote; what git said is not read, since the
@@ -264,8 +267,8 @@ class HeldRun:
 class Read:
     """A read of a candidate's CI: the whole reading (`ci.GREEN`, `ci.RED`, `ci.PENDING`,
     `ci.ABSENT` or `CANCELLED`), the ids of the runs read, each workflow as `ci.reading`
-    gives it, the argvs that ran, and the ids of the runs read that have not completed
-    where they hold the reading at pending (`running`)."""
+    gives it, the argvs that ran, the ids of every run not completed (`going`), and the
+    subset that holds the reading at pending (`running`)."""
 
     word: str
     runs: tuple[str, ...] = ()
@@ -274,6 +277,7 @@ class Read:
     ids_argv: tuple[str, ...] = ()
     jobs_argvs: tuple[tuple[str, ...], ...] = ()
     running: tuple[str, ...] = ()
+    going: tuple[str, ...] = ()
 
 
 #: The `--repo` argument the setting's own commands give gh.
@@ -505,7 +509,7 @@ class QueueCi:
         return Read(word, tuple(str(run.get("databaseId")) for run in runs
                                 if run.get("databaseId") is not None),
                     reading.workflows, reading.status_argv, reading.ids_argv,
-                    reading.jobs_argvs, running)
+                    reading.jobs_argvs, running, going)
 
     def failures(self, place: Path, commit: str, read: Read, *,
                  timeout_s: float | None = None) -> list[dict]:
@@ -540,6 +544,17 @@ class QueueCi:
         for run in runs:
             said = _said(["gh", "run", "rerun", run, *(["--failed"] if failed else []),
                           *gh_repo(self.found)], cwd=place,
+                         timeout_s=timeout_s or PUSH_TIMEOUT_S)
+            if said.code != 0:
+                return said
+        return said
+
+    def cancel(self, place: Path, runs: Sequence[str], *,
+               timeout_s: float | None = None) -> Said:
+        """Cancel each GitHub run, stopping at the first refusal."""
+        said = Said(0, "")
+        for run in runs:
+            said = _said(["gh", "run", "cancel", run, *gh_repo(self.found)], cwd=place,
                          timeout_s=timeout_s or PUSH_TIMEOUT_S)
             if said.code != 0:
                 return said

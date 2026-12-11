@@ -23,7 +23,7 @@ from collections.abc import Callable
 
 from moxi import times
 
-from . import queue_file, queue_log, retesting, telling
+from . import queue_file, queue_log, retesting, telling, write
 
 #: How many of the messages that reached no name are listed, newest last.
 UNDELIVERED_SHOWN = 5
@@ -82,8 +82,10 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
                  else "")
         urgent = (f", urgent (by {member.urgent_by or member.by})" if member.urgent
                    else "")
+        waits = _lock_waits(queue, member)
+        waiting = "" if not waits else ", " + "; ".join(waits)
         said.append(f"  {position}. {member.name} {member.stage} at {member.tip[:12]}"
-                    f"{urgent}{where}")
+                    f"{urgent}{where}{waiting}")
     out = [one for one in queue.members.values()
            if one.state in (queue_file.EJECTED, queue_file.LEFT) and one.urgent
            and (still_urgent is None or still_urgent(one.name, one.stage))]
@@ -295,6 +297,28 @@ def told_lines(queue: queue_file.Queue) -> list[str]:
         said += [f"    fix: {fix}" for fix in dict.fromkeys(
             fix for fix in map(_fix, sends) if fix is not None)]
     return said
+
+
+def _lock_waits(queue: queue_file.Queue, member: queue_file.Member) -> list[str]:
+    """The active read and write lock waits shown on one member's queue line."""
+    newest: dict[str, dict] = {}
+    for event in queue.events:
+        if (event.get("event") == queue_file.LOCK_WAIT
+                and event.get(write.ROUND) == member.name
+                and event.get("stage") == member.stage
+                and event.get("tip") == member.tip
+                and event.get("action") in ("read", "write")):
+            newest[str(event["action"])] = event
+    found = []
+    for action in ("read", "write"):
+        event = newest.get(action)
+        if event is None or event.get("state") != "waiting":
+            continue
+        holder = (f"pid {event['holder']}" if event.get("holder")
+                  else "another process")
+        since = event.get("since") or event.get("at") or "an unknown time"
+        found.append(f"{action} lock wait since {since}: {event.get('file')} ({holder})")  # noqa: MX7 -- since is a recorded timestamp
+    return found
 
 
 def _send(record: dict) -> str:
