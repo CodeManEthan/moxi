@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- sessions reads Pi's paths through the core's reader (`moxi.paths.pi_path` and
+  `moxi.paths.pi_agent_dir`) and keeps no copy of its own. The transcript-read guard
+  refuses a Pi `read`, `grep`, `find` or `ls` whose path that reader can't place, such as
+  a `file://` URL Pi can't open (one with a host off Windows, or with no drive on
+  Windows) or a `~` with no home Pi finds; before, such a path counted as naming none and
+  the call ran. A leading `$HOME` or `${HOME}`, which the guard places in Pi's home, is
+  refused the same way when Pi's home is missing or not absolute. Pi's root reads
+  `PI_CODING_AGENT_DIR` as Pi does, so a `file://` or Git Bash drive-form agent folder
+  names the same folder in sessions as in Pi. A session
+  folder the reader can't place is still taken as given, so the listing goes on and
+  finds nothing there, and `moxi sessions root` says the folder can't be placed and what
+  named it.
 - The transcript-read guard places a `~` in a Pi `read`, `grep`, `find` or `ls` path in
   the home Pi itself uses, `USERPROFILE` on Windows and `HOME` elsewhere (this account's
   home when the variable is unset), so on Windows a Pi read of `~/...` under a transcript

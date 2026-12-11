@@ -1,101 +1,22 @@
-"""Refuse an agent tool call that would start a person-only harness.
+"""Read the command a starter hands on: a program that runs another command it is given.
 
-The guard reads call records only.  It uses turns' shell reader and a small table of
-programs that hand commands elsewhere; it never runs the command it judges.
+`STARTERS` names each program family whose command argument runs again (`tmux
+new-window`, `uv run`, `xargs`, `flock`, `ssh` and the rest), with an option table for
+each (`_STARTER_OPTIONS`, and `_TMUX_OPTIONS` for tmux's verbs) taken from its own manual.
+`_starter_command` gives the words a starter hands on, or None when it hands none on or
+an option it meets isn't in its table. `_program` gives a command word's program name: its
+last path part, case-blind, with a launcher suffix (`.exe`, `.cmd`, `.app` and the rest)
+taken off. The scope-leave guard (`moxi_launcher.scope_leave`) reads with them.
+
+It reads words only and runs nothing.
 """
 
 from __future__ import annotations
 
-import base64
-import binascii
-import re
-import sys
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
 
-from . import catalog
-from .wake import SCRIPT_DEPTH, WINDOWS, _command_words, _subs, _turns
-
-NAME = "person"
-GUARD_ID = f"launcher.{NAME}"
-CALLS = {"claude": ("*",), "codex": ("*",), "opencode": ("*",)}
-DEADLINE_MS = 2000
-
-REFUSAL = (
-    "This call would start Antigravity (agy), so it did not run. Google's consumer "
-    "terms forbid an agent starting or driving agy, and Moxi lets only the person "
-    "start it. Ask the person to run moxi launcher run --harness antigravity in their "
-    "own terminal, or to launch it from Home's box."
-)
-
-# Checked against Codex 0.153.0 and OpenCode 1.18.34.  A tool belongs here only when
-# its own description says it runs no command; an omitted tool is judged by its
-# `SHAPES` row or its `COMMAND_FIELDS`.
-QUIET = {
-    "claude": frozenset({
-        "Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Grep", "Glob", "LS",
-        "WebFetch", "WebSearch", "TodoWrite", "AskUserQuestion", "Skill", "ToolSearch",
-        "ExitPlanMode", "Agent", "Task", "BashOutput", "TaskOutput", "KillShell",
-        "TaskStop",
-    }),
-    "codex": frozenset({
-        "apply_patch", "spawn_agent", "send_input", "wait", "close_agent", "resume_agent",
-    }),
-    "opencode": frozenset({
-        "read", "write", "edit", "grep", "glob", "list", "webfetch", "todowrite",
-        "todoread", "task",
-    }),
-}
-
-SHAPES = {
-    ("claude", "Bash"): "command",
-    ("claude", "PowerShell"): "command",
-    ("claude", "Monitor"): "command",
-    ("codex", "Bash"): "command",
-    ("codex", "write_stdin"): "chars",
-    ("opencode", "bash"): "command",
-}
-
-# A tool with no `SHAPES` row can run a command only from a field so named: an exact,
-# case-sensitive key at any depth of its input.  Its other fields are text, which starts
-# nothing (a cloud trigger's saved prompt, a message), so they are not judged.  Codex's
-# code-mode exec tool and Pi's codemode tool carry a script that reaches a command only
-# through tool calls of its own, and each of those is judged as it comes.
-COMMAND_FIELDS = frozenset({
-    # keep-sorted start
-    "argv",
-    "cmd",
-    "command",
-    "exec",
-    "program",
-    "script",
-    # keep-sorted end
-})
-
-
-def _person_only() -> tuple[tuple[str, str], ...]:
-    return tuple((row.harness, row.command) for name in catalog.HARNESSES
-                 if (row := catalog.load(name)).launched_by == "person" and row.command)
-
-
-PERSON_ONLY = _person_only()
-PERSON_NAMES = frozenset(value.casefold() for row in PERSON_ONLY for value in row)
-_FILTER_NAMES = sorted(PERSON_NAMES | {"powershell", "pwsh"}, key=lambda value: (-len(value), value))
-NAMES = "(?:" + "|".join(re.escape(value) for value in _FILTER_NAMES) + ")"
-MATCH = {"*": NAMES}
-
-_HELP = frozenset({"--help", "-help", "-h", "help", "--version", "-version"})
 _SUFFIXES = (".desktop", ".app", ".exe", ".cmd", ".bat", ".ps1", ".lnk")
-_TOKEN = re.compile(r"[A-Za-z0-9_.-]+")
-_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "pwsh",
-                     "powershell", "cmd"})
-_LANGUAGES = frozenset({"python", "python3", "node", "bun", "deno", "perl", "ruby",
-                        "osascript"})
-_CONTAINERS = frozenset({"docker", "podman", "nerdctl", "kubectl"})
-_PS_BLOCKS = frozenset({"invoke-command", "icm", "start-job", "start-threadjob"})
-_PS_EVAL = frozenset({"invoke-expression", "iex"})
-_PS_START = frozenset({"start-process"})
 
 # Public data: every program family whose command argument is read again.  Values name
 # a required subcommand where there is one; an empty tuple means the program itself.
@@ -116,11 +37,6 @@ STARTERS: Mapping[str, tuple[str, ...]] = {
     "start": (), "wt": (), "start-process": (),
 }
 
-OPENERS: Mapping[str, tuple[str, ...]] = {
-    "open": (), "xdg-open": (), "gio": ("open", "launch"), "gtk-launch": (),
-    "kioclient": ("exec",), "kde-open": (), "exo-open": (), "dex": (),
-    "explorer": (), "invoke-item": (), "ii": (),
-}
 
 @dataclass(frozen=True)
 class _OptionTable:
@@ -302,15 +218,6 @@ _STARTER_OPTIONS: Mapping[str, _OptionTable] = {
     "xfce4-terminal": _options(required_value=("-x",)),
 }
 
-_OPENER_OPTIONS: Mapping[str, _OptionTable] = {
-    program: _EMPTY_OPTIONS for program in OPENERS
-} | {
-    "open": _options(required_value=("-a", "-b"), short_clusters=True),
-    "gio": _options(required_value=("--content-type",)),
-    "gtk-launch": _options(required_value=("--display",)),
-    "dex": _options(required_value=("-a", "-d", "--autostart", "--environment")),
-}
-
 
 @dataclass(frozen=True)
 class _StarterRule:
@@ -374,9 +281,9 @@ _TERMINAL_COMMAND_OPTIONS: Mapping[str, frozenset[str]] = {
     "terminator": frozenset({"-x"}),
     "xfce4-terminal": frozenset({"-x"}),
 }
-for _program, _command_options in _TERMINAL_COMMAND_OPTIONS.items():
-    _STARTER_RULES[_program] = _StarterRule(
-        _STARTER_OPTIONS[_program], command_options=_command_options)
+for _terminal, _command_options in _TERMINAL_COMMAND_OPTIONS.items():
+    _STARTER_RULES[_terminal] = _StarterRule(
+        _STARTER_OPTIONS[_terminal], command_options=_command_options)
 
 
 @dataclass(frozen=True)
@@ -385,174 +292,6 @@ class _ParsedOptions:
     used: frozenset[str]
     command: tuple[str, ...] | None = None
     valid: bool = True
-
-
-def on_for(env: Mapping[str, str]) -> bool:
-    """True wherever a shipped catalog is person-only."""
-    del env
-    return bool(PERSON_ONLY)
-
-
-def judge(call: Any) -> Any:
-    """turns' judge: None, or its ``Deny`` with the fixed refusal."""
-    reason = decide(call)
-    if reason is None:
-        return None
-    from moxi import modules
-
-    return modules.load("turns").api.Deny(reason)
-
-
-def decide(call: Any, *, system: str | None = None) -> str | None:
-    """Return the refusal when ``call`` would start a person-only harness."""
-    harness, tool = getattr(call, "harness", None), getattr(call, "tool", None)
-    if harness not in CALLS or tool in QUIET.get(harness, ()):
-        return None
-    data = getattr(call, "input", None)
-    if not isinstance(data, Mapping):
-        return None
-    texts = _call_texts(data, SHAPES.get((harness, tool)))
-    platform = system or sys.platform
-    dialect = "powershell" if tool == "PowerShell" or (harness == "codex" and platform == WINDOWS) \
-        else "sh"
-    return REFUSAL if any(_read(text, dialect, SCRIPT_DEPTH) for text in texts) else None
-
-
-def _call_texts(data: Mapping[str, object], shape: str | None) -> tuple[str, ...]:
-    """The texts of a call the shell would run: a shell tool's command field, or, for any
-    other tool, what sits under a `COMMAND_FIELDS` key at any depth of its input.  Every
-    other string is text that starts nothing and is left alone."""
-    if shape is not None:
-        value = data.get(shape)
-        return (value,) if isinstance(value, str) else ()
-    out: list[str] = []
-
-    def walk(value: object, *, is_command: bool) -> None:
-        if isinstance(value, str):
-            if is_command:
-                out.append(value)
-        elif isinstance(value, Mapping):
-            for key, item in value.items():
-                walk(item, is_command=is_command or key in COMMAND_FIELDS)
-        elif isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
-            strings = [item for item in value if isinstance(item, str)]
-            if is_command and strings:
-                out.append(" ".join(strings))
-            for item in value:
-                walk(item, is_command=is_command)
-
-    walk(data, is_command=False)
-    return tuple(dict.fromkeys(out))
-
-
-def _read(text: str, dialect: str, depth: int) -> bool:
-    turns = _turns()
-    if turns is None:
-        raise RuntimeError("the person guard needs turns' shell reader")
-    shell = turns.read_shell(text, dialect=dialect)
-    scripts = turns.shell_scripts(shell, dialect=dialect) if depth > 0 else ()
-    for index, command in enumerate(shell.commands):
-        words = _command_words(command, dialect)
-        if words and _command_refused(words, command, dialect, depth):
-            return True
-        if depth > 0 and any(_read(sub, dialect, depth - 1) for sub in _subs(command)):
-            return True
-        if depth > 0 and any(_read(script.text, script.dialect, depth - 1)
-                             for script in scripts if script.command_index == index):
-            return True
-    return False
-
-
-def _command_refused(words: Sequence[Any], command: Any, dialect: str, depth: int) -> bool:
-    texts = ["" if word.is_sub else word.text for word in words]
-    if not texts:
-        return False
-    program = _program(texts[0])
-    rest = texts[1:]
-    if _person_program(program, rest):
-        return True
-    if _person_launch(program, rest):
-        return True
-    if (dialect == "powershell" or program in {"powershell", "pwsh"}) \
-            and _powershell(program, rest, depth):
-        return True
-    if _unreadable(program, rest, command):
-        return True
-    opener = _opener_argument(program, rest)
-    if opener is not None and _person_program(_program(opener), []):
-        return True
-    starter_words = _starter_words(program, rest)
-    if starter_words is not None \
-            and _has_person_token(starter_words[1], short_option_tails=True):
-        return True
-    handed = _starter_command(program, rest)
-    return handed is not None and depth > 0 and _read(" ".join(handed), "sh", depth - 1)
-
-
-def _person_program(program: str, rest: Sequence[str]) -> bool:
-    return program in PERSON_NAMES and not (len(rest) == 1 and rest[0].casefold() in _HELP)
-
-
-def _person_launch(program: str, rest: Sequence[str]) -> bool:
-    if program == "moxi" and [word.casefold() for word in rest[:2]] == ["launcher", "run"]:
-        args = rest[2:]
-    elif program == "launcher" and rest[:1] and rest[0].casefold() == "run":
-        args = rest[1:]
-    else:
-        return False
-    for index, word in enumerate(args):
-        if word == "--":
-            break
-        lowered = word.casefold()
-        if lowered == "--harness" and index + 1 < len(args):
-            return args[index + 1].casefold() in PERSON_NAMES
-        if lowered.startswith("--harness="):
-            return lowered.partition("=")[2] in PERSON_NAMES
-    return False
-
-
-def _powershell(program: str, rest: Sequence[str], depth: int) -> bool:
-    if program in _PS_EVAL:
-        return depth <= 0 or _read(" ".join(rest), "powershell", depth - 1)
-    if program in _PS_START:
-        return _has_person_token(rest)
-    if program in _PS_BLOCKS:
-        text = " ".join(rest)
-        blocks = re.findall(r"\{(.*?)\}", text, re.DOTALL)
-        return any(depth <= 0 or _read(block, "powershell", depth - 1) for block in blocks) \
-            or (not blocks and _has_person_token(rest))
-    if program not in {"powershell", "pwsh"}:
-        return False
-    for index, word in enumerate(rest):
-        option = word.lstrip("-/").casefold()
-        encoded = option in {"e", "ec", "en", "enc"} or \
-            (len(option) > 3 and "encodedcommand".startswith(option))
-        if not encoded:
-            continue
-        if index + 1 >= len(rest):
-            return True
-        try:
-            decoded = base64.b64decode(rest[index + 1], validate=True).decode("utf-16-le")
-        except (binascii.Error, UnicodeError, ValueError):
-            return True
-        return depth <= 0 or _read(decoded, "powershell", depth - 1)
-    return False
-
-
-def _unreadable(program: str, rest: Sequence[str], command: Any) -> bool:
-    if program in _LANGUAGES:
-        if program == "osascript" or any(word in {"-c", "-e"} for word in rest):
-            if _has_person_token(rest):
-                return True
-    if program in _CONTAINERS:
-        verbs = {"run", "create", "exec"} if program != "kubectl" else {"exec"}
-        if any(word.casefold() in verbs for word in rest) and _has_person_token(rest):
-            return True
-    if program in _LANGUAGES | _SHELLS | {"at", "batch"}:
-        for redirect in command.redirects:
-            if redirect.body is not None and _has_person_token((redirect.body,)):
-                return True
-    return False
 
 
 def _starter_command(program: str, rest: Sequence[str]) -> list[str] | None:
@@ -597,27 +336,6 @@ def _starter_words(program: str, rest: Sequence[str]) \
     if found is None:
         return None
     return words[found].casefold(), words[found + 1:]
-
-
-def _opener_argument(program: str, rest: Sequence[str]) -> str | None:
-    if program not in OPENERS:
-        return None
-    words = list(rest)
-    verbs = OPENERS[program]
-    if verbs:
-        found = next((index for index, word in enumerate(words)
-                      if word.casefold() in verbs), None)
-        if found is None:
-            return None
-        words = words[found + 1:]
-    target_options = frozenset({"-a", "-b"}) if program == "open" else frozenset()
-    parsed = _parse_options(words, _OPENER_OPTIONS[program], stop_at=target_options)
-    if not parsed.valid:
-        unsafe = _unsafe_starter_words(words)
-        return unsafe[0] if unsafe else None
-    if parsed.command is not None:
-        return parsed.command[0]
-    return words[parsed.at] if parsed.at < len(words) else None
 
 
 def _command_option(words: Sequence[str], options: frozenset[str]) -> list[str] | None:
@@ -730,21 +448,6 @@ def _option_kind(flag: str, table: _OptionTable) -> str | None:
     return None
 
 
-def _unsafe_starter_words(words: Sequence[str]) -> list[str] | None:
-    return [next(iter(PERSON_NAMES))] if _has_person_token(words) else None
-
-
-def _has_person_token(values: Iterable[str], *, short_option_tails: bool = False) -> bool:
-    for value in values:
-        for token in _TOKEN.findall(value):
-            candidates = [token]
-            if short_option_tails and token.startswith("-") and not token.startswith("--"):
-                candidates.extend(token[offset:] for offset in range(2, len(token)))
-            if any(_program(candidate) in PERSON_NAMES for candidate in candidates):
-                return True
-    return False
-
-
 def _program(value: str) -> str:
     name = value.replace("\\", "/").rsplit("/", 1)[-1].casefold()
     for suffix in _SUFFIXES:
@@ -753,8 +456,4 @@ def _program(value: str) -> str:
     return name
 
 
-__all__ = [
-    "CALLS", "COMMAND_FIELDS", "DEADLINE_MS", "GUARD_ID", "MATCH", "NAMES", "OPENERS",
-    "PERSON_NAMES", "QUIET", "REFUSAL", "SHAPES", "STARTERS", "decide", "judge",
-    "on_for",
-]
+__all__ = ["STARTERS"]

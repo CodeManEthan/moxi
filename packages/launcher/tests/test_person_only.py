@@ -1,4 +1,6 @@
-"""Every launcher path to a person-only harness stops except the person's two paths."""
+"""Every launcher path the person-only fence holds accepts Antigravity, whose catalog
+marks no harness for the person alone: agents, presets, replays and the page start it as
+they start any other harness."""
 
 from __future__ import annotations
 
@@ -14,11 +16,6 @@ from moxi_launcher.api import LaunchRequest, ReplayRequest
 from moxi_launcher.presets import Preset, Request
 
 from test_presets import NONE, write
-
-
-REASON = ("only you can start Antigravity: Google's consumer terms forbid agents, queues "
-          "and scripts launching agy; run moxi launcher run --harness antigravity in your "
-          "own terminal, or launch it from Home's box")
 
 
 @pytest.fixture
@@ -59,146 +56,161 @@ def no_exec(monkeypatch):
     os.chdir(here)
 
 
+@pytest.fixture
+def an_agent(monkeypatch):
+    """The launch comes from an agent's shell: no person at the keyboard."""
+    monkeypatch.setattr(terminal, "keyboard", lambda: False)
+    monkeypatch.setattr(terminal, "agent", lambda: "claude")
+
+
 def request(work: Path, rid: str = "r1", **more) -> LaunchRequest:
     values = {"harness": "antigravity", "target": "terminal", **more.pop("typed", {})}
     return LaunchRequest(typed=values, cwd=str(work), request_id=rid, actor="ann", **more)
 
 
-def nothing_written(rid: str = "r1") -> bool:
-    if not store.path().exists():
-        return not targets.runs_dir().exists()
+def row(rid: str = "r1") -> store.LaunchRow:
     conn = store.connect(create=False)
     try:
-        return store.get(conn, rid) is None and not targets.runs_dir().exists()
+        return store.get(conn, rid)
     finally:
         conn.close()
 
 
-def refused(call, rid: str = "r1") -> fence.PersonOnly:
-    with pytest.raises(fence.PersonOnly) as caught:
-        call()
-    error = caught.value
-    assert error.code == "person-only" and error.exit_code == 3
-    assert str(error) == REASON and nothing_written(rid)
-    return error
+def started(result, seen, agy: Path) -> bool:
+    """Whether the launch started bare agy once, with `exec` on Linux and macOS."""
+    [(kind, command, started_argv, _)] = seen
+    return (result.state == "started" and result.argv == ("agy",)
+            and kind == "exec" and command == str(agy) and started_argv == ("agy",))
 
 
-def test_the_fence_is_catalog_data_and_has_the_one_person_only_refusal():
-    assert fence.person_only("antigravity") and not fence.person_only("claude")
-    refused(lambda: fence.refuse_person_only("antigravity"))
-    assert fence.refuse_person_only("claude") is None
+def test_no_shipped_catalog_is_person_only():
+    for harness in catalog.HARNESSES:
+        assert catalog.load(harness).launched_by == "anyone"
+        assert not fence.person_only(harness)
+        assert fence.refuse_person_only(harness) is None
 
 
-def test_a_preset_naming_the_harness_is_refused_by_check_and_set():
+def test_a_preset_naming_the_harness_passes_check_and_saves():
     preset = Preset("seat", "pilot", {"harness": "antigravity"})
-    [problem] = presets.check_preset(preset, available=NONE)
-    assert (problem.code, problem.exit_code, problem.level) == ("person-only", 3,
-                                                               presets.ERROR)
-    with pytest.raises(presets.Unsaved) as caught:
-        presets.save("seat", "pilot", {"harness": "antigravity"}, available=NONE)
-    assert caught.value.code == "person-only" and caught.value.exit_code == 3
-    assert not presets.path().exists()
+    assert presets.check_preset(preset, available=NONE) == []
+    presets.save("seat", "pilot", {"harness": "antigravity"}, available=NONE)
+    assert presets.read().seats["pilot"].harness == "antigravity"
 
 
-def test_a_person_only_default_is_refused_by_check_and_resolve(work):
-    [problem] = [found for found in presets.defaults_problems(
-        {"harness": "antigravity"}, available=NONE) if found.level == presets.ERROR]
-    assert (problem.code, problem.exit_code) == ("person-only", 3)
+def test_a_default_harness_passes_check_and_resolves(work):
+    assert [found for found in presets.defaults_problems(
+        {"harness": "antigravity"}, available=NONE) if found.level == presets.ERROR] == []
     found = presets.read(write('[defaults]\nharness = "antigravity"\n'))
-    refused(lambda: presets.resolve(Request(cwd=str(work)), presets=found, available=NONE))
+    resolved = presets.resolve(Request(cwd=str(work)), presets=found, available=NONE)
+    assert resolved.harness == "antigravity"
 
 
-def test_any_preset_on_a_typed_person_only_launch_is_refused(work):
+def test_a_preset_beside_a_typed_harness_resolves(work):
     found = presets.read(write('[seat.pilot]\nharness = "claude"\n'))
-    refused(lambda: presets.resolve(
+    resolved = presets.resolve(
         Request(seat="pilot", typed={"harness": "antigravity"}, cwd=str(work)),
-        presets=found, available=NONE))
+        presets=found, available=NONE)
+    assert resolved.harness == "antigravity"
 
 
-@pytest.mark.parametrize("part", ["filled", "declaration"])
-def test_a_filled_or_declared_launch_is_refused_before_it_writes(work, monkeypatch, part):
+def test_an_agent_s_typed_launch_starts_bare_agy(work, agy, no_exec, an_agent,
+                                                  monkeypatch):
+    monkeypatch.setattr(targets, "WINDOWS", False)
+    result = api.launch(request(work))
+    assert started(result, no_exec, agy)
+
+
+def test_a_filled_launch_starts(work, agy, no_exec, an_agent, monkeypatch):
+    monkeypatch.setattr(targets, "WINDOWS", False)
+    result = api.launch(request(work, typed={"model": "gemini-3-pro"}, filled=("model",)))
+    assert result.state == "started"
+    assert no_exec[0][2] == ("agy", "--model", "gemini-3-pro")
+
+
+def test_a_declared_seat_launch_starts(work, agy, no_exec, an_agent, monkeypatch):
+    monkeypatch.setattr(targets, "WINDOWS", False)
+    write('[seat.drafter]\nharness = "antigravity"\n')
+    conn = store.connect()
+    try:
+        mark = store.add_declaration(conn, name="drafter", by="ann", owner="none",
+                                     kind="lead", seat=False, new=True).declaration_id
+    finally:
+        conn.close()
+    result = api.launch(LaunchRequest(seat="drafter", typed={"target": "terminal"},
+                                      cwd=str(work), request_id="r1", actor="ann",
+                                      declaration=mark))
+    assert started(result, no_exec, agy)
+    assert row("r1").declaration == mark
+
+
+def test_a_replay_starts_again(work, agy, no_exec, monkeypatch):
+    monkeypatch.setattr(targets, "WINDOWS", False)
     monkeypatch.setattr(terminal, "keyboard", lambda: True)
     monkeypatch.setattr(terminal, "agent", lambda: None)
-    extra = {part: ("model",) if part == "filled" else "declaration-1"}
-    refused(lambda: api.launch(request(work, **extra)))
-
-
-def test_a_replay_request_is_refused_before_it_writes(monkeypatch):
-    replay = ReplayRequest(row=SimpleNamespace(), request_id="r1")
-    resolved = SimpleNamespace(harness="antigravity", target="terminal")
-    monkeypatch.setattr(api, "_resolve", lambda request, env=None: resolved)
-    refused(lambda: api.launch(replay))
+    api.launch(request(work))
+    monkeypatch.setattr(terminal, "keyboard", lambda: False)
+    monkeypatch.setattr(terminal, "agent", lambda: "claude")
+    replayed = api.launch(ReplayRequest(row("r1"), relaunch_of="r1", request_id="r2",
+                                        actor="alice"))
+    assert replayed.state == "started" and replayed.argv == ("agy",)
+    assert row("r2").harness == "antigravity"
 
 
 @pytest.mark.parametrize("typed", [
-    {"target": "headless"},
-    {"brief": "start"},
+    {"target": "slot"},
+    {"target": "terminal", "model": "gemini-3-pro"},
 ])
-def test_the_page_preview_refuses_a_target_or_row_outside_its_person_only_form(work, typed):
+def test_the_page_preview_refuses_nothing_as_person_only(work, typed):
     body = {"values": {"harness": "antigravity", "cwd": str(work), **typed}}
     said = pagehandlers.previewed(body)
-    assert [item["code"] for item in said["refused"]] == ["person-only"]
-    assert nothing_written()
+    assert "person-only" not in [item["code"] for item in said["refused"] or ()]
 
 
-@pytest.mark.parametrize("part", ["seat", "brief", "filled"])
-def test_the_page_launch_handler_refuses_a_preset_brief_or_filled_row(work, part):
-    body = {"values": {"harness": "antigravity", "target": "slot", "cwd": str(work)}}
+@pytest.mark.parametrize("part", ["seat", "filled"])
+def test_the_page_launch_handler_starts_a_job_for_a_preset_or_filled_row(
+        work, part, monkeypatch):
+    jobs = []
+    monkeypatch.setattr(pagehandlers, "_start_job", jobs.append)
+    write('[seat.pilot]\nharness = "antigravity"\n')
+    body = {"values": {"harness": "antigravity", "target": "slot", "slot": "3",
+                       "cwd": str(work)}}
     if part == "seat":
         body["seat"] = "pilot"
-    elif part == "brief":
-        body["values"]["brief"] = "start"
     else:
         body["values"]["model"] = "gemini-3-pro"
         body["filled"] = ["model"]
     answer = pagehandlers.launched({**body, "ticket": pagehandlers.ticket(body, "r1")[0]})
-    assert answer["refused"]["code"] == "person-only"
-    assert not targets.request_file("r1").exists() and nothing_written()
+    assert not isinstance(answer, dict), answer
+    assert jobs == ["r1"] and targets.request_file("r1").exists()
 
 
-def test_the_page_form_lists_only_place_target_harness_and_its_own_rows():
-    own = {row.name for row in catalog.load("antigravity")}
+def test_the_page_form_offers_every_row_and_takes_a_preset():
     names = {item["name"] for item in pagehandlers.fields("antigravity", lambda _: True)}
-    assert names == own | fence.PAGE_ROWS
-    assert not names & {"brief", "handoff", "identity", "extra_flags", "posture"}
+    assert names > fence.PAGE_ROWS | {row.name for row in catalog.load("antigravity")}
     said = pagehandlers.form(harness="antigravity")
     assert said["refused"] is None
-    assert {row["name"] for row in said["rows"]} <= names
+    write('[seat.pilot]\nharness = "antigravity"\n')
     preset = pagehandlers.form(seat="pilot", harness="antigravity")
-    assert preset["refused"]["code"] == "person-only" and preset["rows"] == []
+    assert preset["refused"] is None
 
 
-def test_a_page_request_file_without_the_page_mark_is_refused(work):
+def test_a_request_file_with_or_without_the_page_mark_is_read(work):
     data = {"typed": {"harness": "antigravity", "target": "slot", "cwd": str(work)},
             "extra": [], "left_out": [], "filled": []}
-    refused(lambda: job.launch_request("r1", data))
+    assert job.launch_request("r1", data).typed["harness"] == "antigravity"
     assert job.launch_request("r1", {**data, "via": "page"}).typed["harness"] == \
         "antigravity"
 
 
-def test_a_marked_page_request_file_still_refuses_extra_flags(work):
-    data = {"via": "page",
-            "typed": {"harness": "antigravity", "target": "slot", "cwd": str(work)},
-            "extra": ["--new-flag"], "left_out": [], "filled": []}
-    refused(lambda: job.launch_request("r1", data))
-
-
-def test_a_page_job_under_an_agent_is_refused_before_it_writes(work, monkeypatch):
-    monkeypatch.setattr(terminal, "agent", lambda: "claude")
+def test_a_page_job_under_an_agent_starts(work, agy, no_exec, an_agent, monkeypatch):
+    monkeypatch.setattr(targets, "WINDOWS", False)
     page_request = job.launch_request("r1", {
         "via": "page", "typed": {"harness": "antigravity", "target": "terminal",
                                     "cwd": str(work)},
         "extra": [], "left_out": [], "filled": [],
     })
-    refused(lambda: api.launch(page_request, page=True))
-
-
-@pytest.mark.parametrize(("keyboard", "agent"), [(False, None), (True, "codex")])
-def test_a_typed_launch_without_the_person_at_the_keyboard_is_refused(
-        work, monkeypatch, keyboard, agent):
-    monkeypatch.setattr(terminal, "keyboard", lambda: keyboard)
-    monkeypatch.setattr(terminal, "agent", lambda: agent)
-    refused(lambda: api.launch(request(work)))
+    result = api.launch(page_request, page=True)
+    assert started(result, no_exec, agy)
 
 
 @pytest.mark.parametrize("windows", [False, True], ids=["exec", "windows-child"])
@@ -215,7 +227,7 @@ def test_the_persons_typed_terminal_launch_composes_bare_agy(
 
 
 @pytest.mark.parametrize("windows", [False, True], ids=["exec", "windows-child"])
-def test_the_page_path_uses_the_agent_test_in_place_of_the_keyboard_test(
+def test_the_page_path_starts_with_no_person_at_the_keyboard(
         work, agy, no_exec, monkeypatch, windows):
     monkeypatch.setattr(targets, "WINDOWS", windows)
     monkeypatch.setattr(terminal, "keyboard", lambda: False)

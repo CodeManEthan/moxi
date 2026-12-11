@@ -594,7 +594,6 @@ def _has_other_value(harness: str, name: str) -> bool:
 
 EVERY_ROW = [(harness, name, layer)
              for harness in catalog.HARNESSES
-             if catalog.load(harness).launched_by != "person"
              for name in catalog.offered(harness, _every_module_but_projects)
              if name not in ("harness", "project")
              if name != catalog.EXTRA or catalog.passes_on(harness)

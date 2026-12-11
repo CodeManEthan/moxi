@@ -44,7 +44,7 @@ import { showToast } from "./toast.ts";
 import { isActionLabel } from "./toast-model.ts";
 import { bandText, endingReach, gatewayConfirm, gatewayInfo, reachOf } from "./gateway-model.ts";
 import type { Reach } from "./gateway-model.ts";
-import { fetchOpener, TabPush } from "./push.ts";
+import { fetchOpener, isOldKey, TabPush } from "./push.ts";
 import type { Opener } from "./push.ts";
 import { Gate } from "./hold-model.ts";
 import { waitedMs } from "./wait-model.ts";
@@ -813,8 +813,10 @@ async function fetched(target: string, init: RequestInit): Promise<ApiResult> {
     return { status: 0, data: null };
   }
   heard(reachOf(answer.status, (answer.headers.get("Content-Type") ?? "").includes("json")));
-  // The shell's refusal of the cookie or the key is an empty 403.
-  if (answer.status === 403 && text === "") markSignedOut();
+  // The shell's refusal of the cookie or the key is an empty 403. One that answers a key
+  // another sign-in has replaced since it was sent says nothing of the session now.
+  const sent = new Headers(init.headers).get("X-Moxi-Key");
+  if (answer.status === 403 && text === "" && (sent === null || !isOldKey(sent, key()))) markSignedOut();
   let data: any = null;
   if (text !== "" && (answer.headers.get("Content-Type") ?? "").includes("json")) {
     try {

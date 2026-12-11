@@ -146,10 +146,10 @@ def test_a_person_only_harness_is_refused_by_its_catalog_never_its_name(monkeypa
 
 
 def test_a_catalog_field_says_who_may_start_a_harness(monkeypatch):
-    # The shipped catalogs carry the rule; Antigravity is person-only.
+    # The shipped catalogs carry the rule; none is person-only.
     assert not hasattr(catalog, "launched_by")
     assert {h: rotation.launched_by(h) for h in catalog.HARNESSES} == {
-        h: ("person" if h == "antigravity" else "anyone") for h in catalog.HARNESSES}
+        h: "anyone" for h in catalog.HARNESSES}
     write(FILE)
     found = presets.read()
     real = catalog.load

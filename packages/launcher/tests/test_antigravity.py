@@ -1,7 +1,9 @@
-"""Antigravity's bare, person-only catalog and plain-composer refusals."""
+"""Antigravity's bare catalog, which every launcher path and agent may start, and its
+plain-composer refusals."""
 
 from __future__ import annotations
 
+import importlib
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -36,13 +38,13 @@ def composed(work: Path, text: str = "", brief: str | None = None, *,
     return compose.compose(resolved.values, ctx)
 
 
-def test_antigravity_is_a_person_only_plain_harness_in_the_three_lists():
+def test_antigravity_is_a_plain_harness_anyone_may_start_in_the_three_lists():
     assert catalog.HARNESSES == store.HARNESSES
     assert catalog.HARNESSES == tuple(catalog.launcher()["harness"].values)
     assert "antigravity" in catalog.HARNESSES
     cat = catalog.load("antigravity")
     assert catalog.plain("antigravity") and cat.command == "agy"
-    assert cat.launched_by == "person" and cat.links == ("slots",)
+    assert cat.launched_by == "anyone" and cat.links == ("slots",)
     assert not cat.passthrough and cat.reads == ("~/.agents", "~/.gemini", ".agents")
     assert list(cat.modes) == ["interactive"]
     mode = cat.modes["interactive"]
@@ -107,3 +109,31 @@ def test_a_posture_row_off_its_default_needs_off_posture(work, row, value):
     with pytest.raises(presets.OffPosture):
         composed(work, target="terminal", **{row: value})
     composed(work, target="terminal", off_posture=True, **{row: value})
+
+
+@pytest.mark.parametrize("harness,tool", [
+    ("claude", "Bash"), ("claude", "PowerShell"), ("codex", "Bash"), ("opencode", "bash"),
+])
+@pytest.mark.parametrize("command", [
+    "agy", "agy -p 'review the diff'", "tmux new-window agy", "open -a Antigravity",
+    "moxi launcher run --harness antigravity --target slot --declaration d1",
+])
+def test_an_agent_s_call_that_starts_agy_passes_every_launcher_guard(harness, tool,
+                                                                     command):
+    from moxi_launcher.guards import GUARDS
+
+    turns_guards = importlib.import_module("moxi_turns.guards")
+    run = importlib.import_module("moxi_turns.guards.run")
+    ids = [f"launcher.{guard.name}" for guard in GUARDS]
+    loaded = turns_guards.load(on=ids, sessions=lambda target: (False, None))
+    runner = run.GuardRunner(harness, settings=lambda: ([], 3000), load=lambda on: loaded,
+                             record=lambda *args: None, clear=lambda key: None)
+    try:
+        runner.reload()
+        made = turns_guards.ToolCall(harness=harness, session_id="s", agent_id=None,
+                                     tool=tool, input={"command": command}, env={})
+        assert runner.ask(made, ids).deny is None
+    finally:
+        runner.close()
+    assert {guard.name for guard in GUARDS} == {"declare", "queue-foreground",
+                                                "scope-leave", "wake"}

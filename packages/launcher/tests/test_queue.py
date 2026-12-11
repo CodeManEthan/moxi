@@ -12,7 +12,8 @@ import sys
 import pytest
 from moxi import exit as codes
 
-from moxi_launcher import api, cli, presets, queue, queue_store, rotation, store
+from moxi_launcher import api, cli, presets, queue, queue_store, rotation, store, tick
+from moxi_launcher.compose import plain
 
 PRESETS = """\
 [defaults]
@@ -211,6 +212,32 @@ def test_a_person_only_harness_is_refused(brief, capsys, monkeypatch):
                         lambda harness: "person" if harness == "codex" else "anyone")
     refused(capsys, "add", "--brief-file", str(brief), "--harness", "codex",
             code="person-only")
+
+
+def test_an_antigravity_job_in_a_slot_is_queued(brief, capsys):
+    rotation.save("antigravity", {"harness": "antigravity"})
+    job = added(capsys, "--brief-file", str(brief), "--harness", "antigravity",
+                "--target", "slot")
+    assert (job["harness"], job["settings"]["target"]) == ("antigravity", "slot")
+
+
+def test_an_antigravity_job_in_a_slot_fails_no_first_turn_at_tick(
+        brief, capsys, monkeypatch):
+    rotation.save("antigravity", {"harness": "antigravity"})
+    added(capsys, "--brief-file", str(brief), "--harness", "antigravity",
+          "--target", "slot")
+    monkeypatch.setattr(tick, "_settings", lambda: {"queue.enabled": True})
+
+    def refuse(request, *, env=None):
+        assert (request.typed["harness"], request.typed["target"]) == (
+            "antigravity", "slot")
+        raise plain.NoFirstTurn("brief", "interactive mode takes no first turn",
+                                "leave the brief out")
+
+    tick.tick(room_api=None, teller=None, launch=refuse, rounds_api=None,
+              check_api=None)
+    [job] = jobs()
+    assert (job.state, job.reason) == ("failed", "no-first-turn")
 
 
 def test_an_off_posture_preset_is_refused_unless_an_entry_owns_it(brief, capsys):
