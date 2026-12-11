@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The live respawn regression row keeps its first pane running until the row releases
+  it, so the row no longer depends on a fixed process lifetime on a slow machine.
+
 - The exit dialog's item rows may list a scheduled task (`scheduled task · ...`), as
   well as shells and monitors: `CLAUDE_EXIT_DIALOG` matches it in full and `answer_screen`
   answers it with Enter on "Exit and stop tasks", which stops the task with the session.
