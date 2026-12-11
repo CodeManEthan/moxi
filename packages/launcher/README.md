@@ -1998,12 +1998,15 @@ does any Claude run on an install without usage or turns. A Codex run whose work
 
 A marked run's first turn says: when the 1x notice arrives, finish the current unit and
 commit it; for a build slice the unit is the whole slice, so if it can't be finished
-before the 1.5x stop, commit nothing; write `state: done` when the work is finished, or
-`state: left` with done, left and where when the stop ends the run with work left. Its
-stop is the queue's: the launch stamps the mark (`MOXI_USAGE_STOP_AT`), the way out
-`queue` (`MOXI_USAGE_STOP_WAY_OUT`) and the run's own hand-off file
-(`MOXI_USAGE_STOP_HANDOFF`), and needs no slot and no `recycle_at_limit = relaunch`. What
-the stopped run is told and may still do is usage's (usage's README, "The stop").
+before the 1.5x stop, commit nothing. Commit once means once in that run: when an earlier
+run of the job already committed, it makes a new commit on top and never amends or rebases
+the earlier run's commit, because rewriting the job's history fails it. The run writes
+`state: done` when the work is finished, or `state: left` with done, left and where when
+the stop ends it with work left. Its stop is the queue's: the launch stamps the mark
+(`MOXI_USAGE_STOP_AT`), the way out `queue` (`MOXI_USAGE_STOP_WAY_OUT`) and the run's own
+absolute hand-off file (`MOXI_USAGE_STOP_HANDOFF`), and needs no slot and no
+`recycle_at_limit = relaunch`. What the stopped run is told and may still do is usage's
+(usage's README, "The stop").
 
 The tick reads which marks fired through usage interface 9, under the launch row's own
 environment, counting a mark only when it fired between the row's start and the run's
