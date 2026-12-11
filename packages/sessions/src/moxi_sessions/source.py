@@ -19,13 +19,13 @@ import json
 import os
 import re
 import sys
-import urllib.parse
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO, NamedTuple
 
 from moxi import harnesses as harness_table
+from moxi import paths as moxi_paths
 
 from . import claude, codex, grok, pi
 from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE, PI,
@@ -449,7 +449,7 @@ def _home(env: Mapping[str, str]) -> str:
 
 
 def _os_home(env: Mapping[str, str]) -> str:
-    """The home as Grok and Pi find it: `USERPROFILE` on Windows, else `HOME`, from `env`;
+    """The home as Grok finds it: `USERPROFILE` on Windows, else `HOME`, from `env`;
     else this account's."""
     return env.get("USERPROFILE" if sys.platform == "win32" else "HOME") or str(Path.home())
 
@@ -528,118 +528,49 @@ def antigravity_root(env: Mapping[str, str] | None = None) -> Path:
     return Path(_home(env)) / ".gemini" / "antigravity-cli"
 
 
-#: A Git Bash, MSYS, Cygwin or WSL drive path, which Pi reads on Windows as the drive's.
-_PI_SHELL_DRIVE = re.compile(r"/(?:mnt/|cygdrive/)?([a-z])(?:/(.*))?", re.IGNORECASE)
+class _PiFound(NamedTuple):
+    """Pi's sessions root over an env (`_pi_found`): the folder, what named it (a
+    variable, `sessionDir in <file>`, or "" for the default agent folder), why the core's
+    reader can't place it (None when it can), and whether a session folder was named
+    (`PI_CODING_AGENT_SESSION_DIR` or Pi's `sessionDir` setting) rather than the agent
+    folder's `sessions`."""
+
+    path: Path
+    named_by: str
+    unplaced: str | None
+    is_session_dir: bool
 
 
-def _pi_normalized(value: str, *, windows: bool) -> str | None:
-    """`value` as Pi's `normalizePath` makes it, a leading `~` left for the caller: on
-    Windows a Git Bash, MSYS, Cygwin or WSL drive path (`/c/x`, `/mnt/c/x`,
-    `/cygdrive/c/x`) made `C:\\x`; a `file://` URL made its path. None for a URL Pi can't
-    make a path of."""
-    if windows and value.startswith("/") and not value.startswith("//") \
-            and "\\" not in value:
-        found = _PI_SHELL_DRIVE.fullmatch(value)
-        if found:
-            value = found[1].upper() + ":\\" + (found[2] or "").replace("/", "\\")
-    if value.startswith("file://"):
-        return _pi_file_path(value[len("file://"):], windows=windows)
-    return value
-
-
-#: What Node's URL parser drops from a URL's end: a control character or a space.
-_URL_TRAILING = "".join(map(chr, range(0x21)))
-#: A host Node's URL parser refuses: one holding a forbidden domain code point.
-_URL_BAD_HOST = re.compile(r"[\x00-\x20\x7f#%/:<>?@\[\\\]^|]")
-#: A Windows drive letter as a URL reads one, `C:` or `C|`.
-_URL_DRIVE = re.compile(r"[a-zA-Z][:|]")
-
-
-def _url_host(given: str) -> str | None:
-    """A `file:` URL's host as Node's URL parser reads it: percent escapes decoded, a name
-    mapped to lower-case ASCII (IDNA), `localhost` read as no host; None where the parser
-    refuses it."""
-    if not given:
-        return ""
-    if given.startswith("["):
-        return given.lower() if given.endswith("]") else None
+def _pi_placed(value: str, env: Mapping[str, str]) -> tuple[Path, str | None]:
+    """A session folder as Pi places it (`moxi.paths.pi_path`), and None; or, where the
+    core's reader can't place it, the value as given and why."""
     try:
-        host = urllib.parse.unquote_to_bytes(given).decode("utf-8")
-        host = (host if host.isascii() else host.encode("idna").decode("ascii")).lower()
-    except UnicodeError:
-        return None
-    if not host or _URL_BAD_HOST.search(host):
-        return None
-    return "" if host == "localhost" else host
+        return Path(moxi_paths.pi_path(value, env)), None
+    except LookupError as exc:
+        return Path(value), str(exc)
 
 
-def _pi_file_path(rest: str, *, windows: bool) -> str | None:
-    """The path a `file://` URL names, given what follows `file://`, as Node reads it.
-    First its URL parser: a trailing control character or space dropped, every tab, LF
-    and CR removed, a backslash a separator on every system, the host read by `_url_host`
-    or, when it is a drive letter, taken as the path's first segment, and `.` and `..`
-    segments (escaped too) removed, never past a leading drive. Then `fileURLToPath`:
-    percent escapes decoded, on Windows a host a share. None where Node refuses the URL (a
-    host off Windows, an escaped separator or a bad escape, on Windows a path with no drive
-    and no host)."""
-    rest = re.sub(r"[\t\n\r]", "", rest.rstrip(_URL_TRAILING)).replace("\\", "/")
-    rest = re.split(r"[?#]", rest, maxsplit=1)[0]
-    host, slash, path = rest.partition("/")
-    if _URL_DRIVE.fullmatch(host):
-        host, path = "", host + slash + path
-    else:
-        host = _url_host(host)
-        if host is None:
-            return None
-    segments: list[str] = []
-    parts = path.split("/")
-    for n, part in enumerate(parts):
-        last = n == len(parts) - 1
-        if part.lower() in ("..", ".%2e", "%2e.", "%2e%2e"):
-            if segments and not (len(segments) == 1
-                                 and re.fullmatch(r"[a-zA-Z]:", segments[0])):
-                segments.pop()
-            if last:
-                segments.append("")
-        elif part.lower() in (".", "%2e"):
-            if last:
-                segments.append("")
-        else:
-            if not segments and _URL_DRIVE.fullmatch(part):
-                part = part[0] + ":"
-            segments.append(part)
-    path = "/" + "/".join(segments)
-    if not windows and host:
-        return None
-    bad = r"%(?![0-9a-fA-F]{2})|%2[fF]|%5[cC]" if windows else r"%(?![0-9a-fA-F]{2})|%2[fF]"
-    if re.search(bad, path):
-        return None
+def _pi_found(env: Mapping[str, str]) -> _PiFound:
+    """Pi's own rule for its sessions root over `env` (see `pi_root`). Never raises for a
+    folder the core's reader can't place: that one is taken as given, and `unplaced` says
+    why."""
+    named = env.get("PI_CODING_AGENT_SESSION_DIR")
+    if named:
+        path, unplaced = _pi_placed(named, env)
+        return _PiFound(path, "PI_CODING_AGENT_SESSION_DIR", unplaced, is_session_dir=True)
+    agent_named = PI_HOME_ENV if env.get(PI_HOME_ENV) else ""
     try:
-        path = urllib.parse.unquote(path, errors="strict")
-    except UnicodeDecodeError:
-        return None
-    if not windows:
-        return path
-    path = path.replace("/", "\\")
-    if host:
-        return "\\\\" + host + path
-    return path[1:] if re.match(r"\\[a-zA-Z]:", path) else None
-
-
-def _pi_placed(value: str, env: Mapping[str, str]) -> Path:
-    """A session folder as Pi places it (`_pi_normalized`), a leading `~` (`~/`, and `~\\`
-    on Windows) under the home `env` names as Pi finds it (`_os_home`); a URL Pi can't make
-    a path of is taken as given."""
-    windows = sys.platform == "win32"
-    normalized = _pi_normalized(value, windows=windows)
-    if normalized is not None:
-        value = normalized
-    if value == "~" or value.startswith(("~/", "~\\") if windows else "~/"):
-        home = _os_home(env)
-        if len(value) > 1 and home.endswith(("/", "\\")):
-            home = home[:-1]
-        value = home + value[1:]
-    return Path(value)
+        agent_dir = moxi_paths.pi_agent_dir(env)
+    except LookupError as exc:
+        given = env.get(PI_HOME_ENV) or harness_table.built_in()[pi.PI].own_dir
+        return _PiFound(Path(given) / "sessions", agent_named, str(exc),
+                        is_session_dir=False)
+    named = _pi_settings_dir(agent_dir)
+    if named is not None:
+        path, unplaced = _pi_placed(named, env)
+        return _PiFound(path, f"sessionDir in {agent_dir / 'settings.json'}", unplaced,
+                        is_session_dir=True)
+    return _PiFound(agent_dir / "sessions", agent_named, None, is_session_dir=False)
 
 
 def _pi_settings_dir(agent_dir: Path) -> str | None:
@@ -658,13 +589,15 @@ def _pi_settings_dir(agent_dir: Path) -> str | None:
 
 def pi_root(env: Mapping[str, str] | None = None) -> Path:
     """Pi's sessions root: `PI_CODING_AGENT_SESSION_DIR` when it is set and not empty, else
-    the `sessionDir` of the `settings.json` in Pi's agent folder (`moxi.harnesses.own_dir`
-    of `pi`) when that is a non-empty string, else `<agent folder>/sessions`, over `env`;
-    the variable and `sessionDir` are placed as Pi places them (`_pi_placed`): a leading
-    `~` under `env`'s home, a `file://` URL as its path and, on Windows, a Git Bash or WSL
-    drive path as the drive's. With None, config `pi.root` when it is set, else the rule
-    over this process's environment. A project's own Pi settings are not read. Raises
-    `moxi.config.ConfigError` when the config file cannot be read."""
+    the `sessionDir` of the `settings.json` in Pi's agent folder (`moxi.paths.pi_agent_dir`)
+    when that is a non-empty string, else `<agent folder>/sessions`, over `env`; the
+    variable and `sessionDir` are read by the core's reader (`moxi.paths.pi_path`) as Pi
+    reads them: a leading `~` under Pi's home, a `file://` URL as its path and, on
+    Windows, a Git Bash or WSL drive path as the drive's. A folder the core's reader can't
+    place is taken as given, so the listing finds nothing there, and `root_origin` says it
+    can't be placed and what named it. With None, config `pi.root` when it is set, else
+    the rule over this process's environment. A project's own Pi settings are not read.
+    Raises `moxi.config.ConfigError` when the config file cannot be read."""
     if env is None:
         from .settings import configured
 
@@ -672,15 +605,7 @@ def pi_root(env: Mapping[str, str] | None = None) -> Path:
         if found is not None:
             return found
         env = os.environ
-    named = env.get("PI_CODING_AGENT_SESSION_DIR")
-    if named:
-        return _pi_placed(named, env)
-    agent_dir = harness_table.own_dir(pi.PI, env)
-    assert agent_dir is not None  # the core's row ships a default folder
-    named = _pi_settings_dir(agent_dir)
-    if named is not None:
-        return _pi_placed(named, env)
-    return agent_dir / "sessions"
+    return _pi_found(env).path
 
 
 def pi_session_dir(work_dir: str, env: Mapping[str, str] | None = None) -> Path:
@@ -689,13 +614,8 @@ def pi_session_dir(work_dir: str, env: Mapping[str, str] | None = None) -> Path:
     setting names, else `<agent folder>/sessions/--<work_dir>--`, placed as `pi_root`
     places them, over `env` (this process's environment with None). Sessions' own
     `pi.root` is not read: Pi doesn't look there. Never raises."""
-    env = os.environ if env is None else env
-    found = pi_root(env)
-    agent_dir = harness_table.own_dir(pi.PI, env)
-    assert agent_dir is not None  # the core's row ships a default folder
-    if env.get("PI_CODING_AGENT_SESSION_DIR") or _pi_settings_dir(agent_dir) is not None:
-        return found
-    return found / pi.cwd_dir_name(work_dir)
+    found = _pi_found(os.environ if env is None else env)
+    return found.path if found.is_session_dir else found.path / pi.cwd_dir_name(work_dir)
 
 
 def root(harness: str, env: Mapping[str, str] | None = None) -> Path:
@@ -788,19 +708,24 @@ def root_origin(harness: str) -> RootOrigin:
 def _pi_origin(path: Path) -> RootOrigin:
     """Where Pi's root came from when sessions' config doesn't name it, in `pi_root`'s
     order. Pi's own `sessionDir` setting is Pi's default rule, so its source is
-    `default`."""
-    if os.environ.get("PI_CODING_AGENT_SESSION_DIR"):
-        return RootOrigin(PI, path, "environment", "PI_CODING_AGENT_SESSION_DIR")
-    agent_dir = harness_table.own_dir(PI, os.environ)
-    assert agent_dir is not None  # the core's row ships a default folder
-    if _pi_settings_dir(agent_dir) is not None:
-        return RootOrigin(PI, path, "default",
-                          f"sessionDir in {agent_dir / 'settings.json'}")
-    if os.environ.get(PI_HOME_ENV):
-        return RootOrigin(PI, path, "environment", f"{PI_HOME_ENV}/sessions")
-    default = "%USERPROFILE%/.pi/agent/sessions" if sys.platform == "win32" \
-        else "~/.pi/agent/sessions"
-    return RootOrigin(PI, path, "default", f"{default} ({PI_HOME_ENV} is unset)")
+    `default`. A folder the core's reader can't place is said to be one, with what
+    named it."""
+    found = _pi_found(os.environ)
+    if found.named_by == "PI_CODING_AGENT_SESSION_DIR":
+        source, detail = "environment", found.named_by
+    elif found.is_session_dir:
+        source, detail = "default", found.named_by
+    elif found.named_by:
+        source, detail = "environment", f"{found.named_by}/sessions"
+    else:
+        default = "%USERPROFILE%/.pi/agent/sessions" if sys.platform == "win32" \
+            else "~/.pi/agent/sessions"
+        source, detail = "default", f"{default} ({PI_HOME_ENV} is unset)"
+    if found.unplaced is not None:
+        what = found.named_by or "the default agent folder"
+        detail += (f"; Pi's folder can't be placed ({found.unplaced}), so {what} is read "
+                   "as given")
+    return RootOrigin(PI, path, source, detail)
 
 
 #: Each root kind (`held_in`): where sessions holds a harness's sessions.

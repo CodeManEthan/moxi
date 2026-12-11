@@ -511,6 +511,7 @@ def test_the_variable_wins_over_pis_settings_and_an_empty_one_reads_as_unset(
     assert pi_root({**env, "PI_CODING_AGENT_SESSION_DIR": ""}) == tmp_path / "from-settings"
     assert pi_root({**env, "PI_CODING_AGENT_SESSION_DIR": "~/pi-sessions"}) == \
         Path("/home/you/pi-sessions")
+    # A bare `~` is Pi's home itself, as the core's reader gives it.
     assert pi_root({**env, "PI_CODING_AGENT_SESSION_DIR": "~"}) == Path("/home/you")
 
 
@@ -590,7 +591,9 @@ def test_the_root_on_windows(monkeypatch, tmp_path):
     os_rules(monkeypatch, windows=True)
     profile = r"C:\Users\you"
     env = {"HOME": "/home/wrong", "USERPROFILE": profile}
-    assert pi_root(env) == Path(profile + "/.pi/agent") / "sessions"
+    # The core's reader joins the default `~/.pi/agent` under the profile as Node does on
+    # Windows, with backslashes (sessions' own placing kept the `/`s as written).
+    assert pi_root(env) == Path(profile + "\\.pi\\agent") / "sessions"
     assert pi_root({**env, "PI_CODING_AGENT_SESSION_DIR": "~\\pi"}) == \
         Path(r"C:\Users\you\pi")
     for given in (r"D:\pi\sessions", r"\\server\share\pi"):
@@ -619,7 +622,6 @@ def test_a_settings_file_with_a_byte_order_mark_is_read_as_pi_reads_it(monkeypat
     ("file:///srv/pi", "/srv/pi"), ("file://localhost/srv/pi", "/srv/pi"),
     ("file:///srv/a%20b", "/srv/a b"),
     ("/c/pi", "/c/pi"),  # a drive path only on Windows
-    ("file://elsewhere/srv/pi", "file://elsewhere/srv/pi"),  # Pi refuses: as given
 ])
 def test_a_url_in_the_variable_or_pis_settings_is_placed_as_pi_does(monkeypatch, tmp_path,
                                                                      given, placed):
@@ -647,66 +649,62 @@ def test_a_shell_drive_path_or_url_is_placed_as_pi_does_on_windows(monkeypatch, 
     assert pi_root(env) == Path(placed)
 
 
-#: File URLs, each with the path Node gives for it, off Windows and on Windows, which is the
-#: path Pi 1.9.0 joins to its working directory (`normalizePath`): Node 22.22.2's
-#: `fileURLToPath` with `windows` off and on, Pi's own reader on Linux, and Pi's own reader
-#: on Windows under Node 26.13.0 gave these. None where Node refuses the URL. turns' tests
-#: hold the same table for its own copy of the reader.
-PI_FILE_URLS = [
-    ("file:///w/proj/a", "/w/proj/a", None),
-    ("file://localhost/w/proj/a", "/w/proj/a", None),
-    ("file:///w/a%20b", "/w/a b", None),
-    ("file:///w/proj/..\\x", "/w/x", None),
-    ("file:///w/proj/.\t./x", "/w/x", None),
-    ("file:///w/proj/.\n./x", "/w/x", None),
-    ("file:///w/proj/.\r./x", "/w/x", None),
-    ("file:///w/proj/x \x01 ", "/w/proj/x", None),
-    ("file:///w/proj/..%5cx", "/w/proj/..\\x", None),
-    ("file:///w/proj/a%2Fb", None, None),
-    ("file:///w/proj/a%2fb", None, None),
-    ("file:///w/proj/%2e%2E/x", "/w/x", None),
-    ("file:///w/proj/.%2e/x", "/w/x", None),
-    ("file:///w/proj/%2e/x", "/w/proj/x", None),
-    ("file:///w/proj/..", "/w/", None),
-    ("file:///w/proj/a?b/../../x", "/w/proj/a", None),
-    ("file:///w/proj/a#/../x", "/w/proj/a", None),
-    ("file:///w/%zz", None, None),
-    ("file:///w/%ff", None, None),
-    ("file:///w/%C3%A9", "/w/\xe9", None),
-    ("file://host/w", None, "\\\\host\\w"),
-    ("file://LOCALHOST/w", "/w", None),
-    ("file://%6cocalhost/w", "/w", None),
-    ("file://\uff4cocalhost/w", "/w", None),
-    ("file://local\xadhost/w", "/w", None),
-    ("file://loc\talhost/w", "/w", None),
-    ("file://localhost:80/w", None, None),
-    ("file://user@localhost/w", None, None),
-    ("file:////w/proj", "//w/proj", None),
-    ("file://\\\\w/proj", "//w/proj", None),
-    ("file:///C:/work/a%20b.py", "/C:/work/a b.py", "C:\\work\\a b.py"),
-    ("file://C:/x/../y", "/C:/y", "C:\\y"),
-    ("file://C|/x", "/C:/x", "C:\\x"),
-    ("file:///C|/x", "/C:/x", "C:\\x"),
-    ("file:///C:/../../x", "/C:/x", "C:\\x"),
-    ("file:///C:", "/C:", "C:"),
-    ("file://c:\\w\\x", "/c:/w/x", "c:\\w\\x"),
-    ("file:///c:\\w\\..\\..\\x", "/c:/x", "c:\\x"),
-    ("file://C:\\w\\..\\x", "/C:/x", "C:\\x"),
-    ("file://server/share/a", None, "\\\\server\\share\\a"),
-    ("file://server/C:/x", None, "\\\\server\\C:\\x"),
-    ("file://host/C|/x", None, "\\\\host\\C:\\x"),
-    ("file:///work/a", "/work/a", None),
-    ("file:///C:/a%5cb", "/C:/a\\b", None),
-    ("file:///C:/w/.\t./x", "/C:/x", "C:\\x"),
-    ("file://localhost/C:/w", "/C:/w", "C:\\w"),
-]
+def test_the_root_under_a_file_url_agent_dir_is_the_dir_it_names(monkeypatch, tmp_path):
+    os_rules(monkeypatch, windows=False)
+    agent = tmp_path / "agent"
+    env = {"HOME": "/home/you", "PI_CODING_AGENT_DIR": agent.as_uri()}
+    assert pi_root(env) == agent / "sessions"
+    # Pi's settings are read in the folder the URL names.
+    pi_settings(agent, json.dumps({"sessionDir": str(tmp_path / "from-settings")}))
+    assert pi_root(env) == tmp_path / "from-settings"
 
 
-@pytest.mark.parametrize("url, posix, windows", PI_FILE_URLS)
-def test_a_file_url_is_read_as_node_reads_it(url, posix, windows):
-    rest = url[len("file://"):]
-    assert source._pi_file_path(rest, windows=False) == posix
-    assert source._pi_file_path(rest, windows=True) == windows
+@pytest.mark.parametrize("given, placed", [
+    ("/c/Users/you/agent", r"C:\Users\you\agent"),
+    ("/mnt/d/pi/agent", r"D:\pi\agent"),
+    ("file:///C:/Users/you/agent", r"C:\Users\you\agent"),
+])
+def test_the_root_under_a_drive_form_agent_dir_on_windows(monkeypatch, given, placed):
+    os_rules(monkeypatch, windows=True)
+    env = {"USERPROFILE": r"C:\Users\you", "PI_CODING_AGENT_DIR": given}
+    assert pi_root(env) == Path(placed) / "sessions"
+    assert pi_session_dir("C:\\work", env) == \
+        Path(placed) / "sessions" / pi.cwd_dir_name("C:\\work")
+
+
+@pytest.mark.parametrize("variable", ["PI_CODING_AGENT_SESSION_DIR", "sessionDir",
+                                      "PI_CODING_AGENT_DIR"])
+def test_a_dir_the_core_reader_can_t_place_is_said_and_taken_as_given(
+        own_config, monkeypatch, tmp_path, variable):
+    # The core's reader raises for a URL Pi refuses; sessions' own placing took it as
+    # given and said nothing. pi_root still takes it as given, so the listing goes on
+    # and finds nothing there, and the root's origin says it can't be placed.
+    os_rules(monkeypatch, windows=False)
+    agent = tmp_path / "agent"
+    monkeypatch.delenv("PI_CODING_AGENT_SESSION_DIR", raising=False)
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(agent))
+    given = "file://elsewhere/srv/pi"
+    if variable == "sessionDir":
+        pi_settings(agent, json.dumps({"sessionDir": given}))
+        expected, named = Path(given), f"sessionDir in {agent / 'settings.json'}"
+    elif variable == "PI_CODING_AGENT_DIR":
+        monkeypatch.setenv("PI_CODING_AGENT_DIR", given)
+        expected, named = Path(given) / "sessions", "PI_CODING_AGENT_DIR"
+    else:
+        monkeypatch.setenv("PI_CODING_AGENT_SESSION_DIR", given)
+        expected, named = Path(given), "PI_CODING_AGENT_SESSION_DIR"
+    assert pi_root() == expected
+    assert pi_session_dir("/work/site") in (expected, expected / "--work-site--")
+    origin = source.root_origin(pi.PI)
+    assert origin.path == expected
+    assert origin.detail.startswith(named)
+    assert "can't be placed" in origin.detail and "file://elsewhere/srv/pi" in origin.detail
+    assert f"so {named} is read as given" in origin.detail
+
+
+# The file URL table this file held for sessions' own copy of Pi's path reader moved to the
+# core's tests (`moxi.paths.pi_path`), which hold every row it had; sessions reads Pi's
+# paths through the core's reader now.
 
 
 def test_the_readers_names_hold_no_root_helper():

@@ -280,15 +280,35 @@ def test_pis_path_tools_read_a_path_as_pi_does(home, tool):
     tilde = "~/" + named.relative_to(home).as_posix()
     for given in ("@" + str(named), "@" + tilde, named.as_uri(), "@" + named.as_uri()):
         assert pi_refusal(tool, {"path": given}, home) is not None, given
-    # A URL with a host is no file of this machine's (Pi refuses it, or on Windows reads
-    # a share).
-    assert pi_refusal(tool, {"path": "file://elsewhere" + named.as_uri()[len("file://"):]},
-                      home) is None
+    # A URL with a host: on Windows a share, no file under the root. Elsewhere Node
+    # refuses it, so the core's reader can't place it and the call is refused; sessions'
+    # own reader read it as naming no path, and the call ran.
+    elsewhere = pi_refusal(tool, {"path": "file://elsewhere" + named.as_uri()[7:]}, home)
+    if os.name == "nt":
+        assert elsewhere is None
+    else:
+        assert elsewhere is not None and "can't place" in elsewhere
+    # Node reads a fullwidth `localhost` host as `localhost`, so this names the file.
+    assert pi_refusal(tool, {"path": "file://\uff4cocalhost" + named.as_uri()[7:]},
+                      home) is not None
     assert pi_refusal(tool, {"path": "@/work/project/README.md"}, home) is None
     assert pi_refusal(tool, {"path": "@@" + str(named)}, home) is None  # only one @ goes
     if tool != "read":  # a bare `@` is the working directory
         assert pi_refusal(tool, {"path": "@"}, home, cwd=str(named)) is not None
         assert pi_refusal(tool, {"path": "@"}, home) is None
+
+
+@pytest.mark.parametrize("tool", ["read", "grep", "find", "ls"])
+def test_a_pi_path_the_core_reader_can_t_place_is_refused(home, tool):
+    # Node refuses each of these URLs, so Pi opens nothing there; the guard can't tell
+    # where the call points and refuses it rather than let it run.
+    for given in ("file:///w/%zz", "file:///w/a%2Fb", "@file:///w/%ff"):
+        reason = pi_refusal(tool, {"path": given}, home)
+        assert reason is not None, given
+        assert "can't place" in reason and repr(given) in reason, reason
+        assert "moxi sessions read <session>" in reason
+    # A shell word is the shell's to read, not Pi's reader's: it names no transcript.
+    assert pi_refusal("bash", {"command": "cat 'file:///w/%zz'"}, home) is None
 
 
 @pytest.mark.parametrize("tool", ["read", "grep", "find", "ls"])
@@ -453,10 +473,9 @@ def test_pis_file_url_is_read_as_nodes_url_parser_reads_it(home, tool):
 
 
 @pytest.fixture
-def pi_windows(windows_rules, monkeypatch):
-    """The guard reading paths as it does on Windows, and Pi's home found as Pi finds it
-    there (`USERPROFILE`)."""
-    monkeypatch.setattr("moxi_sessions.source.sys.platform", "win32")
+def pi_windows(windows_rules):
+    """The guard reading paths as it does on Windows; the core's reader, told the guard's
+    rule, finds Pi's home as Pi finds it there (`USERPROFILE`)."""
 
 
 @pytest.mark.parametrize("tool", ["read", "grep", "find", "ls"])
@@ -467,8 +486,12 @@ def test_pis_path_tools_read_shell_drive_paths_as_pi_does_on_windows(pi_windows,
                   "@file:///c:" + tail, "@~\\" + tail[len("/Users/Some One/"):]):
         assert win_refused(tool, {"path": given}, harness="pi"), given
     for given in ("/d" + tail, "//c" + tail, "/c" + tail.replace("/", "\\"),
-                  "file://server/C:" + tail, "file://" + tail):
+                  "file://server/C:" + tail):
         assert not win_refused(tool, {"path": given}, harness="pi"), given
+    # A URL with no drive and no host: Node refuses it on Windows, so the core's reader
+    # can't place it and the call is refused (sessions' own reader read it as naming no
+    # path, and the call ran).
+    assert win_refused(tool, {"path": "file://" + tail}, harness="pi")
 
 
 def test_windows_shell_words_are_read_as_git_bash_reads_them(windows_rules):
@@ -507,6 +530,18 @@ def test_a_pi_path_tools_tilde_is_the_profile_on_windows_even_with_home_apart(pi
                            env=dict(HOME=WIN_HOME, USERPROFILE="C:\\elsewhere"))
 
 
+@pytest.mark.parametrize("tool", ["read", "grep", "find", "ls"])
+def test_a_pi_tilde_with_no_home_pi_finds_is_refused_on_windows(pi_windows, monkeypatch,
+                                                                tool):
+    monkeypatch.setattr("moxi.paths._WINDOWS", False)  # no profile folder to fall back on
+    # Pi reads `~` as USERPROFILE on Windows, never HOME: with none, the core's reader
+    # can't place the path and the call is refused.
+    assert win_refused(tool, {"path": "~\\.claude\\projects\\-p\\a.jsonl"}, harness="pi",
+                       env=dict(HOME=WIN_HOME))
+    assert not win_refused(tool, {"path": "C:\\work\\a.py"}, harness="pi",
+                           env=dict(HOME=WIN_HOME))
+
+
 def test_a_claude_read_and_a_pi_shell_word_still_follow_home_on_windows(pi_windows):
     apart = dict(HOME="C:\\elsewhere", USERPROFILE=WIN_HOME)
     tilde = "~/.claude/projects/-p/a.jsonl"
@@ -518,8 +553,8 @@ def test_a_claude_read_and_a_pi_shell_word_still_follow_home_on_windows(pi_windo
                        env=home_is_profile)
 
 
-def test_a_pi_path_tools_tilde_follows_home_on_posix(home, monkeypatch):
-    monkeypatch.setattr("moxi_sessions.source.sys.platform", "linux")
+@pytest.mark.skipif(os.name == "nt", reason="Pi's home on Windows is the profile folder")
+def test_a_pi_path_tools_tilde_follows_home_on_posix(home):
     elsewhere = home.parent / "elsewhere"
     tilde = "~/.claude/projects/-work-project/" + f"{SESSION}.jsonl"
     roots = [("claude", str(home / ".claude/projects"))]

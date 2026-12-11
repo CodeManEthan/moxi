@@ -6214,11 +6214,14 @@ sessions	packages/sessions/src/moxi_sessions/retention.py	codex_home	name	enviro
 sessions	packages/sessions/src/moxi_sessions/retention.py	lines	name	environ	env
 sessions	packages/sessions/src/moxi_sessions/retention.py	retention	name	environ	env
 sessions	packages/sessions/src/moxi_sessions/source.py	"""Codex's sessions root: `${CODEX_HOME:-~/.codex}/sessions` over `environ`. With	keep	environ	environ
+sessions	packages/sessions/src/moxi_sessions/source.py	"""The home as Grok finds it: `USERPROFILE` on Windows, else `HOME`, from `env`;	keep	HOME	HOME
 sessions	packages/sessions/src/moxi_sessions/source.py	_home	name	environ	env
 sessions	packages/sessions/src/moxi_sessions/source.py	`environ`. With None, config `opencode.database` when it is set, else the rule over	keep	environ	environ
 sessions	packages/sessions/src/moxi_sessions/source.py	codex_root	name	environ	env
 sessions	packages/sessions/src/moxi_sessions/source.py	cwd=row.directory, title=row.title, version=row.version,	use	.directory	.work_dir
 sessions	packages/sessions/src/moxi_sessions/source.py	opencode_root	name	environ	env
+sessions	packages/sessions/src/moxi_sessions/source.py	return env.get("HOME") or str(Path.home())	keep	HOME	HOME
+sessions	packages/sessions/src/moxi_sessions/source.py	return env.get("USERPROFILE" if sys.platform == "win32" else "HOME") or str(Path.home())	keep	HOME	HOME
 sessions	packages/sessions/src/moxi_sessions/source.py	root	name	environ	env
 sessions	packages/sessions/src/moxi_sessions/testing/claude.py	ClaudeTranscript.flush	name	handle	fh
 sessions	packages/sessions/src/moxi_sessions/testing/claude.py	ClaudeTranscript.subagent	name	directory	subagents_dir
