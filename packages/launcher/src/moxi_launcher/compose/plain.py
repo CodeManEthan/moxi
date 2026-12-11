@@ -16,10 +16,11 @@ pass on (`passthrough`) and the environment names taken out of the child's
    for the harness (`catalog.Row.unoffered`), so the resolver has left them out.
 3. **First turn.** `common.first_turn`, its header line first, so the text never reads as
    a flag. A mode with `prompt = "argv"` takes it as the first word after `args`; one
-   with `prompt = "file"` takes it in a run file, `<runs>/<request id>.brief.md`, whose
-   path follows the mode's `prompt_flag`. A mode with no `prompt` takes none: a launch
-   with a brief, a handoff or a relaunch's text is refused (`no-first-turn`). A headless
-   launch with no first turn is refused (`NoBrief`).
+   with `prompt = "flag"` takes it as the word after `prompt_flag`; one with
+   `prompt = "file"` takes it in a run file, `<runs>/<request id>.brief.md`, whose path
+   follows `prompt_flag`. A mode with no `prompt` takes none: a launch with a brief, a
+   handoff or a relaunch's text is refused (`no-first-turn`). A headless launch with no
+   first turn is refused (`NoBrief`).
 4. **Rows.** The harness's rows in file order, through the modes rule (`catalog.fit`),
    then the flags passed on, which `catalog.refuse_passthrough` checks first. A `config`
    row's items (Muse's `-c key=value`) are checked as a passed-on override is: a held key
@@ -37,6 +38,8 @@ pass on (`passthrough`) and the environment names taken out of the child's
 7. **Sizes.** `common.check_sizes`, as every composer.
 
     <command> [args] ["<first turn>"] [rows] [control] [extra flags]          prompt = argv
+    <command> [args] [<prompt_flag> "<first turn>"] [rows] [control] [extra flags]
+                                                                             prompt = flag
     <command> [args] [<prompt_flag> <runs>/<id>.brief.md] [rows] [control] [extra flags]
                                                                              prompt = file
 
@@ -252,6 +255,9 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     if text is not None and mode.prompt == "argv":
         prompt = text
         first_words = [text]
+    elif text is not None and mode.prompt == "flag":
+        prompt = text
+        first_words = [str(mode.prompt_flag), text]
     elif text is not None:
         brief_file = PromptFile(brief_path(ctx.runs_dir, ctx.request_id), text)
         first_words = [str(mode.prompt_flag), brief_file.path]

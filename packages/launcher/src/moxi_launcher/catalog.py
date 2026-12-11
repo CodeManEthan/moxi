@@ -97,11 +97,12 @@ and `COMMANDS` are read from them. Its other fields, each optional:
 A plain harness's mode tables also take `args` (the words after the command), `targets`
 (the launch targets that compose in the mode, each in one mode), `target_values` (row
 values the mode always sets for one target), `prompt` (where the first turn goes: `argv`,
-the first word after `args`; `file`, a run file whose path follows `prompt_flag`; absent,
-the mode takes none), `prompt_flag` and `compaction_off`: what a launch in the mode adds
-while the launcher's `compaction.enabled` is off, `args` (words after the rows) and `env`
-(names set in the child's environment), when the harness has a per-run control for its
-automatic compaction. A mode without one launches with a warning instead.
+the first word after `args`; `flag`, the word after `prompt_flag`; `file`, a run file
+whose path follows `prompt_flag`; absent, the mode takes none), `prompt_flag` and
+`compaction_off`: what a launch in the mode adds while the launcher's
+`compaction.enabled` is off, `args` (words after the rows) and `env` (names set in the
+child's environment), when the harness has a per-run control for its automatic
+compaction. A mode without one launches with a warning instead.
 
 What this module gives the rest of the launcher:
 
@@ -919,9 +920,10 @@ class Mode:
     """One `[catalog.modes.<mode>]` table: how a refusal names the mode's command
     (`words`), and for a plain harness the words after its command (`args`), the launch
     targets that compose in it (`targets`), row values fixed for one of those targets
-    (`target_values`), where the first turn goes (`prompt`: `argv`, `file`, or None when
-    the mode takes none), the flag a `file` prompt's path follows (`prompt_flag`) and its
-    harness's per-run compaction control (`compaction_off`, None when it has none)."""
+    (`target_values`), where the first turn goes (`prompt`: `argv`, `flag`, `file`, or
+    None when the mode takes none), the flag a `flag` prompt's text or a `file` prompt's
+    path follows (`prompt_flag`) and its harness's per-run compaction control
+    (`compaction_off`, None when it has none)."""
 
     name: str
     words: str
@@ -1173,8 +1175,8 @@ COMPACTION_FIELDS = ("args", "env")
 #: The composer a plain harness names: the general one, `compose/plain.py`.
 PLAIN = "plain"
 #: Where a plain mode puts a launch's first turn (`prompt`): the first word after its
-#: `args`, or a run file whose path follows `prompt_flag`.
-PROMPTS = ("argv", "file")
+#: `args`, the word after `prompt_flag`, or a run file whose path follows `prompt_flag`.
+PROMPTS = ("argv", "file", "flag")
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
@@ -1243,8 +1245,8 @@ def _mode_tables(raw, composer: str | None, bad) -> dict[str, Mode]:
         if prompt is not None and prompt not in PROMPTS:
             raise bad(f"{where} prompt is {prompt!r}; use one of {', '.join(PROMPTS)}, "
                       "or leave it out for a mode that takes no first turn")
-        if (prompt == "file") != (prompt_flag is not None):
-            raise bad(f"{where} has a prompt_flag exactly when its prompt is file")
+        if (prompt in ("file", "flag")) != (prompt_flag is not None):
+            raise bad(f"{where} has a prompt_flag exactly when its prompt is file or flag")
         if prompt_flag is not None and not (isinstance(prompt_flag, str)
                                             and _FLAG.fullmatch(prompt_flag)):
             raise bad(f"{where} prompt_flag {prompt_flag!r} is not a flag")

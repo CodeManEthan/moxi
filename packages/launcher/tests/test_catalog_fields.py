@@ -77,6 +77,16 @@ def test_a_plain_catalog_parses_with_its_fields():
     assert cat.modes["interactive"].prompt == "argv"
 
 
+def test_a_plain_mode_may_take_its_first_turn_after_a_flag():
+    text = kit.text().replace(
+        'targets = ["terminal", "slot"]\nprompt = "argv"',
+        'targets = ["terminal", "slot"]\nprompt = "flag"\n'
+        'prompt_flag = "--prompt-interactive"')
+    mode = catalog.parse_text(text, harness="toy", source="toy.toml").modes[
+        "interactive"]
+    assert (mode.prompt, mode.prompt_flag) == ("flag", "--prompt-interactive")
+
+
 def test_a_plain_mode_may_fix_a_row_for_one_target():
     text = kit.text().replace(
         'targets = ["terminal", "slot"]\nprompt = "argv"',
@@ -140,9 +150,12 @@ def plain_text(mode_tables: str, command: str = 'command = "toy"') -> str:
     ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\nprompt = "stdin"\n',
      "prompt is 'stdin'"),
     ('[catalog.modes.one]\nwords = "toy"\ntargets = ["headless"]\nprompt = "file"\n',
-     "prompt_flag exactly when its prompt is file"),
+     "prompt_flag exactly when its prompt is file or flag"),
+    ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\nprompt = "flag"\n',
+     "prompt_flag exactly when its prompt is file or flag"),
     ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\nprompt = "argv"\n'
-     'prompt_flag = "--prompt-file"\n', "prompt_flag exactly when its prompt is file"),
+     'prompt_flag = "--prompt-file"\n',
+     "prompt_flag exactly when its prompt is file or flag"),
     ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal", "slot"]\n'
      '[catalog.modes.two]\nwords = "toy x"\ntargets = ["slot"]\n', "names target slot"),
     ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\nhow = "x"\n',

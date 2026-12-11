@@ -175,10 +175,10 @@ refused, `not-carried`), mints no session id, and starts no turns host; resume, 
 relaunch, keep-warm and clear-expired refuse it (`plain-harness`: use the harness itself),
 and park leaves it alone. `moxi launcher show` and `exit-session` take the launch's
 request id; exit-session ends a plain launch's process tree at once. A first turn on the
-command line of a command
-found as a Windows `.cmd` or `.bat` file is refused (`batch-prompt`); launch headless
-there. `moxi launcher preview` prints a `removes:` line naming the environment names a
-launch takes out.
+command line of a command found as a Windows `.cmd` or `.bat` file is refused
+(`batch-prompt`). A harness with a headless mode may launch headless; one without needs a
+non-batch form of its command. `moxi launcher preview` prints a `removes:` line naming the
+environment names a launch takes out.
 
 **Muse.** Muse is a plain harness too. `moxi launcher run --harness muse --model
 muse-wonder-1.0` starts it in this terminal, its first turn (from `--brief`) the first
@@ -214,13 +214,13 @@ headless only. Muse shares the `model` and `effort` rows, so a `[defaults] model
 every Muse launch; its effort takes none, minimal, low, medium, high, xhigh, max and
 ultra.
 
-**Antigravity.** Antigravity starts as bare `agy`, in a terminal or a slot, with nothing
-sent into it. Any launcher path may start it, on any sign-in, as it may any other
-harness: your own typed command, a launch from Home's box, a preset, an agent, the queue
-or a replay. It has no headless mode and takes no first turn, so a queue job, which
-always carries a brief, is accepted with `--target slot` but refused when it launches
-(`no-first-turn`). Moxi adds no first turn, system text, hook, MCP server or settings of
-its own to the session.
+**Antigravity.** Antigravity starts as bare `agy` when the launch has no first turn. A
+brief, handoff or relaunch text starts it as `agy --prompt-interactive "<first turn>"`
+in a terminal or a slot. Any launcher path may start it, on any sign-in, as it may any
+other harness: your own typed command, a launch from Home's box, a preset, an agent, the
+queue or a replay. It has no headless mode. A queued job starts in its slot with its
+brief as the first turn. Moxi adds no system text, hook, MCP server or settings of its
+own to the session.
 
 Its rows are `model` (`--model`), `effort` (`--effort`), `mode` (`--mode`),
 `terminal_sandbox` (`--sandbox`), `skip_permissions`
