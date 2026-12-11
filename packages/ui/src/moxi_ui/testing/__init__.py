@@ -736,14 +736,16 @@ def ui_browser(request: pytest.FixtureRequest) -> Iterator[Any]:
         finally:
             # The last test's teardown may be one that runs with the loop's mark off.
             asyncio._set_running_loop(_playwright_loop)
-            # A browser already ended has failed the call that ran past its bound, and
-            # has nothing left to close.
-            if driver.ended is None:
+            # A browser already ended, or found gone between tests, has nothing left to
+            # close.
+            if (driver.ended is None and browser.is_connected()
+                    and not driver.browser_gone()):
                 driver.call("closing the browser", browser.close)
     finally:
-        # A failed browser call can leave Playwright's loop marked as running. Its stop
-        # drives that loop itself, so no running loop may be marked on this thread.
-        asyncio._set_running_loop(None)
+        # A dead dispatcher cannot resume and clear the loop mark left by its last call.
+        # Playwright's stop drives that loop itself once the dispatcher is dead.
+        if playwright._dispatcher_fiber.dead:
+            asyncio._set_running_loop(None)
         try:
             driver.call("stopping Playwright", playwright.stop)
         finally:

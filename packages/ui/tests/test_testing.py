@@ -755,25 +755,27 @@ def test_a_teardown_whose_browser_stops_answering_ends_at_the_bound(tmp_path, ui
     assert left == [], f"the plugin left stopped processes running: {left}"
 
 
-#: The inner runs' code that ends every process under Playwright's driver, the browser's,
-#: as a crash would, and lists them in `ended` under the run's basetemp.
+#: The inner runs' code that ends the browser's processes, and optionally Playwright's
+#: driver too, as a crash would, and lists them in `ended` under the run's basetemp.
 _END_THE_BROWSER = """
     import psutil
 
-    def end_the_browser(tmp_path_factory):
+    def end_the_browser(tmp_path_factory, *, end_driver=False):
         # This process's one child is Playwright's driver; every process under it is the
         # browser's.
-        browser = [found for driver in psutil.Process().children()
+        drivers = psutil.Process().children()
+        browser = [found for driver in drivers
                    for found in driver.children(recursive=True)]
+        ended = [*browser, *drivers] if end_driver else browser
         with open(tmp_path_factory.getbasetemp() / "ended", "w") as fh:
-            fh.write("\\n".join(f"{p.pid} {p.create_time()}" for p in browser))
-        for found in browser:
+            fh.write("\\n".join(f"{p.pid} {p.create_time()}" for p in ended))
+        for found in ended:
             try:
                 found.kill()
             except psutil.NoSuchProcess:
                 # Ending the browser's main process can end a helper first.
                 pass
-        return browser
+        return ended
 """
 
 
@@ -838,23 +840,20 @@ def test_an_inner_run_whose_teardown_errors_fails_the_row(tmp_path, ui_browser):
 
 
 @pytest.mark.browser
-def test_a_browser_that_has_gone_is_launched_again_for_the_next_test(tmp_path, ui_browser):
-    # The first inner test ends the browser and makes calls until Playwright sees it gone;
-    # the next one still gets a browser that opens a page.
+def test_a_browser_and_its_playwright_that_have_gone_are_launched_again(tmp_path, ui_browser):
+    # The first inner test ends the browser and its driver after a successful call; the
+    # next one gets a fresh Playwright and a browser that opens a page, without a
+    # teardown warning.
     out = _run_inner(tmp_path, ui_browser, """
-        from moxi_dev.testing import wait_for
+        import asyncio
+        from greenlet import GreenletExit
 
         def test_a_browser_ended_from_outside(ui_browser, tmp_path_factory):
-            end_the_browser(tmp_path_factory)
-
-            def gone():
-                try:
-                    ui_browser.new_page().close()
-                except Exception:
-                    pass
-                return not ui_browser.is_connected()
-
-            wait_for(gone, 20, what="Playwright to see the browser gone")
+            ui_browser.new_page().close()
+            end_the_browser(tmp_path_factory, end_driver=True)
+            ui_browser._dispatcher_fiber.throw(GreenletExit)
+            assert ui_browser._dispatcher_fiber.dead
+            asyncio._set_running_loop(ui_browser._loop)
 
         def test_the_next_test_opens_a_page(ui_browser):
             page = ui_browser.new_page()
@@ -862,6 +861,7 @@ def test_a_browser_that_has_gone_is_launched_again_for_the_next_test(tmp_path, u
             page.close()
     """)
     assert re.search(r"\b2 passed", out), out
+    assert "ending its Playwright failed" not in out
     assert "Cannot run the event loop while another loop is running" not in out
     assert "was never awaited" not in out
 
