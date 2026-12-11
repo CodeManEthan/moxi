@@ -1430,7 +1430,7 @@ def test_the_launcher_reads_only_names_slots_api_has(real_slots):
         ("CLAUDE_WELCOME", real_slots.CLAUDE_WELCOME),
         ("CLAUDE_CHROME_DIALOG", real_slots.CLAUDE_CHROME_DIALOG)]
     assert startup.listed("antigravity", real_slots) == [
-        startup.Listed("AGY_TRUST_DIR", real_slots.AGY_TRUST_DIR, None, False)]
+        startup.Listed("AGY_TRUST_DIR", real_slots.AGY_TRUST_DIR, None, answer=False)]
 
 
 def test_the_fakes_shapes_are_slots_own(real_slots):
