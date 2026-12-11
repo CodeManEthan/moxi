@@ -129,7 +129,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds commission ROUND B<n> --builder NAME [--record PTR] [--existing]` | build a stage: cut its branch from the target, add its worktree under `worktree_dir` as `<repo>/<branch>` and its scratch folder in rounds' cache directory, each with a marker naming the build, copy the repo's `private_files` into the worktree (see Config), and record the build; `--existing` builds on a branch that is there, one strictly inside or around another open build's branch included, and refuses one that overlaps another open build's or that a recorded landing already brought onto the target. It prints the commission block, which goes first in the builder's brief and names `moxi rounds claim` as the builder's first command, then tells you which of the block's rulings the operator has not been shown. Where turns finds the session the command runs in (see Who works on a build), it records it as the build's `started_in` and prints the act's line last |
 | `moxi rounds brief ROUND B<n> --role build\|fix\|merge\|check [--slices FILE] [--report FILE] [--base-read PATH]... [--note TEXT] [--out FILE]` | write the briefs a worker of a stage's open build is handed, each sized as `mark --brief` sizes one, and print their paths one a line, in order (see Briefs) |
 | `moxi rounds claim [ROUND B<n>] [--role ROLE]` | record that you work on a stage's open build, in a role: run it first, from the build's worktree, where ROUND and B<n> may be left out. `--role` takes a role the round's flow gives one of a stage's steps from `build` on (`builder`, the default, or `checker` in the shipped flows; any `by` of a step of your own); another is refused, naming the roles there are. It records the session turns finds above the command and prints `claimed B<n> of ROUND as ROLE; act <id>` last; with no session found it says so and records the claim with none |
-| `moxi rounds check [ROUND B<n>] [--step NAME \| --full] [--timeout-s N] [--no-wait] [--urgent \| --lane NAME] [--if-due] [--again] [--wait] [--local]` | run the repo's declared check for a build at its tip, in its worktree, and record the run: its commit, that commit's merge-base with the target, the argv, its exit code and duration. The worktree must be clean on the build's branch and the build must have work. Its output goes to `check-<n>.log` in the build's scratch folder; at the check's `timeout_s`, or `--timeout-s`, else 3600 s, its whole process group and every process carrying its tag get SIGINT and 30 s later SIGKILL, and an interrupt does the same. Each run holds a place of the machine's check lock while anything it started runs (see The machine's check lock): one run at a time by default, the runs taking places in the order they asked, a lander's first. A run that must wait takes a ticket in the lock's line (`check.line/` beside `check.lock` in rounds' folder of lock files) and says why, once for each reason: the places held and how many are ahead of it, memory short with the reading and the need, the test-worker budget spent, memory pressure above the core's figure, the free disk short, a run that must run alone, or a run with no `memory_mib`; then which place it got. A waiter that dies loses its place at the next poll, on every system. With `--no-wait` it is refused while no place can be taken now, naming each holder, how many wait and, when memory is short, the reading and the need. The run holding a place names its round, stage, step, repo, output file, the place, its `memory_mib`, `workers` and `alone`, and its command's tag and first process in the place's holder record (`check.holder.json` for the first place), which the doctor's `check lock` row reads; the run's record names the place it held (`check_lock`), the test workers its table declares (`workers`), and, for a run started beside others, the reading and the need it met (`available_mib`, `need_mib`), how many places were held then (`places_held`), the room it kept for the running checks to grow (`reserved_mib`) when `check_lock.reserve_growth` or `check_lock.by_memory` is on, and its estimate (`estimate_mib`) when `check_lock.by_package` gave it its own need. Nothing is recorded when the tip or the worktree changed while it ran. With no round, in a build's worktree, it checks that build; it exits 1 when the check failed. With `--step NAME` it runs the command step `NAME` of the round's flow, a step of your own, the same way, and records the run under that name. In a repo that declares `ci` it checks by CI instead: it pushes the tip to `ci.remote` when set (forced, to the branch `ci.ref` gives, when that is set), runs the local part (recorded under `check.local`) unless it passed at the tip, and reads CI, recording the reading; `--full` runs the full check there. In a project checked in a cloud session (`check_by = "cloud"`) it asks for the check and reads its result instead, `--again` asking afresh and `--wait` waiting for the result, and `--local` runs the build's scoped check here in place of the cloud's (see The check in a cloud session, under The merge queue). In a project that names lanes, a check that may go to one keeps polling every eligible lane it heads while it waits here; `--urgent` keeps it here and `--lane NAME` sends it to that lane (see Lanes). In a project whose check names `precheck`, a run of the repo's check first runs the pre-check's gate, and is refused, with nothing run or recorded, unless it says the tip passed (see The pre-check, under Config). With `--if-due` it runs nothing and records nothing when a run of it is recorded at the tip, of any result, or the build is finished, read before it takes its place in the line and again once it holds a place of the check lock (or a lane it chose has placed it), so a check that ran while it waited is not run again; it prints `not run: ROUND B<n> already checked at TIP (run N, exit E)`, or that the build is finished, and exits with that run's exit code, 0 for a finished build with no run at the tip |
+| `moxi rounds check [ROUND B<n>] [--step NAME \| --full] [--timeout-s N] [--no-wait] [--urgent \| --lane NAME] [--if-due] [--again] [--wait] [--local] [--systems]` | run the repo's declared check for a build at its tip, in its worktree, and record the run: its commit, that commit's merge-base with the target, the argv, its exit code and duration. The worktree must be clean on the build's branch and the build must have work. Its output goes to `check-<n>.log` in the build's scratch folder; at the check's `timeout_s`, or `--timeout-s`, else 3600 s, its whole process group and every process carrying its tag get SIGINT and 30 s later SIGKILL, and an interrupt does the same. Each run holds a place of the machine's check lock while anything it started runs (see The machine's check lock): one run at a time by default, the runs taking places in the order they asked, a lander's first. A run that must wait takes a ticket in the lock's line (`check.line/` beside `check.lock` in rounds' folder of lock files) and says why, once for each reason: the places held and how many are ahead of it, memory short with the reading and the need, the test-worker budget spent, memory pressure above the core's figure, the free disk short, a run that must run alone, or a run with no `memory_mib`; then which place it got. A waiter that dies loses its place at the next poll, on every system. With `--no-wait` it is refused while no place can be taken now, naming each holder, how many wait and, when memory is short, the reading and the need. The run holding a place names its round, stage, step, repo, output file, the place, its `memory_mib`, `workers` and `alone`, and its command's tag and first process in the place's holder record (`check.holder.json` for the first place), which the doctor's `check lock` row reads; the run's record names the place it held (`check_lock`), the test workers its table declares (`workers`), and, for a run started beside others, the reading and the need it met (`available_mib`, `need_mib`), how many places were held then (`places_held`), the room it kept for the running checks to grow (`reserved_mib`) when `check_lock.reserve_growth` or `check_lock.by_memory` is on, and its estimate (`estimate_mib`) when `check_lock.by_package` gave it its own need. Nothing is recorded when the tip or the worktree changed while it ran. With no round, in a build's worktree, it checks that build; it exits 1 when the check failed. With `--step NAME` it runs the command step `NAME` of the round's flow, a step of your own, the same way, and records the run under that name. In a repo that declares `ci` it checks by CI instead: it pushes the tip to `ci.remote` when set (forced, to the branch `ci.ref` gives, when that is set), runs the local part (recorded under `check.local`) unless it passed at the tip, and reads CI, recording the reading; `--full` runs the full check there. In a project checked in a cloud session (`check_by = "cloud"`) it asks for the check and reads its result instead, `--again` asking afresh and `--wait` waiting for the result, and `--local` runs the build's scoped check here in place of the cloud's (see The check in a cloud session, under The merge queue). In a project that names lanes, a check that may go to one keeps polling every eligible lane it heads while it waits here; `--urgent` keeps it here and `--lane NAME` sends it to that lane (see Lanes). In a project whose check names `precheck`, a run of the repo's check first runs the pre-check's gate, and is refused, with nothing run or recorded, unless it says the tip passed (see The pre-check, under Config). With `--if-due` it runs nothing and records nothing when a run of it is recorded at the tip, of any result, or the build is finished, read before it takes its place in the line and again once it holds a place of the check lock (or a lane it chose has placed it), so a check that ran while it waited is not run again; it prints `not run: ROUND B<n> already checked at TIP (run N, exit E)`, or that the build is finished, and exits with that run's exit code, 0 for a finished build with no run at the tip. For a stage that names target systems, a check that finds the tip checked also prints the commands that push the tip to its proof ref and remove it, and `--systems` runs no check: it reads that proof run on each target system and records the read (see Target systems) |
 | `moxi rounds precheck [ROUND B<n>] [--part ID \| --wait]` | in a project whose check table names `precheck_run` and `settings`: run one part of the build's pre-check at its tip, in its worktree, and record the part's result in the round's log as `precheck.ran` (see The pre-check, under Config). It takes no place of the machine's check lock. With no round, in a build's worktree, it runs a part of that build; it exits as the part's command did |
 | `moxi rounds finish [ROUND B<n>] [--again ID]` | finish a build at its branch's tip once every gate of finish holds there: take the repo's finish lock, the ref `refs/rounds/finishing/<into>` or the repo's `lock_ref`; read again the gates a move of the target can change; run the repo's finish actions in order, each recorded under its `id` before the next starts, an action recorded `ok` or `found` at the tip not run again; a merge already on the target (made by hand, by a fast-forward of the target, or by a finish that stopped before recording it) is recorded `found` with where it landed and is not made again, and a hand merge is printed as `found hand merge <commit>:` with what it put on the target; and record the finish when the gates read on the log still hold at the tip it merged, though the branch moved since. The `merge` action merges the tip, by its commit id, into the target with a merge commit, in the checkout that has the target, or in one it adds under `worktree_dir` and removes after. A conflict is aborted and refused with the way through; a failed action is recorded, undoes nothing, and exits 1. A refusal or failure after anything was recorded names each thing done and recorded, and says the build reads merged, not finished, when its merge is on the target. A lock left by a process on this machine that has ended is cleared and recorded; any other holder is named, with the git command that clears it. A `push` pushes the target at the merge's landing, or with no merge before it the build's branch at the tip, both by commit id. A push of the target git refuses still passes when the remote's target already holds the landing, so a rerun does not fail because the target moved on there; nothing is forced, so the remote's target never moves back. To read that, finish fetches the remote's target when the repo lacks its commit, which refreshes the repo's remote-tracking branch for it (`refs/remotes/<remote>/<into>`), as a push that succeeds would; no other ref changes. A `command` runs its argv with no shell in the build's worktree, placeholders filled as for a check, its output yours, with `started` recorded before it runs. A command that started and has no result may have done its work: it is run again, saying so, when its `repeat` is true, or once with `--again ID` after you have looked at what it did; otherwise it is refused with both ways on, that and the operator's `skip-action`. `--again` is refused for any other action. An action the operator skipped for the stage is not run and counts as done. Then it cleans up: after a merge, and only while the branch is still at the tip it finished, it removes the build's worktree and scratch folder and deletes the branch with `git branch -d` (not with `keep_branch`); with no merge it removes only the scratch folder. Each removal obeys the removal rule below, and a folder the rule keeps is named with the check that kept it. Whatever the cleanup leaves is recorded on the round's log, a `finish.kept` event for each thing: the worktree or scratch folder the rule kept, and the branch whenever it stays (`keep_branch`, a kept worktree, a branch git won't delete, no merge, or a branch that moved), each with where it is and why, in the words finish prints; a checkout of the target the merge added and could not remove is recorded in the merge's own record, as its `kept`. The build is finished all the same, and a later sweep or a removal by hand records nothing more. Before anything is written, finish is refused while a process of yours uses the build's scratch folder (its working folder, an open file, an argument or an environment value), naming the process: end it or leave the folder, then finish again. A scratch folder a process came to use after that read is not moved and is left for the sweep, named with the process. Where the processes can't be read, finish says the scratch gate was not run and goes on. Last, it removes from the remote CI's own refs of the build (see `ref` and `full_ref` under Config), each named with what became of it. A finish whose merge is on the target sends the Landed line to the `landed_to` names (see The merge queue). With no round, in a build's worktree, it finishes that build |
 | `moxi rounds merge-target [ROUND B<n>]` | in a repo that names `generated_files`: merge the build's target into its branch, in the build's worktree, rebuilding the generated files the merge left conflicted; a conflict on a source is left under way for you to resolve and stage, then run it again (see Generated files) |
@@ -570,16 +570,92 @@ never change: a later design that gives the stage other systems is refused. The
 commission block then carries one line:
 
 ```text
-target systems: macos: prove the fix on mac-test with moxi remote run; before finish your lead pushes ci-full/fix-paths at your tip
+target systems: macos: prove the fix on mac-test with moxi remote run; before finish your lead pushes your checked tip to ci-full/<B12>-fix-paths, <B12> its merge-base's first 12 hex digits; moxi rounds check prints the commands
 ```
 
 The machine is the first test machine of that system (role `test`, reached by ssh) the
 machines record holds when the block is printed; with machines not installed, or no such
-machine, the line leaves `on <machine>` out. The ref is the repo's `ci.full_ref` with
-`{branch}` filled in (here `full_ref = "ci-full/{branch}"`); a repo whose `ci` names no
-`full_ref`, or that declares no `ci`, gets the line without its push clause. rounds
-never pushes that ref; a build's end and the sweep remove it as they remove any
-`full_ref` ref.
+machine, the line leaves `on <machine>` out. The ref is the build's proof ref: the
+repo's `ci.full_ref` prefix (here `full_ref = "ci-full/{branch}"`), then `<B12>-` and
+the branch, `<B12>` the first 12 hex digits of the merge-base of the tip and the target.
+A push there runs the full run's workflow on Linux, Windows and macOS, its pick made
+from that commit: the packages the change reaches and their dependents. A push to the
+plain `ci-full/<branch>` runs every job. A repo whose `ci` names no `full_ref` gets the
+line without its push clause.
+
+Such a stage is refused at `commission` (a design's stage and `--system` alike) and at
+the design's `fold` unless its repo can be read for its systems: it declares a `ci`
+table, that table's `systems` names each target system (see `ci` under Config), and
+`gh` is on PATH. Each refusal names its fix: the table and keys to add, or install gh
+and log in. So no build waits on a read that can't be made.
+
+**The push line.** Once `moxi rounds check` finds the tip checked (a run here, scoped or
+full, passed there; a check by CI read green; or a cloud result read green; or, with
+`--if-due`, a passing run is recorded there), for a stage that names systems it prints
+after its usual output the commands for the tip's proof ref, the merge-base the check
+recorded filling `<B12>`:
+
+```text
+proof run: B1 targets macos; push its tip to ci-full/4f2a9c01d3e7-fix-paths for CI's run on every system (rounds pushes nothing; run these yourself):
+  push: git push origin 9b1d...:refs/heads/ci-full/4f2a9c01d3e7-fix-paths
+  then: moxi rounds check proj-a/a-round B1 --systems reads that run
+  remove it once read: git push origin --delete refs/heads/ci-full/4f2a9c01d3e7-fix-paths
+  an agent's push of the ref needs whatever push word the repo's push guard asks for; Moxi's publishing guard reads it from MOXI_PUBLISHING_PUSH_WORD, set to the pointer where the push was approved
+```
+
+A red, pending or absent check prints none of it, and a stage with no systems prints
+nothing new. rounds pushes and removes no `ci-full` ref: the lead runs the commands. Each
+fix gets its own proof run at its own tip.
+
+**The read.** `moxi rounds check ROUND B<n> --systems` reads the proof run at the
+build's tip and records it as `systems.read`. It runs no check, takes no place of the
+check lock, runs no pre-check gate and pushes nothing, and is refused for a stage with
+no systems and with `--step`, `--full`, `--again`, `--wait`, `--local`, `--lane` or
+`--urgent`. It needs what any check of the build needs (an open build with work, its
+worktree here and clean). It runs gh's own commands in the build's worktree, each with
+the `--repo` the setting's `status`, `ids` or `jobs` command gives, bounded by
+`ci.status_timeout_s`. The workflow is the full run's (the first of `ci.workflows` not
+marked `reads_candidates`), its id read by `ids`. The proof run is the newest of that
+workflow's runs `gh run list --commit <tip>` lists whose `headSha` is the tip and whose
+`headBranch` starts with `full_ref`'s prefix: a newer run of the same commit pushed under
+another ref (`ci/<branch>`, the branch itself) is not it. With none, each system reads
+`absent`, and the push commands are printed. A system's jobs are those of the run whose
+names its `ci.systems` entries match, and it reads `pending` while the run or one of
+them has not completed; `skipped` once the run has completed with none of them run
+(every one skipped, or none matching): the run didn't test that system; `cancelled` when
+one was cancelled; `green` when every one that ran passed; else `red`. A skipped job
+beside jobs of the same system that ran is the pick leaving out what the change doesn't
+reach, and is passed over. For a red system, only that system's failed jobs are read:
+the tests their `gh run view <run> --log-failed` log names as `FAILED`, or the job alone
+where it names none. The target's reference run is the newest completed run of the same
+workflow that `gh run list --branch <ci.systems_reference>` lists, read by its branch,
+never by commit; its failures on the same system's jobs excuse the build's: a test the
+reference failed there is excused, and a job that failed naming no test is excused only
+by the same job failing with no test named in the reference. A reference with no job of
+that system run, or with one cancelled, and no reference run at all, excuse nothing.
+Each system prints its reading, its own failures' ids and the excused ones; the verb
+exits 0 when every system is met (`green`, or `red` with every failure excused) and 1
+otherwise, pending included. A gh read that fails records nothing and is refused,
+naming the command.
+
+**The gate.** For a stage that names systems, the check step, and so join's or finish's
+gate 3, also needs the newest `systems.read` of the build at the tip to cover every
+target system, each met, however the check was met (a run here, the candidate's records,
+a check by CI or a cloud result) and whatever the project's `check_by` is: Linux's check
+stays as it is, and this read is added to it. A read at an older tip does not count. Until it is met the
+check row of `next` and the gate name each system's problem: no read at the tip, or
+`absent` (with the push command), `pending`, `cancelled`, `skipped` (the run didn't test
+the system the stage fixes; push the plain `ci-full/<branch>`, which runs every job) or
+the build's own failures by id; the fix they name is `moxi rounds check ROUND B<n>
+--systems`. A repo whose `ci.systems` no longer names a target system holds too, and the
+fix names the config. A finished build is left as it is.
+
+**What removes the proof ref.** Where `full_ref` is set, a build's end removes the name
+`full_ref` gives its branch (`ci-full/<branch>`) and every ref its records name, but the
+proof ref is neither: its `<B12>-` makes it another name, and no record names it as
+pushed, since rounds does not push it. The keep rule does not keep it for an open build
+either. The printed delete command removes it, and `moxi rounds drop --leftovers --refs`
+lists one that is left, since it is under `full_ref`'s prefix.
 
 **The self-start.** With `defaults.start_when_ready` on (off as shipped; a project's own
 table may set it), rounds commissions every stage by itself once every stage in its
@@ -2394,6 +2470,26 @@ ci = { workflows = [{ path = ".github/workflows/ci.yml", jobs = ["linux", "web"]
        remote = "origin", ref = "ci/{branch}", full_ref = "ci-full/{branch}",
        local = { command = "./scripts/check-local", timeout_s = 900 } }
 ```
+
+A project whose stages may target macOS or Windows (see Target systems) also names, for
+each system, the jobs of the full run's workflow that test it, and the branch whose
+newest completed run of that workflow is the target's reference run:
+
+```toml
+[projects.alpha.ci]
+systems_reference = "main"
+
+[projects.alpha.ci.systems]
+macos = ["other (macos-latest, *)", "rounds-macos (*)", "every-os (macos-latest, *)"]
+windows = ["other (windows-latest, *)", "rounds-windows (*)", "secrets-windows"]
+```
+
+`systems` takes a key for each system of `macos` and `windows`, each a non-empty list of
+job names, or patterns with `*` for any text read as `matrix` patterns are, each given
+once. `systems_reference` is a branch name git takes. Each needs the other, and
+`systems` needs `full_ref`, whose prefix the read finds a proof run by: the config check
+refuses either alone, `systems` with no `full_ref`, another key under `systems`, and a
+value that is not such a list.
 
 `workflows` names each workflow by its file's path in the repo, read whole, or as a
 table of the `path` and the `jobs` of its run that are read, by the names the run gives

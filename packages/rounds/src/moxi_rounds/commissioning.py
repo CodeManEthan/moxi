@@ -33,6 +33,10 @@ having made nothing, while any of these does not hold:
 - each entry of the repo's `private_files` is a file at the project's root, is not held
   by the tree of the commit the worktree checks out (the base, else the branch's tip),
   and is read as ignored by git at the root (`private_files.unmet`).
+- a stage that names `systems` (a design's, or one declared with them here) has a
+  repo that can be read for them: it declares a `ci` table whose `systems` names each
+  target system, and `gh` is on PATH (`system_check.unreadable`); each refusal names
+  the table and keys to add, or gh to install and log in to.
 
 Then it makes, in this order: the **build id** (16 random hex digits); the branch, cut
 from the base, and its worktree, in one git call, at `<worktree_dir>/<repo>/<branch>`;
@@ -502,6 +506,11 @@ def _look(view, *, name: str, round_dir: Path, stage_id: str | None,
             found.unmet.append(moved)
     found.unmet += _git(found, view, name=name, stage=stage, existing=existing,
                         settings=settings, again=again, env=env)
+    if stage.systems and found.repo is not None:
+        from . import system_check
+
+        found.unmet += [Unmet(reason, fix) for reason, fix in system_check.unreadable(
+            settings, found.repo, stage.systems)]
     return found
 
 

@@ -22,7 +22,11 @@ other, of a ref someone else pushes for a build's branch (`check` never pushes i
 which removal and the sweep read beside `ref`'s; and the three commands that read CI,
 `status` (a commit's runs), `ids` (each workflow file's id) and an optional configured
 `jobs` (one run's jobs), each bounded by `status_timeout_s`. With no `jobs` command,
-the built-in read asks GitHub for pages of at most 50 jobs and joins every page.
+the built-in read asks GitHub for pages of at most 50 jobs and joins every page. For a
+stage that names target systems, `systems` gives, for each system of
+`settings.SYSTEMS`, the names and `matrix`-style patterns of the full run's jobs that
+test it, and `systems_reference` the branch whose newest completed full run is the
+target's reference for them (`Declared.systems`, read by `system_check`).
 
 **The read** (`read`). The commands run with no shell in the build's worktree, stdin
 closed, with the caller's environment less every `GIT_` variable, and only their
@@ -208,8 +212,11 @@ class Declared:
     `jobs` command (None for the built-in paged read),
     `status_timeout_s`, the words of the `reach` command with `{base}` still unfilled
     (None when the project declares none), `reach_timeout_s` (None then too), the
-    focused red-batch `retest` (None when absent), and the `build_workflows` a queue
-    project's check by CI reads (empty when it names none)."""
+    focused red-batch `retest` (None when absent), the `build_workflows` a queue
+    project's check by CI reads (empty when it names none), `systems`, each target
+    system with the job names and patterns of the full run that test it (empty when it
+    names none), and `systems_reference`, the branch of the target's reference run for
+    them (None when it names none)."""
 
     workflows: tuple[Workflow, ...]
     local: tuple[str, ...] | None
@@ -228,6 +235,13 @@ class Declared:
     reach_timeout_s: float | None = None
     retest: Retest | None = None
     build_workflows: tuple[Workflow, ...] = ()
+    systems: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    systems_reference: str | None = None
+
+    def system_jobs(self, system: str) -> tuple[str, ...] | None:
+        """The job names and patterns `systems` gives `system`, or None where it gives
+        none."""
+        return next((jobs for name, jobs in self.systems if name == system), None)
 
     @property
     def templates(self) -> tuple[str, ...]:
@@ -291,7 +305,10 @@ def declared(settings, repo: str) -> Declared | None:
         reach=reach,
         reach_timeout_s=reach_timeout_s,
         retest=retest,
-        build_workflows=tuple(_workflow(one) for one in found.get("build_workflows") or ()))
+        build_workflows=tuple(_workflow(one) for one in found.get("build_workflows") or ()),
+        systems=tuple((str(system), tuple(str(one) for one in jobs))
+                      for system, jobs in (found.get("systems") or {}).items()),
+        systems_reference=found.get("systems_reference"))
 
 
 def _retest_of(found: Mapping) -> Retest | None:
@@ -445,6 +462,17 @@ def ref_problem(template: str) -> str | None:
                    for part in prefix[:-1].split("/"))):
         return (f"has the prefix {prefix!r}, which git takes as no start of a branch "
                 "name, or which holds another placeholder")
+    return None
+
+
+def branch_problem(name: str) -> str | None:
+    """Why `name` is not a branch name git takes, read by git's rules for one; None
+    when it is."""
+    if (not name or name.startswith(("/", "-")) or name.endswith(("/", ".", ".lock"))
+            or name == "@" or _NOT_IN_REF.search(name)
+            or any(not part or part.startswith(".") or part.endswith(".lock")
+                   for part in name.split("/"))):
+        return f"is {name!r}, which git takes as no branch name"
     return None
 
 
@@ -994,6 +1022,7 @@ __all__ = [
     "STATUS",
     "STATUS_TIMEOUT_S",
     "Workflow",
+    "branch_problem",
     "build_why_not",
     "candidate_why_not",
     "declared",

@@ -1726,6 +1726,8 @@ _CI_KEYS = (
     "retest",
     "status",
     "status_timeout_s",
+    "systems",
+    "systems_reference",
     "workflows",
 )
 #: The keys of `ci.reach`.
@@ -1746,7 +1748,8 @@ _WORKFLOW_KEYS = ("path", "jobs", "matrix", "pick", "reads_candidates", "stands_
 def _check_ci(file, where, value) -> None:
     """CI in place of the full check: the workflow files, each read whole or by the jobs
     it names, the local part, where the tip is pushed, the second template of CI's own
-    refs, and the commands that read a commit's runs and a run's jobs."""
+    refs, the commands that read a commit's runs and a run's jobs, and the full run's
+    jobs of each target system with the branch of the target's reference run."""
     if not isinstance(value, dict):
         raise ConfigError(file, where, f"is {flows.kind_of(value)}, not a table",
                           'write it as { workflows = [".github/workflows/ci.yml"], '
@@ -1793,6 +1796,7 @@ def _check_ci(file, where, value) -> None:
     if "full_ref" in value:
         _check_full_ref(file, f"{where}.full_ref", value["full_ref"], value.get("ref"),
                         where=where)
+    _check_systems_keys(file, where, value)
     for key in ("status", "ids", "jobs"):
         if key in value:
             flows.check_argv(file, f"{where}.{key}", value[key])
@@ -1801,6 +1805,58 @@ def _check_ci(file, where, value) -> None:
         _check_reach(file, f"{where}.reach", value["reach"], ignore=True)
     if "retest" in value:
         _check_retest(file, f"{where}.retest", value["retest"])
+
+
+def _check_systems_keys(file, where, value: dict) -> None:
+    """`ci.systems` and `ci.systems_reference`: each set only with the other, and
+    `systems` only beside `full_ref`, whose prefix the read finds a proof run by."""
+    from . import ci
+
+    if "systems" in value:
+        _check_systems(file, f"{where}.systems", value["systems"])
+        for key, example in (("full_ref", 'full_ref = "ci-full/{branch}"'),
+                             ("systems_reference", 'systems_reference = "main"')):
+            if key not in value:
+                raise ConfigError(file, f"{where}.systems", f"is set with no {key} beside it",
+                                  f"set {where}.{key} too: {example}")
+    if "systems_reference" in value:
+        reference = value["systems_reference"]
+        _check_string(file, f"{where}.systems_reference", reference, "a branch's name")
+        why = ci.branch_problem(reference)
+        if why is not None:
+            raise ConfigError(file, f"{where}.systems_reference", why,
+                              'give the branch whose full run is the target\'s reference: '
+                              'systems_reference = "main"')
+        if "systems" not in value:
+            raise ConfigError(file, f"{where}.systems_reference",
+                              "is set with no systems beside it",
+                              f"set {where}.systems too, the full run's jobs of each "
+                              'system: systems = { macos = ["test (macos-latest)"] }, or '
+                              "remove systems_reference")
+
+
+def _check_systems(file, where, value) -> None:
+    """`ci.systems`: for each system of `SYSTEMS`, a non-empty list of the full run's
+    job names or patterns that test it, each given once."""
+    example = 'systems = { macos = ["test (macos-latest)"], windows = ["test (windows-*)"] }'
+    if not isinstance(value, dict):
+        raise ConfigError(file, where, f"is {flows.kind_of(value)}, not a table",
+                          f"write it as {example}")
+    for system, jobs in value.items():
+        if system not in SYSTEMS:
+            raise ConfigError(file, f"{where}.{system}", "is not a system a stage may target",
+                              f"use {' or '.join(SYSTEMS)}")
+        if (not isinstance(jobs, list) or not jobs
+                or not all(isinstance(one, str) and one for one in jobs)):
+            raise ConfigError(file, f"{where}.{system}",
+                              "is not a non-empty list of non-empty strings",
+                              "name each job of the full run that tests the system, by "
+                              "its name or a pattern with * for any text: "
+                              f'{system} = ["test ({system}-latest)"]')
+        twice = next((one for index, one in enumerate(jobs) if one in jobs[:index]), None)
+        if twice is not None:
+            raise ConfigError(file, f"{where}.{system}", f"gives {twice!r} twice",
+                              "give each job name or pattern once")
 
 
 def _check_retest(file, where, value) -> None:

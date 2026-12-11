@@ -4,9 +4,10 @@ lead is told beside it, and what `next` says changed for a build since its block
 from __future__ import annotations
 
 import pytest
+from test_system_check import fake  # noqa: F401 -- a fixture
 
 from moxi_rounds import (asking, commission_block, freezing, log, next_step, opening,
-                         ruling, state, tracing)
+                         ruling, settings, state, tracing)
 from moxi_rounds.cli import main
 from moxi_rounds.errors import NoLog
 
@@ -131,9 +132,13 @@ CI = """\
     """
 
 
+SYSTEMS = (', full_ref = "full/{branch}", systems_reference = "main", '
+           'systems = { windows = ["test (windows-latest)"] }')
+
+
 def test_a_stage_with_target_systems_gets_their_line_after_who_finishes(
-        round_dir, machines_record, write_config, capsys):
-    write_config(CI.format(more=', full_ref = "full/{branch}"'))
+        round_dir, machines_record, write_config, fake, capsys):  # noqa: F811 -- a fixture
+    write_config(CI.format(more=SYSTEMS))
     machines_record.add("win-box", os="windows", roles=["test"], shell="powershell")
     with_systems(round_dir)
 
@@ -141,20 +146,23 @@ def test_a_stage_with_target_systems_gets_their_line_after_who_finishes(
 
     at = said.index("        You do not record a verdict or mark a finding.")
     assert said[at + 1] == ("target systems: windows: prove the fix on win-box with moxi "
-                            "remote run; before finish your lead pushes full/work at "
-                            "your tip")
+                            "remote run; before finish your lead pushes your checked tip "
+                            "to full/<B12>-work, <B12> its merge-base's first 12 hex "
+                            "digits; moxi rounds check prints the commands")
     assert said[at + 2] == "reads: nothing named"
 
 
 def test_the_target_systems_line_has_no_push_where_the_repo_names_no_full_ref(
-        round_dir, machines_record, write_config, capsys):
-    write_config(CI.format(more=""))
+        round_dir, machines_record, write_config, fake, capsys):  # noqa: F811 -- a fixture
+    write_config(CI.format(more=SYSTEMS))
     machines_record.add("win-box", os="windows", roles=["test"], shell="powershell")
     with_systems(round_dir)
+    commission(capsys)
+    write_config(CI.format(more=""))
+    [stage] = [one for one in state.fold(log.read(log.round_log(round_dir))).stages
+               if one.id == "B1"]
 
-    said = commission(capsys).splitlines()
-
-    assert [line for line in said if line.startswith("target systems:")] == [
+    assert commission_block._systems_line(stage, settings.load(), "proj-a", "work") == [
         "target systems: windows: prove the fix on win-box with moxi remote run"]
 
 
