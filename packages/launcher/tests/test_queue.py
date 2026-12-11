@@ -207,13 +207,6 @@ def test_an_id_held_by_a_job_not_yet_ended_is_refused(brief, capsys):
     assert added(capsys, "--brief-file", str(brief), "--id", "one")["job_id"] == "one"
 
 
-def test_a_person_only_harness_is_refused(brief, capsys, monkeypatch):
-    monkeypatch.setattr(rotation, "launched_by",
-                        lambda harness: "person" if harness == "codex" else "anyone")
-    refused(capsys, "add", "--brief-file", str(brief), "--harness", "codex",
-            code="person-only")
-
-
 def test_an_antigravity_job_in_a_slot_is_queued(brief, capsys):
     rotation.save("antigravity", {"harness": "antigravity"})
     job = added(capsys, "--brief-file", str(brief), "--harness", "antigravity",
@@ -466,14 +459,6 @@ def test_a_job_names_its_harnesses_in_the_order_it_prefers_them(brief, capsys):
 def test_a_bad_harness_list_is_refused(brief, capsys, harness):
     refused(capsys, "add", "--brief-file", str(brief), "--harness", harness,
             code="bad-value", exit_code=codes.USAGE)
-
-
-def test_a_list_naming_a_person_only_harness_is_refused(brief, capsys, monkeypatch):
-    monkeypatch.setattr(rotation, "launched_by",
-                        lambda harness: "person" if harness == "codex" else "anyone")
-    err = refused(capsys, "add", "--brief-file", str(brief), "--harness", "claude,codex",
-                  code="person-only")
-    assert "codex" in err
 
 
 def test_a_model_or_a_preset_takes_one_harness(brief, capsys):

@@ -1,6 +1,4 @@
-"""Every launcher path the person-only fence holds accepts Antigravity, whose catalog
-marks no harness for the person alone: agents, presets, replays and the page start it as
-they start any other harness."""
+"""Agents, presets, replays and the page start Antigravity as they start any harness."""
 
 from __future__ import annotations
 
@@ -11,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from moxi import terminal
 
-from moxi_launcher import api, catalog, fence, job, pagehandlers, presets, store, targets
+from moxi_launcher import api, catalog, job, pagehandlers, presets, store, targets
 from moxi_launcher.api import LaunchRequest, ReplayRequest
 from moxi_launcher.presets import Preset, Request
 
@@ -83,11 +81,9 @@ def started(result, seen, agy: Path) -> bool:
             and kind == "exec" and command == str(agy) and started_argv == ("agy",))
 
 
-def test_no_shipped_catalog_is_person_only():
+def test_no_shipped_catalog_has_a_person_only_field():
     for harness in catalog.HARNESSES:
-        assert catalog.load(harness).launched_by == "anyone"
-        assert not fence.person_only(harness)
-        assert fence.refuse_person_only(harness) is None
+        assert not hasattr(catalog.load(harness), "launched_by")
 
 
 def test_a_preset_naming_the_harness_passes_check_and_saves():
@@ -160,10 +156,13 @@ def test_a_replay_starts_again(work, agy, no_exec, monkeypatch):
     {"target": "slot"},
     {"target": "terminal", "model": "gemini-3-pro"},
 ])
-def test_the_page_preview_refuses_nothing_as_person_only(work, typed):
+def test_the_page_preview_accepts_the_launch_shape(work, typed, agy, monkeypatch):
+    monkeypatch.setattr(pagehandlers, "_available", lambda: lambda _: True)
+    monkeypatch.setattr(targets.slots, "api", lambda: SimpleNamespace(
+        supported=lambda: SimpleNamespace(ok=True, why=None)))
     body = {"values": {"harness": "antigravity", "cwd": str(work), **typed}}
     said = pagehandlers.previewed(body)
-    assert "person-only" not in [item["code"] for item in said["refused"] or ()]
+    assert said["refused"] == []
 
 
 @pytest.mark.parametrize("part", ["seat", "filled"])
@@ -171,6 +170,7 @@ def test_the_page_launch_handler_starts_a_job_for_a_preset_or_filled_row(
         work, part, monkeypatch):
     jobs = []
     monkeypatch.setattr(pagehandlers, "_start_job", jobs.append)
+    monkeypatch.setattr(pagehandlers, "_available", lambda: lambda _: True)
     write('[seat.pilot]\nharness = "antigravity"\n')
     body = {"values": {"harness": "antigravity", "target": "slot", "slot": "3",
                        "cwd": str(work)}}
@@ -186,7 +186,9 @@ def test_the_page_launch_handler_starts_a_job_for_a_preset_or_filled_row(
 
 def test_the_page_form_offers_every_row_and_takes_a_preset():
     names = {item["name"] for item in pagehandlers.fields("antigravity", lambda _: True)}
-    assert names > fence.PAGE_ROWS | {row.name for row in catalog.load("antigravity")}
+    expected = {row.name for row in (*catalog.launcher(), *catalog.load("antigravity"))
+                if row.settable}
+    assert names == expected
     said = pagehandlers.form(harness="antigravity")
     assert said["refused"] is None
     write('[seat.pilot]\nharness = "antigravity"\n')
@@ -194,22 +196,13 @@ def test_the_page_form_offers_every_row_and_takes_a_preset():
     assert preset["refused"] is None
 
 
-def test_a_request_file_with_or_without_the_page_mark_is_read(work):
-    data = {"typed": {"harness": "antigravity", "target": "slot", "cwd": str(work)},
-            "extra": [], "left_out": [], "filled": []}
-    assert job.launch_request("r1", data).typed["harness"] == "antigravity"
-    assert job.launch_request("r1", {**data, "via": "page"}).typed["harness"] == \
-        "antigravity"
-
-
 def test_a_page_job_under_an_agent_starts(work, agy, no_exec, an_agent, monkeypatch):
     monkeypatch.setattr(targets, "WINDOWS", False)
     page_request = job.launch_request("r1", {
-        "via": "page", "typed": {"harness": "antigravity", "target": "terminal",
-                                    "cwd": str(work)},
+        "typed": {"harness": "antigravity", "target": "terminal", "cwd": str(work)},
         "extra": [], "left_out": [], "filled": [],
     })
-    result = api.launch(page_request, page=True)
+    result = api.launch(page_request)
     assert started(result, no_exec, agy)
 
 
@@ -232,24 +225,24 @@ def test_the_page_path_starts_with_no_person_at_the_keyboard(
     monkeypatch.setattr(targets, "WINDOWS", windows)
     monkeypatch.setattr(terminal, "keyboard", lambda: False)
     monkeypatch.setattr(terminal, "agent", lambda: None)
-    result = api.launch(request(work), page=True)
+    result = api.launch(request(work))
     assert result.state == "started" and result.argv == ("agy",)
     assert no_exec[0][0] == ("child" if windows else "exec")
     assert no_exec[0][2] == ((str(agy),) if windows else ("agy",))
 
 
-def test_the_job_passes_the_page_mark_to_the_launch(work, monkeypatch):
+def test_the_job_launches_the_page_request(work, monkeypatch):
     path = job.write_request("r1", {
-        "act": "launch", "request_id": "r1", "via": "page",
+        "act": "launch", "request_id": "r1",
         "typed": {"harness": "antigravity", "target": "slot", "cwd": str(work)},
         "extra": [], "left_out": [], "filled": [],
     })
     monkeypatch.setattr(job, "placed", lambda request: SimpleNamespace(target="slot"))
     seen = []
 
-    def launch(request, *, page=False):
-        seen.append(page)
+    def launch(request):
+        seen.append(request.typed["harness"])
         return SimpleNamespace(state="started")
 
     assert job.run_request("r1", launch=launch) == "started"
-    assert seen == [True] and not path.exists()
+    assert seen == ["antigravity"] and not path.exists()
