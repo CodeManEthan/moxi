@@ -16,8 +16,12 @@ Allowed:
   absent or a whole number of at least 0;
 * `apply_patch` (Codex's file tool) whose patch text, in `command`, adds or updates only
   `.md` files under one of `handoff_roots`, and deletes and moves nothing;
-* `Bash` running one of git's wrap-up forms (status, diff, add, commit and a few reads,
-  `GIT_FORMS`), as `git [-C <dir>] <form>` or `cd <dir> && git <form>`;
+* `Bash` running one of git's wrap-up forms as `git [-C <dir>] <form>` or
+  `cd <dir> && git <form>`: the fixed status, diff and read forms in `GIT_FORMS`;
+  `add -A`, `add -u` or `add [--] <path>...`; and a non-rewriting `commit` with
+  `-a`/`--all`, `-i`/`--include` or `-o`/`--only`, at least one `-m`/`--message`,
+  and an optional `-- <path>...` tail. `--amend` and every other commit option are
+  refused;
 * `Bash` running a command whose words are, whole, one of `commands`, the word lists
   the user adds (`ceiling.allow_commands`, `stop.allow_commands`), bare or after
   `cd <dir> &&`. A listed word
@@ -54,14 +58,16 @@ as Codex resolves them for its `apply_patch` tool, which has no `workdir`. Where
 reading and Codex's own parser differ, this one refuses or Codex's fails, so every file
 Codex would touch is one judged here.
 
-**The path rule.** Every path accepted (a hand-off file, a `<dir>`, an `add --` path) lies
-inside its root both as the shell or git reads it (as typed, joined to its base, with
-`..` taken off lexically) and fully resolved (the real path of the path as typed and of
-that lexical form). If any reading falls outside, the call is refused. `cd` and git's
-pathspecs read `..` lexically, while `git -C` and the file tools follow links, so a path
-must pass both readings. On Windows a `<dir>`, an `add --` path or a `<handoff>` word's
-path in Git Bash's drive form (`/c/Users/...`) is read as the drive path it names
-(`C:/Users/...`), as Git Bash and the programs it starts read it; a backslash outside quotes is still refused by the lexer.
+**The path rule.** Every path accepted (a hand-off file, a `<dir>`, an `add` path or a
+commit path) joins its base as typed and with `..` removed lexically. The real path of
+both readings must lie under the real path of one root. Thus a root and a path may use
+different aliases for the same place, while a link that lands outside still refuses the
+call. `cd` and git's pathspecs read `..` lexically, while `git -C` and the file tools
+follow links, so both readings are required. On Windows comparison ignores case and a
+leading extended-length prefix (`\\?\` or `\\?\UNC\`), and a `<dir>`, git path or
+`<handoff>` path in Git Bash's drive form (`/c/Users/...`) is read as the drive path it
+names (`C:/Users/...`). A backslash outside quotes is still refused by the lexer, whose
+reason says to quote the path or write it with `/`.
 
 **The lexer.** The shell text is read by turns' shell reader (`read_shell`), and `lex`
 refuses every control operator but the one `&&` after `cd <dir>`, every redirection, `$`
@@ -502,9 +508,6 @@ def _git_path(path: str, repo: str, *, act: str) -> None:
 
 def _git_commit(args: list[str], repo: str) -> None:
     """Take the non-rewriting commit flags, at least one message and an optional path tail."""
-    if "--amend" in args:
-        raise Refused("git commit --amend rewrites a commit the queue already holds; "
-                      "make a new commit")
     messages = 0
     k = 0
     while k < len(args):
@@ -520,6 +523,9 @@ def _git_commit(args: list[str], repo: str) -> None:
         if word in ("-a", "--all", "-i", "--include", "-o", "--only"):
             k += 1
             continue
+        if word == "--amend":
+            raise Refused("git commit --amend rewrites a commit the queue already holds; "
+                          "make a new commit")
         if word in ("-m", "--message", "-am"):
             if k + 1 >= len(args):
                 break

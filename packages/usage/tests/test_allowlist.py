@@ -489,7 +489,7 @@ def table(p):
                  patch(add(notes + "/uplink/new.md", "x")), want=False)
     expect_patch("a link out of the root, then .. (lexically inside; inside on Windows)",
                  patch(add(notes + "/uplink/../outside.md", "x")), want=DOTS_BEFORE_LINKS)
-    expect_patch("a link from outside into the root", patch(add(e + "/notelink/r.md", "x")), want=False)
+    expect_patch("a link from outside into the root", patch(add(e + "/notelink/r.md", "x")), want=True)
     expect_patch("a .md name leading to source", patch(update(notes + "/src.md", *change)), want=False)
     expect_patch("a sibling with the root as name prefix", patch(add(notes + "2/r.md", "x")), want=False)
     for label, text, why in [
@@ -557,7 +557,9 @@ def table(p):
     check("work_roots None refuses the worktree", ask("Bash", {"command": "git -C %s status --short" % repo}, current_dir, None, notes)[0], want_ok=False)
     check("relative work root ignored", ask("Bash", {"command": "git -C %s status --short" % repo}, current_dir, ["home/tmp"], notes)[0], want_ok=False)
     ok, reason = bash("git -C %s push" % repo)
-    check("the refusal names the rule", (ok, "push" in reason), (False, True), reason)
+    check("the refusal names the rule",
+          (ok, "add [--] <path>" in reason and "commit [-a] -m <text>" in reason),
+          (False, True), reason)
     check("the allow is (True, \"\")", bash("git -C %s status --short" % repo), (True, ""))
     return results
 
