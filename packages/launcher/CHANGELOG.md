@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A queued Antigravity slot run held at agy's file-access card is told to its notify
+  name and the chains behind it once per showing, and `queue list` marks it held. The
+  waiter presses nothing and ends nothing.
 - Antigravity slot launches trust their own folder for that session through one inline
   `--settings` object. A person's `settings` row and `trustedWorkspaces` entries are
   preserved, and neither that file nor agy's saved settings is changed. A settings value

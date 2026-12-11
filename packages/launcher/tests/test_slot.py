@@ -1387,7 +1387,7 @@ def test_a_slot_one_process_started_in_reads_taken_in_another(rig, tmp_path):
 #: Every name the launcher reads from slots' API module.
 USED = ("supported", "list_slots", "show", "create", "start", "read_screen", "answer_screen",
         "SlotsError", "Refused", "TryAgain", "TmuxError", "RegistryError", "UsageError",
-        "AGY_TRUST_DIR", "CLAUDE_TRUST_DIR", "CLAUDE_DEV_CHANNELS", "CLAUDE_BYPASS_WARNING",
+        "AGY_FILE_ACCESS", "AGY_TRUST_DIR", "CLAUDE_TRUST_DIR", "CLAUDE_DEV_CHANNELS", "CLAUDE_BYPASS_WARNING",
         "CLAUDE_THEME_PICKER", "CLAUDE_WELCOME", "CLAUDE_CHROME_DIALOG")
 #: The shapes the launcher reads, as the fake gives them.
 SHAPES = ("Support", "Hold", "RunEnd", "Last", "Slot", "Listing", "Placed", "Screen", "Seen",

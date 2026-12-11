@@ -1973,7 +1973,9 @@ seconds. With `--keep-open` it stays open until someone ends it (the person or t
 in it, `moxi launcher exit-session`, or `queue remove --end`), and so does a slot run
 turns can't reach. Its wall-clock bound ends it either way, and a kept-open run that wrote
 `state: done` settles `done` there. While it runs, its job holds its folder and a job
-`--after` it waits.
+`--after` it waits. A queued slot run whose harness draws a held screen mid-run (agy's
+file-access card) is marked held in `queue list` and told to its notify name once per
+showing; its waiter presses nothing and ends nothing.
 
 Every queued run gets its own hand-off destination under the launcher's state directory,
 `queue/<job>/<run>.md`, and reads only what that run wrote there: the tick clears the

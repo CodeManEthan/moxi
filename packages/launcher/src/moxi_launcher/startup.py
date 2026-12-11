@@ -117,6 +117,12 @@ SCREENS = {
                (None, "CLAUDE_CHROME_DIALOG")),
 }
 
+#: The screens a harness can draw mid-run that only a person may answer, by harness,
+#: by the name slots declares the screen under.
+HELD = {
+    "antigravity": ("AGY_FILE_ACCESS",),
+}
+
 #: The hint of Claude Code's two first-run screens.
 FIRST_RUN_HINT = ("Claude Code's first-run setup is not done for this config folder: run "
                   "`claude` once in a terminal with the same `CLAUDE_CONFIG_DIR` and "
@@ -205,6 +211,18 @@ def listed(harness: str, api: Any, current: Mapping[str, Any] | None = None
             raise
         found.append(Listed(name, screen, key,
                             answer=key is not None and _setting(current, key)))
+    return found
+
+
+def held(harness: str, api: Any) -> list[Any]:
+    """The held screens of `harness`, as slots' API module declares each, by name.
+    Skips a name an older slots does not declare."""
+    found = []
+    for name in HELD.get(harness, ()):
+        try:
+            found.append(getattr(api, name))
+        except AttributeError:
+            continue
     return found
 
 
@@ -381,7 +399,7 @@ def _setting(current: Mapping[str, Any] | None, key: str) -> bool:
     return bool(current[key])
 
 
-__all__ = ["ANSWER_WAIT_S", "EVENT", "EXITED", "FIRST_RUN_HINT", "GO_ON", "HINTS", "INTERVAL_S",
+__all__ = ["ANSWER_WAIT_S", "EVENT", "EXITED", "FIRST_RUN_HINT", "GO_ON", "HELD", "HINTS", "INTERVAL_S",
            "Listed", "MIN_ANSWER_S", "MISMATCH", "NOT_ANSWERED", "NOT_SETTLED", "PANE_ENDED",
-           "SCREENS", "SCREEN_MISMATCH", "SCREEN_NOT_ANSWERED", "Watched", "held_words",
+           "SCREENS", "SCREEN_MISMATCH", "SCREEN_NOT_ANSWERED", "Watched", "held", "held_words",
            "listed", "watch"]

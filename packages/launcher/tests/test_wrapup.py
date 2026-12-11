@@ -502,6 +502,138 @@ def test_what_a_watch_does_is_a_line_in_its_waiter_s_output(tmp_path):
     assert "a person is typing" in line
 
 
+# -- held screens --------------------------------------------------------------------------
+
+
+class HeldApi:
+    class SlotsError(Exception):
+        pass
+
+    def __init__(self, *, error=False):
+        self.screen_obj = SimpleNamespace(name="AGY_FILE_ACCESS")
+        self.AGY_FILE_ACCESS = self.screen_obj
+        self.showing = True
+        self.error = error
+        self.reads = []
+        self.keys = []
+
+    def read_screen(self, slot, screens):
+        self.reads.append((slot, list(screens)))
+        if self.error:
+            raise self.SlotsError("slots is down")
+        return SimpleNamespace(
+            screen=self.screen_obj if self.showing else None,
+            full=self.showing, why="", rows=(), dead=False)
+
+    def answer_screen(self, slot, screen, wait_s=5):
+        self.keys.append(screen)
+        raise AssertionError("no key may be sent")
+
+
+def held_row(conn, job):
+    import dataclasses
+
+    return dataclasses.replace(store.get(conn, job.request_id),
+                               harness="antigravity", target="slot", slot="3")
+
+
+def held_watch(conn, job, api, clock, *, slot=True):
+    return wrapup.Watch(conn, job.request_id, lock=tick.lock_path(), slot=slot,
+                        keep_open=False, turns=Turns(),
+                        settings=lambda: {"queue.enabled": True},
+                        slots_api=api, clock=clock)
+
+
+def test_startup_held_skips_a_name_an_older_slots_lacks():
+    from moxi_launcher import startup
+
+    api = HeldApi()
+    assert startup.held("antigravity", api) == [api.screen_obj]
+    assert startup.held("antigravity", SimpleNamespace()) == []
+    assert startup.held("claude", api) == []
+
+
+def test_a_held_screen_is_told_once_per_showing_and_cleared(tmp_path):
+    job = running(tmp_path, rule="")
+    api, clock = HeldApi(), Clock()
+    conn = store.connect()
+    try:
+        watch = held_watch(conn, job, api, clock)
+        row = held_row(conn, job)
+        watch(row)
+        watch(row)
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        assert [e.kind for e in events(job, "held-screen")] == ["held-screen"]
+        notices = events(job, "notice")
+        held_notices = [e for e in notices if "is held at" in e.detail.get("text", "")]
+        assert len(held_notices) == 1
+        assert "AGY_FILE_ACCESS" in held_notices[0].detail["text"]
+        assert "queue remove --end j" in held_notices[0].detail["text"]
+        assert api.keys == []
+        assert "held at AGY_FILE_ACCESS" in "\n".join(tick.listing().lines)
+        api.showing = False
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        assert len(events(job, "held-screen-cleared")) == 1
+        assert "held at AGY_FILE_ACCESS" not in "\n".join(tick.listing().lines)
+        api.showing = True
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        assert len(events(job, "held-screen")) == 2
+        assert len([e for e in events(job, "notice")
+                    if "is held at" in e.detail.get("text", "")]) == 2
+    finally:
+        conn.close()
+
+
+def test_a_fresh_watch_on_a_showing_screen_writes_nothing_again(tmp_path):
+    job = running(tmp_path, rule="")
+    api, clock = HeldApi(), Clock()
+    conn = store.connect()
+    try:
+        held_watch(conn, job, api, clock)(held_row(conn, job))
+        clock2 = Clock()
+        held_watch(conn, job, api, clock2)(held_row(conn, job))
+        assert len(events(job, "held-screen")) == 1
+        assert len([e for e in events(job, "notice")
+                    if "is held at" in e.detail.get("text", "")]) == 1
+    finally:
+        conn.close()
+
+
+def test_the_held_read_runs_when_the_switch_is_handled_and_on_no_match(tmp_path):
+    job = running(tmp_path, rule="")
+    api, clock = HeldApi(), Clock()
+    api.showing = False
+    conn = store.connect()
+    try:
+        watch = held_watch(conn, job, api, clock)
+        watch.switch_due = None
+        watch(held_row(conn, job))
+        assert len(api.reads) == 1
+        assert events(job, "held-screen") == []
+    finally:
+        conn.close()
+
+
+def test_a_slots_error_is_a_line_and_a_headless_run_reads_nothing(tmp_path):
+    job = running(tmp_path, rule="")
+    api, clock = HeldApi(error=True), Clock()
+    conn = store.connect()
+    try:
+        watch = held_watch(conn, job, api, clock)
+        watch(held_row(conn, job))
+        assert any("held screen unread" in line for line in watch.lines)
+        assert events(job, "held-screen") == []
+        api2 = HeldApi()
+        watch2 = held_watch(conn, job, api2, Clock(), slot=False)
+        watch2(held_row(conn, job))
+        assert api2.reads == []
+    finally:
+        conn.close()
+
+
 # -- finding the run's session ---------------------------------------------------------------
 
 

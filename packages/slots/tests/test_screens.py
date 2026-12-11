@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 from moxi_slots import api, cli, screens
-from moxi_slots.screens import (AGY_TRUST_DIR, CLAUDE_BYPASS_WARNING, CLAUDE_CHROME_DIALOG,
+from moxi_slots.screens import (AGY_FILE_ACCESS, AGY_TRUST_DIR, CLAUDE_BYPASS_WARNING, CLAUDE_CHROME_DIALOG,
                                 CLAUDE_DEV_CHANNELS, CLAUDE_EXIT_DIALOG, CLAUDE_THEME_PICKER,
                                 CLAUDE_TRUST_DIR, CLAUDE_WELCOME, SCREENS, Items, Screen,
                                 bare, find, match, plain, region)
@@ -160,9 +160,9 @@ def test_a_ruled_screen_reads_only_below_the_rule_of_a_rule_less_capture():
     assert not held.present and held.why == "no full-width rule on screen"
 
 
-def test_the_four_read_only_screens_are_never_answerable():
+def test_the_five_read_only_screens_are_never_answerable():
     assert {s.name for s in SCREENS if not s.answerable} == \
-        {"AGY_TRUST_DIR", "CLAUDE_THEME_PICKER", "CLAUDE_WELCOME",
+        {"AGY_FILE_ACCESS", "AGY_TRUST_DIR", "CLAUDE_THEME_PICKER", "CLAUDE_WELCOME",
          "CLAUDE_CHROME_DIALOG"}
     assert CLAUDE_CHROME_DIALOG.option == "No, keep browser tools off"
     assert all(s.to_json()["answerable"] is False for s in FIRST_RUN)
@@ -177,6 +177,28 @@ def test_agy_trust_matches_each_capture_at_the_captured_widths(name, width):
     held = match(AGY_TRUST_DIR, agy_capture(name), width)
     assert held.present and held.full, held.why
     assert held.rows[held.option].startswith("> Yes, I trust this folder")
+
+
+def agy_file_access_capture(width: int) -> str:
+    rule = "─" * width
+    return ("work\n" + rule + "\nRead: /home/you/work/.git\n"
+            "Allow access to this file?\n> 1. Yes, allow access\n"
+            "  2. No, deny access\n")
+
+
+@pytest.mark.parametrize("width", [160, 80])
+def test_agy_file_access_matches_at_captured_widths(width):
+    held = match(AGY_FILE_ACCESS, agy_file_access_capture(width), width)
+    assert held.present and held.full, held.why
+    assert bare(held.rows[held.option], ">") == "Yes, allow access"
+
+
+def test_agy_file_access_does_not_match_other_panes():
+    assert not match(AGY_FILE_ACCESS, agy_capture("ready-200"), 200).present
+    assert not match(AGY_FILE_ACCESS, agy_capture("trust-200-root"), 200).present
+    survey = "How's the CLI experience so far? Help us improve:\n[1] Good  [2] Fine  [3] Bad  [0] Skip\n"
+    assert not match(AGY_FILE_ACCESS, survey, 80).present
+    assert not match(CLAUDE_TRUST_DIR, agy_file_access_capture(160), 160).present
 
 
 def test_agy_trust_does_not_match_agys_ready_screen_or_a_quoted_first_turn():
@@ -463,10 +485,14 @@ def test_the_screen_shapes():
     assert CLAUDE_BYPASS_WARNING.option == "Yes, I accept"
     assert AGY_TRUST_DIR.move and AGY_TRUST_DIR.then == "gone"
     assert AGY_TRUST_DIR.marker == ">" and not AGY_TRUST_DIR.ruled
+    assert AGY_FILE_ACCESS.move and AGY_FILE_ACCESS.then == "gone"
+    assert AGY_FILE_ACCESS.marker == ">" and AGY_FILE_ACCESS.ruled
+    assert not AGY_FILE_ACCESS.answerable
     assert {s.marker for s in SCREENS} == {">", "❯"}
 
 
 def test_the_api_re_exports_the_screens():
+    assert api.AGY_FILE_ACCESS is AGY_FILE_ACCESS
     assert api.AGY_TRUST_DIR is AGY_TRUST_DIR
     assert api.CLAUDE_TRUST_DIR is CLAUDE_TRUST_DIR
     assert api.CLAUDE_DEV_CHANNELS is CLAUDE_DEV_CHANNELS
