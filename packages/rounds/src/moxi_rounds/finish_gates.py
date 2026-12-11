@@ -12,7 +12,10 @@ answer.
 3. **The check.** The `check` step is done at `T` (the full check, or CI's form apart
    from the target, or in a queue project checked by CI or in a cloud session that
    check), or skipped,
-   or the repo declares no check.
+   or the repo declares no check. For a stage that names `systems`, the step is done
+   only once the newest read of its target systems at `T` is met for each
+   (`system_check.owed`), and the gate's fix is that read while it is all the step
+   owes.
 4. **Questions.** No question holds the stage, in any flow.
 5. **Drift.** The drift rule owes no re-check against `P`: not for the build's
    verification, nor for a report step of the user's own read on its own reports. A
@@ -153,9 +156,15 @@ def unmet(state: states.State, stage: str, *, seen, tip: str | None = None,
 
     checked = steps.one(state, checking.CHECK, stage, **every)
     if checked is not None and not checked.settled:
+        from . import system_check
+
+        systems_only = bool(checked.owes) and all(
+            one.startswith(system_check.OWED) for one in checked.owes)
         add(CHECKED, f"the check of {stage} has not passed at {_short(at)}"
             f"{_why(checked)}",
-            f"moxi rounds check {name} {stage}; or {_skip(name, checking.CHECK, stage)}")
+            f"moxi rounds check {name} {stage}"
+            + (" --systems" if systems_only else "")
+            + f"; or {_skip(name, checking.CHECK, stage)}")
 
     for one in steps.held_by(state, stage, name=name, on_closed=on_closed):
         add(QUESTIONS, one.reason, one.fix)

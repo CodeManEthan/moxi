@@ -20,6 +20,7 @@ def test_the_types_are_the_ones_a_log_holds():
         "act.agent", "check.ran", "check.requested", "ci.read",
         "precheck.ran",
         "precheck.started",
+        "systems.read",
         "finding.marked", "wait.marked", "wait.misfiled", "brief.sized", "finish.action",
         "finish.done",
         "finish.kept",

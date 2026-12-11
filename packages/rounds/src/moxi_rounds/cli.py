@@ -1947,7 +1947,14 @@ def _declare_check(verbs) -> None:
             "(check_by = \"cloud\"), it runs nothing here: it asks for the check, "
             "recording the request and the branch its code and result go to, and exits "
             "1 while it is pending; once the result is on that branch it reads it and "
-            "records it, exiting 0 when it is green and 1 otherwise.")
+            "records it, exiting 0 when it is green and 1 otherwise. For a stage that "
+            "names target systems, a check that finds the tip checked also prints the "
+            "git commands that push the tip to its proof ref, <full_ref prefix><B12>-"
+            "<branch>, and remove it; rounds pushes nothing. With --systems it runs no "
+            "check: it reads the proof run of the tip on each target system and the "
+            "target's reference run, records the read, prints each system's reading with "
+            "its own and excused failures, and exits 0 when every system is met, 1 "
+            "otherwise, pending included.")
     parser = verbs.add_parser("check", help=said, description=said)
     parser.add_argument("round", metavar="ROUND", nargs="?",
                         help="the round, <project>/<slug>; left out in a build's "
@@ -1993,6 +2000,10 @@ def _declare_check(verbs) -> None:
                         help="for a build checked in a cloud session: run its scoped "
                              "check here, as a project checked here would, in place of "
                              "the cloud's; its pass meets the check")
+    parser.add_argument("--systems", action="store_true",
+                        help="for a stage that names target systems: run no check; read "
+                             "the proof run of the build's tip on those systems and "
+                             "record the read, which the check step and finish need")
     parser.add_argument("--if-due", action="store_true", dest="if_due",
                         help="run nothing and record nothing when a run is already "
                              "recorded at the tip, of any result, or the build is "
@@ -2016,6 +2027,8 @@ def _check(args, out) -> int:
         raise BadArgument(f"{name} is named with no stage, and a check is of one build",
                           f"moxi rounds check {name} B<n>, or moxi rounds check in the "
                           "build's worktree")
+    if args.systems:
+        return _systems_read(name, stage, args, out)
     ran = checking.check(name, stage, by=_actor(args), step=args.step,
                          full=args.full, timeout_s=args.timeout_s, wait=not args.no_wait,
                          say=lambda line: print(line, file=sys.stderr, flush=True),
@@ -2023,12 +2036,21 @@ def _check(args, out) -> int:
                          ask_again=args.again, wait_for_result=args.wait,
                          local=args.local)
     if isinstance(ran, checking.CiChecked):
-        return _ci_checked(ran, args, out)
+        code = _ci_checked(ran, args, out)
+        if ran.passed and ran.reading is not None:
+            _proof_push(ran.name, ran.stage, ran.commit, ran.reading.get("merge_base"), out)
+        return code
     if isinstance(ran, cloud_check.CloudChecked):
-        return _cloud_checked(ran, args, out)
+        code = _cloud_checked(ran, args, out)
+        if ran.passed:
+            _proof_push(ran.name, ran.stage, ran.commit, ran.merge_base, out)
+        return code
     if isinstance(ran, checking.NotRun):
         print(ran.line, file=out)
         code = ran.exit_code
+        if (code == 0 and ran.step == checking.CHECK and ran.run is not None
+                and ran.run.get("commit") == ran.commit):
+            _proof_push(ran.name, ran.stage, ran.commit, ran.run.get("merge_base"), out)
         return code if isinstance(code, int) and 0 <= code <= 255 else codes.ERROR
     code = ran.exit_code
     how = ("passed" if ran.passed else "was ended at its time limit" if code is None
@@ -2039,7 +2061,56 @@ def _check(args, out) -> int:
     print(f"ran: {shlex.join(ran.argv)}", file=out)
     print(f"output: {ran.output}", file=out)
     _warn_of(ran.failed, args.prog, args.verb)
+    if ran.passed and ran.step == checking.CHECK:
+        _proof_push(ran.name, ran.stage, ran.commit, ran.merge_base, out)
     return codes.OK if ran.passed else codes.ERROR
+
+
+def _proof_push(name: str, stage: str, tip: str, merge_base: str | None, out) -> None:
+    """Print, for a stage that names target systems, the commands that push its checked
+    tip to its proof ref and remove it (`system_check.push_lines`); nothing for a stage
+    that names none."""
+    from . import system_check
+
+    for line in system_check.push_lines(name, stage, tip=tip, merge_base=merge_base):
+        print(line, file=out)
+
+
+def _systems_read(name: str, stage: str, args, out) -> int:
+    """`check --systems`: read the proof run of the build's tip on its target systems
+    and record the read (`system_check.read`); exit 0 when every system is met."""
+    from . import system_check
+
+    system_check.refuse_with(**{
+        "--step": args.step is not None, "--full": args.full, "--again": args.again,
+        "--wait": args.wait, "--local": args.local, "--lane": args.lane is not None,
+        "--urgent": args.urgent})
+    done = system_check.read(name, stage, by=_actor(args))
+    event = done.event
+    run = ("no proof run" if event.get("run") is None
+           else f"run {event['run']} on {event.get('ref')}")
+    print(f"systems {done.name} {done.stage} at {done.commit[:12]} (base "
+          f"{str(done.merge_base)[:12]}): {run}" + (f"   {event['url']}" if event.get("url")
+                                                    else ""), file=out)
+    reference = event.get("reference_run")
+    if reference is not None:
+        print(f"reference: run {reference} on {event.get('reference')}", file=out)
+    for system in event.get("systems") or ():
+        one = (event.get("readings") or {}).get(system) or {}
+        own_ids = _failure_ids(one.get("own"))
+        excused = _failure_ids(one.get("excused"))
+        met = "met" if system_check.is_met(one) else "not met"
+        print(f"  {system}: {one.get('reading')}, {met}; own: {own_ids or 'none'}; "
+              f"excused: {excused or 'none'}", file=out)
+    for line in done.push:
+        print(line, file=out)
+    _warn_of(done.failed, args.prog, args.verb)
+    return codes.OK if done.met else codes.ERROR
+
+
+def _failure_ids(failures) -> str:
+    """The ids of `failures`, each its test or, with none named, its job."""
+    return ", ".join(str(one.get("test") or one.get("job")) for one in failures or ())
 
 
 # -- precheck ----------------------------------------------------------------------------

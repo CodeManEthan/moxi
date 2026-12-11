@@ -64,8 +64,9 @@ another form and a page named twice are refused.
 
 A build stage may name `systems`: the systems other than Linux its fix targets, `macos`,
 `windows` or both, the machines record's words for them. Its commission block then names
-each system's test machine and the lead's push of `ci-full/<branch>`. An empty list,
-another word and a system named twice are refused.
+each system's test machine and the lead's push of the tip's proof ref,
+`ci-full/<B12>-<branch>` (`system_check`). An empty list, another word and a system
+named twice are refused.
 
 A question may also carry `[question.prepared]`, an answer prepared for it, with one
 `[[question.prepared.option]]` for each of its options.

@@ -69,7 +69,10 @@ other, so its row says when the stage reads as skipped.
   newest check by CI passed at the tip under the build workflows named now
   (`ci.build_why_not`), in a queue project checked in a cloud session, once the newest
   check in the cloud read green at the tip (`cloud_check.why_not`), and once the build
-  is finished. A report that leaves a finding
+  is finished. For a stage that names `systems`, each of these also needs the newest
+  read of its target systems at the tip to cover each one, each met
+  (`system_check.owed`), whatever `Seen.check_by` is; until then `Step.owes` names
+  each system's problem and the read that meets it. A report that leaves a finding
   open after a run makes the check wait for its settlement. Where neither check form is
   met in a repo with `ci`, `Step.owes` says what each still owes. Until then it waits for
   the build to have work and for its worktree to be clean. It is read from what
@@ -151,6 +154,7 @@ from __future__ import annotations
 import dataclasses
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from . import (brake, builds, checking, decisions, findings, finish_actions, finish_gates,
                flows, holds, needs, queue_log, questions, render_step, skips, stages,
@@ -159,6 +163,9 @@ from . import ci as ci_reads
 from . import settings as own
 from . import state as states
 from .errors import Unmet
+
+if TYPE_CHECKING:
+    from . import system_check
 
 NOT_DUE = "not-due"
 WAITING = "waiting"
@@ -226,7 +233,9 @@ class Seen:
     None where git did not give it (`checking.first_commit_at`); `problem`, what kept
     the build from being read, in which case nothing else is known; `render`, what the
     render step's owed rule reads of the build at `head` (`render_step.Owed`), None where
-    the round's flow has no such step or it was not read. What was read for
+    the round's flow has no such step or it was not read; `systems`, what the gate of a
+    stage's target systems reads of the repo's settings now (`system_check.Now`), None
+    where it was not read. What was read for
     the round's own steps is kept under no stage (`None`),
     with `ratify` and `design` alone filled, so it is there with no build open."""
 
@@ -259,6 +268,7 @@ class Seen:
     check_from_at: str | None = None
     problem: Unmet | None = None
     render: render_step.Owed | None = None
+    systems: system_check.Now | None = None
 
 
 @dataclass(frozen=True)
@@ -498,32 +508,50 @@ def _check(state: states.State, about: Asked) -> Step:
             argv is not None and checking.passes(state, stage, CHECK, tip=seen.head,
                                                  argv=argv)
             for argv in (seen.check, seen.full_check)):
-        return Step(CHECK, DONE, stage=stage)
+        return _checked(state, stage, seen, about.name)
     # A queue member the lander landed is met by its candidate's records at the tip.
     if (seen.land == own.LAND_QUEUE and seen.head is not None
             and ci_reads.candidate_why_not(
                 state, stage, tip=seen.head,
                 has_local=seen.ci is not None and seen.ci.local is not None) is None):
-        return Step(CHECK, DONE, stage=stage)
+        return _checked(state, stage, seen, about.name)
     owes: tuple[str, ...] = ()
     if seen.check_by == own.CHECK_BY_CLOUD and seen.head is not None:
         from . import cloud_check
 
         in_cloud = cloud_check.why_not(state, stage, tip=seen.head)
         if in_cloud is None:
-            return Step(CHECK, DONE, stage=stage)
+            return _checked(state, stage, seen, about.name)
         owes = (f"in the cloud: {in_cloud}",)
     elif seen.check_by == own.CHECK_BY_CI and seen.ci is not None and seen.head is not None:
         by_ci = ci_reads.build_why_not(state, stage, tip=seen.head, now=seen.ci)
         if by_ci is None:
-            return Step(CHECK, DONE, stage=stage)
+            return _checked(state, stage, seen, about.name)
         owes = (f"by CI: {by_ci}",)
     elif seen.ci is not None and seen.head is not None and seen.check is not None:
         by_ci = ci_reads.why_not(state, stage, tip=seen.head, now=seen.ci)
         if by_ci is None:
-            return Step(CHECK, DONE, stage=stage)
+            return _checked(state, stage, seen, about.name)
         full = checking.why_not(state, stage, CHECK, tip=seen.head, argv=seen.check)
         owes = (f"by the full check: {full}", f"by CI: {by_ci}")
+    waits = _before_a_run(stage, seen, "check")
+    return Step(CHECK, WAITING if waits else READY, stage=stage, waits=waits, owes=owes)
+
+
+def _checked(state: states.State, stage: str, seen: Seen, name: str) -> Step:
+    """The check step of a stage whose check is met at the head: done, unless the stage
+    names `systems` and their read at the head is not met (`system_check.owed`), when
+    it owes that read."""
+    planned = stages.find(state, stage)
+    if planned is None or not planned.systems or seen.head is None:
+        return Step(CHECK, DONE, stage=stage)
+    from . import system_check
+
+    now = seen.systems if seen.systems is not None else system_check.Now(None)
+    owes = system_check.owed(state, stage, tip=seen.head, systems=planned.systems,
+                             now=now, name=name)
+    if not owes:
+        return Step(CHECK, DONE, stage=stage)
     waits = _before_a_run(stage, seen, "check")
     return Step(CHECK, WAITING if waits else READY, stage=stage, waits=waits, owes=owes)
 

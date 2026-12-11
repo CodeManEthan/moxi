@@ -307,6 +307,26 @@ def mark_problems(block: design_block.DesignBlock, home: str, settings) -> list[
                                                    projects=projects)]
 
 
+def system_problems(block: design_block.DesignBlock, settings) -> list[Problem]:
+    """What keeps each stage of `block` that names `systems` from being read for them
+    (`system_check.unreadable`): its repo declares no `ci`, its `ci.systems` names no
+    job of a target system, or `gh` is not on PATH."""
+    from . import system_check
+
+    found = []
+    for stage in block.stages:
+        if not stage.systems or stage.repo is None:
+            continue
+        try:
+            repo, _root = folders.root(stage.repo)
+        except RoundsError:
+            repo = stage.repo
+        found += [Problem(stage.line_of("systems"), f"{stage.id}: {reason}", fix)
+                  for reason, fix in system_check.unreadable(settings, repo,
+                                                             stage.systems)]
+    return found
+
+
 def _same(one, other) -> bool:
     """Whether two values of `blocks` hold up the same stages."""
     if isinstance(one, str) or isinstance(other, str):
@@ -641,7 +661,8 @@ def freeze(name: str, *, by: str, records_only: bool = False,
     speak of exactly the options its question offers, a recorded stage given
     another repo, branch, child round, `render_pages` or `systems`, a stage that left
     the plan, a wait added for a stage that left it or that closes a circle of waits,
-    or a second stage in one repo where the flow does not verify the design. A version
+    a second stage in one repo where the flow does not verify the design, or a stage
+    naming `systems` whose repo can't be read for them (`system_problems`). A version
     frozen as a change of records only is also `Refused` when its pointer is missing
     or has no known shape, and when its block's questions, its stages, what a
     question holds up or what a stage waits for are not as the version before
@@ -715,7 +736,8 @@ def freeze(name: str, *, by: str, records_only: bool = False,
             raise view.facts.error
         block = view.facts.block
         found = planned(view)
-        wrong = [*found.problems, *mark_problems(block, home.project, settings)]
+        wrong = [*found.problems, *mark_problems(block, home.project, settings),
+                 *system_problems(block, settings)]
         if wrong:
             raise BadBlock(block.file, design_block.WHAT, wrong)
         number = len(view.state.versions) + 1
@@ -792,4 +814,5 @@ __all__ = [
     "oversized",
     "plan",
     "stage_caps",
+    "system_problems",
 ]

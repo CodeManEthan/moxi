@@ -272,6 +272,16 @@ TYPES = _types(
               ("stage", "commit", "merge_base", "status_argv", "ids_argv", "jobs_argvs",
                "workflows", "reading", "pushed", "candidate", "batch", "run", "excused",
                "carried", "precheck")),
+    # The proof run of a stage's target systems was read at its build's tip: the
+    # stage, the tip (`commit`) and its merge-base with the target, the target
+    # `systems`, the proof run's id (`run`), branch (`ref`) and `url` (each None with no
+    # proof run), the reference branch (`reference`) and the reference run's id
+    # (`reference_run`, None with none), and for each system its `reading`, its `own`
+    # failures and its `excused` ones (`readings`).
+    EventType("systems.read",
+              ("stage", "commit", "merge_base", "systems", "run", "ref", "url",
+               "reference", "reference_run", "readings"),
+              required=("stage", "commit", "merge_base", "systems", "readings")),
     # The render command ran for a build: the stage, where the set was shot (`shot_at`:
     # `tip`, or `base` for the pages as they were before the build), the argv run, the
     # tip read before it ran, the exit code, the set's folder, how many pages its index

@@ -637,7 +637,7 @@ def seen_of(state: states.State, name: str, *, settings,
     join, `next` of a round, `verdict`'s note of what finish waits for) runs the trial
     merge of each build whose drift asks for one, and keeps its answer
     (`drift.with_trial`); every other reader reads the kept answer."""
-    from . import closing, skips, steps, versions
+    from . import closing, skips, steps, system_check, versions
 
     found: dict = {}
     ratify = closing.RATIFY_DEFAULT
@@ -729,7 +729,7 @@ def seen_of(state: states.State, name: str, *, settings,
             actions=tuple(own.build_setting(settings, build.repo, "finish")),
             shares=tuple(now.shares), ratify=ratify, private=private,
             first_commit_at=first_at, head_at=head_at, check_from_at=check_at,
-            render=render)
+            render=render, systems=system_check.now_of(settings, build.repo))
     return found
 
 
