@@ -213,6 +213,13 @@ def test_a_person_only_harness_is_refused(brief, capsys, monkeypatch):
             code="person-only")
 
 
+def test_an_antigravity_job_in_a_slot_is_queued(brief, capsys):
+    rotation.save("antigravity", {"harness": "antigravity"})
+    job = added(capsys, "--brief-file", str(brief), "--harness", "antigravity",
+                "--target", "slot")
+    assert (job["harness"], job["settings"]["target"]) == ("antigravity", "slot")
+
+
 def test_an_off_posture_preset_is_refused_unless_an_entry_owns_it(brief, capsys):
     write_presets()
     refused(capsys, "add", "--brief-file", str(brief), "--harness", "codex", "--preset",
