@@ -164,7 +164,7 @@ def lighter(weight: str, *, forecloses: bool, than: Decision) -> list[str]:
     return said
 
 
-def of_round(state: states.State) -> tuple[Decision, ...]:
+def _of_round(state: states.State) -> tuple[Decision, ...]:
     """Every decision of the round, in the order declared, as the reports, the lead's
     raises and settlements, and the rulings that stand leave it."""
     found: dict[str, Decision] = {}
@@ -214,6 +214,12 @@ def of_round(state: states.State) -> tuple[Decision, ...]:
             chose=matched.group(2), record=ruling.record, ruled=event.get("n"),
             ruled_by=rulings[ruling.id].actor, ruled_at=rulings[ruling.id].at)
     return tuple(found.values())
+
+
+def of_round(state: states.State) -> tuple[Decision, ...]:
+    """Every decision of the round, in the order declared, as the reports, the lead's
+    raises and settlements, and the rulings that stand leave it."""
+    return _of_round(state)
 
 
 def of_build(state: states.State, build: builds.Build) -> tuple[Decision, ...]:
