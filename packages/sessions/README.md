@@ -1256,7 +1256,7 @@ needs the `secrets` extra beside it.
 
 ## Interfaces
 
-`moxi_sessions.api` offers interfaces 2 to 8. Interface 3 is interface 2 plus
+`moxi_sessions.api` offers interfaces 2 to 9. Interface 3 is interface 2 plus
 `retention()` and `Retention`; a module that calls them loads sessions with
 `interface=3`. Interface 4 is interface 3 plus the list's reads: `sessions_list`,
 `sessions_more`, `sessions_newest`, `session_dirs` and `session_opened`; a module
@@ -1275,7 +1275,10 @@ path)`, `held_in` on listings and rows, `find` and `sources` reading a root hand
 by its kind, Grok Build's `grok` mapper module and `testing.GrokSession`, and
 `SkillLoad` and `SKILL_LOAD_VERSION`; a module that stores loads uses the version to
 decide when it must read every source again. A module that calls them loads sessions
-with `interface=8`. Every call of interface 7 behaves as it did.
+with `interface=8`. Interface 9 is interface 8 plus `turn_end(harness, *, opening,
+since, root=None)` and `TurnEnd`, which say whether an Antigravity session's last turn
+has ended from its own transcript; a module that calls it loads sessions with
+`interface=9`. Every call of interface 7 behaves as it did.
 
 `writer(record)` names who a message or tool call's harness says wrote it, from the
 record's role, `injected`, `origin_kind` and flags, never its text: `person` (typed at
