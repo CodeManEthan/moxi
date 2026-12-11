@@ -41,8 +41,9 @@ it.
   no shell) with `env`, waits for it until `GRACE_S` seconds past `deadline`, and says
   what the pass did: a child that ended by then by its one outcome line; one still
   running is ended (terminated, then killed `KILL_S` seconds later) and is `cut`, and its
-  warning ends with the last step line the child wrote to its standard error, or says the
-  child wrote none, which means it never reached its `main`; one that
+  warning ends with the last step line the child wrote to its standard error and the
+  child's age at its first step line, or says the child wrote none, which means it never
+  reached its `main`; one that
   ended with no outcome line, or couldn't start, is `failed`. It reaps the child in every
   case before it returns.
 * `machine_zone()` is the zone used when the caller names none: the core's
@@ -543,12 +544,15 @@ def run_pass(env: Mapping[str, str] | None, *, deadline: float,
     In order: a child that ends by `grace_s` seconds past `deadline` with one outcome
     line on standard output (`CHILD_LINES`) gives that outcome; one still running then is
     ended (`end_child`) and is `cut`, whatever it printed, and the warning for it ends
-    with the last step line from its standard error, or says the child wrote none, which
-    means it never reached its `main`; one that ends with no outcome
+    with the last step line from its standard error and the child's age at its first
+    step line (that line's wall-clock time less the wall-clock time this call started
+    the child at), or says the child wrote none, which means it never reached its
+    `main`; one that ends with no outcome
     line, or any other output, or that can't start, is `failed`, logged with the end of
     its standard error. The child is reaped in every case before this returns. Nothing
     the child prints reaches the answer but the outcome word."""
     started = timer()
+    wall_started = time.time()
     left_s = max(deadline - started, 0.0)
     argv = [*(child_command() if command is None else command), f"{left_s:.3f}"]
     try:
@@ -563,14 +567,21 @@ def run_pass(env: Mapping[str, str] | None, *, deadline: float,
     except subprocess.TimeoutExpired:
         err = end_child(proc, kill_s=kill_s)
         last = last_step(err)
+        age = _first_step_age_s(err, wall_started)
+        detail = (f"last step: {last}" if last is not None
+                  else "the child wrote none (it never reached main)")
+        if age is not None:
+            detail += f"; first step at {age:.3f} s"
         log.warning("refresh_usage: the index pass's child was still running %s s past "
-                    "its deadline, so it was ended; %s", grace_s,
-                    f"last step: {last}" if last is not None
-                    else "the child wrote none (it never reached main)")
+                    "its deadline, so it was ended; %s", grace_s, detail)
         return PASS_CUT
     except BaseException:
         end_child(proc, kill_s=kill_s)
         raise
+    age = _first_step_age_s(err, wall_started)
+    if age is not None:
+        log.info("refresh_usage: the index pass's child reached its first step at "
+                 "%.3f s", age)
     line = out.decode("ascii", "replace").strip()
     if line in CHILD_LINES and line != PASS_FAILED:
         return line
@@ -585,6 +596,20 @@ def last_step(err: bytes) -> str | None:
     for line in reversed(err.decode("utf-8", "replace").splitlines()):
         if line.startswith("index pass child:"):
             return line.strip()
+    return None
+
+
+_STEP_WALL_S = re.compile(r"^index pass child: .* wall (\d+(?:\.\d+)?)$")
+
+
+def _first_step_age_s(err: bytes, wall_started: float) -> float | None:
+    """The child's age at its first step line: that line's wall-clock time less
+    `wall_started`, the wall-clock time its start was begun at. None when the child
+    wrote no step line with a wall-clock time."""
+    for line in err.decode("utf-8", "replace").splitlines():
+        match = _STEP_WALL_S.match(line.strip())
+        if match is not None:
+            return max(float(match.group(1)) - wall_started, 0.0)
     return None
 
 

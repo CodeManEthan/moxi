@@ -10,9 +10,10 @@ at once for 0 or less. It prints one line on standard output, its outcome: `ran`
 pass finished, `cut` when its `cancel` stopped it, `busy` when another process holds the
 index's lock, and `failed` when the pass raised anything else, after writing the traceback
 to standard error. As it reaches each step it writes a short line to standard error
-(started, imports done, the pass begun, the pass ended), each flushed and each with its
-seconds since `main` started; the package imports that `python -m` runs before `main`
-are at that same first moment, so a child that wrote no step line never reached `main`.
+(started, imports done, the pass begun, the pass ended), each flushed, each with its
+seconds since `main` started and its wall-clock time in seconds from the epoch; the
+package imports that `python -m` runs before `main` are at that same first moment, so
+a child that wrote no step line never reached `main`.
 A first argument that is not a number ends it with status 2 and no outcome line.
 `answer.run_pass` starts it and judges it by its outcome line.
 """
@@ -37,8 +38,8 @@ def main(argv: list[str] | None = None) -> int:
     began = time.monotonic()
 
     def step(name: str) -> None:
-        print(f"index pass child: {name} at {time.monotonic() - began:.3f} s",
-              file=sys.stderr, flush=True)
+        print(f"index pass child: {name} at {time.monotonic() - began:.3f} s "
+              f"wall {time.time():.3f}", file=sys.stderr, flush=True)
 
     step("started")
     step("imports done")
