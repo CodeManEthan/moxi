@@ -223,8 +223,9 @@ class Declared:
     `jobs` command (None for the built-in paged read),
     `status_timeout_s`, the words of the `reach` command with `{base}` still unfilled
     (None when the project declares none), `reach_timeout_s` (None then too), the
-    focused red-batch `retest` (None when absent), and the `build_workflows` a queue
-    project's check by CI reads (empty when it names none)."""
+    focused red-batch `retest` (None when absent), the `build_workflows` a queue
+    project's check by CI reads (empty when it names none), and its queued-job `move`
+    (None when absent)."""
 
     workflows: tuple[Workflow, ...]
     local: tuple[str, ...] | None

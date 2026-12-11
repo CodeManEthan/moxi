@@ -4,12 +4,14 @@ check gate, and the doctor's row."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import shlex
 import stat
 import sys
 import textwrap
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -950,6 +952,161 @@ def test_a_failed_later_page_fails_the_whole_builtin_jobs_read(tmp_path, monkeyp
 
     assert caught.value.is_server_error
     assert caught.value.why == "exited 1: gh: HTTP 502 while reading the next page"
+
+
+def move_declared() -> ci.Declared:
+    """A CI declaration whose old mac jobs may move to another runner label."""
+    return ci.Declared(
+        workflows=(), local=None, local_timeout_s=None, remote=None,
+        status=("status",), ids=("ids",), status_timeout_s=30,
+        move=ci.Move(("mac *",), "hosted", 5, 1200, "other",
+                     ("route",), ("unroute",)))
+
+
+def move_job(number: int, name: str = "mac tests", *, status: str = "queued",
+             conclusion=None, label: str = "hosted", runner=None,
+             created_at: str = "2026-12-11T00:00:00Z") -> dict:
+    """One raw jobs-command row with every field a configured move needs."""
+    return {
+        "name": name, "status": status, "conclusion": conclusion,
+        "createdAt": created_at, "databaseId": number, "labels": [label],
+        "runner": runner, "startedAt": None, "url": f"https://ci.example/{number}",
+    }
+
+
+def move_host(monkeypatch, candidate: list[dict], active: list[dict], *,
+              runners: list[dict] | None = None, refuse_runners: bool = False):
+    """Give `QueueCi.move_check` stand-ins for jobs, active runs and runners."""
+    calls: list[tuple[str, str]] = []
+
+    def run_jobs(_found, run, *, values, cwd):
+        del cwd
+        calls.append((str(run), str(values["tip"])))
+        jobs = candidate if str(run) == "101" else active
+        return ("jobs", str(run)), [dict(one) for one in jobs]
+
+    def output(argv, *, cwd, timeout_s):
+        del cwd, timeout_s
+        command = " ".join(argv)
+        if "actions/runs?status=queued" in command:
+            return json.dumps({"workflow_runs": []}).encode()
+        if "actions/runs?status=in_progress" in command:
+            return json.dumps({"workflow_runs": [
+                {"id": 201, "head_sha": "b" * 40},
+            ]}).encode()
+        if refuse_runners:
+            raise ci.ReadFailed(argv, "exited 1: runners refused")
+        return json.dumps({"runners": runners or []}).encode()
+
+    monkeypatch.setattr(ci, "run_jobs", run_jobs)
+    monkeypatch.setattr(ci, "_output", output)
+    return calls
+
+
+def test_a_move_waits_for_the_whole_age_then_counts_only_its_label_and_free_runner(
+        tmp_path, monkeypatch):
+    active = [move_job(number, name=f"hosted {number}", status="in_progress")
+              for number in range(1, 6)]
+    active += [move_job(number, name=f"linux {number}", status="in_progress",
+                        label="linux") for number in range(6, 21)]
+    calls = move_host(
+        monkeypatch, [move_job(101)], active,
+        runners=[{"status": "online", "busy": False,
+                  "labels": [{"name": "other"}]}])
+    queue = queue_ci.QueueCi(move_declared(), local_log=tmp_path / "local.log")
+    read = queue_ci.Read(ci.PENDING, ("101",), ())
+    created_s = datetime(2026, 12, 11, tzinfo=timezone.utc).timestamp()
+
+    assert queue.move_check(tmp_path, "a" * 40, read, created_s + 1199) == \
+        queue_ci.MoveCheck()
+    assert calls == [("101", "a" * 40)]
+
+    checked = queue.move_check(tmp_path, "a" * 40, read, created_s + 1200)
+    assert checked == queue_ci.MoveCheck(
+        (queue_ci.MoveJob("101", "mac tests", 1200),), 5, to_free=True)
+    assert ("201", "b" * 40) in calls
+
+
+def test_twenty_active_jobs_with_the_source_label_one_under_full_are_owed(
+        tmp_path, monkeypatch):
+    active = [move_job(number, status="in_progress") for number in range(1, 5)]
+    active += [move_job(number, status="in_progress", label="windows")
+               for number in range(5, 21)]
+    move_host(monkeypatch, [move_job(101)], active)
+    queue = queue_ci.QueueCi(move_declared(), local_log=tmp_path / "local.log")
+    now_s = datetime(2026, 12, 11, 0, 21, tzinfo=timezone.utc).timestamp()
+
+    assert queue.move_check(tmp_path, "a" * 40,
+                            queue_ci.Read(ci.PENDING, ("101",), ()), now_s) == \
+        queue_ci.MoveCheck(
+            label_count=4,
+            missed=(queue_ci.MoveJob("101", "mac tests", 1260),))
+
+
+@pytest.mark.parametrize("candidate", [
+    [move_job(101), move_job(102, name="linux", status="in_progress")],
+    [move_job(101), move_job(102, name="linux", status="completed",
+                            conclusion="failure")],
+], ids=["another-job-in-progress", "a-job-failed"])
+def test_a_run_with_work_in_progress_or_failed_is_not_moved(
+        tmp_path, monkeypatch, candidate):
+    move_host(monkeypatch, candidate, [move_job(number, status="in_progress")
+                                      for number in range(1, 6)])
+    queue = queue_ci.QueueCi(move_declared(), local_log=tmp_path / "local.log")
+    now_s = datetime(2026, 12, 11, 0, 21, tzinfo=timezone.utc).timestamp()
+
+    assert queue.move_check(tmp_path, "a" * 40,
+                            queue_ci.Read(ci.PENDING, ("101",), ()), now_s) == \
+        queue_ci.MoveCheck(blocked=True)
+
+
+@pytest.mark.parametrize("candidate", [
+    [move_job(101, status="waiting")],
+    [move_job(101, runner="hosted runner 1")],
+], ids=["waiting-on-needs", "already-has-runner"])
+def test_a_job_not_queued_for_a_runner_is_not_counted(
+        tmp_path, monkeypatch, candidate):
+    calls = move_host(monkeypatch, candidate, [])
+    queue = queue_ci.QueueCi(move_declared(), local_log=tmp_path / "local.log")
+    now_s = datetime(2026, 12, 11, 0, 21, tzinfo=timezone.utc).timestamp()
+
+    assert queue.move_check(tmp_path, "a" * 40,
+                            queue_ci.Read(ci.PENDING, ("101",), ()), now_s) == \
+        queue_ci.MoveCheck()
+    assert calls == [("101", "a" * 40)]
+
+
+@pytest.mark.parametrize("missing", ["createdAt", "labels", "runner"])
+def test_a_configured_jobs_row_without_a_move_field_is_refused(
+        tmp_path, monkeypatch, missing):
+    job = move_job(101)
+    del job[missing]
+    move_host(monkeypatch, [job], [])
+    queue = queue_ci.QueueCi(move_declared(), local_log=tmp_path / "local.log")
+
+    with pytest.raises(ci.ReadFailed, match="createdAt, labels and runner"):
+        queue.move_check(tmp_path, "a" * 40,
+                         queue_ci.Read(ci.PENDING, ("101",), ()), 1.0)
+
+
+def test_an_invalid_creation_time_is_a_failed_move_read(tmp_path, monkeypatch):
+    move_host(monkeypatch, [move_job(101, created_at="not a time")], [])
+    queue = queue_ci.QueueCi(move_declared(), local_log=tmp_path / "local.log")
+
+    with pytest.raises(ci.ReadFailed, match="invalid createdAt"):
+        queue.move_check(tmp_path, "a" * 40,
+                         queue_ci.Read(ci.PENDING, ("101",), ()), 1.0)
+
+
+def test_a_ci_declaration_without_a_move_makes_no_move_host_call(tmp_path, monkeypatch):
+    declared = dataclasses.replace(move_declared(), move=None)
+    monkeypatch.setattr(ci, "run_jobs", lambda *_args, **_kwargs: pytest.fail(
+        "the jobs host was called"))
+    queue = queue_ci.QueueCi(declared, local_log=tmp_path / "local.log")
+
+    assert queue.move_check(tmp_path, "a" * 40,
+                            queue_ci.Read(ci.PENDING, ("101",), ()), 1.0) == \
+        queue_ci.MoveCheck()
 
 
 @pytest.fixture

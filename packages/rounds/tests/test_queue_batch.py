@@ -75,6 +75,7 @@ class FakeCi:
         self.pushes: list[tuple[str, str]] = []
         self.removed: list[str] = []
         self.reruns: list[tuple[tuple[str, ...], bool]] = []
+        self.rerun_refusal: str | None = None
         self.job_reruns: list[tuple[str, str]] = []
         self.job_rerun_refusal: str | None = None
         self.jobs: list[dict] = []
@@ -103,6 +104,7 @@ class FakeCi:
         self.log_ran_out = False
         self.move_checks: dict[str, queue_ci.MoveCheck] = {}
         self.move_check_calls: list[str] = []
+        self.move_check_refusal: str | None = None
         self.move_wait_result = True
         self.move_wait_jobs: list[dict] = []
         self.move_wait_refusal: str | None = None
@@ -230,6 +232,8 @@ class FakeCi:
     def rerun(self, place, runs, *, failed, timeout_s=None):
         self.bounds.append(("rerun", timeout_s))
         self.reruns.append((tuple(runs), failed))
+        if self.rerun_refusal is not None:
+            return queue_ci.Said(1, self.rerun_refusal)
         if any(self._going(str(run)) for run in runs):
             return queue_ci.Said(1, f"run {runs[0]} cannot be rerun; This workflow is "
                                  "already running")
@@ -241,6 +245,8 @@ class FakeCi:
 
     def move_check(self, place, commit, read, now_s):
         self.move_check_calls.append(commit)
+        if self.move_check_refusal is not None:
+            raise ci.ReadFailed(("move read",), self.move_check_refusal)
         return self.move_checks.get(commit, queue_ci.MoveCheck())
 
     def route(self, place, *, undo=False):
@@ -1794,10 +1800,13 @@ def test_a_waiting_job_is_cancelled_then_routed_rerun_and_unrouted(
     fake.going = lambda: True
     lander_pass()
     batch = queue().running()
-    fake.move_checks[str(batch.candidate)] = queue_ci.MoveCheck((movable(),), 5, True)
+    fake.move_checks[str(batch.candidate)] = queue_ci.MoveCheck(
+        (movable(),), 5, to_free=True)
 
     lander_pass(1260.0)
     assert fake.cancels == [("101",)] and fake.routes == []
+    assert any("queued-job move in flight" in line and "mac tests" in line
+               for line in queue_view.lines(queue(), lander_runs=True, now_s=1260.0))
     lander_pass(1261.0)
     assert fake.routes == []
     lander_pass(1262.0)
@@ -1814,6 +1823,9 @@ def test_a_waiting_job_is_cancelled_then_routed_rerun_and_unrouted(
                                      "wait_s": 1260.0}]
     assert records[-1]["label_count"] == 5
     assert not any(one.get("kind") == batching.RERUN for one in queue().batch(batch.id).runs)
+    assert any("queued-job move: batch" in line and "moved" in line
+               and "route window" in line
+               for line in queue_view.lines(queue(), lander_runs=True, now_s=1262.0))
 
 
 def test_a_move_that_does_not_take_is_unrouted_and_never_tried_again(
@@ -1825,7 +1837,8 @@ def test_a_move_that_does_not_take_is_unrouted_and_never_tried_again(
     fake.move_wait_result = False
     lander_pass()
     batch = queue().running()
-    fake.move_checks[str(batch.candidate)] = queue_ci.MoveCheck((movable(),), 5, True)
+    fake.move_checks[str(batch.candidate)] = queue_ci.MoveCheck(
+        (movable(),), 5, to_free=True)
 
     for now in (1260.0, 1261.0, 1262.0, 1263.0):
         lander_pass(now)
@@ -1864,7 +1877,8 @@ def test_the_targets_waiting_job_uses_the_same_move_sequence(
     head = repo.rev("main")
     fake.full_word = ci.PENDING
     fake.going = lambda: True
-    fake.move_checks[head] = queue_ci.MoveCheck((movable("303"),), 5, True)
+    fake.move_checks[head] = queue_ci.MoveCheck(
+        (movable("303"),), 5, to_free=True)
     lander = batching._Pass(
         "proj-a", settings=settings.load(), candidate_ci=fake, env=None, comms=None,
         say=lambda _line: None, clock=lambda: 1260.0, lock_wait_s=0)
@@ -1899,6 +1913,77 @@ def test_a_route_left_on_is_unrouted_before_any_other_pass_work(
     assert any(one.get("kind") == batching.MOVE and one.get("state") == "recovered"
                for one in queue().events)
     assert any("removed a queued-job route left on" in line for line in said)
+
+
+@pytest.mark.parametrize(("refusal", "state", "reruns"), [
+    ("route", "route refused", []),
+    ("rerun", "rerun refused", [(("101",), True)]),
+])
+def test_a_route_or_rerun_refusal_still_unroutes_and_ends_the_move(
+        refusal, state, reruns, repo, ready, configure, fake, lander_pass):
+    configure(MOVE_CI)
+    ready()
+    fake.word = ci.PENDING
+    fake.going = lambda: True
+    lander_pass()
+    batch = queue().running()
+    fake.move_checks[str(batch.candidate)] = queue_ci.MoveCheck(
+        (movable(),), 5, to_free=True)
+    if refusal == "route":
+        fake.route_refusal = "the route refused"
+    else:
+        fake.rerun_refusal = "the rerun refused"
+
+    for now in (1260.0, 1261.0, 1262.0):
+        lander_pass(now)
+
+    assert fake.routes == ["route", "unroute"]
+    assert fake.reruns == reruns
+    moves = [one for one in queue().batch(batch.id).runs
+             if one.get("kind") == batching.MOVE]
+    assert len(moves) == 1 and moves[0]["state"] == state
+
+
+def test_a_failed_unroute_is_retried_before_each_pass_until_it_succeeds(
+        repo, ready, configure, fake, lander_pass):
+    configure(MOVE_CI)
+    ready()
+    fake.word = ci.PENDING
+    fake.going = lambda: True
+    lander_pass()
+    batch = queue().running()
+    fake.move_checks[str(batch.candidate)] = queue_ci.MoveCheck(
+        (movable(),), 5, to_free=True)
+    fake.unroute_refusal = "the unroute refused"
+
+    for now in (1260.0, 1261.0, 1262.0, 1263.0):
+        lander_pass(now)
+    assert fake.routes == ["route", "unroute", "unroute"]
+
+    fake.unroute_refusal = None
+    said = lander_pass(1264.0)
+    assert fake.routes == ["route", "unroute", "unroute", "unroute"]
+    assert any("removed a queued-job route left on" in line for line in said)
+
+
+@pytest.mark.parametrize("refused", [False, True], ids=["destination-busy", "read-refused"])
+def test_an_unavailable_destination_or_refused_read_is_said_once(
+        refused, repo, ready, configure, fake, lander_pass):
+    configure(MOVE_CI)
+    ready()
+    fake.word = ci.PENDING
+    lander_pass()
+    batch = queue().running()
+    if refused:
+        fake.move_check_refusal = "the runners list refused"
+    else:
+        fake.move_checks[str(batch.candidate)] = queue_ci.MoveCheck(
+            (movable(),), 5, to_free=False)
+
+    said = [*lander_pass(1260.0), *lander_pass(1261.0)]
+
+    assert sum("queued-job move waits" in line for line in said) == 1
+    assert fake.cancels == []
 
 
 def test_a_cancel_refusal_is_retried_on_the_next_pass(
@@ -1996,7 +2081,8 @@ def test_the_own_cancel_guard_is_per_run_and_covers_every_recorded_cancel(
         say=lambda _line: None, clock=lambda: 1.0, lock_wait_s=0)
     queue_file.append("proj-a", {
         "event": queue_file.CANCEL, "state": "owed", "batch": "a-batch",
-        "runs": ["101"], "asked_s": 0.0, "code": 0})
+        "runs": ["101"], "asked_s": 0.0, "code": 0,
+        "purpose": batching.READ})
     workflows = (
         {"id": 11, "reading": ci.CANCELLED,
          "jobs": [{"name": "linux", "reading": ci.CANCELLED}]},

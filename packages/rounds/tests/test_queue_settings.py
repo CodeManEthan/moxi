@@ -258,6 +258,15 @@ def ci_with_move(move: str) -> str:
     ('{ label = "hosted", slots = 5, after_s = 1200, to = "other", '
      'route = ["route"], unroute = ["unroute"] }',
      "projects.proj-a.ci.move.jobs", "not a list"),
+    ('{ jobs = [], label = "hosted", slots = 5, after_s = 1200, to = "other", '
+     'route = ["route"], unroute = ["unroute"] }',
+     "projects.proj-a.ci.move.jobs", "not a list"),
+    ('{ jobs = ["mac"], slots = 5, after_s = 1200, to = "other", '
+     'route = ["route"], unroute = ["unroute"] }',
+     "projects.proj-a.ci.move.label", "missing"),
+    ('{ jobs = ["mac"], label = "hosted", slots = 5, after_s = 1200, '
+     'route = ["route"], unroute = ["unroute"] }',
+     "projects.proj-a.ci.move.to", "missing"),
     ('{ jobs = ["mac"], label = "hosted", slots = 0, after_s = 1200, to = "other", '
      'route = ["route"], unroute = ["unroute"] }',
      "projects.proj-a.ci.move.slots", "at least 1"),
@@ -266,6 +275,11 @@ def ci_with_move(move: str) -> str:
      "projects.proj-a.ci.move.after_s", "above 0"),
     ('{ jobs = ["mac"], label = "hosted", slots = 5, after_s = 1200, to = "other", '
      'route = ["route"] }', "projects.proj-a.ci.move.unroute", "missing"),
+    ('{ jobs = ["mac"], label = "hosted", slots = 5, after_s = 1200, to = "other", '
+     'unroute = ["unroute"] }', "projects.proj-a.ci.move.route", "missing"),
+    ('{ jobs = ["mac"], label = "hosted", slots = 5, after_s = 1200, to = "other", '
+     'route = [], unroute = ["unroute"] }',
+     "projects.proj-a.ci.move.route", "not an argument list"),
     ('{ jobs = ["mac"], label = "hosted", slots = 5, after_s = 1200, to = "other", '
      'route = ["route"], unroute = ["unroute"], extra = 1 }',
      "projects.proj-a.ci.move.extra", "not a key"),

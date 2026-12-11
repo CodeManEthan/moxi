@@ -50,7 +50,11 @@ takes any object with the same methods, so a test gives it a stand-in.
   same commit never stands in for it, while a candidate's run of those workflows there
   is that full run.
 - `latest_jobs(place, commit, runs)` reads each run's latest-attempt jobs, with the
-  run id and start time beside every job.
+  run id, creation time, labels, runner and start time beside every job. A project that
+  declares `ci.move` must supply the three move fields in a configured jobs read.
+- `move_check(place, commit, read, now_s)` finds old queued jobs named by `ci.move`,
+  counts running jobs on its source label and checks for a free destination runner.
+  `route` and `wait_moved` run the bounded route window around the move's rerun.
 - `rerun(place, runs, failed=...)` reruns each run, or only its failed jobs;
   `rerun_job(place, run, job)` reruns one job and its dependencies.
 - `cancel(place, runs)` cancels each run through GitHub, beside `rerun` and with the
@@ -648,17 +652,23 @@ class QueueCi:
                 if job.get("databaseId") is None:
                     raise ci.ReadFailed(
                         argv, f"printed a job with no databaseId: {job!r}")
-                found.append({
+                if self.found.move is not None:
+                    _check_move_fields(job, argv)
+                result = {
                     "conclusion": job.get("conclusion"),
-                    "created_at": job.get("createdAt"),
                     "job": str(job["databaseId"]),
-                    "labels": job.get("labels"),
                     "name": str(job.get("name")),
                     "run": str(run),
-                    "runner": job.get("runner"),
                     "started_at": job.get("startedAt"),
                     "status": job.get("status"),
-                })
+                }
+                if self.found.move is not None:
+                    result.update({
+                        "created_at": job.get("createdAt"),
+                        "labels": job.get("labels"),
+                        "runner": job.get("runner"),
+                    })
+                found.append(result)
         return found
 
     def move_check(self, place: Path, commit: str, read: Read, now_s: float) -> MoveCheck:
@@ -672,7 +682,6 @@ class QueueCi:
         if move is None:
             return MoveCheck()
         jobs = self.latest_jobs(place, commit, read.runs)
-        _check_move_fields(jobs)
         aged: list[MoveJob] = []
         for job in jobs:
             if (str(job.get("status")) != "queued" or job.get("runner")
@@ -714,9 +723,10 @@ class QueueCi:
                 if run.get("id") is not None:
                     runs[str(run["id"])] = run
         found: list[dict] = []
-        for run in runs:
-            _argv, jobs = ci.run_jobs(self.found, run, values={"tip": ""}, cwd=place)
-            _check_move_fields(jobs)
+        for run, run_fields in runs.items():
+            _argv, jobs = ci.run_jobs(
+                self.found, run,
+                values={"tip": str(run_fields.get("head_sha") or "")}, cwd=place)
             found.extend(jobs)
         return found
 
@@ -799,17 +809,15 @@ def _when(text: str, *, command: Sequence[str]) -> float:
     return found.timestamp()
 
 
-def _check_move_fields(jobs: Sequence[Mapping]) -> None:
-    """Refuse a move read whose jobs omit the fields the move needs."""
-    for job in jobs:
-        missing = [key for key in ("created_at", "labels", "runner") if key not in job]
-        if (missing or not isinstance(job.get("created_at"), str)
-                or not isinstance(job.get("labels"), Sequence)
-                or isinstance(job.get("labels"), (str, bytes))):
-            raise ci.ReadFailed(
-                ("ci.jobs",),
-                "printed a job without move fields createdAt, labels and runner: "
-                f"{dict(job)!r}")
+def _check_move_fields(job: Mapping, argv: Sequence[str]) -> None:
+    """Refuse a raw jobs row that omits or malforms a field a move needs."""
+    missing = [key for key in ("createdAt", "labels", "runner") if key not in job]
+    if (missing or not isinstance(job.get("createdAt"), str)
+            or not isinstance(job.get("labels"), Sequence)
+            or isinstance(job.get("labels"), (str, bytes))):
+        raise ci.ReadFailed(
+            argv, "printed a job without move fields createdAt, labels and runner: "
+            f"{dict(job)!r}")
 
 
 def _labels(job: Mapping) -> tuple[str, ...]:
