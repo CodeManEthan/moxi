@@ -67,11 +67,21 @@ def link(rig):
     got.stop()
 
 
+def make_tools(rig, link, wait_s):
+    return tools_mod.Tools(link, result=Result, on_refused=Result.refused, wait_default_s=2,
+                           wait_max=wait_s, record=rig.record)
+
+
 @pytest.fixture
 def tools(rig, link):
     assert wait_until(lambda: link.bound)
-    return tools_mod.Tools(link, result=Result, on_refused=Result.refused, wait_default_s=2,
-                           wait_max=5, record=rig.record)
+    return make_tools(rig, link, 5)
+
+
+def reply_tools(rig, link, helper_waits):
+    assert wait_until(lambda: link.bound)
+    wait_s = reply_wait_s(helper_waits)
+    return make_tools(rig, link, wait_s), wait_s
 
 
 def run(coro):
@@ -680,10 +690,9 @@ def test_the_replies_to_read_answers_at_most_its_limit(rig):
     assert [m["message_id"] for m in got["messages"]] == ids[:REPLY_QUERY_LIMIT]
 
 
-def test_send_and_wait_gets_a_reply_during_the_wait(rig, tools):
+def test_send_and_wait_gets_a_reply_during_the_wait(rig, link):
     shim = planner(rig)
-    wait_s = reply_wait_s(2)  # the sent id, then the shim queue
-    setattr(tools, "wait_" + "max", wait_s)
+    tools, wait_s = reply_tools(rig, link, 2)  # the sent id, then the shim queue
 
     def reply():
         mid = sent_id(rig)
@@ -726,10 +735,9 @@ def test_send_and_wait_times_out(rig, tools):
 
 
 def test_send_and_wait_finds_the_reply_in_the_record_past_a_full_window(
-        rig, tools, link, monkeypatch):
+        rig, link, monkeypatch):
     shim = planner(rig)
-    wait_s = reply_wait_s(2)  # the sent id, then the shim queue
-    setattr(tools, "wait_" + "max", wait_s)
+    tools, wait_s = reply_tools(rig, link, 2)  # the sent id, then the shim queue
     for i in range(64):
         post(rig, [ME], f"other {i}")
     assert wait_until(lambda: len(link.pending()) == 64)
@@ -763,10 +771,9 @@ def test_send_and_wait_finds_the_reply_in_the_record_past_a_full_window(
 
 
 def test_send_and_wait_never_shows_a_reply_withdrawn_before_the_open(
-        rig, tools, link):
+        rig, link):
     shim = planner(rig)
-    wait_s = reply_wait_s(3)  # the sent id, shim queue, then opened digest
-    setattr(tools, "wait_" + "max", wait_s)
+    tools, wait_s = reply_tools(rig, link, 3)  # the sent id, shim queue, then opened digest
     real, dropped = link.open_digest, []
 
     def withdraw_first(asked):
@@ -847,10 +854,9 @@ def test_a_send_to_a_cache_comms_cant_read_says_unchecked_and_send_and_wait_wait
 
 
 def test_other_new_messages_never_count_the_reply_found_in_the_pushes(
-        rig, tools, link):
+        rig, link):
     shim = planner(rig)
-    wait_s = reply_wait_s(2)  # the sent id, then the shim queue
-    setattr(tools, "wait_" + "max", wait_s)
+    tools, wait_s = reply_tools(rig, link, 2)  # the sent id, then the shim queue
     post(rig, [ME], "one")
     post(rig, [ME], "two")
     assert wait_until(lambda: len(link.pending()) == 2)

@@ -108,11 +108,11 @@ def link(rig):
     got.stop()
 
 
-def ringing(rig, link, answer=None, *, hold=False, clock=None):
+def ringing(rig, link, answer=None, *, hold=False, clock=None, tool_wait_s=5):
     """Real tools over the rig's link, with a ringer on a fake clock and a fake runner,
     and an address recorded an hour before the clock."""
     tools = tools_mod.Tools(link, result=Result, on_refused=Result.refused,
-                            wait_default_s=2, wait_max=5, record=rig.record)
+                            wait_default_s=2, wait_max=tool_wait_s, record=rig.record)
     runner = Runner(answer, hold=hold)
     clock = clock or Clock()
     tools.ringer = Ringer(tools, identity=ME, clock=clock, run=runner,
@@ -254,9 +254,8 @@ async def stopped(ringer):
 
 def test_no_ring_is_claimed_while_send_and_wait_runs_and_its_reply_never_rings(rig, link):
     shim = planner(rig)
-    r = ringing(rig, link)
     wait_s = reply_wait_s(2)  # the sent id, then the shim queue
-    setattr(r.tools, "wait_" + "max", wait_s)
+    r = ringing(rig, link, tool_wait_s=wait_s)
 
     def reply():
         mid = sent_id(rig)
@@ -313,9 +312,8 @@ def test_a_reply_shown_from_the_record_is_done_and_never_rung(rig, link):
     for i in range(64):
         post(rig, f"other {i}")
     assert wait_until(lambda: len(link.pending()) == 64)
-    r = ringing(rig, link)
     wait_s = reply_wait_s(2)  # the sent id, then the shim queue
-    setattr(r.tools, "wait_" + "max", wait_s)
+    r = ringing(rig, link, tool_wait_s=wait_s)
 
     def reply():
         mid = sent_id(rig)
