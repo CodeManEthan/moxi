@@ -276,6 +276,10 @@ its run files, holding `skipDangerousModePermissionPrompt: true` for that launch
 A Codex launch settles its folder's trust on its own command line (below), so Codex's
 trust screen does not show. A Muse slot launch likewise passes its per-run workspace
 trust flag, so Muse's trust screen does not show and no saved trust choice is written.
+An Antigravity slot launch watches for agy's folder-trust screen but never answers it.
+If it appears, the launch ends `failed`, `screen-not-answered`, with the session left in
+its slot for you to attach and answer. Every Antigravity slot launch now waits up to
+`startup.wait_s` when the screen does not appear, then ends `started`, `ready-unknown`.
 
 Three more Claude Code screens are on the watch with no setting, and the launcher never
 answers them: the first-run theme picker and the welcome screen ("Security notes ... Press
@@ -3016,7 +3020,7 @@ Set with `moxi config set launcher <key> <value>`:
   fails `screen-not-answered`; one bypass launch in a terminal, accepted there, makes the
   same write.
 - `startup.wait_s` (20): how long a slot launch watches for those screens. Without turns,
-  a Claude slot launch takes this long before it returns.
+  a Claude or Antigravity slot launch takes this long before it returns.
 - `runs.keep_days` (30): how long run logs, prompt files and settings run files are kept.
 - `relaunch.wait_s` (900): how long a self relaunch waits for its session to be quiet.
 - `park.wait_s` (300): how long park waits for each session to be quiet.
