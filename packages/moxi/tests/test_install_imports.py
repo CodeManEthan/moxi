@@ -27,6 +27,7 @@ from conftest import announcement, metadata
 
 DRIVER = textwrap.dedent("""\
     import json
+    import os
     import shutil
     import sys
     import tomllib
@@ -91,10 +92,20 @@ DRIVER = textwrap.dedent("""\
 
     from moxi import cli
 
+    if cfg["terminal"]:
+        from moxi import paths
+        from moxi.terminal import _record
+
+        terminal_record = paths.terminal_record()
+        terminal_record.parent.mkdir(parents=True, exist_ok=True)
+        terminal_record.write_text(_record.text(_record.of(os.environ), _record.version()),
+                                   encoding="ascii")
+
     sys.argv = ["moxi", *cfg["argv"]]
     code = cli.main()
     late = sorted(loaded() - before[0]) if before else None
-    Path(cfg["out"]).write_text(json.dumps({"code": code, "calls": len(calls), "late": late}),
+    Path(cfg["out"]).write_text(json.dumps({"code": code, "calls": len(calls), "late": late,
+                                            "tty": sys.stdin.isatty()}),
                                 encoding="utf-8")
 """)
 
@@ -133,7 +144,8 @@ def _receipt(prefix: Path) -> None:
         """), encoding="utf-8")
 
 
-def _drive(tmp_path: Path, kind: str, argv: list[str], *, installed: bool) -> dict:
+def _drive(tmp_path: Path, kind: str, argv: list[str], *, installed: bool,
+           terminal: bool = False) -> dict:
     site = tmp_path / "site"
     site.mkdir()
     if installed:
@@ -147,14 +159,24 @@ def _drive(tmp_path: Path, kind: str, argv: list[str], *, installed: bool) -> di
     out = tmp_path / "out.json"
     cfg = tmp_path / "cfg.json"
     cfg.write_text(json.dumps({"site": str(site), "kind": kind, "prefix": str(prefix),
-                               "uv": str(tmp_path / "uv"), "argv": argv, "out": str(out)}),
+                               "uv": str(tmp_path / "uv"), "argv": argv, "out": str(out),
+                               "terminal": terminal}),
                    encoding="utf-8")
     # PATH holds this interpreter's folder alone, so the stray check that opens a command
     # finds no other moxi on this machine.
     env = {**os.environ, "PATH": os.path.dirname(sys.executable)}
-    done = subprocess.run([sys.executable, str(driver), str(cfg)], cwd=tmp_path, env=env,
-                          stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                          timeout=120)
+    stdin = subprocess.DEVNULL
+    terminal_fds = ()
+    if terminal and os.name != "nt":
+        terminal_fds = os.openpty()
+        os.write(terminal_fds[0], b"n\n")
+        stdin = terminal_fds[1]
+    try:
+        done = subprocess.run([sys.executable, str(driver), str(cfg)], cwd=tmp_path, env=env,
+                              stdin=stdin, capture_output=True, text=True, timeout=120)
+    finally:
+        for fd in terminal_fds:
+            os.close(fd)
     assert out.exists(), done.stdout + done.stderr
     return {**json.loads(out.read_text(encoding="utf-8")), "output": done.stdout + done.stderr}
 
@@ -166,6 +188,15 @@ def test_install_imports_no_moxi_module_after_its_uv_call(tmp_path, kind, extra)
     found = _drive(tmp_path, kind, argv, installed=False)
     assert found["code"] == 0, found["output"]
     assert found["calls"] == (2 if extra else 1), found["output"]
+    assert found["late"] == [], f"imported after the uv call: {found['late']}"
+
+
+def test_install_imports_no_moxi_module_after_its_uv_call_from_terminal(tmp_path):
+    found = _drive(tmp_path, "plain", ["install", "probe", "--from", SOURCE],
+                   installed=False, terminal=True)
+    assert found["code"] == 0, found["output"]
+    assert found["calls"] == 1, found["output"]
+    assert found["tty"] is True
     assert found["late"] == [], f"imported after the uv call: {found['late']}"
 
 
