@@ -245,11 +245,11 @@ def _git_permissions(cat: catalog.Catalog, ctx: Context, trust_row: str) -> dict
         if combined or list_key in row_permissions or list_key in saved_permissions:
             merged[list_key] = combined
 
-    assert ctx.git_folders is not None
+    assert ctx.git_dirs is not None
     reads = list(merged.get("allow", []))
     for template in cat.trust.git.allow:
-        forms = (ctx.git_folders.dotgit if "{dotgit}" in template
-                 else ctx.git_folders.common)
+        forms = (ctx.git_dirs.dotgit if "{dotgit}" in template
+                 else ctx.git_dirs.common)
         for form in forms:
             rule = template.format(dotgit=form, common=form)
             if rule not in reads:
@@ -324,7 +324,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
             if workspace not in merged:
                 merged.append(workspace)
         merged_settings = {**user_settings, cat.trust.key: merged}
-        if cat.trust.git is not None and ctx.git_folders is not None:
+        if cat.trust.git is not None and ctx.git_dirs is not None:
             merged_settings[cat.trust.git.key] = _git_permissions(cat, ctx, trust_row)
         for key, value in cat.trust.quiet.items():
             merged_settings.setdefault(key, value)
@@ -359,8 +359,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     if ctx.plain_trust is not None:
         trust_record = ctx.plain_trust.recorded()
         if ctx.git_line is not None:
-            trust_record["git"] = (ctx.git_folders.recorded()
-                                   if ctx.git_folders is not None
+            trust_record["git"] = (ctx.git_dirs.recorded()
+                                   if ctx.git_dirs is not None
                                    else {"line": ctx.git_line})
         recorded["trust"] = trust_record
     common.check_sizes(argv, values=recorded, brief=ctx.brief, env=env, prompt=prompt,

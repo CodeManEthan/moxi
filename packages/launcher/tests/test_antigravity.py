@@ -98,12 +98,12 @@ def trust_context(work: Path, *, brief: str | None = None,
     git_paths = None
     git_line = None
     if git:
-        git_paths, git_line = compose.folder_trust.git_folders(str(work))
+        git_paths, git_line = compose.folder_trust.git_dirs(str(work))
         assert git_paths is not None
     return Context(request_id="r1", actor="ann", runs_dir=str(work / "runs"),
                    brief=brief, mode="interactive", plain_trust=record,
                    trusted_workspaces=forms, user_settings=user_settings,
-                   saved_settings=saved, git_folders=git_paths, git_line=git_line)
+                   saved_settings=saved, git_dirs=git_paths, git_line=git_line)
 
 
 def link_worktree(work: Path) -> tuple[Path, Path]:
@@ -188,7 +188,7 @@ def test_a_linked_worktree_keeps_both_permission_sets_then_adds_only_reads(work)
     got = compose.compose(resolved.values, trust_context(
         work, user_settings=user, git=True))
     settings = json.loads(got.argv[got.argv.index("--settings") + 1])
-    git_paths, _ = compose.folder_trust.git_folders(str(work))
+    git_paths, _ = compose.folder_trust.git_dirs(str(work))
     assert git_paths is not None
     assert settings["permissions"] == {
         "allow": [
@@ -271,7 +271,7 @@ def test_context_settles_a_slot_and_reads_its_settings_row(work, monkeypatch):
     assert context.trusted_workspaces == (str(work),)
     assert context.user_settings == {"theme": "dark"}
     assert dict(context.saved_settings) == {}
-    assert context.git_folders is None and context.git_line is not None
+    assert context.git_dirs is None and context.git_line is not None
 
 
 def test_context_maps_an_unreadable_slot_settings_row_to_trust_unsettled(

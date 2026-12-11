@@ -478,7 +478,7 @@ def test_preview_names_the_first_turn_owed_and_the_rows_not_applied(work, monkey
                                      "  Brief from launcher", "", "  Go."]
 
 
-def test_preview_puts_linked_worktree_reads_on_the_folder_trust_line(
+def test_preview_puts_linked_worktree_reads_on_the_trust_line(
         work, monkeypatch, capsys):
     monkeypatch.setattr(api, "preview", lambda request, **kw: common.Composition(
         harness="antigravity", mode="interactive", target="slot", argv=("agy",),

@@ -192,7 +192,7 @@ def test_a_linked_worktree_and_its_subfolder_get_the_tied_git_paths(
     work, gitdir, common = linked_worktree(tmp_path, relative=relative)
     sub = work / "sub"
     sub.mkdir()
-    found, line = folder_trust.git_folders(str(sub))
+    found, line = folder_trust.git_dirs(str(sub))
     assert found is not None
     assert found.dotgit[-1] == str((work / ".git").resolve())
     assert found.gitdir[-1] == str(gitdir.resolve())
@@ -235,7 +235,7 @@ def test_an_incomplete_git_shape_gets_no_rules(tmp_path, shape, failed):
             (common / "objects").rmdir()
         elif shape == "no-refs":
             (common / "refs").rmdir()
-    found, line = folder_trust.git_folders(str(work))
+    found, line = folder_trust.git_dirs(str(work))
     assert found is None and failed in line
 
 
@@ -248,7 +248,7 @@ def test_a_submodule_shape_and_a_foreign_common_dir_get_no_rules(tmp_path):
     gitdir.mkdir(parents=True)
     (work / ".git").write_text(f"gitdir: {gitdir}\n")
     (gitdir / "HEAD").write_text("ref: refs/heads/main\n")
-    found, line = folder_trust.git_folders(str(work))
+    found, line = folder_trust.git_dirs(str(work))
     assert found is None and "back-pointer" in line
 
     hostile = tmp_path / "hostile"
@@ -264,7 +264,7 @@ def test_a_submodule_shape_and_a_foreign_common_dir_get_no_rules(tmp_path):
     (foreign / "refs").mkdir()
     (foreign / "worktrees").mkdir()
     (own_gitdir / "commondir").write_text(str(foreign))
-    found, line = folder_trust.git_folders(str(hostile))
+    found, line = folder_trust.git_dirs(str(hostile))
     assert found is None and "not inside" in line and str(foreign) in line
 
 
@@ -276,7 +276,7 @@ def test_a_symlinked_dotgit_file_is_refused(tmp_path):
     saved = work / "real-dotgit"
     real.rename(saved)
     real.symlink_to(saved)
-    found, line = folder_trust.git_folders(str(work))
+    found, line = folder_trust.git_dirs(str(work))
     assert found is None and "symlink" in line
 
 
@@ -288,7 +288,7 @@ def test_an_uncarriable_written_form_is_dropped_when_the_canonical_form_is_clean
     work, _, _ = linked_worktree(tmp_path)
     link = tmp_path / f"linked{char}form"
     link.symlink_to(work, target_is_directory=True)
-    found, line = folder_trust.git_folders(str(link))
+    found, line = folder_trust.git_dirs(str(link))
     assert found is not None
     assert found.dotgit == (str((work / ".git").resolve()),)
     assert "dropped uncarriable form" in line
@@ -297,9 +297,9 @@ def test_an_uncarriable_written_form_is_dropped_when_the_canonical_form_is_clean
 @POSIX
 def test_a_space_is_carried_but_no_carriable_dotgit_form_gets_no_rules(tmp_path):
     spaced, _, _ = linked_worktree(tmp_path / "with space")
-    found, _ = folder_trust.git_folders(str(spaced))
+    found, _ = folder_trust.git_dirs(str(spaced))
     assert found is not None and "with space" in found.dotgit[0]
 
     bad, _, _ = linked_worktree(tmp_path / "with:colon")
-    found, line = folder_trust.git_folders(str(bad))
+    found, line = folder_trust.git_dirs(str(bad))
     assert found is None and "no form" in line

@@ -36,7 +36,7 @@ from moxi import files, harnesses, modules, names, paths
 from .. import catalog, store
 from ..catalog import TAKES_POLICY
 from ..codex_trust import Trust
-from ..folder_trust import GitFolders
+from ..folder_trust import GitDirs
 from ..listeners import RELAUNCH_ENV, REQUEST_ENV
 from ..queue_foreground import QUEUE_JOB_ENV
 from ..skills import Skill
@@ -268,7 +268,7 @@ class Context:
     per-run settings into that layer. `plain_trust` records how a plain harness slot
     launch settled its folder trust, `trusted_workspaces` are the directory forms its
     inline settings object carries, and `saved_settings` is the saved object read without
-    writing it. `git_folders` holds a linked worktree's mutually tied paths, and
+    writing it. `git_dirs` holds a linked worktree's mutually tied paths, and
     `git_line` records those paths or why none were used. `compaction_enabled` is the
     launcher's setting;
     false makes a composer apply its harness's per-run control. `codex_context_window`
@@ -317,7 +317,7 @@ class Context:
     trusted_workspaces: tuple[str, ...] = ()
     saved_settings: Mapping[str, object] = field(
         default_factory=lambda: MappingProxyType({}))
-    git_folders: GitFolders | None = None
+    git_dirs: GitDirs | None = None
     git_line: str | None = None
     compaction_enabled: bool = True
     codex_context_window: int | None = None

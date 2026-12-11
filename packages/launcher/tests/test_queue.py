@@ -225,10 +225,10 @@ def test_an_antigravity_job_starts_in_a_slot_with_its_brief_as_the_first_turn(
     monkeypatch.setattr(targets.Slot, "check", lambda self, resolved: [])
     monkeypatch.setattr(targets.shutil, "which", lambda command, path=None: "/bin/agy")
     monkeypatch.setattr(tick, "start_slot_waiter", lambda request_id, **kw: None)
-    git_paths = folder_trust.GitFolders(
+    git_paths = folder_trust.GitDirs(
         (str(tmp_path / ".git"),), (str(tmp_path / "gitdir"),),
         (str(tmp_path / "common"),), "git: test paths")
-    monkeypatch.setattr(folder_trust, "git_folders",
+    monkeypatch.setattr(folder_trust, "git_dirs",
                         lambda cwd: (git_paths, git_paths.line))
     started = []
 

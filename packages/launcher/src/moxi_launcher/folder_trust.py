@@ -4,7 +4,7 @@ session-only settings object.
 The saved settings file is read only. The launch trusts exactly its working directory
 and, when different, its canonical path. `settle` records whether the user's saved list
 already names either form and returns the saved object for a session-only permissions
-merge. `git_folders` recognizes only a linked worktree whose own files tie its `.git`
+merge. `git_dirs` recognizes only a linked worktree whose own files tie its `.git`
 file, git directory and common directory together in both directions.
 """
 
@@ -32,7 +32,7 @@ class TrustUnsettled(catalog.Refused):
 
 
 @dataclass(frozen=True)
-class GitFolders:
+class GitDirs:
     """The carriable written and canonical forms of one linked worktree's git paths."""
 
     dotgit: tuple[str, ...]
@@ -92,7 +92,7 @@ def _carriable_forms(path: Path) -> tuple[tuple[str, ...], tuple[str, ...]]:
     return kept, tuple(form for form in forms if form not in kept)
 
 
-def git_folders(cwd: str) -> tuple[GitFolders | None, str]:
+def git_dirs(cwd: str) -> tuple[GitDirs | None, str]:
     """Read one linked worktree's mutually tied git folders without running git.
 
     A plain checkout, a submodule, a separate git directory, an incomplete or hostile
@@ -161,7 +161,7 @@ def git_folders(cwd: str) -> tuple[GitFolders | None, str]:
         dropped_line = "; dropped uncarriable form(s) " + ", ".join(dropped)
     line = (f"git: reads {', '.join(dotgit_forms)}, {', '.join(common_forms)}, for this "
             f"launch only{dropped_line}")
-    return GitFolders(dotgit_forms, gitdir_forms, common_forms, line), line
+    return GitDirs(dotgit_forms, gitdir_forms, common_forms, line), line
 
 
 def _saved_file(saved: str, env: Mapping[str, str]) -> Path:
@@ -236,4 +236,4 @@ def settle(cwd: str, env: Mapping[str, str], trust: catalog.Trust, *,
     return Trust(NO_ENTRY, TRUSTED, line), forms, MappingProxyType(dict(saved))
 
 
-__all__ = ["GitFolders", "TrustUnsettled", "git_folders", "settle"]
+__all__ = ["GitDirs", "TrustUnsettled", "git_dirs", "settle"]
