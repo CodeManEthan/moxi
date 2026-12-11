@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `proc.identity`'s docstring now says that on Windows an ended process can still be
+  named while a handle on it is open, and `alive` says whether it runs.
+
 - Announcement schema 5 adds a daemon's optional `stop_command`. On Windows, the Task
   Scheduler backend resolves that console script inside Moxi's tool environment and runs
   it before the scheduler's hard `/end`, so a daemon with a private control channel can
