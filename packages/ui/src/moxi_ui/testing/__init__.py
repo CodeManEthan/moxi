@@ -855,10 +855,11 @@ def _first_load(source: Any, first: Callable[[], None], again: Callable[[], None
         try:
             first()
             return
-        except Exception:
+        except Exception as exc:
             refused = next((url for url, failure in failed if _load_again(failure)), None)
             if refused is None:
                 raise
+            first_exc = exc
     finally:
         if begins is not None:
             source.remove_listener("request", on_request)
@@ -869,7 +870,10 @@ def _first_load(source: Any, first: Callable[[], None], again: Callable[[], None
         warnings.warn(f"{test}: {refused} was refused with {NO_BUFFER_SPACE} during the "
                       "page's first load, so the page was loaded once more",
                       LoadAgainWarning, stacklevel=2)
-    again()
+    try:
+        again()
+    except Exception as exc:
+        raise exc from first_exc
 
 
 def _open_settled(page: Any, path: str) -> None:

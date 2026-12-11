@@ -109,9 +109,11 @@ def test_a_second_refusal_fails_with_no_third_load(monkeypatch):
         return run
 
     with warnings.catch_warnings(record=True) as warned, \
-            pytest.raises(TimeoutError, match="the again load's panel"):
+            pytest.raises(TimeoutError, match="the again load's panel") as raised:
         kit._first_load(source, load("first"), load("again"))
     assert ran == ["first", "again"]
+    assert isinstance(raised.value.__cause__, TimeoutError)
+    assert str(raised.value.__cause__) == "the first load's panel wasn't placed"
     assert len(_loads_again(warned)) == 1
 
 
