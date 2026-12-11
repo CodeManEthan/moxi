@@ -21,6 +21,8 @@
   when the screen does not appear. This watch needs a slots release that declares
   `AGY_TRUST_DIR`; with an older slots release, it watches no screen, as before.
 
+- The page's catalog listing no longer carries `person_only`, and its launch form no
+  longer has a person-only shape.
 - The launcher no longer carries the unused person-only fence or the catalog's
   `launched_by` and `reads` metadata. Its rotation checks, queue holds, doctor helpers
   and `loadout` optional link are gone. `store.launched_by`, which checks who started a

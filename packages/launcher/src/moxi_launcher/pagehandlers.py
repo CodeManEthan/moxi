@@ -418,7 +418,6 @@ def read_catalog(call: Any) -> dict[str, Any]:
 
             available = _available()
             harnesses = [{"name": harness,
-                          "person_only": False,
                           "fields": fields(harness, available),
                           "child": child_fields(harness, available)
                           if children.runs_children(harness) else None}
