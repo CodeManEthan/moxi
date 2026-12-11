@@ -19,6 +19,33 @@
   returns only once the job's processes have exited; a job already empty costs one look,
   and one still holding processes at the grace is logged as a warning with their count.
   `_win.Job.running()` reads that count.
+- `moxi install <module> --from <checkout>` no longer lets the checkout's uv sources pull
+  in Moxi's own distributions. Before, a `--from` of a module in a clone of Moxi's repo
+  reinstalled `moxi` (and any sibling module) editable from the clone under the running
+  command, which then stopped with `ModuleNotFoundError`. Now the install's uv call
+  ignores the sources of every Moxi distribution it can't vouch for
+  (`--no-sources-package`): the installed `moxi` satisfies the module, or uv takes a
+  released version from the index, or uv fails and the install says which `--from` to
+  add. A third-party module's own sources still apply, apart from one case below. In a
+  uv tool environment the names join the receipt's `no-sources-package` list, so a later
+  install or `moxi uninstall` that re-runs the receipt keeps them. A `--from` by git or
+  other URL of a workspace whose module needs siblings Moxi doesn't list fails with uv's
+  "not a workspace member"; the install then says to clone the repository and give the
+  module's folder to `--from`. Once a uv tool environment's receipt holds the list, uv
+  drops every workspace's membership in that environment, so a third-party module given
+  as a folder whose workspace siblings come from its workspace can't be installed there
+  (and one already there stops a later install that adds names to the list); uv refuses,
+  nothing is swapped, and the install says to put that module in a separate uv tool
+  environment. This needs uv 0.9.26 or later; an older uv is named before the call.
+- `moxi install` and `moxi uninstall` import no more of moxi once their uv call has run,
+  so an install whose uv call upgrades moxi still runs each module's settle step, in a
+  fresh process, and finishes.
+- Recovering a moxi that an earlier `--from` swapped for an editable copy of a checkout:
+  reinstall it from the index. In a plain environment, `uv pip install --reinstall moxi`.
+  For the uv tool, `uv tool upgrade moxi --reinstall-package moxi --no-sources-package moxi`
+  keeps the tool's modules. If uv refuses it with "not a workspace member" (a module from
+  the checkout needs a sibling from it), `uv tool install --reinstall moxi` works but
+  removes every module from the tool; install them again with `moxi install`.
 - New `moxi.paths.pi_agent_dir(env)`: Pi's agent folder, `PI_CODING_AGENT_DIR` else
   `~/.pi/agent`, read by Pi's own path rule: `~` and `~/x` under the home Pi finds
   (`USERPROFILE`, else the profile folder, on Windows), a `file://` URL as the path it

@@ -8989,3 +8989,4 @@ turns	packages/turns/src/moxi_turns/pi_endpoint.py	slot[0].set()	keep	set	set
 turns	packages/turns/src/moxi_turns/pi_endpoint.py	__all__ = ["NAME", "EXTENSION_DIR", "EXTENSION_FILE", "LIVE_WAIT_S", "RELEASE_REASONS",	keep	NAME	NAME
 turns	packages/turns/tests/test_pi_endpoint.py	status, _ = post(runner.mod_sock, leg.PATH_HOLD, {"hold": "any"})	keep	any	any
 turns	packages/turns/tests/test_pi_extension.py	JUDGE = {"id": "t.judge", "calls": ["bash"], "who": "any", "match": {"command": "danger"},	keep	any	any
+turns	packages/turns/tests/test_pi_extension.py	NO_WRITES = {"id": "t.nowrite", "calls": ["write"], "who": "any", "match": None,	keep	any	any
