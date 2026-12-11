@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A shell opened on a phone whose page another worker of the gateway controls
+  now waits for the gateway's `/sw.js` to take the page before it loads anything, so the
+  takeover's load of the page no longer cuts what the shell had started. While the
+  browser's fetch of `/sw.js` goes unanswered, the page stays blank: it shows the header
+  and an empty panel until the gateway answers.
+- A panel whose script and the shell's check of that script were both dropped, as an
+  update of the page's worker can do, is now tried once more in place of showing "No
+  answer from the shell". Only if the second try fails too is the script checked again,
+  and what that check finds is shown.
 - A page opened while the machine was busy no longer stays on "No module named ui". When
   the shell's first read of the modules ran past its 10 s limit, the page drew an empty
   list, and the shell read the modules again only when a later request asked for them,
