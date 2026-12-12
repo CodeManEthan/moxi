@@ -331,13 +331,21 @@ def test_a_refused_delivery_is_unhandled_at_once_and_the_endpoint_stays(
     ep = endpoints()
     a = adapter()
     assert found(a, ep)
-    ep.script.append(step)
+    ep.script.append(late(0.2, step))
     send(rig, "refused")
     assert wait_until(lambda: len(ep.texts) == 1)
+    send(rig, "waits for a real turn")
     assert wait_until(lambda: any(f.get("unhandled") for f in frame_kinds(frames, "turn")))
     assert frame_kinds(frames, "turn")[-1]["hand_in_failed"] is True
     assert a.session is not None, "a refusal the endpoint made keeps the endpoint"
     assert a.looks == 1 and len(ep.texts) == 1, "nothing replays it at once"
+    before = len(frame_kinds(frames, "turn"))
+    ep.start_turn()
+    ep.end_turn("answer")
+    assert wait_until(lambda: len(frame_kinds(frames, "turn")) > before)
+    assert "hand_in_failed" not in frame_kinds(frames, "turn")[before]
+    assert wait_until(lambda: len(ep.texts) == 2)
+    assert "waits for a real turn" in ep.texts[1]
 
 
 def test_an_untied_loss_settles_one_digest_and_keeps_the_endpoint(
@@ -613,6 +621,25 @@ def test_an_owed_real_boundary_keeps_the_next_failed_hand_in_unmarked_and_releas
     assert wait_until(lambda: len(ep.texts) == 2)
     assert "released by the owed boundary" in ep.texts[-1]
     assert a.shim.boundary_owed is False
+
+
+def test_a_waits_ended_frame_never_reports_a_failed_hand_in(
+        rig, adapter, endpoints, frames, monkeypatch):
+    ep = endpoints()
+    a = adapter()
+    assert found(a, ep)
+    send(rig, "settled by the wait")
+    (mid,) = awaiting(a)
+    real_emit = ep._emit
+
+    def emit(method, params):
+        if method != "turn.ended":
+            real_emit(method, params)
+
+    monkeypatch.setattr(ep, "_emit", emit)
+    ep.end_turn("answer")
+    assert wait_until(lambda: mid in turn_frames(frames, "handled_ids"))
+    assert "hand_in_failed" not in frame_kinds(frames, "turn")[-1]
 
 
 def test_stop_boundaries_never_report_a_failed_hand_in(
@@ -924,6 +951,26 @@ def test_interrupt_mail_to_an_idle_session_is_delivered_unmarked(
     assert wait_until(lambda: len(ep.calls) == 1)
     assert ep.calls[0][0] == "deliver"
     assert "[interrupt]" not in ep.calls[0][3], "nothing came mid-turn"
+
+
+def test_a_steer_refused_during_a_turn_waits_for_that_turns_end(
+        rig, adapter, endpoints, frames):
+    ep = endpoints()
+    a = adapter()
+    assert found(a, ep)
+    ep.start_turn()
+    assert wait_until(lambda: a.turn_open)
+    ep.script.append(refuse("unsupported"))
+    interrupt(rig, "refused while running")
+    assert wait_until(lambda: turn_frames(frames, "unhandled_ids"))
+    assert frame_kinds(frames, "turn")[-1]["hand_in_failed"] is True
+    assert len(ep.texts) == 1, "the refused steer releases nothing"
+    before = len(frame_kinds(frames, "turn"))
+    ep.end_turn("answer")
+    assert wait_until(lambda: len(frame_kinds(frames, "turn")) > before)
+    assert "hand_in_failed" not in frame_kinds(frames, "turn")[before]
+    assert wait_until(lambda: len(ep.texts) == 2)
+    assert "refused while running" in ep.texts[1]
 
 
 def test_a_session_without_steer_takes_interrupt_mail_at_the_boundary(

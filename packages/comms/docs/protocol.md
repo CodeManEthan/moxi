@@ -372,16 +372,17 @@ opens a settle window for the binding and reads the cache again at 0.25, 0.5, 1,
 and 8 s after the frame (`RELEASE_SETTLE_STEPS`). At the first read that passes it
 releases every row then queued for the name, whenever the row was queued, except the
 rows of the digests that report named unhandled, which wait for the next release point.
-A newer `turn_ended` of the binding, or the binding's end, closes the window early; a `ready`, `look` or
-bind takes its own single read and leaves it open. A window whose last read still
-does not pass logs one line naming the binding, the read and the window's length, and
-the rows wait for the next release point. That line, and the line a release point's
-read that does not pass logs, are written only when rows wait for the name that the
-binding was not handed already; a turn end with an empty queue still opens its window,
-for a send that queues inside it, but logs nothing. Apart from a marked turn end, only
-cache's read of the harness's record says a cache is warm. A window lives in the daemon's memory,
-so a restart loses it; a `[held]` row then waits for the next turn end, and nothing goes
-out cold.
+A newer unmarked `turn_ended` of the binding, or the binding's end, closes the window
+early. A `turn_ended` with `hand_in_failed: true` leaves the window open and adds its
+unhandled ids to the window's exclusions. A `ready`, `look` or bind takes its own single
+read and leaves it open. A window whose last read still does not pass logs one line
+naming the binding, the read and the window's length, and the rows wait for the next
+release point. That line, and the line a release point's read that does not pass logs,
+are written only when rows wait for the name that the binding was not handed already; a
+turn end with an empty queue still opens its window, for a send that queues inside it,
+but logs nothing. Apart from a marked turn end, only cache's read of the harness's record
+says a cache is warm. A window lives in the daemon's memory, so a restart loses it; a
+`[held]` row then waits for the next turn end, and nothing goes out cold.
 
 A send whose gate read is cold inside a window is queued and goes at the window's pass;
 one whose read passes goes live. A send whose read began before a release of its name
