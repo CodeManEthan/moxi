@@ -116,8 +116,7 @@ def test_a_run_changes_nothing_a_definition_holds(tmp_path):
     {"cwd": "/srv/other"},
     {"env": "LEVEL=4"},
 ])
-def test_a_changed_schedule_command_directory_or_environment_changes_the_digest(
-        tmp_path, change):
+def test_a_changed_schedule_command_cwd_or_env_changes_the_digest(tmp_path, change):
     assert _systemd(Manager(**change)).digest != _systemd(Manager()).digest
 
 
