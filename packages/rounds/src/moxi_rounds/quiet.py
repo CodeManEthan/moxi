@@ -45,7 +45,8 @@ import os
 import subprocess
 import sys
 import time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -73,6 +74,9 @@ DEFAULT_PATIENCE_MINUTES = 30.0
 DEFAULT_GIVE_UP_MINUTES = 180.0
 #: Exit code when `moxi rounds quiet` gives up before running its command.
 GIVE_UP_EXIT = exits.TEMPFAIL
+#: The environment variable a gated process passes to the commands it runs, naming
+#: its live ticket file; a gated verb started with it writes no ticket of its own.
+TICKET_ENV = "MOXI_ROUNDS_QUIET_TICKET"
 #: Seconds a refused unlink on Windows is tried again before giving up.
 REMOVE_RETRY_S = 1.0
 #: Seconds a refused read on Windows (during atomic replace) is tried again.
@@ -83,6 +87,113 @@ READ_STEP_S = 0.005
 #: Clock and sleep hooks; tests patch these rather than `time`.
 _monotonic = time.monotonic
 _sleep = time.sleep
+
+
+class Blocked(Exception):
+    """A gated process found a live pending or a changed record and must start again.
+
+    Its ticket is already removed; the caller gives back what it holds (a check gives
+    back its slot), calls `wait_clear`, then `restart`."""
+
+
+class Restarted(Exception):
+    """A fresh copy of this process ran as a child on Windows and ended with `code`.
+
+    Raised by gated verbs so the command line exits with the child's code. On POSIX
+    `restart` replaces the process and never returns, so this is raised there only
+    when the exec hook is replaced, as tests replace it."""
+
+    def __init__(self, code: int):
+        super().__init__(f"the restarted process exited {code}")
+        self.code = code
+
+
+def _exec(argv: list[str], env: dict[str, str]) -> None:
+    """Replace this process with `argv` (POSIX `exec`); never returns on success."""
+    os.execvpe(argv[0], argv, env)
+
+
+def _run_child(argv: list[str], env: dict[str, str]) -> int:
+    """Run `argv` as a child with `env` and return its exit code (the Windows
+    restart). A child ended by a signal reads as 128 plus the signal."""
+    done = subprocess.run(argv, check=False, env=env)
+    if not _WINDOWS and done.returncode < 0:
+        return 128 - done.returncode
+    return done.returncode
+
+
+def ticket_name() -> str | None:
+    """The ticket file this process was passed (`TICKET_ENV`), or None."""
+    return os.environ.get(TICKET_ENV) or None
+
+
+def nested_ticket(*, env: Mapping[str, str] | None = None) -> Ticket | None:
+    """The live ticket `TICKET_ENV` names in `env` (this process's environment when
+    none is given), or None when it names none, a missing file or a dead process."""
+    source = os.environ if env is None else env
+    named = source.get(TICKET_ENV)
+    if not named:
+        return None
+    ticket = read_ticket(Path(named))
+    if ticket is None or not ticket.alive:
+        return None
+    return ticket
+
+
+def enter(verb: str, start_stamp: RecordStamp | None, *,
+          round_name: str | None = None, stage: str | None = None,
+          repo: str | None = None, env: Mapping[str, str] | None = None,
+          prefix: str | os.PathLike | None = None) -> Ticket | None:
+    """Take this gated process's ticket, or None when nested under a live ticket.
+
+    Raises `Blocked` when `announce` finds a live pending or a changed record; the
+    ticket is already removed then."""
+    if nested_ticket() is not None:
+        return None
+    ticket = announce(verb, start_stamp, round_name=round_name, stage=stage,
+                      repo=repo, env=env, prefix=prefix)
+    if ticket is None:
+        raise Blocked
+    return ticket
+
+
+@contextmanager
+def passing(ticket: Ticket | None) -> Iterator[None]:
+    """Pass `ticket` to the commands this process runs, through `TICKET_ENV`.
+
+    With no ticket (a nested process) the environment is left as it is, so the
+    outer ticket keeps naming the commands run."""
+    if ticket is None:
+        yield
+        return
+    was = os.environ.get(TICKET_ENV)
+    os.environ[TICKET_ENV] = str(ticket.path)
+    try:
+        yield
+    finally:
+        if was is None:
+            os.environ.pop(TICKET_ENV, None)
+        else:
+            os.environ[TICKET_ENV] = was
+
+
+def restart(argv: Sequence[str] | None = None, *,
+            env: Mapping[str, str] | None = None) -> int:
+    """Start this process again fresh with the same arguments.
+
+    On POSIX this replaces the process (`exec`) and never returns. On Windows it
+    runs itself as a child with the same arguments and returns the child's exit
+    code, which the caller turns into its own exit (`Restarted`). `argv` defaults
+    to this process's own (`sys.argv`); `env` defaults to its environment."""
+    words = [str(word) for word in (sys.argv if argv is None else argv)]
+    if not words:
+        raise RuntimeError("no arguments to restart with")
+    whole = dict(os.environ if env is None else env)
+    whole.pop(TICKET_ENV, None)
+    if _WINDOWS:
+        return _run_child(words, whole)
+    _exec(words, whole)
+    raise Restarted(0)
 
 #: Sentinel `RecordStamp.state` when `moxi.source.read` raised `SourceError`.
 _UNREADABLE_STATE = "unreadable"

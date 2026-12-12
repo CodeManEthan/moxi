@@ -95,6 +95,13 @@ recorded after another one is recorded all the same, with the flag
 tier than the step names for its pass is recorded with `model_tiers.BELOW_TIER`.
 
 The standing of a design, which its verdicts give, is `versions.standing`.
+
+**The quiet gate.** `record` announces itself to the quiet gate before recording
+(`quiet.enter`, with the install's record read at the process's start). On a live
+pending or a changed record it removes its ticket, waits until the update clears
+(`quiet.wait_clear`) and starts again fresh (`quiet.restart`: `exec` on POSIX, a
+child on Windows). Started nested under a live ticket (`quiet.TICKET_ENV`) it
+writes no ticket and does not wait.
 """
 
 from __future__ import annotations
@@ -108,7 +115,7 @@ from pathlib import Path
 from moxi import times
 
 from . import (brake, builds, checking, decisions, ending, findings, finish_gates, flows,
-               folders, model_tiers, open_builds, places, questions, render_step,
+               folders, model_tiers, open_builds, places, questions, quiet, render_step,
                report_block, stages, stepping, tracing, versions, waits, write)
 from . import settings as own
 from . import state as states
@@ -636,6 +643,35 @@ def _of_retro(state: states.State, block: report_block.ReportBlock, *, name: str
 
 def record(name: str, report: Path | str, *, by: str, settings=None,
            wait_s: float = write.WAIT_S, at: str | None = None) -> Recorded:
+    """Record a report's verdict under the quiet gate (see `_record_gated`).
+
+    Captures the install's record at start, announces before recording, and on a
+    live pending or a changed record removes its ticket, waits for the update to
+    clear and starts again fresh (`quiet.restart`: `exec` on POSIX, a child on
+    Windows, whose code this raises as `quiet.Restarted`). A verdict started
+    nested under a live ticket (`quiet.TICKET_ENV`) writes no ticket and does
+    not wait."""
+    start_stamp = quiet.record_stamp()
+    project, slug = folders.split(name)
+    settings = own.load() if settings is None else settings
+    home = folders.home(project, settings)
+    full_name = f"{home.project}/{slug}"
+    try:
+        ticket = quiet.enter("verdict", start_stamp, round_name=full_name)
+    except quiet.Blocked:
+        quiet.wait_clear()
+        raise quiet.Restarted(quiet.restart()) from None
+    try:
+        with quiet.passing(ticket):
+            return _record_gated(name, report, by=by, settings=settings,
+                                 wait_s=wait_s, at=at)
+    finally:
+        if ticket is not None:
+            quiet.remove(ticket.path)
+
+
+def _record_gated(name: str, report: Path | str, *, by: str, settings=None,
+                  wait_s: float = write.WAIT_S, at: str | None = None) -> Recorded:
     """Record the verdict of the report file `report` on the round `name`,
     `<project>/<slug>`.
 

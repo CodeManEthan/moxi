@@ -61,8 +61,13 @@ QUESTIONS = {
 }
 #: The send-only comms name the lander's messages go out under.
 RESERVED_NAMES = ["rounds"]
-#: rounds reads its root locators through `moxi.paths` and no other variable.
-INTERNAL_ENV = {}
+#: rounds reads its root locators through `moxi.paths`; its one internal variable is
+#: the quiet gate's ticket a gated process passes to the commands it runs.
+INTERNAL_ENV = {
+    "MOXI_ROUNDS_QUIET_TICKET": "quiet gate stamp: the live ticket file of the gated "
+                                "rounds process that started this one, so a gated "
+                                "verb it runs writes no ticket of its own",
+}
 #: rounds stamps no variable on a session.
 SESSION_ENV = {}
 #: The config schema; every key is read at its use.

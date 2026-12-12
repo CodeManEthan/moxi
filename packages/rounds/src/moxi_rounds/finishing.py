@@ -53,6 +53,14 @@ tip as read (its head, once the branch is gone), in this order:
    rule (`ci_refs.remove`). A ref it could not remove is named with why in `Finished`,
    and the finish stands.
 
+**The quiet gate.** `finish` announces itself to the quiet gate before its work
+(`quiet.enter`, with the install's record read at the process's start) and passes
+its ticket to the commands it runs (`quiet.passing`). On a live pending or a
+changed record it removes its ticket, waits until the update clears
+(`quiet.wait_clear`) and starts again fresh (`quiet.restart`: `exec` on POSIX, a
+child on Windows). Started nested under a live ticket (`quiet.TICKET_ENV`) it
+writes no ticket and does not wait.
+
 The finish lock is released however the verb ends once it was taken: only while it
 still points at this finish's own blob. A refusal or a failed action after the verb
 recorded anything (a dead holder's lock cleared, an action's result) names each thing
@@ -117,8 +125,8 @@ from moxi import exit as exits
 from moxi import proc
 
 from . import (builds, checking, ci_refs, finish_actions, finish_gates, finish_lock,
-               folders, gitreads, landed, open_builds, places, questions, rebuilding,
-               removal, sweeping, write)
+               folders, gitreads, landed, open_builds, places, questions, quiet,
+               rebuilding, removal, sweeping, write)
 from . import settings as own
 from . import state as states
 from .errors import RoundsError, Refused, UnfencedTest, Unmet
@@ -259,6 +267,39 @@ def finish(name: str, stage: str, *, by: str, settings=None,
            wait_s: float = write.WAIT_S, at: str | None = None, env=None,
            on_action: Callable[[Action], None] | None = None,
            again: str | None = None) -> Finished:
+    """Finish a build under the quiet gate (see `_finish_gated`).
+
+    Captures the install's record at start, announces before finishing, and on a
+    live pending or a changed record removes its ticket, waits for the update to
+    clear and starts again fresh (`quiet.restart`: `exec` on POSIX, a child on
+    Windows, whose code this raises as `quiet.Restarted`). A finish started
+    nested under a live ticket (`quiet.TICKET_ENV`) writes no ticket and does
+    not wait."""
+    start_stamp = quiet.record_stamp()
+    project, slug = folders.split(name)
+    settings = own.load() if settings is None else settings
+    home = folders.home(project, settings)
+    full_name = f"{home.project}/{slug}"
+    try:
+        ticket = quiet.enter("finish", start_stamp, round_name=full_name,
+                             stage=stage, env=env)
+    except quiet.Blocked:
+        quiet.wait_clear(env=env)
+        raise quiet.Restarted(quiet.restart()) from None
+    try:
+        with quiet.passing(ticket):
+            return _finish_gated(name, stage, by=by, settings=settings,
+                                 wait_s=wait_s, at=at, env=env,
+                                 on_action=on_action, again=again)
+    finally:
+        if ticket is not None:
+            quiet.remove(ticket.path)
+
+
+def _finish_gated(name: str, stage: str, *, by: str, settings=None,
+                  wait_s: float = write.WAIT_S, at: str | None = None, env=None,
+                  on_action: Callable[[Action], None] | None = None,
+                  again: str | None = None) -> Finished:
     """Finish the open build of `stage` in the round `name`. `settings` is what
     `settings.load()` gives, read now when left out. `on_action` is called with each
     action this finish records, a command's `started` included, as soon as its record

@@ -1,0 +1,225 @@
+"""Gated verbs under the quiet gate: check from its slot, finish and verdict announce,
+restart fresh on a live pending or a changed record (POSIX `exec` and the Windows
+child), and the nested-ticket rule (`quiet.TICKET_ENV`)."""
+
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+from moxi_rounds import checking, commissioning, finishing, log, opening, quiet, verdicts
+
+ROUND = "proj-a/a-round"
+PY = sys.executable
+
+
+@pytest.fixture
+def repo(git_repo, tmp_path):
+    from moxi import cli
+
+    assert cli.main(["projects", "add", "proj-a", "--root", str(git_repo.root)]) == 0
+    assert cli.main(["projects", "set", "proj-a", "--notes-root",
+                     str(tmp_path / "notes")]) == 0
+    return git_repo
+
+
+@pytest.fixture
+def declare(write_config, tmp_path):
+    def set_check(code: str, *words: str) -> Path:
+        script = tmp_path / "check.py"
+        script.write_text(textwrap.dedent(code), encoding="utf-8")
+        command = shlex.join([PY, str(script), *words])
+        write_config(f'[projects.proj-a]\ncheck = {{ command = {json.dumps(command)} }}\n')
+        return script
+
+    return set_check
+
+
+@pytest.fixture
+def build(repo, tmp_path, capsys):
+    opening.open_round(ROUND, description="a placeholder round", by="planner",
+                       flow="fix")
+    path = log.round_log(tmp_path / "notes" / "rounds" / "a-round")
+    log.append(path, "stage.declared",
+               {"id": "B1", "repo": "proj-a", "branch": "work", "after": []},
+               by="planner")
+    made = commissioning.commission(ROUND, "B1", builder="coder", by="planner")
+    tree = type(repo)(made.worktree)
+    tree.commit("work.txt", "the work")
+    capsys.readouterr()
+    return path, tree, made
+
+
+def _blocked_restart(monkeypatch, code: int = 99):
+    """Make `quiet.restart` record its call and raise `Restarted(code)`, as the
+    Windows child path does with the child's code; clear pending on `wait_clear`."""
+    calls: list = []
+
+    def fake_restart(argv=None, *, env=None):
+        calls.append(argv)
+        raise quiet.Restarted(code)
+
+    def fake_wait_clear(*, env=None, prefix=None, poll_s=quiet.POLL_S):
+        pending = quiet.read_pending(env=env)
+        if pending is not None:
+            quiet.remove(pending.path)
+
+    monkeypatch.setattr(quiet, "restart", fake_restart)
+    monkeypatch.setattr(quiet, "wait_clear", fake_wait_clear)
+    return calls
+
+
+# -- restart mechanics -------------------------------------------------------------------
+
+
+def test_restart_posix_execs_same_arguments_without_the_nested_ticket(monkeypatch):
+    seen: list = []
+    monkeypatch.setattr(quiet, "_WINDOWS", False)
+    monkeypatch.setattr(quiet, "_exec",
+                        lambda argv, env: seen.append((list(argv), dict(env))))
+    with pytest.raises(quiet.Restarted):
+        quiet.restart(["moxi", "rounds", "check", ROUND, "B1"],
+                      env={quiet.TICKET_ENV: "/gone/ticket.json", "KEEP": "1"})
+    [(argv, env)] = seen
+    assert argv == ["moxi", "rounds", "check", ROUND, "B1"]
+    assert quiet.TICKET_ENV not in env and env["KEEP"] == "1"
+
+
+def test_restart_windows_runs_itself_as_a_child_and_returns_its_code(monkeypatch):
+    seen: list = []
+    monkeypatch.setattr(quiet, "_WINDOWS", True)
+    monkeypatch.setattr(quiet, "_run_child",
+                        lambda argv, env: (seen.append(list(argv)), 7)[1])
+    monkeypatch.setattr(quiet, "_exec",
+                        lambda argv, env: pytest.fail("exec must not run on Windows"))
+    code = quiet.restart(["moxi", "rounds", "finish", ROUND, "B1"])
+    assert code == 7
+    assert seen == [["moxi", "rounds", "finish", ROUND, "B1"]]
+
+
+# -- nested tickets ------------------------------------------------------------------------
+
+
+def test_enter_nested_under_a_live_ticket_writes_none_and_does_not_wait(monkeypatch):
+    outer = quiet.write_ticket("finish", round_name=ROUND, stage="B1")
+    monkeypatch.setenv(quiet.TICKET_ENV, str(outer.path))
+    try:
+        assert quiet.nested_ticket() == outer
+        assert quiet.enter("check", None, round_name=ROUND, stage="B1") is None
+        assert quiet.live_tickets() == [outer]
+    finally:
+        quiet.remove(outer.path)
+
+
+def test_enter_nested_under_a_dead_ticket_writes_its_own(monkeypatch, tmp_path):
+    dead = tmp_path / "dead.json"
+    dead.write_text(json.dumps({"pid": os.getpid(), "started": 1.0, "verb": "finish"}),
+                    encoding="utf-8")
+    monkeypatch.setenv(quiet.TICKET_ENV, str(dead))
+    ticket = quiet.enter("check", None, round_name=ROUND, stage="B1")
+    assert ticket is not None and ticket.path != dead
+    quiet.remove(ticket.path)
+
+
+# -- check: gated from its slot ------------------------------------------------------------
+
+
+def test_check_holds_a_ticket_while_it_runs_and_removes_it_after(build, declare, tmp_path):
+    seen = tmp_path / "ticket-seen.json"
+    declare(f"""
+        import json, os
+        from pathlib import Path
+        named = os.environ.get({quiet.TICKET_ENV!r})
+        Path({str(seen)!r}).write_text(json.dumps({{
+            "named": named, "exists": bool(named) and Path(named).exists()}}),
+            encoding="utf-8")
+        """)
+    done = checking.check(ROUND, "B1", by="coder")
+    assert done.passed
+    data = json.loads(seen.read_text(encoding="utf-8"))
+    assert data["exists"] is True and data["named"], data
+    assert quiet.live_tickets() == []
+
+
+def test_check_gives_back_its_slot_waits_and_restarts_on_a_live_pending(
+        build, declare, monkeypatch, tmp_path):
+    marker = tmp_path / "ran.txt"
+    declare(f"from pathlib import Path; Path({str(marker)!r}).write_text('ran')")
+    pending = quiet.write_pending(["update"])
+    calls = _blocked_restart(monkeypatch)
+    try:
+        with pytest.raises(quiet.Restarted) as raised:
+            checking.check(ROUND, "B1", by="coder")
+    finally:
+        quiet.remove(pending.path)
+    assert raised.value.code == 99
+    assert calls, "the check did not start again fresh"
+    assert not marker.exists(), "the check ran while an update was pending"
+    assert quiet.live_tickets() == []
+    # Its slot is free again: a fresh check runs.
+    declare("print('ok')")
+    assert checking.check(ROUND, "B1", by="coder").passed
+
+
+def test_check_nested_under_a_live_ticket_writes_none(build, declare, monkeypatch, tmp_path):
+    outer = quiet.write_ticket("finish", round_name=ROUND, stage="B1")
+    monkeypatch.setenv(quiet.TICKET_ENV, str(outer.path))
+    seen = tmp_path / "nested-seen.txt"
+    declare(f"""
+        import os
+        from pathlib import Path
+        Path({str(seen)!r}).write_text(os.environ.get({quiet.TICKET_ENV!r}, ""),
+                                       encoding="utf-8")
+        """)
+    try:
+        assert checking.check(ROUND, "B1", by="coder").passed
+        assert quiet.live_tickets() == [outer]
+    finally:
+        quiet.remove(outer.path)
+    assert seen.read_text(encoding="utf-8") == str(outer.path)
+
+
+# -- finish and verdict: announce, then restart --------------------------------------------
+
+
+def test_finish_restarts_on_a_live_pending(build, monkeypatch):
+    pending = quiet.write_pending(["update"])
+    calls = _blocked_restart(monkeypatch)
+    try:
+        with pytest.raises(quiet.Restarted) as raised:
+            finishing.finish(ROUND, "B1", by="coder")
+    finally:
+        quiet.remove(pending.path)
+    assert raised.value.code == 99 and calls
+    assert quiet.live_tickets() == []
+
+
+def test_verdict_restarts_on_a_live_pending(build, monkeypatch, tmp_path):
+    pending = quiet.write_pending(["update"])
+    calls = _blocked_restart(monkeypatch, code=5)
+    try:
+        with pytest.raises(quiet.Restarted) as raised:
+            verdicts.record(ROUND, tmp_path / "report.md", by="critic")
+    finally:
+        quiet.remove(pending.path)
+    assert raised.value.code == 5 and calls
+    assert quiet.live_tickets() == []
+
+
+def test_finish_and_verdict_nested_write_no_ticket(build, monkeypatch, tmp_path):
+    outer = quiet.write_ticket("check", round_name=ROUND, stage="B1")
+    monkeypatch.setenv(quiet.TICKET_ENV, str(outer.path))
+    try:
+        with pytest.raises(Exception):
+            finishing.finish(ROUND, "B1", by="coder")
+        with pytest.raises(Exception):
+            verdicts.record(ROUND, tmp_path / "no-report.md", by="critic")
+        assert quiet.live_tickets() == [outer]
+    finally:
+        quiet.remove(outer.path)

@@ -3244,13 +3244,16 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi rounds") -> int
         parser.print_usage(sys.stderr)
         print(f"{prog}: name a verb", file=sys.stderr)
         return codes.USAGE
-    from . import write
+    from . import quiet, write
 
     try:
         with write.watching() as writes:
             code = _VERBS[args.verb](args, sys.stdout)
         _say_closed(writes, sys.stdout)
         return code
+    except quiet.Restarted as exc:
+        # A gated verb started again on Windows as a child; exit with its code.
+        return exc.code
     except Refused as exc:
         print(f"{prog} {args.verb}: {exc}", file=sys.stderr)
         return exc.exit_code
