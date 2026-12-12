@@ -12,8 +12,8 @@
 `on` sets the switch (the core writes and starts the daemon) and prints the next steps.
 `off` revokes every grant, then sets the switch false. `status` shows the address, the
 line for an assistant app's instructions while the process serves `startup`, the ports,
-the process, each provider with its tools and rows, the grants, the last call and
-every row of the doctor that isn't ok. `check` is the one networked check: a probe of the
+the process, each provider with its tools and rows, the grants, the sign-ins whose
+facilitate switch is on, the last call and every row of the doctor that isn't ok. `check` is the one networked check: a probe of the
 public address through the edge, run only when typed. `log` prints the call log. `code`
 mints a one-time sign-in code through the running process, behind the mint gate: each
 installed provider's gate checks this shell first, then the process checks the caller
@@ -48,7 +48,7 @@ from moxi import exit as codes
 from moxi import times
 from moxi.config import ConfigError
 
-from . import calllog, checks, doctor, instructions, probe, startup
+from . import calllog, checks, doctor, facilitate, instructions, probe, startup
 from . import origin as origins
 
 MODULE = "connector"
@@ -198,6 +198,9 @@ def _status(args, out: TextIO) -> int:
     if snap.grants is not None:
         print(f"grants: {snap.grants.count}"
               + (f", {snap.grants.stale} stale" if snap.grants.stale else ""), file=out)
+    level, text = _facilitate_row(snap)
+    print(f"facilitate: {text}" if level == "ok" else f"{level}: facilitate: {text}",
+          file=out)
     call = snap.last_call
     if call is not None:
         print(f"last call: {times.moment(call.get('at'), show_seconds=True)} "
@@ -238,7 +241,19 @@ def _serves_startup(answer: dict[str, Any]) -> bool:
                and t.get("provider") == startup.OWNER for t in answer.get("tools") or ())
 
 
+def _facilitate_row(snap: doctor.Snapshot) -> tuple[str, str]:
+    """The facilitate row, read from the switch file and the grants file here, so it
+    shows whether the process answers or not; off while the answering process
+    withholds `facilitate`."""
+    withheld = snap.answer is not None and facilitate.TOOL_NAME in (
+        snap.answer.get("withheld") or ())
+    return facilitate.status_row(facilitate.Switches().view(),
+                                 snap.grants.rows if snap.grants is not None else (),
+                                 withheld=withheld)
+
+
 def _status_json(snap: doctor.Snapshot, rows) -> dict[str, Any]:
+    level, text = _facilitate_row(snap)
     return {
         "enabled": snap.switch,
         "url": snap.origin.resource if snap.origin else None,
@@ -250,6 +265,7 @@ def _status_json(snap: doctor.Snapshot, rows) -> dict[str, Any]:
         "grants": asdict(snap.grants) if snap.grants is not None else None,
         "last_call": snap.last_call,
         "last_check": snap.last_check,
+        "facilitate": {"state": level, "detail": text},
         "rows": [{"name": r.name, "state": r.state, "detail": r.detail, "fix": r.fix}
                  for r in rows],
     }

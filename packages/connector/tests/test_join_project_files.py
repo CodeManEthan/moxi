@@ -38,6 +38,10 @@ if (not modules.load("projects").ok or not _secrets.ok
     pytest.skip("projects and secrets' chat redaction aren't installed beside the host; "
                 "the joins run in the workspace", allow_module_level=True)
 
+#: Every value a tool answers here, with the facilitate reminder added, is checked against
+#: the schema the door lists for it.
+pytestmark = pytest.mark.usefixtures("reminded_values")
+
 #: A made-up token of a credentials rule's shape: the canary.
 CANARY = "ghp_" + "Zq7Lm2Xc9Vb4Nn1Pk8Rt3Ws6Yd5Hf0Jg2UaX"
 DOTENV = "API_PASSWORD=hunter2-plain-words"

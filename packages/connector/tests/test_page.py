@@ -661,7 +661,7 @@ def _full_sign_in(minting) -> float:
         assert status == 200 and "tools" in json.loads(body)["result"]["capabilities"]
         status, _, body = http(d.port, "POST", "/mcp", headers=mcp,
                                body=json.dumps(rpc("tools/list", rid=2)).encode())
-        assert [t["name"] for t in json.loads(body)["result"]["tools"]] == ["t0"]
+        assert [t["name"] for t in json.loads(body)["result"]["tools"]] == ["facilitate", "t0"]
         grant = next(iter(d.host.signin.store.view()["grants"].values()))
         assert grant["label"] == "loopback"
     return took

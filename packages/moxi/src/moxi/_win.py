@@ -23,7 +23,7 @@ calls it needs when first called, so importing this module costs nothing anywher
   the process holding it dies. Made with `memory_mib`, its processes together may commit
   no more than that, and the first commit past it ends the whole job. `Job.start` starts
   a process inside one, suspended until the job holds it; `Job.cpu_s()` is the CPU time
-  of every process the job has held.
+  of every process the job has held, and `Job.running()` how many of them still run.
 - `job_cpu_s(name)` is that CPU time for a named job the calling process is in.
 - `cap_job_name(kind, pid)` names the job a memory cap puts process `pid` in;
   `cap_root_name()` names a cell that holds that pid (`Job.name_root`), for the cap's
@@ -726,6 +726,21 @@ def process_handle(pid: int) -> int:
     return int(handle)
 
 
+def wait_handle(pid: int) -> int | None:
+    """A handle on process `pid` that can only wait on it and read it, or None where
+    this account may not open it. A pid that names no process raises
+    `ProcessLookupError`. While the handle is open the pid names that process alone."""
+    api = _bind()
+    handle = api.OpenProcess(_SYNCHRONIZE | _PROCESS_QUERY_LIMITED_INFORMATION,
+                             False, pid)  # noqa: FBT003 -- Win32 API arguments are positional
+    if not handle:
+        exc = _error(f"opening process {pid}")
+        if exc.winerror == _ERROR_INVALID_PARAMETER:
+            raise ProcessLookupError(f"no process {pid}") from exc
+        return None
+    return int(handle)
+
+
 def wait_process(handle: int, timeout_ms: int) -> bool:
     """Whether process `handle` ended within `timeout_ms` milliseconds."""
     api = _bind()
@@ -753,7 +768,8 @@ def close_handle(handle: int) -> None:
 class Job:
     """A Job Object. `assign(pid)` puts a process in it (the processes it starts later
     join too); `start(args)` starts a process inside it; `terminate()` ends every process
-    in it; `cpu_s()` reads the CPU time its processes used; `close()` lets go of it.
+    in it; `cpu_s()` reads the CPU time its processes used; `running()` reads how many
+    of them still run; `close()` lets go of it.
 
     With `kill_on_close=True` every process in the job is ended when the job's last handle
     closes: on `close()`, when this object is garbage collected, or when this process dies.
@@ -916,6 +932,12 @@ class Job:
         those that ended included."""
         return _job_cpu_s(self._handle)
 
+    def running(self) -> int:
+        """How many processes in the job are still running: its accounting's
+        `ActiveProcesses`, which a process leaves once it has exited. `terminate()` only
+        starts its processes' ending, so this reads 0 only once they are gone."""
+        return _job_accounting(self._handle).ActiveProcesses
+
     def terminate(self, exit_code: int = 1) -> None:
         if self._handle and not _bind().TerminateJobObject(self._handle, exit_code):
             raise _error("TerminateJobObject")
@@ -949,13 +971,19 @@ class Job:
             pass
 
 
-def _job_cpu_s(handle) -> float:
+def _job_accounting(handle):
+    """The job's `JOBOBJECT_BASIC_ACCOUNTING_INFORMATION`."""
     api = _bind()
     ctypes = api.ctypes
     info = api.JOBOBJECT_BASIC_ACCOUNTING_INFORMATION()
     if not api.QueryInformationJobObject(handle, _JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION,
                                          ctypes.byref(info), ctypes.sizeof(info), None):
         raise _error("QueryInformationJobObject")
+    return info
+
+
+def _job_cpu_s(handle) -> float:
+    info = _job_accounting(handle)
     return (info.TotalUserTime + info.TotalKernelTime) / _TICKS_PER_S
 
 

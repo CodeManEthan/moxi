@@ -24,6 +24,7 @@ own words, the first condition it names (`round-refused`); a worktree that is go
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -44,6 +45,11 @@ ROUND_CWD = "round-cwd"
 #: The catalog rows that name a launch's place, each refused beside a round step.
 PLACE_ROWS = presets.PLACE_ROWS
 
+_BRIEF_FIXED_LINE = re.compile(
+    r"Brief for round (?P<round>[^,]+), stage (?P<stage>[^,]+), "
+    r"role (?P<role>[^;]+); lead (?P<lead>[^;]+); round folder (?P<round_dir>.+)\."
+)
+
 
 class StepRefused(catalog.Refused):
     """A launch for a round's step refused, with its own short code."""
@@ -53,6 +59,30 @@ class StepRefused(catalog.Refused):
         self.code = code
         self.exit_code = exit_code
         super().__init__(row, problem, hint)
+
+
+@dataclass(frozen=True)
+class BriefRound:
+    """The round facts carried by a rounds-written brief's fixed line."""
+
+    round: str  # noqa: A003 -- rounds' own field name
+    stage: str
+    role: str
+    lead: str
+    round_dir: str
+
+
+def brief_round(brief: str) -> BriefRound | None:
+    """Read the first rounds fixed line in `brief`, for queue job classification.
+
+    The line must begin at the start of its own line and match the rounds brief format
+    whole. A brief without the line answers None.
+    """
+    for line in brief.splitlines():
+        matched = _BRIEF_FIXED_LINE.fullmatch(line)
+        if matched is not None:
+            return BriefRound(**matched.groupdict())
+    return None
 
 
 @dataclass(frozen=True)
@@ -191,7 +221,7 @@ def no_tier_model(found: Step, harness: str) -> StepRefused:
                        "table, give --model, or name another harness", row="model")
 
 
-__all__ = ["NO_TIER_MODEL", "PLACE_ROWS", "ROUNDS_INTERFACE", "ROUND_CWD", "ROUND_STEP",
-           "ROUND_TIER", "Step", "StepRefused", "facts", "from_json", "job_model",
-           "no_tier_model", "place_typed", "refuse_place", "rounds_api", "tier_model",
-           "tier_of"]
+__all__ = ["BriefRound", "NO_TIER_MODEL", "PLACE_ROWS", "ROUNDS_INTERFACE", "ROUND_CWD",
+           "ROUND_STEP", "ROUND_TIER", "Step", "StepRefused", "brief_round", "facts",
+           "from_json", "job_model", "no_tier_model", "place_typed", "refuse_place",
+           "rounds_api", "tier_model", "tier_of"]

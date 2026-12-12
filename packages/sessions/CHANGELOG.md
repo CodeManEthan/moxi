@@ -2,6 +2,83 @@
 
 ## Unreleased
 
+- The API offers interface 9: `turn_end` and `TurnEnd` say whether an Antigravity
+  session's last turn has ended, read from its own transcript. A turn counts as ended
+  only when its last record is a final model answer and no background command it
+  started is still to come back.
+- sessions reads Pi's paths through the core's reader (`moxi.paths.pi_path` and
+  `moxi.paths.pi_agent_dir`) and keeps no copy of its own. The transcript-read guard
+  refuses a Pi `read`, `grep`, `find` or `ls` whose path that reader can't place, such as
+  a `file://` URL Pi can't open (one with a host off Windows, or with no drive on
+  Windows) or a `~` with no home Pi finds; before, such a path counted as naming none and
+  the call ran. A leading `$HOME` or `${HOME}`, which the guard places in Pi's home, is
+  refused the same way when Pi's home is missing or not absolute. Pi's root reads
+  `PI_CODING_AGENT_DIR` as Pi does, so a `file://` or Git Bash drive-form agent folder
+  names the same folder in sessions as in Pi. A session
+  folder the reader can't place is still taken as given, so the listing goes on and
+  finds nothing there, and `moxi sessions root` says the folder can't be placed and what
+  named it.
+- The transcript-read guard places a `~` in a Pi `read`, `grep`, `find` or `ls` path in
+  the home Pi itself uses, `USERPROFILE` on Windows and `HOME` elsewhere (this account's
+  home when the variable is unset), so on Windows a Pi read of `~/...` under a transcript
+  root is refused even when `HOME` names another folder. Claude Code's and Codex's calls,
+  and Pi's `bash` and `powershell` commands, keep the guard's shared home. Pi's row is
+  declared now that turns' guard table lists Pi.
+- Both connector tools' descriptions name every harness sessions reads, Muse Code and
+  Antigravity with the rest, and the README's `list_sessions` harness choices list all
+  seven.
+- A Pi session filed outside the folder Pi looks in for an id, such as one found only
+  under `pi.root`, resumes by its file, `pi --session <file>`, as Pi's own resume line
+  gives it; `pi --session <id>` alone answered that no session was found.
+- The connector's `read_session` shows a Pi message's file bodies (`pi @file`) as one
+  `file` line each and a skill's body (`/skill:`) as one `skill` line, each with its size;
+  only what the person typed after them shows.
+- The sessions page shows a Pi session's resume command, `pi --session <id>`, run in the
+  session's folder. A Pi session whose header names no working directory shows none.
+- The connector's `read_session` reads Pi sessions under its usual rules: what a person
+  typed and the model's text show, the model's thinking only with `thoughts`, a tool call
+  as its one-line summary, a tool result as its size and whether it failed, and an
+  extension's or a system message as one `harness` line and its size. A Pi bash execution
+  is one `command output` line and its size, the command and its output both unshown. A
+  fork's read makes no row for its marker. Both connector tools name Pi in their
+  descriptions.
+- `moxi sessions read` shows a Pi fork's marker as `Forked from <parent>`, or `Forked`
+  when the header names no Pi session file, and the row carries `parent`, the parent's
+  session id. The page's record shape holds `parent` too.
+- The README tells how Pi's sessions are listed, read, resumed and shown in the connector.
+
+- Pi is one of the harnesses sessions reads. `find`, `list`, `read` and `root` take
+  `--harness pi` where they take a harness, and the doctor rows, the page, the connector's
+  harness choices and the catalog name Pi. Pi's root is the first live root `root()` and
+  `roots()` give for it, and `root` says where it came from: `pi.root`,
+  `PI_CODING_AGENT_SESSION_DIR`, Pi's own `sessionDir` setting, `PI_CODING_AGENT_DIR`, or
+  the default folder.
+- The listing reads both of Pi's layouts alike: a session file in a `--<cwd>--` folder
+  under the root, and one kept flat in the root, as Pi keeps it under a set session
+  folder. A file whose name isn't a Pi session file's is not listed. `find` looks in both.
+- A `fork` marker carries `parent` and `parent_session`, the parent's session id and its
+  file. A read of a Pi fork starting past its first line still reads the fork's head.
+- The transcript-read guard knows Pi's root, as it knows every other harness's, so a
+  direct read under it is refused and the refusal names `moxi sessions read --harness pi`.
+
+- Pi's root: `source.pi_root` reads config `pi.root`, else
+  `PI_CODING_AGENT_SESSION_DIR`, else the `sessionDir` of the `settings.json` in Pi's
+  agent folder, else `<agent dir>/sessions`, each placed as Pi places it: a leading `~`
+  under the home of the environment read, a `file://` URL as its path and, on Windows, a
+  Git Bash or WSL drive path as the drive's. A settings file that can't be read gives no
+  folder; one with a byte-order mark is read past it. A project's own Pi settings are not
+  read.
+- Pi's header: `source.pi_header` reads a Pi file's session id, working directory, start
+  and fork parent from its line 1, its format version in `extra`; a head that can't be
+  read gives the harness and ids alone.
+- The `pi.root` setting names Pi's sessions root. It shows under More.
+- The api's `pi` is Pi's session-file reader (`moxi_sessions.pi`), one of interface 8's
+  names; it reads a file it is handed and lists nothing.
+- The transcript-read guard has a Pi row: Pi's `read`, `grep`, `find` and `ls` by their
+  path, read as Pi reads it (a leading `@` dropped, a `file://` URL as its path and, on
+  Windows, `/c/...` as `C:\...`), and `bash` and `powershell` by their commands. It takes
+  effect when turns' guard table lists Pi; until then the guard declares only the
+  harnesses turns lists, and loads with no problem.
 - On Windows the transcript-read guard refuses what it refuses elsewhere. It read only
   POSIX paths, so a Windows path (`C:\...`) never matched a root and nothing was refused.
   There a path is absolute when it names a drive or a share, either separator divides it,
@@ -135,6 +212,18 @@
   a live one, every session without launcher, and every session on the phone, where Home
   seats no box, draw none, and a Claude Code subagent's transcript draws none. The harness command line stays; on a row that links `Resume`
   its label reads `Resume command`.
+- Sessions reads Pi's session files, in the module `moxi_sessions.pi`: a
+  `<time>_<id>.jsonl` file it is handed, in either of Pi's layouts (under a `--<cwd>--`
+  folder in Pi's `sessions` folder, or flat in a session folder Pi is set to), with the
+  folder-name rule and the session id a file's name carries; the header (working directory,
+  start, the file a fork came from), the conversation along the last entry's branch, and
+  a line mapper into the shared records. Each request names its provider, model, usage
+  and Pi's cost, with its API in `extra` under `api`; a fork's copies of its parent's
+  entries are marked carried (`is_carried`), and a `fork` marker stands where the fork's
+  own entries begin. A mapper whose read starts past line 1 reads the header from the
+  file's path. Versions 1 and 2 are read as Pi migrates them; a newer one is unreadable.
+  The test kit gains `PiSession`, `fork`, `pi_usage` and `research_pair`. Nothing lists
+  or reads Pi's sessions through a command or the api yet.
 ## 0.2.11 (2026-11-29)
 
 - Grok Build joins the session readers as `grok`: sessions discovers its

@@ -10,12 +10,13 @@ import os
 import signal
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
 from moxi import exit as exits
 from moxi import proc
-from moxi_dev.testing import wait_for
+from moxi_dev.testing import PROC_WAIT_S, wait_for
 
 import launcher_fake_turns as fake_turns
 from moxi_launcher import api, catalog, live, queue, store, targets, waiter
@@ -53,18 +54,35 @@ def events(conn, kind=waiter.ENDED):
 def test_the_waiter_records_the_harness_and_itself_and_writes_the_end(conn, tmp_path):
     db = tmp_path / "launcher.db"
     log = tmp_path / "r1.log"
-    code = waiter.run("r1", db=str(db), log=str(log), cwd=str(tmp_path),
-                      command=child("import os; print('ran', os.getcwd()); raise "
-                                    "SystemExit(3)"))
-    assert code == exits.OK
-    row = store.get(conn, "r1")
-    assert row.state == "started" and row.pid not in (None, os.getpid())
-    assert row.pid_started is not None
-    assert row.values["waiter"]["pid"] == os.getpid() and row.values["x"] == 1
-    [ended] = events(conn)
-    assert (ended.detail["status"], ended.detail["signal"]) == (3, None)
-    assert ended.detail["at"]
-    assert f"ran {tmp_path}" in log.read_text()
+    harness: proc.ProcId | None = None
+    try:
+        started_at = time.monotonic()
+        code = waiter.run("r1", db=str(db), log=str(log), cwd=str(tmp_path),
+                          command=child("import os; print('ran', os.getcwd()); raise "
+                                        "SystemExit(3)"))
+        seconds = time.monotonic() - started_at
+        assert code == exits.OK
+        row = store.get(conn, "r1")
+        if row.pid is not None and row.pid_started is not None:
+            harness = proc.ProcId(int(row.pid), float(row.pid_started))
+        elif row.pid is not None:
+            harness = proc.identity(row.pid)
+        harness_alive = harness is not None and proc.alive(harness)
+        log_text = log.read_text()
+        ran_written = f"ran {tmp_path}" in log_text
+        said = (f"pid={row.pid} pid_started={row.pid_started} "
+                f"seconds={seconds:.3f} harness_alive={harness_alive} "
+                f"ran_written={ran_written}")
+        assert row.state == "started" and row.pid not in (None, os.getpid())
+        assert row.pid_started is not None
+        assert row.values["waiter"]["pid"] == os.getpid() and row.values["x"] == 1
+        [ended] = events(conn)
+        assert (ended.detail["status"], ended.detail["signal"]) == (3, None), said
+        assert ended.detail["at"]
+        assert ran_written
+    finally:
+        if harness is not None and proc.alive(harness):
+            proc.end_tree(harness)
 
 
 def test_a_harness_the_waiter_cannot_start_ends_the_row_spawn_failed(conn, tmp_path):
@@ -137,7 +155,8 @@ def test_a_headless_launch_runs_under_its_waiter_and_its_row_is_the_harness(
         row = store.get(conn, "r1")
         harness = proc.identity(row.pid)
         assert row.pid == result.pid and harness is not None
-        assert "time.sleep(60)" in " ".join(harness_cmdline(row.pid))
+        wait_for(lambda: "time.sleep(60)" in " ".join(harness_cmdline(row.pid)),
+                 timeout=10)
         held = row.values["waiter"]
         assert held["pid"] not in (row.pid, os.getpid())
         assert proc.alive(proc.ProcId(held["pid"], held["started"]))
@@ -201,10 +220,26 @@ def bounded_conn(tmp_path, bound):
     return db_conn
 
 
-FAMILY = ("import subprocess, sys, time\n"
+FAMILY = ("import os, subprocess, sys, time\n"
           "kid = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
-          "open(sys.argv[1], 'w').write(str(kid.pid))\n"
+          "open(sys.argv[1] + '.part', 'w').write(str(kid.pid))\n"
+          "os.replace(sys.argv[1] + '.part', sys.argv[1])\n"
           "time.sleep(120)\n")
+
+
+def family_whole(kid_file: Path):
+    """The watch that holds the waiter's first bound check until FAMILY has written its
+    child's pid, or its harness has ended: on Linux a harness's start time reads up to a
+    second early (the boot time is kept in whole seconds), so a 1 s bound can otherwise
+    end it before its child is started."""
+    def watch(row) -> None:
+        if row.pid_started is None:
+            return  # no start time, no bound: the cause's assertion names the end
+        harness = proc.ProcId(int(row.pid), float(row.pid_started))
+        wait_for(lambda: kid_file.exists() or not proc.alive(harness), timeout=PROC_WAIT_S,
+                 what=f"the child's pid in {kid_file}")
+
+    return lambda conn, request_id: watch
 
 
 def test_a_run_past_its_bound_is_ended_tree_and_all_and_its_end_written(tmp_path):
@@ -212,20 +247,38 @@ def test_a_run_past_its_bound_is_ended_tree_and_all_and_its_end_written(tmp_path
     writes the end with its cause; on every system."""
     conn = bounded_conn(tmp_path, 1)
     kid_file = tmp_path / "kid.pid"
+    harness: proc.ProcId | None = None
     try:
+        started_at = time.monotonic()
         code = waiter.run("r1", db=str(tmp_path / "launcher.db"), log=str(tmp_path / "r1.log"),
                           cwd=str(tmp_path),
-                          command=[sys.executable, "-c", FAMILY, str(kid_file)])
+                          command=[sys.executable, "-c", FAMILY, str(kid_file)],
+                          watch=family_whole(kid_file))
+        seconds = time.monotonic() - started_at
         assert code == exits.OK
         [ended] = events(conn)
-        assert (ended.detail["cause"], ended.detail["bound_s"], ended.detail["by"]) == (
-            waiter.WALL_CLOCK, 1, waiter.WAITER)
+        row = store.get(conn, "r1")
+        if row.pid is not None and row.pid_started is not None:
+            harness = proc.ProcId(int(row.pid), float(row.pid_started))
+        elif row.pid is not None:
+            harness = proc.identity(row.pid)
+        harness_alive = harness is not None and proc.alive(harness)
+        kid_written = kid_file.exists()
+        said = (ended.detail, (tmp_path / "r1.log").read_text(errors="replace")[-2000:],
+                f"pid={row.pid} pid_started={row.pid_started} "
+                f"seconds={seconds:.3f} harness_alive={harness_alive} "
+                f"kid_pid_written={kid_written}")
+        assert (ended.detail.get("cause"), ended.detail.get("bound_s"),
+                ended.detail.get("by")) == (waiter.WALL_CLOCK, 1, waiter.WAITER), said
         if os.name != "nt":
             assert ended.detail["signal"] == signal.SIGTERM
         assert not live.alive(store.get(conn, "r1"))
+        assert kid_written, said
         kid = proc.identity(int(kid_file.read_text()))
         wait_for(lambda: kid is None or not proc.alive(kid), timeout=30)
     finally:
+        if harness is not None and proc.alive(harness):
+            proc.end_tree(harness)
         conn.close()
 
 

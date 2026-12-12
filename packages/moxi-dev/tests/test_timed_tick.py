@@ -1297,3 +1297,56 @@ def test_a_shipped_tick_version_is_never_reused_for_another_tick_py():
     assert tick.TICK_VERSION >= max(SHIPPED_TICK_DIGESTS)
     assert SHIPPED_TICK_DIGESTS.get(tick.TICK_VERSION, digest) == digest, (
         f"TICK_VERSION {tick.TICK_VERSION} already shipped for another tick.py: raise it")
+
+
+#: A `uv` whose `run ... moxi-dev ARGS` starts `moxi-dev`'s own `main` through `VERB_ENTRY`,
+#: and whose every other call (the run's `uv lock --check`) fails.
+UV_TO_VERB = r'''#!{python}
+import os, sys
+args = sys.argv[1:]
+if args[:1] == ["run"]:
+    rest = args[args.index("moxi-dev") + 1:]
+    os.execv(sys.executable, [sys.executable, {entry!r}, *rest])
+print("stand-in uv: refused", *args, flush=True)
+sys.exit(1)
+'''
+
+#: The `moxi-dev` entry with `memory_cap.tests` on and the run cap made by a watch, so
+#: the verb restarts itself capped on every system.
+VERB_ENTRY = r'''import sys
+from moxi import proc
+from moxi_dev import cli
+proc.cap_policy = lambda env=None: proc.Policy(tests=True)
+proc.capped_here = lambda: None
+proc.cap_plan = lambda cap, env=None: proc.CapPlan(cap, "watch", "test")
+sys.exit(cli.main(sys.argv[1:]))
+'''
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a tick on Windows hands on its lock's token")
+def test_the_ticks_run_restarted_in_its_memory_cap_finds_the_lock_descriptor_open(
+        source, tmp_path, monkeypatch, capsys):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    entry = tmp_path / "verb_entry.py"
+    entry.write_text(VERB_ENTRY)
+    uv = bin_dir / "uv"
+    uv.write_text(UV_TO_VERB.format(python=sys.executable, entry=str(entry)))
+    uv.chmod(0o755)
+    run_dir = schedule_json(tmp_path / "run", source, has_git=False, git=None,
+                            record_dir=str(tmp_path / "results"), uv=str(uv))
+    tree = run_dir / "tree"
+    (tree / ".moxi-dev" / "timed").mkdir(parents=True)
+    (tree / "pyproject.toml").write_text('[tool.uv.workspace]\nmembers = []\n')
+    (tree / tick.TREE_COMMIT).write_text(json.dumps({"format": 1, "commit": "a" * 40}))
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    run = tick.Tick(tick.read_settings(run_dir), by_hand=True, slack=1.0)
+    try:
+        assert run.lock()
+        run.run()
+    finally:
+        os.close(run.fd)
+    out = capsys.readouterr().out
+    assert "is not open on" not in out, out
+    assert "moxi-dev timed: uv.lock is stale" in out, out
+    assert run.run_exit == 2

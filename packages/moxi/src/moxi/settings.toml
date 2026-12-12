@@ -28,8 +28,8 @@ common = true
 # under $CODEX_HOME, else ~/.codex (not ~/.agents/skills, which other harnesses read too);
 # `~` is expanded), and for the agent test display_name, programs (bare process names),
 # own_dir_env (the variable that moves its own folder), own_dir and tool_marks (variables
-# its tools set on every command). Moxi ships rows for claude, codex, opencode, grok, muse
-# and antigravity: a row of one of those names may set display_name and add programs and
+# its tools set on every command). Moxi ships rows for claude, codex, opencode, grok, muse,
+# antigravity and pi: a row of one of those names may set display_name and add programs and
 # tool_marks, and its own_dir_env and own_dir are not read.
 [harnesses]
 type = "list"
@@ -41,6 +41,19 @@ doc = "The harness table: each row's name, its skills and agents folders (empty:
 read = "use"
 label = "Harnesses"
 line = "An empty folder means the harness's built-in one."
+
+# One row per Python environment outside this install that holds Moxi packages and reads
+# the same config files, as a project's own venv that uses Moxi as a library does: name (a
+# lower-case word), env (the environment's folder; `~` is expanded) and an optional sync,
+# the command that brings it level with this install, which the doctor shows and never
+# runs. Moxi ships none.
+[dependents]
+type = "list"
+default = []
+doc = "Python environments outside this install that hold Moxi packages and read the same config files: each row's name, env (the environment's folder) and optional sync (the command that brings it level with this install)."
+read = "use"
+label = "Other environments that use Moxi"
+line = "The doctor checks that each one's Moxi code matches this install and that its readers accept your config."
 
 [memory_cap.checks]
 type = "bool"

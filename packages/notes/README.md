@@ -372,8 +372,11 @@ places left `quoted`. `error` names a refused run.
 ### The home-paths guard
 
 `notes.home-paths` is a guard turns runs before an agent's file write: Claude Code's
-`Write` and `Edit`, Codex's `apply_patch` and OpenCode's `write` and `edit` (turns reaches
-no OpenCode call before it runs yet), the main loop's and every subagent's. When the file
+`Write` and `Edit`, Codex's `apply_patch`, OpenCode's `write` and `edit` (turns reaches
+no OpenCode call before it runs yet) and Pi's `write` and `edit`, the main loop's and every
+subagent's, and on Pi each call a `codemode` script makes. A Pi path is read as Pi's tools
+read it (`moxi.paths.pi_path`); one that reader can't place counts as outside the notes
+root, and the write goes ahead unremarked. When the file
 is under the notes root and the text spells your home folder's path where `moxi notes
 home-paths` would write `~`, or your login as a word (any case, no letter or digit beside
 it), the write goes ahead and the agent reads one line after it:

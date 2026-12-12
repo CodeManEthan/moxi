@@ -90,8 +90,8 @@ def test_initialize_first_then_the_tools_with_claudes_user_agent(front):
         assert "tools" in got.json()["result"]["capabilities"]
         tools = (await request(f, "POST", "/mcp", rpc("tools/list", rid=2),
                                headers=bearer())).json()["result"]["tools"]
-        assert [t["name"] for t in tools] == ["echo"]
-        assert tools[0]["annotations"] == {"readOnlyHint": True, "idempotentHint": True}
+        assert [t["name"] for t in tools] == ["facilitate", "echo"]
+        assert tools[1]["annotations"] == {"readOnlyHint": True, "idempotentHint": True}
         for method, key in (("prompts/list", "prompts"), ("resources/list", "resources")):
             got = await request(f, "POST", "/mcp", rpc(method, rid=4), headers=bearer())
             assert got.json()["result"][key] == []
@@ -111,7 +111,7 @@ def test_server_discover_first_then_the_tools(front):
         assert got.status == 200 and "tools" in got.json()["result"]["capabilities"]
         body, headers = modern("tools/list", rid=8)
         got = await request(f, "POST", "/mcp", body, headers=bearer() + headers)
-        assert [t["name"] for t in got.json()["result"]["tools"]] == ["echo"]
+        assert [t["name"] for t in got.json()["result"]["tools"]] == ["facilitate", "echo"]
         body, headers = modern("tools/call", rid=9, name="echo", arguments={"say": "yo"})
         got = await request(f, "POST", "/mcp", body, headers=bearer() + headers)
         assert got.json()["result"]["content"][0]["text"] == "echo yo"

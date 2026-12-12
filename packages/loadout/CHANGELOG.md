@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Tests: the per-harness losses row writes its agent file as bytes, so it holds LF
+  endings on Windows too, where a text-mode write gave CRLF and the served text didn't end
+  in the row's LF line.
 - The push's scan reads every line it judges through repo's shared reader of what a push
   adds (`read_added`, repo's interface 3), which the push now reaches repo through, and
   keeps no git reader of its own. What it refuses, allows and advises is unchanged.

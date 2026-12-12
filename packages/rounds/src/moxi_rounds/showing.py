@@ -36,7 +36,8 @@ its workers, each with its role, its agent or that it is not known and, when its
 ended, why (`workers`; another open round's claim can move a worker, so those rounds'
 logs are read when one of this round's claims has a known agent), the newest run of its
 repo's check, of each command step of the user's own and of the local part of a check by
-CI, its newest read of CI, and, while it is open, its state as read from git now (`open_builds`):
+CI, its newest read of CI, its open request for a check in a cloud session
+(`check_request`), and, while it is open, its state as read from git now (`open_builds`):
 whether it is idle, the builds it shares commits with, or what kept it from being read;
 and, once a report of it is recorded, how far the target moved under it since and
 whether that owes a re-check (`drift`). Each build lists what its finish left behind
@@ -46,6 +47,12 @@ its stage's slices, each with the sized brief that counts for it, and the verifi
 a brief was sized for (`sizing`); the lines say which slices of an open build have a
 sized brief and which have none. Each of the lead's repairs is shown with what
 it derived again and the old and new value of each field it changed.
+
+Its switches are shown each with its state, who needs it, its stage, how it is turned
+on, the operator's answer or the command that records one, its newest mark, and, while
+it is open, when its step is due and the command that marks it. A finished stage with
+an open switch reads as landed, still off, with the open ids. Nothing here reads the
+config, so who owes a step is not shown.
 
 **A later kind of record** (a stage, a build, a waiting item) is a row of `SECTIONS`:
 its key, what it reads from a `Shown`, and how that reads as lines. What a round is
@@ -67,7 +74,7 @@ from . import (answering, builds, checking, checklist, ci, closing, decisions, d
                findings, finish_actions, folders,
                index, leads, log, numbers,
                open_builds, places, queue_log, questions, sizing, skips, step_workers,
-               steps, tracing, versions, waits, workers)
+               steps, switches, tracing, versions, waits, workers)
 from . import settings as own
 from . import state as states
 from .errors import (BadArgument, NoLog, NoRound, Refused, RoundsError, Unmet,
@@ -522,6 +529,7 @@ def _builds(found: Shown) -> list:
                    for step in [*command_steps(found.state), ci.LOCAL])
                    if run is not None],
                "ci": ci_read(found.state, one),
+               "check_request": None,
                "verdict": build_verdict(found.state, one),
                "findings": [finding.data()
                             for finding in findings.of_build(found.state, one)],
@@ -533,6 +541,7 @@ def _builds(found: Shown) -> list:
             standing = queue_log.standing(found.state, one.stage)
             row["queue"] = None if standing is None else standing.line()
             row["urgent_by"] = queue_log.urgent_by(found.state, one.stage)
+            row["check_request"] = check_request(found.state, one.stage)
         build_id = workers.build_id(found.state, one)
         row["started_in"] = known.started_in(found.name, build_id)
         row["workers"] = known.of(found.name, build_id)
@@ -662,6 +671,25 @@ def ci_read(state: states.State, build: builds.Build) -> dict | None:
     return {key: found.get(key) for key in ("commit", "reading", "workflows", "at")}
 
 
+def check_request(state: states.State, stage: str) -> dict | None:
+    """The stage's open request for a check in a cloud session
+    (`cloud_check.open_request`), as data: its line in the log, the tip (`commit`), its
+    merge-base, the branch and when it was asked; None with none open."""
+    from . import cloud_check
+
+    found = cloud_check.open_request(state, stage)
+    if found is None:
+        return None
+    return {key: found.get(key) for key in ("n", "commit", "merge_base", "branch", "at")}
+
+
+def check_request_line(asked: dict) -> str:
+    """An open request in words: `check asked of a cloud session at 81c7f5b on
+    claude/cloud-check-a-b1-81c7f5b2, its result not read yet`."""
+    return (f"check asked of a cloud session at {str(asked['commit'])[:7]} on "
+            f"{asked['branch']}, its result not read yet")
+
+
 def ci_line(read: dict) -> str:
     """The newest read of CI for a build in words: `ci green at 81c7f5b`."""
     return f"ci {read['reading']} at {str(read['commit'])[:7]}"
@@ -677,7 +705,9 @@ def check_run(state: states.State, build: builds.Build,
                step: str = checking.CHECK) -> dict | None:
     """The newest run of `step` (the repo's check unless named) recorded for `build`, as
     data: the step, its commit, exit code, duration, output file, when it was recorded
-    and the lane it ran on (None for a run on this machine); None with no run."""
+    and the lane it ran on (None for a run on this machine); for a run read elsewhere,
+    `by` (`ci` or `cloud`), and for one in a cloud session its `branch` and
+    `result_commit`; None with no run."""
     found = None
     for event in state.history:
         if (event["n"] > build.n and event["type"] == checking.RAN
@@ -690,7 +720,9 @@ def check_run(state: states.State, build: builds.Build,
     if found is None:
         return None
     run = {key: found.get(key) for key in ("step", "commit", "exit_code", "duration_s",
-                                           "output", "at", "lane")}
+                                           "output", "at", "lane", "by")}
+    if found.get("by") == checking.BY_CLOUD:
+        run.update(branch=found.get("branch"), result_commit=found.get("result_commit"))
     if isinstance(run["output"], str):
         run["output"] = places.expand_home(run["output"])
     return run
@@ -705,6 +737,18 @@ def check_line(run: dict) -> str:
            else f"failed (exit {code})")
     on = f" on lane {run['lane']}" if run.get("lane") else ""
     return f"{run.get('step') or checking.CHECK} {how} at {str(run['commit'])[:7]}{on}"
+
+
+def _run_source(run: dict) -> str:
+    """Where a run's account is, after its `check_line`: `output FILE` for a run here or
+    on a lane, `read from CI` for one by CI, and `result 1a2b3c4d5e6f on BRANCH` for one
+    in a cloud session."""
+    if run.get("by") == checking.BY_CLOUD:
+        return (f"result {str(run.get('result_commit'))[:12]} on {run.get('branch')} in a "
+                "cloud session")
+    if run.get("by") == checking.BY_CI and run.get("output") is None:
+        return "read from CI"
+    return f"output {run['output']}"
 
 
 def build_line(one: dict) -> str:
@@ -754,7 +798,9 @@ def _build_lines(listed: list) -> list[str]:
                   if one[key] is not None]
         for run in [one.get("check"), *one.get("step_runs", ())]:
             if run is not None:
-                lines.append(f"    {check_line(run)}, output {run['output']}")
+                lines.append(f"    {check_line(run)}, {_run_source(run)}")
+        if one.get("check_request") is not None:
+            lines.append(f"    {check_request_line(one['check_request'])}")
         if one.get("ci") is not None:
             lines.append(f"    {ci_line(one['ci'])}")
             lines += [f"      {flow['path']}: {flow['reading']}"
@@ -887,6 +933,75 @@ def _wait_lines(listed: list) -> list[str]:
     return lines
 
 
+def _switches(found: Shown) -> list:
+    """Every switch of the round, in the order recorded, open or closed; an open one
+    with whether its step is `due`, the command that marks the step done (`once_done`)
+    and, while no answer of the operator's stands, the command that records one
+    (`answer_with`). The config is not read here."""
+    state = found.state
+    return [{**one.data(), "due": one.is_open and switches.is_due(state, one),
+             "once_done": (switches.mark_line(found.name, one.id)
+                           if one.is_open else None),
+             "answer_with": (switches.rule_line(found.name, one.id)
+                             if one.is_open and one.answer is None else None)}
+            for one in switches.of_round(state)]
+
+
+def switch_line(one: dict) -> str:
+    """A switch in words: `switch N1, open: rounds:notices.timer`."""
+    what = one["key"] if one["key"] is not None else one["what"]
+    return f"switch {one['id']}, {one['state']}: {what}"
+
+
+def _turned_line(one: dict, *, format_times: bool) -> str:
+    mark = one["mark"]
+    shown = times.moment if format_times else str
+    how = (f"read {one['key']} = {mark.get('value')} on {mark.get('host')}"
+           if mark.get("read") else f"record: {mark.get('record')}")
+    return (f"turned {mark.get('turn')}: {how}   by: {mark.get('actor')}   at: "
+            f"{shown(mark.get('at'))}")
+
+
+def switch_facts(one: dict, *, format_times: bool = False) -> list[str]:
+    """What is known of a switch beyond its line: where it was recorded, who needs
+    it, its stage and how it is turned on, the operator's answer or the command that
+    records one, its newest mark, and, while it is open, when its step is due and the
+    command that marks it."""
+    said = [waits.origin_line(one, format_times=format_times)]
+    if one["state"] == switches.NOT_SWITCH:
+        if one["key"] is not None and one["what"]:
+            said.append(f"why: {one['what']}")
+        return said
+    said.append(f"needs: {one['needs']}   stage: {one['stage'] or 'none'}")
+    if one["how"]:
+        said.append(f"how: {one['how']}")
+    if one["answer"] is not None:
+        said.append(f"answer: {one['answer']} at the install"
+                    if one["answered_by"] == "install"
+                    else f"answer: {one['answer']} by ruling {one['answered_by']}")
+    elif one["answer_with"] is not None:
+        said.append(f"answer: none yet: {one['answer_with']}")
+    if one["mark"] is not None:
+        said.append(_turned_line(one, format_times=format_times))
+    if one["state"] != switches.OPEN:
+        return said
+    if one["due"]:
+        said.append(f"step due, turns it {one['step']}: {one['once_done']}")
+    elif one["stage"] is not None:
+        said.append(f"step due once {one['stage']} is finished")
+    else:
+        said.append("step due once every stage of the plan is finished")
+    return said
+
+
+def _switch_lines(listed: list) -> list[str]:
+    lines = [f"switches: {len(listed) or 'none'}"]
+    for one in listed:
+        lines.append(f"  {switch_line(one)}")
+        lines += [f"    {line}" for line in switch_facts(one, format_times=True)]
+    return lines
+
+
 def _decisions(found: Shown) -> list:
     """Every decision of the round, in the order declared, open or ruled. An open one
     has `put`, whether it is put to the operator (`decisions.why_not`), `not_put`, why
@@ -949,6 +1064,7 @@ def _decision_lines(listed: list) -> list[str]:
 SECTIONS: tuple[Section, ...] = (
     Section("builds", _builds, _build_lines),
     Section("waits", _waits, _wait_lines),
+    Section("switches", _switches, _switch_lines),
     Section("decisions", _decisions, _decision_lines),
     Section("questions", _questions, _question_lines),
     Section("rulings", _rulings, _ruling_lines),
@@ -1029,18 +1145,22 @@ def step_lines(step: dict | None) -> list[str]:
 def _stages(state: states.State) -> list[dict]:
     """The stages the round declared: what each builds on or the round it stands for,
     what it waits for, its slices, the design version that first carried it, and
-    whether it is finished or left the plan."""
+    whether it is finished or left the plan, with the ids of its open switches
+    (`still_off`)."""
     finished, left = questions.finished_stages(state), questions.left_stages(state)
+    open_switches = switches.open_of(state)
     return [{"id": stage.id, "repo": stage.repo, "branch": stage.branch,
              "round": stage.round, "after": list(stage.after),
              "slices": [dict(piece) for piece in stage.slices], "why": stage.why,
              "version": stage.version, "by": stage.actor, "at": stage.at,
-             "finished": stage.id in finished, "left": stage.id in left}
+             "finished": stage.id in finished, "left": stage.id in left,
+             "still_off": [one.id for one in open_switches if one.stage == stage.id]}
             for stage in state.stages]
 
 
 def stage_line(one: dict) -> str:
-    """A stage in a line: `B1: proj-a on rounds-core, after B2; 3 slices`."""
+    """A stage in a line: `B1: proj-a on rounds-core, after B2; 3 slices`. A finished
+    stage with an open switch reads `landed, still off: N1, N2` until each is closed."""
     what = (f"the round {one['round']}" if one["round"] is not None else
             f"{one['repo']} on {one['branch']}")
     line = f"{one['id']}: {what}"
@@ -1051,6 +1171,8 @@ def stage_line(one: dict) -> str:
         line += f"; {count} slice{'' if count == 1 else 's'}"
     if one["left"]:
         line += "; left the plan"
+    elif one["finished"] and one.get("still_off"):
+        line += f"; landed, still off: {', '.join(one['still_off'])}"
     elif one["finished"]:
         line += "; finished"
     return line
@@ -1273,5 +1395,6 @@ __all__ = ["ci_line", "Shown", "Section", "SECTIONS", "show", "data", "as_json",
            "ended_line", "lead_line", "agent_words", "worker_lines", "step_claim_line", "skip_line", "marks_line", "stage_line", "build_line", "queued_line", "step_worker_line", "build_verdict_line",
            "finding_line", "drift_line", "step_lines", "version_lines", "thread_line",
            "verdict_lines", "history_of", "repair_of", "repair_line", "check_run",
+           "check_request", "check_request_line",
            "ci_read", "build_verdict", "command_steps", "finish_actions_of", "kept_of",
            "kept_line"]

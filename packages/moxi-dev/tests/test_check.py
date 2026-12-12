@@ -408,7 +408,8 @@ def test_a_workflow_publishings_tests_read_picks_publishing(dev_repo, path):
     assert picked(dev_repo) == ["publishing", "moxi-dev"]
 
 
-@pytest.mark.parametrize("path", [".github/workflows/ci.yml",
+@pytest.mark.parametrize("path", [".github/workflows/check.yml",
+                                  ".github/workflows/ci.yml",
                                   ".github/workflows/queue.yml"])
 def test_a_workflow_the_checks_tests_read_picks_the_check_alone(dev_repo, path):
     commit_file(dev_repo, path)
@@ -550,6 +551,7 @@ def test_the_real_workspace_picks_by_the_same_rule():
     assert "publishing" in of(".github/workflows/release.yml")
     assert of(".github/workflows/ci.yml") == of(".github/workflows/queue.yml") == [
         "moxi-dev"]
+    assert of(".github/workflows/check.yml") == ["moxi-dev"]
     assert of(".github/workflows/other.yml") == []
     # A sessions change picks sessions and every package that declares an edge to a
     # picked one, read here from the pyproject files themselves, so a dev group that
@@ -1258,8 +1260,8 @@ def test_a_stale_lock_stops_before_the_sync(repo):
     result = run_check(repo, runs)
     assert result.code == 1 and len(runs.calls) == 1
     assert ("lock fail | tags not run | refs not run | names not run | ruff not run | "
-            "renames not run | release not run | pronouns not run | machine not run | times not run | "
-            "stamps not run | web not run | sync not run | lint not run") in result.line()
+            "renames not run | release not run | pronouns not run | machine not run | "
+            "times not run | reads not run | stamps not run | web not run | sync not run | lint not run") in result.line()
 
 
 def _no_whole_tree_step(monkeypatch):
@@ -1267,7 +1269,7 @@ def _no_whole_tree_step(monkeypatch):
     def ran(*args, **kw):
         raise AssertionError("a whole-tree step ran")
     for module in (check.tags, check.refs, check.naming, check.ruff_check,
-                   check.pronouns, check.machine_text):
+                   check.pronouns, check.machine_text, check.reads):
         monkeypatch.setattr(module, "scan", ran)
     monkeypatch.setattr(check, "_stamps", ran)
     monkeypatch.setattr(check, "_web", ran)
@@ -1279,8 +1281,8 @@ def _one_rule(package, work, members):
 
 PACKAGE_SKIPS = ("lock not run | tags not run | refs not run | names not run | "
                  "ruff not run | renames not run | release not run | pronouns not run | "
-                 "machine not run | times not run | stamps not run | web not run | "
-                 "sync pass | lint pass")
+                 "machine not run | times not run | reads not run | stamps not run | "
+                 "web not run | sync pass | lint pass")
 
 
 def test_package_keeps_only_the_named_picked_packages_and_runs_their_steps(
@@ -1381,7 +1383,7 @@ def test_nothing_picked_checks_the_lock_and_passes(repo):
     assert [cmd for cmd, _, _ in runs.calls] == [["uv", "lock", "--check"]]
     assert ("packages: none | lock pass | tags pass | refs pass | names pass | ruff pass | "
             "renames none | release pass | pronouns pass | machine pass | times pass "
-            "| stamps none | web skipped | sync skipped | lint not run | no suites run") \
+            "| reads pass | stamps none | web skipped | sync skipped | lint not run | no suites run") \
         in result.line()
 
 
@@ -1798,6 +1800,90 @@ def test_without_node_the_compare_is_left_out_with_a_line(repo, monkeypatch, tmp
             + why) in capsys.readouterr().err
 
 
+WEB_TOUCHED = "; the change touched web inputs or built files, so the check fails"
+
+
+@pytest.mark.parametrize("tools, modules, why", [
+    (("npm",), True, "no node on PATH"),
+    (("node", "npm"), False, "no node_modules at the root (run `npm ci`)")])
+def test_a_scoped_check_that_changed_a_web_input_and_cant_compare_fails(
+        repo, monkeypatch, tmp_path, capsys, tools, modules, why):
+    commit_file(repo, "packages/sessions/web/src/page.ts")
+    _with_page(repo, monkeypatch)
+    if modules:
+        (repo / "node_modules").mkdir()
+    runs = Runs()
+    result = run_check(repo, runs, env={"PATH": _tools(tmp_path, *tools)})
+    assert result.code == 1 and runs.suites() == []
+    assert "| web fail | sync not run |" in result.line()
+    assert not any(Path(cmd[0]).stem == "npm" for cmd, _, _ in runs.calls)
+    assert ("moxi-dev check: the built web files were not compared with their sources: "
+            + why + WEB_TOUCHED + "\n") in capsys.readouterr().err
+
+
+def test_a_scoped_check_that_changed_only_a_built_web_file_and_cant_compare_fails(
+        repo, monkeypatch, tmp_path, capsys):
+    commit_file(repo, "packages/sessions/src/moxi_sessions/web/page.js")
+    _with_page(repo, monkeypatch)
+    runs = Runs()
+    result = run_check(repo, runs, env={"PATH": _tools(tmp_path, "node", "npm")})
+    assert result.code == 1 and runs.suites() == []
+    assert "| web fail | sync not run |" in result.line()
+    assert ("moxi-dev check: the built web files were not compared with their sources: "
+            "no node_modules at the root (run `npm ci`)" + WEB_TOUCHED + "\n"
+            ) in capsys.readouterr().err
+
+
+def test_a_package_check_leaves_the_compare_out_whatever_the_branch_changed(
+        repo, monkeypatch, tmp_path, capsys):
+    commit_file(repo, "packages/sessions/web/src/page.ts")
+    _with_page(repo, monkeypatch)
+    runs = Runs()
+    result = run_check(repo, runs, with_dependents=False, named=["sessions"],
+                       env={"PATH": _tools(tmp_path, "node", "npm")})
+    assert result.code == 0 and "| web skipped |" in result.line()
+    err = capsys.readouterr().err
+    assert ("moxi-dev check: the built web files were not compared with their sources: "
+            "no node_modules at the root (run `npm ci`)\n") in err and WEB_TOUCHED not in err
+
+
+def test_a_scoped_check_with_no_web_input_changed_leaves_the_compare_out(
+        repo, monkeypatch, tmp_path, capsys):
+    commit_file(repo, "packages/sessions/x.py")
+    _with_page(repo, monkeypatch)
+    runs = Runs()
+    result = run_check(repo, runs, env={"PATH": _tools(tmp_path, "node", "npm")})
+    assert result.code == 0 and "| web skipped |" in result.line()
+    assert ("moxi-dev check: the built web files were not compared with their sources: "
+            "no node_modules at the root (run `npm ci`)\n") in capsys.readouterr().err
+
+
+def test_full_without_node_leaves_the_compare_out_whatever_changed(
+        repo, monkeypatch, tmp_path, capsys):
+    commit_file(repo, "packages/sessions/web/src/page.ts")
+    _with_page(repo, monkeypatch)
+    runs = Runs()
+    result = run_check(repo, runs, full=True, env={"PATH": _tools(tmp_path, "npm")})
+    assert result.code == 0 and "| web skipped |" in result.line()
+    err = capsys.readouterr().err
+    assert ("moxi-dev check: the built web files were not compared with their sources: "
+            "no node on PATH\n") in err and WEB_TOUCHED not in err
+
+
+def test_a_scoped_check_that_changed_a_web_input_compares_with_node(
+        repo, monkeypatch, tmp_path, capsys):
+    commit_file(repo, "packages/sessions/web/src/page.ts")
+    _with_page(repo, monkeypatch)
+    (repo / "node_modules").mkdir()
+    runs = Runs()
+    result = run_check(repo, runs, env={"PATH": _tools(tmp_path, "node", "npm")})
+    assert result.code == 0 and "| web pass |" in result.line()
+    npm = program_path(tmp_path / "bin", "npm")
+    assert [[os.path.normcase(cmd[0]), *cmd[1:]] for cmd, _, _ in runs.calls
+            if Path(cmd[0]).stem == "npm"] == [[os.path.normcase(npm), "run", "check"]]
+    assert "were not compared" not in capsys.readouterr().err
+
+
 def test_no_page_picked_runs_no_compare(repo, monkeypatch, tmp_path):
     _with_page(repo, monkeypatch, stamps="none")
     (repo / "node_modules").mkdir()
@@ -2025,7 +2111,8 @@ def test_static_runs_the_static_steps_and_nothing_else(repo, monkeypatch):
     for module, function in ((check.tags, "scan"), (check.refs, "scan"),
                              (check.naming, "scan"), (check.ruff_check, "scan"),
                              (check.release, "audit"), (check.pronouns, "scan"),
-                             (check.machine_text, "scan"), (check.times, "scan")):
+                             (check.machine_text, "scan"), (check.times, "scan"),
+                             (check.reads, "scan")):
         real = getattr(module, function)
         monkeypatch.setattr(module, function,
                             lambda root, real=real, name=module.__name__, **kw:
@@ -2035,15 +2122,16 @@ def test_static_runs_the_static_steps_and_nothing_else(repo, monkeypatch):
     assert result.code == 0 and runs.calls == [], "no command runs: no lock, sync or suite"
     assert [name for name, _ in scanned] == [
         "moxi_dev.tags", "moxi_dev.refs", "moxi_dev.naming", "moxi_dev.ruff_check",
-        "moxi_dev.release", "moxi_dev.pronouns", "moxi_dev.machine_text", "moxi_dev.times"]
+        "moxi_dev.release", "moxi_dev.pronouns", "moxi_dev.machine_text", "moxi_dev.times",
+        "moxi_dev.reads"]
     assert ("moxi_dev.release", {"fork": None}) in scanned, "no fork is compared"
     assert check.STATIC_STEPS == ("tags", "refs", "names", "ruff", "renames",
-                                  "release", "pronouns", "machine", "times")
+                                  "release", "pronouns", "machine", "times", "reads")
     line = result.line()
     assert LINE.match(line), line
     assert ("| packages: none | lock not run | tags pass | refs pass | names pass | "
             "ruff pass | renames none | release pass | pronouns pass | machine pass | times pass "
-            + STATIC_NOT_RUN) in line
+            "| reads pass " + STATIC_NOT_RUN) in line
 
 
 def test_static_runs_the_renames_step_when_there_is_a_table(repo):
@@ -2247,8 +2335,8 @@ def test_a_name_naming_no_package_stops_the_check_before_any_step(repo, monkeypa
     assert LINE.match(line), line
     assert ("| packages: unknown | lock not run | tags not run | refs not run | names not "
             "run | ruff not run | renames not run | release not run | pronouns not run | "
-            "machine not run | times not run | stamps not run | web not run | sync not run "
-            "| lint not run "
+            "machine not run | times not run | reads not run | stamps not run | "
+            "web not run | sync not run | lint not run "
             "| no suites run |") in line
     assert line.endswith("exit 2") and runs.calls == []
 
@@ -2406,6 +2494,7 @@ LINE = re.compile(
     r"pronouns (pass|fail|not run) \| "
     r"machine (pass|fail|not run) \| "
     r"times (pass|fail|not run) \| "
+    r"reads (pass|fail|not run) \| "
     r"stamps (pass|fail|none|skipped|not run) \| "
     r"web (pass|fail|none|skipped|not run) \| "
     r"sync (pass|fail|skipped|not run) \| "

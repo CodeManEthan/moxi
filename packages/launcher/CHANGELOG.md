@@ -2,6 +2,85 @@
 
 ## Unreleased
 
+- A queued Antigravity slot run held at agy's file-access card is told to its notify
+  name and the chains behind it once per showing, and `queue list` marks it held. The
+  waiter presses nothing and ends nothing.
+- The waiter's bound and record tests now name the harness's pid, its start time, how
+  long the run took and whether the harness still lives (and whether its child or its
+  `ran` line was written) when an end is wrong, so a later failure shows which process
+  the end came from.
+- A queued Antigravity slot run is exited by its waiter once its own transcript shows
+  its last turn has ended and no background command it started is still to come back,
+  read twice 30 seconds apart with the same last record. A run whose record can't be
+  read that way, or whose row has no start time, runs to its wall clock as before.
+- Antigravity slot launches in linked worktrees add session-only read rules for the
+  worktree's `.git` file and common git directory when git's files tie all paths together
+  in both directions. Saved and per-launch permission rules are preserved, no write rule
+  is added, unsafe path forms get no rule, and agy's feedback survey is off unless the
+  settings row set it. The common-directory read exposes every branch and the repository
+  config; nothing is written to Antigravity's saved settings.
+- Antigravity slot launches trust their own folder for that session through one inline
+  `--settings` object. A person's `settings` row and `trustedWorkspaces` entries are
+  preserved, and neither that file nor agy's saved settings is changed. A settings value
+  that cannot be merged is refused `trust-unsettled`. Slot launches no longer show agy's
+  folder-trust question; terminal launches still do.
+- A marked queued run that belongs to a round now carries the round's confirmed,
+  existing folder as a usage stop root. An explicit round decides over the fixed line in
+  a rounds-written brief; an older usage, an unavailable rounds read, or an unconfirmed folder
+  leaves the stamp off.
+- A marked queue run's hand-off stamp is absolute even when the launcher's state home is
+  relative. Its first turn now says that one commit means one in this run: a continuation
+  makes a new commit on top of an earlier run's commit instead of amending or rebasing it,
+  because rewriting the job's history fails it.
+- Antigravity slot launches watch for agy's folder-trust screen. If it appears, the
+  launch fails `screen-not-answered` with the session left in its slot and nothing
+  pressed. Every Antigravity slot launch waits up to `startup.wait_s` (20 s by default)
+  when the screen does not appear. This watch needs a slots release that declares
+  `AGY_TRUST_DIR`; with an older slots release, it watches no screen, as before.
+
+- The page's catalog listing no longer carries `person_only`, and its launch form no
+  longer has a person-only shape.
+- The launcher no longer carries the unused person-only fence or the catalog's
+  `launched_by` and `reads` metadata. Its rotation checks, queue holds, doctor helpers
+  and `loadout` optional link are gone. `store.launched_by`, which checks who started a
+  stored launch, is unchanged.
+- Agents, leads, the queue, presets and replays may start Antigravity, on any sign-in, as
+  any other harness: its catalog no longer marks it `launched_by = "person"`, so no launch
+  path refuses it `person-only`. A launch with a first turn passes it as the value of
+  `--prompt-interactive`; a queued job therefore starts in its slot with its brief as the
+  first turn. A launch without one remains bare `agy`, and no headless mode is added. The
+  person guard (`launcher.person`) is gone, so an agent's tool call that starts `agy` is
+  no longer refused. The command-starter reader the scope-leave guard uses moved,
+  unchanged, into `moxi_launcher.starters`. `moxi doctor` no longer warns about Moxi
+  placements in the folders Antigravity reads.
+- `moxi launcher relaunch --stop` reads a job as ended through `moxi.proc.alive`: on
+  Windows a job that has exited while a handle on it is still open is refused `job-gone`
+  instead of failing with an access error. A running job this user may not signal is
+  refused `stop-denied`, and nothing is sent.
+- Every fired child's first turn holds the text that fired it: a `brief` or `brief_file`
+  brief gets it below, under `The text that fired you:`, even when the brief happens to
+  contain it, and a builder's brief gets it there unless the builder quoted it on lines
+  of its own. A fresh child whose context copies the prompt gets
+  nothing more, and an empty text adds nothing.
+- A child preset may turn on children of its own (`[child.A.child.B]`), resolved with the
+  launch that turns A on and recorded on A's launch row, so `moxi launcher child B` works
+  inside A and B reports to A. A child fork one of its own children reports to takes a
+  comms name, its parent's with `-fork-` and a tag. A child's fork still drops its
+  parent's children. Two levels at most: deeper is refused `child-key`.
+- A child preset's `slot` may be a list of slot numbers (`slot = [18, 19]`): the child
+  runs in the first registered, free one, and its firing fails naming them when none is.
+  A caller's child (`caller.launch_child`) takes its slot the same way.
+- `moxi launcher child --wait [--wait-s SECONDS]` waits until each child the session
+  fired by name has reported or ended, or the bound passes (300 s by default), and prints
+  each child's state; it exits 1 when the bound passed first.
+- A child preset's `status = "parent-tools"` puts a status line for the child, and for
+  each of its own children, on its parent's tool results while its firing is open:
+  `<label> <tags>: <state>`, the label from `status_label`, the tags the `status_tags`
+  words the fire text's head holds, the state `fired`, `running`, `reported`, `ended` or
+  `fired again`. No text a model wrote reaches it. A firing at a prompt that a status
+  line reads is now noted beside the firings by name; `moxi launcher child --wait` still
+  leaves it out. A session none of whose children sets `status` is never asked for the
+  line.
 - A run limit is enforced or refused: a limited launch whose calls turns would not judge
   is refused `run-limit-unreachable` (was `not-yet` for any harness but Claude Code),
   naming why, at the launch, `preview`, `presets check`, `queue add` and `presets set

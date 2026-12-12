@@ -160,6 +160,20 @@ def test_rows_lists_every_row_with_its_verdict_and_state():
     assert nightly["verdict"]["state"] == "off"
 
 
+def test_rows_shows_an_adopted_timers_recorded_schedule_and_no_timing(fake):
+    from fake_units import Unit
+    from services_kit import add, adopted
+
+    add(**adopted("pulse", unit="pulse.timer", every="5m", platform="linux"))
+    add(**adopted("bare", unit="bare.timer", platform="linux"))
+    fake.foreign["pulse.timer"] = Unit("timer", enabled=True)
+    fake.foreign["bare.timer"] = Unit("timer", enabled=True)
+    by_id = {r["id"]: r for r in read("/api/rows")["rows"]}
+    pulse, bare = by_id["services/pulse"], by_id["services/bare"]
+    assert (pulse["schedule"], pulse["timing"]) == ("every 5m", None)
+    assert (bare["schedule"], bare["timing"]) == (None, None)
+
+
 def test_rows_carries_the_last_health_result_and_runs_no_check(monkeypatch):
     a_daemon(enable=True, health=[PY, "-c", "pass"])
     ran = []
@@ -753,6 +767,8 @@ def test_add_takes_a_command_or_a_unit(body):
                  marks=pytest.mark.skipif(sys.platform == "win32", reason=(
                      "Windows' command-line rules take a single quote as a plain character"))),
     ({"name": "web", "kind": "daemon", "unit": "backup.service", "cwd": "/"}, "cwd"),
+    ({"name": "web", "kind": "daemon", "unit": "backup.service", "every": "5m"},
+     "schedule"),
 ])
 def test_add_refuses_fields_out_of_shape_before_any_job(body, says):
     assert says in refused(post("/api/add", body))
@@ -766,6 +782,18 @@ def test_add_adopts_a_unit_with_its_on_or_off(fake):
                                              "unit": "backup.service", "enable": True})))
     assert (found["state"], found["id"]) == ("done", "services/backup"), found
     assert store.get("backup").unit == "backup.service"
+
+
+def test_add_adopts_a_timer_with_the_schedule_its_unit_runs_on(fake):
+    from fake_units import Unit
+
+    fake.foreign["pulse.timer"] = Unit("timer", enabled=True)
+    found = ended(accepted(post("/api/add", {"name": "pulse", "kind": "timer",
+                                             "unit": "pulse.timer", "at": ["8:00 AM"],
+                                             "days": ["mon"], "enable": False})))
+    assert (found["state"], found["id"]) == ("done", "services/pulse"), found
+    row = store.get("pulse")
+    assert (row.every, row.at, row.days) == (None, ("08:00",), ("mon",))
 
 
 def test_an_adoption_without_its_on_or_off_ends_refused_saying_what_is_read_now(fake):

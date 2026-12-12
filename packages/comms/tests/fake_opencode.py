@@ -27,7 +27,9 @@ driven by the environment:
 
     FAKE_OPENCODE_DIR      records: events.jsonl, sessions.json (kept across restarts)
     FAKE_OPENCODE_WINDOW   comma-separated window behaviours: alt, exit-after=S,
-                           quit-file (exit once FAKE_OPENCODE_DIR/quit appears)
+                           quit-file (exit once FAKE_OPENCODE_DIR/quit appears),
+                           console-mode=N (Windows: set the console's input mode to
+                           N and leave it so); a Ctrl-C ends the window with 130
     FAKE_OPENCODE_FREE     comma-separated provider/model ids offered free
                            (default: opencode/minimax-m3.1-flash-free,opencode/big-pickle)
     FAKE_OPENCODE_AUTO     "0" to leave turns running until a control call ends them
@@ -56,6 +58,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+
+
+class _Server(ThreadingHTTPServer):
+    """The stub's HTTP server, bound without `HTTPServer.server_bind`'s
+    `socket.getfqdn`: a reverse lookup of 127.0.0.1 that took about 35 s on GitHub's
+    hosted macOS runner, longer than a launch waits for its window."""
+
+    def server_bind(self):
+        import socketserver
+
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 VERSION = "1.18.34 (fake)"
 FREE_DEFAULT = ["opencode/minimax-m3.1-flash-free", "opencode/big-pickle"]
 
@@ -115,7 +129,7 @@ class FakeOpenCode:
             def do_POST(self):
                 fake.handle(self, "POST")
 
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd = _Server(("127.0.0.1", 0), Handler)
         self.httpd.daemon_threads = True
         self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
@@ -490,12 +504,47 @@ def window(url: str, session_id: str) -> int:
         return 1
     try:
         foreground = os.tcgetpgrp(0) == os.getpgrp()
-    except OSError:
+    except (OSError, AttributeError):        # Windows has no process groups
         foreground = None
+    console = console_mode(0)
     event("window", argv=sys.argv, url=url, session=session_id, foreground=foreground,
-          modes=modes)
+          modes=modes, console=console)
+    if "console-mode" in modes:
+        set_console_mode(0, int(modes["console-mode"], 0))
     if "alt" in modes:
         os.write(1, b"\x1b[?1049h\x1b[?25l")
+    try:
+        return window_loop(modes)
+    except KeyboardInterrupt:
+        event("window-exit", code=130, why="interrupt")
+        return 130
+
+
+def console_mode(fd: int):
+    """Windows: the mode of the console `fd` is, or None (and None off Windows)."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    mode = wintypes.DWORD()
+    handle = wintypes.HANDLE(msvcrt.get_osfhandle(fd))
+    if not ctypes.WinDLL("kernel32").GetConsoleMode(handle, ctypes.byref(mode)):
+        return None
+    return mode.value
+
+
+def set_console_mode(fd: int, mode: int) -> None:
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    ctypes.WinDLL("kernel32").SetConsoleMode(wintypes.HANDLE(msvcrt.get_osfhandle(fd)),
+                                             wintypes.DWORD(mode))
+
+
+def window_loop(modes: dict) -> int:
     started = time.monotonic()
     exit_after = float(modes["exit-after"]) if "exit-after" in modes else None
     while True:

@@ -513,6 +513,45 @@ def test_presets_check_tells_a_saved_child_turned_on_nowhere(slots_run):
                and "start" in problem.problem for problem in found)
 
 
+NESTED = """
+[child.split]
+start = "fork"
+target = ["slot"]
+slot = [18]
+brief = "split it"
+
+[child.split.child.part]
+slot = [19]
+
+[child.part]
+start = "fork"
+target = ["slot"]
+trigger = "none"
+lifetime = "until-report"
+brief = "dig"
+
+[child.part.report]
+to = "parent"
+"""
+
+
+def test_presets_check_checks_a_childs_own_children(slots_run):
+    write(NESTED)
+    assert [p for p in presets.check(available=every) if p.code] == []
+    write(NESTED.replace("slot = [19]\n", "slot = [19]\nbogus_key = 1\n"))
+    found = [p for p in presets.check(available=every) if p.code]
+    assert [(p.where, p.code, p.child) for p in found] == [
+        ("child.split", "child-key", "part")]
+    assert "bogus_key" in found[0].problem
+
+
+def test_presets_check_refuses_a_child_of_a_child_naming_children(slots_run):
+    write(NESTED + '\n[child.part.child.deeper]\n\n[child.deeper]\nstart = "fork"\n'
+          'target = ["slot"]\nbrief = "d"\n')
+    found = [p for p in presets.check(available=every) if p.code == "child-key"]
+    assert any(p.where == "child.split" and "two levels" in p.problem for p in found)
+
+
 # -- the command line ----------------------------------------------------------------------
 
 def run(argv, capsys):
@@ -568,6 +607,9 @@ FACTS = children.BriefFacts(prompt="fix the build", session="s-1", harness="clau
                             cwd="/work", child="probe")
 
 
+HEADING = children.FIRE_HEADING
+
+
 def builder(name, fn):
     return SimpleNamespace(name=name, module=name.split(".")[0], target="x:y",
                            load=lambda: fn)
@@ -592,7 +634,8 @@ def test_a_builder_is_called_with_the_facts_and_its_text_is_the_brief():
     seen = []
     got = built({"brief_from": "memory.recall"},
                 builder("memory.recall", lambda facts: seen.append(facts) or "go look"))
-    assert got == children.Brief(children.BUILT, "go look") and seen == [FACTS]
+    assert got == children.Brief(children.BUILT, f"go look\n\n{HEADING}\nfix the build")
+    assert seen == [FACTS]
 
 
 def test_a_builder_returning_none_declines():
@@ -612,10 +655,11 @@ def test_a_builder_that_fails_fails_the_launch(fn, words, caplog):
 
 
 def test_an_inline_brief_and_a_brief_file(tmp_path):
-    assert built({"brief": "read it"}).text == "read it"
+    assert built({"brief": "read it"}).text == f"read it\n\n{HEADING}\nfix the build"
     file = tmp_path / "b.md"
     file.write_text("from a file", encoding="utf-8")
-    assert built({"brief_file": str(file)}).text == "from a file"
+    assert built({"brief_file": str(file)}).text == \
+        f"from a file\n\n{HEADING}\nfix the build"
     assert built({"brief_file": str(tmp_path / "gone.md")}).outcome == children.LAUNCH_FAILED
 
 
@@ -696,3 +740,125 @@ def test_a_subagent_accepts_its_tool_limit():
     got = check({**RUNS, "route": "subagent", "tool_limit": "listed",
                  "tool_limit_list": ["read", "search"]})
     assert got.settings["rows"]["tool_limit"] == "listed"
+
+
+# -- the fire text in the first turn -------------------------------------------------------
+
+@pytest.mark.parametrize("quoted", [
+    "Recall what bears on:\n<<<\n{}\n>>>",
+    "{}\nis what to recall.",
+    "Recall what bears on:\n  {}\t\n",
+    "Recall what bears on:\r\n{}\r\n"])
+def test_a_builder_that_quotes_the_fire_text_on_lines_of_its_own_gets_it_once(quoted):
+    got = built({"brief_from": "memory.recall"},
+                builder("memory.recall", lambda f: quoted.format(f.prompt)))
+    assert got.text == quoted.format("fix the build")
+
+
+def test_a_builder_that_quotes_it_with_changed_spacing_gets_it_a_second_time():
+    # The whitespace case: only the text word for word counts as quoted.
+    got = built({"brief_from": "memory.recall"},
+                builder("memory.recall", lambda f: "Recall: fix  the\nbuild"))
+    assert got.text == f"Recall: fix  the\nbuild\n\n{HEADING}\nfix the build"
+
+
+def test_a_builder_whose_brief_holds_the_text_inside_a_line_gets_it_below():
+    # The substring case: met inside a line, the text is not quoted.
+    got = built({"brief_from": "memory.recall"},
+                builder("memory.recall", lambda f: f"Recall what bears on: {f.prompt}"))
+    assert got.text == (f"Recall what bears on: fix the build\n\n{HEADING}\n"
+                        "fix the build")
+
+
+def fired(values, text):
+    facts = children.BriefFacts(prompt=text, session="s-1", harness="claude", cwd="/work",
+                                child="probe")
+    return children.build_brief(check({**RUNS, **values}), facts).text
+
+
+@pytest.mark.parametrize("brief", [
+    "Recall what you can about the topic below.", "topic", "Read it.\ntopic\n"])
+def test_a_fixed_brief_that_holds_the_text_still_gets_it_below(brief):
+    assert fired({"brief": brief}, "topic") == f"{brief.rstrip()}\n\n{HEADING}\ntopic"
+
+
+def test_a_brief_file_that_holds_the_text_still_gets_it_below(tmp_path):
+    file = tmp_path / "brief.md"
+    file.write_text("Dig into the topic below.\n", encoding="utf-8")
+    assert fired({"brief_file": str(file)}, "topic") == (
+        f"Dig into the topic below.\n\n{HEADING}\ntopic")
+
+
+@pytest.mark.parametrize("context", ["prompt", "recent-turns"])
+def test_a_fresh_child_whose_context_copies_the_text_gets_no_second_copy(context):
+    got = built({"start": "fresh", "context": context, "brief": "read it"})
+    assert got.text == "read it"
+
+
+def test_a_fresh_child_with_no_context_gets_the_text_below():
+    got = built({"start": "fresh", "context": "none", "brief": "read it"})
+    assert got.text == f"read it\n\n{HEADING}\nfix the build"
+
+
+def test_an_empty_fire_text_adds_nothing():
+    child = check({**RUNS, "brief": "read it"})
+    facts = children.BriefFacts(prompt="", session="s-1", harness="claude", cwd="/work",
+                                child="probe")
+    assert children.build_brief(child, facts).text == "read it"
+
+
+# -- a child's own children and the slot list ----------------------------------------------
+
+PART = {"start": "fork", "target": ["slot"], "trigger": "none", "lifetime": "until-report",
+        "brief": "dig", "report": {"to": "parent"}}
+
+
+def resolve(user, preset, **kw):
+    return children.resolve_on(children.Catalogue.of(user), harness="claude",
+                               preset=preset, available=every, conditions=every,
+                               briefs=every, has_parent_name=True, **kw)
+
+
+def test_a_child_turns_on_children_of_its_own_and_records_them():
+    user = {"split": {"start": "fork", "brief": "split it", "child": {"part": {"slot": "19"}}},
+            "part": PART}
+    [split] = resolve(user, {"split": {}})
+    [part] = split.settings["children"]
+    assert part["preset"] == "part" and part["rows"] == {"slot": "19"}
+    assert part["report"]["to"] == "parent"
+    assert split.as_json()["children"] == [part]
+
+
+def test_a_child_of_a_child_naming_children_is_refused():
+    user = {"split": {"start": "fork", "brief": "s", "child": {"part": {}}},
+            "part": {**PART, "child": {"deeper": {}}}, "deeper": PART}
+    with pytest.raises(children.ChildRefused) as caught:
+        resolve(user, {"split": {}})
+    assert caught.value.code == "child-key" and caught.value.child == "part"
+    assert "two levels" in caught.value.problem
+
+
+def test_a_childs_own_child_that_reports_needs_the_parent_launchs_name():
+    user = {"split": {"start": "fork", "brief": "s", "child": {"part": {}}}, "part": PART}
+    with pytest.raises(children.ChildRefused) as caught:
+        children.resolve_on(children.Catalogue.of(user), harness="claude",
+                            preset={"split": {}}, available=every, conditions=every,
+                            briefs=every, has_parent_name=False)
+    assert caught.value.code == "child-no-parent-name"
+
+
+@pytest.mark.parametrize("bad", ["x", {"part": "x"}, {"Bad Name": {}}])
+def test_a_child_table_that_is_not_a_table_of_child_tables_is_refused(bad):
+    got = refused({**RUNS, "child": bad})
+    assert got.code == "child-key" and "table of child tables" in got.problem
+
+
+def test_a_slot_list_is_kept_as_slot_numbers():
+    assert check({**RUNS, "slot": [18, "19"]}).settings["rows"]["slot"] == ["18", "19"]
+    assert check({**RUNS, "slot": "18"}).settings["rows"]["slot"] == "18"
+
+
+@pytest.mark.parametrize("bad", [[], [True], [0], ["a"], [1000], [1.5]])
+def test_a_slot_list_of_anything_but_slot_numbers_is_refused(bad):
+    got = refused({**RUNS, "slot": bad})
+    assert got.code == "child-key" and "slot numbers" in got.problem

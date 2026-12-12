@@ -19,8 +19,9 @@ Measured on OpenCode 1.18.34, and each one a rule here:
     writes one `message=stream` line per model request at INFO, naming the provider, the
     model, the session and whether it is a side request (`small=true`). The wrapper
     reads every line as it comes; a pipe nobody drains would stall the server's logging.
-  * **The child dies with the wrapper**, by the same parent-death signal the Codex
-    app-server gets, and is signalled only through the handle that spawned it.
+  * **The child dies with the wrapper**, by any death of it, on every system: it is
+    started through the core's `moxi.proc.tie`, which ends it and everything it started
+    when the wrapper goes. It is signalled only through the handle that spawned it.
 """
 
 from __future__ import annotations
@@ -40,7 +41,9 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .terminal import TERM_GRACE, die_with_parent
+from moxi import proc as moxi_proc
+
+from .terminal import TERM_GRACE
 
 log = logging.getLogger("comms.opencode.server")
 
@@ -104,10 +107,16 @@ class Server:
     def start(self) -> "Server":
         self.url = None
         self._listening.clear()
-        self.process = subprocess.Popen(
+        release(self.process)
+        # A group of its own: on POSIX a session out of the terminal's reach, on Windows
+        # a process group no Ctrl-C from the console reaches.
+        if os.name == "posix":
+            apart = {"start_new_session": True}
+        else:
+            apart = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+        self.process = moxi_proc.tie(
             serve_argv(self.binary), cwd=self.cwd, env=self.env, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
-            preexec_fn=die_with_parent(os.getpid()))
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **apart)
         self.starts += 1
         log.info("spawned opencode server pid=%s (start #%d)", self.process.pid,
                  self.starts)
@@ -154,25 +163,39 @@ class Server:
         return None if self.process is None else self.process.poll()
 
     def stop(self, grace: float = TERM_GRACE) -> None:
+        """End the server. POSIX: SIGTERM to its group, `grace`, then SIGKILL; then its
+        lifeline is closed, so nothing it left runs on. Windows: the lifeline's close
+        ends it and everything it started."""
         proc, self.process = self.process, None
-        if proc is not None and proc.poll() is None:
+        if proc is None:
+            return
+        if os.name == "posix" and proc.poll() is None:
             end_group(proc, signal.SIGTERM)
             try:
                 proc.wait(timeout=grace)
             except subprocess.TimeoutExpired:
-                end_group(proc, getattr(signal, "SIGKILL", signal.SIGTERM))
+                end_group(proc, signal.SIGKILL)
                 with contextlib.suppress(subprocess.TimeoutExpired):
                     proc.wait(timeout=grace)
+        release(proc)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=grace)
 
 
 def end_group(proc: subprocess.Popen, sig: int) -> None:
-    """Send `sig` to the process group `proc` leads (started with `start_new_session`). On
-    Windows, which has no process group to signal, `proc` itself is ended."""
-    with contextlib.suppress(OSError, ProcessLookupError):
-        if os.name == "posix":
-            os.killpg(proc.pid, sig)
-        else:
-            proc.kill()
+    """Send `sig` to the process group `proc` leads (POSIX, started with
+    `start_new_session`)."""
+    with contextlib.suppress(OSError):
+        os.killpg(proc.pid, sig)
+
+
+def release(proc: subprocess.Popen | None) -> None:
+    """Close the lifeline `moxi.proc.tie` gave `proc`: whatever of its tree still runs
+    is ended. Nothing to do for None or a child that has no lifeline."""
+    lifeline = getattr(proc, "lifeline", None)
+    if lifeline is not None:
+        with contextlib.suppress(OSError):
+            lifeline.close()
 
 
 class Http:
@@ -320,4 +343,4 @@ class EventStream:
 
 
 __all__ = ["EventStream", "Http", "LISTEN_WAIT", "NoAnswer", "REQUEST_TIMEOUT", "SILENCE",
-           "Server", "Unreachable", "USERNAME", "parse_stream_line", "serve_argv"]
+           "Server", "Unreachable", "USERNAME", "parse_stream_line", "release", "serve_argv"]
