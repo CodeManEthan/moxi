@@ -111,7 +111,7 @@ def link(rig):
 def ringing(rig, link, answer=None, *, hold=False, clock=None, tool_wait_s=5):
     """Real tools over the rig's link, with a ringer on a fake clock and a fake runner,
     and an address recorded an hour before the clock."""
-    tools = tools_mod.Tools(link, result=Result, on_refused=Result.refused,
+    tools = tools_mod.Tools(link, result=Result, on_refused=getattr(Result, "refused"),
                             wait_default_s=2, wait_max=tool_wait_s, record=rig.record)
     runner = Runner(answer, hold=hold)
     clock = clock or Clock()
@@ -188,7 +188,7 @@ def test_each_row_settles_on_the_daemon_as_its_class_says(rig, link, answer, rea
     else:
         assert wait_until(lambda: pending_ids(link) == ids)
         got = call(r.tools, "check_messages")
-        assert [m["id"] for m in got.structured["messages"]] == ids
+        assert [m["id"] for m in got.structured["messages"]] == list(reversed(ids))
 
 
 # --------------------------------------------------------------------------- check_messages
@@ -230,7 +230,7 @@ def test_a_check_messages_whose_settle_fails_writes_its_ids_done(rig, link, monk
 
     monkeypatch.setattr(link, "settle", down)
     got = call(r.tools, "check_messages")
-    assert [m["id"] for m in got.structured["messages"]] == ids
+    assert [m["id"] for m in got.structured["messages"]] == list(reversed(ids))
     assert states() == {i: "done" for i in ids}
     monkeypatch.setattr(link, "settle", real)
     link.stop()                                       # the binding's close: unread again
@@ -238,7 +238,7 @@ def test_a_check_messages_whose_settle_fails_writes_its_ids_done(rig, link, monk
     assert wait_until(lambda: link.bound and pending_ids(link) == ids)
     assert once(r) is None and r.run.calls == []
     got = call(r.tools, "check_messages")
-    assert [m["id"] for m in got.structured["messages"]] == ids
+    assert [m["id"] for m in got.structured["messages"]] == list(reversed(ids))
 
 
 # --------------------------------------------------------------------------- send_and_wait
@@ -304,10 +304,9 @@ def test_a_reply_after_the_call_gave_up_is_rung_once(rig, link):
     assert call(r.tools, "check_messages").structured["messages"] == []
 
 
-def test_a_reply_shown_from_the_record_is_done_and_never_rung(rig, link):
-    """The window is full of other mail, so the wait finds the reply in the record before
-    its push. It is written done, and stays unrung after `Tools.shown` lets it go and
-    after a connector restart."""
+def test_a_reply_read_from_overflow_is_settled_and_never_rung(rig, link):
+    """The window is full of other mail, so the reply lands in overflow. The wait takes
+    it through `unread`, settles it shown and keeps it out of rings after a restart."""
     shim = planner(rig)
     for i in range(64):
         post(rig, f"other {i}")
@@ -332,22 +331,21 @@ def test_a_reply_shown_from_the_record_is_done_and_never_rung(rig, link):
 
     got = run(go())
     reply_id = got.structured["reply"]["id"]
-    assert got.structured["reply"]["text"] == "found" and reply_id in r.tools.shown
-    assert states()[reply_id] == "done"
-    r.tools.shown.clear()                              # as SHOWN_MAX would drop it
-    for _ in range(4):                                 # ring the window out; the reply follows
+    reply_read = link.unread({"reply_to": got.structured["message_id"],
+                              "author": "planner@proj-a"})
+    assert got.structured["reply"]["text"] == "found"
+    assert reply_read["reply_state"] == "shown" and reply_read["messages"] == []
+    assert reply_id not in pending_ids(link)
+    for _ in range(4):                                 # ring the full window out
         r.clock.t += 600
         once(r)
-        assert wait_until(lambda: link.pending())
-        if reply_id in pending_ids(link):
-            break
-    assert reply_id in pending_ids(link) and reply_id not in carried(r)
+    assert reply_id not in carried(r)
     r.clock.t += 600
     once(r)
     assert reply_id not in carried(r)
     restarted = ringing(rig, link, clock=Clock(r.clock.t + 600))
     once(restarted)
-    assert reply_id not in carried(restarted) and reply_id in pending_ids(link)
+    assert reply_id not in carried(restarted) and reply_id not in pending_ids(link)
 
 
 # --------------------------------------------------------------------------- startup during a ring
