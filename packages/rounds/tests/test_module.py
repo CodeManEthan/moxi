@@ -51,9 +51,14 @@ def test_the_optional_modules_are_ui_notes_turns_comms_repo_machines_and_the_con
     assert dict(found.gated) == {}
 
 
-def test_the_announcement_declares_no_variable_of_its_own():
+def test_the_announcement_declares_only_the_quiet_ticket_variable():
     found = modules.load("rounds")
-    assert dict(found.internal_env) == {} and dict(found.session_env) == {}
+    assert dict(found.internal_env) == {
+        "MOXI_ROUNDS_QUIET_TICKET":
+            "quiet gate stamp: the live ticket file of the gated rounds process that "
+            "started this one, so a gated verb it runs writes no ticket of its own",
+    }
+    assert dict(found.session_env) == {}
 
 
 def test_the_stores_are_ci_times_the_index_the_sweeps_log_the_notice_log_and_the_trials():
