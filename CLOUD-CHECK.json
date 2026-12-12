@@ -1,0 +1,24 @@
+{
+  "tip": "85c07210ef1b028d81969c9e4eefc88decb3bcd6",
+  "base": "6037bb3f23392422e990b8b54465b049419904c2",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 6037bb3f23392422e990b8b54465b049419904c2",
+  "exit": 1,
+  "packages": {
+    "comms": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [
+    {
+      "id": "packages/comms/tests/test_page_messages.py::test_no_connection_stays_open_after_the_read_answers",
+      "kind": "root-only",
+      "why": "psutil open_files() got EACCES stat-ing the runner's root-only log file (/tmp/claude-0/check.log) inherited as the test's stdout; not a code failure",
+      "rerun": "passed"
+    }
+  ],
+  "failure_text": {
+    "packages/comms/tests/test_page_messages.py::test_no_connection_stays_open_after_the_read_answers": "../../.moxi-dev/env-3.12/lib/python3.12/site-packages/psutil/__init__.py:1224: in open_files\n    return self._proc.open_files()\n           ^^^^^^^^^^^^^^^^^^^^^^^\n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \nself = <psutil._pslinux.Process object at 0x7f755f2476a0>, args = ()\nkwargs = {}\n    @functools.wraps(fun)\n    def wrapper(self, *args, **kwargs):\n        pid, name = self.pid, self._name\n        try:\n            return fun(self, *args, **kwargs)\n        except PermissionError as err:\n>           raise AccessDenied(pid, name) from err\nE           psutil.AccessDenied: (pid=1540)\n../../.moxi-dev/env-3.12/lib/python3.12/site-packages/psutil/_pslinux.py:1595: AccessDenied"
+  },
+  "duration_s": 840,
+  "notes": "comms: 1 failed (sandbox), 6035 passed, 58 skipped; all static steps pass (web skipped: no node_modules). git 2.43.0 (git-core PPA blocked), no repo-package tests in scope. Chromium 1248 download blocked; symlinked preinstalled 1243, browser tests run (test_browser_page 54 passed with MOXI_TEST_TIERS=all)."
+}
