@@ -24,9 +24,10 @@ tree and a branch checked out:
    (at `@path`, line N the Nth new file in git's path order). A merge's lines and new
    files are those it adds against every parent, so a merge brings in only what it wrote
    itself, and a new file it drops leaves its number empty. When `push.sets` leaves out
-   `private-names`, it asks repo whether the push URL reads without credentials. A public
-   destination gets a second `private-names` scan with no private allowances; a private
-   or unknown destination keeps the setting. A hit refuses.
+   `private-names`, it asks repo whether each of the remote's push URLs reads without
+   credentials. If any one does, the destination is public and gets a second
+   `private-names` scan with no private allowances; a private or unknown destination
+   keeps the setting. A hit refuses.
 3. It runs repo's committer with the spec `loadout/push`, whose path is the loadout
    folder's in its repo, in two passes. The spec's prepare step scans the lines a pass
    staged, and the paths of the files it adds (numbered among the folder's new files),
@@ -636,13 +637,15 @@ def _run(repo, secrets, machine, loadout_dir) -> Result:
 
     public_remote = False
     if "private-names" not in sets:
-        code, out, err = git.text("remote", "get-url", "--push", remote)
-        if code != 0 or not out.strip():
+        # git push sends to every push URL, so one that reads anonymously makes it public.
+        code, out, err = git.text("remote", "get-url", "--push", "--all", remote)
+        urls = [u.strip() for u in out.splitlines() if u.strip()]
+        if code != 0 or not urls:
             return Result("failed", f"git can't read {remote}'s push URL: "
                           f"{_last_line(err, code)}", **base)
         reads_anonymously = getattr(repo, "reads_anonymously", None)
-        if reads_anonymously is not None and reads_anonymously(out.strip()):
-            public_remote = True
+        if reads_anonymously is not None:
+            public_remote = any(reads_anonymously(u) for u in urls)
 
     # 1. The remote's tip of the branch, fetched.
     tip = None

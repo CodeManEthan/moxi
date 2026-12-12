@@ -154,9 +154,9 @@ With the folder in a git work tree and a branch checked out, it:
    `@path`, line N the Nth new file in git's path order). Repo's shared reader of what
    a push adds (`read_added`, repo's interface 3) reads all of it; a merge brings in only what it adds against
    every parent, and a new file it doesn't add leaves its number empty;
-   when `push.sets` leaves out `private-names`, it asks whether the push URL reads
-   without credentials. If it does, the push also scans private names without private
-   allowances. A private or unknown answer keeps the setting;
+   when `push.sets` leaves out `private-names`, it asks whether each of the remote's
+   push URLs reads without credentials. If any one does, the push also scans private
+   names without private allowances. A private or unknown answer keeps the setting;
 3. commits the folder's changes through repo's committer, whose prepare step scans what
    it staged, and the paths of the files it adds, with the same sets, then, in a second
    pass, pushes the branch;

@@ -172,8 +172,9 @@ def push_sets(*sets: str) -> None:
     config.set_value("loadout", "push.sets", list(sets), by="test")
 
 
-def anonymous_read_answer(monkeypatch, *, answer: bool | None) -> list[str]:
-    """Make the repo API loaded through loadout return one anonymous-read answer."""
+def anonymous_read_answer(monkeypatch, *, answer) -> list[str]:
+    """Make the repo API loaded through loadout give one anonymous-read answer, or the
+    answer `answer(url)` gives when it is a function, and return the URLs asked."""
     real_links = push.links
     asked = []
 
@@ -187,7 +188,7 @@ def anonymous_read_answer(monkeypatch, *, answer: bool | None) -> list[str]:
 
             def reads_anonymously(self, url):
                 asked.append(url)
-                return answer
+                return answer(url) if callable(answer) else answer
 
         return {**apis, "repo": AnsweringRepo()}, missing, broken
 
@@ -317,6 +318,77 @@ def test_a_public_remote_checks_private_names_without_private_allowances(
     assert result.notes[-1] == push.PUBLIC_REMOTE_NOTE
     assert asked == [str(world.remote)]
     assert not any("allowlist" in line for line in result.advice())
+    assert world.remote_tip() is None
+
+
+PRIVATE_ALLOW_LINES = (
+    "*\tprivate-names/private-name\ttext:quillfeather\t2026-01-01\tprivate repo\n"
+    "@author\tprivate-names/private-name\ttext:quillfeather\t2026-01-01\tprivate repo\n")
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+def test_a_public_remote_refuses_a_private_name_in_an_outgoing_commits_file_line(
+        world, monkeypatch):
+    push_sets("credentials")
+    private_names("quillfeather")
+    (world.work / ".git" / push.PRIVATE_ALLOW).write_text(PRIVATE_ALLOW_LINES,
+                                                          encoding="utf-8")
+    (world.loadout_dir / "global.md").write_text("Quillfeather notes.\n", encoding="utf-8")
+    bad = commit_by_hand(world.work, "a hand commit")
+    anonymous_read_answer(monkeypatch, answer=True)
+
+    result = push.push()
+
+    assert result.status == "refused"
+    assert [h.words() for h in result.hits] == [
+        f"{bad[:12]} loadout/global.md line 1 private-names/private-name"]
+    assert result.notes[-1] == push.PUBLIC_REMOTE_NOTE
+    assert world.remote_tip() is None
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+def test_a_public_remote_refuses_a_private_name_in_an_outgoing_commits_author(
+        world, monkeypatch):
+    push_sets("credentials")
+    private_names("quillfeather")
+    (world.work / ".git" / push.PRIVATE_ALLOW).write_text(PRIVATE_ALLOW_LINES,
+                                                          encoding="utf-8")
+    bad = commit_by_hand(world.work, "by another name", env={
+        "GIT_AUTHOR_NAME": "Quillfeather Jones", "GIT_AUTHOR_EMAIL": "aj@example.invalid",
+        "GIT_COMMITTER_NAME": "sample-user", "GIT_COMMITTER_EMAIL": "c@example.invalid"})
+    anonymous_read_answer(monkeypatch, answer=True)
+
+    result = push.push()
+
+    assert result.status == "refused"
+    assert [h.words() for h in result.hits] == [
+        f"{bad[:12]} author private-names/private-name"]
+    assert result.hits[0].path == "@author"
+    assert result.notes[-1] == push.PUBLIC_REMOTE_NOTE
+    assert world.remote_tip() is None
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+def test_a_remote_with_a_public_second_push_url_is_public(world, monkeypatch, tmp_path):
+    push_sets("credentials")
+    private_names("quillfeather")
+    public = tmp_path / "public.git"
+    run(tmp_path, "init", "-q", "--bare", "-b", "main", str(public))
+    run(world.work, "remote", "set-url", "--add", "--push", "origin", str(world.remote))
+    run(world.work, "remote", "set-url", "--add", "--push", "origin", str(public))
+    (world.loadout_dir / "global.md").write_text("Quillfeather notes.\n", encoding="utf-8")
+    asked = anonymous_read_answer(monkeypatch, answer=lambda url: url == str(public))
+
+    result = push.push()
+
+    assert result.status == "refused"
+    assert [h.words() for h in result.hits] == [
+        "staged loadout/global.md line 1 private-names/private-name"]
+    assert result.notes[-1] == push.PUBLIC_REMOTE_NOTE
+    assert asked == [str(world.remote), str(public)]
     assert world.remote_tip() is None
 
 
