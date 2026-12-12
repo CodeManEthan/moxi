@@ -894,10 +894,11 @@ failed ingest child.
 
 ## Library
 
-`moxi_memory.api` offers interfaces 2 and 3; another module loads it with
+`moxi_memory.api` offers interfaces 2, 3 and 4; another module loads it with
 `moxi.modules.load("memory", interface=2)`. Interface 3 is interface 2 and `export`; a
 module that calls `export` loads memory with `interface=3`, so a memory without it reads
-as absent.
+as absent. Interface 4 is interface 3 and `weigh`, `note` and `Weighing`; a module that
+weighs a prompt loads memory with `interface=4`.
 
 - `search(query, *, project=None, since=None, harness=None, results=False,
   subagents=False, scratch=False, forks=False, limit=10) -> Result`. `since` is epoch

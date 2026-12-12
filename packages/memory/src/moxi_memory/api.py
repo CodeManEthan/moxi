@@ -1,5 +1,6 @@
-"""memory's interfaces 2 and 3, the module other Moxi modules reach (`moxi_memory.api`).
-Interface 3 is interface 2 and `export`.
+"""memory's interfaces 2, 3 and 4, the module other Moxi modules reach
+(`moxi_memory.api`). Interface 3 is interface 2 and `export`. Interface 4 is interface 3
+and `weigh`, `note` and `Weighing`.
 
 * `search(query, *, project=None, since=None, harness=None, results=False,
   subagents=False, scratch=False, forks=False, limit=10) -> Result`: search past
