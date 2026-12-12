@@ -419,17 +419,22 @@ def switch_asks(body: Mapping, core: switches.Core | None = None) -> str | None:
     A step the lead owes (an `on` answer on a `needs = "lead"` switch, a turn-off step)
     is not the operator's.
 
-    Reads the log's record and, for a due turn-on step of a `needs = "lead"` key, the
-    core's fence, in process; never a key's value, which takes another process. So a
-    `needs = "lead"` key with no answer on record waits on the operator's answer even
-    where the keyboard install answered it, until a mark records that answer."""
+    When the log has no answer for a key, reads the key from the core and lists nothing
+    when its install question is answered. For an unanswered due turn-on step of a
+    `needs = "lead"` key, also reads the core's fence in process."""
     step = body.get("step")
     if step not in switches.ANSWERS:
         return None
+    key = body.get("key")
+    if body.get("answer") is None and isinstance(key, str):
+        module, _colon, name = key.partition(":")
+        reading = (switches.CORE if core is None else core).read(module, name)
+        if reading.answered:
+            return None
     if body.get("due"):
         mine = body.get("needs") == switches.OPERATOR
-        if not mine and step == switches.ON and isinstance(body.get("key"), str):
-            keyed = switches.Switch(id="", key=body["key"], what=None, how=None,
+        if not mine and step == switches.ON and isinstance(key, str):
+            keyed = switches.Switch(id="", key=key, what=None, how=None,
                                     needs=switches.LEAD, stage=None, by=None, at=None,
                                     raised=0)
             mine = switches.is_fenced(keyed, core)

@@ -1092,10 +1092,10 @@ operator: `list --waiting` (under `Waiting on you`, each with its `how` and the 
 or `mark` command that answers it), its `--summary` count, the read API's `waiting()`
 and `operator_items()`, the page's `waiting` and its `yours` group and close cell, and
 in the Claude apps the `startup` section and `open_questions`. A step the lead owes and
-a closed switch are not listed. These lists read the log and the core's timer fence in
-process, never a key's value: a `needs = "lead"` key with no answer on record is listed
-as waiting on the operator's answer even when the keyboard install answered it, until a
-mark records that answer. The page's answers route and the connector's `answer` tool
+a closed switch are not listed. When the log has no answer for a key, these lists read
+the key from the core; if its install question is answered, they list nothing for it.
+For an unanswered due key, they also read the core's timer fence to decide who owes the
+step. The page's answers route and the connector's `answer` tool
 take `on` and `off` for a switch, as they take `accept` and `reject` for a decision, and
 each records the ruling `N<n>=on|off`. A stall clock whose cause is a switch (`{"kind":
 "switch", "id": "N<n>"}`) counts as the operator's, and tells no one, while that step is

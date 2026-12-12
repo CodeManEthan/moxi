@@ -145,9 +145,8 @@ def waiting() -> dict:
     "answer", "step", "due", "by", "at", "asks", "once_done"}`: `asks` is `answer` for
     one that waits on the operator's on or off, due or not, and `step` for a due step
     only the operator does; `once_done` is the command that answers it. It is read from
-    the log and the core's fence in process, never a key's value, so a key the keyboard
-    install answered is listed until a mark records that answer. `unreadable` names
-    each log that can't be read, whose rows are not here."""
+    the log and the core; a key whose install question the core reads answered is not
+    listed. `unreadable` names each log that can't be read, whose rows are not here."""
     return listing.waiting(refresh=False).data()
 
 
@@ -207,7 +206,7 @@ def builds(repo: str | None = None) -> dict:
 
 def operator_items() -> dict:
     """What waits on the operator's answer across every project, read with git off: no
-    git, no other process, and no build listed. `{"open", "decisions", "waits",
+    git and no build listed. `{"open", "decisions", "waits",
     "unreadable", "jobs", "answered", "owed", "switches"}`.
 
     `open` holds every open question and `decisions` every decision put to the operator,
@@ -223,10 +222,8 @@ def operator_items() -> dict:
     operator's, as `waiting()` lists them, as `{"project", "round", "id", "text", "at"}`
     with the switch's fields (`key`, `what`, `how`, `needs`, `stage`, `answer`, `step`,
     `due`, `by`, `asks`, `once_done`); its `text` is its key or what it is, then its
-    `how`. A switch is read from the log and the core's fence in process, never a key's
-    value: a `needs = "lead"` key with no answer on record waits on the operator's
-    answer even where the keyboard install answered it, until a mark records that
-    answer. `answered` holds the open questions the operator
+    `how`. A switch is read from the log and the core; a key whose install question the
+    core reads answered is not listed. `answered` holds the open questions the operator
     answered and an agent owes. `owed` counts the other work agents owe: those fixes and
     the waits marked as agents' work. `waits` counts the jobs and those marked waits, so
     subtracting the jobs leaves the marked count. `unreadable` is how many logs can't be

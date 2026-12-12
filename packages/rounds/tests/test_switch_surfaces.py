@@ -96,18 +96,20 @@ def test_a_lead_key_the_core_fences_is_the_operator_s_step_once_due():
     assert asks_of(unanswered, core()) == {"N1": listing.ASKS_ANSWER}
 
 
-def test_the_list_reads_no_key_and_asks_the_fence_only_for_a_due_lead_turn_on(
+def test_the_list_reads_unanswered_keys_and_asks_the_fence_only_for_a_due_lead_turn_on(
         monkeypatch):
-    asked = []
+    keys = []
+    timers_asked = []
 
-    def refuse(module, name):
-        raise AssertionError("the list read a key's value")
+    def read(module, name):
+        keys.append(f"{module}:{name}")
+        return switches.Reading(declared=False)
 
     def timers(module, name):
-        asked.append(f"{module}:{name}")
+        timers_asked.append(f"{module}:{name}")
         return []
 
-    monkeypatch.setattr(switches, "CORE", switches.Core(read=refuse, timers=timers))
+    monkeypatch.setattr(switches, "CORE", switches.Core(read=read, timers=timers))
     view = folded(recorded("N1", key="rounds:a.b", stage="B2"),
                   recorded("N2", key="rounds:c.d", stage="B1"),
                   recorded("N3", key="rounds:g.h", needs="operator", stage="B1"),
@@ -115,7 +117,8 @@ def test_the_list_reads_no_key_and_asks_the_fence_only_for_a_due_lead_turn_on(
 
     assert asks_of(view) == {"N1": listing.ASKS_ANSWER, "N2": listing.ASKS_ANSWER,
                              "N3": listing.ASKS_STEP}
-    assert asked == ["rounds:c.d"]
+    assert keys == ["rounds:a.b", "rounds:c.d", "rounds:g.h"]
+    assert timers_asked == ["rounds:c.d"]
 
 
 # -- through the write path --------------------------------------------------------------
@@ -170,6 +173,18 @@ def test_recording_answering_and_marking_each_update_the_switch_row(rounds):
 
     switches.mark(A, "N1", by="lead", record=PTR, core=core())
     assert stored_switches() == []
+
+
+def test_a_key_the_core_reads_answered_is_not_in_the_operator_s_lists(
+        rounds, monkeypatch):
+    record(key="rounds:a.b", what=None, stage="B2")
+    answered_off = switches.Reading(
+        declared=True, value=False, default=False,
+        install={"question": "Turn it on?", "answered": True})
+    monkeypatch.setattr(switches, "CORE", core(answered_off))
+
+    assert api.waiting()["switches"] == []
+    assert api.operator_items()["switches"] == []
 
 
 def test_a_row_made_before_switches_were_kept_is_made_again(rounds):
