@@ -1089,10 +1089,10 @@ def _reuse_parent(request: Any, resolved: Any,
 
 
 def _parent_name(parent: store.LaunchRow | None) -> str | None:
-    """The comms name a reuse parent's launch ran as, as the launch lines show it."""
-    if parent is None:
+    """The comms name a reuse parent's launch ran as, as `identity.shown` writes it."""
+    if parent is None or not parent.identity:
         return None
-    return common.shown_identity(parent.identity or None, parent.scope or None)
+    return identity.shown(parent.identity, parent.scope or None)
 
 
 def _person_only(request, resolved, *, page: bool) -> None:

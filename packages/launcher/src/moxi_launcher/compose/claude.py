@@ -90,6 +90,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from .. import catalog, run_limit, skills, tool_limit
+from .. import identity as identity_mod
 from . import common
 from .common import Composition, Context, NoBrief, NotYet, PromptFile, SettingsFile
 
@@ -162,14 +163,14 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                              handoff_text=ctx.handoff_text, relaunched=ctx.relaunched,
                              handoff_to=values.get("handoff_to") or None,
                              context_handoff=ctx.context_handoff)
-    shown = common.shown_identity(identity, scope)
+    named = identity_mod.shown(identity, scope) if identity else None
     launch = common.launch_lines(
         cwd=cwd if ctx.stable_prefix else None, session_id=ctx.session_id,
         posture=ctx.posture_of(values),
         # The name, and a fork's correction, are new at each launch: under a stable
         # prefix they go in the first turn, never in the system prompt.
-        identity=shown if ctx.stable_prefix else None,
-        fork=(common.forked_from(ctx.fork_of, ctx.fork_of_name, shown)
+        identity=named if ctx.stable_prefix else None,
+        fork=(common.forked_from(ctx.fork_of, ctx.fork_of_name, named)
               if ctx.stable_prefix and ctx.fork_of else None))
     if ctx.stable_prefix:
         text = common.with_launch_lines(text, launch)

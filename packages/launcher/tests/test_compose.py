@@ -965,6 +965,53 @@ def test_a_scoped_name_shows_with_its_scope_in_the_first_turn():
     assert "moxi" not in got.prompt_file.text.replace("project key", "")
 
 
+def test_a_shown_comms_name_comes_from_identity_shown(monkeypatch):
+    # Brackets are what identity.shown returns here. A second spelling of
+    # name@scope cannot satisfy this, and a missing name stays absent.
+    from moxi_launcher import api, identity
+
+    real = identity.shown
+
+    def marked(name, scope):
+        return f"[{real(name, scope)}]"
+
+    monkeypatch.setattr(identity, "shown", marked)
+    assert not hasattr(common, "shown_identity")
+    assert "shown_identity" not in common.__all__
+
+    block = common.identity_block(cwd="/work", identity="planner", scope="moxi")
+    assert "identity:      [planner@moxi]" in block
+    bare = common.identity_block(cwd="/work", identity="planner")
+    assert "identity:      [planner]" in bare
+    carried = common.identity_block(cwd="/work", identity="planner@moxi", scope="other")
+    assert "identity:      [planner@moxi]" in carried
+    assert "identity:" not in common.identity_block(cwd="/work")
+
+    got = claude.compose(
+        claude_values(identity="planner", scope="moxi", target="headless"),
+        ctx(modules=frozenset({"comms"}), comms_headless=True, brief="b",
+            stable_prefix=True))
+    assert "identity:      [planner@moxi]" in _brief_of(got)
+
+    assert api._parent_name(SimpleNamespace(identity="planner", scope="moxi")) == (
+        "[planner@moxi]")
+    assert api._parent_name(None) is None
+    assert api._parent_name(SimpleNamespace(identity=None, scope="moxi")) is None
+    assert api._parent_name(SimpleNamespace(identity="", scope="moxi")) is None
+
+    row = SimpleNamespace(identity="planner", scope="moxi", values={})
+    replayed = compose._replay(SimpleNamespace(replay=True, fork_of="base-session", row=row))
+    assert replayed["fork_of_name"] == "[planner@moxi]"
+    nameless = SimpleNamespace(identity=None, scope=None, values={})
+    missed = compose._replay(
+        SimpleNamespace(replay=True, fork_of="base-session", row=nameless))
+    assert missed["fork_of_name"] is None
+    blank = compose._replay(SimpleNamespace(
+        replay=True, fork_of="base-session",
+        row=SimpleNamespace(identity="", scope="moxi", values={})))
+    assert blank["fork_of_name"] is None
+
+
 BASE_SID = "0d9e8f7a-6b5c-4d3e-9f2a-1b0c9d8e7f6a"
 
 

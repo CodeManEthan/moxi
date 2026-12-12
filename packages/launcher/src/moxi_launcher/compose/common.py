@@ -34,6 +34,7 @@ from types import MappingProxyType
 from moxi import files, harnesses, modules, names, paths
 
 from .. import catalog, store
+from .. import identity as identity_mod
 from ..catalog import TAKES_POLICY
 from ..codex_trust import Trust
 from ..listeners import RELAUNCH_ENV, REQUEST_ENV
@@ -287,7 +288,7 @@ class Context:
     `resume` says the session id is one the launch resumes, not one minted for it.
     `fork_of` is the session id a fork launch forks: the harness starts the launch's
     session from a copy of that session's conversation; `fork_of_name` is the comms name
-    that session's launch ran as (`shown_identity`'s form), None when its row names
+    that session's launch ran as (`identity.shown`'s form), None when its row names
     none.
     `relaunched` marks a relaunch, whose handoff header says so. `extra_stamps` are
     stamps the replay adds to the option rows' own (`RELAUNCH_ENV`).
@@ -446,25 +447,18 @@ def identity_block(*, cwd: str, project_key: str | None = None,
     launch of one seat. A line appears only when it carries a value; `keep warm:` only on
     a keep-warm launch. The values new at each launch are the launch lines
     (`launch_lines`), which `seat_text` puts last."""
+    named = identity_mod.shown(identity, scope) if identity else None
     lines = [("project cwd:", cwd), ("project key:", project_key),
-             ("identity:", shown_identity(identity, scope)),
+             ("identity:", named),
              ("handoff dir:", handoff_dir), ("agent role:", agent_role),
              ("keep warm:", KEEP_WARM_LINE if keep_warm else None)]
     return "\n".join([HEADER, *_labelled(lines)])
 
 
-def shown_identity(identity: str | None, scope: str | None) -> str | None:
-    """A comms name as the identity lines show it: `name@scope`, bare without a scope or
-    when the name carries its own; None without a name."""
-    if identity and scope and "@" not in identity:
-        return f"{identity}@{scope}"
-    return identity or None
-
-
 def forked_from(fork_of: str, base_name: str | None, identity: str | None) -> str:
     """The `forked from:` line's text for a fork of session `fork_of`, which ran as
     `base_name` (None when its row names none), the fork running as `identity` (both as
-    `shown_identity` gives them). It disowns what the fork inherits that was written for
+    `identity.shown` gives them). It disowns what the fork inherits that was written for
     that session: always its session id, and its name only when it differs from the
     fork's own."""
     if base_name and base_name != identity:
@@ -478,7 +472,7 @@ def forked_from(fork_of: str, base_name: str | None, identity: str | None) -> st
 def launch_lines(*, cwd: str | None = None, session_id: str | None, posture: str,
                  identity: str | None = None, fork: str | None = None) -> str:
     """The first-turn lines that vary for each launch: the directory, the session id, the
-    comms name (`shown_identity`'s form), the `forked from:` line's text (`forked_from`)
+    comms name (`identity.shown`'s form), the `forked from:` line's text (`forked_from`)
     and the start posture, each when given."""
     lines = _labelled([("project cwd:", cwd), ("session id:", session_id),
                        ("identity:", identity), ("forked from:", fork),
@@ -1154,7 +1148,7 @@ __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "C
            "limit_mark", "locator", "no_credentials", "option_stamps",
            "prompt_path", "read_settings", "relaunch_holds", "stop_holds",
            "launch_env", "replay_env", "scratch_dir", "scratch_name", "scratch_root",
-           "scratch_root_problem", "scrub", "seat_text", "shown_identity",
+           "scratch_root_problem", "scrub", "seat_text",
            "settings_arg",
            "settings_file", "settings_path",
            "settings_value", "short_env",

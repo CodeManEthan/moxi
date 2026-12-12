@@ -37,7 +37,8 @@ from moxi import modules as moxi_modules
 from moxi import paths
 from moxi.paths import Layout
 
-from .. import catalog, codex_trust, first, handoffs, presets, settings, skills, slots
+from .. import (catalog, codex_trust, first, handoffs, identity, presets, settings,
+                skills, slots)
 from . import claude, codex, common, plain
 from .common import (Additions, Composition, Context, NoBrief, NotYet, PromptFile,
                      SettingsFile, TooLong, TurnsAdditions, Unreadable, child_env, first_turn,
@@ -231,7 +232,7 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
           fork_of_name: str | None = None) -> Composition:
     """Compose the launch `request` asks for, from its `resolved` values
     (`presets.resolve`'s `Resolved`). `fork_of_name` is the comms name the session a
-    fresh fork forks ran as (`common.shown_identity`'s form), read from that session's
+    fresh fork forks ran as (`identity.shown`'s form), read from that session's
     launch row; a replay fork reads it from its own row.
 
     `request` gives `request_id`, `session_id` and `actor`, each read as None when it is
@@ -308,9 +309,10 @@ def _replay(request) -> dict[str, object] | None:
     return {"posture": getattr(request, "posture", None),
             "resume": bool(getattr(request, "resume_of", None)),
             "fork_of": getattr(request, "fork_of", None) or None,
-            "fork_of_name": (common.shown_identity(request.row.identity or None,
-                                                   request.row.scope or None)
-                             if getattr(request, "fork_of", None) else None),
+            "fork_of_name": (identity.shown(request.row.identity,
+                                            request.row.scope or None)
+                             if getattr(request, "fork_of", None) and request.row.identity
+                             else None),
             "relaunched": relaunched, "extra_stamps": stamped,
             "stable_prefix": request.row.values.get("stable_prefix") is True}
 
