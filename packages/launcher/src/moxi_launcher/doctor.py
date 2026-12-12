@@ -242,19 +242,20 @@ def relaunch_fallback_row() -> Row:
     except (StoreError, sqlite3.Error, OSError):
         rows = []
     for launch in rows:
+        if not launch.identity:
+            continue
         names = notices.directors(launch)
         if comms is not None:
             names = notices.recipients(
                 comms, names, notices.policy_directors(launch, comms))
             names = notices.without_identity(
                 comms, names, launch.identity or "", launch.scope)
-        elif launch.identity:
+        else:
             own = f"{launch.identity}@{launch.scope}" if launch.scope else launch.identity
             names = [name for name in names if name not in (launch.identity, own)]
         if not names:
-            name = launch.identity or launch.request_id
             return Row(MODULE, RELAUNCH_FALLBACK, "warn",
-                       f"a failed relaunch of {name} reaches only the operator's mail; "
+                       f"a failed relaunch of {launch.identity} reaches only the operator's mail; "
                        "set relaunch.fallback",
                        "moxi config set launcher relaunch.fallback NAME")
     return Row(MODULE, RELAUNCH_FALLBACK, "ok",

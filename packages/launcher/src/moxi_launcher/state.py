@@ -421,6 +421,23 @@ def show(session_id: str | None = None, *, pid: int | None = None, turns: Any | 
                                  "outcome": got.word or "ok"})
 
 
-__all__ = ["ARMED_UNTOLD", "FAILED", "NOTE_NOT_TAKEN", "RECYCLE_MODES", "RETIRED_AT_LIMIT", "KeepWarmState", "OperatorTell", "RelaunchState",
-           "RecycleState", "RunLine", "SessionState", "line", "note_not_taken",
-           "of_launch", "show", "state"]
+__all__ = [
+    # keep-sorted start
+    "ARMED_UNTOLD",
+    "FAILED",
+    "KeepWarmState",
+    "NOTE_NOT_TAKEN",
+    "OperatorTell",
+    "RECYCLE_MODES",
+    "RETIRED_AT_LIMIT",
+    "RecycleState",
+    "RelaunchState",
+    "RunLine",
+    "SessionState",
+    "line",
+    "note_not_taken",
+    "of_launch",
+    "show",
+    "state",
+    # keep-sorted end
+]

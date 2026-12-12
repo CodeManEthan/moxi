@@ -98,6 +98,17 @@ def test_relaunch_fallback_warns_when_a_live_launch_reaches_only_itself(
     assert doctor.relaunch_fallback_row().state == "ok"
 
 
+def test_relaunch_fallback_does_not_warn_for_a_launch_with_no_identity(
+        log, monkeypatch):
+    store.insert(log, request_id="plain-1", by="ann", harness="claude", target="slot",
+                 cwd="/work", values={}, argv=["claude"], env={}, posture="operator",
+                 session_id=OTHER, slot="3")
+    row = store.get(log, "plain-1")
+    monkeypatch.setattr(doctor.live, "live", lambda conn: [row])
+    monkeypatch.setattr(doctor.modules, "available", lambda name: False)
+    assert doctor.relaunch_fallback_row().state == "ok"
+
+
 def test_a_removed_flag_fails_with_a_fix():
     helps = every_matching()
     helps[("claude", "--help")] = help_text(expected_flags("claude", "claude")

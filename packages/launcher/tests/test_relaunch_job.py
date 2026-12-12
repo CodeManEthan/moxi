@@ -999,16 +999,19 @@ def test_a_no_dialog_run_checks_stuck_after_the_run_and_its_note_ended(
     seen = []
 
     def after(opened, row, session_id, run_id, **options):
-        seen.append((store.get_run(opened, run_id), store.run_events(opened, run_id)))
+        seen.append((store.get_run(opened, run_id), store.run_events(opened, run_id),
+                     options["cache"]))
         return SimpleNamespace()
 
     monkeypatch.setattr(job.stuck, "after", after)
     got = go(conn, arm(conn), session=FakeSession(),
              slots_api=FakeSlots(screens=(None,)),
+             cache=job.LOOK,
              settings={"relaunch.dialog_s": 0, "relaunch.stuck": "off"})
     assert got.run.word == "no-dialog"
-    [(ended, events)] = seen
+    [(ended, events, cache)] = seen
     assert not ended.open and any(event.kind == "note" for event in events)
+    assert cache is job.stuck.LOOK
 
 
 def test_a_director_run_not_exited_still_tells_its_directors(conn):
