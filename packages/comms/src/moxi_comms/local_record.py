@@ -73,7 +73,7 @@ from .record import (
     Subscription,
 )
 from .store import open_read, open_write
-from .store.schema import ID_BASE, META_NEXT_ID
+from .store.schema import GRANT_POST_KINDS, ID_BASE, META_NEXT_ID
 
 log = logging.getLogger("comms.record")
 
@@ -315,6 +315,9 @@ class LocalRecord:
         self._writable()
         if not isinstance(invocation, str) or not invocation:
             raise RecordError("a granted post names its invocation")
+        if kind not in GRANT_POST_KINDS:
+            raise RecordError("a granted post kind is one of "
+                              + ", ".join(GRANT_POST_KINDS))
         if len(content) > self.max_content_length:
             raise RecordError(
                 f"content is {len(content)} characters, "

@@ -145,6 +145,26 @@ def test_a_wake_is_withdrawn_when_a_tool_result_drained_its_context(parent):
     assert parent.entering(wake.id) == "dropped"
 
 
+@pytest.mark.parametrize("settled", ["lost", "refused"])
+def test_a_lost_or_refused_wake_releases_its_slot_without_spinning(parent, settled):
+    parent.harness.auto = False
+    parent.register_child("w6", "sub", delivery="with-prompt", late_report="wake")
+    parent.place_report("w6", "first", kind="deliver", report_kind="finding")
+    _wait_submitted(parent.harness)
+    first_wake = parent.harness.submitted[0]
+    if settled == "lost":
+        parent.lost(first_wake.id, "untied: no turn")
+    else:
+        parent.on_refused(first_wake.id, "unsupported")
+    assert len(parent.harness.submitted) == 1
+
+    parent.place_report("w6", "second", kind="deliver", report_kind="finding")
+    _wait_submitted(parent.harness, 2)
+    second_wake = parent.harness.submitted[1]
+    assert parent.prompt(second_wake.text, None, delivery_id=second_wake.id) == (
+        "row text\n\nFinding from sub:\nfirst\n\nFinding from sub:\nsecond")
+
+
 def test_a_final_report_uses_the_same_wake_without_leaving_it_in_flight(parent):
     parent.harness.auto = False
     parent.register_child("w4", "sub", delivery="with-prompt", late_report="wake")

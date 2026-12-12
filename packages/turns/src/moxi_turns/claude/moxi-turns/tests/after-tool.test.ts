@@ -442,9 +442,10 @@ describe('what the context asks carry', () => {
     w.answers['/ask/context'] = { context: 'Finding from sub:\nthe hidden fact' }
     await attached($, w)
     await w.line({ op: 'submit', delivery: 'wake-1', kind: 'deliver', text: 'Message from sub', nonce: 'n1' })
-    expect(w.submits).toEqual(['Message from sub'])
+    expect(w.submits).toEqual(['moxi-turns-window: n1\nMessage from sub'])
     expect(contextAsks(w)).toEqual([{
-      event: 'prompt', source: null, session_id: expect.any(String), text: 'Message from sub', origin: null, opens: true,
+      event: 'prompt', source: null, session_id: expect.any(String),
+      text: 'moxi-turns-window: n1\nMessage from sub', origin: null, opens: true,
     }])
     expect(JSON.stringify(contextAsks(w))).not.toContain('the hidden fact')
   })

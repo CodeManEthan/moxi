@@ -29,7 +29,7 @@ from moxi_comms.adapters.codex import _hand_args as codex_hand_args
 from moxi_comms.adapters.opencode import OpenCodeAdapter
 from moxi_comms.client import DaemonClient, DaemonError, DaemonNoAnswer
 from moxi_comms.paths import daemon_socket
-from moxi_comms.record import AUTHOR_RESERVED
+from moxi_comms.record import AUTHOR_RESERVED, RecordError
 from moxi_comms.store import open_read, open_write
 
 NAME = "builder-subconscious@acme"
@@ -670,3 +670,11 @@ def test_the_route_marks_a_finding_in_the_store_and_daemon_payload(rig):
     assert rig.record.report_kind_of(row.id) == "finding"
     payload = wait_for_payload(shim, row.id)
     assert (payload["report"], payload["report_kind"]) == ("inv-1", "finding")
+
+
+@pytest.mark.parametrize("backend", ["mock", "local"], indirect=True)
+def test_both_records_refuse_an_unknown_granted_post_kind(rig):
+    with pytest.raises(RecordError, match="kind is one of report, finding"):
+        rig.record.post_as_granted(
+            NAME, rig.names_channel, "the text", grant_id="grant-1",
+            invocation="inv-1", kind="note")

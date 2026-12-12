@@ -45,6 +45,7 @@ from .record import (
     Subscription,
     _State,
 )
+from .store.schema import GRANT_POST_KINDS
 
 _EPOCH_BASE = 1_400_000_000_000  # only monotonicity matters
 
@@ -229,6 +230,9 @@ class MockRecord:
         """Write a granted sender's post and keep its invocation id and kind."""
         if not isinstance(invocation, str) or not invocation:
             raise RecordError("a granted post names its invocation")
+        if kind not in GRANT_POST_KINDS:
+            raise RecordError("a granted post kind is one of "
+                              + ", ".join(GRANT_POST_KINDS))
         if len(content) > self.max_content_length:
             raise RecordError(
                 f"content is {len(content)} characters, "

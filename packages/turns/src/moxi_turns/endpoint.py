@@ -1404,6 +1404,8 @@ class Endpoint:
             d = self._deliveries.get(delivery_id)
             if d is None or d.state == _DONE:
                 return
+            if d.id == self._wake_delivery:
+                self._wake_delivery = None
             self._unsteer(d)
             lost = Lost(reason)
             for handed in self._fork_report_chain(d):
@@ -1477,6 +1479,8 @@ class Endpoint:
             d = self._deliveries.get(delivery_id)
             if d is None or d.state == _DONE:
                 return
+            if d.id == self._wake_delivery:
+                self._wake_delivery = None
             self._unsteer(d)
             refused = Refused(reason)
             chain = self._fork_report_chain(d)

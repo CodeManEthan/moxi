@@ -36,6 +36,7 @@ from .mcp.tokens import root_ended
 from .membership import DEFAULT_PROC, TREE, Root, gone
 from .paths import daemon_socket
 from .store import StoreRefused, open_read, open_write
+from .store.schema import GRANT_POST_KINDS
 
 log = logging.getLogger("comms.grants")
 
@@ -49,7 +50,7 @@ POSTED, REFUSED, UNKNOWN = "posted", "refused", "unknown"
 #: The daemon capability a granted send needs.
 GRANTED_CAPABILITY = "granted-senders"
 #: What a granted post carries to turns.
-POST_KINDS = ("report", "finding")
+POST_KINDS = GRANT_POST_KINDS
 #: Why a sweep revokes a grant. One grant can meet more than one, joined in this order.
 WHY_LAUNCH = "its launch has ended"
 WHY_PROCESS = "its claiming process is gone"
