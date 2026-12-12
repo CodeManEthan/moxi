@@ -754,7 +754,10 @@ def _norm_path(path: str | os.PathLike) -> str:
 
 
 def _roots_of(harness: str, env: Mapping[str, str] | None = None, *,
-              existing_cowork_only: bool = True) -> tuple[HarnessRoot, ...]:
+              existing_cowork_only: bool = True,
+              include_archives: bool = True) -> tuple[HarnessRoot, ...]:
+    from moxi.config import ConfigError
+
     from . import archives, cowork
 
     if harness not in HARNESSES:
@@ -762,7 +765,11 @@ def _roots_of(harness: str, env: Mapping[str, str] | None = None, *,
     roots_env = dict(os.environ if env is None else env)
     ordered: list[HarnessRoot] = [HarnessRoot(root(harness, env), LIVE)]
     seen: set[str] = {moxi_accounts.path_key(ordered[0].path, roots_env)}
-    for account in moxi_accounts.listed(harness, roots_env):
+    try:
+        listed_accounts = moxi_accounts.listed(harness, roots_env)
+    except ConfigError:
+        listed_accounts = []
+    for account in listed_accounts:
         if not account.configured:
             continue
         account_env = dict(roots_env)
@@ -784,8 +791,8 @@ def _roots_of(harness: str, env: Mapping[str, str] | None = None, *,
             if key not in seen:
                 seen.add(key)
                 ordered.append(HarnessRoot(cowork_root, COWORK))
-    for archive_dir in archives.archive_dirs(harness):
-        key = _norm_path(archive_dir)
+    for archive_dir in archives.archive_dirs(harness) if include_archives else ():
+        key = moxi_accounts.path_key(archive_dir, roots_env)
         if key not in seen:
             seen.add(key)
             ordered.append(HarnessRoot(Path(archive_dir), ARCHIVE))
@@ -801,7 +808,9 @@ def roots(harness: str, env: Mapping[str, str] | None = None) -> tuple[HarnessRo
     * every harness: each archive folder.
 
     Raises `ValueError` for an unknown harness, and `moxi.config.ConfigError` when
-    sessions' config cannot be read.
+    sessions' config cannot be read. A refused core `accounts` setting does not
+    raise: it reads as the implicit accounts only, so the process, Cowork and
+    archive roots still stand.
     """
     return _roots_of(harness, env, existing_cowork_only=True)
 

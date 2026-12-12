@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 
 import pytest
 from conftest import write_config
+from moxi import accounts as core_accounts
 from moxi import config as core_config
 from moxi_dev.testing import need_symlinks
 
 from moxi_sessions import api, catalog, cli, readguard
-from moxi_sessions.shape import CLAUDE, CODEX
+from moxi_sessions.shape import CLAUDE, CODEX, OPENCODE, PI
 from moxi_sessions.source import HarnessRoot, LIVE, roots
 from moxi_sessions.testing import ClaudeTranscript
 
@@ -137,6 +139,33 @@ def test_codex_reads_every_configured_account_root(accounts):
         HarnessRoot(own / "sessions", LIVE),
         HarnessRoot(other / "sessions", LIVE),
     )
+
+
+def test_an_archive_naming_the_live_root_through_a_link_is_dropped(accounts):
+    need_symlinks()
+    real = accounts["home"] / ".claude-real"
+    (real / "projects").mkdir(parents=True)
+    shutil.rmtree(accounts["own"])
+    os.symlink(real, accounts["own"], target_is_directory=True)
+    archive = accounts["own"] / "projects"
+    write_config(accounts["config"], f'[claude]\narchives = ["{archive}"]\n')
+    assert roots(CLAUDE) == (HarnessRoot(archive, LIVE),)
+
+
+def test_an_archive_naming_the_live_root_with_other_case_is_dropped(accounts, monkeypatch):
+    monkeypatch.setattr(core_accounts, "_CASELESS", True)
+    live = accounts["own"] / "projects"
+    archive = str(live).upper()
+    write_config(accounts["config"], f'[claude]\narchives = ["{archive}"]\n')
+    assert roots(CLAUDE) == (HarnessRoot(live, LIVE),)
+
+
+def test_a_refused_accounts_setting_reads_as_implicit_only(accounts):
+    configure(account("a", accounts["own"]), account("b", accounts["other"]))
+    assert roots(CLAUDE) == (HarnessRoot(accounts["own"] / "projects", LIVE),)
+    for harness in (OPENCODE, PI):
+        found = roots(harness)
+        assert len(found) == 1 and found[0].held_in == LIVE
 
 
 def test_an_account_root_reached_through_a_link_is_read_once(accounts, monkeypatch):
