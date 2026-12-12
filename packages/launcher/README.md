@@ -1,11 +1,11 @@
 # moxi-launcher
 
-Moxi's launcher starts Claude Code, Codex, Pi, Grok, Muse and Antigravity sessions. A
-launch is one call: it takes at most one preset, lays the flags you type over it, checks
-the result against a catalog of each harness's flags, composes the command, writes a row
-to the launch log, and starts the session in this terminal, headless, or (with slots) in
-a tmux slot. The CLI calls the same library a script can import, in its own process;
-there is no service and no socket.
+Moxi's launcher starts Claude Code, Codex, OpenCode, Pi, Grok, Muse and Antigravity
+sessions. A launch is one call: it takes at most one preset, lays the flags you type
+over it, checks the result against a catalog of each harness's flags, composes the
+command, writes a row to the launch log, and starts the session in this terminal,
+headless, or (with slots) in a tmux slot. The CLI calls the same library a script can
+import, in its own process; there is no service and no socket.
 
     uv tool install moxi
     moxi install launcher
