@@ -10,7 +10,8 @@ import pytest
 from moxi_notes import filter as notes_filter
 from moxi_notes import gates, judge, settings
 
-from gate_kit import (notes_repo, private_names, sh, snapshot, token, tree, write)
+from gate_kit import (allow_line, notes_repo, private_names, sh, snapshot, token, tree,
+                      write)
 from notes_kit import configure, git_env
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32",
@@ -133,6 +134,27 @@ def test_the_push_gate_checks_private_names_on_a_public_remote(pushing, monkeypa
     assert any("private-names/private-name" in line for line in out.lines)
     assert any("the remote reads without credentials, so private names are checked "
                "here whatever sets says" in line for line in out.lines)
+
+
+def test_a_public_remote_ignores_private_allowances_for_private_names(
+        pushing, monkeypatch):
+    root, remote = pushing
+    configure(sets=["credentials"])
+    private_names("quillon")
+    private = root / ".git" / judge.PRIVATE
+    private.write_text(
+        allow_line("*", "private-names/private-name", "text:quillon")
+        + allow_line("@author", "private-names/private-name", "text:quillon"),
+        encoding="utf-8")
+    _add(root, "people.md", "met Quillon today\n", env={"GIT_AUTHOR_NAME": "Quillon"})
+    monkeypatch.chdir(root)
+    monkeypatch.setattr("moxi_repo.api.reads_anonymously", lambda url: True)
+    out = gates.pre_push(_push_context(root, remote, "https://host.example/o/r.git"))
+    assert out.kind == "refuse", out
+    assert any("people.md" in line and "private-names/private-name" in line
+               for line in out.lines)
+    assert any("author of" in line and "private-names/private-name" in line
+               for line in out.lines)
 
 
 @pytest.mark.parametrize("answer", [False, None])

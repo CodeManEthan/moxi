@@ -39,8 +39,9 @@ carries no signature output, so what is judged is what git sends.
 
 The sets that judge files and identities are the `sets` setting. When it leaves out
 `private-names`, the push gate asks whether the push URL reads without credentials;
-when it does, that push is judged with `private-names` as well and a private-names hit
-refuses, naming that reason. A private or unknown answer keeps the setting.
+when it does, that push is judged with `private-names` as well, without private-name
+allowances, and a private-names hit refuses, naming that reason. A private or unknown
+answer keeps the setting.
 
 The gates' index writes and reads keep the git hook's index and read every path
 literally, whatever the user's environment sets: they run through `moxi_repo.api.git`
@@ -331,7 +332,6 @@ def pre_push(ctx):
             raise _Refusal(f"the commits to push could not be read: {exc}") from None
         if not commits:
             return Outcome.ok()
-        effective = sets
         public_remote = False
         if "private-names" not in sets:
             from moxi_repo import api as _repo_api
@@ -339,14 +339,24 @@ def pre_push(ctx):
             url = ctx.args[1] if len(ctx.args) > 1 else ""
             if url and _repo_api.reads_anonymously(url):
                 public_remote = True
-                effective = (*sets, "private-names")
         pairs = list(dict.fromkeys(pair for batch in commits for pair in batch.files))
-        found = _judge(ctx, pairs, settings, allow, effective)
+        found = _judge(ctx, pairs, settings, allow, sets)
+        name_allow = allow
+        name_sets = sets
+        if public_remote:
+            from moxi_secrets import Allowlist
+
+            name_allow = Allowlist()
+            name_sets = ("private-names",)
+            public_found = _judge(ctx, pairs, settings, name_allow, name_sets)
+            for path, findings in public_found.items():
+                found.setdefault(path, []).extend(findings)
         names: list[str] = []
         try:
             for batch in commits:
                 for who in ("author", "committer"):
-                    for f in judge.scan_names(identity(batch, who), allow, sets=effective):
+                    for f in judge.scan_names(identity(batch, who), name_allow,
+                                              sets=name_sets):
                         names.append(f"  {who} of {batch.commit[:12]}: {f.rule}")
             texts, shown = _texts(commits, allow)
         except SetUnavailable as exc:

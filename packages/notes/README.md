@@ -15,9 +15,10 @@ folder into git, and keeps secrets out of what it commits.
    repo's committer commits the notes folder, so no turn waits for git. An optional timer
    covers edits made outside sessions.
 4. **It keeps secrets out of the history.** A pre-commit gate and a pre-push gate, both
-   registered with repo, judge every file a commit or a push would carry against secrets'
-   `credentials` and `private-names` sets. A file with a secret is left out of the commit,
-   or committed redacted, as you choose at install. A push that would carry one is refused.
+   registered with repo, judge every file a commit or a push would carry against the
+   secrets sets named by notes' `sets` setting (`credentials` and `private-names` by
+   default). A file with a secret is left out of the commit, or committed redacted, as
+   you choose at install. A push that would carry one is refused.
 5. **It checks the notes' frontmatter** against document types you declare, without
    writing anything, and can add the keys it can infer when you ask it to.
 6. **It exports one project's notes** to a private repo of that project's own, judged
@@ -179,9 +180,19 @@ paths left out for over an hour.
 ### What is judged
 
 Every judge reads whole files from git's object store, never a diff, and scans each with
-the `credentials` and `private-names` sets at its path. A file larger than `max_mib` is a
-finding of its own: raise `max_mib` to have it judged. Two allowlist files keep hits you
-have judged, each read where secrets accepts it:
+the sets named by notes' `sets` setting at its path. The default is `credentials` and
+`private-names`. The snapshot's prepare step, the pre-commit gate, the clean filter and
+setup's preview use those configured sets. The push gate uses them for files and commit
+identities; commit messages and the names of new files take `credentials` only.
+
+When the setting leaves out `private-names`, the push gate asks whether the push URL can
+be read anonymously over HTTPS. If it can, files and identities are also checked for
+private names, without private-name allowances. A refusal or not-found answer leaves the
+setting standing. So does an unknown answer: an SSH-only or offline host, a host that
+blocks anonymous HTTPS, and a local path are not treated as public.
+
+A file larger than `max_mib` is a finding of its own: raise `max_mib` to have it judged.
+Two allowlist files keep hits you have judged, each read where secrets accepts it:
 
 - `.secrets-allow` at the top of the notes folder: credentials lines only, and it may be
   committed;
