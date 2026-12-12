@@ -188,7 +188,9 @@ class Call:
                    grant_label=grant.label if grant else None,
                    request_id=self.request_id, _after=self.after, _fields=self.fields,
                    _tracked=self.tracked, _did=self.did_lines,
-                   _did_keyless=self.did_keyless)
+                   _did_keyless=self.did_keyless,
+                   grant_identity=grant.identity if grant else None,
+                   _bound=bool(grant and grant.bound))
 
     def row(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -340,8 +342,15 @@ class Tools:
         """The current table, so live settings affect listings and call lookup."""
         return self.host.registry.tools()
 
+    def served(self, grant: Grant | None):
+        """The table served to `grant`: a key, or a grant that names an identity, gets
+        only the tools of providers that declare `identity`."""
+        return self.host.registry.tools(bound=bool(grant and grant.bound))
+
     async def list_tools(self, ctx, params) -> types.ListToolsResult:
-        return types.ListToolsResult(tools=[_listed(tool) for _, tool in self.table.values()])
+        call = CALL.get(None)
+        table = self.served(call.grant if call is not None else None)
+        return types.ListToolsResult(tools=[_listed(tool) for _, tool in table.values()])
 
     def input_schema(self, name: str):
         entry = self.table.get(name)
@@ -391,6 +400,10 @@ class Tools:
         call.tool = name
         if entry is None:
             return _refused(f"There is no tool named {clean(name)}.", "unknown-tool")
+        grant = call.grant
+        if grant is not None and grant.bound and name not in self.served(grant):
+            call.provider = entry[0]
+            return _refused(_unsupported(grant, clean(name) or ""), "identity-unsupported")
         module, tool = entry
         call.provider = module
         call.read_only = bool((tool.annotations or {}).get("readOnlyHint", False))
@@ -438,6 +451,16 @@ class Tools:
             "tool": name, "provider": module, "error": why,
             "grant": call.grant.id if call.grant else None}, durable=True, collapse=None)
         return _refused(TOOL_FAILED, "tool-error")
+
+
+def _unsupported(grant: Grant, name: str) -> str:
+    """The refusal for a call through `grant` to a tool of a provider built before
+    sign-ins had identities."""
+    if grant.identity is not None:
+        return (f"This sign-in acts as {grant.identity}, and the module serving {name} was "
+                "built before sign-ins had identities; upgrade it.")
+    return (f"This key can be served only by modules built for keys, and the module "
+            f"serving {name} was built before them; upgrade it.")
 
 
 async def _run(call: Call, fn, args: dict[str, Any], ctx: Ctx) -> Any:
