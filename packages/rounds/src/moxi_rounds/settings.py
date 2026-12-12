@@ -1720,6 +1720,7 @@ _CI_KEYS = (
     "ids",
     "jobs",
     "local",
+    "move",
     "reach",
     "ref",
     "remote",
@@ -1728,6 +1729,8 @@ _CI_KEYS = (
     "status_timeout_s",
     "workflows",
 )
+#: The keys of ``ci.move``.
+_MOVE_KEYS = ("after_s", "jobs", "label", "route", "slots", "to", "unroute")
 #: The keys of `ci.reach`.
 _REACH_KEYS = ("command", "timeout_s")
 #: The keys of `ci.retest`.
@@ -1801,6 +1804,52 @@ def _check_ci(file, where, value) -> None:
         _check_reach(file, f"{where}.reach", value["reach"], ignore=True)
     if "retest" in value:
         _check_retest(file, f"{where}.retest", value["retest"])
+    if "move" in value:
+        _check_move(file, f"{where}.move", value["move"])
+
+
+def _check_move(file, where, value) -> None:
+    """``ci.move``: the jobs and labels of a bounded, reversible runner move."""
+    if not isinstance(value, dict):
+        raise ConfigError(file, where, f"is {flows.kind_of(value)}, not a table",
+                          'write it as { jobs = ["browser *"], label = "hosted", '
+                          'slots = 5, after_s = 1200, to = "other", '
+                          'route = ["route"], unroute = ["unroute"] }')
+    for other in value:
+        if other not in _MOVE_KEYS:
+            raise ConfigError(file, f"{where}.{other}", "is not a key of move",
+                              "remove it; move takes " + ", ".join(_MOVE_KEYS))
+    jobs = value.get("jobs")
+    why = _names_problem(jobs)
+    if why is not None:
+        raise ConfigError(file, f"{where}.jobs", why,
+                          'name each movable job or pattern once: jobs = ["browser *"]')
+    for key in ("label", "to"):
+        found = value.get(key)
+        if not isinstance(found, str) or not found.strip():
+            raise ConfigError(file, f"{where}.{key}",
+                              "is missing" if found is None else "is not a non-empty string",
+                              f'name the runner label as {key} = "label"')
+    slots = value.get("slots")
+    if isinstance(slots, bool) or not isinstance(slots, int) or slots < 1:
+        raise ConfigError(file, f"{where}.slots",
+                          f"is {slots!r}, not a whole number of at least 1",
+                          "give the count that means the label is full, as slots = 5")
+    after_s = value.get("after_s")
+    if (isinstance(after_s, bool) or not isinstance(after_s, (int, float))
+            or after_s <= 0):
+        raise ConfigError(file, f"{where}.after_s",
+                          f"is {after_s!r}, not a number of seconds above 0",
+                          "give the wait before a move, as after_s = 1200")
+    for key in ("route", "unroute"):
+        command = value.get(key)
+        if (not isinstance(command, list) or not command
+                or not all(isinstance(word, str) and word for word in command)):
+            other = "unroute" if key == "route" else "route"
+            raise ConfigError(file, f"{where}.{key}",
+                              "is missing" if command is None else "is not an argument list",
+                              f"give both commands as argument lists: {key} = [\"tool\", "
+                              f'"{key}\"], {other} = [\"tool\", \"{other}\"]')
 
 
 def _check_retest(file, where, value) -> None:
