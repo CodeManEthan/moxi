@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Any
 
 from moxi.paths import Layout
@@ -32,15 +33,20 @@ def account_home(harness: str, usage_account: str | None = None, *,
                  env: Mapping[str, str] | None = None) -> AccountHome:
     """Select one account for a launcher entry and return its non-secret home selector.
 
-    An explicit id must belong to ``harness``. An entry without an id remains compatible
-    while the harness has at most one configured account; two configured accounts require
-    an explicit id even when one is the default.
+    An explicit id must belong to ``harness``. Without an id, the account is the core
+    accounts list's default (`moxi.accounts`) once that list has a row of ``harness``;
+    before, an entry without an id stays compatible while the harness has at most one
+    configured usage account, and two require an explicit id even when one is the
+    default. The variable and its value are the core's rule (`moxi.accounts.env_for`).
     """
+    from moxi import accounts as core
+
     current = settings.current(env)
-    configured = [account for account in accounts.configured(current, env=env)
-                  if account.harness == harness]
+    listed = any(account.harness == harness for account in core.configured(env))
     if usage_account is None:
-        if len(configured) > 1:
+        configured = [account for account in accounts.configured(current, env=env)
+                      if account.harness == harness]
+        if not listed and len(configured) > 1:
             choices = ", ".join(account.id for account in configured)
             raise accounts.AmbiguousAccount(
                 f"{harness} has several configured usage accounts ({choices}); set "
@@ -52,18 +58,19 @@ def account_home(harness: str, usage_account: str | None = None, *,
             raise ValueError(
                 f"usage account {usage_account!r} belongs to {account.harness}, not "
                 f"{harness}")
-
-    from moxi import harnesses as harness_table
-
-    facts = harness_table.known(env).get(harness)
-    variable = facts.own_dir_env if facts is not None and facts.own_dir_env else None
-    value = None
-    if account.home != "default":
-        if variable is None:
+    home_dir = (None if account.home == core.DEFAULT_HOME
+                else Path(accounts.home_path_value(account.home, env)))
+    selector = core.env_for(core.Account(account.id, harness, account.name,
+                                         account.home, home_dir))
+    if not selector:
+        if account.home != core.DEFAULT_HOME:
             raise ValueError(
                 f"{harness} has no own-directory variable, so launcher cannot select "
                 f"usage account {account.id!r}")
-        value = accounts.home_path_value(account.home, env)
+        return AccountHome(account.id, harness, None, None, account.source_root)
+    ((variable, value),) = selector.items()
+    if value is not None:
+        value = accounts.normalize(value, env)
     return AccountHome(account.id, harness, variable, value, account.source_root)
 
 
