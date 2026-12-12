@@ -297,7 +297,7 @@ def _versions() -> str:
     return ", ".join(parts)
 
 
-def _made(record: session.Record) -> str:
+def _script_made(record: session.Record) -> str:
     from moxi import times
 
     return times.moment(record.made) if record.made else "unknown (no session record)"
@@ -312,7 +312,9 @@ def _notes(say, project, record, env, cwd, *, no_own_notes: bool) -> None:
     from . import notesverb, notessession, watch
     # watcher first
     try:
-        watch.start_background(env, starter="setup", cwd=cwd)
+        started = watch.start_background(env, starter="setup", cwd=cwd)
+        if started:
+            watch.wait_for_watcher(env)
     except Exception:  # noqa: BLE001
         pass
     for line in watch.doctor_lines(env):
@@ -430,7 +432,7 @@ def run(*, env: Mapping[str, str] | None = None, cwd: str | None = None,
     _notes(say, project, record, env, cwd or os.getcwd(), no_own_notes=no_own_notes)
     _memory(say, project, memory_repo,
             clones.by_repo(found, memory_repo) if memory_repo else None)
-    say(f"cloud: {_versions()}; script made {_made(record)}; project "
+    say(f"cloud: {_versions()}; script made {_script_made(record)}; project "
         f"{project.repo or 'unknown'}; {len(missing)} "
         f"{'repo' if len(missing) == 1 else 'repos'} to attach")
     return 0

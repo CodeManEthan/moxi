@@ -259,6 +259,10 @@ out. The same choices are `api.start(notes=, own_notes=)`, and a launch picker b
 on `api.notes_choices()`. A start inside your notes repo is refused: a session there
 would get every note.
 
+For a start made by hand, put `run moxi cloud setup --no-own-notes` in the task to leave
+the project's own notes out. If that flag is dropped, a GitHub export gets an `attach:`
+line, while an export on your own server is cloned without an attachment approval.
+
 In the session, `moxi cloud setup` brings the project's own export in however the
 session started, unless the launch left it out. `moxi cloud notes NAME` pulls another
 project's export in; an export on your own git server is cloned from its URL, and
@@ -277,3 +281,7 @@ runs. `moxi cloud doctor` in the session shows whether the watcher and the hook 
 The watcher commits only what the watcher itself commits, scanned with the
 credentials set; a commit an agent makes by hand on the session branch is not pushed
 by the watcher, and its doctor row says so.
+
+The watcher pushes its commits to `notes-cloud/<id>`. The id contains only lowercase
+ASCII letters, digits and hyphens. Landing reads that branch prefix as the contract for
+notes written in a cloud session.

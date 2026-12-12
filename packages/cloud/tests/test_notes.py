@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import random
+import string
 import subprocess
 import types
 
@@ -11,7 +13,8 @@ import pytest
 from moxi import modules
 from moxi.paths import Layout
 
-from moxi_cloud import api, cli, listener, marker, watch
+from moxi_cloud import api, cli, listener, listeners, marker, notessession, notesverb
+from moxi_cloud import session, watch
 
 IDENTITY = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
 
@@ -20,6 +23,28 @@ def git(*args, cwd):
     done = subprocess.run(["git", *IDENTITY, *args], cwd=cwd, check=True,
                           capture_output=True)
     return done.stdout.decode().strip()
+
+
+def marker_text(name="api", *, project_name="acme/api"):
+    return json.dumps({
+        "format": 1, "name": name, "made": "2026-01-01T00:00:00Z", "source": "x",
+        "files": 1, "left_out": 0, "include_binaries": False,
+        "catalogue": [{"name": name, "repo": None, "url": None,
+                       "project": project_name, "made": "2026-01-01T00:00:00Z"}]})
+
+
+def export_remote(tmp_path, name="api"):
+    bare = tmp_path / f"{name}.git"
+    git("init", "-q", "--bare", "-b", "main", str(bare), cwd=tmp_path)
+    clone = tmp_path / f"{name}-source"
+    git("clone", "-q", str(bare), str(clone), cwd=tmp_path)
+    (clone / "notes").mkdir()
+    (clone / "notes" / "a.md").write_text("hello\n")
+    (clone / marker.MARKER).write_text(marker_text(name))
+    git("add", "-A", cwd=clone)
+    git("commit", "-qm", "export", cwd=clone)
+    git("push", "-q", "origin", "main", cwd=clone)
+    return bare, clone
 
 
 def project(tmp_path, origin="https://github.com/acme/api.git"):
@@ -108,6 +133,29 @@ def test_start_no_own_notes_task_line(monkeypatch, tmp_path):
     assert "moxi cloud setup --no-own-notes" in unquote(found.link)
 
 
+def test_task_line_has_the_opt_out_and_own_server_pull(monkeypatch, tmp_path):
+    own = export_row("api")
+    pick = export_row("web", repo=None, url="https://git.example/web-notes.git")
+    stub_notes(monkeypatch, exports_list=[own, pick], own=own,
+               exported=[exported_row("api", own=True),
+                         exported_row("web", repo=None,
+                                      url="https://git.example/web-notes.git")])
+    found = api.start(root=project(tmp_path), notes=("web",), own_notes=False)
+    from urllib.parse import unquote
+    task = unquote(found.link)
+    assert ("Run moxi cloud setup --no-own-notes: this session leaves its project's "
+            "notes out. After moxi cloud setup, run: moxi cloud notes web") in task
+
+
+def test_start_refuses_the_notes_repo(monkeypatch, tmp_path):
+    root = project(tmp_path)
+    notes_api = stub_notes(monkeypatch, exports_list=[export_row("api")])
+    notes_api.root = lambda: str(root)
+    found = api.start(root=root)
+    assert found.refused.startswith("refused: ")
+    assert "a cloud session there would get every note" in found.refused
+
+
 def test_marker_read_and_format():
     assert marker.FORMAT == 1 and marker.MARKER == "moxi-notes-export.json"
 
@@ -116,6 +164,14 @@ def test_listener_noop_outside_cloud(monkeypatch):
     monkeypatch.delenv("CLAUDE_CODE_REMOTE", raising=False)
     event = types.SimpleNamespace(env={}, source="startup")
     assert listener.ready(event) is None
+
+
+def test_turns_registration_keeps_the_ledger_and_notes_rows():
+    assert listeners.LISTENERS == (
+        (("after-tool",), "moxi_cloud.ledger:on_tool",
+         {"tools": [listeners.LEDGER_TOOL]}),
+        (("ready", "turn"), "moxi_cloud.listener:ready"),
+    )
 
 
 def test_watch_refuses_outside_cloud(capsys):
@@ -128,26 +184,194 @@ def test_notes_verb_refuses_outside_cloud(capsys):
 
 def test_watch_once_pushes_to_session_branch(tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
-    bare = tmp_path / "bare.git"
-    git("init", "-q", "--bare", "-b", "main", str(bare), cwd=tmp_path)
-    clone = tmp_path / "exp"
-    git("clone", "-q", str(bare), str(clone), cwd=tmp_path)
-    (clone / "notes").mkdir()
-    (clone / "notes" / "a.md").write_text("hello\n")
-    (clone / "moxi-notes-export.json").write_text(json.dumps({
-        "format": 1, "name": "api", "made": "2026-01-01T00:00:00Z", "source": "x",
-        "files": 1, "left_out": 0, "include_binaries": False,
-        "catalogue": [{"name": "api", "repo": None, "url": None, "project": "acme/api",
-                       "made": "2026-01-01T00:00:00Z"}]}))
-    git("add", "-A", cwd=clone)
-    git("commit", "-qm", "export", cwd=clone)
+    bare, clone = export_remote(tmp_path)
+    rng = random.Random(7)
+    old_token = "".join(("AK", "IA", "".join(rng.choice(string.ascii_uppercase
+                                                          + string.digits)
+                                                for _ in range(16))))
+    new_token = "".join(("gh", "p_", "".join(rng.choice(string.ascii_letters
+                                                          + string.digits)
+                                                for _ in range(36))))
+    (clone / "notes" / "a.md").write_text(f"token = {old_token}\n")
+    git("add", "notes/a.md", cwd=clone)
+    git("commit", "-qm", "tip credential", cwd=clone)
     git("push", "-q", "origin", "main", cwd=clone)
-    (clone / "notes" / "b.md").write_text("session note\n")
+    (clone / "notes" / "a.md").write_text(f"token = {old_token}\nmore\n")
+    (clone / "notes" / "b.md").write_text(f"token = {new_token}\n")
     state = watch.one_pass(cwd=str(clone))
     assert state["watching"] == 1
+    assert state["clones"]["api"]["held"] == [
+        {"path": "notes/b.md", "rule": "dropped: credentials/github-pat"}]
+    assert git("log", "-1", "--format=%s", cwd=clone).startswith("notes: 1 paths ")
+    assert (clone / "notes" / "b.md").exists()
     remote = subprocess.run(["git", "ls-remote", str(bare)], capture_output=True,
                             text=True).stdout
     assert "notes-cloud/" in remote
+
+
+def test_a_second_url_pull_keeps_the_placed_clone_and_its_note(tmp_path):
+    bare, _ = export_remote(tmp_path)
+    state, path, _ = notessession.place_clone("work", str(bare))
+    assert state == "cloned"
+    note = os.path.join(path, "notes", "from-session.md")
+    with open(note, "w", encoding="utf-8") as fh:
+        fh.write("keep me\n")
+    again, again_path, _ = notessession.place_clone("work", str(bare))
+    assert (again, again_path) == ("placed", path)
+    assert open(note, encoding="utf-8").read() == "keep me\n"
+
+
+def test_a_staging_run_holds_its_folder_and_cleanup_leaves_it(monkeypatch):
+    from moxi import files
+
+    stage = notessession.staging_dir() / "one"
+    stage.mkdir(parents=True)
+    with files.lock(stage / "held", timeout_s=0):
+        notessession.cleanup_staging()
+        assert stage.exists()
+
+    seen = []
+
+    def failed(argv, **_):
+        target = os.path.dirname(argv[-1])
+        seen.append(os.path.exists(os.path.join(target, "held")))
+        return types.SimpleNamespace(ok=False, line=lambda: "no")
+
+    monkeypatch.setattr(notessession.git, "run", failed)
+    assert notessession.place_clone("two", "https://git.example/two.git")[0] == \
+        "clone-failed"
+    assert seen == [True]
+
+
+def test_discover_skips_another_users_clone_and_the_session_project(monkeypatch):
+    item = notessession.Present("api", "/work/api", types.SimpleNamespace(),
+                               "acme/api", "https://github.com/acme/api.git")
+    monkeypatch.setattr(notessession, "find_present", lambda *a, **k: [item])
+    monkeypatch.setattr(watch, "_is_data_repo", lambda *a, **k: False)
+    monkeypatch.setattr(session, "read", lambda env=None: session.Record(project=""))
+    monkeypatch.setattr(watch, "_owned_by_watcher", lambda path: False)
+    found, skipped = watch._discovery()
+    assert found == [] and skipped["api"]["reason"] == "clone owned by another user"
+
+    monkeypatch.setattr(watch, "_owned_by_watcher", lambda path: True)
+    monkeypatch.setattr(session, "read",
+                        lambda env=None: session.Record(project="acme/api"))
+    found, skipped = watch._discovery()
+    assert found == []
+    assert skipped["api"]["reason"] == "the session project clone is never watched"
+
+
+def test_settling_waits_for_stillness_or_the_first_seen_bound(monkeypatch):
+    item = types.SimpleNamespace(path="/work/api")
+    monkeypatch.setattr(watch, "_dirty_notes", lambda path: ["a.md"])
+    signature = [(("a.md", 1),)]
+    monkeypatch.setattr(watch, "_dirty_signature", lambda path: signature[0])
+    first, changed, signatures = {}, {}, {}
+    assert watch._settled_paths([item], first, changed, signatures, 0) == set()
+    assert watch._settled_paths([item], first, changed, signatures, 14) == set()
+    assert watch._settled_paths([item], first, changed, signatures, 15) == {
+        os.path.realpath(item.path)}
+    signature[0] = (("a.md", 2),)
+    assert watch._settled_paths([item], first, changed, signatures, 30) == set()
+    assert watch._settled_paths([item], first, changed, signatures, 45) == {
+        os.path.realpath(item.path)}
+
+
+def test_shutdown_pass_uses_the_thirty_second_bound(monkeypatch):
+    calls = []
+    monkeypatch.setattr(watch.signal, "signal",
+                        lambda sig, fn: calls.append(("signal", sig, fn)) or "old")
+    monkeypatch.setattr(watch.signal, "setitimer",
+                        lambda which, value: calls.append(("timer", which, value)))
+    monkeypatch.setattr(watch, "one_pass", lambda *a, **k: calls.append(("pass",)))
+    watch._stop_pass({}, "test")
+    assert ("timer", watch.signal.ITIMER_REAL, watch.STOP_PASS_TIMEOUT_S) in calls
+    assert ("timer", watch.signal.ITIMER_REAL, 0) in calls
+    assert ("pass",) in calls
+
+
+def test_a_discovery_fault_is_recorded_and_the_loop_reaches_shutdown(monkeypatch,
+                                                                      tmp_path):
+    env = {session.REMOTE_ENV: "true", "MOXI_HOME": str(tmp_path / "moxi")}
+    handlers = {}
+    monkeypatch.setattr(watch.signal, "signal",
+                        lambda sig, fn: handlers.setdefault(sig, fn))
+    monkeypatch.setattr(watch, "discover",
+                        lambda env=None: (_ for _ in ()).throw(RuntimeError("broken")))
+    monkeypatch.setattr(watch, "_stop_pass", lambda env, starter: None)
+    monkeypatch.setattr(watch.time, "sleep",
+                        lambda seconds: handlers[watch.signal.SIGTERM]())
+    assert watch.run_loop(env, starter="test") == 0
+    assert watch.read_state(env)["last_error"] == "RuntimeError: broken"
+
+
+def test_only_the_loop_pid_identity_can_be_stopped(monkeypatch):
+    watch._write_state(None, {"watching": 0})
+    assert not (Layout("cloud").state_dir() / watch.PID_FILE).exists()
+    pid_file = Layout("cloud").state_dir() / watch.PID_FILE
+    pid_file.write_text(json.dumps({"pid": 1234, "started": 10.0}))
+    monkeypatch.setattr("moxi.proc.alive", lambda ident: False)
+    monkeypatch.setattr(watch.os, "kill", lambda *a: pytest.fail("signalled a reused pid"))
+    assert watch.stop_watcher() is False
+
+
+def test_notes_json_is_only_objects_and_present_own_is_marked(tmp_path, monkeypatch):
+    monkeypatch.setenv(session.REMOTE_ENV, "true")
+    bare, _ = export_remote(tmp_path)
+    state, placed, _ = notessession.place_clone("api", str(bare))
+    assert state == "cloned"
+    session.path().parent.mkdir(parents=True, exist_ok=True)
+    session.path().write_text('project = "acme/api"\n')
+    monkeypatch.setattr(watch, "start_background", lambda *a, **k: False)
+    lines = []
+    args = types.SimpleNamespace(names=["api"], json=True)
+    assert notesverb.run(args, cwd=placed, say=lines.append) == 0
+    assert len(lines) == 1
+    row = json.loads(lines[0])
+    assert row["state"] == "placed" and "(this project's own)" in row["line"]
+
+
+def test_owner_name_attached_without_a_marker_is_not_an_export(tmp_path, monkeypatch):
+    monkeypatch.setenv(session.REMOTE_ENV, "true")
+    attached = project(tmp_path)
+    monkeypatch.setattr(watch, "start_background", lambda *a, **k: False)
+    lines = []
+    args = types.SimpleNamespace(names=["acme/api"], json=False)
+    assert notesverb.run(args, cwd=attached, say=lines.append) == 3
+    assert lines == ["notes: acme/api is not a notes export"]
+
+
+def test_hook_check_uses_turns_interface_two_and_preserves_the_source(monkeypatch):
+    import moxi_turns.claude_setup as claude_setup
+
+    asked = []
+    loaded = types.SimpleNamespace(ok=True, reason="")
+    monkeypatch.setattr(modules, "available", lambda name: True)
+    monkeypatch.setattr(modules, "load",
+                        lambda name, **kw: asked.append((name, kw)) or loaded)
+    monkeypatch.setattr(modules, "extensions",
+                        lambda group: [types.SimpleNamespace(name="cloud")])
+    monkeypatch.setattr(claude_setup, "rows", lambda: [types.SimpleNamespace(
+        name="claude plugin moxi-turns", state="ok", detail="installed")])
+    assert watch.read_hook() == {"on": True}
+    assert asked == [("turns", {"interface": 2})]
+    watch.record_hook(source="startup")
+    watch.record_hook(source="")
+    assert watch.read_hook()["source"] == "startup"
+
+
+def test_doctor_warns_after_a_push_has_been_refused_for_five_minutes(monkeypatch):
+    old = "2026-01-01T00:00:00Z"
+    monkeypatch.setattr(watch, "read_state", lambda env=None: {
+        "since": old, "started_by": "setup", "watching": 1,
+        "clones": {"api": {"not_pushed_count": 1, "dirty": [], "held": [],
+                            "push_error": "denied", "push_error_since": old}}})
+    monkeypatch.setattr(watch, "watcher_running", lambda env=None: True)
+    monkeypatch.setattr(watch, "read_hook", lambda env=None: {
+        "on": True, "last": old, "source": "startup"})
+    lines = watch.doctor_lines()
+    assert any("push refused for more than five minutes: denied" in line for line in lines)
+    assert lines[-1].endswith(", startup)")
 
 
 def test_cli_start_notes_flags(monkeypatch, tmp_path):

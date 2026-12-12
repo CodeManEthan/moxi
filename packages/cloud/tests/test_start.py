@@ -133,7 +133,9 @@ def test_the_link_with_a_current_loadout(tmp_path, loadout):
     else:
         assert memory and memory[-1].state in ("done", "warning")
     notes = by_piece(found, "notes")
-    assert notes and notes[0].state == "skipped" and notes[0].text.startswith("notes: ")
+    assert [(line.state, line.text) for line in notes] == [
+        ("skipped", "notes: skipped (this project has no notes export; moxi config set "
+                    "notes exports.<key> ...)")]
     parts = urlsplit(found.link)
     assert f"{parts.scheme}://{parts.netloc}{parts.path}" == "https://claude.ai/code"
     assert "repositories=acme/api,acme/loadout,acme/api-memory" in parts.query

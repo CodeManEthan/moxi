@@ -193,10 +193,7 @@ def _notes_catalogue():
 
 
 SHELL_STARTER = (
-    "if command -v flock >/dev/null 2>&1; then "
-    "flock -n \"$HOME/.local/state/moxi/cloud/watch.lock\" true 2>/dev/null || "
-    "moxi cloud watch >/dev/null 2>&1 & "
-    "else moxi cloud watch >/dev/null 2>&1 & fi"
+    "moxi cloud watch >/dev/null 2>&1 &"
 )
 
 
@@ -269,7 +266,9 @@ def build(cloud: Cloud, *, rows: list[repos.Row], loadout_dir: str, made: str,
         out += [
             "",
             "# notes' catalogue, judged on the machine, for names in the session.",
-            'cloud_state="${XDG_STATE_HOME:-$HOME/.local/state}/moxi/cloud" && '
+            'cloud_state="${MOXI_HOME:+$MOXI_HOME/state/cloud}"; '
+            '[ -n "$cloud_state" ] || cloud_state="${XDG_STATE_HOME:-$HOME/.local/state}/moxi/cloud"; '
+            'export cloud_state; '
             'mkdir -p "$cloud_state" && cat > "$cloud_state/notes-catalogue.json" '
             "<<'END_OF_NOTES_CATALOGUE' || " + _say("writing the notes catalogue failed"),
             payload,
@@ -283,8 +282,8 @@ def build(cloud: Cloud, *, rows: list[repos.Row], loadout_dir: str, made: str,
             "# A shell starter for shells that read the system-wide start files.",
             "printf '%s\\n' " + q(SHELL_STARTER) + " > /etc/profile.d/moxi-notes-watch.sh 2>/dev/null || true",
             "grep -qxF " + q(SHELL_STARTER) + " /etc/bash.bashrc 2>/dev/null || printf '%s\\n' " + q(SHELL_STARTER) + " >> /etc/bash.bashrc 2>/dev/null || true",
-            "# No watcher pid, state, hook or lock file in the cached snapshot.",
-            'rm -f "$cloud_state/watch.pid" "$cloud_state/watch.json" "$cloud_state/watch-hook.json" "$cloud_state/watch.lock"',
+            "# No watcher pid, state or hook file in the cached snapshot.",
+            'rm -f "$cloud_state/watch.pid" "$cloud_state/watch.json" "$cloud_state/watch-hook.json"',
         ]
     out += ["", "exit 0"]
     return "\n".join(out) + "\n"

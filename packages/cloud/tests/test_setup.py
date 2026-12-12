@@ -10,7 +10,7 @@ import pytest
 from moxi import config
 from moxi.paths import Layout, claude_home, home
 
-from moxi_cloud import block, cli, clones, session, setup
+from moxi_cloud import block, cli, clones, session, setup, watch
 
 PROXY = "http://local_proxy@127.0.0.1:41917/git/"
 
@@ -92,13 +92,14 @@ def test_a_whole_session_then_a_second_run(vm):
                for line in lines)
     assert f"read: {vm['loadout'] / 'global.md'}" in lines
     assert f"read: {vm['loadout'] / 'global.claude.md'}" in lines
-    assert any(line.startswith("notes:") for line in lines)
+    assert ("notes: skipped (no notes catalogue in this session; moxi cloud notes "
+            "OWNER/NAME or URL brings an export in by its repo)") in lines
     assert ("memory: skipped (acme/api-memory is not attached; attach it, then run setup "
             "again)") in lines
     summary = lines[-1]
     assert summary.startswith("cloud: moxi ") and "cloud " in summary
     assert "project acme/api; 1 repo to attach" in summary
-    assert "2026-12-08" in summary
+    assert f"script made {setup._script_made(session.Record(made='2026-12-08T10:00:00Z'))}" in summary
     assert "@" + str(vm["loadout"] / "global.md") in vm["md"].read_text()
     assert git("status", "--porcelain", cwd=vm["loadout"]) == b""
     # The memory clone attached, the second run picks it up.
@@ -111,6 +112,24 @@ def test_a_whole_session_then_a_second_run(vm):
     assert again[-1].endswith("0 repos to attach")
     assert "loadout global: done" in "\n".join(again)
     assert text.count("read: ") == 2
+
+
+def test_notes_opt_out_waits_for_the_watcher_and_records_the_choice(vm, monkeypatch):
+    waited = []
+    monkeypatch.setattr(watch, "start_background", lambda *a, **k: True)
+    monkeypatch.setattr(watch, "wait_for_watcher",
+                        lambda env=None, timeout_s=2.0: waited.append(timeout_s) or True)
+    monkeypatch.setattr(watch, "doctor_lines", lambda env=None: [
+        "notes watcher: running since now, watching 0 clones, 0 paths not pushed",
+        "session-start hook: on (never fired in this VM)"])
+    lines = []
+    assert setup.run(cwd=str(vm["project"]), say=lines.append,
+                     no_own_notes=True) == 0
+    assert waited == [2.0]
+    assert "notes: this project's own notes left out at launch" in lines
+    assert session.read().no_own_notes is True
+    assert "script made Record(" not in lines[-1]
+    assert f"script made {setup._script_made(session.read())}" in lines[-1]
 
 
 def test_the_mode_off_places_no_global_file(vm):

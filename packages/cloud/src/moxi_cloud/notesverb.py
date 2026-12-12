@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 
-from . import git, github, marker as marker_mod, notessession, session, watch
+from . import clones, git, github, marker as marker_mod, notessession, session, watch
 
 
 def _made(value) -> str:
@@ -44,8 +44,9 @@ def run(args, *, env=None, cwd=None, say=print) -> int:
     code = 0
     results = []
     for name in names:
-        state, line, path = _one(name, present, by_name, made, env)
-        say(line)
+        state, line, path = _one(name, present, by_name, made, env, cwd)
+        if not as_json:
+            say(line)
         results.append({"name": name, "repo": (by_name.get(name) or {}).get("repo"), "state": state, "path": path, "line": line})
         if state not in ("placed", "cloned"):
             code = 3
@@ -55,17 +56,37 @@ def run(args, *, env=None, cwd=None, say=print) -> int:
     return code
 
 
-def _one(name, present, by_name, made, env):
+def _is_own(present, env) -> bool:
+    project = session.read(env).project
+    return bool(project and any(
+        row.get("name") == present.name
+        and str(row.get("project") or "").lower() == project.lower()
+        for row in present.marker.catalogue if isinstance(row, dict)))
+
+
+def _attached_repo(name, cwd, env):
+    from moxi.paths import home
+
+    found, _ = clones.find(clones.roots(cwd or os.getcwd(), home(env)))
+    return clones.by_repo(found, name)
+
+
+def _one(name, present, by_name, made, env, cwd=None):
     # present?
     for p in present:
-        if p.name == name:
-            return "placed", f"notes: {name} at {p.path}", p.path
+        if p.name == name or (name.startswith("https://") and p.url == name):
+            own = " (this project's own)" if _is_own(p, env) else ""
+            return "placed", f"notes: {p.name} at {p.path}{own}", p.path
     # owner/name or URL given directly
     if "/" in name and not name.startswith("http"):
         # repo form
         for p in present:
             if p.repo and p.repo.lower() == name.lower():
-                return "placed", f"notes: {p.name} at {p.path}", p.path
+                own = " (this project's own)" if _is_own(p, env) else ""
+                return "placed", f"notes: {p.name} at {p.path}{own}", p.path
+        attached = _attached_repo(name, cwd, env)
+        if attached is not None:
+            return "not-an-export", f"notes: {name} is not a notes export", attached.path
         return "attach", f"attach: {name} (notes of {name})", ""
     if name.startswith("https://"):
         state, path, line = notessession.place_clone(name.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git") or "export", name, env)
@@ -93,7 +114,7 @@ def place_one(name, env=None, cwd=None):
     markers = [p.marker for p in present]
     rows, made = notessession.catalogue(markers, env)
     by_name = {r.get("name"): r for r in rows if r.get("name")}
-    return _one(name, present, by_name, made, env)
+    return _one(name, present, by_name, made, env, cwd)
 
 
 __all__ = ["place_one", "run"]

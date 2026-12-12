@@ -30,6 +30,10 @@ STATE_FILE = "watch.json"
 PID_FILE = "watch.pid"
 LOCK_FILE = "watch.lock"
 HOOK_FILE = "watch-hook.json"
+SETTLE_S = 15.0
+SETTLE_MAX_S = 45.0
+STOP_PASS_TIMEOUT_S = 30.0
+PUSH_WARN_S = 300.0
 
 
 def _state_dir(env=None) -> Path:
@@ -58,8 +62,29 @@ def _write_state(env, data: dict) -> None:
         from moxi import files
         state_path(env).parent.mkdir(parents=True, exist_ok=True)
         files.atomic_write(state_path(env), json.dumps(data, indent=1).encode("utf-8"))
-        files.atomic_write(_state_dir(env) / PID_FILE, str(os.getpid()).encode("utf-8"))
     except OSError:
+        pass
+
+
+def _write_pid(env) -> None:
+    from moxi import files, proc
+
+    ident = proc.identity(os.getpid())
+    if ident is None:
+        return
+    data = {"pid": ident.pid, "started": ident.started}
+    path = _state_dir(env) / PID_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    files.atomic_write(path, json.dumps(data).encode("utf-8"))
+
+
+def _clear_pid(env) -> None:
+    path = _state_dir(env) / PID_FILE
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("pid") == os.getpid():
+            path.unlink(missing_ok=True)
+    except (OSError, ValueError):
         pass
 
 
@@ -238,9 +263,17 @@ def _is_data_repo(clone_path: str, env) -> bool:
     return bool(repo and repo.lower() in data)
 
 
-def discover(env=None, cwd=None) -> list:
+def _owned_by_watcher(path: str) -> bool:
+    try:
+        return os.stat(path).st_uid == os.getuid()
+    except OSError:
+        return False
+
+
+def _discovery(env=None, cwd=None) -> tuple[list, dict]:
     present = notessession.find_present(cwd, env)
     out = []
+    skipped = {}
     record = session.read(env)
     for item in present:
         if record.project:
@@ -248,30 +281,29 @@ def discover(env=None, cwd=None) -> list:
             # project clones don't, but guard by path repo
             from . import github
             url = git.origin(item.path)
-            repo = github.repo_of_remote(url) if url else None
+            repo = item.repo or (github.repo_of_remote(url) if url else None)
             if repo and repo.lower() == record.project.lower():
-                # a notes export could share name? marker clones are not project
-                pass
+                skipped[item.name] = {"path": item.path,
+                                      "reason": "the session project clone is never watched"}
+                continue
         if str(notessession.staging_dir(env)) in os.path.realpath(item.path):
             continue
-        try:
-            if os.stat(item.path).st_uid != os.getuid():
-                item = _with_reason(item, "clone owned by another user")
-                out.append(item)
-                continue
-        except OSError:
-            pass
+        if not _owned_by_watcher(item.path):
+            skipped[item.name] = {"path": item.path,
+                                  "reason": "clone owned by another user"}
+            continue
         if _is_data_repo(item.path, env):
             continue
         out.append(item)
-    return out
+    return out, skipped
 
 
-def _with_reason(item, reason):
-    return item
+def discover(env=None, cwd=None) -> list:
+    return _discovery(env, cwd)[0]
 
 
-def one_pass(env=None, cwd=None, *, immediate: bool = True, starter: str = "watch") -> dict:
+def one_pass(env=None, cwd=None, *, ready_paths: set[str] | None = None,
+             starter: str = "watch") -> dict:
     """One watcher pass. Returns the state dict written."""
     from moxi import modules
     state = read_state(env)
@@ -284,7 +316,9 @@ def one_pass(env=None, cwd=None, *, immediate: bool = True, starter: str = "watc
         missing = "repo is not installed"
     elif not modules.available("secrets"):
         missing = "secrets is not installed"
-    present = [] if missing else discover(env, cwd)
+    present, skipped = ([], {}) if missing else _discovery(env, cwd)
+    previous = state.get("clones") if isinstance(state.get("clones"), dict) else {}
+    clones_state = dict(skipped)
     for item in present:
         name = item.name
         info = {"path": item.path, "not_pushed": [], "held": []}
@@ -303,7 +337,7 @@ def one_pass(env=None, cwd=None, *, immediate: bool = True, starter: str = "watc
             clones_state[name] = info
             continue
         dirty = _dirty_notes(item.path)
-        if dirty:
+        if dirty and (ready_paths is None or os.path.realpath(item.path) in ready_paths):
             # switch / make branch at first commit
             if branch != want:
                 git.run(["checkout", "-q", "-b", want], cwd=item.path)
@@ -314,12 +348,14 @@ def one_pass(env=None, cwd=None, *, immediate: bool = True, starter: str = "watc
                     raise RuntimeError("repo is not installed")
                 spec_cls, commit = repo_api.Spec, repo_api.commit
                 sid = branch_id
-                spec = spec_cls(name=SPEC_PREFIX + name, root=Path(item.path), paths=("notes",),
-                            author=(f"cloud session {sid}", f"{sid}@moxi-cloud.invalid"),
-                            min_interval_s=0,
-                            message=f"notes: {len(dirty)} paths from cloud session {sid}",
-                            prepare="moxi_cloud.watch:prepare", push="origin",
-                            push_backoff_s=60)
+                spec = spec_cls(
+                    name=SPEC_PREFIX + name, root=Path(item.path), paths=("notes",),
+                    author=(f"cloud session {sid}", f"{sid}@moxi-cloud.invalid"),
+                    min_interval_s=0,
+                    message=lambda changes: (f"notes: {len(changes)} paths from cloud "
+                                             f"session {sid}"),
+                    prepare="moxi_cloud.watch:prepare", push="origin",
+                    push_backoff_s=60)
                 result = commit(spec, wait_s=5)
                 for path, why in result.left:
                     info["held"].append({"path": path, "rule": why})
@@ -327,6 +363,13 @@ def one_pass(env=None, cwd=None, *, immediate: bool = True, starter: str = "watc
                     info["push_error"] = result.push_error
             except Exception as exc:  # noqa: BLE001
                 info["push_error"] = str(exc)
+        if info.get("push_error"):
+            old = previous.get(name) if isinstance(previous.get(name), dict) else {}
+            if old.get("push_error") == info["push_error"] and old.get("push_error_since"):
+                info["push_error_since"] = old["push_error_since"]
+            else:
+                info["push_error_since"] = datetime.datetime.now(datetime.UTC).strftime(
+                    "%Y-%m-%dT%H:%M:%SZ")
         info["not_pushed_count"] = _unpushed(item.path, want) if _current_branch(item.path) == want else 0
         info["dirty"] = _dirty_notes(item.path)
         clones_state[name] = info
@@ -338,6 +381,67 @@ def one_pass(env=None, cwd=None, *, immediate: bool = True, starter: str = "watc
         state.pop("off_reason", None)
     _write_state(env, state)
     return state
+
+
+def _dirty_signature(clone: str) -> tuple:
+    root = Path(clone) / "notes"
+    if not root.exists():
+        return ()
+    out = []
+    for path in sorted(root.rglob("*")):
+        try:
+            stat = path.lstat()
+        except OSError:
+            continue
+        out.append((str(path.relative_to(root)), stat.st_mtime_ns, stat.st_size,
+                    path.is_dir()))
+    return tuple(out)
+
+
+def _settled_paths(present, first_seen: dict[str, float],
+                   last_change: dict[str, float], signatures: dict[str, tuple],
+                   now: float) -> set[str]:
+    ready = set()
+    dirty_paths = set()
+    for item in present:
+        path = os.path.realpath(item.path)
+        if not _dirty_notes(item.path):
+            continue
+        dirty_paths.add(path)
+        signature = _dirty_signature(item.path)
+        first_seen.setdefault(path, now)
+        if signatures.get(path) != signature:
+            signatures[path] = signature
+            last_change[path] = now
+        if (now - last_change.get(path, now) >= SETTLE_S
+                or now - first_seen[path] >= SETTLE_MAX_S):
+            ready.add(path)
+    for path in set(first_seen) - dirty_paths:
+        first_seen.pop(path, None)
+        last_change.pop(path, None)
+        signatures.pop(path, None)
+    return ready
+
+
+def _stop_pass(env, starter: str) -> None:
+    def expired(*_):
+        raise TimeoutError("the shutdown notes pass exceeded 30 seconds")
+
+    if hasattr(signal, "SIGALRM") and hasattr(signal, "setitimer"):
+        previous = signal.signal(signal.SIGALRM, expired)
+        signal.setitimer(signal.ITIMER_REAL, STOP_PASS_TIMEOUT_S)
+        try:
+            one_pass(env, starter=starter)
+        except (Exception, TimeoutError):  # noqa: BLE001 -- shutdown keeps ending
+            pass
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
+        return
+    try:
+        one_pass(env, starter=starter)
+    except Exception:  # noqa: BLE001 -- shutdown keeps ending
+        pass
 
 
 def run_loop(env=None, starter: str = "script") -> int:
@@ -356,44 +460,43 @@ def run_loop(env=None, starter: str = "script") -> int:
             signal.signal(sig, _sig)
         except (ValueError, OSError):
             pass
-    try:
-        with files.lock(lock, timeout_s=0):
+    def locked_loop() -> int:
+        try:
             state = read_state(env)
             state["started_by"] = starter
             state["since"] = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
             _write_state(env, state)
+            _write_pid(env)
             first_seen: dict[str, float] = {}
             last_change: dict[str, float] = {}
+            signatures: dict[str, tuple] = {}
             while not stop["flag"]:
-                # commit only when still 15s or 45s since first seen: simplified
-                # by one_pass immediate in loop after delay tracking
-                present = discover(env)
-                now = time.time()
-                ready = False
-                for item in present:
-                    dirty = _dirty_notes(item.path)
-                    if dirty:
-                        first_seen.setdefault(item.name, now)
-                        last_change[item.name] = now
-                        if now - first_seen[item.name] >= 45:
-                            ready = True
-                    else:
-                        first_seen.pop(item.name, None)
-                # In loop, run pass every cycle; one_pass commits dirty at once
-                # which is within the minute the design allows.
-                one_pass(env, starter=starter)
-                for _ in range(15):
+                try:
+                    present = discover(env)
+                    ready = _settled_paths(present, first_seen, last_change, signatures,
+                                           time.monotonic())
+                    one_pass(env, ready_paths=ready, starter=starter)
+                    state = read_state(env)
+                    state.pop("last_error", None)
+                    _write_state(env, state)
+                except Exception as exc:  # noqa: BLE001 -- a later pass retries
+                    state = read_state(env)
+                    state["last_error"] = f"{type(exc).__name__}: {exc}"
+                    _write_state(env, state)
+                for _ in range(5):
                     if stop["flag"]:
                         break
                     time.sleep(1)
-            # last pass on clean shutdown
-            try:
-                one_pass(env, starter=starter)
-            except Exception:  # noqa: BLE001
-                pass
-    except Exception:  # noqa: BLE001 -- lock held: another watcher runs
+            _stop_pass(env, starter)
+            return 0
+        finally:
+            _clear_pid(env)
+
+    try:
+        with files.lock(lock, timeout_s=0):
+            return locked_loop()
+    except files.LockTimeout:
         return 0
-    return 0
 
 
 def start_background(env=None, starter: str = "setup", cwd=None) -> bool:
@@ -410,11 +513,38 @@ def start_background(env=None, starter: str = "setup", cwd=None) -> bool:
     return True
 
 
+def wait_for_watcher(env=None, timeout_s: float = 2.0) -> bool:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if watcher_running(env):
+            return True
+        time.sleep(0.05)
+    return watcher_running(env)
+
+
+def run_once(env=None, cwd=None, *, starter: str = "watch") -> bool:
+    from moxi import files
+
+    lock = lock_path(env)
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with files.lock(lock, timeout_s=0):
+            one_pass(env, cwd, starter=starter)
+    except (RuntimeError, files.LockTimeout):
+        return False
+    return True
+
+
 def stop_watcher(env=None, timeout_s: float = 30) -> bool:
     pid_file = _state_dir(env) / PID_FILE
     try:
-        pid = int(pid_file.read_text().strip())
-    except (OSError, ValueError):
+        data = json.loads(pid_file.read_text(encoding="utf-8"))
+        pid = int(data["pid"])
+        started = float(data["started"])
+    except (KeyError, OSError, TypeError, ValueError):
+        return False
+    from moxi import proc
+    if not proc.alive(proc.ProcId(pid, started)):
         return False
     try:
         os.kill(pid, signal.SIGTERM)
@@ -450,7 +580,20 @@ def doctor_lines(env=None) -> list[str]:
                 for held in info.get("held") or []:
                     lines.append(f"{name}: {held.get('path')} held ({held.get('rule')})")
                 if info.get("push_error"):
-                    lines.append(f"{name}: push refused: {info['push_error']}")
+                    since = info.get("push_error_since")
+                    stale = False
+                    if since:
+                        try:
+                            at = datetime.datetime.fromisoformat(since.replace("Z", "+00:00"))
+                            stale = ((datetime.datetime.now(datetime.UTC) - at).total_seconds()
+                                     >= PUSH_WARN_S)
+                        except (TypeError, ValueError):
+                            pass
+                    if stale:
+                        lines.append(f"{name}: push refused for more than five minutes: "
+                                     f"{info['push_error']}")
+                    else:
+                        lines.append(f"{name}: push refused: {info['push_error']}")
                 if info.get("reason"):
                     lines.append(f"{name}: {info['reason']}")
     else:
@@ -476,15 +619,30 @@ def read_hook(env=None) -> dict:
     from moxi import modules
     if not modules.available("turns"):
         return {"on": False, "reason": "turns not installed"}
-    loaded = modules.load("turns", interface=1)
+    loaded = modules.load("turns", interface=2)
     if not loaded.ok:
         return {"on": False, "reason": f"turns can't be loaded: {loaded.reason}"}
+    if not any(entry.name == "cloud"
+               for entry in modules.extensions("moxi.turns.listeners")):
+        return {"on": False, "reason": "cloud's turns listener is not registered"}
+    try:
+        from moxi_turns import claude_setup
+        plugin = next((row for row in claude_setup.rows()
+                       if row.name == "claude plugin moxi-turns"), None)
+    except Exception as exc:  # noqa: BLE001 -- the hook line reports the check
+        return {"on": False, "reason": f"turns' Claude plugin can't be checked: {exc}"}
+    if plugin is None or plugin.state != "ok":
+        reason = plugin.detail if plugin is not None else "turns reports no Claude plugin"
+        return {"on": False, "reason": reason}
     return {"on": True}
 
 
 def record_hook(env=None, source: str = "") -> None:
     data = read_hook(env)
-    data.update({"on": True, "last": datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), "source": source})
+    data.update({"on": True, "last": datetime.datetime.now(datetime.UTC).strftime(
+        "%Y-%m-%dT%H:%M:%SZ")})
+    if source:
+        data["source"] = source
     try:
         path = _state_dir(env) / HOOK_FILE
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -496,5 +654,5 @@ def record_hook(env=None, source: str = "") -> None:
 
 __all__ = ["BRANCH_PREFIX", "HOOK_FILE", "LOCK_FILE", "PID_FILE", "SPEC_PREFIX",
            "STATE_FILE", "doctor_lines", "one_pass", "prepare", "read_hook",
-           "read_state", "record_hook", "run_loop", "start_background", "state_path",
-           "stop_watcher", "watcher_running"]
+           "read_state", "record_hook", "run_loop", "run_once", "start_background",
+           "state_path", "stop_watcher", "wait_for_watcher", "watcher_running"]

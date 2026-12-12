@@ -196,7 +196,8 @@ def notes_watcher_row() -> Row:
 
     lines = watch.doctor_lines()
     detail = "; ".join(lines)
-    state = "warn" if detail.startswith("notes watcher: off") or "held" in detail else "ok"
+    state = "warn" if (detail.startswith("notes watcher: off") or "held" in detail
+                       or "push refused for more than five minutes" in detail) else "ok"
     return Row(MODULE, "notes watcher", state, detail)
 
 

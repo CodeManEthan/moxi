@@ -67,15 +67,18 @@ def find_present(cwd=None, env=None) -> list[Present]:
 
 
 def cleanup_staging(env=None) -> None:
-    """Remove staging folders no run holds. A folder with a `.lock` file held
-    by a live run is left; this simple version removes all unlocked ones."""
+    """Remove staging folders no run holds."""
+    from moxi import files
+
     base = staging_dir(env)
     if not base.is_dir():
         return
     for child in list(base.iterdir()):
-        if (child / "held").exists():
+        try:
+            with files.lock(child / "held", timeout_s=0):
+                shutil.rmtree(child, ignore_errors=True)
+        except (OSError, RuntimeError, files.LockTimeout):
             continue
-        shutil.rmtree(child, ignore_errors=True)
 
 
 def host_of(url: str) -> str:
@@ -93,27 +96,36 @@ def bound_line(name: str, url: str) -> str:
 
 def place_clone(name: str, url: str, env=None) -> tuple[str, str, str]:
     """Clone `url` for `name`. Returns (state, path, line)."""
+    for present in find_present(env=env):
+        if present.url == url:
+            return "placed", present.path, f"notes: {present.name} at {present.path}"
     cleanup_staging(env)
     stage_root = staging_dir(env)
     stage_root.mkdir(parents=True, exist_ok=True)
     import tempfile
+    from moxi import files
+
     stage = Path(tempfile.mkdtemp(prefix=f"{name}-", dir=stage_root))
-    target = stage / "clone"
-    ran = git.run(["clone", "--quiet", url, str(target)], timeout_s=git.REMOTE_TIMEOUT_S)
-    if not ran.ok:
+    with files.lock(stage / "held", timeout_s=0):
+        target = stage / "clone"
+        ran = git.run(["clone", "--quiet", url, str(target)],
+                      timeout_s=git.REMOTE_TIMEOUT_S)
+        if not ran.ok:
+            shutil.rmtree(stage, ignore_errors=True)
+            return "clone-failed", "", f"notes: clone of {name} failed: {ran.line()}; the environment needs a network secret for {host_of(url)}"
+        mark = marker_mod.read_marker(target)
+        if mark is None:
+            shutil.rmtree(stage, ignore_errors=True)
+            return "not-an-export", "", f"notes: {url} is not a notes export; its clone was removed"
+        dest = notes_dir(env) / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.exists():
+            shutil.rmtree(stage, ignore_errors=True)
+            return "occupied", str(dest), (f"notes: {name} is already present at {dest}; "
+                                            "it was left unchanged")
+        shutil.move(str(target), str(dest))
         shutil.rmtree(stage, ignore_errors=True)
-        return "clone-failed", "", f"notes: clone of {name} failed: {ran.line()}; the environment needs a network secret for {host_of(url)}"
-    mark = marker_mod.read_marker(target)
-    if mark is None:
-        shutil.rmtree(stage, ignore_errors=True)
-        return "not-an-export", "", f"notes: {url} is not a notes export; its clone was removed"
-    dest = notes_dir(env) / name
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    if dest.exists():
-        shutil.rmtree(dest)
-    shutil.move(str(target), str(dest))
-    shutil.rmtree(stage, ignore_errors=True)
-    return "cloned", str(dest), bound_line(name, url)
+        return "cloned", str(dest), bound_line(name, url)
 
 
 def catalogue(markers, env=None):

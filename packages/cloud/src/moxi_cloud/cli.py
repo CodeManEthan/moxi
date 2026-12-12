@@ -111,8 +111,10 @@ def _watch(args) -> int:
         if os.environ.get("CLAUDE_CODE_REMOTE") != "true":
             print("moxi cloud watch: runs only inside a Claude Code cloud session", file=sys.stderr)
             return 1
-        watch.one_pass()
-        return 0
+        if watch.run_once():
+            return 0
+        print("moxi cloud watch: the notes watcher is already running", file=sys.stderr)
+        return 1
     if getattr(args, "run", False):
         return watch.run_loop(starter=getattr(args, "starter", "script"))
     if os.environ.get("CLAUDE_CODE_REMOTE") != "true":
