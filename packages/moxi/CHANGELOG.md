@@ -11,6 +11,40 @@
   nothing. `moxi config <module> check` and the doctor's settings row show a key
   left out this way; `moxi config set` still refuses a key this copy does not know.
 
+- New `moxi.owned`: the reads and removal steps for a folder a program made and owns.
+  `Processes(skip=, reads=).using(paths)` names each process of the user's whose working
+  folder, open files, mapped files, argument words or environment values reach a path
+  (on Windows the open files are read in a child process, bounded by
+  `OPEN_FILES_TIMEOUT_S`); `changed_since(place, since_s)` names the first entry that
+  changed after a moment; `move_to_trash(place, trash_dir, name)` renames a folder into a
+  trash folder and deletes it there, or gives `NotMoved`; `TrashLog(trash_dir, log_file)`
+  writes the lines around that move and `retry` deletes again an entry its log names with
+  no delete line; `delete` deletes a tree following no link and leaving an entry on
+  another device. Rounds' sweep and removal now call these.
+- New core setting `accounts`: one row per account of a harness (`id`, `harness`, `name`,
+  `home` and `default`), for several sign-ins of Claude Code or Codex, each in its own
+  folder. A row is refused for a bad or repeated id, a harness whose home variable does
+  not move both its transcripts and its sign-in, a second default of a harness, several
+  rows of a harness with no default, or a home that is another's or inside it. No row
+  ships: with none, each harness has one account at the folder its variable gives the
+  reading program, as before.
+- New `moxi.accounts`: `listed`, `default`, `by_id`, `account_for_path` (the account whose
+  folder holds a path), `env_for` (the home variable a child process needs), `configured`
+  and `path_key`, the one rule account paths are compared by (`~` expanded, absolute,
+  links followed, case folded on Windows and macOS).
+- The harness table's shipped rows gain `accounts` (true for `claude` and `codex`) and
+  `signin_status` (`claude auth status` for `claude`), on `moxi.harnesses.Facts`, with
+  `moxi.harnesses.SigninStatus`. A setting row gives neither.
+- New `moxi.harnesses.binary(name)` and `install_place(name)`: a harness's program on
+  PATH, else where its own installer puts it under the home (`~/.local/bin/claude`).
+- The placer places built-in skills and agents into every listed account's folder of
+  Claude Code and Codex, one step each after the items' own (`plan`), and writes a folder
+  reached through a link once. `Harness` gains `more_skills`, `more_agents` and
+  `account_dirs(kind)`.
+- The write guard's harness places cover every listed account's folder.
+- `moxi doctor moxi` warns of a refused `accounts` setting and of a listed account whose
+  folder is gone, not a folder, or can't be read.
+
 - New `moxi.source`: an environment installed from a source tree records which trees and
   commits it came from in `moxi-source.json` in its root, written by `python -m
   moxi.source write --root PATH [--repo PATH] [--branch NAME] [--paths P ...] [--update

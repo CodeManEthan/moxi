@@ -621,7 +621,7 @@ class GuardRunner:
         self._warm.start()
 
     def set_fork_list(self, agent_id: str, stamp_value: str) -> None:
-        """Key one fork agent's tool list (a `MOXI_TURNS_TOOLS` stamp value) to its id."""
+        """Key one fork agent's tool-list stamp to its id; blank means no private list."""
         with self._cond:
             self._fork_lists[agent_id] = stamp_value
 
@@ -650,8 +650,12 @@ class GuardRunner:
         if fork_stamp is not None:
             from .. import tool_list as turns_tool_list
 
-            effective = replace(call, env={**dict(call.env or {}),
-                                           turns_tool_list.TOOLS_ENV: fork_stamp})
+            # A fork agent is a child: the calls its parent reserves for it stay its own.
+            env = {name: value for name, value in dict(call.env or {}).items()
+                   if name != turns_tool_list.REFUSE_ENV}
+            effective_env = {**env, turns_tool_list.TOOLS_ENV: fork_stamp} \
+                if fork_stamp else env
+            effective = replace(call, env=effective_env)
             call = effective
             verdict = turns_tool_list.judge(effective)
             if verdict is not None:
