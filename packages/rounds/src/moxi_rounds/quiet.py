@@ -1,0 +1,517 @@
+"""The quiet gate: keep gated rounds work and install updates from running together.
+
+A gated rounds process (`check` from the moment it holds its check slot, `finish`,
+`verdict`, and each lander pass) works only on the install it started on, and an update
+run through `moxi rounds quiet` runs only while no gated process is at work.
+
+Both sides coordinate through ticket files under `STATE/rounds/quiet/` (`quiet_dir`):
+
+- `holders/<pid>-<start>.json` (`holders_dir`): one file per gated process at work,
+  recording its `pid`, process start time (`started`), `verb`, `round_name`, `stage` (and
+  `repo` when applicable), and `since`.
+- `pending.json` (`pending_file`): written by `moxi rounds quiet` once its patience
+  expires or it sees no live holder ticket, recording its `pid`, `started`, `since` and
+  `command`.
+- `quiet.lock` (`lock_file`): an exclusive lock (`moxi.files.lock`) held by
+  `moxi rounds quiet` for its whole run, so a second `quiet` waits behind the first.
+
+Each side writes before it reads, so a gated process and an update can't both miss each
+other:
+
+- A gated process writes its ticket atomically, then reads `pending.json` and the
+  install's source record (`moxi.source.read`). It works on only when no live pending
+  stands, the record's `state` is not `updating`, and the record (`state`, `at`, each
+  source's `commit`) matches what it read at start. Otherwise it removes its ticket,
+  gives back what it holds, waits until no live pending stands and the record is not
+  `updating` (`wait_clear`), and starts again fresh.
+- `moxi rounds quiet` takes `quiet.lock`, waits up to `--patience-minutes` (default 30)
+  while any live ticket stands without writing `pending.json` (holding nobody back),
+  checking every `POLL_S` (5 seconds). Once patience passes or no live ticket stands, it
+  writes `pending.json` and reads the tickets again. It runs its command only when a read
+  made after `pending.json` was written finds no live ticket; otherwise it keeps
+  `pending.json` and reads every 5 seconds until none is live or `--give-up-minutes`
+  (default 180) passes, when it removes `pending.json` and exits 75 naming the live
+  tickets.
+
+Liveness is checked by pid and process start time (`moxi.proc.alive`), so a crashed
+process or a pid reused by another process is never treated as live.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import subprocess
+import sys
+import time
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from moxi import exit as exits
+from moxi import files, proc, source
+
+from . import log, paths
+from .errors import BadArgument, RoundsError
+
+_WINDOWS = sys.platform == "win32"
+
+#: The gate's folder under `STATE/rounds/`.
+QUIET_DIR = "quiet"
+#: The folder of live holder tickets under `quiet_dir`.
+HOLDERS_DIR = "holders"
+#: The pending update announcement under `quiet_dir`.
+PENDING_FILE = "pending.json"
+#: The exclusive lock `moxi rounds quiet` holds for its whole run, under `quiet_dir`.
+LOCK_FILE = "quiet.lock"
+#: Seconds between reads on both sides of the gate.
+POLL_S = 5.0
+#: Default minutes `moxi rounds quiet` waits before writing `pending.json`.
+DEFAULT_PATIENCE_MINUTES = 30.0
+#: Default minutes `moxi rounds quiet` waits before giving up with exit 75.
+DEFAULT_GIVE_UP_MINUTES = 180.0
+#: Exit code when `moxi rounds quiet` gives up before running its command.
+GIVE_UP_EXIT = exits.TEMPFAIL
+#: Seconds a refused unlink on Windows is tried again before giving up.
+REMOVE_RETRY_S = 1.0
+#: Seconds a refused read on Windows (during atomic replace) is tried again.
+READ_RETRY_S = 0.2
+#: Pause between refused read retries on Windows, in seconds.
+READ_STEP_S = 0.005
+
+#: Clock and sleep hooks; tests patch these rather than `time`.
+_monotonic = time.monotonic
+_sleep = time.sleep
+
+#: Sentinel `RecordStamp.state` when `moxi.source.read` raised `SourceError`.
+_UNREADABLE_STATE = "unreadable"
+
+
+class QuietTimeout(RoundsError):
+    """Live gated processes remained past `--give-up-minutes`, so nothing ran."""
+
+    exit_code = GIVE_UP_EXIT
+
+    def __init__(self, tickets: Iterable[Ticket], waited_minutes: float):
+        self.tickets = tuple(tickets)
+        self.waited_minutes = waited_minutes
+        names = "; ".join(one.describe() for one in self.tickets)
+        super().__init__(
+            f"gave up after {waited_minutes:g} minutes; live tickets: {names}",
+            "run again once those processes finish")
+
+
+@dataclass(frozen=True)
+class Ticket:
+    """One gated process's ticket under `STATE/rounds/quiet/holders/`."""
+
+    path: Path
+    pid: int
+    started: float
+    verb: str
+    round_name: str | None = None
+    stage: str | None = None
+    repo: str | None = None
+    since: str | None = None
+
+    @property
+    def alive(self) -> bool:
+        """Whether the process that wrote this ticket is still running."""
+        return is_live(self.pid, self.started)
+
+    def describe(self) -> str:
+        """One short description of this ticket for messages."""
+        parts = [self.verb]
+        if self.round_name:
+            parts.append(self.round_name)
+        if self.stage:
+            parts.append(self.stage)
+        elif self.repo and not self.round_name:
+            parts.append(self.repo)
+        return f"{' '.join(parts)} (pid {self.pid})"
+
+
+@dataclass(frozen=True)
+class Pending:
+    """The pending update announcement at `STATE/rounds/quiet/pending.json`."""
+
+    path: Path
+    pid: int
+    started: float
+    since: str
+    command: tuple[str, ...]
+
+    @property
+    def alive(self) -> bool:
+        """Whether the `moxi rounds quiet` process that wrote this pending still runs."""
+        return is_live(self.pid, self.started)
+
+
+@dataclass(frozen=True)
+class RecordStamp:
+    """The fields of `moxi-source.json` compared from a gated process's start."""
+
+    state: str
+    at: str
+    commits: tuple[str, ...]
+
+
+# -- locations ---------------------------------------------------------------------------
+
+def quiet_dir(env: Mapping[str, str] | None = None) -> Path:
+    """`STATE/rounds/quiet`."""
+    return paths.state_dir(env) / QUIET_DIR
+
+
+def holders_dir(env: Mapping[str, str] | None = None) -> Path:
+    """`STATE/rounds/quiet/holders`."""
+    return quiet_dir(env) / HOLDERS_DIR
+
+
+def pending_file(env: Mapping[str, str] | None = None) -> Path:
+    """`STATE/rounds/quiet/pending.json`."""
+    return quiet_dir(env) / PENDING_FILE
+
+
+def lock_file(env: Mapping[str, str] | None = None) -> Path:
+    """`STATE/rounds/quiet/quiet.lock`."""
+    return quiet_dir(env) / LOCK_FILE
+
+
+# -- process identity and liveness -------------------------------------------------------
+
+def own_process() -> proc.ProcId:
+    """This process's `pid` and start time (`moxi.proc.identity`)."""
+    found = proc.identity(os.getpid())
+    if found is None:
+        raise RuntimeError(f"could not read this process's start time (pid {os.getpid()})")
+    return found
+
+
+def is_live(pid: int, started: float) -> bool:
+    """Whether `pid` is still running with start time `started`, on Linux, macOS and
+    Windows (`moxi.proc.alive`)."""
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return False
+    if (isinstance(started, bool) or not isinstance(started, (int, float))
+            or not math.isfinite(started)):
+        return False
+    return proc.alive(proc.ProcId(pid, float(started)))
+
+
+def ticket_path(who: proc.ProcId, *, env: Mapping[str, str] | None = None) -> Path:
+    """The ticket file path for `who`: `holders/<pid>-<start>.json`."""
+    stamp = int(round(who.started * 1_000_000))
+    return holders_dir(env) / f"{who.pid}-{stamp}.json"  # noqa: MX7 -- machine identity stamp
+
+
+# -- file helpers ------------------------------------------------------------------------
+
+def _read_json(path: Path) -> dict | None:
+    """Read one JSON object from `path`, retrying transient Windows sharing refusals;
+    None when missing, unreadable or not a JSON object."""
+    deadline = _monotonic() + READ_RETRY_S if _WINDOWS else 0.0
+    while True:
+        try:
+            raw = path.read_text(encoding="utf-8")
+            break
+        except FileNotFoundError:
+            return None
+        except PermissionError:
+            if not _WINDOWS or _monotonic() >= deadline:
+                return None
+            _sleep(READ_STEP_S)
+        except OSError:
+            return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _valid_pid(value) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        return None
+    return value
+
+
+def _valid_started(value) -> float | None:
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value)):
+        return None
+    return float(value)
+
+
+def _opt_str(value) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def remove(path: Path) -> bool:
+    """Remove a ticket or pending file; whether it is gone. Never raises.
+
+    On Windows another process reading the file can refuse unlink for a moment, so
+    `PermissionError` is tried again for `REMOVE_RETRY_S`."""
+    deadline = _monotonic() + REMOVE_RETRY_S
+    while True:
+        try:
+            path.unlink()
+            return True
+        except FileNotFoundError:
+            return True
+        except PermissionError:
+            if not _WINDOWS or _monotonic() >= deadline:
+                return False
+            _sleep(files.POLL)
+        except OSError:
+            return False
+
+
+# -- tickets and pending -----------------------------------------------------------------
+
+def write_ticket(verb: str, *, round_name: str | None = None, stage: str | None = None,
+                 repo: str | None = None,
+                 env: Mapping[str, str] | None = None) -> Ticket:
+    """Write this process's holder ticket atomically under `holders_dir` and return it."""
+    if not verb:
+        raise ValueError("a quiet ticket names its verb")
+    who = own_process()
+    path = ticket_path(who, env=env)
+    since = log.stamp()
+    record: dict[str, object] = {
+        "pid": who.pid,
+        "started": who.started,
+        "verb": verb,
+        "round_name": round_name,
+        "stage": stage,
+        "since": since,
+    }
+    if repo is not None:
+        record["repo"] = repo
+    files.atomic_write(path, json.dumps(record))
+    return Ticket(path=path, pid=who.pid, started=who.started, verb=verb,
+                  round_name=round_name, stage=stage, repo=repo, since=since)
+
+
+def read_ticket(path: Path) -> Ticket | None:
+    """Read one holder ticket from `path`, or None when missing or malformed."""
+    data = _read_json(path)
+    if data is None:
+        return None
+    pid = _valid_pid(data.get("pid"))
+    started = _valid_started(data.get("started"))
+    verb = _opt_str(data.get("verb"))
+    if pid is None or started is None or verb is None:
+        return None
+    return Ticket(path=path, pid=pid, started=started, verb=verb,
+                  round_name=_opt_str(data.get("round_name")),
+                  stage=_opt_str(data.get("stage")),
+                  repo=_opt_str(data.get("repo")),
+                  since=_opt_str(data.get("since")))
+
+
+def live_tickets(*, env: Mapping[str, str] | None = None,
+                 prune_dead: bool = True) -> list[Ticket]:
+    """Every live holder ticket under `holders_dir`, removing dead ones when
+    `prune_dead` is true."""
+    target_dir = holders_dir(env)
+    try:
+        entries = list(target_dir.iterdir())
+    except FileNotFoundError:
+        return []
+    found: list[Ticket] = []
+    for path in entries:
+        if path.name.startswith(".") or path.suffix != ".json":
+            continue
+        ticket = read_ticket(path)
+        if ticket is None:
+            continue
+        if ticket.alive:
+            found.append(ticket)
+        elif prune_dead:
+            remove(path)
+    return sorted(found, key=lambda one: (one.since or "", one.pid, one.path.name))
+
+
+def write_pending(command: Sequence[str], *,
+                  env: Mapping[str, str] | None = None) -> Pending:
+    """Write `pending.json` atomically for `command` and return it. The caller holds
+    `lock_file`."""
+    who = own_process()
+    path = pending_file(env)
+    since = log.stamp()
+    words = tuple(str(word) for word in command)
+    record = {
+        "pid": who.pid,
+        "started": who.started,
+        "since": since,
+        "command": list(words),
+    }
+    files.atomic_write(path, json.dumps(record))
+    return Pending(path=path, pid=who.pid, started=who.started, since=since, command=words)
+
+
+def read_pending(*, env: Mapping[str, str] | None = None) -> Pending | None:
+    """Read `pending.json`, or None when missing or malformed."""
+    path = pending_file(env)
+    data = _read_json(path)
+    if data is None:
+        return None
+    pid = _valid_pid(data.get("pid"))
+    started = _valid_started(data.get("started"))
+    since = _opt_str(data.get("since"))
+    command = data.get("command")
+    if (pid is None or started is None or since is None
+            or not isinstance(command, list)
+            or not all(isinstance(word, str) for word in command)):
+        return None
+    return Pending(path=path, pid=pid, started=started, since=since,
+                   command=tuple(command))
+
+
+def live_pending(*, env: Mapping[str, str] | None = None) -> Pending | None:
+    """The current `pending.json` when its writer is still alive, else None."""
+    found = read_pending(env=env)
+    if found is None or not found.alive:
+        return None
+    return found
+
+
+# -- source record and gated-process checks ----------------------------------------------
+
+def record_stamp(*, prefix: str | os.PathLike | None = None) -> RecordStamp | None:
+    """The install's `moxi-source.json` fields (`state`, `at`, each source's `commit`)
+    that a gated process compares from start to announcement, or None when there is no
+    record."""
+    try:
+        record = source.read(prefix)
+    except source.SourceError:
+        return RecordStamp(state=_UNREADABLE_STATE, at="", commits=())
+    if record is None:
+        return None
+    commits = tuple(one["commit"] for one in record["sources"])
+    return RecordStamp(state=record["state"], at=record["at"], commits=commits)
+
+
+def _record_updating(*, prefix: str | os.PathLike | None = None) -> bool:
+    stamp = record_stamp(prefix=prefix)
+    return stamp is not None and stamp.state == source.UPDATING
+
+
+def announce(verb: str, start_stamp: RecordStamp | None, *,
+             round_name: str | None = None, stage: str | None = None,
+             repo: str | None = None, env: Mapping[str, str] | None = None,
+             prefix: str | os.PathLike | None = None) -> Ticket | None:
+    """Gated side of the write-then-read protocol.
+
+    Writes this process's ticket first, then reads `pending.json` and the install's
+    source record. Returns the live `Ticket` when no live pending stands, the record is
+    not `updating`, and the record matches `start_stamp`. Otherwise removes the ticket
+    and returns None so the caller gives back what it holds, waits, and starts fresh."""
+    ticket = write_ticket(verb, round_name=round_name, stage=stage, repo=repo, env=env)
+    kept = False
+    try:
+        if live_pending(env=env) is not None:
+            return None
+        current = record_stamp(prefix=prefix)
+        if (current is not None and current.state == source.UPDATING) or current != start_stamp:
+            return None
+        kept = True
+        return ticket
+    finally:
+        if not kept:
+            remove(ticket.path)
+
+
+def wait_clear(*, env: Mapping[str, str] | None = None,
+               prefix: str | os.PathLike | None = None,
+               poll_s: float = POLL_S) -> None:
+    """Wait until no live `pending.json` stands and the source record is not `updating`."""
+    while live_pending(env=env) is not None or _record_updating(prefix=prefix):
+        _sleep(poll_s)
+
+
+# -- `moxi rounds quiet` -----------------------------------------------------------------
+
+def _check_minutes(name: str, value: float) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise BadArgument(f"{name} must be a finite number of minutes",
+                          f"pass a non-negative number to {name}")
+    if value < 0:
+        raise BadArgument(f"{name} cannot be negative ({value:g})",
+                          f"pass 0 or more to {name}")
+    return float(value)
+
+
+def _run_command(command: Sequence[str]) -> int:
+    try:
+        done = subprocess.run(list(command), check=False)
+    except OSError as exc:
+        raise RoundsError(f"could not run {command[0]!r}: {exc.strerror or exc}") from None
+    code = done.returncode
+    if not _WINDOWS and code < 0:
+        return 128 - code
+    return code
+
+
+def run(command: Sequence[str], *,
+        patience_minutes: float = DEFAULT_PATIENCE_MINUTES,
+        give_up_minutes: float = DEFAULT_GIVE_UP_MINUTES,
+        poll_s: float = POLL_S,
+        env: Mapping[str, str] | None = None) -> int:
+    """Run `command` only when no live gated ticket stands, under `quiet.lock`.
+
+    Waits up to `patience_minutes` without writing `pending.json` while live tickets
+    stand, checking every `poll_s` seconds. Once patience passes or no live ticket stands,
+    writes `pending.json`, then reads tickets again; runs `command` only when a read made
+    after `pending.json` was written finds no live ticket. Removes `pending.json` on exit
+    and returns `command`'s exit code. Raises `QuietTimeout` (exit 75) at
+    `give_up_minutes` without running `command`, naming the live tickets."""
+    words = [str(word) for word in command]
+    if not words:
+        raise BadArgument("no command given",
+                          "pass a command after --, as `moxi rounds quiet -- COMMAND ...`")
+    patience = _check_minutes("--patience-minutes", patience_minutes)
+    give_up = _check_minutes("--give-up-minutes", give_up_minutes)
+    if poll_s <= 0 or not math.isfinite(poll_s):
+        raise ValueError("poll_s must be positive and finite")
+
+    with files.lock(lock_file(env)):
+        # Under quiet.lock no other quiet runs, so any pending.json on disk is left over
+        # from a crashed earlier run; clear it before the patience phase holds nobody back.
+        remove(pending_file(env))
+        begun = _monotonic()
+        patience_deadline = begun + patience * 60.0
+        give_up_deadline = begun + give_up * 60.0
+
+        # Phase 1: wait politely without pending.json while live tickets stand.
+        while True:
+            live = live_tickets(env=env)
+            if not live:
+                break
+            now = _monotonic()
+            if now >= give_up_deadline:
+                raise QuietTimeout(live, give_up)
+            if now >= patience_deadline:
+                break
+            wait_s = min(poll_s, patience_deadline - now, give_up_deadline - now)
+            if wait_s > 0:
+                _sleep(wait_s)
+
+        # Phase 2: write pending.json FIRST, then read tickets (write-then-read).
+        pending = write_pending(words, env=env)
+        try:
+            while True:
+                live = live_tickets(env=env)
+                if not live:
+                    break
+                now = _monotonic()
+                if now >= give_up_deadline:
+                    raise QuietTimeout(live, give_up)
+                wait_s = min(poll_s, give_up_deadline - now)
+                if wait_s > 0:
+                    _sleep(wait_s)
+            return _run_command(words)
+        finally:
+            remove(pending.path)

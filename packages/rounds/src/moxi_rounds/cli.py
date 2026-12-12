@@ -58,6 +58,7 @@
     moxi rounds queue [--repo KEY] [--resume | --drop-undelivered] [--as NAME]
     moxi rounds line --first ROUND STAGE [--as NAME]
     moxi rounds land --repo KEY
+    moxi rounds quiet [--patience-minutes N] [--give-up-minutes N] -- COMMAND ...
     moxi rounds throughput [--repo KEY] [--days N] [--round ROUND | --since WHEN] [--json]
     moxi rounds serve [--probe]
     moxi rounds next --schema design|build|step|majors|retro|answer
@@ -2864,6 +2865,38 @@ def _land(args, out) -> int:
     return codes.OK
 
 
+def _declare_quiet(verbs) -> None:
+    from . import quiet
+
+    said = ("Run a command only while no gated rounds process (check holding its slot, "
+            "finish, verdict or lander pass) is at work. Waits up to --patience-minutes "
+            "without holding new work back, then writes pending.json, confirms no live "
+            "ticket stands, and runs the command; exits 75 at --give-up-minutes.")
+    parser = verbs.add_parser("quiet", help=said, description=said)
+    parser.add_argument("--patience-minutes", type=float,
+                        default=quiet.DEFAULT_PATIENCE_MINUTES, metavar="N",
+                        help="minutes to wait for live tickets before writing pending.json "
+                             f"to hold new gated work back (default "
+                             f"{quiet.DEFAULT_PATIENCE_MINUTES:g})")
+    parser.add_argument("--give-up-minutes", type=float,
+                        default=quiet.DEFAULT_GIVE_UP_MINUTES, metavar="N",
+                        help="minutes to wait before removing pending.json and exiting 75 "
+                             f"without running the command (default "
+                             f"{quiet.DEFAULT_GIVE_UP_MINUTES:g})")
+    parser.add_argument("command", nargs=argparse.REMAINDER, metavar="COMMAND",
+                        help="the command and its arguments, after --")
+
+
+def _quiet(args, out) -> int:
+    from . import quiet
+
+    command = list(args.command or ())
+    if command[:1] == ["--"]:
+        command = command[1:]
+    return quiet.run(command, patience_minutes=args.patience_minutes,
+                     give_up_minutes=args.give_up_minutes)
+
+
 # -- throughput --------------------------------------------------------------------------
 
 def _declare_throughput(verbs) -> None:
@@ -3168,6 +3201,7 @@ _DECLARE: tuple[Callable, ...] = (_declare_open, _declare_fold, _declare_verdict
                                   _declare_switch,
                                   _declare_mark, _declare_drop, _declare_next,
                                   _declare_queue, _declare_line, _declare_land,
+                                  _declare_quiet,
                                   _declare_throughput,
                                   _declare_serve,
                                   _declare_show,
@@ -3183,7 +3217,7 @@ _VERBS: dict[str, Callable] = {"open": _open, "fold": _fold, "verdict": _verdict
                                "ask": _ask, "rule": _rule, "switch": _switch,
                                "mark": _mark, "drop": _drop, "next": _next,
                                "queue": _queue, "land": _land,
-                               "line": _line,
+                               "line": _line, "quiet": _quiet,
                                "serve": _serve, "show": _show,
                                "throughput": _throughput,
                                "list": _list}
