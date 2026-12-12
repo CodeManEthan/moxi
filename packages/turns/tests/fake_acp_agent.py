@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import uuid
 
@@ -17,6 +18,9 @@ def result(request_id, value) -> None:
 
 for line in sys.stdin:
     frame = json.loads(line)
+    if log_path := os.environ.get("FAKE_ACP_LOG"):
+        with open(log_path, "a", encoding="utf-8") as log:
+            log.write(json.dumps(frame, sort_keys=True) + "\n")
     method = frame.get("method")
     params = frame.get("params") or {}
     request_id = frame.get("id")
@@ -39,7 +43,9 @@ for line in sys.stdin:
             "update": {"sessionUpdate": "agent_message_chunk", "content": {
                 "type": "text", "text": f"answer:{text}"}},
         }})
-        result(request_id, {"stopReason": "end_turn"})
+        stop_reason = {"cancel-me": "cancelled", "refuse-me": "refusal",
+                       "limit-me": "max_tokens"}.get(text, "end_turn")
+        result(request_id, {"stopReason": stop_reason})
     elif method in ("session/cancel", "session/close"):
         if request_id is not None:
             result(request_id, {})

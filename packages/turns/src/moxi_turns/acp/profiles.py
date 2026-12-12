@@ -1,0 +1,95 @@
+"""ACP harness profiles: the differences the shared host does not guess."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+
+
+Command = Callable[[Mapping[str, object], Mapping[str, str]], tuple[str, ...]]
+PromptContext = Callable[[str | None], str]
+
+
+@dataclass(frozen=True)
+class Sessions:
+    """The session lifecycle calls a profile offers."""
+
+    resume: bool = False
+    load: bool = False
+    close: bool = False
+    clear: bool = True
+
+
+@dataclass(frozen=True)
+class Profile:
+    """One harness's ACP command and protocol differences."""
+
+    name: str
+    title: str
+    command: Command
+    tested: str
+    version_cmd: tuple[str, ...]
+    server_name: str | None = None
+    client_meta: Mapping[str, object] = field(default_factory=dict)
+    session_meta: Callable[[Mapping[str, object]], Mapping[str, object]] = \
+        lambda _launch: {}
+    instructions: str = "session"
+    start_context: str = "session"
+    prompt_context: PromptContext = lambda _sign_in: "inline"
+    self_start: bool = False
+    idle_signal: str | None = None
+    late_grace_ms: int = 2000
+    sessions: Sessions = field(default_factory=Sessions)
+    hooks: object | None = None
+    own_cli: tuple[str, str] | None = None
+    bundled_command: tuple[str, ...] | None = None
+
+    def argv(self, settings: Mapping[str, object], env: Mapping[str, str]) -> tuple[str, ...]:
+        """The profile command, with an exact settings override when present."""
+        commands = settings["acp.commands"] if "acp.commands" in settings else {}
+        if isinstance(commands, dict):
+            override = commands.get(self.name)
+            if isinstance(override, (list, tuple)) and override \
+                    and all(isinstance(word, str) and word for word in override):
+                return tuple(override)
+        return self.command(settings, env)
+
+
+_PROFILES: dict[str, Profile] = {}
+
+
+def register(profile: Profile) -> None:
+    """Register a profile. Harness stages call this as their modules load."""
+    if profile.name in _PROFILES:
+        raise ValueError(f"an ACP profile named {profile.name!r} is already registered")
+    _PROFILES[profile.name] = profile
+
+
+def get(name: str) -> Profile:
+    """The profile named ``name``."""
+    try:
+        return _PROFILES[name]
+    except KeyError:
+        raise ValueError(f"unknown ACP harness {name!r}") from None
+
+
+def names() -> tuple[str, ...]:
+    return tuple(sorted(_PROFILES))
+
+
+def test_profile(command: tuple[str, ...]) -> Profile:
+    """A complete profile for host tests, never registered or shipped as a harness."""
+    return Profile(
+        name="test-acp",
+        title="Test ACP",
+        command=lambda _settings, _env: command,
+        tested="1.0",
+        version_cmd=(command[0], "--version"),
+        server_name="moxi-test-acp",
+        self_start=True,
+        sessions=Sessions(resume=True, load=True, close=True),
+    )
+
+
+__all__ = ["Profile", "Sessions", "get", "names", "register", "test_profile"]

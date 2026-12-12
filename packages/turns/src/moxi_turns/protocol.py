@@ -52,8 +52,10 @@ HELLO_TMP = ".hello.json.tmp"
 INSTRUCTIONS = "instructions.md"
 #: The Claude host's settings file for its runs.
 CLAUDE_SETTINGS = "claude-settings.json"
+#: An ACP host's child agent pid, for doctor reads after a host is gone.
+ACP_AGENT = "agent.json"
 #: Every file an endpoint directory may hold that the endpoint removes at its end.
-ENDPOINT_FILES = (HELLO, MOD_SOCK, HELLO_TMP, INSTRUCTIONS, CLAUDE_SETTINGS)
+ENDPOINT_FILES = (ACP_AGENT, HELLO, MOD_SOCK, HELLO_TMP, INSTRUCTIONS, CLAUDE_SETTINGS)
 
 #: turns' methods. `rpc.hello` comes first on every connection and `moxi.ipc` answers it.
 METHODS = ("session", "facts", "agents", "deliver", "steer", "wait", "command", "watch",
@@ -411,7 +413,7 @@ class LineConn:
 
 __all__ = ["VERSION", "VERSIONS", "V2_ROOT", "HELLO", "MOD_SOCK", "CODEX_APP_SOCK",
            "CODEX_HOOKS_SOCK", "INTERNAL_SOCKS", "endpoint_socket", "remove_moved_sockets", "HELLO_TMP",
-           "INSTRUCTIONS", "CLAUDE_SETTINGS", "ENDPOINT_FILES", "METHODS", "STOP_ASKED", "SOCK", "V1_HELLO",
+           "INSTRUCTIONS", "CLAUDE_SETTINGS", "ACP_AGENT", "ENDPOINT_FILES", "METHODS", "STOP_ASKED", "SOCK", "V1_HELLO",
            "MAX_LINE", "CONNECT_TIMEOUT", "LIVE", "STALE", "UNKNOWN", "SWEPT_LIVE",
            "SWEPT_REMOVED", "SWEPT_ABSENT", "endpoint_name", "address", "v2_root",
            "read_hello", "v2_endpoint_dirs", "v1_endpoint_dirs", "sweep", "remove_endpoint_dir",
