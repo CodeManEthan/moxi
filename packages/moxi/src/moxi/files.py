@@ -176,23 +176,31 @@ def atomic_write(path: str | os.PathLike, data: bytes | str, *, mode: int = 0o60
         _fsync_dir(path.parent)
 
 
+def _windows_retry[T](step: Callable[[], T]) -> T:
+    """Call `step`, retrying `PermissionError` on Windows for `REPLACE_RETRY`.
+
+    This lets a transient sharing violation clear. A real access denial on Windows is
+    therefore raised after `REPLACE_RETRY`, rather than at once. Elsewhere `step` is
+    called once and every error is raised at once.
+    """
+    if not _WINDOWS:
+        return step()
+    deadline = time.monotonic() + REPLACE_RETRY
+    while True:
+        try:
+            return step()
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(POLL)
+
+
 def replace(src: str | os.PathLike, dst: str | os.PathLike) -> None:
     """`os.replace(src, dst)`, which on Windows is tried again for up to `REPLACE_RETRY`
     seconds while it raises `PermissionError`: another process holding `dst` open without
     delete sharing (a reader, a virus scanner, another write of the same file) makes a
     replace fail there for a moment. Elsewhere one `os.replace`; its errors are raised."""
-    if not _WINDOWS:
-        os.replace(src, dst)
-        return
-    deadline = time.monotonic() + REPLACE_RETRY
-    while True:
-        try:
-            os.replace(src, dst)
-            return
-        except PermissionError:
-            if time.monotonic() >= deadline:
-                raise
-            time.sleep(POLL)
+    _windows_retry(lambda: os.replace(src, dst))
 
 
 def _fsync_dir(target_dir: Path) -> None:
@@ -624,8 +632,11 @@ def append_record(path: str | os.PathLike, record: dict, *,
     the file and the line together would pass `max_bytes`, the file first moves to
     `<path>.1` (one older generation is kept; on Windows a move that meets a sharing
     violation is tried again for up to a second, as `atomic_write`'s replace is) and the
-    line starts a new file. A line longer than `max_bytes` raises `ValueError`. With `max_bytes=None` the
-    file never rolls and a line of any length is written.
+    line starts a new file. On Windows, opening the log waits by that same bound when a
+    rollover rename or another sharing violation refuses it; a real access denial is
+    therefore raised after the bound rather than at once. A line longer than `max_bytes`
+    raises `ValueError`. With `max_bytes=None` the file never rolls and a line of any
+    length is written.
 
     With `durable=True` the file is flushed to disk after the write, and so is its
     directory (POSIX) when this write created the file, so the line survives a power loss
@@ -816,12 +827,12 @@ def _append(path: Path, line: bytes, *, durable: bool = False) -> None:
         # A first try with O_EXCL tells whether this write makes the file, so its
         # directory entry is flushed too.
         try:
-            fd = os.open(path, flags | os.O_EXCL, 0o600)
+            fd = _windows_retry(lambda: os.open(path, flags | os.O_EXCL, 0o600))
             made = True
         except FileExistsError:
-            fd = os.open(path, flags, 0o600)
+            fd = _windows_retry(lambda: os.open(path, flags, 0o600))
     else:
-        fd = os.open(path, flags, 0o600)
+        fd = _windows_retry(lambda: os.open(path, flags, 0o600))
     try:
         if _WINDOWS:
             _append_held(fd, line)
