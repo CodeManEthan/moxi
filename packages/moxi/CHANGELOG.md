@@ -9,6 +9,13 @@
   folded. `fold(text)` gives the text with each word folded and each separator a space,
   `cut(text)` its words, folded, each once, in order, and `separates(ch)` whether one
   character separates words. rounds' ruling search uses it.
+- `moxi.units.register_task` takes `enabled` (default true), written as the task's
+  `Settings/Enabled`, so a tool can register its task off until a person turns it on.
+  The read-back check reads `Enabled` too: a task that reads back otherwise is put back
+  and raises, as for its mark, times, priority and limit.
+- `moxi.units.remove_task` can call `on_owned` after the task's mark matches and before
+  it ends the task, so a tool can remove its registry row without touching a row for a
+  task another source owns.
 - `proc.identity`'s docstring now says that on Windows an ended process can still be
   named while a handle on it is open, and `alive` says whether it runs.
 
