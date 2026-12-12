@@ -222,8 +222,8 @@ def test_module_rows_list_each_modules_daemons_and_timers(site):
     site.module("quiet", 'SUMMARY = "nothing to run"\n')
     found, problems = rows.module_rows()
     assert problems == []
-    assert [r.id for r in found] == ["jotter/snapshot", "jotter/sync"]
-    snapshot, sync = found
+    assert [r.id for r in found] == ["jotter/snapshot", "jotter/sync", "services/alerts"]
+    snapshot, sync, _ = found
     assert (snapshot.kind, snapshot.switch, snapshot.doc, snapshot.platforms) == (
         "timer", "snapshot.enabled", "commit a snapshot", None)
     assert (sync.kind, sync.switch, sync.platforms) == ("daemon", None, ("linux",))
@@ -237,7 +237,7 @@ def test_a_module_timer_keeps_its_declared_times_and_days(site):
     site.module("weekly", 'SUMMARY = "weekly"\nTIMERS = {"report": {"command": '
                 '"moxi-weekly-report", "at": ["04:30"], "days": ["mon"], '
                 '"switch": "report.enabled"}}\n')
-    (report,), _ = rows.module_rows()
+    (_, report), _ = rows.module_rows()
     assert (report.every, report.at, report.days) == (None, ("04:30",), ("mon",))
     assert report.as_dict()["at"] == ["04:30"]
 
@@ -252,7 +252,7 @@ def test_module_rows_include_run_time_entries_and_leave_out_rejected_ones(site):
     site.module("extra", RUNTIME)
     site.write("moxi_extra/more.py", EXTRA_MORE)
     found, problems = rows.module_rows()
-    assert [r.id for r in found] == ["extra/one"]
+    assert [r.id for r in found] == ["extra/one", "services/alerts"]
     assert problems == []
 
 
@@ -260,23 +260,35 @@ def test_a_failing_units_from_keeps_the_static_rows_and_is_a_problem(site):
     site.module("late", BROKEN_FROM)
     site.write("moxi_late/more.py", LATE_MORE)
     found, problems = rows.module_rows()
-    assert [r.id for r in found] == ["late/steady"]
+    assert [r.id for r in found] == ["late/steady", "services/alerts"]
     assert len(problems) == 1 and problems[0][0] == "late"
     assert "the table is gone" in problems[0][1]
 
 
-def test_services_own_declarations_are_never_module_rows(site):
+def test_services_own_timer_is_a_module_row_and_its_written_rows_are_not(site):
     from services_kit import add, written
 
     add(**written("web"))
     found, _ = rows.module_rows()
-    assert all(r.module != "services" for r in found)
+    (alerts,) = [r for r in found if r.module == "services"]
+    assert alerts.id == "services/alerts"
+    assert (alerts.form, alerts.kind, alerts.switch, alerts.every) == (
+        "module", "timer", "alerts.enabled", "15m")
+    assert not any(isinstance(r, rows.UserRow) for r in found)
+    assert "services/web" not in [r.id for r in found]
     found, _ = rows.module_rows(["services"])
-    assert found == []
+    assert [r.id for r in found] == ["services/alerts"]
+
+
+def test_own_units_names_services_own_timer_only(site):
+    from services_kit import add, written
+
+    add(**written("web"))
+    assert rows.own_units() == {"alerts": "timer"}
 
 
 def test_a_module_that_wont_load_is_skipped(site):
     site.module("bad", "DAEMONS = 3\n")
     site.module("jotter", JOTTER)
     found, problems = rows.module_rows()
-    assert {r.module for r in found} == {"jotter"} and problems == []
+    assert {r.module for r in found} == {"jotter", "services"} and problems == []

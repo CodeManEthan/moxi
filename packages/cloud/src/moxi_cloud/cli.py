@@ -3,6 +3,7 @@
     moxi cloud script [--env]
     moxi cloud setup
     moxi cloud start [KEY] [--task TEXT] [--open | --cli]
+    moxi cloud triggers check [--all]
 
 `script` prints the setup script for a cloud environment's Setup script box, the same
 for every project (`moxi_cloud.script`); `--env` prints the `NAME=value` lines for its
@@ -27,6 +28,12 @@ the exit code is its own. The agent test is a fence, not proof: it knows only th
 the core names. In every other case `api.start(how="cli")` runs `claude` on a private
 terminal; `start` prints its lines, `claude`'s output and the session link, and exits
 with the result's code.
+
+`triggers check` joins the trigger ledger with the gate's admissions and prints each line
+it hasn't shown before, telling each through comms where it can
+(`moxi_cloud.trigger_check`); `--all` prints every line again. It exits 0; 1 when
+cloud's settings don't read; and 75, try again later, while another check holds the
+lock.
 """
 
 from __future__ import annotations
@@ -158,6 +165,22 @@ def _start(args) -> int:
     return found.code
 
 
+def _triggers(args) -> int:
+    from moxi import files
+    from moxi.config import ConfigError
+
+    from . import trigger_check
+
+    try:
+        trigger_check.run(show_all=args.all, say=lambda line: print(line, flush=True))
+    except ConfigError as exc:
+        return _refuse("triggers check", str(exc))
+    except files.LockTimeout as exc:
+        _refuse("triggers check", f"another check is running: {exc}")
+        return exc.exit_code
+    return 0
+
+
 def main(argv: Sequence[str] | None = None, *, prog: str = PROG) -> int:
     parser = argparse.ArgumentParser(
         prog=prog, description="Set up a Claude Code cloud session with your chosen Moxi "
@@ -211,6 +234,21 @@ def main(argv: Sequence[str] | None = None, *, prog: str = PROG) -> int:
                         "each attach waiting on a person's approval, and runs in your "
                         "default cloud environment")
     p.set_defaults(run=_start)
+    p = verbs.add_parser("triggers", help="check the cloud triggers the ledger has seen",
+                         description="The cloud triggers the trigger ledger has seen.")
+    triggers_verbs = p.add_subparsers(dest="triggers_verb", metavar="VERB", required=True)
+    p = triggers_verbs.add_parser(
+        "check", help="tell each build no admission covers, and the rest, once",
+        description="Join the trigger ledger with the trigger gate's admissions by brief "
+                    "hash and show each line not shown before: a build no admission "
+                    "covers, a trigger that says it is not a build, each admitted build "
+                    "(to its round's lead), the refusals per session since the last "
+                    "check, and a ledger no full RemoteTrigger list has fed. With comms "
+                    "each goes through comms' teller to triggers_check.tell; without it, "
+                    "or with no one to tell, it is printed only.")
+    p.add_argument("--all", action="store_true",
+                   help="print every line again, shown before or not")
+    p.set_defaults(run=_triggers)
     args = parser.parse_args(argv)
     if args.verb is None:
         parser.print_help()

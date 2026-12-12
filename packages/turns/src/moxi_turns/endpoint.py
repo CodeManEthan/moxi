@@ -629,7 +629,7 @@ class Endpoint:
             self._gone = reason
             for c in self._commands.values():
                 if c.result is None:
-                    c.result = Failed(reason)
+                    self._settle_command(c, Failed(reason))
             self._command_inflight = None
             self._queue.clear()
             self._inflight = None
@@ -2646,6 +2646,11 @@ class Endpoint:
         if self._command_inflight == c.request.id:
             self._command_inflight = None
         self._cond.notify_all()
+        try:
+            self.harness.on_command_settled(c.request, result)
+        except Exception:  # noqa: BLE001 - the command has settled either way
+            log.exception("the adapter failed at the settle of /%s (%s)", c.request.name,
+                          c.request.id)
 
     def _command_ready(self, source: str | None) -> None:
         """Under the lock: a Ready was raised. A compaction handed to the adapter took

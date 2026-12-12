@@ -131,7 +131,8 @@ def test_a_moxi_daemon_stopped_by_hand_reads_stopped_and_counts_as_a_warning(sit
     assert (sync["verdict"]["state"], sync["verdict"]["cause"]) == ("warn", "stopped")
     assert sync["stopped"] == store.read_module_stops()["notes/sync"]
     # The summary block counts the rows by verdict state: a warning, not a failure.
-    assert [r["verdict"]["state"] for r in listed] == ["warn"]
+    assert {r["id"]: r["verdict"]["state"] for r in listed} == {
+        "notes/sync": "warn", "services/alerts": "off"}
 
 
 def busy_now() -> list[str]:
@@ -148,7 +149,8 @@ def test_rows_lists_every_row_with_its_verdict_and_state():
     listed = read("/api/rows")
     assert (listed["state"], listed["detail"], listed["problems"]) == ("up", None, [])
     by_id = {r["id"]: r for r in listed["rows"]}
-    assert set(by_id) == {"services/web", "services/nightly"}
+    assert set(by_id) == {"services/web", "services/nightly", "services/alerts"}
+    assert by_id["services/alerts"]["form"] == "module"
     web, nightly = by_id["services/web"], by_id["services/nightly"]
     assert (web["form"], web["kind"], web["flag"], web["state"]) == (
         "written", "daemon", True, "active")
@@ -296,14 +298,14 @@ def test_has_settings_is_true_for_a_module_row_whose_module_has_settings(site):
     a_daemon()
     rows_now = by_id()
     assert {i for i, r in rows_now.items() if r["has_settings"]} == {
-        "clock/tick", "clock/chime", "clock/nudge"}
+        "clock/tick", "clock/chime", "clock/nudge", "services/alerts"}
     assert read("/api/row", "id=clock/tick")["row"]["has_settings"] is True
     assert read("/api/row", "id=slots/keeper")["row"]["has_settings"] is False
 
 
 def test_a_settings_schema_that_cannot_be_read_gives_no_settings(site):
     site.module("clock", CLOCK)
-    assert not any(r["has_settings"] for r in by_id().values())
+    assert [i for i, r in by_id().items() if r["has_settings"]] == ["services/alerts"]
 
 
 def test_last_run_carries_the_gate_lines_exit_code(fake):

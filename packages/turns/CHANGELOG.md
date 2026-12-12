@@ -10,6 +10,15 @@
   steers under: a steer the child has not seen refuses the stop once, quoted; a stop let
   through marks the turn ending on every harness; steers from other sessions are refused
   once the turn has run past its run limit's seconds.
+- Claude's endpoint keeps a record of the session commands it takes, in the new
+  `commands` store (`commands/<session id>.jsonl` under turns' state directory): a
+  `taken` line when it takes a `clear`, `exit` or `compact`, and a `settled` line with
+  the result when the command settles, however it settles. A `taken` line with no
+  `settled` line is a command received and never settled; a command that settled before
+  it was handed to Claude Code has a `settled` line alone, marked `"taken": false`. Each file keeps its newest 500
+  lines; files not written for 14 days are removed at the next write. The core endpoint
+  tells its adapter of every command's settle (`Harness.on_command_settled`).
+
 - The tool-list guard reads a Pi `write` or `edit` path through the core's reader,
   `moxi.paths.pi_path`, in place of its own copy: the same paths are admitted, and a path
   the reader can't place is refused as before, now also where Pi's home can't be found

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A queued Antigravity slot run held at agy's file-access card is told to its notify
+  name and the chains behind it once per showing, and `queue list` marks it held. The
+  waiter presses nothing and ends nothing.
 - The waiter's bound and record tests now name the harness's pid, its start time, how
   long the run took and whether the harness still lives (and whether its child or its
   `ran` line was written) when an end is wrong, so a later failure shows which process
