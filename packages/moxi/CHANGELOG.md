@@ -38,6 +38,16 @@
 - `moxi.units.remove_task` can call `on_owned` after the task's mark matches and before
   it ends the task, so a tool can remove its registry row without touching a row for a
   task another source owns.
+- New `proc.children(proc)`: the live direct children of the process a `ProcId` names,
+  as `ProcId`s ordered by start time, then pid, on Linux, macOS and Windows. A process
+  whose parent pid names an earlier holder of the pid, a zombie and a child that ends
+  during the read are left out, and grandchildren are not listed. It answers `[]` for
+  none, and None when the process is not alive before or after the walk, or a child's
+  start time or the process table can't be read.
+- `proc.process_env` answers on Windows too, through psutil, which reads the process's
+  current environment there: a variable it set or removed since it started is seen.
+  Linux and macOS still read the environment it started with. Before, it gave None on
+  Windows.
 - `proc.identity`'s docstring now says that on Windows an ended process can still be
   named while a handle on it is open, and `alive` says whether it runs.
 
