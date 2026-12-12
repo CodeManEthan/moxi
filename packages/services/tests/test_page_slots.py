@@ -183,7 +183,8 @@ def test_ends_refuses_any_row_but_slots_server(site, slots, fake):
 def test_the_rows_mark_slots_server_as_the_one_that_ends_the_slots(slots):
     status, listed = get("/api/rows")
     assert status == 200, listed
-    assert [(r["id"], r["ends_slots"]) for r in listed["rows"]] == [(SERVER, True)]
+    assert [(r["id"], r["ends_slots"]) for r in listed["rows"]] == [
+        ("services/alerts", False), (SERVER, True)]
 
 
 # -- the guard on Stop and Restart --------------------------------------------------------------
