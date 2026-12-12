@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- New `moxi.source`: an environment installed from a source tree records which trees and
+  commits it came from in `moxi-source.json` in its root, written by `python -m
+  moxi.source write --root PATH [--repo PATH] [--branch NAME] [--paths P ...] [--update
+  TEXT] [--state updating|done|failed]` run with the environment's own Python (a temp
+  file renamed into place, with the old record's mode or else the umask's). `--root`
+  repeats, and `--repo`, `--branch` and `--paths` belong to the `--root` before them, so
+  each tree an environment was built from is recorded with its own repo, branch and
+  paths (relative to the top of its checkout: a subfolder install is the checkout's top
+  with the subfolder as a path). `build()` takes, per root, a path or a mapping with its
+  own `repo`, `branch` and `paths`. `read()` reads it (None with no file, `SourceError` naming
+  the file and the fault otherwise); `carries(repo, commit)` says whether a finished
+  record's source of `repo` holds `commit`; `behind()` gives, per source, the commits on
+  its branch since its commit that touch its paths and the oldest one's time. Git runs
+  from an argv list with a 10 s timeout.
+- `moxi doctor` has an `install source` row on module `moxi`, after the setup versions
+  row, when the environment holds a source record: `ok` when level with its branch; a
+  warning when behind it (the record's update line as the fix), built from uncommitted
+  changes, unreadable by git, or updating now; a failure for a record that can't be read
+  or an update that didn't finish (failed, or running for 10 minutes or more).
+- `moxi version` adds `source <branch> <commit> (level)` or `(behind by N)` for each
+  source of the record.
 - `moxi.units.register_task` takes `enabled` (default true), written as the task's
   `Settings/Enabled`, so a tool can register its task off until a person turns it on.
   The read-back check reads `Enabled` too: a task that reads back otherwise is put back
