@@ -34,6 +34,8 @@ CLAUDE_ROWS = {"model", "effort", "agent", "tools", "allowed_tools", "disallowed
 CODEX_ROWS = {"model", "sandbox", "approval", "profile", "search", "add_dir", "config",
               "cwd", "model_auto_compact_token_limit", "model_context_window",
               "update_check", "skip_git_check", "trust_cwd"}
+PI_ROWS = {"model", "thinking", "tools", "exclude_tools", "context_files", "skill_discovery",
+           "prompt_templates", "mcp", "session_dir", "session_id"}
 LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "profile_dir",
                  "usage_state_home", "identity", "scope",
                  "director", "takes_policy_directors",
@@ -49,6 +51,7 @@ LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "profile_dir",
 def test_each_shipped_catalog_holds_exactly_its_rows():
     assert set(catalog.load("claude").rows) == CLAUDE_ROWS
     assert set(catalog.load("codex").rows) == CODEX_ROWS
+    assert set(catalog.load("pi").rows) == PI_ROWS
     assert set(catalog.launcher().rows) == LAUNCHER_ROWS
 
 
@@ -63,7 +66,7 @@ FORK_DROPPED = {"identity", "scope", "director", "takes_policy_directors", "post
                 "subconscious", "stop_at", "subconscious_route", "lead_fleet", "title"}
 FORK_OWN = {("launcher", "target"), ("launcher", "slot"), ("claude", "session_id"),
             ("claude", "resume"), ("claude", "plugin_dir"),
-            ("claude", "append_system_prompt_file")}
+            ("claude", "append_system_prompt_file"), ("pi", "session_id")}
 
 
 @pytest.mark.parametrize("harness", [catalog.LAUNCHER, *catalog.HARNESSES])
@@ -139,7 +142,7 @@ def test_the_owned_rows():
                      ("codex", "model_auto_compact_token_limit"),
                      ("codex", "model_context_window"),
                      ("codex", "update_check"), ("codex", "skip_git_check"),
-                     ("grok", "cwd")}
+                     ("grok", "cwd"), ("pi", "session_id")}
 
 
 def test_remote_control_is_interactive_only_and_every_other_claude_row_prints_too():
@@ -661,6 +664,26 @@ def test_claude_settings_json_that_sets_a_posture_row_is_refused(settings, entry
 def test_claude_settings_without_a_posture_entry_pass(settings):
     parsed = catalog.parse(["--", "--settings", settings], "claude", available=everything)
     assert parsed.extra == ("--settings", settings)
+
+
+PI_HELD = {"--agent-dir", "--approve", "--continue", "--export", "--fork", "--mode",
+           "--no-approve", "--no-extensions", "--no-session", "--resume", "--session", "-a",
+           "-c", "-na", "-ne", "-r"}
+
+
+def test_pis_held_flags_are_the_ones_its_help_lists_and_none_passes_on():
+    held = catalog.HELD_FLAGS["pi"]
+    assert set(held) == PI_HELD
+    others = {flag for help_ in catalog.load("pi").helps for flag in help_.others}
+    assert PI_HELD <= others
+    for flag in ("--continue", "--resume", "--session", "-c", "-r"):
+        assert "moxi launcher resume" in held[flag]
+    assert "moxi launcher fork" in held["--fork"]
+    for flag in sorted(PI_HELD):
+        with pytest.raises(catalog.HeldFlag) as caught:
+            catalog.parse(["--", flag], "pi", available=nothing)
+        assert caught.value.token == flag and caught.value.hint == held[flag]
+        assert "a flag of Pi" in caught.value.problem
 
 
 def test_an_unknown_flag_before_the_tail_is_held_to_the_same_refusal():

@@ -105,7 +105,8 @@ the first word after `args`; `file`, a run file whose path follows `prompt_flag`
 the mode takes none), `prompt_flag` and `compaction_off`: what a launch in the mode adds
 while the launcher's `compaction.enabled` is off, `args` (words after the rows) and `env`
 (names set in the child's environment), when the harness has a per-run control for its
-automatic compaction. A mode without one launches with a warning instead.
+automatic compaction. A mode without one launches with a warning instead. A harness with
+its own composer takes `compaction_off` too, beside `words`, and its composer reads it.
 
 What this module gives the rest of the launcher:
 
@@ -152,7 +153,7 @@ from moxi.config import Key
 
 MODULE = "launcher"
 #: The harnesses a catalog ships for. Each has its file, `catalog/<harness>.toml`.
-HARNESSES = ("claude", "codex", "grok", "muse", "antigravity", "opencode")
+HARNESSES = ("claude", "codex", "grok", "muse", "antigravity", "opencode", "pi")
 
 
 class _FromFiles(Mapping):
@@ -229,6 +230,9 @@ POSTURE_FLAGS = {
 #: OpenCode: `--pure` loads no plugin, so turns' guards would not run; where a server
 #: listens and who may reach it are turns' host's; a session is resumed and forked only
 #: through the launcher's resume and fork; and the launch's directory is the launcher's.
+#: Of Pi: a session is resumed, forked and kept only through the launcher; turns'
+#: extension must load; the agent folder is the environment's `PI_CODING_AGENT_DIR`;
+#: the output mode is the composer's; and folder trust is settled by the launcher.
 HELD_FLAGS = {
     "codex": {
         "--resume": "resume a past session with moxi launcher resume",
@@ -263,9 +267,29 @@ HELD_FLAGS = {
         "-s": "resume a past session with moxi launcher resume",
         "-u": "who may reach OpenCode's server is turns' host's; leave -u out",
     },
+    "pi": {
+        "--agent-dir": "Pi's agent folder is the environment's PI_CODING_AGENT_DIR; set "
+                       "that in place of --agent-dir",
+        "--approve": "the launcher settles the folder's trust; leave --approve out",
+        "--continue": "resume a past session with moxi launcher resume",
+        "--export": "a launch runs a session; export one with pi --export outside a launch",
+        "--fork": "fork a session with moxi launcher fork",
+        "--mode": "the launch's output mode is the launcher's; leave --mode out",
+        "--no-approve": "the launcher settles the folder's trust; leave --no-approve out",
+        "--no-extensions": "turns' extension must load; leave --no-extensions out",
+        "--no-session": "a launch keeps its session, which resume and fork read; leave "
+                        "--no-session out",
+        "--resume": "resume a past session with moxi launcher resume",
+        "--session": "resume a past session with moxi launcher resume",
+        "-a": "the launcher settles the folder's trust; leave -a out",
+        "-c": "resume a past session with moxi launcher resume",
+        "-na": "the launcher settles the folder's trust; leave -na out",
+        "-ne": "turns' extension must load; leave -ne out",
+        "-r": "resume a past session with moxi launcher resume",
+    },
 }
 #: Whose flags each harness's `HELD_FLAGS` are, as a refusal names them.
-HELD_OWNERS = {"codex": "turns' Codex host", "opencode": "OpenCode"}
+HELD_OWNERS = {"codex": "turns' Codex host", "opencode": "OpenCode", "pi": "Pi"}
 #: OpenCode 1.19.5's yargs aliases across the root, TUI and `run` commands. Its parser
 #: enables boolean negation, camel-case expansion, dot notation, short-option groups and
 #: number parsing, and the command enables `populate--`; every other parser setting is
@@ -910,7 +934,7 @@ class Help:
 
 @dataclass(frozen=True)
 class CompactionControl:
-    """A plain mode's per-run control for its harness's automatic compaction
+    """A mode's per-run control for its harness's automatic compaction
     (`compaction_off`): the words a launch adds after its rows (`args`) and the names it
     sets in the child's environment (`env`) while `compaction.enabled` is off."""
 
@@ -924,8 +948,9 @@ class Mode:
     (`words`), and for a plain harness the words after its command (`args`), the launch
     targets that compose in it (`targets`), row values fixed for one of those targets
     (`target_values`), where the first turn goes (`prompt`: `argv`, `file`, or None when
-    the mode takes none), the flag a `file` prompt's path follows (`prompt_flag`) and its
-    harness's per-run compaction control (`compaction_off`, None when it has none)."""
+    the mode takes none), the flag a `file` prompt's path follows (`prompt_flag`) and, for
+    any harness, its per-run compaction control (`compaction_off`, None when it has
+    none)."""
 
     name: str
     words: str
@@ -1165,7 +1190,7 @@ SYSTEMS = ("linux", "macos", "windows")
 #: The fields of `[catalog.signin]`.
 SIGNIN_FIELDS = ("status", "login", "env", "keychain")
 #: The fields of one `[catalog.modes.<mode>]` table; a harness with its own composer
-#: takes `words` alone.
+#: takes `words` and `compaction_off` alone (`OWN_MODE_FIELDS`).
 MODE_FIELDS = (
     "args",
     "compaction_off",
@@ -1175,7 +1200,9 @@ MODE_FIELDS = (
     "targets",
     "words",
 )
-#: The fields of a plain mode's `compaction_off` table.
+#: The fields of a `[catalog.modes.<mode>]` table of a harness with its own composer.
+OWN_MODE_FIELDS = ("compaction_off", "words")
+#: The fields of a mode's `compaction_off` table.
 COMPACTION_FIELDS = ("args", "env")
 #: The composer a plain harness names: the general one, `compose/plain.py`.
 PLAIN = "plain"
@@ -1206,21 +1233,23 @@ def _mode_names(meta, harness: str, source: str) -> tuple[str, ...]:
 
 def _mode_tables(raw, composer: str | None, bad) -> dict[str, Mode]:
     """A harness file's `[catalog.modes.*]` tables, checked: each names its command's
-    `words`; a plain harness's also its `targets`, its `args` and where its first turn
-    goes. No target composes in two modes."""
+    `words` and may give its harness's per-run compaction control; a plain harness's
+    also its `targets`, its `args` and where its first turn goes. No target composes in
+    two modes."""
     plain = composer == PLAIN
     out: dict[str, Mode] = {}
     seen: dict[str, str] = {}
     for name, spec in (raw or {}).items():
         where = f"[catalog.modes.{name}]"
-        allowed = MODE_FIELDS if plain else ("words",)
+        allowed = MODE_FIELDS if plain else OWN_MODE_FIELDS
         if not isinstance(spec, dict) or set(spec) - set(allowed):
             raise bad(f"{where} takes only {', '.join(allowed)}")
         words = spec.get("words")
         if not isinstance(words, str) or not words.strip() or "\n" in words:
             raise bad(f"{where} has no words: how a refusal names its command")
         if not plain:
-            out[name] = Mode(name, words)
+            out[name] = Mode(name, words,
+                             compaction_off=_compaction_control(spec, where, bad))
             continue
         args, targets = spec.get("args", []), spec.get("targets")
         if not _str_list(args):
@@ -1265,7 +1294,7 @@ def _mode_tables(raw, composer: str | None, bad) -> dict[str, Mode]:
 
 
 def _compaction_control(spec: Mapping, where: str, bad) -> CompactionControl | None:
-    """A plain mode table's `compaction_off`, checked: a nonempty table of `args`, a list
+    """A mode table's `compaction_off`, checked: a nonempty table of `args`, a list
     of words, and `env`, a table of environment names to string values; None when the
     table has none."""
     raw = spec.get("compaction_off")
@@ -2294,7 +2323,11 @@ def _split_flag(token: str) -> tuple:
 
 def _split_passed_flag(harness: str, token: str) -> tuple[str | None, str | None]:
     """Split one passed-on flag from its attached `=value`. OpenCode's yargs reads a
-    short token as a group, so its full spelling stays intact for `_flag_keys`."""
+    short token as a group, so its full spelling stays intact for `_flag_keys`. Pi reads
+    each short token whole (`-ne` is its own flag, never `-n` with a value), so its
+    spelling stays intact too."""
+    if harness == "pi" and token.startswith("-") and len(token) >= 2 and token[1] != "-":
+        return token, None
     if harness != "opencode":
         return _split_flag(token)
     if _YARGS_NUMBER.fullmatch(token):

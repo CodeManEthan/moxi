@@ -185,11 +185,22 @@ def test_a_plain_modes_compaction_control_is_read_from_its_table():
     assert cat.modes["two"].compaction_off is None
 
 
-def test_a_harness_with_its_own_composer_takes_no_compaction_control():
-    with pytest.raises(CatalogError, match="takes only words"):
+def test_a_harness_with_its_own_composer_reads_its_modes_compaction_control():
+    cat = catalog.parse_text(codex_text('[catalog.modes.interactive]\nwords = "codex"\n'
+                                        'compaction_off = { env = { TOY_COMPACT = "off" } }\n'),
+                             harness="codex")
+    assert cat.modes["interactive"].compaction_off == catalog.CompactionControl(
+        env={"TOY_COMPACT": "off"})
+    assert cat.modes["exec"].compaction_off is None
+    with pytest.raises(CatalogError, match="sets neither args nor env"):
         catalog.parse_text(codex_text('[catalog.modes.interactive]\nwords = "codex"\n'
-                                      'compaction_off = { args = ["-x"] }\n'),
-                           harness="codex")
+                                      'compaction_off = { args = [] }\n'), harness="codex")
+
+
+def test_pis_modes_stamp_turns_compaction_variable():
+    control = catalog.CompactionControl(env={"MOXI_TURNS_PI_COMPACTION": "off"})
+    assert {name: mode.compaction_off for name, mode in catalog.load("pi").modes.items()} == {
+        "interactive": control, "print": control}
 
 
 def test_a_plain_harness_needs_its_command_and_its_modes():
@@ -211,11 +222,11 @@ def codex_text(extra_meta: str) -> str:
               '[catalog.help.exec]\ncommand = ["codex", "exec", "--help"]\nmodes = ["exec"]\n')
 
 
-def test_a_harness_with_its_own_composer_takes_no_command_and_only_words():
+def test_a_harness_with_its_own_composer_takes_no_command_and_no_plain_mode_field():
     with pytest.raises(CatalogError, match="only a plain harness takes"):
         catalog.parse_text(codex_text('command = "codex"\n[catalog.modes.interactive]\n'
                                       'words = "codex"\n'), harness="codex")
-    with pytest.raises(CatalogError, match="takes only words"):
+    with pytest.raises(CatalogError, match="takes only compaction_off, words"):
         catalog.parse_text(codex_text('[catalog.modes.interactive]\nwords = "codex"\n'
                                       'targets = ["terminal"]\n'), harness="codex")
 

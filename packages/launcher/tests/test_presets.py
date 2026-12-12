@@ -2314,7 +2314,8 @@ def test_check_warns_of_an_unplaced_item_a_bare_launch_fails(monkeypatch):
                       f"recycle_at_limit relaunch does nothing on {who} launch with no "
                       f"preset: it is a {harness} launch, and only a Claude session can be "
                       "exited and relaunched", "launch the seat on Claude")
-                     for who, harness in (("a Codex", "codex"), ("an OpenCode", "opencode"))]
+                     for who, harness in (("a Codex", "codex"), ("an OpenCode", "opencode"),
+                                          ("a Pi", "pi"))]
 
 
 def test_check_says_nothing_of_defaults_a_bare_launch_takes(monkeypatch):

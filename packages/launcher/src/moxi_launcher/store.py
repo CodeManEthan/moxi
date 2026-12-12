@@ -104,7 +104,10 @@ FILE = "launcher.db"
 CAP = 64 * 1024
 
 #: Harnesses the launch command offers.
-HARNESSES = ("claude", "codex", "grok", "muse", "antigravity", "opencode")
+HARNESSES = ("claude", "codex", "grok", "muse", "antigravity", "opencode", "pi")
+#: Harnesses whose launches the launcher mints the session id for, before the start: the
+#: session takes it (`--session-id`), and the launch is claimed and found by it.
+MINTED = ("claude", "pi")
 #: Harness-shaped run kinds the launch log can keep in addition to current agent
 #: harnesses. `command` is the run queue's headless command process, not a harness the
 #: launch command offers.
@@ -839,7 +842,7 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
     from them, with None for each credential that was set and never its value. Raises `TooLarge` for a value
     past `CAP`, `SessionTaken` when the session id is another launch's, `Busy` when the
     write lock is held past the timeout, and `ValueError` for a harness, target or preset
-    kind the store doesn't know, or a Claude launch with no session id.
+    kind the store doesn't know, or a launch of a `MINTED` harness with no session id.
     """
     if harness not in (*HARNESSES, *ROW_ONLY_HARNESSES):
         raise ValueError(f"unknown harness {harness!r}")
@@ -847,8 +850,8 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
         raise ValueError(f"unknown target {target!r}")
     if preset_kind is not None and preset_kind not in PRESET_KINDS:
         raise ValueError(f"unknown preset kind {preset_kind!r}")
-    if harness == "claude" and not session_id:
-        raise ValueError("a Claude launch needs the session id minted for it")
+    if harness in MINTED and not session_id:
+        raise ValueError(f"a {harness} launch needs the session id minted for it")
     values_json = _encode(dict(values))
     argv_json = _encode(list(argv))
     env_json = _encode(dict(env))
@@ -901,7 +904,7 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
                     "WHERE declaration_id = ? AND request_id IS NULL",
                     (request_id, at, declaration)).rowcount != 1:
                 raise DeclarationUsed(declaration)
-            if session_id and (harness == "claude" or resume_of is not None):
+            if session_id and (harness in MINTED or resume_of is not None):
                 conn.execute("INSERT INTO session_ids (session_id, request_id, source, "
                              "seen_at) VALUES (?, ?, ?, ?)",
                              (session_id, request_id,
@@ -1061,8 +1064,8 @@ def claim(conn: sqlite3.Connection, request_id: str, *, harness: str,
     is that endpoint's, else None.
 
     A launch belongs to the one session process the launcher started for it. The first
-    endpoint whose event matches the row claims it: the same harness, and for Claude the
-    session id minted for the launch; for Codex a launch composed for turns' host whose id
+    endpoint whose event matches the row claims it: the same harness, and for Claude or Pi
+    the session id minted for the launch; for Codex a launch composed for turns' host whose id
     is not known yet, or is the id the sender learned. One conditional update writes the
     claim, so of two endpoints only the first wins. Any other endpoint carrying the
     launch's stamp (a session started from inside the launched one) gets None.
@@ -1250,7 +1253,7 @@ def resolve(conn: sqlite3.Connection, session_id: str) -> LaunchRow | None:
     """The launch a session id belongs to, with `newest_session_id` the id it was last
     known by; None when no launch holds the id.
 
-    A Claude launch resolves by the id minted for it. A Codex launch resolves only once a
+    A Claude or Pi launch resolves by the id minted for it. A Codex launch resolves only once a
     session id was learned for it, which needs turns' Codex host; a Codex launch made
     without turns, or in `exec` mode, never does.
 
@@ -2460,7 +2463,7 @@ __all__ = ["CAP", "add_values", "COLUMNS", "DECLARATION_COLUMNS", "DECLARE_KINDS
            "launched", "new_declaration_id", "ENTRY_COLUMNS", "ENTRY_KINDS", "ENTRY_OUTCOMES",
            "ENTRY_STATES", "EXIT_COLUMNS", "EntryOpen", "HOLDER_PREFIX", "ParkEntry",
            "add_entry", "close_entry", "entries_log", "entries_of", "get_entry",
-           "new_park_id", "open_entries", "open_entry", "park_holder", "set_entry", "FACTS", "HARNESSES",
+           "new_park_id", "open_entries", "open_entry", "park_holder", "set_entry", "FACTS", "HARNESSES", "MINTED",
            "HOWS", "JOB_GONE", "KINDS", "LAUNCHER", "LIMIT_COMPACT_RETIRED", "RETIRED", "LAUNCH_REFUSED", "LEAVES", "PLACES_SCAN",
            "PRUNE_LIMIT", "RECLAIMED",
            "RUN_COLUMNS",

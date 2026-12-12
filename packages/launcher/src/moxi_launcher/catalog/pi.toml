@@ -1,0 +1,154 @@
+# The Pi flag catalog. One table per row, keyed by the launcher's name for it;
+# moxi_launcher.catalog documents the fields. Pi has a composer of its own
+# (compose/pi.py), which mints the session id, resumes, places the first turn and gives
+# the seat's instructions. Modes: interactive (pi, its TUI, in a terminal or a slot) and
+# print (pi -p, headless). `moxi doctor` checks the rows against the installed pi --help.
+
+[model]
+type = "string"
+default = ""
+doc = "The model, as provider/id."
+fork = "copy"
+group = "model"
+label = "Model"
+flag = "--model"
+modes = ["interactive", "print"]
+
+[thinking]
+type = "enum"
+default = ""
+values = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+doc = "The thinking level."
+fork = "copy"
+group = "model"
+label = "Effort / reasoning"
+flag = "--thinking"
+modes = ["interactive", "print"]
+
+[tools]
+type = "list"
+default = []
+variadic = true
+doc = "The tools the session has, by name or pattern, joined with commas."
+fork = "copy"
+group = "tools"
+sub = "Built-in"
+label = "Built-in tool set"
+flag = "--tools"
+aliases = ["-t"]
+modes = { interactive = { flag = "--tools", join = "," }, print = { flag = "--tools", join = "," } }
+
+[exclude_tools]
+type = "list"
+default = []
+variadic = true
+doc = "Tools the session does not have, by name or pattern, joined with commas."
+fork = "copy"
+group = "tools"
+sub = "Built-in"
+label = "Tool denylist"
+flag = "--exclude-tools"
+aliases = ["-xt"]
+modes = { interactive = { flag = "--exclude-tools", join = "," }, print = { flag = "--exclude-tools", join = "," } }
+
+[context_files]
+type = "bool"
+default = true
+unset = true
+doc = "Whether Pi loads AGENTS.md and CLAUDE.md; off composes --no-context-files."
+fork = "copy"
+group = "config"
+sub = "Layers"
+label = "Context files"
+flag = "--no-context-files"
+aliases = ["-nc"]
+modes = ["interactive", "print"]
+
+[skill_discovery]
+type = "bool"
+default = true
+unset = true
+doc = "Whether Pi discovers and loads skills; off composes --no-skills."
+fork = "copy"
+group = "tools"
+sub = "Skills"
+label = "Skill discovery"
+flag = "--no-skills"
+aliases = ["-ns"]
+modes = ["interactive", "print"]
+
+[prompt_templates]
+type = "bool"
+default = true
+unset = true
+doc = "Whether Pi discovers and loads prompt templates; off composes --no-prompt-templates."
+fork = "copy"
+group = "config"
+sub = "Layers"
+label = "Prompt templates"
+flag = "--no-prompt-templates"
+aliases = ["-np"]
+modes = ["interactive", "print"]
+
+[mcp]
+type = "bool"
+default = true
+unset = true
+doc = "Whether Pi connects MCP servers and offers their tools; off composes --no-mcp."
+fork = "copy"
+group = "tools"
+sub = "MCP"
+label = "MCP servers"
+flag = "--no-mcp"
+modes = ["interactive", "print"]
+
+[session_dir]
+type = "path"
+default = ""
+doc = "The folder Pi keeps and looks up its sessions in."
+fork = "copy"
+group = "config"
+sub = "Layers"
+label = "Session folder"
+flag = "--session-dir"
+modes = ["interactive", "print"]
+
+[session_id]
+type = "string"
+default = ""
+owned = true
+doc = "The session id the launcher mints and records before the start."
+fork = "own"
+flag = "--session-id"
+modes = ["interactive", "print"]
+
+[catalog]
+harness = "pi"
+checked = "1.9.0"
+
+[catalog.modes.interactive]
+words = "pi"
+
+# Pi's compaction is a settings key only, which the launcher never writes, so turns'
+# extension is its control: with this variable it cancels Pi's automatic compaction.
+[catalog.modes.interactive.compaction_off]
+env = { MOXI_TURNS_PI_COMPACTION = "off" }
+
+[catalog.modes.print]
+words = "pi -p"
+
+[catalog.modes.print.compaction_off]
+env = { MOXI_TURNS_PI_COMPACTION = "off" }
+
+[catalog.help.pi]
+command = ["pi", "--help"]
+modes = ["interactive", "print"]
+others = [
+  "--agent-dir", "--api-key", "--append-system-prompt", "--approve", "--continue",
+  "--export", "--extension", "--fork", "--help", "--list-models", "--mode", "--models",
+  "--name", "--no-approve", "--no-builtin-tools", "--no-extensions", "--no-session",
+  "--no-themes", "--no-tools", "--offline", "--print", "--prompt-template", "--provider",
+  "--resume", "--session", "--skill", "--system-prompt", "--theme", "--tui-mode",
+  "--use-theme", "--verbose", "--version", "-a", "-c", "-e", "-h", "-n", "-na", "-nbt",
+  "-ne", "-nt", "-p", "-r", "-v",
+]

@@ -686,7 +686,8 @@ def launch(request, *, env: Mapping[str, str] | None = None,
         reading = _remote_signin(composition, launch_env)
     values = composition.values
     resume = bool(getattr(request, "resume_of", None))
-    session_id = ids.session_id if composition.harness == "claude" or resume else None
+    session_id = (ids.session_id if composition.harness in store.MINTED or resume
+                  else None)
 
     handoff_key = handoffs.key_of_row(SimpleNamespace(
         identity=resolved.identity, preset_kind=resolved.preset_kind,
@@ -1628,9 +1629,10 @@ def _comms_api():
 
 
 def _with_ids(request, harness: str):
-    """`request` with its request id, and a Claude launch's session id, minted when it
-    gives none. A resume's session id is the one it resumes, never minted; a replay that
-    has none to resume is refused."""
+    """`request` with its request id, and the session id of a launch whose harness the
+    launcher mints it for (`store.MINTED`), minted when it gives none. A resume's session
+    id is the one it resumes, never minted; a replay that has none to resume is
+    refused."""
     if getattr(request, "replay", False):
         session_id = request.session_id
         if request.resume_of:
@@ -1639,7 +1641,7 @@ def _with_ids(request, harness: str):
                 raise Refusal("resume", f"launch {request.row.request_id} has no session id "
                                         "to resume", "a Codex launch made without turns' "
                                                      "host has none: use codex resume")
-        elif harness == "claude" and not session_id:
+        elif harness in store.MINTED and not session_id:
             session_id = str(uuid.uuid4())
         return dataclasses.replace(request,
                                    request_id=request.request_id or str(uuid.uuid4()),
@@ -1653,7 +1655,7 @@ def _with_ids(request, harness: str):
     reuse = getattr(request, "reuse", None)
     if reuse is not None and reuse.kind == "resume":
         session_id = reuse.session_id
-    if harness == "claude" and not session_id:
+    if harness in store.MINTED and not session_id:
         session_id = str(uuid.uuid4())
     return SimpleNamespace(**given, request_id=request_id, session_id=session_id)
 

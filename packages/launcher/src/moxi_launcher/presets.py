@@ -3060,7 +3060,8 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
             available: Callable[[str], bool] | None = None) -> tuple[str, bool, list[str]]:
     """The command a launch composes, whether it goes with turns, and any warning line.
 
-    Claude: `interactive` in a terminal or slot, `print` headless. Codex: `host` with
+    Claude and Pi: `interactive` in a terminal or slot, `print` headless; a Pi launch
+    with an identity is refused (`NotYet`), naming comms' Pi wrapper. Codex: `host` with
     turns, in a terminal, a slot or headless (with no window); without turns
     `interactive`, or `exec` headless. A Codex launch with turns but without turns' host
     installed, or headless where Python has no Unix sockets (Windows), runs as one without
@@ -3083,6 +3084,12 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
                      "it waits on comms' headless wrapper; launch in a terminal or slot, "
                      "or without an identity")
     if harness == "claude":
+        return ("print" if headless else "interactive"), turns, []
+    if harness == "pi":
+        if identity:
+            raise NotYet("identity", "a Pi launch with an identity needs comms' Pi wrapper "
+                         "(moxi comms pi), which this comms does not offer",
+                         "launch without an identity")
         return ("print" if headless else "interactive"), turns, []
     if identity:
         if not comms_codex():
