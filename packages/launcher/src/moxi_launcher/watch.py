@@ -98,6 +98,7 @@ COMMAND = "moxi-launcher-watch"
 TELLER_INTERFACE = 4
 OWNER_INTERFACE = 5
 HEADS_UP_INTERFACE = 6
+OPERATOR_INTERFACE = 7
 #: rounds' interface with `rounds()`.
 ROUNDS_INTERFACE = 1
 
@@ -159,12 +160,16 @@ class Settings:
     queue_failed_runs: int = FAILED_RUNS_DEFAULT
     cold_notice_minutes: int = COLD_MINUTES_DEFAULT
     queue_stop_to: tuple[str, ...] = ()
+    relaunch_fallback: str = ""
+    relaunch_stuck: str = "off"
 
     def as_dict(self) -> dict[str, Any]:
         return {"enabled": self.enabled, "queue_stop_minutes": self.queue_stop_minutes,
                 "queue_failed_runs": self.queue_failed_runs,
                 "cold_notice_minutes": self.cold_notice_minutes,
-                "queue_stop_to": list(self.queue_stop_to)}
+                "queue_stop_to": list(self.queue_stop_to),
+                "relaunch_fallback": self.relaunch_fallback,
+                "relaunch_stuck": self.relaunch_stuck}
 
 
 def _clamp(value: object, bounds: tuple[int, int], default: int) -> int:
@@ -190,7 +195,19 @@ def settings_of(found: Mapping[str, Any]) -> Settings:
                 return value
         return None
 
+    def relaunch(key: str) -> Any:
+        for name in (f"relaunch.{key}", f"relaunch_{key}"):
+            try:
+                value = found[name]
+            except (KeyError, TypeError):
+                continue
+            if value is not None:
+                return value
+        return None
+
     names = get("queue_stop_to")
+    fallback = relaunch("fallback")
+    stuck_setting = relaunch("stuck")
     return Settings(
         enabled=get("enabled") is True,
         queue_stop_minutes=_clamp(get("queue_stop_minutes"), STOP_MINUTES,
@@ -200,7 +217,9 @@ def settings_of(found: Mapping[str, Any]) -> Settings:
         cold_notice_minutes=_clamp(get("cold_notice_minutes"), COLD_MINUTES,
                                    COLD_MINUTES_DEFAULT),
         queue_stop_to=tuple(dict.fromkeys(str(n) for n in names if str(n).strip()))
-        if isinstance(names, (list, tuple)) else ())
+        if isinstance(names, (list, tuple)) else (),
+        relaunch_fallback=str(fallback or ""),
+        relaunch_stuck=str(stuck_setting or "off"))
 
 
 def read_settings(env: Mapping[str, str] | None = None) -> Settings:
@@ -482,10 +501,11 @@ class ColdLead:
     subagents: tuple[str, ...] = ()
     directs: tuple[str, ...] = ()
     holds: tuple[str, ...] = ()
+    recipients: tuple[str, ...] = ()
 
 
 def cold_text(found: ColdLead) -> str:
-    """The alert to a cold lead."""
+    """The alert to people who can relaunch a cold lead."""
     parts = []
     if found.subagents:
         parts.append(f"subagents {', '.join(found.subagents)}")
@@ -493,8 +513,10 @@ def cold_text(found: ColdLead) -> str:
         parts.append(f"directs {', '.join(found.directs)}")
     if found.holds:
         parts.append(f"holds {', '.join(found.holds)}")
-    return (f"launcher: your session went cold at {times.clock(found.cold_at)} with work "
-            f"out: {'; '.join(parts)}. Their results wait for you; read them now.")
+    return (f"launcher: {found.lead}'s session {found.session_id} went cold at "
+            f"{times.clock(found.cold_at)} with work out: {'; '.join(parts)}. It can't "
+            f"take this in. Relaunch it from outside: moxi launcher relaunch "
+            f"{found.session_id}.")
 
 
 def lead_names(rounds_api: Any) -> set[str]:
@@ -522,7 +544,7 @@ def is_lead(identity: str | None, scope: str | None, leads: set[str]) -> str | N
 
 def read_cold(conn: Any, row: Any, session_id: str, lead: str, *, cache: Any,
               turns: Any, comms: Any, env: Mapping[str, str], now: float,
-              cold_s: float) -> ColdLead | None:
+              cold_s: float, notice_comms: Any | None = None) -> ColdLead | None:
     """The launch `row`'s session `session_id` as a cold lead with work out, or None:
     cache must read it `cold` at least `cold_s` past its expiry, and keep-warm's signal
     find work out. Writes nothing."""
@@ -569,10 +591,20 @@ def read_cold(conn: Any, row: Any, session_id: str, lead: str, *, cache: Any,
                                          directed=waits.directed(reads, sid), sid=sid)
         if not (signal.agents or signal.directed or signal.holds):
             return None
+        from . import notices
+
+        api = notice_comms
+        recipients = notices.recipients(
+            api, notices.directors(found.row), notices.policy_directors(found.row, api)) \
+            if api is not None else notices.directors(found.row)
+        if found.row.identity:
+            recipients = notices.without_identity(api, recipients, found.row.identity,
+                                                  found.row.scope)
         return ColdLead(lead=lead, request_id=found.row.request_id, session_id=sid,
                         last_request=last_request, cold_at=cold_at,
                         subagents=tuple(a.description or a.id for a in signal.agents),
-                        directs=tuple(signal.directed), holds=tuple(signal.holds))
+                        directs=tuple(signal.directed), holds=tuple(signal.holds),
+                        recipients=tuple(recipients))
     finally:
         found.close()
 
@@ -580,7 +612,7 @@ def read_cold(conn: Any, row: Any, session_id: str, lead: str, *, cache: Any,
 def cold_leads(leads: set[str], *, cache: Any, turns: Any, comms: Any,
                env: Mapping[str, str], now: float, cold_s: float,
                running: Callable[[], Sequence[Any]],
-               say: Callable[[str], None]) -> list[ColdLead]:
+               say: Callable[[str], None], notice_comms: Any | None = None) -> list[ColdLead]:
     """Every launch running now whose comms name leads an open round, read as a cold lead
     with work out (`read_cold`)."""
     from . import catalog, store
@@ -607,7 +639,7 @@ def cold_leads(leads: set[str], *, cache: Any, turns: Any, comms: Any,
                 try:
                     found = read_cold(conn, row, item.session_id, lead, cache=cache,
                                       turns=turns, comms=comms, env=env, now=now,
-                                      cold_s=cold_s)
+                                      cold_s=cold_s, notice_comms=notice_comms)
                 except Exception as exc:  # noqa: BLE001 -- one launch unread: the rest go on
                     say(f"launcher watch: launch {item.request_id} can't be read "
                         f"({_words(exc)})")
@@ -624,19 +656,20 @@ def cold_leads(leads: set[str], *, cache: Any, turns: Any, comms: Any,
 
 @dataclass(frozen=True)
 class Comms:
-    """comms' teller and the newest interface it offers of the three the watch uses."""
+    """comms' teller and the newest interface the watch uses."""
 
     api: Any
     level: int
 
 
 def comms_of() -> Comms | None:
-    """comms' teller at the newest of interfaces 6, 5 and 4 it offers; None without."""
+    """comms' teller at the newest interface 7 through 4 it offers; None without."""
     from moxi import modules
 
     if not modules.available("comms"):
         return None
-    for level in (HEADS_UP_INTERFACE, OWNER_INTERFACE, TELLER_INTERFACE):
+    for level in (OPERATOR_INTERFACE, HEADS_UP_INTERFACE, OWNER_INTERFACE,
+                  TELLER_INTERFACE):
         found = modules.load("comms", interface=level)
         if found.ok and found.api is not None:
             return Comms(found.api, level)

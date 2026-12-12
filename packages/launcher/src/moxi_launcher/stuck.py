@@ -20,12 +20,13 @@ from typing import Any, Mapping, Sequence
 
 from moxi import modules, times
 
-from . import connector, notices, recycle, store
+from . import notices, store
 
 STUCK_AT = 2
 PANE_ROWS = 60
 LOOK = object()
-UNCONFIRMED = frozenset(recycle.UNCONFIRMED)
+UNSCANNED = "[REDACTED:unscanned]"
+UNCONFIRMED = frozenset({"timeout", "unanswered"})
 NOTE_UNANSWERED = frozenset({"lost", "unconfirmed"})
 NO_DIALOG = "no-dialog"
 KIND = "stuck"
@@ -73,6 +74,10 @@ def read(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, *,
     options: dict[str, Any] = {}
     if now is not None:
         options["now"] = now
+    # Imported here because recycle owns this root lookup and imports stuck for its
+    # expiry hook.
+    from . import recycle
+
     root = recycle.claude_projects(api, row)
     if root is not None:
         options["projects_root"] = root
@@ -90,7 +95,8 @@ def read(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, *,
 
 
 def after(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, run_id: str,
-          *, cache: Any = LOOK, slots_api: Any = LOOK, comms: Any = LOOK,
+          *, cache: Any = LOOK, slots_api: Any = LOOK, secrets_api: Any = LOOK,
+          comms: Any = LOOK,
           current: Mapping[str, Any] | None = None, now: float | None = None) -> Reading:
     """Check after an input's run ended, mark a newly stuck stretch, and tell when on.
 
@@ -104,7 +110,7 @@ def after(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, run_i
         "count": found.count,
         "inputs": [asdict(item) for item in found.inputs],
         "newest_request_at": found.newest_request_at,
-        "pane": _pane(row, slots_api),
+        "pane": _pane(row, slots_api, secrets_api),
     }
     store.add_run_event(conn, run_id, KIND, detail)
     setting = str((current if current is not None else _settings())["relaunch.stuck"])
@@ -169,7 +175,7 @@ def _marked(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str,
     return False
 
 
-def _pane(row: store.LaunchRow, slots_api: Any) -> dict[str, Any]:
+def _pane(row: store.LaunchRow, slots_api: Any, secrets_api: Any) -> dict[str, Any]:
     if row.target != "slot" or not row.slot:
         return {"state": "not-kept", "why": "the launch has no slot pane"}
     api = _slots_api() if slots_api is LOOK else slots_api
@@ -184,11 +190,15 @@ def _pane(row: store.LaunchRow, slots_api: Any) -> dict[str, Any]:
     if not text:
         return {"state": "not-kept",
                 "why": str(getattr(found, "why", None) or "the pane has no text")}
+    secrets = _secrets_api() if secrets_api is LOOK else secrets_api
+    redact = getattr(secrets, "chat_redact", None)
+    if not callable(redact):
+        return {"state": "not-kept", "why": "secrets offers no chat redaction"}
     try:
-        redacted = connector.redactor()(str(text))
+        redacted = redact(str(text))
     except Exception as exc:  # noqa: BLE001 -- unredacted pane text is never kept
         return {"state": "not-kept", "why": f"the pane could not be redacted ({_words(exc)})"}
-    if redacted == connector.UNSCANNED:
+    if redacted == UNSCANNED:
         return {"state": "not-kept", "why": "the pane came back unscanned"}
     rows = redacted.splitlines()[-PANE_ROWS:]
     return {"state": "kept", "rows": rows}
@@ -205,7 +215,7 @@ def _tell(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, run_i
     key = (KIND, row.request_id, session_id)
     fallback = str((current if current is not None else _settings())["relaunch.fallback"] or "")
     notices.notify(conn, run, row, KIND, comms=api, fallback=fallback,
-                   body=body, ring=setting != "off")
+                   body=body, ring=setting != "off", operator_fallback=False)
     line = ring_line(row)
     notices.tell_operator(conn, run, KIND, key, body, line, comms=api,
                           ring=setting != "off")
@@ -265,6 +275,13 @@ def _comms_api() -> Any | None:
     return found.api if found.ok else None
 
 
+def _secrets_api() -> Any | None:
+    if not modules.available("secrets"):
+        return None
+    found = modules.load("secrets", interface=1)
+    return found.api if found.ok else None
+
+
 def _settings() -> Mapping[str, Any]:
     from . import settings
 
@@ -277,4 +294,4 @@ def _words(exc: BaseException) -> str:
 
 __all__ = ["Input", "KIND", "LOOK", "NOTE_UNANSWERED", "NO_DIALOG", "PANE_ROWS",
            "Reading", "STUCK_AT", "after", "read", "ring_line", "run_has_input",
-           "text"]
+           "text", "UNSCANNED"]

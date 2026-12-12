@@ -267,7 +267,7 @@ def notify(conn: sqlite3.Connection, run: store.Run, row: store.LaunchRow | None
            outcome: str, *, comms: Any | None, fallback: str = "",
            retry_s: float = 30.0, repairable: bool = False,
            body: str | None = None, operator_key: Sequence[str] | None = None,
-           ring: bool = False,
+           ring: bool = False, operator_fallback: bool = True,
            clock: Callable[[], float] = time.monotonic,
            sleep: Callable[[float], None] = time.sleep) -> str:
     """Tell the directors, the launch's own and the box's policy directors
@@ -298,7 +298,7 @@ def notify(conn: sqlite3.Connection, run: store.Run, row: store.LaunchRow | None
                             {"verdict": "unsent", "why": "the launch has no director "
                                                          "and relaunch.fallback is empty",
                              "text": body})
-        if left_out:
+        if left_out and operator_fallback:
             key = tuple(operator_key or (outcome, run.run_id))
             tell_operator(conn, run, outcome, key, body, _operator_line(row, outcome),
                           comms=comms, ring=ring)
@@ -325,8 +325,7 @@ def awake_recipients(conn: sqlite3.Connection, run: store.Run,
         store.session_ids(conn, row.request_id))
     if not (live_parent and known):
         return found, False
-    own = _identity(comms, row.identity, row.scope)
-    kept = [name for name in found if _as_comms_reads(comms, name) != own]
+    kept = without_identity(comms, found, row.identity, row.scope)
     return kept, len(kept) != len(found)
 
 
@@ -335,6 +334,13 @@ def _identity(comms: Any, name: str, scope: str | None) -> str:
         return comms.qualify(name, scope or comms.GLOBAL)
     except Exception:  # noqa: BLE001 -- compare the stored spelling when comms differs
         return f"{name}@{scope}" if scope else name
+
+
+def without_identity(comms: Any, names: Sequence[str], name: str,
+                     scope: str | None = None) -> list[str]:
+    """``names`` without the launch identity ``name``, as comms qualifies both."""
+    own = _identity(comms, name, scope)
+    return [item for item in names if _as_comms_reads(comms, item) != own]
 
 
 def tell_operator(conn: sqlite3.Connection, run: store.Run, outcome: str,
@@ -469,4 +475,4 @@ __all__ = ["LEFT_IN_PLACE", "MODULE", "NAME_RESERVED", "NOTE", "NOTES", "NOTE_NO
            "RELAUNCH_LINE", "RESERVED_RETRY_S", "SENDER", "directors", "hold_line",
            "awake_recipients", "is_flagged", "note",
            "note_text", "notify", "owes_note", "policy_directors", "recipients",
-           "settings_of", "tell_operator", "text"]
+           "settings_of", "tell_operator", "text", "without_identity"]

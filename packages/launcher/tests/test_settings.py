@@ -28,6 +28,7 @@ DEFAULTS = {
     "relaunch.name_wait_s": 15,
     "relaunch.follow_s": 300,
     "relaunch.fallback": "",
+    "relaunch.stuck": "off",
     "relaunch.pass_env": [],
     "relaunch.director_pass_env": [],
     "relaunch.notice_retry_s": 30,
@@ -123,7 +124,8 @@ def test_relaunch_cannot_pass_the_usage_store_locator(key):
 
 #: The keys the settings page shows before More, in schema order.
 COMMON = ["startup.trust_dialog", "startup.dev_channels_dialog", "startup.bypass_warning",
-          "runs.keep_days", "relaunch.fallback", "relaunch.pass_env", "records.keep_days"]
+          "runs.keep_days", "relaunch.fallback", "relaunch.stuck", "relaunch.pass_env",
+          "records.keep_days"]
 #: The sub-heads behind More, in the order they first appear, and the keys under each.
 GROUPS = {
     "Waits": ["ready.wait_s", "first.wait_s", "startup.wait_s",
@@ -184,7 +186,8 @@ def test_show_json_gives_every_key_but_the_templates_a_label(capsys):
     assert keys["keep_warm.subagent_cap"]["label"] == "Nudges in a row, waiting on subagents"
     for name, key in keys.items():
         assert key["pick"] is False and key["terminal"] is None
-        assert key["choices"] is None or name in ("declare.new_name", "queue.on_switch_off")
+        assert key["choices"] is None or name in (
+            "declare.new_name", "queue.on_switch_off", "relaunch.stuck")
     assert keys["declare.new_name"]["label"] == "A name never launched"
     assert keys["declare.new_name"]["choices"] == [
         {"value": "note", "words": "give the mark, with a note"},
