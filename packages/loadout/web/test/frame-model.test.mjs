@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  actCommand, emptyGlobal, emptyLines, failedLine, fixLine, folderView, footLines, GLOBAL_PLACE, INSTALL_ALL_PLACE,
+  actCommand, emptyLines, failedLine, fixLine, folderView, footLines, GLOBAL_PLACE, INSTALL_ALL_PLACE,
   itemPlace, jobPlace, noteGroup, pageState, parseShownOnly, PLACED_PLACE, problemPlace, READING_AFTER_MS, shownOnly,
 } from "../src/frame-model.ts";
 import { itemsView } from "../src/items-model.ts";
@@ -63,13 +63,6 @@ test("the empty state names only the harnesses of the table, and the global file
                + "add, and loadout places it for Claude Code and Codex.");
   assert.deepEqual(empty.parts.filter((p) => p.code).map((p) => p.text),
                    ["skills/<name>/SKILL.md", "agents/<name>.md", "agents/<name>.toml"]);
-  const view = fullView({ items: [] });
-  assert.deepEqual(emptyGlobal({ ...view, global: { ...view.global, mode: "off", chosen: true } }),
-                   { mode: "Off", line: "loadout touches no global file" });
-  assert.deepEqual(emptyGlobal({ ...view, global: { ...view.global, mode: "managed", chosen: false } }),
-                   { mode: "Off", line: "loadout touches no global file" });
-  assert.deepEqual(emptyGlobal({ ...view, global: { ...view.global, mode: "if-absent", chosen: true } }),
-                   { mode: "Only where absent", line: null });
 });
 
 test("with the note set the page says its changes are off, and each act is its command", () => {

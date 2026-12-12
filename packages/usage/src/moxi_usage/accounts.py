@@ -413,6 +413,7 @@ def _source_root(name: str, home: str,
         "muse": ("muse", "sessions"),
         "grok": ("sessions",),
         "antigravity": (),
+        "pi": ("sessions",),
     }
     return normalize(base.joinpath(*suffixes[name]), root_env)
 

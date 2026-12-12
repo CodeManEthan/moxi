@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 from playwright.sync_api import expect
+from moxi_ui.testing.browser import tab
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(90, method="thread")]
 
@@ -275,10 +276,10 @@ def test_a_click_enter_or_space_on_a_marker_sends_one_event_from_the_rail_with_i
     ui_page.keyboard.press("Shift+Enter")
     assert len(_marks(ui_page)) == 5
     # Tab moves along the markers in order.
-    ui_page.keyboard.press("Shift+Tab")
+    tab(ui_page, back=True)
     assert _focused(ui_page) == "r-0"
-    ui_page.keyboard.press("Tab")
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
+    tab(ui_page)
     assert _focused(ui_page) == "r-2"
     # The rail opens nothing itself.
     for i in range(3):

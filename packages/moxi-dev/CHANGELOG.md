@@ -4,6 +4,73 @@
 
 - The contract check counts `source` among the core modules another module may import,
   and the names check reads its surface.
+- `moxi-dev timed schedule` puts the scheduled timed run on the `moxi services` registry,
+  off. Its Linux units are `moxidev-timed.timer` and `.service`, and with `--stamp`
+  `moxidev-timed-stamp.timer` and `.service`, outside Moxi's own unit namespace, so
+  services can adopt them. Before it writes anything it reads the rows `moxidev-timed`
+  and `moxidev-timed-stamp` (`moxi services show --json`); a row that is another unit
+  exits 2. After the reload it adopts each missing timer as a row that is off (`moxi
+  services add ... --timer --disable`, with the tick's `--at` or the stamp's `--every
+  5m`), so services' gate and alerts see each run. It no longer runs `systemctl --user
+  enable --now`: a person turns the run on with `moxi services enable moxidev-timed`. On
+  Windows the task keeps its name and is registered disabled unless its row reads on;
+  with no row it is added off. With no registry here the units stay unarmed (the task
+  disabled), and `schedule` prints the add lines and the line that turns the run on by
+  hand. An add that fails exits 2 with the units off. `unschedule` removes a row before
+  its unit, after confirming the unit belongs to this source.
+- The stamp's path unit on main's reflog is a timer every 5 minutes, so the stamp trails
+  main by up to 5 minutes; `--stamp` no longer needs main's reflog.
+- `schedule` replaces the units an earlier one wrote under the old names
+  (`moxi-dev-timed.timer`, `.service`, `moxi-dev-timed-stamp.path`, `.service`) once the
+  new ones and their rows are in place: it stops and disables them and deletes those that
+  carry a moxi-dev mark, whichever run directory it names. `unschedule` removes the old
+  names under its own mark too. A drop-in on the old service
+  (`moxi-dev-timed.service.d/`) is left: move it to `moxidev-timed.service.d/`.
+- A tick whose tree is not settled exits 0, not 3, so services doesn't read it as a failed
+  run; its tick file still records `not_settled`, and the service no longer sets
+  `SuccessExitStatus=3`. `TICK_VERSION` is 6: run `schedule` again on each machine.
+- The test of a scheduled thread-stack dump now waits for the main thread's frame before
+  reading the dump. It could read as soon as the first thread header appeared, while the
+  rest of the dump was still being written, and fail on a partial main-thread frame.
+- `ci.yml`'s `browser-other` job is named by its package, system and engine alone, so
+  a leg's added matrix values stay out of its name. Its ui WebKit leg runs two workers
+  and lists its slowest tests; `test_workflows.py` holds both.
+- Linux browser jobs restore an Ubuntu archive source when a hosted runner starts with
+  none, and share one bounded apt retry that stops immediately for a package the enabled
+  archive cannot locate while still retrying an index fetch that failed in passing.
+- The test kit knows Pi: the fence points `PI_CODING_AGENT_DIR` at `.pi/agent` under the
+  test's home, taken from the core's new Pi row, and the run-level clear removes every
+  `PI_` name, as it removes the other harnesses' prefixes.
+- The workflows' jobs that turn on line-ending conversion before their checkout first point
+  `GIT_CONFIG_GLOBAL` at a file in the job's temp folder, so the setting stays in the job
+  and never reaches a self-hosted runner user's own git config. A workflows test row
+  refuses a step that writes git's global config in a job without that step before it.
+- On macOS the test fence gives every directory by its real path (`/private/tmp/mx-...`,
+  not `/tmp/mx-...`), as it gives Windows' long spelling there. The products resolve the
+  paths they are given, so a test that built its expectation from the fence's spelling
+  failed against a right answer.
+- The test fence sets `PYTHON_KEYRING_BACKEND` to keyring's null backend on every system,
+  and clears a backend keyring already chose in the test's process, so no test and no
+  child it starts reaches the user's keychain. On macOS a write to the login Keychain
+  from a test's child waited for a password prompt no one saw, and the test hung.
+- `moxi-dev check` gains a static step, `reads`, run in every check after the shown-time
+  step and owed as a part by the pre-check. It fails a package whose code or tests name
+  another workspace member outside the package's declared set: a dynamic import, a
+  module-level `pytest_plugins`, a `moxi.modules` load, a child's `import` line, another
+  member's folder pulled by a path, or a `touches` glob. Each read is printed with its
+  file, line and mark and the fix, the declaration in the package's
+  `[dependency-groups] dev`. A name the step can't read is printed `unread` and fails
+  nothing. The summary line gains `reads pass|fail|not run` after `times`.
+- A scoped `moxi-dev check` whose changed paths hold a web input (a package's `web/`
+  files, `tools/web/`, the root's npm lock) or a built file (under a package's
+  `src/moxi_<name>/web/`) fails when it can't compare the built web files with their
+  sources (no `node` or `npm` on PATH, or no `node_modules` at the root): its summary
+  reads `web fail` and its line names why, the fix and that the change touched web
+  inputs or built files. A scoped check with neither changed, `--full` and `--package`
+  still print the line and read `web skipped`.
+- `moxi-dev check` counts `.github/workflows/check.yml`, the check of a branch's tip
+  pushed to a `ci/` branch, among the workflows its own tests read: a change to it picks
+  `moxi-dev`, as one to `ci.yml` or `queue.yml` does.
 - A check or `moxi-dev cap` run killed for memory names the cap that ended it from
   evidence read for that run alone: the kernel's `oom-kill:` record whose killed task was
   in its scope (its own MemoryMax, a group's cap such as `moxi-tests.slice`'s

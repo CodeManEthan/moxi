@@ -594,7 +594,6 @@ def _has_other_value(harness: str, name: str) -> bool:
 
 EVERY_ROW = [(harness, name, layer)
              for harness in catalog.HARNESSES
-             if catalog.load(harness).launched_by != "person"
              for name in catalog.offered(harness, _every_module_but_projects)
              if name not in ("harness", "project")
              if name != catalog.EXTRA or catalog.passes_on(harness)
@@ -970,7 +969,7 @@ def test_a_launch_writes_its_request_file_and_spawns_its_job_detached(work, harn
     data = json.loads(path.read_text())
     assert data["act"] == "launch" and data["request_id"] == rid
     assert data["typed"]["model"] == "opus" and data["typed"]["cwd"] == str(work)
-    assert data["left_out"] == []
+    assert data["left_out"] == [] and "via" not in data
     # A second use of the ticket is a 409, and spawns nothing.
     status, answer = post("/api/launch", {**headless(work, model="opus"),
                                           "ticket": said["ticket"]})

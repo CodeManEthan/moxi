@@ -333,10 +333,11 @@ def _not_loopback_listener(sock: socket.socket) -> str | None:
     """Why `sock` isn't a TCP socket listening on 127.0.0.1, or None when it is."""
     if sock.family != socket.AF_INET or sock.type != socket.SOCK_STREAM:
         return "isn't an IPv4 TCP socket"
+    from moxi.units import is_listener
+
     try:
         host = sock.getsockname()[0]
-        listening = (sock.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)
-                     if hasattr(socket, "SO_ACCEPTCONN") else 1)
+        listening = is_listener(sock)
     except OSError as exc:
         return f"can't be read: {exc}"
     if host != ADDRESS:

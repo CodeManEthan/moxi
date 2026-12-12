@@ -154,7 +154,7 @@ def test_the_announcement_offers_the_page_and_imports_none_of_it():
     from moxi_services import module
 
     assert module.PAGE == "moxi_services.page:PAGE"
-    assert sorted(module.OPTIONAL) == ["projects", "slots", "ui"]
+    assert sorted(module.OPTIONAL) == ["comms", "projects", "slots", "ui"]
     assert not hasattr(module, "BUDGETS")
     probe = ("import sys, moxi_services.module, moxi_services.cli, moxi_services.doctor, "
              "moxi_services.projects_link\n"

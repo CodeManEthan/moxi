@@ -2,18 +2,22 @@
 pages under it, shown wider than a phone and hidden at a phone's width until opened (where
 Escape, a click or a focus outside closes it again), the person's hide kept across a
 reload, panels, the contract check, a cookie with no key, the page policy, and the layout
-at 900 and 360 px.
+at 900 and 360 px, and a refusal of a key another sign-in has replaced since, which leaves
+the browser signed in.
 
 Each test opens a fresh context on the module's one test shell, which serves `ui` and the
 `fixture` module (tests/conftest.py)."""
 
 from __future__ import annotations
 
+import contextlib
 import re
 
 import pytest
 from moxi import modules
-from moxi_ui.testing.browser import press, settled
+from moxi_ui.testing import LANDING_PATH
+from moxi_ui.testing.browser import press, settled, tab
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import expect
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(60, method="thread")]
@@ -312,12 +316,12 @@ def test_the_band_under_the_top_line_stays_on_escape_a_click_and_a_focus_outside
     band.locator("a").first.focus()
     ui_page.keyboard.press("Escape")
     panel.click(position={"x": 5, "y": 300})
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     expect(band).to_be_visible()
     expect(button).to_have_attribute("aria-expanded", "true")
     # Tab is the browser's own: from Settings on to the band's first name.
     ui_page.locator("#moxi-settings").focus()
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     expect(band.locator("a").first).to_be_focused()
 
 
@@ -347,27 +351,27 @@ def test_at_a_phones_width_tab_walks_the_opened_band_in_the_order_it_is_seen(ui_
     ui_page.keyboard.press("Enter")
     expect(band).to_be_visible()
     # From the button to the band's first name, and from its last to Settings.
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     expect(names.first).to_be_focused()
     names.last.focus()
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     expect(settings).to_be_focused()
     expect(band).to_be_visible()
     # Shift+Tab walks back the same way.
-    ui_page.keyboard.press("Shift+Tab")
+    tab(ui_page, back=True)
     expect(names.last).to_be_focused()
     names.first.focus()
-    ui_page.keyboard.press("Shift+Tab")
+    tab(ui_page, back=True)
     expect(button).to_be_focused()
     expect(band).to_be_visible()
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     expect(names.first).to_be_focused()
     settings.focus()
-    ui_page.keyboard.press("Shift+Tab")
+    tab(ui_page, back=True)
     expect(names.last).to_be_focused()
     # From Settings the band closes and Tab goes on into the page, past the hidden names.
     settings.focus()
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     expect(band).to_be_hidden()
     expect(button).to_have_attribute("aria-expanded", "false")
     # The install choices' line is the next stop on the way in. It shows here: modules
@@ -375,13 +379,13 @@ def test_at_a_phones_width_tab_walks_the_opened_band_in_the_order_it_is_seen(ui_
     review = ui_page.locator("#moxi-review a")
     expect(review).to_have_text(re.compile(r"^\d+ install choices? to review$"))
     expect(review).to_be_focused()
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     assert ui_page.evaluate(_IN_PANEL)
     # With the band closed, Tab and Shift+Tab are the browser's own.
     button.focus()
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     expect(settings).to_be_focused()
-    ui_page.keyboard.press("Shift+Tab")
+    tab(ui_page, back=True)
     expect(button).to_be_focused()
     expect(band).to_be_hidden()
 
@@ -394,7 +398,7 @@ def test_at_a_phones_width_the_opened_band_closes_on_escape_a_click_outside_and_
     button.focus()
     ui_page.keyboard.press("Enter")
     expect(band).to_be_visible()
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     expect(band.locator("a").first).to_be_focused()
     ui_page.keyboard.press("Escape")
     expect(band).to_be_hidden()
@@ -426,7 +430,7 @@ def test_at_a_phones_width_the_opened_band_closes_on_escape_a_click_outside_and_
     panel.focus()
     expect(panel).to_be_focused()
     expect(band).to_be_visible()
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     expect(band).to_be_hidden()
     assert ui_page.evaluate(_IN_PANEL)
     # A person's press on the page closes it as the press moves the focus, before any click.
@@ -558,6 +562,71 @@ def test_a_shell_refusal_of_the_key_shows_the_signed_out_notice(ui_page):
       return await client.api("ui", "api/modules");
     }""")
     assert answer["status"] == 403
+    expect(ui_page.locator("#moxi-notice")).to_be_visible()
+
+
+_BAD_KEY = "A" * 43
+_SUBSCRIBE_SERVERS = """async () => {
+  (await import("/m/ui/client.js")).subscribe("ui", "servers", () => {});
+}"""
+
+
+def _push(request, key: str) -> bool:
+    return "/m/ui/api/push?" in request.url and request.headers.get("x-moxi-key") == key
+
+
+def test_a_refusal_of_a_key_replaced_since_it_was_sent_leaves_the_browser_signed_in(ui_page):
+    held = []
+    ui_page.route("**/m/ui/api/modules", lambda route: held.append(route))
+    with ui_page.expect_request("**/m/ui/api/modules"):
+        good = ui_page.evaluate("""async (bad) => {
+          const good = localStorage.getItem("moxi-ui-key");
+          localStorage.setItem("moxi-ui-key", bad);
+          window.moxiAnswer = (await import("/m/ui/client.js")).api("ui", "api/modules");
+          return good;
+        }""", _BAD_KEY)
+    # A sign-in stores the good key while the read sent with the bad one is out.
+    ui_page.evaluate("(key) => localStorage.setItem('moxi-ui-key', key)", good)
+    assert len(held) == 1
+    held[0].fallback()
+    assert ui_page.evaluate("async () => await window.moxiAnswer") == {"status": 403, "data": None}
+    expect(ui_page.locator("#moxi-notice")).to_be_hidden()
+
+
+def test_a_push_stream_sent_with_a_key_replaced_since_is_closed_and_the_browser_stays_signed_in(
+        ui_shell, ui_page):
+    held = []
+    ui_page.route(lambda url: "/m/ui/api/push?" in url,
+                  lambda route: held.append(route) if _push(route.request, _BAD_KEY) else route.fallback())
+    good = ui_page.evaluate("""(bad) => {
+      const good = localStorage.getItem("moxi-ui-key");
+      localStorage.setItem("moxi-ui-key", bad);
+      return good;
+    }""", _BAD_KEY)
+    # A topic no tab asked for: the leader opens its stream again, with the bad key.
+    with ui_page.expect_request(lambda request: _push(request, _BAD_KEY)):
+        ui_page.evaluate(_SUBSCRIBE_SERVERS)
+    # Another tab, asking for no topic the stream doesn't carry, stores the good key while
+    # that stream is out: the leader closes it and opens one with the good key.
+    other = ui_page.context.new_page()
+    other.goto(ui_shell.url + LANDING_PATH)
+    with ui_page.expect_event("requestfailed", lambda request: _push(request, _BAD_KEY)), \
+            ui_page.expect_request(lambda request: _push(request, good)):
+        other.evaluate("(key) => localStorage.setItem('moxi-ui-key', key)", good)
+    expect(ui_page.locator("#moxi-notice")).to_be_hidden()
+    # The closed stream's request goes on to the shell, which refuses the bad key; nothing
+    # on the page reads that answer. A request the page has aborted can't be continued.
+    assert held
+    for route in held:
+        with contextlib.suppress(PlaywrightError):
+            route.fallback()
+    expect(ui_page.locator("#moxi-notice")).to_be_hidden()
+
+
+def test_a_push_refusal_of_the_key_stored_now_shows_the_signed_out_notice(ui_page):
+    ui_page.evaluate("(bad) => localStorage.setItem('moxi-ui-key', bad)", _BAD_KEY)
+    with ui_page.expect_response(lambda answer: _push(answer.request, _BAD_KEY) and answer.status == 403):
+        ui_page.evaluate(_SUBSCRIBE_SERVERS)
     expect(ui_page.locator("#moxi-notice")).to_be_visible()
 
 

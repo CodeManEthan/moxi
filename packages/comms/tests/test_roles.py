@@ -91,6 +91,25 @@ def test_a_listed_roles_keys_round_trip_0600_and_a_second_leaves_the_first(liste
     assert store.secret_ids(owner) == ["calendar/client-id", "calendar/refresh-token"]
 
 
+def test_a_listed_roles_keys_round_trip_private_and_a_second_leaves_the_first(listed,
+                                                                             profile):
+    """The twin of the 0600 test, on every system: the core's `is_private` (the owner
+    and, on Windows, an access list of this user alone)."""
+    from moxi import files
+
+    owner = tokens.owner_for_role("calendar")
+    store = tokens.TokenStore(root=profile)
+    path = store.write_secret(owner, "calendar/refresh-token", "refresh-1")
+    assert store.read_secret(owner, "calendar/refresh-token") == "refresh-1"
+    assert files.is_private(path) and files.is_private(path.parent)
+
+    store.write_secret(owner, "calendar/client-id", "client-1")
+    assert files.is_private(path)
+    assert store.read_secret(owner, "calendar/refresh-token") == "refresh-1"
+    assert store.read_secret(owner, "calendar/client-id") == "client-1"
+    assert store.secret_ids(owner) == ["calendar/client-id", "calendar/refresh-token"]
+
+
 def test_the_chain_resolves_a_listed_roles_credential(listed, profile):
     """How a module reads its credential: the env step under its key, else the store
     keyed by the role's owner."""

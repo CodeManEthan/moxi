@@ -130,6 +130,8 @@ OPEN_WAIT_S = 10.0
 #: `command`) to answer before it closes the server. They answer at once then, since
 #: every delivery and command has settled.
 ANSWER_WAIT_S = 1.0
+#: How often a `hold_wait` looks whether its holds were released while it waits.
+HOLD_STEP_S = 0.2
 
 #: A delivery's states: held behind a turn or the load gate; handed to `submit` and not
 #: yet tied; a steer handed to `append` and not yet confirmed; a fork handed to `fork`
@@ -377,6 +379,9 @@ class Endpoint:
                                              send=self._floors_changed)
         self._after_tool = turns_listeners.AfterTool(rows, self.after_tool_wait_s,
                                                      after=self.floors.after_call)
+        #: The tools some after-tool row names (its `tools` option), sorted: the harness
+        #: forwards the input and result of these calls alone.
+        self.after_tool_io = self._after_tool.io_tools
         self.nonce = secrets.token_hex(6)
         self.version = package_version()
         self.started_at = time.time()
@@ -429,6 +434,9 @@ class Endpoint:
         #: The invocations of the children this session fired, one end each.
         #: The prompts' open holds, by invocation id (`_hold`).
         self._holds: dict[str, _Hold] = {}
+        #: The holds a `prompt` asked with `hold_later` registered and left open, by the
+        #: hold's id, until `hold_wait` ends them or `hold_release` lets them go.
+        self._later: dict[str, LaterHold] = {}
         #: Each registered invocation's `Fired`, by id: how its report is delivered.
         self._fired_meta: dict[str, Fired] = {}
         #: Late reports kept for the session's next prompt, in arrival order.
@@ -614,7 +622,7 @@ class Endpoint:
             self._gone = reason
             for c in self._commands.values():
                 if c.result is None:
-                    c.result = Failed(reason)
+                    self._settle_command(c, Failed(reason))
             self._command_inflight = None
             self._queue.clear()
             self._inflight = None
@@ -666,7 +674,9 @@ class Endpoint:
 
     def session(self) -> dict[str, Any]:
         """The `session` method's answer. `pid` is the harness process, the root of the
-        session's tree; `endpoint_pid` is this process, which serves the endpoint."""
+        session's tree; `endpoint_pid` is this process, which serves the endpoint.
+        `after_tool_dropped`, once there is one, counts per after-tool row the calls of a
+        tool it names whose input and result would not fit a message."""
         with self._lock:
             answer = {
                 "harness": self.harness.name,
@@ -683,7 +693,10 @@ class Endpoint:
             trouble = getattr(self.harness, "trouble", None)
             if trouble:
                 answer["trouble"] = trouble
-            return answer
+        dropped = self._after_tool.dropped()
+        if dropped:
+            answer["after_tool_dropped"] = dropped
+        return answer
 
     def _write_hello(self) -> None:
         hello = {"address": self.address, "protocol": protocol.VERSION, **self.session()}
@@ -749,7 +762,10 @@ class Endpoint:
 
         A Claude Code fork's start (`listeners.is_claude_fork`) asks no start entry; its
         context is one note (`fork_note`), which carries the duty line's text, and a
-        candidate report is then answered with a one-word close."""
+        candidate report is then answered with a one-word close.
+
+        The `ready` event carries the adapter's `record_path` as it stands when the event
+        is asked (None for an adapter that has none)."""
         with self._lock:
             if self._gone is not None:
                 return None
@@ -758,7 +774,8 @@ class Endpoint:
             if announce:
                 self._emit(Ready(source, self.ledger.session_id, time.time()))
                 self._command_ready(source)
-            event = self._event("ready", source=source)
+            event = self._event("ready", source=source,
+                                record_path=getattr(self.harness, "record_path", None))
         # The floors are read beside the listeners' asks, and any change is handed over
         # before this returns, so it reaches the harness before the ready's context.
         refresh = None
@@ -791,9 +808,20 @@ class Endpoint:
         return context
 
     def prompt(self, text: str | None = None, origin: str | None = None, *,
-               delivery_id: str | None = None, opens: bool | None = None) -> str | None:
+               delivery_id: str | None = None, opens: bool | None = None,
+               api: str | None = None, hold_later: bool = False):
         """A prompt entered (UserPromptSubmit), with its text and its origin's kind where
-        the harness gives them. Returns the listeners' added context.
+        the harness gives them. Returns the listeners' added context, with each hold a
+        fired child opened ended and its lines in it.
+
+        With `hold_later` it returns a pair, the context and a `LaterHold` or None: the
+        fired children are registered with their holds open, nothing waits, and the
+        holds stay open by the `LaterHold`'s id until `hold_wait` ends them or
+        `hold_release` lets them go (a hold never asked for is let go at the session's
+        prompt bound counted from this answer). A context that opens a hold always holds
+        text: when no listener added any, one line naming the held children.
+        `api` is the request API of the session's model where the harness names it,
+        carried on the event.
 
         The event's `own` is true when the origin is on `prompt.own_origins`, read now.
         `delivery_id` is the delivery the adapter handed in as this prompt, whose `by` and
@@ -805,7 +833,7 @@ class Endpoint:
         when it joins one already running; the adapter says where it knows, else it is
         true when no main-loop turn is open now."""
         if self._gone is not None:
-            return None
+            return (None, None) if hold_later else None
         with self._lock:
             d = self._deliveries.get(delivery_id) if delivery_id is not None else None
             if opens is None:
@@ -818,7 +846,7 @@ class Endpoint:
         recent = self._recent_turns()
         event = self._event("prompt", text=text, origin=origin, own=self._own(origin),
                             delivery_by=by, delivery_senders=senders, opens=opens,
-                            recent_turns=recent)
+                            recent_turns=recent, api=api)
         started = time.monotonic()
         context, fired = turns_listeners.ask_prompt(self.registry, event,
                                                     self.prompt_wait_s,
@@ -827,6 +855,12 @@ class Endpoint:
             late, self._late_reports = self._late_reports, []
             duty, self._note_at_prompt = self._note_at_prompt, None
         parts = [t for t in (duty, context, *late) if t]
+        if hold_later:
+            holding, fired_at = self._hold_register(fired) if fired else ([], 0.0)
+            later = self._keep_later(holding, fired_at) if holding else None
+            if later is not None and not parts:
+                parts = [later.line()]
+            return turns_listeners.JOIN.join(parts) or None, later
         if not fired:
             return turns_listeners.JOIN.join(parts) or None
         lines = self._hold(fired, started)
@@ -857,8 +891,15 @@ class Endpoint:
         """Register each fired child's invocation, keep the prompt until each hold has
         ended, and return what each hold attaches: an accepted report under
         `Report from NAME:`, or at most one line naming how its invocation ended. Every
-        wait runs inside the session's prompt bound, which began at `started`."""
-        bound = started + self.prompt_wait_s
+        wait runs inside the session's prompt bound, which began at `started`. The two
+        halves, `_hold_register` and `_hold_wait`, run one after the other here."""
+        holding, fired_at = self._hold_register(fired)
+        return self._hold_wait(holding, fired_at, started)
+
+    def _hold_register(self, fired: list[Fired]) -> tuple[list[Fired], float]:
+        """The first half of a hold: register each fired child's invocation and open the
+        hold of each that asked for one. Returns the holding children and the moment they
+        were registered, which their caps count from."""
         fired_at = time.monotonic()
         holding: list[Fired] = []
         for f in fired:
@@ -879,30 +920,27 @@ class Endpoint:
                 with self._lock:
                     self._holds[f.invocation] = _Hold(f.child)
                 holding.append(f)
+        return holding, fired_at
+
+    def _hold_wait(self, holding: list[Fired], fired_at: float, started: float, *,
+                   released: threading.Event | None = None) -> list[str]:
+        """The second half of a hold: wait on each open hold, each cap counted from
+        `fired_at` and every wait inside the session's prompt bound, which began at
+        `started`, and return the lines the holds attach. Once `released` is set the
+        holds still open close with no line and no end of their invocations, so a later
+        report goes by its `late_report`."""
+        bound = started + self.prompt_wait_s
         lines = []
         for f in holding:
-            if f.hold == "until-report":
-                cap_at = fired_at + max(0.0, f.wait_s)
-                if cap_at > bound - self.flight_s:
-                    cap_at = bound - self.flight_s
-                    log.info("hold %s: its cap of %g s is cut to the session's prompt bound",
-                             f.invocation, f.wait_s)
-                state = self.invocations.wait(f.invocation, max(0.0, cap_at -
-                                                                time.monotonic()))
-                if state["state"] not in (turns_invocations.ENDED,
-                                          turns_invocations.UNKNOWN):
-                    taken = self.invocations.ended(
-                        f.invocation, "capped", f"no report within {f.wait_s:g} s",
-                        by="hold")
-                    if not taken["taken"]:      # in flight: its report decides the end
-                        self.invocations.wait(f.invocation,
-                                              max(0.0, bound - time.monotonic()))
-            else:
-                until = min(fired_at + max(0.0, f.wait_s), bound)
-                self.invocations.wait(f.invocation, max(0.0, until - time.monotonic()))
+            if released is None or not released.is_set():
+                self._wait_hold(f, fired_at, bound, released)
             with self._lock:
                 hold = self._holds.pop(f.invocation, None) or _Hold(f.child)
                 hold.open = False
+            if released is not None and released.is_set() and hold.text is None:
+                log.info("hold.released session=%s invocation=%s child=%s",
+                         self.ledger.session_id, f.invocation, f.child)
+                continue
             inv = self.invocations.get(f.invocation)
             line = _hold_line(f, inv, hold)
             log.info("hold.ended session=%s invocation=%s child=%s how=%s",
@@ -911,6 +949,100 @@ class Endpoint:
             if line:
                 lines.append(line)
         return lines
+
+    def _wait_hold(self, f: Fired, fired_at: float, bound: float,
+                   released: threading.Event | None) -> None:
+        """Wait on one open hold until its invocation ends, its cap or the bound passes,
+        or `released` is set. An `until-report` hold whose cap passed ends its invocation
+        `capped`, unless the hold was released meanwhile."""
+        if f.hold == "until-report":
+            cap_at = fired_at + max(0.0, f.wait_s)
+            if cap_at > bound - self.flight_s:
+                cap_at = bound - self.flight_s
+                log.info("hold %s: its cap of %g s is cut to the session's prompt bound",
+                         f.invocation, f.wait_s)
+            state = self._wait_invocation(f.invocation, cap_at - time.monotonic(), released)
+            if released is not None and released.is_set():
+                return
+            if state["state"] not in (turns_invocations.ENDED, turns_invocations.UNKNOWN):
+                taken = self.invocations.ended(
+                    f.invocation, "capped", f"no report within {f.wait_s:g} s", by="hold")
+                if not taken["taken"]:      # in flight: its report decides the end
+                    self._wait_invocation(f.invocation, bound - time.monotonic(), released)
+        else:
+            until = min(fired_at + max(0.0, f.wait_s), bound)
+            self._wait_invocation(f.invocation, until - time.monotonic(), released)
+
+    def _wait_invocation(self, invocation: str, timeout: float,
+                         released: threading.Event | None) -> dict:
+        """`invocations.wait` for at most `timeout` seconds, in short steps when
+        `released` may cut it short."""
+        if released is None:
+            return self.invocations.wait(invocation, max(0.0, timeout))
+        end_at = time.monotonic() + max(0.0, timeout)
+        while True:
+            left = end_at - time.monotonic()
+            state = self.invocations.wait(invocation, max(0.0, min(left, HOLD_STEP_S)))
+            if state["state"] in (turns_invocations.ENDED, turns_invocations.UNKNOWN) \
+                    or released.is_set() or left <= HOLD_STEP_S:
+                return state
+
+    def _keep_later(self, holding: list[Fired], fired_at: float) -> LaterHold:
+        """Keep the open holds of a `hold_later` prompt by a new id, and let them go at
+        the session's prompt bound from now when no `hold_wait` asks for them."""
+        later = LaterHold(secrets.token_hex(8), tuple(f.child for f in holding),
+                          max(max(0.0, f.wait_s) for f in holding), holding, fired_at)
+        timer = threading.Timer(self.prompt_wait_s, self.hold_release,
+                                args=(later.id, "never-asked"))
+        timer.daemon = True
+        later.timer = timer
+        with self._lock:
+            self._later[later.id] = later
+        timer.start()
+        return later
+
+    def hold_wait(self, hold_id: str) -> list[str]:
+        """Wait on the holds a `hold_later` prompt left open under `hold_id`, inside the
+        session's prompt bound counted from now, and return the lines they attach (an
+        accepted report under `Report from NAME:`, or a line naming how an invocation
+        ended). An id no open hold has (released, waited on already, or never made)
+        returns no line."""
+        with self._lock:
+            later = self._later.get(hold_id)
+            if later is None or later.asked:
+                return []
+            later.asked = True
+        if later.timer is not None:
+            later.timer.cancel()
+        try:
+            return self._hold_wait(later.holding, later.fired_at, time.monotonic(),
+                                   released=later.released)
+        finally:
+            with self._lock:
+                self._later.pop(hold_id, None)
+
+    def hold_release(self, hold_id: str, reason: str) -> bool:
+        """Let go of the holds open under `hold_id` without waiting: each closes with no
+        line and no end of its invocation, so a later report goes by its `late_report`.
+        A `hold_wait` running on them returns at once. Returns False when no hold is open
+        under the id."""
+        with self._lock:
+            later = self._later.get(hold_id)
+            if later is None or later.released.is_set():
+                return False
+            later.released.set()
+            asked = later.asked
+            if not asked:
+                self._later.pop(hold_id, None)
+                for f in later.holding:
+                    hold = self._holds.pop(f.invocation, None)
+                    if hold is not None:
+                        hold.open = False
+        if later.timer is not None:
+            later.timer.cancel()
+        log.info("hold.release session=%s hold=%s children=%s reason=%s",
+                 self.ledger.session_id, hold_id, ",".join(later.children), reason)
+        return True
 
     def register_child(self, invocation: str, child: str, *, hold: str = "none",
                        wait_s: float = 0.0, launch_s: float | None = None,
@@ -1002,20 +1134,30 @@ class Endpoint:
     def after_tool(self, tool: str, *, tool_use_id: str | None = None,
                    agent_id: str | None = None, is_error: bool | None = None,
                    point: str = "after", rows: list[str] | None = None,
-                   record_path: str | None = None) -> str | None:
+                   record_path: str | None = None, tool_input: dict | None = None,
+                   tool_response: Any = None, tool_io_dropped: bool = False) -> str | None:
         """A tool call ran (`point` `after`), or is about to where the harness has no
         after-tool point (`pre`). Asks the after-tool rows `rows` names (every one when
         None), bounded together by `after_tool.wait_ms`; returns their texts joined, which
         the model reads after the tool. Floors are the harness's to apply: this asks
         what it is given. `record_path` is the file the call's agent writes its records
-        to, when the harness knows it per call; else the harness's `record_path`."""
+        to, when the harness knows it per call; else the harness's `record_path`.
+        `tool_input` and `tool_response` are the call's input and the tool's result, for
+        a tool in `after_tool_io`, or `tool_io_dropped` when they would not fit a
+        message; they reach only the rows naming the tool."""
         if self._gone is not None or not self._after_tool.rows:
             return None
         if record_path is None:
             record_path = getattr(self.harness, "record_path", None)
+        named = tool in self.after_tool_io
         event = self._event(turns_listeners.AFTER_TOOL, agent_id=agent_id or None,
                             tool=tool, tool_use_id=tool_use_id, is_error=is_error,
-                            point=point, record_path=record_path)
+                            point=point, record_path=record_path,
+                            tool_input=tool_input if named and not tool_io_dropped
+                            and isinstance(tool_input, dict) else None,
+                            tool_response=tool_response if named and not tool_io_dropped
+                            else None,
+                            tool_io_dropped=True if named and tool_io_dropped else None)
         return self._after_tool.ask(event, rows)
 
     def load(self) -> None:
@@ -2431,6 +2573,11 @@ class Endpoint:
         if self._command_inflight == c.request.id:
             self._command_inflight = None
         self._cond.notify_all()
+        try:
+            self.harness.on_command_settled(c.request, result)
+        except Exception:  # noqa: BLE001 - the command has settled either way
+            log.exception("the adapter failed at the settle of /%s (%s)", c.request.name,
+                          c.request.id)
 
     def _command_ready(self, source: str | None) -> None:
         """Under the lock: a Ready was raised. A compaction handed to the adapter took
@@ -2639,6 +2786,31 @@ class _Hold:
     open: bool = True
 
 
+@dataclass
+class LaterHold:
+    """The holds one `hold_later` prompt left open: `id`, what `hold_wait` and
+    `hold_release` name them by; `children`, the held children's names; and `cap_s`, the
+    longest of their caps, in seconds."""
+
+    id: str
+    children: tuple[str, ...]
+    cap_s: float
+    holding: list[Fired] = field(repr=False, default_factory=list)
+    fired_at: float = 0.0
+    asked: bool = False
+    released: threading.Event = field(repr=False, default_factory=threading.Event)
+    timer: threading.Timer | None = field(repr=False, default=None)
+
+    def line(self) -> str:
+        """The context line of an answer that opens these holds and has no other text."""
+        names = ", ".join(self.children)
+        return f"[turns: waiting for a report from {names}, up to {self.cap_s:g} s]"
+
+    def to_leg(self) -> dict[str, Any]:
+        """The hold as the leg names it to a runner: its id, children and cap."""
+        return {"id": self.id, "children": list(self.children), "cap_s": self.cap_s}
+
+
 def _hold_line(f: Fired, inv, hold: _Hold) -> str | None:
     """What a hold attaches to its prompt as it ends."""
     if inv is None or inv.end is None:
@@ -2680,5 +2852,5 @@ def _moved(reading: Reading, version_seen: int | None) -> str | None:
 
 
 __all__ = ["COMMAND_RATE_S", "COMMAND_WAIT_S", "SETTLED_KEPT", "PENDING_TTL_S",
-           "SHELL_REPORT_MARGIN_S", "Endpoint",
-           "Handed", "fork_note", "package_version"]
+           "SHELL_REPORT_MARGIN_S", "HOLD_STEP_S", "Endpoint",
+           "Handed", "LaterHold", "fork_note", "package_version"]

@@ -16,27 +16,37 @@ pass on (`passthrough`) and the environment names taken out of the child's
    for the harness (`catalog.Row.unoffered`), so the resolver has left them out.
 3. **First turn.** `common.first_turn`, its header line first, so the text never reads as
    a flag. A mode with `prompt = "argv"` takes it as the first word after `args`; one
-   with `prompt = "file"` takes it in a run file, `<runs>/<request id>.brief.md`, whose
-   path follows the mode's `prompt_flag`. A mode with no `prompt` takes none: a launch
-   with a brief, a handoff or a relaunch's text is refused (`no-first-turn`). A headless
-   launch with no first turn is refused (`NoBrief`).
-4. **Rows.** The harness's rows in file order, through the modes rule (`catalog.fit`),
+   with `prompt = "flag"` takes it as the word after `prompt_flag`; one with
+   `prompt = "file"` takes it in a run file, `<runs>/<request id>.brief.md`, whose path
+   follows `prompt_flag`. A mode with no `prompt` takes none: a launch with a brief, a
+   handoff or a relaunch's text is refused (`no-first-turn`). A headless launch with no
+   first turn is refused (`NoBrief`).
+4. **Folder trust.** A slot launch whose catalog has `[catalog.trust]` passes one inline
+   settings object. Its trusted-folders list keeps the user's entries, then the launch
+   directory and its distinct canonical path. For a linked worktree tied together by
+   git's files, the object also keeps the row's and saved file's permission rules and
+   adds the catalog's read rules. Quiet values are added unless the row set them. The
+   flag and object follow the first turn and precede every row; the user's settings row
+   is not also passed.
+5. **Rows.** The harness's rows in file order, through the modes rule (`catalog.fit`),
    then the flags passed on, which `catalog.refuse_passthrough` checks first. A `config`
    row's items (Muse's `-c key=value`) are checked as a passed-on override is: a held key
    (`catalog.HELD_KEYS`) or one that sets what a posture row sets (`catalog.POSTURE_KEYS`)
    is refused.
-5. **Compaction.** With the launcher's `compaction.enabled` off, a mode that has a
+6. **Compaction.** With the launcher's `compaction.enabled` off, a mode that has a
    per-run control (`compaction_off` in its table) adds its words after the rows and
    its names to the environment, and the launch counts as controlled; a `config` item,
    a passed-on override or the dedicated flag for a key the control sets is refused
    (`CompactionKey`), since the harness would refuse the run for the clash. A mode with
    no control launches as before, and `compose()` adds its warning.
-6. **Environment.** The request stamp and the option rows' stamps (`common.stamps`, with
+7. **Environment.** The request stamp and the option rows' stamps (`common.stamps`, with
    no turns), then the control's names. `Composition.unset_env` holds the file's
    `env_remove`, which `common.child_env` drops after the scrub.
-7. **Sizes.** `common.check_sizes`, as every composer.
+8. **Sizes.** `common.check_sizes`, as every composer.
 
     <command> [args] ["<first turn>"] [rows] [control] [extra flags]          prompt = argv
+    <command> [args] [<prompt_flag> "<first turn>"] [rows] [control] [extra flags]
+                                                                             prompt = flag
     <command> [args] [<prompt_flag> <runs>/<id>.brief.md] [rows] [control] [extra flags]
                                                                              prompt = file
 
@@ -47,6 +57,7 @@ refused (`catalog.PlainHarness`).
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
@@ -194,6 +205,59 @@ def launch_values(harness: str, values: Mapping[str, object]) -> dict[str, objec
     return {name: value for name, value in full.items() if name not in outside}
 
 
+def _permissions(value: object, *, whose: str, row: str) -> dict[str, object]:
+    """A permissions object whose three rule lists are lists of strings."""
+    from ..folder_trust import TrustUnsettled
+
+    if not isinstance(value, Mapping):
+        raise TrustUnsettled(
+            row, f"{whose} permissions is not a JSON object, so the launcher can't keep "
+            "its rules while adding this worktree's git reads",
+            "fix the value, or launch agy in a terminal")
+    permissions = dict(value)
+    for key in ("allow", "deny", "ask"):
+        rules = permissions.get(key, [])
+        if not isinstance(rules, list) or not all(isinstance(rule, str) for rule in rules):
+            raise TrustUnsettled(
+                row, f"{whose} permissions.{key} is not a list of strings, so the "
+                "launcher can't keep its rules while adding this worktree's git reads",
+                "fix the value, or launch agy in a terminal")
+    return permissions
+
+
+def _git_permissions(cat: catalog.Catalog, ctx: Context, trust_row: str) -> dict[str, object]:
+    """The person's row and saved permission rules followed by linked-worktree reads."""
+    assert cat.trust is not None and cat.trust.git is not None
+    key = cat.trust.git.key
+    row_value = ctx.user_settings or {}
+    saved_value = ctx.saved_settings
+    row_permissions = _permissions(row_value.get(key, {}), whose="your settings row's",
+                                   row=trust_row)
+    saved_permissions = _permissions(saved_value.get(key, {}),
+                                     whose="agy's saved settings file's", row="trust")
+    merged = dict(saved_permissions)
+    merged.update(row_permissions)
+    for list_key in ("allow", "deny", "ask"):
+        combined = list(row_permissions.get(list_key, []))
+        for rule in saved_permissions.get(list_key, []):
+            if rule not in combined:
+                combined.append(rule)
+        if combined or list_key in row_permissions or list_key in saved_permissions:
+            merged[list_key] = combined
+
+    assert ctx.git_dirs is not None
+    reads = list(merged.get("allow", []))
+    for template in cat.trust.git.allow:
+        forms = (ctx.git_dirs.dotgit if "{dotgit}" in template
+                 else ctx.git_dirs.common)
+        for form in forms:
+            rule = template.format(dotgit=form, common=form)
+            if rule not in reads:
+                reads.append(rule)
+    merged["allow"] = reads
+    return merged
+
+
 def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     """Compose one launch of a plain harness. Pure: reads only `values`, `ctx` and the
     harness's catalog."""
@@ -239,9 +303,37 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     control = None if ctx.compaction_enabled else mode.compaction_off
     if control is not None:
         refuse_compaction_keys(harness, cat, control, config, extra)
+    trust_row = None
+    if cat.trust is not None:
+        trust_row = next((row.name for row in cat
+                          if (spelling := row.modes.get(mode.name)) is not None
+                          and spelling.flag == cat.trust.flag), None)
+    trust_words: list[str] = []
+    if ctx.plain_trust is not None:
+        assert cat.trust is not None and trust_row is not None
+        user_settings = dict(ctx.user_settings or {})
+        own = user_settings.get(cat.trust.key, [])
+        if not isinstance(own, list):
+            from ..folder_trust import TrustUnsettled
+            raise TrustUnsettled(
+                trust_row, f"your {trust_row} value's {cat.trust.key} is not a list, so "
+                "the launcher can't add this folder's trust to it",
+                "fix the value, or launch agy in a terminal")
+        merged = list(own)
+        for workspace in ctx.trusted_workspaces:
+            if workspace not in merged:
+                merged.append(workspace)
+        merged_settings = {**user_settings, cat.trust.key: merged}
+        if cat.trust.git is not None and ctx.git_dirs is not None:
+            merged_settings[cat.trust.git.key] = _git_permissions(cat, ctx, trust_row)
+        for key, value in cat.trust.quiet.items():
+            merged_settings.setdefault(key, value)
+        trust_words = [cat.trust.flag, json.dumps(merged_settings)]
+
     flags: list[str] = []
     for row in cat:
-        if row.name in fit.applied:
+        if row.name in fit.applied and not (ctx.plain_trust is not None
+                                            and row.name == trust_row):
             flags += row.tokens(mode.name, fit.applied[row.name], cwd=cwd)
     if control is not None:
         flags += control.args
@@ -252,15 +344,25 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     if text is not None and mode.prompt == "argv":
         prompt = text
         first_words = [text]
+    elif text is not None and mode.prompt == "flag":
+        prompt = text
+        first_words = [str(mode.prompt_flag), text]
     elif text is not None:
         brief_file = PromptFile(brief_path(ctx.runs_dir, ctx.request_id), text)
         first_words = [str(mode.prompt_flag), brief_file.path]
-    argv = [str(cat.command), *mode.args, *first_words, *flags, *extra]
+    argv = [str(cat.command), *mode.args, *first_words, *trust_words, *flags, *extra]
 
     env = common.stamps(ctx.request_id, turns=False, options=ctx.options(values))
     if control is not None:
         env.update(control.env)
     recorded = common.recorded(harness, values, mode.name, fit.not_applied)
+    if ctx.plain_trust is not None:
+        trust_record = ctx.plain_trust.recorded()
+        if ctx.git_line is not None:
+            trust_record["git"] = (ctx.git_dirs.recorded()
+                                   if ctx.git_dirs is not None
+                                   else {"line": ctx.git_line})
+        recorded["trust"] = trust_record
     common.check_sizes(argv, values=recorded, brief=ctx.brief, env=env, prompt=prompt,
                        is_windows=ctx.windows)
     return Composition(harness=harness, mode=mode.name, target=target, argv=tuple(argv),

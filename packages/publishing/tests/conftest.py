@@ -66,6 +66,9 @@ def template(tmp_path_factory) -> Path:
     repo = where / "proj-a"
     for args in (("init", "-q", str(repo)),):
         subprocess.run(["git", *args], check=True, env=env, capture_output=True)
+    for key, value in (("maintenance.auto", "false"), ("gc.auto", "0")):
+        subprocess.run(["git", "config", key, value], cwd=repo, check=True, env=env,
+                       capture_output=True)
     (repo / "README.md").write_text("proj-a\n", encoding="utf-8")
     for args in (("add", "README.md"), ("commit", "-q", "-m", "start")):
         subprocess.run(["git", *args], cwd=repo, check=True, env=env, capture_output=True)
@@ -198,6 +201,7 @@ class Fake:
         self.index: dict[str, dict[str, list[dict]]] = {}  # dist: {version: [file]}
         self.tags: list[str] = []
         self.broken: set[str] = set()                      # path prefixes answering 500
+        self.page_errors: dict[tuple[str, int], int] = {}  # (path prefix, page): status
         self.asked: list[str] = []
         self.queries: list[str] = []                       # each URL's query string
 
@@ -230,6 +234,16 @@ class Fake:
         self.queries.append(parts.query)
         if any(path.startswith(p) for p in self.broken):
             return 500, None
+        page = int(query.get("page", ["1"])[0])
+        for (prefix, failed_page), status in self.page_errors.items():
+            if path.startswith(prefix) and page == failed_page:
+                return status, None
+        per_page = int(query.get("per_page", ["100"])[0])
+
+        def paged(items):
+            start = (page - 1) * per_page
+            return items[start:start + per_page]
+
         bits = path.strip("/").split("/")
         if bits[0] == "pypi":
             files = self.index.get(bits[1])
@@ -249,7 +263,7 @@ class Fake:
             runs = [{"id": f"{sha}-{n}", "head_sha": run.get("head_sha", sha),
                      "event": run["event"], "head_branch": run["branch"]}
                     for n, run in enumerate(self.runs.get(sha, []))]
-            return 200, {"workflow_runs": runs}
+            return 200, {"total_count": len(runs), "workflow_runs": paged(runs)}
         if rest[:2] == ["actions", "runs"]:
             sha, _, n = rest[2].rpartition("-")
             runs = self.runs.get(sha, [])
@@ -257,9 +271,10 @@ class Fake:
             jobs = list(run.get("jobs", []))
             if query.get("filter", ["latest"])[0] == "all":
                 jobs = [job for attempt in run.get("earlier", []) for job in attempt] + jobs
-            return 200, {"jobs": [{"name": name, "conclusion": c,
-                                   "status": "in_progress" if c is None else "completed"}
-                                  for name, c in jobs]}
+            answer = [{"name": name, "conclusion": c,
+                       "status": "in_progress" if c is None else "completed"}
+                      for name, c in jobs]
+            return 200, {"total_count": len(answer), "jobs": paged(answer)}
         if rest[:3] == ["git", "matching-refs", "tags"]:
             prefix = "/".join(rest[3:])
             return 200, [{"ref": f"refs/tags/{t}"} for t in self.tags if t.startswith(prefix)]
