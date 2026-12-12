@@ -106,6 +106,14 @@ def extension_path() -> Path:
     return Path(__file__).resolve().parent / EXTENSION_DIR / EXTENSION_FILE
 
 
+def pi_leg_available() -> bool:
+    """Whether turns can serve a Pi run's endpoint here: this Python has a Unix socket
+    server for the leg's `mod.sock` (`claude_leg.serves`). Where it has none (Windows),
+    the endpoint refuses at start, so a launcher asks this before a launch that would
+    run unguarded without it."""
+    return leg.serves()
+
+
 @dataclass
 class _Window:
     """One submit's window."""
@@ -633,4 +641,5 @@ def run(*, headless: bool = False) -> int:
 
 
 __all__ = ["NAME", "EXTENSION_DIR", "EXTENSION_FILE", "LIVE_WAIT_S", "RELEASE_REASONS",
-           "NO_LEG_SERVER", "SETTINGS_FILE", "PiHarness", "extension_path", "rows", "run"]
+           "NO_LEG_SERVER", "SETTINGS_FILE", "PiHarness", "extension_path", "pi_leg_available",
+           "rows", "run"]

@@ -163,6 +163,14 @@ def test_where_this_python_serves_no_leg_pi_is_refused_in_its_own_words(monkeypa
         ClaudeHarness(io.BytesIO(), pid=os.getpid()).serve(str(tmp_path / "mod.sock"))
 
 
+@pytest.mark.parametrize("server", [None, object()])
+def test_the_pi_leg_is_available_where_this_python_serves_the_leg(monkeypatch, server):
+    monkeypatch.setattr(leg, "_Server", server)
+    assert turns.pi_leg_available is pi_endpoint.pi_leg_available
+    assert turns.pi_leg_available() is (server is not None) is leg.serves()
+    assert "pi_leg_available" in turns.__all__
+
+
 #: `moxi-turns-endpoint --harness pi` on a Python with no Unix socket server, as Windows'.
 NO_LEG_ENDPOINT = ("import socketserver, sys\n"
                    "vars(socketserver).pop('UnixStreamServer', None)\n"
