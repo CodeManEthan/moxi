@@ -148,7 +148,7 @@ DEVICE_NAMES = frozenset(["CON", "PRN", "AUX", "NUL",
 _ANY = "any"
 #: The warning for an obsolete declaration supplied to an agent queue job.
 DECLARATION_WARNING = ("the queue declares each run for the lane that takes it; the "
-                       "--declaration value is not used or kept")
+                       "supplied --declaration value is not kept and stays unused")
 
 
 class QueueRefused(catalog.Refused):
@@ -745,9 +745,8 @@ def _in_git(path: str) -> bool:
 
 
 def _preset_ok(preset: str, harness: str | None, env: Mapping[str, str] | None) -> None:
-    """Refuse a preset that is missing, of another harness, or setting posture rows
-    other than `[defaults]` when no rotation entry takes it as its own off-posture
-    preset."""
+    """Refuse a preset that is missing, of another harness, a rotation entry's own,
+    or setting posture rows other than `[defaults]`."""
     from . import presets
 
     found = presets.read(env=env)
@@ -772,8 +771,7 @@ def _preset_ok(preset: str, harness: str | None, env: Mapping[str, str] | None) 
             "a queued job's --preset applies wherever it lands; leave --preset out, so "
             "the entry that takes it supplies its own; for an --again copy, queue a new "
             "job without --again", row="preset")
-    if rotation.off_posture_rows(held, found.defaults, str(own)) and not any(
-            item.preset == preset and item.off_posture for item in rotation.entries(found)):
+    if rotation.off_posture_rows(held, found.defaults, str(own)):
         raise off_posture(preset)
 
 
