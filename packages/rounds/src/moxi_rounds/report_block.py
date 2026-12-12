@@ -1,5 +1,5 @@
 """The data block of a report: what a pass read, its verdict, and the findings, waiting
-items and decisions it declares.
+items, decisions and switches it declares.
 
 `read(file)` gives the block as a `ReportBlock`, each entry with the line of the file it
 came from, or raises `BadBlock` with every problem, each with its line and its fix.
@@ -29,6 +29,13 @@ id = "M1"
 weight = "major"
 forecloses = false
 text = "a search is retried twice, where the design said once"
+
+[[switch]]
+id = "N1"
+key = "rounds:notices.timer"
+what = ""
+how = "moxi config set rounds notices.timer true"
+needs = "operator"
 ```
 
 **The kinds**, and what each carries beside `kind`, `by` and `model`:
@@ -36,7 +43,7 @@ text = "a search is retried twice, where the design said once"
 | Kind | Reads | Carries |
 |---|---|---|
 | `design` | a frozen version of the design, `design` | `verdict`, `pass`, findings |
-| `build` | one build, `stage`, at the tip `head` | `verdict`, `pass`, findings, waiting items, decisions |
+| `build` | one build, `stage`, at the tip `head` | `verdict`, `pass`, `switches`, findings, waiting items, decisions, switches |
 | `step` | one build, `stage`, at `head`, for the step `step` | `verdict`, `pass`, findings; for `render`, waiting items too |
 | `majors` | the builds in `stages` | decisions, each with its `stage` |
 | `retro` | the round | nothing more |
@@ -49,9 +56,19 @@ pictures of a build's pages. Each of its findings names the page it was seen on,
 the page had the defect before the build. It takes `[[wait]]` entries, which a report of
 any other step does not. `page` and `before` are keys of a render report's findings only.
 
+**A build report's switches** are what must be done after landing before the work runs
+as built (`switches`): `switches = "listed"` with a `[[switch]]` row for each, or
+`switches = "none"` with no row; it is never left blank. A row names its switch's `id`
+(`N<n>`, one of the round's or one no switch of the round has), its `key`
+(`MODULE:KEY`, empty for a keyless switch, whose `what` then says what it is), `how`
+it is turned on, and who it `needs`: `lead`, `operator`, or `none` for a switch found
+not to be one, with `what` saying why. `read(file, reread=True)` reads a build report
+written before the key was asked for, with no `switches`, for a reread of its record.
+
 **What is checked here** is what the block shows on its own: every key and its value,
-that an id is used once among the findings, the waiting items and the decisions (a
-majors report's decisions once for each stage), that a decision which forecloses
+that an id is used once among the findings, the waiting items, the decisions and the
+switches (a majors report's decisions once for each stage), that `switches` and the
+rows agree and a keyless row says what it is, that a decision which forecloses
 something is major, that a `publishable` verdict lists no open blocker or major
 finding, that a publishable build report lists no open note, that each decision of
 a majors report is of a stage the report covers, that every finding of a render report
@@ -68,7 +85,7 @@ every open finding is listed, whether a decision was made lighter.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import datablock, questions
@@ -112,10 +129,21 @@ STATES = (OPEN, FIXED, NO_ACTION)
 #: A decision's weights.
 WEIGHTS = (MAJOR, MINOR)
 
-#: The ids of a finding, a waiting item and a decision, as a report writes them.
+#: The ids of a finding, a waiting item, a decision and a switch, as a report writes
+#: them.
 FINDING_ID = re.compile(r"L[1-9][0-9]*")
 WAIT_ID = re.compile(r"W[1-9][0-9]*")
 DECISION_ID = re.compile(r"M[1-9][0-9]*")
+SWITCH_ID = re.compile(r"N[1-9][0-9]*")
+#: A switch's key as a report writes it: the module, `:`, and the key.
+SWITCH_KEY = re.compile(r"([a-z][a-z0-9_-]*):([A-Za-z0-9_][A-Za-z0-9_.-]*)")
+
+#: What a build report's `switches` says: rows follow, or the build has none.
+LISTED = "listed"
+NO_SWITCHES = "none"
+SWITCHES = (LISTED, NO_SWITCHES)
+#: Who a switch row says owes it; `none` finds it is no switch.
+NEEDS = ("lead", "operator", "none")
 
 #: A commit as a report names it: its whole hash.
 HEAD = re.compile(r"[0-9a-f]{40}")
@@ -163,10 +191,25 @@ class Decision(Entry):
 
 
 @dataclass(frozen=True, kw_only=True)
+class Switch(Entry):
+    """A switch a build report lists: its `id`, its `key` (None for a keyless one),
+    `what` it is in words (None when the row leaves it empty), `how` it is turned on,
+    and who it `needs`."""
+
+    id: str
+    key: str | None
+    what: str | None
+    how: str
+    needs: str
+
+
+@dataclass(frozen=True, kw_only=True)
 class ReportBlock(Entry):
     """A report's data block as read: the `file`, the SHA-256 of the file as read,
     and its keys. A key the report's kind does not carry is None, or empty for a list.
-    `pass_` is the block's `pass`. `line` is the line the block opens on."""
+    `pass_` is the block's `pass`. `line` is the line the block opens on. `switches` is
+    a build report's word, `listed` or `none` (None for another kind, and for a build
+    report read for a reread that has none), and `switch_rows` its rows."""
 
     file: Path
     sha256: str
@@ -183,6 +226,8 @@ class ReportBlock(Entry):
     findings: tuple[Finding, ...]
     waits: tuple[Wait, ...]
     decisions: tuple[Decision, ...]
+    switches: str | None = None
+    switch_rows: tuple[Switch, ...] = ()
 
 
 # The schemas.
@@ -235,6 +280,28 @@ _DECISION = (
                  "one line"),
 )
 
+def _switch_key(value: object) -> str | None:
+    if not isinstance(value, str):
+        return f"is {datablock.shown(value)}, not text"
+    if value and SWITCH_KEY.fullmatch(value) is None:
+        return f"is {datablock.shown(value)}, which is not MODULE:KEY"
+    return None
+
+
+SWITCH = Table("switch", f"a build report only, one for each switch when switches = "
+                         f'"{LISTED}"', (
+    ident("id", SWITCH_ID, "N<n>", "N<n>: the round's switch it restates, or an id no "
+                                   "switch of the round has"),
+    Key("key", _switch_key, '"MODULE:KEY", or "" for a keyless switch',
+        "the config key as moxi config MODULE show --json names it; empty for a "
+        "keyless switch"),
+    line("what", "what it is, for a keyless switch; why, with needs = none",
+         required=False),
+    line("how", "the command or step that turns it on, in one line"),
+    word("needs", NEEDS, "lead when an agent can do it, operator when only the "
+                         "operator can, none when it is not a switch"),
+))
+
 DECISION = Table(
     "decision", "one for each choice the operator would notice; often none",
     tuple(key for key in _DECISION if key.name != "stage"),
@@ -262,6 +329,9 @@ def _keys(kind: str) -> tuple[Key, ...]:
         keys += [ident("stage", questions.STAGE, "B<n>", "the one build the pass read"),
                  ident("head", HEAD, "a commit's whole hash, 40 hex digits",
                        "the tip the pass read: the commit's whole hash")]
+    if kind == BUILD:
+        keys.append(word("switches", SWITCHES, "what must be done after landing, read "
+                                               "from the code; blank is refused"))
     if kind == MAJORS:
         keys.append(idents("stages", questions.STAGE, "B<n>",
                            "the builds whose decisions this report declares",
@@ -270,7 +340,7 @@ def _keys(kind: str) -> tuple[Key, ...]:
 
 
 def _tables(kind: str) -> tuple[Table, ...]:
-    return {DESIGN: (FINDING,), BUILD: (FINDING, WAIT, DECISION),
+    return {DESIGN: (FINDING,), BUILD: (FINDING, WAIT, DECISION, SWITCH),
             STEP: (STEP_FINDING, STEP_WAIT), MAJORS: (MAJORS_DECISION,), RETRO: ()}[kind]
 
 
@@ -310,8 +380,20 @@ def empty(kind: str) -> str:
 
 # Reading.
 
-def read(file: Path | str) -> ReportBlock:
-    """The data block of the report `file`.
+def _schema(kind: str, *, reread: bool) -> Table:
+    """The schema a block of `kind` is checked against; for a reread, a build report's
+    `switches` may be missing, as a report written before it was asked for has none."""
+    table = SCHEMAS[kind]
+    if not reread or kind != BUILD:
+        return table
+    return replace(table, keys=tuple(
+        replace(key, required=False) if key.name == "switches" else key
+        for key in table.keys))
+
+
+def read(file: Path | str, *, reread: bool = False) -> ReportBlock:
+    """The data block of the report `file`; with `reread`, a build report with no
+    `switches` is read too, with none.
 
     Raises `BadBlock` when the file has no one data block that is TOML, when the block
     does not say which kind of report it is, and when it does not fit that kind: the
@@ -330,7 +412,8 @@ def read(file: Path | str) -> ReportBlock:
             problem = Problem(found.line_of("kind"), f"`kind` {says.check(kind)}",
                               f"give kind = {says.takes}")
         raise BadBlock(found.file, WHAT, [problem])
-    problems = datablock.check(found, SCHEMAS[kind]) or _between(found, kind)
+    problems = (datablock.check(found, _schema(kind, reread=reread))
+                or _between(found, kind))
     if problems:
         raise BadBlock(found.file, WHAT, problems)
     return ReportBlock(
@@ -352,6 +435,12 @@ def read(file: Path | str) -> ReportBlock:
                      text=one["text"], stage=one.get("stage"),
                      **_placed(found, ("decision", number), one))
             for number, one in enumerate(data.get("decision", ()))),
+        switches=data.get("switches"),
+        switch_rows=tuple(
+            Switch(id=one["id"], key=one["key"] or None, what=one.get("what") or None,
+                   how=one["how"], needs=one["needs"],
+                   **_placed(found, ("switch", number), one))
+            for number, one in enumerate(data.get("switch", ()))),
         **_placed(found, (), data))
 
 
@@ -363,8 +452,10 @@ def _between(found: Found, kind: str) -> list[Problem]:
     """The problems between the entries of a block whose keys and values are right."""
     data = found.data
     problems: list[Problem] = []
-    for name in ("finding", "wait", "decision"):
+    for name in ("finding", "wait", "decision", "switch"):
         problems += _twice(found, name, data.get(name, ()))
+    if kind == BUILD:
+        problems += _switch_rows(found)
     for number, decision in enumerate(data.get("decision", ())):
         at = ("decision", number)
         if decision["forecloses"] and decision["weight"] != MAJOR:
@@ -400,6 +491,35 @@ def _between(found: Found, kind: str) -> list[Problem]:
                     "open",
                     "have the checker mark it no-action and give the reason in the "
                     "report, mark it fixed, or raise its severity"))
+    return problems
+
+
+def _switch_rows(found: Found) -> list[Problem]:
+    """The problems of a build report's switches: `none` with rows, `listed` with none,
+    and a keyless row or a row of no switch that does not say what it is."""
+    data = found.data
+    rows = data.get("switch", ())
+    said = data.get("switches")
+    problems: list[Problem] = []
+    if said == NO_SWITCHES and rows:
+        problems.append(Problem(
+            found.line_of("switches"),
+            f'switches = "{NO_SWITCHES}" and the report lists {len(rows)} '
+            "[[switch]] row" + ("" if len(rows) == 1 else "s"),
+            f'give switches = "{LISTED}", or take the rows out'))
+    elif said == LISTED and not rows:
+        problems.append(Problem(
+            found.line_of("switches"),
+            f'switches = "{LISTED}" and the report lists no [[switch]] row',
+            f'add a [[switch]] for each, or give switches = "{NO_SWITCHES}" when the '
+            "build leaves nothing to do after landing"))
+    for number, row in enumerate(rows):
+        if (not row["key"] or row["needs"] == "none") and not (row.get("what") or ""):
+            why = ("is keyless" if not row["key"] else "says needs = none")
+            problems.append(Problem(
+                found.line_of("switch", number),
+                f"the switch {row['id']} {why} and its `what` is empty",
+                "give what = one line: what the switch is, or why it is not a switch"))
     return problems
 
 
@@ -471,7 +591,8 @@ def _twice(found: Found, name: str, entries) -> list[Problem]:
 __all__ = ["WHAT", "DESIGN", "BUILD", "STEP", "MAJORS", "RETRO", "KINDS", "PUBLISHABLE",
            "FOLD_FIRST", "VERDICTS", "FULL", "RECHECK", "DRIFT", "BLOCKER", "MAJOR",
            "MINOR", "NOTE", "SEVERITIES", "OPEN", "FIXED", "NO_ACTION", "STATES",
-           "WEIGHTS", "FINDING_ID", "WAIT_ID", "DECISION_ID", "HEAD", "STEP_NAME",
-           "RENDER", "Finding", "Wait", "Decision", "ReportBlock", "FINDING",
-           "STEP_FINDING", "WAIT", "STEP_WAIT", "DECISION", "MAJORS_DECISION", "SCHEMAS",
-           "empty", "read"]
+           "WEIGHTS", "FINDING_ID", "WAIT_ID", "DECISION_ID", "SWITCH_ID", "SWITCH_KEY",
+           "LISTED", "NO_SWITCHES", "SWITCHES", "NEEDS", "HEAD", "STEP_NAME", "RENDER",
+           "Finding", "Wait", "Decision", "Switch", "ReportBlock", "FINDING",
+           "STEP_FINDING", "WAIT", "STEP_WAIT", "DECISION", "SWITCH", "MAJORS_DECISION",
+           "SCHEMAS", "empty", "read"]

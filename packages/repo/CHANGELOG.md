@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `moxi_repo.api.reads_anonymously(url)` says whether a remote reads with no
+  credentials, asking its https form with a clean git environment.
 - The committer no longer stages in the work tree's index. A pass reads `HEAD` once,
   stages, judges and drops in an index of its own built from that commit, runs the
   pre-commit, prepare-commit-msg, commit-msg and post-commit hooks itself with `git hook

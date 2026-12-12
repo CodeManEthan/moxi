@@ -23,6 +23,14 @@
   or an update that didn't finish (failed, or running for 10 minutes or more).
 - `moxi version` adds `source <branch> <commit> (level)` or `(behind by N)` for each
   source of the record.
+- On Windows, `moxi.writes` no longer judges a write by NTFS's name for a deleted item.
+  When a path is resolved while its file or a folder on it is being removed, Windows can
+  give `\$Extend\$Deleted\<id>` as its real name, so the test fence and the core's
+  write guard refused a write inside an allowed folder as outside it. Such a resolution is
+  now read back from the path the call passed, its deleted part's parent resolved again.
+  Where the deleted part or any name after it is a symlink or junction, the deleted name
+  stands, so a link can't carry a write out of an allowed folder.
+
 - `moxi.units.register_task` takes `enabled` (default true), written as the task's
   `Settings/Enabled`, so a tool can register its task off until a person turns it on.
   The read-back check reads `Enabled` too: a task that reads back otherwise is put back
