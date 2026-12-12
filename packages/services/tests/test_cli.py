@@ -103,6 +103,18 @@ def test_list_shows_module_rows(fake, site, capsys):
     assert found["jotter/sync"]["verdict"]["cause"] == "not-running"
 
 
+def test_list_and_show_give_services_own_timer_not_a_stored_row_of_its_name(fake, site,
+                                                                          capsys):
+    add(**written("alerts", kind="timer", every="1h"))
+    add(**written("web"))
+    code, out, _ = run(capsys, "list", "--json")
+    assert code == 0
+    listed = [(r["id"], r["form"]) for r in json.loads(out)]
+    assert listed == [("services/web", "written"), ("services/alerts", "module")]
+    code, out, _ = run(capsys, "show", "alerts", "--json")
+    assert code == 0 and json.loads(out)["row"]["form"] == "module"
+
+
 def test_a_busy_store_exits_75(fake, no_modules, capsys, monkeypatch):
     def busy(*a, **k):
         raise Busy()
