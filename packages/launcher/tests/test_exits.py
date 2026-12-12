@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 from moxi import proc
-from moxi_dev.testing import PROC_WAIT_S, time_settings
+from moxi_dev.testing import PROC_WAIT_S, time_settings, wait_for
 
 from moxi_launcher import exits, first, fork, job, relaunch, store, target
 
@@ -788,6 +788,52 @@ def test_background_shells_reads_the_children_of_the_process(tmp_path):
         child.wait()
     with pytest.raises(OSError):
         exits.background_shells(2 ** 22 + 17)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX shell stands in for the tool's")
+def test_background_shells_finds_a_child_that_sources_a_shell_snapshot(tmp_path):
+    import subprocess
+    snapshot = tmp_path / "shell-snapshots" / "snapshot-sh-1-x.sh"
+    snapshot.parent.mkdir()
+    snapshot.write_text(":\n")
+    # `read` is the shell's own: it waits on stdin with no child of its own.
+    child = subprocess.Popen(["/bin/sh", "-c", f"source {snapshot}; read x"],
+                             stdin=subprocess.PIPE)
+    try:
+        wait_for(lambda: exits.background_shells(os.getpid()) == [child.pid], PROC_WAIT_S,
+                 what="the shell child to be read as a tool shell")
+    finally:
+        child.kill()
+        child.wait(PROC_WAIT_S)
+        child.stdin.close()
+    assert exits.background_shells(os.getpid()) == []
+
+
+def _stand_in_children(monkeypatch, children, argvs):
+    me = proc.ProcId(4242, 1000.0)
+    monkeypatch.setattr(proc, "identity", lambda pid: me if pid == me.pid else None)
+    monkeypatch.setattr(proc, "children",
+                        lambda found: children if found == me else pytest.fail(found))
+    monkeypatch.setattr(proc, "cmdline", argvs.get)
+    return me.pid
+
+
+def test_background_shells_keeps_the_childrens_order_and_skips_an_unread_command_line(
+        monkeypatch):
+    shell = ["/bin/bash", "-c", "source /home/you/.claude/shell-snapshots/s.sh && sleep 9"]
+    pid = _stand_in_children(
+        monkeypatch, [proc.ProcId(9, 1001.0), proc.ProcId(7, 1002.0),
+                      proc.ProcId(8, 1003.0), proc.ProcId(6, 1004.0)],
+        {9: shell, 7: ["python", "-m", "moxi_turns"], 6: shell})
+    assert exits.background_shells(pid) == [9, 6]
+
+
+def test_background_shells_raises_when_the_children_give_no_answer(monkeypatch):
+    pid = _stand_in_children(monkeypatch, None, {})
+    with pytest.raises(OSError, match="can't be read"):
+        exits.background_shells(pid)
+    with pytest.raises(OSError, match="can't be read"):
+        exits.background_shells(pid + 1)  # no such process: identity gives None
 
 
 # -- the exit log ---------------------------------------------------------------------------
