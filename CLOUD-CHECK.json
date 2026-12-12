@@ -1,0 +1,21 @@
+{
+  "tip": "14a84868a93f708dbda8ebf57dfecf38b51dca18",
+  "base": "85885b20421dd1bcbea127771ec5c36342ae1ac5",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 85885b20421dd1bcbea127771ec5c36342ae1ac5",
+  "exit": 1,
+  "packages": {
+    "launcher": "failed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [
+    {
+      "id": "packages/launcher/tests/test_folder_trust.py::test_a_relative_paths_worktree_opened_through_a_symlink_gets_rules",
+      "kind": "old-git",
+      "why": "git 2.43.0 is older than 2.54: `git worktree add --relative-paths` (git >=2.48) exits 129, unknown option",
+      "rerun": "failed"
+    }
+  ],
+  "duration_s": 918,
+  "notes": "git 2.43.0 (git-core PPA blocked by proxy). Chromium 1243 symlinked for Playwright 1248 (CDN blocked); browser tests ran. 8023 passed, 1 skipped, 1 failed (old-git only); all static steps passed. launcher reads failed only because its sole failure is an old-git environment failure that failed its rerun."
+}
