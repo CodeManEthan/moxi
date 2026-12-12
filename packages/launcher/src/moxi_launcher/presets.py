@@ -473,7 +473,7 @@ def _all_problems(found: Presets, env: Mapping[str, str] | None, avail, *,
     of only the first, which is the set a write compares before and after."""
     defaults, problems = _check_defaults(found.defaults, avail)
     left_out = frozenset(p.key for p in problems if p.code == RETIRED)
-    problems += _bare_launch(defaults, avail)
+    problems += _bare_launch(defaults, avail, env=env)
     # An empty harness is unset, as `resolve` reads it: the shipped default.
     base_harness = defaults.get("harness") or catalog.launcher()["harness"].default
     for preset in found.all():
@@ -762,6 +762,7 @@ def _no_way_out(harness: str, effective: Mapping[str, object],
 
 
 def defaults_problems(table: Mapping[str, object], *,
+                      env: Mapping[str, str] | None = None,
                       available: Callable[[str], bool] | None = None) -> list[Problem]:
     """What `[defaults]` (`table`) meets, each at `where = "defaults"`: each key's own
     check, as a launch reads the table (`layered`), then the rule between its place rows;
@@ -769,7 +770,7 @@ def defaults_problems(table: Mapping[str, object], *,
     from the values that pass (`_bare_launch`)."""
     avail = _avail(available)
     values, problems = _check_defaults(table, avail)
-    return problems + _bare_launch(values, avail)
+    return problems + _bare_launch(values, avail, env=env)
 
 
 def _article(word: str) -> str:
@@ -777,7 +778,8 @@ def _article(word: str) -> str:
     return "an" if word[:1].casefold() in ("a", "e", "i", "o", "u") else "a"
 
 
-def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
+def _bare_launch(defaults: Mapping[str, object], avail, *,
+                 env: Mapping[str, str] | None = None) -> list[Problem]:
     """Warnings at `defaults` of what a launch of each harness with no preset and nothing
     typed meets from `defaults` (checked values): a Muse-only config fence that leaves
     the default out, a `REFUSED_UNCARRIED` row a plain harness can't carry, which every
@@ -793,7 +795,13 @@ def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
     from . import selfrecycle
 
     met: dict[tuple, list[str]] = {}
+    account_problems: dict[tuple[str, str], Problem] = {}
     for harness in catalog.HARNESSES:
+        if refused := accounts.conflict(defaults, harness, env):
+            account_problems.setdefault(
+                refused,
+                Problem("defaults", "account", refused[0], refused[1],
+                        "account-conflict"))
         launch_defaults = defaults
         left_out = _contextual_default_problem(defaults, harness)
         if left_out is not None:
@@ -847,7 +855,7 @@ def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
         else:
             words = f"recycle_at_limit relaunch does nothing on {who}: it {problem}"
         out.append(Problem("defaults", key, words, hint, code, WARNING))
-    return out
+    return [*account_problems.values(), *out]
 
 
 def _check_defaults(table: Mapping[str, object], avail) -> tuple[dict, list[Problem]]:

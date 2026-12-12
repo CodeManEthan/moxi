@@ -179,6 +179,22 @@ def limit_reached(harness: str, *, usage_account: str | None = None, api: Any = 
                   used_percent=get("used_percent"), room_at=get("room_at"))
 
 
+def no_readings(harness: str, limit: Mapping[str, object] | None, *,
+                account: str) -> Answer:
+    """Apply a limit rule to an unlisted account, whose every reading is unknown."""
+    rule = limit or {}
+    marks = rule.get("marks")
+    if not marks:
+        return Answer(True, False, "no-rule",
+                      f"{harness} account {account} has no marks to hold it")
+    when_unknown = rule.get("when_unknown", "wait")
+    has_room = when_unknown == "go"
+    action = "has room" if has_room else "waits"
+    return Answer(has_room, False, "unavailable",
+                  f"{harness} account {account} has no readings and {action} because "
+                  f"when_unknown is {when_unknown}")
+
+
 def expected(room_at: Any) -> str:
     """`room_at` as the queue prints it: a time usage gives as epoch seconds (or a
     datetime), shown in the shown zone and clock; any other value as it is."""
@@ -231,4 +247,4 @@ def rule_checker(api: Any = ...) -> Callable[[str, Mapping[str, object]], list[s
 
 __all__ = ["ASK_S", "NO_RULE", "USAGE_ERROR", "USAGE_INTERFACE", "USAGE_MISSING", "Answer",
            "UsageMissing", "ask", "at_limit", "expected", "has_rule", "limit_reached",
-           "pulls", "rule_checker", "usage_api"]
+           "no_readings", "pulls", "rule_checker", "usage_api"]

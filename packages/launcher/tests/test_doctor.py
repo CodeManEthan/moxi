@@ -28,6 +28,7 @@ from test_keepwarm import SID, launched
 NOW = 1_000_000.0
 OTHER = "22222222-2222-4222-8222-222222222222"
 THIRD = "33333333-3333-4333-8333-333333333333"
+SERVICE_PROFILE_DIRS = doctor._service_profile_dirs
 
 
 @pytest.fixture(autouse=True)
@@ -42,6 +43,12 @@ def no_queue_timer(monkeypatch):
     monkeypatch.setattr(
         units, "search_path",
         lambda *args, **kwargs: units.SearchPath(None, "", units.NOT_INSTALLED))
+
+
+@pytest.fixture(autouse=True)
+def no_account_service_env(monkeypatch):
+    """No launcher service pins an account unless its test puts one in."""
+    monkeypatch.setattr(doctor, "_service_profile_dirs", lambda: [])
 
 
 def every_matching() -> dict:
@@ -79,6 +86,52 @@ def test_usage_store_warns_when_the_queue_observed_another_store(monkeypatch):
     assert (found.state, found.name) == ("warn", "usage.store")
     assert "/state/current" in found.detail and "/state/queue" in found.detail
     assert "MOXI_USAGE_STATE_HOME" in found.fix
+
+
+def test_pre_list_preset_and_rotation_account_pins_are_warned(tmp_path):
+    profile = tmp_path / "outside" / "profile"
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(
+        f'[seat.profile]\nprofile_dir = {catalog.toml_literal(profile)}\n'
+        '[seat.named]\naccount = "max"\n'
+        '[rotation.queue]\nharness = "claude"\nusage_account = "max"\n'
+        'preset = "seat.profile"\n',
+        encoding="utf-8")
+    found = {row.name: row for row in doctor.account_conflict_rows()}
+    assert set(found) == {"account.seat.profile", "account.seat.named",
+                          "account.rotation.queue"}
+    assert all(row.state == "warn" for row in found.values())
+    assert "profile_dir resolves to account unlisted" in found["account.seat.profile"].detail
+    assert "still resolves through usage" in found["account.seat.named"].detail
+    assert "the preset keeps today's launch resolution" in (
+        found["account.rotation.queue"].detail)
+
+
+def test_a_service_profile_dir_is_one_doctor_warning(monkeypatch):
+    monkeypatch.setattr(
+        doctor, "_service_profile_dirs",
+        lambda: [("moxi-launcher-queue.service", "/accounts/old")])
+    row = doctor.account_service_row()
+    assert row is not None
+    assert (row.name, row.state) == ("account.service-env", "warn")
+    assert "CLAUDE_CONFIG_DIR=/accounts/old" in row.detail
+
+
+def test_systemd_service_environment_reader_uses_the_public_unit_id(monkeypatch):
+    monkeypatch.setattr(doctor, "_service_profile_dirs", SERVICE_PROFILE_DIRS)
+    monkeypatch.setattr(units, "backend", lambda: "systemd")
+    monkeypatch.setattr(
+        units, "ids",
+        lambda module, name, kind: ("moxi-launcher-queue.timer",
+                                    "moxi-launcher-queue.service"))
+    monkeypatch.setattr(
+        doctor.subprocess, "run",
+        lambda *args, **kwargs: SimpleNamespace(
+            returncode=0,
+            stdout='"CLAUDE_CONFIG_DIR=/accounts/with space" OTHER=value\n'))
+    assert doctor._service_profile_dirs() == [
+        ("moxi-launcher-queue.service", "/accounts/with space")]
 
 
 def test_a_removed_flag_fails_with_a_fix():

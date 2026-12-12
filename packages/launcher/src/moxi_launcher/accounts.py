@@ -30,7 +30,7 @@ UNLISTED = "unlisted"
 class Choice:
     """One resolved launch account and the environment change that selects it."""
 
-    id: str
+    id: str  # noqa: A003 -- the account setting's own key
     harness: str
     env: Mapping[str, str | None]
     source: str
@@ -139,9 +139,11 @@ def choose(resolved, env: Mapping[str, str] | None = None, *,
                   str(account.home_dir) if account.home_dir is not None else None)
 
 
-def apply(resolved, env: Mapping[str, str] | None = None, **kwargs):
+def apply(resolved, env: Mapping[str, str] | None = None, *,
+          choice: Choice | None = None,
+          caller_env: Mapping[str, str] | None = None, **kwargs):
     """Return ``resolved`` with its account and replay-safe environment recorded."""
-    choice = choose(resolved, env, **kwargs)
+    choice = choice or choose(resolved, env, **kwargs)
     values = dict(resolved.values)
     values[ACCOUNT] = choice.id
     values[ACCOUNT_ENV] = dict(choice.env)
@@ -150,8 +152,11 @@ def apply(resolved, env: Mapping[str, str] | None = None, **kwargs):
     facts = harnesses.built_in().get(choice.harness) \
         or harnesses.known(env).get(choice.harness)
     variable = facts.own_dir_env if facts is not None else None
-    inherited = (os.environ if env is None else env).get(variable) if variable else None
-    inherited_account = (core_accounts.account_for_path(choice.harness, inherited, env)
+    inherited_env = caller_env if caller_env is not None else env
+    inherited_env = os.environ if inherited_env is None else inherited_env
+    inherited = inherited_env.get(variable) if variable else None
+    inherited_account = (core_accounts.account_for_path(
+        choice.harness, inherited, inherited_env)
                          if inherited else None)
     inherited_id = inherited_account.id if inherited_account is not None else UNLISTED
     if inherited and inherited_id != choice.id:

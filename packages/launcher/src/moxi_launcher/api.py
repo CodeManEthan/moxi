@@ -496,6 +496,12 @@ class LaunchRequest:
     rotation_account: str | None = None
     #: The legacy usage selection already read for ``rotation_account``.
     selected_account: usage_client.Selected | None = None
+    #: The queue's resolved account. Once present, launch composition uses this exact
+    #: choice instead of reading a changed preset, list default or rotation pin again.
+    account_choice: accounts.Choice | None = None
+    #: The queue process environment before its account choice was applied, used only to
+    #: name an inherited harness folder that lost.
+    account_caller_env: Mapping[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -968,6 +974,8 @@ def _resolve(request, env: Mapping[str, str] | None = None):
         return _replayed(request)
     resolved = accounts.apply(
         presets.resolve(request, env=env), env,
+        choice=getattr(request, "account_choice", None),
+        caller_env=getattr(request, "account_caller_env", None),
         rotation_account=getattr(request, "rotation_account", None),
         selected=getattr(request, "selected_account", None))
     appended = tuple(getattr(request, "append_flags", ()) or ())

@@ -210,7 +210,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
 from moxi import exit as codes
@@ -1151,7 +1151,9 @@ class _Tick:
     def _room(self, item: rotation.Entry, job: queue_store.Job) -> room.Answer:
         """Room for the account this job would launch on, not an accountless default."""
         selected = None
-        if item.usage_account:
+        recorded = (_run_account_choice(job.last_run, item.harness)
+                    if job.state in ("launching", "running") else None)
+        if recorded is None and item.usage_account:
             try:
                 selected = usage_client.select(item.harness, item.usage_account,
                                                api=self.usage_api, env=self.env)
@@ -1165,10 +1167,13 @@ class _Tick:
                                  selected=selected)
         selected_env = usage_client.launch_env(selected, self.env)
         try:
-            resolved = accounts.apply(
-                presets.resolve(request, env=selected_env), selected_env,
+            base = presets.resolve(request, env=selected_env)
+            choice = recorded or accounts.choose(
+                base, selected_env,
                 rotation_account=item.usage_account, selected=selected,
                 usage_api=self.usage_api)
+            resolved = accounts.apply(base, selected_env, choice=choice,
+                                      caller_env=self.env)
             account_id = str(resolved.values.get(accounts.ACCOUNT) or accounts.UNLISTED)
         except (catalog.Refused, ConfigError, LookupError, ValueError) as exc:
             answer = room.Answer(False, False, room.USAGE_ERROR, str(exc))
@@ -1176,10 +1181,13 @@ class _Tick:
             return answer
         key = f"{item.name}:{account_id}"
         if key not in self.answers:
-            self.answers[key] = room.ask(
-                item.harness, item.limit,
-                usage_account=None if account_id == accounts.UNLISTED else account_id,
-                api=self.usage_api)
+            if account_id == accounts.UNLISTED:
+                self.answers[key] = room.no_readings(item.harness, item.limit,
+                                                     account=accounts.UNLISTED)
+            else:
+                self.answers[key] = room.ask(
+                    item.harness, item.limit, usage_account=account_id,
+                    api=self.usage_api)
             self.shown[item.name] = self.answers[key]
         return self.answers[key]
 
@@ -1389,19 +1397,22 @@ class _Tick:
         request_id = request_id or str(uuid.uuid4())
         runs = [dict(r) for r in job.runs]
         first = not runs or (again and len(runs) == 1)
-        selected_id = ((job.last_run or {}).get("usage_account")
-                       if again else item.usage_account)
+        last_run = job.last_run or {}
+        selected_id = last_run.get("usage_account") if again else item.usage_account
         try:
-            selected = usage_client.select(item.harness, selected_id,
-                                           api=self.usage_api, env=self.env)
+            selected_seed = usage_client.select(item.harness, selected_id,
+                                                api=self.usage_api, env=self.env)
         except (LookupError, ValueError) as exc:
             if not accounts.configured(item.harness, self.env):
                 self._fail(job, "usage-account", _words(exc), expect=(job.state,))
                 return None
-            selected = None
+            selected_seed = None
+        recorded_choice = (_run_account_choice(last_run, item.harness,
+                                               selected=selected_seed)
+                           if again else None)
         request = launch_request(job, item, request_id, first=first,
                                  run_n=len(runs) if again else len(runs) + 1,
-                                 selected=selected)
+                                 selected=selected_seed, choice=recorded_choice)
         planned = ({"session_id": fork.session_id, "request_id": fork.request_id,
                     "base": fork.id} if fork is not None and fork.session_id
                    and fork.request_id else None)
@@ -1421,11 +1432,17 @@ class _Tick:
             else:
                 request, fresh_why = forked, []
         try:
-            selected_env = usage_client.launch_env(selected, self.env)
-            resolved = accounts.apply(
-                presets.resolve(request, env=selected_env), selected_env,
-                rotation_account=item.usage_account, selected=selected,
+            selected_env = usage_client.launch_env(selected_seed, self.env)
+            base = presets.resolve(request, env=selected_env)
+            choice = recorded_choice or accounts.choose(
+                base, selected_env,
+                rotation_account=item.usage_account, selected=selected_seed,
                 usage_api=self.usage_api)
+            resolved = accounts.apply(base, selected_env, choice=choice,
+                                      caller_env=self.env)
+            selected = self._usage_selection(choice, selected_seed)
+            request = _account_request(request, choice, selected_seed, selected,
+                                       env=self.env)
             cwd = str(resolved.values.get("cwd") or job.cwd)
         except (catalog.Refused, ConfigError) as exc:
             self._fail(job, getattr(exc, "code", "refused"), _words(exc),
@@ -1451,6 +1468,8 @@ class _Tick:
                          "harness": item.harness, "cwd": cwd, "bound_s": bound_s,
                          "bound_from": bound_from,
                          "usage_account": resolved.values.get(accounts.ACCOUNT),
+                         "account_env": dict(choice.env),
+                         "account_source": choice.source,
                          **({"usage_started_at": time.time()} if selected else {}),
                          **git_at(cwd), **baseline, **_reuse_marks(planned, fresh_why),
                          **mark_choice(job, item).as_run()})
@@ -1555,6 +1574,24 @@ class _Tick:
             start_slot_waiter(request_id, env=self.env, conn=self.conn)
         return new
 
+    def _usage_selection(self, choice: accounts.Choice,
+                         selected: usage_client.Selected | None
+                         ) -> usage_client.Selected | None:
+        """Usage's optional observation account for the resolved launch choice."""
+        if choice.id == accounts.UNLISTED:
+            return None
+        if choice.selected is not None:
+            return choice.selected
+        if selected is not None and selected.id == choice.id:
+            return selected
+        if not accounts.configured(choice.harness, self.env):
+            return None
+        try:
+            return usage_client.select(choice.harness, choice.id, api=self.usage_api,
+                                       env=self.env)
+        except (ConfigError, LookupError, OSError, ValueError):
+            return None
+
     def _finish_usage(self, job: queue_store.Job, outcome: str, *,
                       session_id: str | None = None) -> None:
         """Close a passive observation for a launch that failed before settlement."""
@@ -1587,7 +1624,8 @@ class _Tick:
 
 def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, *,
                    first: bool, run_n: int | None = None,
-                   selected: usage_client.Selected | None = None):
+                   selected: usage_client.Selected | None = None,
+                   choice: accounts.Choice | None = None):
     """The one `LaunchRequest` a job's run on `item` is: the job's preset, else the
     entry's; the job's rows typed; its brief with posture `go` where the harness carries a
     start posture (a plain harness carries none); off-posture only through the entry's
@@ -1652,7 +1690,48 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
         queue_job=job.job_id if typed["target"] == "headless" else None,
         stamps=stamps,
         round_step=found.get(round_step.ROUND_STEP),
-        rotation_account=item.usage_account, selected_account=selected)
+        rotation_account=item.usage_account, selected_account=selected,
+        account_choice=choice)
+
+
+def _run_account_choice(run: Mapping[str, object] | None, harness: str, *,
+                        selected: usage_client.Selected | None = None
+                        ) -> accounts.Choice | None:
+    """The exact account choice persisted before a queue launch was attempted."""
+    if not isinstance(run, Mapping):
+        return None
+    account_id = run.get("usage_account")
+    raw_env = run.get("account_env")
+    if not isinstance(account_id, str) or not account_id:
+        return None
+    if isinstance(raw_env, Mapping) and all(
+            isinstance(name, str) and (value is None or isinstance(value, str))
+            for name, value in raw_env.items()):
+        account_env = dict(raw_env)
+    elif selected is not None and selected.id == account_id:
+        account_env = ({} if selected.variable is None
+                       else {selected.variable: selected.value})
+    else:
+        return None
+    source = str(run.get("account_source") or "the queue run's recorded account")
+    return accounts.Choice(account_id, harness, MappingProxyType(account_env), source,
+                           selected.value if selected is not None else None, selected)
+
+
+def _account_request(request, choice: accounts.Choice,
+                     before: usage_client.Selected | None,
+                     selected: usage_client.Selected | None, *,
+                     env: Mapping[str, str] | None):
+    """Put the final account choice and its usage stamp on a queue request."""
+    stamps = dict(request.stamps or {})
+    if before is not None:
+        stamps.pop(before.stamp, None)
+    if selected is not None:
+        stamps[selected.stamp] = selected.id
+    caller_env = MappingProxyType(dict(os.environ if env is None else env))
+    return dataclasses.replace(request, account_choice=choice,
+                               account_caller_env=caller_env,
+                               selected_account=selected, stamps=stamps)
 
 
 def _round_stop_stamp(job: queue_store.Job) -> dict[str, str]:

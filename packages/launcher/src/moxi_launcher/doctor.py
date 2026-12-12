@@ -123,12 +123,34 @@ def usage_store_row() -> Row:
 
 
 def account_conflict_rows(*, env: Mapping[str, str] | None = None) -> Iterator[Row]:
-    """Pre-list pins that still load, especially pairs that resolve differently."""
+    """Pins that still use pre-list resolution, especially disagreeing pairs."""
     try:
         found = presets.read(env=env)
     except Exception:  # noqa: BLE001 -- the presets doctor/check names the unreadable file
         return
     base = str(found.defaults.get("harness") or catalog.launcher()["harness"].default)
+    defaults_harness = base
+    if not accounts.configured(defaults_harness, env):
+        default_pair = accounts.raw_conflict(found.defaults, defaults_harness, env)
+        if default_pair is not None:
+            yield Row(
+                MODULE, "account.defaults", "warn",
+                f"defaults: {default_pair[0]}; account keeps this resolution until the "
+                "core accounts list is configured",
+                "add this harness's accounts to moxi.accounts, then make the pins agree")
+        elif found.defaults.get(accounts.ACCOUNT):
+            yield Row(
+                MODULE, "account.defaults", "warn",
+                f"defaults: account {found.defaults[accounts.ACCOUNT]} still resolves "
+                "through usage until the core accounts list is configured",
+                "add this harness's accounts to moxi.accounts")
+        elif found.defaults.get("profile_dir"):
+            pin = accounts.pin_id(found.defaults, defaults_harness, env)
+            yield Row(
+                MODULE, "account.defaults", "warn",
+                f"defaults: profile_dir resolves to account {pin}; it keeps today's "
+                "profile selection until the core accounts list is configured",
+                "add this harness's accounts to moxi.accounts")
     for preset in found.all():
         harness = str(preset.harness or base)
         if accounts.configured(harness, env):
@@ -136,12 +158,20 @@ def account_conflict_rows(*, env: Mapping[str, str] | None = None) -> Iterator[R
         effective = {**found.defaults, **preset.values}
         pair = accounts.raw_conflict(effective, harness, env)
         pin = accounts.pin_id(effective, harness, env)
-        if pair is None and not effective.get(accounts.ACCOUNT):
+        names_account = accounts.ACCOUNT in preset.values
+        names_profile = "profile_dir" in preset.values
+        if not (names_account or names_profile):
             continue
-        detail = (f"{preset.where}: {pair[0]}; it keeps today's resolution until the "
-                  "core accounts list is configured" if pair else
-                  f"{preset.where}: account {pin} still resolves through usage until "
-                  "the core accounts list is configured")
+        if pair is not None:
+            detail = (f"{preset.where}: {pair[0]}; account keeps this resolution until "
+                      "the core accounts list is configured")
+        elif names_account:
+            detail = (f"{preset.where}: account {pin} still resolves through usage until "
+                      "the core accounts list is configured")
+        else:
+            detail = (f"{preset.where}: profile_dir resolves to account {pin}; it keeps "
+                      "today's profile selection until the core accounts list is "
+                      "configured")
         yield Row(MODULE, f"account.{preset.where}", "warn", detail,
                   "add this harness's accounts to moxi.accounts, then make the pins agree")
     for item in rotation.entries(found):
@@ -153,11 +183,17 @@ def account_conflict_rows(*, env: Mapping[str, str] | None = None) -> Iterator[R
             held = found.table(kind).get(name) if kind in presets.KINDS else None
         pin = (accounts.pin_id({**found.defaults, **held.values}, item.harness, env)
                if held is not None else None)
-        if pin is None:
-            continue
-        words = (f"rotation.{item.name} usage_account names {item.usage_account}, but "
-                 f"preset {item.preset} pins {pin}; the preset keeps today's launch "
-                 "resolution until the core accounts list is configured")
+        if pin is not None and pin != item.usage_account:
+            words = (f"rotation.{item.name} usage_account names {item.usage_account}, but "
+                     f"preset {item.preset} pins {pin}; the preset keeps today's launch "
+                     "resolution until the core accounts list is configured")
+        elif pin is not None:
+            words = (f"rotation.{item.name} usage_account and preset {item.preset} both "
+                     f"name {pin}; it still resolves through usage until the core "
+                     "accounts list is configured")
+        else:
+            words = (f"rotation.{item.name} usage_account {item.usage_account} still "
+                     "resolves through usage until the core accounts list is configured")
         yield Row(MODULE, f"account.rotation.{item.name}", "warn", words,
                   "add this harness's accounts to moxi.accounts, then make the pins agree")
 
