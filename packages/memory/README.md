@@ -17,11 +17,10 @@ and tells every session at its start that the search is there.
 4. **It keeps up as sessions run.** An ended turn and an ending session each start a
    background read of that session's new lines, and a catch-up walk picks up what no
    trigger saw.
-5. **It can recall for the agent.** memory ships the `subconscious` child preset: in a
-   session launched with it on, a fork of the session searches past sessions and notes
-   at each prompt, or for a topic the agent names, and reports what it found before the
-   agent reads the prompt (below). A chat in the Claude apps can have one too, through
-   the connector's `recall` tool. Both run through the launcher.
+5. **It can recall for the agent.** A child preset of your own can give a fork memory's
+   recall brief, which searches past sessions and notes for a prompt or topic. memory
+   ships the `chat-recall` child preset for the connector's `recall` tool in the Claude
+   apps. Both run through the launcher.
 
 It writes nothing to a transcript, and its index holds nothing the transcripts can't give
 back: it can be deleted and built again from them.
@@ -617,14 +616,13 @@ Setup prints these lines for each harness, and the doctor's `retention` row repe
 
 A recall runs beside the agent: a second agent reads past sessions and notes for what a
 prompt is about and reports the points worth knowing, while the main agent works. memory
-starts no agent for it. It writes the recall's brief and ships the two child presets that
-run one through the launcher (`presets.toml`): `subconscious`, a fork of a session at
-each of your prompts ("The shipped child preset", below), and `chat-recall`, for a chat
-in the Claude apps ("In a chat", below). Each recall spends tokens, so both are off until
-you turn them on. Without the launcher neither runs; search still works.
+starts no agent for it. It writes the recall brief a child preset of your own can use and
+ships `chat-recall`, the child preset for a chat in the Claude apps ("In a chat", below).
+Chat recall spends tokens, so it stays off until you turn it on. Without the launcher no
+recall child runs; search still works.
 
-**The brief.** Both presets take their brief from `memory.recall`, the brief builder
-memory registers with the launcher. For the prompt, or the text the caller gave when
+**The brief.** A recall child takes its brief from `memory.recall`, the brief builder
+memory registers with the launcher. For the prompt, or the text its caller gave when
 there is no prompt, it:
 
 1. reads the text's keywords (common words left out) and runs a first search in
@@ -645,9 +643,9 @@ With neither a prompt nor a caller's text there is no brief, and the child doesn
 start. The brief reads memory's config at each firing; a config in error refuses the
 brief, and the launcher says so.
 
-**What a recall may do** is the preset's, for the launcher and turns to enforce, not
-memory's: its tool list, its run limits (60 seconds and 8 tool calls a turn) and its
-hold cap. Change them in the launcher's presets ("The shipped child preset").
+**What a recall may do** is the child preset's, for the launcher and turns to enforce,
+not memory's: its tool list, run limits and hold cap. A preset of your own sets its own;
+chat recall's shipped values are below.
 
 **The old log.** An earlier memory ran its recalls itself and logged each one under
 `subconscious/log/` in memory's state folder. Nothing writes that log now. memory's
@@ -668,18 +666,17 @@ A chat recall never blocks the chat. The chat calls `recall` at the start of eve
 with the user's words and a short context; the call hands back the pieces earlier recalls
 of the conversation found, starts a recall for the new words, and returns. memory starts
 no session for it: each recall is the launcher's `chat-recall` child preset, which memory
-ships beside the subconscious (`presets.toml`), launched with the launcher's
-`launch_child` (interface 5) in the `subconscious/chat` folder of memory's state folder. It is the
-subconscious's preset, started fresh and headless with the words, then the chat's
-context, as its context; its brief is memory's recall brief for that text, after a first
-search of every project. It reports to the tool that launched it: turns checks its report
-as it checks the subconscious's and keeps the end, and a later call reads it with the
-launcher's `wait_report`, waiting for nothing. A report that passed becomes the
-conversation's piece; one that found nothing, failed its check, or whose agent ended
-without one, gives none.
+ships in `presets.toml`, launched with the launcher's `launch_child` (interface 5) in the
+`subconscious/chat` folder of memory's state folder. It starts fresh and headless with
+the words, then the chat's context, as its context. Its brief is memory's recall brief for
+that text, after a first search of every project. It reports to the tool that launched it.
+turns checks its report and keeps the end, and a later call reads it with the launcher's
+`wait_report`, waiting for nothing. A report that passed becomes the conversation's
+piece; one that found nothing, failed its check, or whose agent ended without one, gives
+none.
 
-**What it may do** is the preset's, the launcher's and turns' to enforce, not memory's: the
-subconscious's tool list (read and search, `moxi memory search`, `moxi sessions read`,
+**What it may do** is the preset's, the launcher's and turns' to enforce, not memory's: its
+tool list (read and search, `moxi memory search`, `moxi sessions read`,
 and its report command), its run limits (60 seconds and 8 tool calls a turn) and its hold
 cap (120 seconds, past which the launcher ends the headless session). Change any of them
 for chat recall alone in `[defaults.child.chat-recall]` of the launcher's presets, its
@@ -781,11 +778,11 @@ A config that still sets a retired key is refused, with what to set instead:
 | `subconscious.scope`, `subconscious.prefetch_hits`, `subconscious.max_points` | `recall.scope`, `recall.prefetch_hits`, `recall.max_points` |
 | `subconscious.chat.enabled`, `subconscious.chat.running_max`, `subconscious.chat.drop_after_s` | `recall.chat.enabled`, `recall.chat.running_max`, `recall.chat.drop_after_s` |
 | `subconscious.chat.model` | `model` in the launcher's `[defaults.child.chat-recall]` |
-| `subconscious.trigger` | the `subconscious` child preset, turned on with `--child subconscious` or a `[seat.NAME.child.subconscious]` table; for `user-and-comms`, its `trigger_prompts = "own-and-deliveries"` |
-| `subconscious.limit_s`, `subconscious.max_tools` | the preset's `run_limit_s` and `run_limit_calls` |
+| `subconscious.trigger` | `trigger` and `trigger_prompts` on a child preset of your own; `trigger_prompts = "own-and-deliveries"` includes comms deliveries |
+| `subconscious.limit_s`, `subconscious.max_tools` | a child preset's `run_limit_s` and `run_limit_calls` |
 | `subconscious.max_rounds` | none: a recall sends one checked report |
-| `subconscious.on_demand_per_prompt` | `moxi launcher child subconscious TOPIC` ("The shipped child preset"), with no cap on asks between prompts |
-| `subconscious.fork_commands` | the preset's `tool_limit_list` |
+| `subconscious.on_demand_per_prompt` | `moxi launcher child NAME TOPIC` for a child preset of your own, with no cap on asks between prompts |
+| `subconscious.fork_commands` | a child preset's `tool_limit_list` |
 
 A change to `index.include_subagents`, `index.tail_chars` or `redact.sets` applies to what is read
 after it; `moxi memory reindex` applies it to everything. To turn the start line and
@@ -797,41 +794,36 @@ folder (`~/.local/state/moxi/memory` by default), with the recall folder, `subco
 (the chat recall's state and the old log), there, and the index in the `index` folder
 of its cache folder (`~/.cache/moxi/memory/index`). `moxi paths memory` prints both.
 
-## The shipped child preset
+## A recall child of your own
 
-memory ships one child preset, `subconscious`. A launch turns it on for that launch
-with `--child subconscious`, or for a seat with `[seat.NAME.child.subconscious]`. It
-stays off until a launch turns it on.
+memory no longer ships a `subconscious` child preset. It ships a retired marker so a
+launch that still turns that name on is refused with the migration instead of silently
+changing what runs. The former preset's complete values are listed in the changelog;
+copy the values you want into a child preset of your own.
 
-It is a fork of the session, in a slot, at each of your prompts. Its brief comes from
-`memory.recall`: the first search, where to look further, and an answer of at most
-`recall.max_points` points or the single word `NOTHING`. It may read and search, and
-it may run `moxi memory search` and `moxi sessions read`. It reports to its parent
-before the agent reads the prompt, and it ends once it has reported.
+Set `brief_from = "memory.recall"` on that preset for the first search, where to look
+further, and an answer of at most `recall.max_points` points or the single word
+`NOTHING`. Its tools, limits, triggers, delivery and lifetime are the preset's to set.
 
 A report's session reference is written `[session <id>]`, with any further note after
 a comma or a space. It is real when memory's index holds that id. A path reference is
 a backticked path, which turns checks.
 
-**A recall on a topic.** With the child on, an agent asks a recall on a topic of its
-own with `moxi launcher child subconscious "TOPIC"`; the brief takes TOPIC as its text.
-No cap counts its asks between prompts. For recalls only when the agent asks, turn the
-child on with no trigger, and the session's start context names the command:
+**A recall on a topic.** With the child on, an agent asks it about a topic with
+`moxi launcher child NAME "TOPIC"`; the brief takes TOPIC as its text. No cap counts
+its asks between prompts. For recalls only when the agent asks, give it no trigger:
 
 ```toml
-[seat.NAME.child.subconscious]
+[seat.SEAT.child.NAME]
 trigger = "none"
 ```
-
-Its run limits, tool list and model are the preset's: change them for every launch in
-the launcher's `[defaults.child.subconscious]`, as "In a chat" shows for chat recall.
 
 ## The optional links
 
 | Link | Extra | With it | Without it |
 |---|---|---|---|
 | comms | `comms` (`moxi-comms`) | each session's comms identity (`name`, or `name@scope`), read from comms' local claim socket at start; the agent's own list; agents named in the project list | no identities: no agent list, and the project list names each session's harness |
-| launcher | `launcher` (`moxi-launcher`) | the subconscious and chat recall, as the child presets memory ships; each session's launch kind, so scratch sessions are searched only with `--scratch` and fork and child launches only with `--forks`, and neither scratch nor fork is in a list | neither the subconscious nor chat recall runs; no kinds: every session is searched by default and may be listed |
+| launcher | `launcher` (`moxi-launcher`) | chat recall, and memory's recall brief for a child preset of your own; each session's launch kind, so scratch sessions are searched only with `--scratch` and fork and child launches only with `--forks`, and neither scratch nor fork is in a list | no recall child runs; no kinds: every session is searched by default and may be listed |
 | notes | `notes` (`moxi-notes`) | a recall's first search reads notes files too | a recall reads past sessions only |
 | repo | `repo` (`moxi-repo`) | `moxi memory export` commits and pushes the export folder through repo's committer | an export writes its files, and you commit and push them |
 

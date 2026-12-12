@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+- memory no longer ships the `subconscious` child preset. Its retired marker is hidden
+  from preset lists. Turning it on refuses the whole launch. A child preset whose `from`
+  names it is refused with the fix: copy the inherited keys into that preset's own table
+  and remove `from`. The old preset had these exact values:
+
+  ```toml
+  start = "fork"
+  route = "session"
+  target = ["slot", "headless"]
+  trigger = "prompt-submit"
+  trigger_prompts = "own"
+  hold = "until-report"
+  hold_cap_s = 120
+  delivery = "with-prompt"
+  lifetime = "until-report"
+  brief_from = "memory.recall"
+  tool_limit = "listed"
+  tool_limit_list = ["read", "search", "command:moxi memory search", "command:moxi sessions read", "command:moxi turns report"]
+  run_limit_s = 60
+  run_limit_calls = 8
+
+  [report]
+  to = "parent"
+  references = ["path", "session"]
+  tries = 3
+  nothing_found = "NOTHING"
+  deliver_nothing_found = false
+  ```
+
+  Put the values you want in a child preset of your own. `chat-recall` now carries every
+  value it inherited before, including the 60-second and 8-call limits, directly in its
+  own table. It runs as before.
 - memory indexes Pi sessions, read through sessions as the other harnesses' are: config
   `harnesses` may name `pi` and names it by default, `moxi memory search --harness`, the
   search API and `search_memory`'s `harness` take `pi`, and the tool's description names
