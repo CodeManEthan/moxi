@@ -115,7 +115,7 @@ def _watch(args) -> int:
             return 0
         print("moxi cloud watch: the notes watcher is already running", file=sys.stderr)
         return 1
-    if getattr(args, "run", False):
+    if getattr(args, "watch_loop", False):
         return watch.run_loop(starter=getattr(args, "starter", "script"))
     if os.environ.get("CLAUDE_CODE_REMOTE") != "true":
         print("moxi cloud watch: runs only inside a Claude Code cloud session", file=sys.stderr)
@@ -260,7 +260,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = PROG) -> int:
     p.add_argument("--once", action="store_true")
     p.add_argument("--stop", action="store_true")
     p.add_argument("--json", action="store_true")
-    p.add_argument("--run", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--run", dest="watch_loop", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--starter", default="script", help=argparse.SUPPRESS)
     p.set_defaults(run=_watch)
     from .start import REMOTE_FORMS

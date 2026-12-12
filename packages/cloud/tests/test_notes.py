@@ -14,7 +14,7 @@ from moxi import modules
 from moxi.paths import Layout
 
 from moxi_cloud import api, cli, listener, listeners, marker, notessession, notesverb
-from moxi_cloud import session, watch
+from moxi_cloud import session, setup, watch
 
 IDENTITY = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
 
@@ -178,6 +178,50 @@ def test_watch_refuses_outside_cloud(capsys):
     assert cli.main(["watch"]) == 1
 
 
+def test_watch_cli_starts_the_background_watcher(monkeypatch, capsys):
+    monkeypatch.setenv(session.REMOTE_ENV, "true")
+    started = []
+    monkeypatch.setattr(watch, "watcher_running", lambda env=None: False)
+    monkeypatch.setattr(watch, "run_loop",
+                        lambda *args, **kwargs: pytest.fail("bare watch ran the loop"))
+    monkeypatch.setattr(
+        watch, "start_background",
+        lambda env=None, starter="setup", cwd=None: started.append(starter) or True)
+    assert cli.main(["watch"]) == 0
+    assert started == ["watch"]
+    assert capsys.readouterr().out == "notes watcher: started\n"
+
+
+def test_setup_notes_and_hook_start_through_the_watch_parser(monkeypatch, tmp_path):
+    monkeypatch.setenv(session.REMOTE_ENV, "true")
+    starters = []
+    monkeypatch.setattr(watch, "watcher_running", lambda env=None: False)
+    monkeypatch.setattr(
+        watch, "run_loop",
+        lambda env=None, starter="script": starters.append(starter) or 0)
+
+    def popen(argv, **kwargs):
+        assert argv[1:5] == ["-m", "moxi", "cloud", "watch"]
+        assert cli.main(argv[4:]) == 0
+        return types.SimpleNamespace()
+
+    monkeypatch.setattr(watch.subprocess, "Popen", popen)
+    monkeypatch.setattr(watch, "wait_for_watcher", lambda env=None, timeout_s=2.0: True)
+    monkeypatch.setattr(watch, "doctor_lines", lambda env=None: [])
+    monkeypatch.setattr(watch, "record_hook", lambda env=None, source="": None)
+    monkeypatch.setattr(notessession, "cleanup_staging", lambda env=None: None)
+    monkeypatch.setattr(notessession, "find_present", lambda cwd=None, env=None: [])
+    monkeypatch.setattr(notessession, "catalogue", lambda markers, env=None: ([], ""))
+
+    env = dict(os.environ)
+    lines = []
+    setup._notes(lines.append, types.SimpleNamespace(repo=None), session.Record(), env,
+                 str(tmp_path), no_own_notes=False)
+    assert cli.main(["notes"]) == 0
+    listener.ready(types.SimpleNamespace(env=env, source="startup"))
+    assert starters == ["setup", "notes", "hook"]
+
+
 def test_notes_verb_refuses_outside_cloud(capsys):
     assert cli.main(["notes"]) == 1
 
@@ -219,6 +263,18 @@ def test_a_second_url_pull_keeps_the_placed_clone_and_its_note(tmp_path):
     again, again_path, _ = notessession.place_clone("work", str(bare))
     assert (again, again_path) == ("placed", path)
     assert open(note, encoding="utf-8").read() == "keep me\n"
+
+
+def test_place_clone_refuses_an_occupied_destination(tmp_path):
+    bare, _ = export_remote(tmp_path, name="work")
+    occupied = notessession.notes_dir() / "work"
+    occupied.mkdir(parents=True)
+    sentinel = occupied / "mine.md"
+    sentinel.write_text("keep me\n")
+    state, path, line = notessession.place_clone("work", str(bare))
+    assert (state, path) == ("occupied", str(occupied))
+    assert line.endswith("it was left unchanged")
+    assert sentinel.read_text() == "keep me\n"
 
 
 def test_a_staging_run_holds_its_dir_and_cleanup_leaves_it(monkeypatch):
@@ -315,6 +371,46 @@ def test_only_the_loop_pid_identity_can_be_stopped(monkeypatch):
     assert watch.stop_watcher() is False
 
 
+def test_run_once_refuses_while_the_watcher_holds_the_lock(monkeypatch):
+    from moxi import files
+
+    monkeypatch.setattr(watch, "one_pass",
+                        lambda *args, **kwargs: pytest.fail("ran while locked"))
+    lock = watch.lock_path()
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with files.lock(lock, timeout_s=0):
+        assert watch.run_once() is False
+
+
+def test_wait_for_watcher_stops_at_the_first_running_probe(monkeypatch):
+    probes = iter((False, True))
+    sleeps = []
+    monkeypatch.setattr(watch, "watcher_running", lambda env=None: next(probes))
+    monkeypatch.setattr(watch.time, "sleep", sleeps.append)
+    assert watch.wait_for_watcher(timeout_s=1.0) is True
+    assert sleeps == [0.05]
+
+
+def test_one_pass_keeps_the_first_push_error_time(monkeypatch):
+    item = types.SimpleNamespace(name="api", path="/work/api")
+    result = types.SimpleNamespace(left=(), push_error="denied")
+    repo_api = types.SimpleNamespace(
+        Spec=lambda **kwargs: kwargs,
+        commit=lambda spec, wait_s: result)
+    watch._write_state(None, {"branch_id": "session"})
+    monkeypatch.setattr(modules, "available", lambda name: True)
+    monkeypatch.setattr(watch, "_discovery", lambda env=None, cwd=None: ([item], {}))
+    monkeypatch.setattr(watch, "_current_branch",
+                        lambda path: watch.BRANCH_PREFIX + "session")
+    monkeypatch.setattr(watch, "_hand_commit_block", lambda *args: False)
+    monkeypatch.setattr(watch, "_dirty_notes", lambda path: ["notes/a.md"])
+    monkeypatch.setattr(watch, "_repo_api", lambda: repo_api)
+    monkeypatch.setattr(watch, "_unpushed", lambda *args: 0)
+    first = watch.one_pass()["clones"]["api"]["push_error_since"]
+    second = watch.one_pass()["clones"]["api"]["push_error_since"]
+    assert second == first
+
+
 def test_notes_json_is_only_objects_and_present_own_is_marked(tmp_path, monkeypatch):
     monkeypatch.setenv(session.REMOTE_ENV, "true")
     bare, _ = export_remote(tmp_path)
@@ -374,8 +470,15 @@ def test_doctor_warns_after_a_push_has_been_refused_for_five_minutes(monkeypatch
     assert lines[-1].endswith(", startup)")
 
 
-def test_cli_start_notes_flags(monkeypatch, tmp_path):
-    # --notes parsing reaches api.start (refused here as unknown in the real notes)
-    monkeypatch.chdir(project(tmp_path))
-    code = cli.main(["start", "--notes", "a,b", "--notes", "c"])
-    assert code == 1  # refused: unknown / never exported with the real notes rows
+def test_cli_start_notes_flags(monkeypatch, tmp_path, capsys):
+    asked = []
+    root = project(tmp_path)
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(
+        api, "start",
+        lambda **kwargs: asked.append(kwargs) or api.Started(
+            ok=False, how=api.LINK, refused="picked refusal", code=7))
+    assert cli.main(["start", "--notes", "a,b", "--notes", "c"]) == 1
+    assert asked == [{"root": str(root), "task": None, "how": api.LINK,
+                      "notes": ("a", "b", "c"), "own_notes": True}]
+    assert capsys.readouterr().err == "moxi cloud start: picked refusal\n"
