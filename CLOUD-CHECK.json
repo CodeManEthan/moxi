@@ -1,0 +1,19 @@
+{
+  "tip": "61d02d48d8778bcad3f0d995655080f43d9a55e1",
+  "base": "5fa0e4213120dc3df330d399dc33604c3ecd4829",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 5fa0e4213120dc3df330d399dc33604c3ecd4829",
+  "exit": 1,
+  "packages": {
+    "comms": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/comms/tests/test_page_messages.py::test_no_connection_stays_open_after_the_read_answers"
+  ],
+  "environment_failures": [],
+  "duration_s": 886,
+  "failure_text": {
+    "packages/comms/tests/test_page_messages.py::test_no_connection_stays_open_after_the_read_answers": "self = <psutil._pslinux.Process object at 0x7fccddd6e9d0>, args = ()\nkwargs = {}\n\n    @functools.wraps(fun)\n    def wrapper(self, *args, **kwargs):\n        pid, name = self.pid, self._name\n        try:\n            return fun(self, *args, **kwargs)\n        except PermissionError as err:\n>           raise AccessDenied(pid, name) from err\nE           psutil.AccessDenied: (pid=1500)\n\n../../.moxi-dev/env-3.12/lib/python3.12/site-packages/psutil/_pslinux.py:1595: AccessDenied"
+  },
+  "notes": "git 2.43.0 (git-core PPA blocked by proxy; no old-git failures, repo package not in scope). Chromium 1248 download blocked; symlinked preinstalled 1243 builds, browser tests ran. The one red came from psutil.open_files() stat-ing the runner's own root-owned stdout log (/tmp/claude-0/check.log), a sandbox harness artifact; passed alone on rerun. 6036 passed, 60 skipped."
+}
