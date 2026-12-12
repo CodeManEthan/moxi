@@ -48,10 +48,11 @@ What is read is one dict (`read`), printed as lines (`as_text`) or as JSON
   the commission block is a builder's: the lead puts it first.
 - `stepped`: in the design group of a round its opening stepped up for its checklist
   marks, the flow it was opened with (`was`) and the marks (`marked`).
-- `switch`: after the groups of the steps, one group for each switch-on step that is
-  due and that the lead owes (`switches.owner`), its step `switch N<n>`, with the
-  switch's `id`, `line`, `how` and which way it `turns`, and the mark command in
-  `then`.
+- `switch`: in the design group, the command that records a switch the design finds
+  (`moxi rounds switch`). After the groups of the steps, one group for each due
+  obligation the lead owes and each mark of an install question answered off, its
+  step `switch N<n>`, its switch details and the mark command in `then`; the
+  stall-notice clock reads it as any other group.
 - `numbers`: in the `retro` group, the round's numbers as they stand now, counted from
   its log as its ending will count them, for the retrospective to read.
 - `close`: for an open round, `waits`, what its close waits for (`closing.waits`). It
@@ -201,10 +202,17 @@ def _step_claim(found: showing.Shown, step: steps.Step) -> dict:
     return {"claim": f"moxi rounds claim {found.name} --step {step.step}"}
 
 
+def switch_command(name: str) -> str:
+    """The command that records a switch of the round `name`."""
+    return (f"moxi rounds switch {name} (--key MODULE:KEY | --what TEXT) --how TEXT "
+            f"--needs {switches.LEAD}|{switches.OPERATOR} [--stage B<n>]")
+
+
 def _design(found: showing.Shown, step: steps.Step) -> dict:
     said = {"reads": _named(step),
             "write": f"{versions.DESIGN_FILE} in {found.round_dir}",
             "then": [f"moxi rounds fold {found.name}"],
+            "switch": switch_command(found.name),
             **_step_claim(found, step),
             **_checklist_of(found, step, checklist.DRAFTING)}
     stepped = _stepped(found.state)
@@ -590,8 +598,14 @@ def lead_steps(state: states.State, *,
                core: switches.Core | None = None) -> tuple[switches.Switch, ...]:
     """The round's switch-on steps that are due and that the lead owes, reading the
     core for each keyed one whose owner can depend on that read (`switches.owner`)."""
-    return tuple(one for one, owed in switch_steps(state, core=core)
-                 if owed.by == switches.LEAD)
+    owed = []
+    for one in switches.steps_of(state):
+        if one.needs == switches.OPERATOR:
+            continue
+        obligation = switches.obligation(one, core)
+        if obligation is not None and obligation.by == switches.LEAD:
+            owed.append(one)
+    return tuple(owed)
 
 
 def _groups(found: showing.Shown, models, seen) -> list[dict]:
@@ -775,9 +789,12 @@ def _group_lines(said: dict, group: dict) -> list[str]:
             lines.append(f"export: {group['export']}")
         if group.get("claim") is not None:
             lines.append(f"claim: {group['claim']}, first")
-        if isinstance(group.get("switch"), dict):
+        if group.get("switch") is not None:
             one = group["switch"]
-            if "mark" in one:
+            if isinstance(one, str):
+                lines.append("switch: a setting the work adds that is off by default, "
+                             f"or a step it needs after landing: {one}")
+            elif "mark" in one:
                 lines.append(f"switch: {one['id']} {one['line']}, answered "
                              f"{one['mark']}; mark it")
             else:
@@ -877,6 +894,7 @@ def as_json(said: dict) -> str:
 
 
 __all__ = ["ANSWER", "SCHEMAS", "LINES", "OPERATOR", "schema", "model_of", "group",
-           "groups", "lead_steps", "switch_steps", "read", "stage_lines", "switch_group",
+           "groups", "lead_steps", "read", "stage_lines", "switch_command",
+           "switch_group", "switch_steps",
            "as_text", "as_json", "DESIGN_MOVED", "BELOW_TIER", "STALE_ROW",
            "HOLDS_STAGE", "PROJECT_LOG_UNREADABLE"]

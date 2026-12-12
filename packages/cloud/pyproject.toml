@@ -33,13 +33,15 @@ memory = ["moxi-memory>=0.1.1,<0.2"]
 # only through moxi.modules.load("projects").
 projects = ["moxi-projects>=0.1.5,<0.2"]
 # The trigger gate, the guard cloud.triggers: turns runs it before a RemoteTrigger or
-# shell call and reads the shell text for it (read_shell); rounds' stage_build
+# shell call and reads the shell text for it (read_shell), and hands the trigger
+# ledger's after-tool row each RemoteTrigger call's input and result; rounds' stage_build
 # (interface 5) reads the stage a brief's commission line names. cloud reaches both
 # only through moxi.modules.load("turns") and moxi.modules.load("rounds").
 turns = ["moxi-turns>=0.2.11,<0.3"]
 rounds = ["moxi-rounds>=0.1.6,<0.2"]
-# comms: the gate's record of admitted builds and refusals is for a check that tells
-# the stage's lead and the operator through comms' teller.
+# comms: moxi cloud triggers check tells what it finds to the names in
+# triggers_check.tell, and each admitted build to its stage's lead, through comms'
+# teller; without comms it prints.
 comms = ["moxi-comms>=0.3,<0.4"]
 
 [project.urls]
@@ -54,6 +56,10 @@ cloud = "moxi_cloud.module"
 # The trigger gate, run by turns before a covered call while a switch turns it on.
 [project.entry-points."moxi.turns.guards"]
 cloud = "moxi_cloud.guards"
+
+# The trigger ledger's after-tool row, read by turns' endpoint (standard library only).
+[project.entry-points."moxi.turns.listeners"]
+cloud = "moxi_cloud.listeners"
 
 [dependency-groups]
 dev = ["pytest", "moxi-dev", "moxi-memory", "moxi-projects", "moxi-rounds", "moxi-turns"]
