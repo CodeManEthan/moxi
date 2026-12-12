@@ -895,22 +895,7 @@ class ClaudeHarness(Harness):
     def _after_tool(self, body: dict[str, Any]) -> str | None:
         """`/ask/after-tool`: ask the rows the runner names about one call that ran.
         Holds this request's thread for `after_tool.wait_ms` at most."""
-        call, rows = body.get("call"), body.get("rows")
-        if not isinstance(call, dict) or not isinstance(call.get("tool"), str) \
-                or not call["tool"]:
-            raise leg.BadRequest('needs "call" with a "tool"')
-        if rows is not None and (not isinstance(rows, list)
-                                 or not all(isinstance(i, str) for i in rows)):
-            raise leg.BadRequest('"rows" must be a list of row ids')
-        is_error = call.get("is_error")
-        tool_input = call.get("tool_input")
-        return self.endpoint.after_tool(
-            call["tool"], tool_use_id=_opt_str(call, "tool_use_id"),
-            agent_id=_opt_str(call, "agentId"),
-            is_error=is_error if isinstance(is_error, bool) else None, rows=rows,
-            tool_input=tool_input if isinstance(tool_input, dict) else None,
-            tool_response=call.get("tool_response"),
-            tool_io_dropped=call.get("tool_io_dropped") is True)
+        return after_tool_ask(self.endpoint, body)
 
     def _gate_entry(self, body: dict[str, Any]) -> dict[str, Any]:
         """The gate asks for a runner prompt as it enters. Under the lock
@@ -1060,13 +1045,36 @@ def run_limit_refused(body: dict[str, Any], *, session_id: str | None,
     run_limit.mark_refused("claude", session, env=env)
 
 
+def after_tool_ask(endpoint, body: dict[str, Any]) -> str | None:
+    """An `/ask/after-tool` body asked of `endpoint`'s rows (`Endpoint.after_tool`): the
+    rows' joined text, or None. Raises `leg.BadRequest` for a body that is not an ask."""
+    call, rows = body.get("call"), body.get("rows")
+    if not isinstance(call, dict) or not isinstance(call.get("tool"), str) \
+            or not call["tool"]:
+        raise leg.BadRequest('needs "call" with a "tool"')
+    if rows is not None and (not isinstance(rows, list)
+                             or not all(isinstance(i, str) for i in rows)):
+        raise leg.BadRequest('"rows" must be a list of row ids')
+    is_error = call.get("is_error")
+    tool_input = call.get("tool_input")
+    return endpoint.after_tool(
+        call["tool"], tool_use_id=_opt_str(call, "tool_use_id"),
+        agent_id=_opt_str(call, "agentId"),
+        is_error=is_error if isinstance(is_error, bool) else None, rows=rows,
+        tool_input=tool_input if isinstance(tool_input, dict) else None,
+        tool_response=call.get("tool_response"),
+        tool_io_dropped=call.get("tool_io_dropped") is True)
+
+
 def guard_ask(body: dict[str, Any], *, session_id: str | None, record_path: str | None,
               env: dict[str, str], launch_cwd: str,
-              turn_started_at: float | None = None) -> tuple[ToolCall, list[str], str]:
-    """An `/ask/guard` body as the call to judge, the guard ids named, and the step.
-    The call's `transcript_path` is its record path, else `record_path`. The call runs in
-    its `cwd` when that is an absolute path, else in `launch_cwd`: a shell `cd` moves the
-    first and never the second. Raises `leg.BadRequest` for a body that is not an ask."""
+              turn_started_at: float | None = None,
+              harness: str = "claude") -> tuple[ToolCall, list[str], str]:
+    """An `/ask/guard` body as `harness`'s call to judge, the guard ids named, and the
+    step. The call's `transcript_path` is its record path, else `record_path`. The call
+    runs in its `cwd` when that is an absolute path, else in `launch_cwd`: a shell `cd`
+    moves the first and never the second. Raises `leg.BadRequest` for a body that is not
+    an ask."""
     call, ids = body.get("call"), body.get("guards")
     if not isinstance(call, dict) or not isinstance(call.get("tool"), str) \
             or not call["tool"]:
@@ -1082,7 +1090,7 @@ def guard_ask(body: dict[str, Any], *, session_id: str | None, record_path: str 
     record_path = _opt_str(call, "transcript_path") or record_path
     mode = _opt_str(call, "permission_mode") if step == "ask" else None
     cwd = _opt_str(call, "cwd")
-    tc = ToolCall(ClaudeHarness.name, session_id, _opt_str(call, "agentId"), call["tool"],
+    tc = ToolCall(harness, session_id, _opt_str(call, "agentId"), call["tool"],
                   _opt_str(call, "tool_use_id"), dict(given or {}),
                   cwd if cwd is not None and os.path.isabs(cwd) else launch_cwd,
                   record_path, env, prompts_of(call.get("prompts")), mode,
@@ -1422,7 +1430,8 @@ def mod_sock_path(ep) -> str:
 def main(argv: list[str] | None = None) -> int:
     """`moxi-turns-endpoint`: spawned by the runner, never typed by a person. With
     `--headless` its guards run nobody watching, and in a host's run (`hosted`) it runs
-    as `GuardsOnly`."""
+    as `GuardsOnly`. With `--harness pi` it is Pi's endpoint (`pi_endpoint.run`), spawned
+    by Pi's extension."""
     import argparse
 
     parser = argparse.ArgumentParser(prog="moxi-turns-endpoint", allow_abbrev=False)
@@ -1430,7 +1439,13 @@ def main(argv: list[str] | None = None) -> int:
                         help="a session nobody attends: guards run nobody watching")
     parser.add_argument("--guards-only", action="store_true", dest="headless",
                         help=argparse.SUPPRESS)
+    parser.add_argument("--harness", choices=("claude", "pi"), default="claude",
+                        help="the harness whose runner spawned the endpoint")
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    if args.harness == "pi":
+        from . import pi_endpoint
+
+        return pi_endpoint.run(headless=args.headless)
     # The leg owns the real stdout. Anything else that prints (a listener, a library)
     # goes to stderr, so it can never break a line the runner reads.
     leg_out = os.fdopen(os.dup(1), "wb", buffering=0)
@@ -1439,9 +1454,12 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(stream=sys.stderr, level=logging.INFO,
                         format="moxi-turns-endpoint[%(process)d] %(levelname)s %(message)s")
     life = Life()
-    # Only the three ends count: a terminal's interrupt or hangup is not one.
-    signal.signal(signal.SIGINT, signal.SIG_IGN)
-    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    # Only the three ends count: a terminal's interrupt or hangup is not one. A signal
+    # the system lacks (Windows has no SIGHUP) is skipped by name, so a start there
+    # reaches its `failed` line.
+    for name in ("SIGINT", "SIGHUP"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), signal.SIG_IGN)
     signal.signal(signal.SIGTERM, lambda *_: life.end("SIGTERM: Claude Code ended the "
                                                       "endpoint"))
     ppid = os.getppid()

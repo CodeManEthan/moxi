@@ -210,7 +210,7 @@ def test_the_static_pipeline_runs_the_shown_time_step(tmp_path, monkeypatch, cap
     result = check.Result()
     steps = check._Steps(tmp_path, [], (), {}, lambda *args: 0, lambda *args: [], result)
     for name in ("tags", "references", "names", "ruff", "renames", "release",
-                 "pronouns", "machine"):
+                 "pronouns", "machine", "reads"):
         monkeypatch.setattr(check._Steps, name, lambda self: True)
     assert steps.static() is False
     assert result.shown_times == "fail"

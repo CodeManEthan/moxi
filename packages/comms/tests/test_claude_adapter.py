@@ -28,6 +28,7 @@ What is held here:
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -39,12 +40,11 @@ from turns_endpoint import (CLAUDE, FakeEndpoint, drop, gone, hold, late, lose, 
 
 import moxi_turns
 from moxi_comms import api, owed, paths
+from moxi_comms.adapters import claude_adapter
 from moxi_comms.adapters.claude_adapter import ClaudeAdapter
+from moxi_dev.testing import PROC_WAIT_S
 from fake_turns import FakeSession
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="the test endpoint serves on moxi.ipc, whose named "
-                                       "pipe server comes later")
 
 PLANNER = dict(name="planner", scope="proj-a")
 REVIEWER = "reviewer@proj-a"
@@ -1024,3 +1024,96 @@ def test_a_steer_the_harness_takes_past_the_read_bound_is_acked_once(
     assert len(turn_frames(frames, "handled_ids")) == 1
     assert not turn_frames(frames, "unhandled_ids")
     assert not paths.cursors_dir().exists(), "the adapter writes no cursor file"
+
+
+# --------------------------------------------------------------------------- whose endpoint
+
+class _Endpoint:
+    """An endpoint as the look reads it: its harness pid, its answer, its close."""
+
+    def __init__(self, pid, session_id, earlier=()):
+        self.pid = pid
+        self.info = {"session_id": session_id, "earlier": list(earlier)}
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
+class _Turns:
+    TurnsError = moxi_turns.TurnsError
+
+    def __init__(self, live=(), kept=None, below=None):
+        self.live, self.kept, self.below = list(live), kept, below
+        self.calls = []
+
+    def find(self, **kwargs):
+        self.calls.append(kwargs)
+        return self.kept if "harness_pid" in kwargs else self.below
+
+    def sessions(self):
+        self.calls.append("sessions")
+        return list(self.live)
+
+
+@pytest.fixture
+def unstarted(rig):
+    def make(turns, *, stated=SESSION, root=None, launched=None, unplaced=None):
+        shim = rig.shim(name="reviewer", scope="proj-a", session_id=None, start=False)
+        shim.session_id = stated
+        return ClaudeAdapter(shim, root if root is not None else os.getpid(), turns=turns,
+                             launched=launched, unplaced=unplaced)
+    return make
+
+
+@pytest.fixture
+def harness():
+    """A real process under this one, standing in for a harness the launch started."""
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    yield proc.pid
+    proc.kill()
+    proc.wait(PROC_WAIT_S)
+
+
+def test_the_launched_process_found_by_its_kept_pid_is_the_launchs(unstarted):
+    own = _Endpoint(os.getpid(), SESSION)
+    turns = _Turns(kept=own)
+    assert unstarted(turns)._find() is own
+    assert turns.calls == [{"harness_pid": os.getpid()}]
+
+
+def test_the_named_id_takes_only_the_endpoint_under_the_launched_process(
+        unstarted, harness):
+    """Another terminal's session of the same id, and one of another id under the
+    launch, are read and closed; the launch's own is taken, by its id or an earlier
+    one."""
+    elsewhere = _Endpoint(os.getppid(), SESSION)
+    other_id = _Endpoint(harness, "another-session")
+    own = _Endpoint(harness, "after-a-clear", earlier=[SESSION])
+    turns = _Turns(live=[elsewhere, other_id, own])
+    launched = os.getpid()
+    a = unstarted(turns, root=launched + 100000, launched=lambda: launched)
+    assert a._find() is own
+    assert elsewhere.closed and other_id.closed and not own.closed
+    assert turns.calls == ["sessions"], "the root isn't the launched process: no proof 1"
+
+
+def test_no_look_runs_before_the_wrapper_names_the_launched_process(unstarted):
+    turns = _Turns(kept=_Endpoint(os.getpid(), SESSION))
+    assert unstarted(turns, launched=lambda: None)._find() is None
+    assert turns.calls == []
+
+
+def test_an_unnamed_resume_whose_claude_runs_under_the_root_is_never_taken(
+        unstarted, harness):
+    """No id and nothing whose harness is the root: an endpoint below the root is a
+    program that runs Claude as its child, which the launch can't tell from another
+    session's. It is closed, and the line goes to the note once."""
+    below = _Endpoint(harness, SESSION)
+    notes = []
+    a = unstarted(_Turns(below=below), stated=None, unplaced=notes.append)
+    assert a._find() is None
+    assert a._find() is None
+    assert below.closed
+    assert notes == [claude_adapter.UNPLACED]
+    assert "resume it by id" in claude_adapter.UNPLACED

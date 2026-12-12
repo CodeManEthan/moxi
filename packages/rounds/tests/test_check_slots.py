@@ -62,6 +62,29 @@ def hold(holder, k: int, *, memory_mib: int | None = None, record: bool = True,
     return held
 
 
+def refuse_holder_reads(monkeypatch, lock_path: Path, times: int | None, *,
+                        windows: bool) -> list[float]:
+    """Make the first `times` opens of the holder record beside `lock_path` (every open,
+    for None) raise `PermissionError`, as Windows raises while a new record is renamed
+    over the file, with `check_line._WINDOWS` set to `windows`. The list returned gains
+    one entry per open of the file: `check_line._monotonic()` at that open."""
+    target = check_line.holder_file(lock_path)
+    real = Path.read_text
+    opens: list[float] = []
+
+    def read_text(self, *args, **kwargs):
+        if self != target:
+            return real(self, *args, **kwargs)
+        opens.append(check_line._monotonic())
+        if times is None or len(opens) <= times:
+            raise PermissionError(13, "The process cannot access the file", str(self))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(check_line, "_WINDOWS", windows)
+    return opens
+
+
 def take_now(**options):
     """Take a place without waiting; the `Taken`, the place let go at once."""
     with check_line.slot(lock(), fields(), wait=False, **options) as taken:
@@ -209,6 +232,67 @@ def test_one_place_behaves_as_one_lock_and_reads_no_memory(fenced):
         assert record["check_lock"] == 1 and record["memory_mib"] == 100
         assert record["run_tag"] == taken.tag and len(taken.tag) == 32
     assert not check_line.holder_file(lock()).exists()
+
+
+# -- reading a holder record -------------------------------------------------------------
+
+@pytest.fixture
+def clock(monkeypatch) -> list[float]:
+    """A fake clock for check_line's waits: each `_sleep` moves it on by its seconds."""
+    now = [0.0]
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    monkeypatch.setattr(check_line, "_monotonic", lambda: now[0])
+    monkeypatch.setattr(check_line, "_sleep", sleep)
+    return now
+
+
+@pytest.mark.parametrize("read", ["holder", "read_holder"])
+def test_on_windows_a_refused_open_is_made_again_and_gives_the_record(
+        fenced, monkeypatch, clock, read):
+    check_line.write_holder(lock(), fields())
+    opens = refuse_holder_reads(monkeypatch, lock(), 3, windows=True)
+
+    found = getattr(check_line, read)(lock())
+
+    assert found is not None and found.items() >= fields().items()
+    assert len(opens) == 4 and clock[0] < 1.0
+
+
+@pytest.mark.parametrize("read", ["holder", "read_holder"])
+def test_on_windows_an_open_refused_past_the_bound_gives_none(
+        fenced, monkeypatch, clock, read):
+    check_line.write_holder(lock(), fields())
+    opens = refuse_holder_reads(monkeypatch, lock(), None, windows=True)
+
+    assert getattr(check_line, read)(lock()) is None
+
+    assert len(opens) > 1
+    assert check_line.HOLDER_READ_RETRY_S <= clock[0] < 1.0
+    assert clock[0] - check_line.HOLDER_READ_RETRY_S <= check_line.HOLDER_READ_STEP_S
+    assert all(b - a == pytest.approx(check_line.HOLDER_READ_STEP_S)
+               for a, b in zip(opens, opens[1:]))
+
+
+@pytest.mark.parametrize("read", ["holder", "read_holder"])
+def test_on_posix_a_refused_open_gives_none_at_once(fenced, monkeypatch, clock, read):
+    check_line.write_holder(lock(), fields())
+    opens = refuse_holder_reads(monkeypatch, lock(), 1, windows=False)
+
+    assert getattr(check_line, read)(lock()) is None
+    assert opens == [0.0] and clock[0] == 0.0
+
+
+@pytest.mark.parametrize("windows", [True, False])
+@pytest.mark.parametrize("read", ["holder", "read_holder"])
+def test_a_holder_record_not_there_gives_none_at_once(fenced, monkeypatch, clock, read,
+                                                       windows):
+    opens = refuse_holder_reads(monkeypatch, lock(), 0, windows=windows)
+
+    assert getattr(check_line, read)(lock()) is None
+    assert opens == [0.0] and clock[0] == 0.0
 
 
 def test_two_places_hold_two_runs_and_a_third_is_refused(fenced, holder):

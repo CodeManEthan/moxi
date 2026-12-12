@@ -149,3 +149,38 @@ def test_counts_round_trip_through_the_record():
     assert silence.from_record(silence.as_record(counts)) == counts
     assert silence.from_record({"a/b": {"awake_s": "x"}, "c": 3}) == {}
     assert silence.from_record(None) == {}
+
+
+def test_an_adopted_wrapped_timer_is_counted_by_its_recorded_schedule(store_path):
+    from moxi_services import store
+
+    from services_kit import add, adopted
+
+    add(**adopted("pulse", unit="pulse.timer", every="5m", platform="linux"))
+    add(**adopted("bare", unit="bare.timer", platform="linux"))
+    add(**adopted("task", unit="\\Vendor\\task", every="5m", platform="win32"))
+    line = {"unit": "services/pulse", "at": "2026-12-08T10:00:00Z", "result": "ok",
+            "exit": 0}
+    views = [SimpleNamespace(row=row, st=st(last=line if row.name == "pulse" else None,
+                                            log="journalctl --user -u pulse.service"))
+             for row in store.read_rows()]
+    found = silence.timers(views)
+    # The timer with no schedule has no period; the Windows task isn't wrapped, so it
+    # has no run lines.
+    assert found == [Timer("services/pulse", 5 * MINUTE, active=True,
+                           last_at="2026-12-08T10:00:00Z",
+                           log="journalctl --user -u pulse.service")]
+    calls = []
+
+    def record(module, text, *, key, fix):
+        calls.append((module, key, text))
+
+    counts = passes([None] + [15 * MINUTE] * 3, found)
+    assert not counts["services/pulse"].silent  # 3 periods, but under an hour
+    silence.write_records({}, counts, found, record=record, clear=lambda *a: None)
+    assert calls == []
+    later = passes([15 * MINUTE], found, counts)
+    assert later["services/pulse"].silent
+    silence.write_records(counts, later, found, record=record, clear=lambda *a: None)
+    assert calls == [("services", "silent services/pulse",
+                      "services/pulse has not run in 1h of awake time (it runs every 5m)")]

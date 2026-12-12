@@ -18,12 +18,13 @@ import pytest
 
 import moxi.config
 import moxi.paths
+import moxi.proc
 from moxi import cli, doctor, files, modules, place, strays, terminal, units
 from moxi.doctor import Row, _run
 from moxi.units import _backend, _path, _state
 from moxi.units._launchd import LaunchdBackend
 from moxi.units._types import PathSource, UnitChange, UnitState, Wrapped
-from moxi_dev.testing import console_script, need_symlinks, time_settings
+from moxi_dev.testing import PROC_WAIT_S, console_script, need_symlinks, time_settings, wait_for
 
 from fake_backend import FakeBackend, FakeSupervisor
 
@@ -1526,14 +1527,14 @@ def test_a_shipped_program_or_mark_is_never_judged_for_a_lock_out(pl, monkeypatc
 def test_the_ok_row_lists_the_known_harnesses(pl):
     row = pl.rows()[("moxi", "harness table")]
     assert (row.state, row.detail) == (
-        "ok", "harnesses: Claude Code, Codex, OpenCode, Grok Build, Muse Code, Antigravity")
+        "ok", "harnesses: Claude Code, Codex, OpenCode, Grok Build, Muse Code, Antigravity, Pi")
     moxi.config.set_value("moxi", "harnesses", [
         {"name": "codex", "display_name": "My Codex"},
         {"name": "copilot", "display_name": "Copilot CLI", "programs": ["copilot"]}],
         by="test")
     row = pl.rows()[("moxi", "harness table")]
     assert row.detail == ("harnesses: Claude Code, My Codex, OpenCode, Grok Build, Muse Code, "
-                          "Antigravity; yours: Copilot CLI")
+                          "Antigravity, Pi; yours: Copilot CLI")
 
 
 def test_the_default_harness_table_gives_no_harness_rows(pl):
@@ -1667,6 +1668,20 @@ def test_the_process_read_counts_a_real_child():
     assert isinstance(_run.process_measure(child.pid), str)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="a zombie is POSIX")
+def test_the_process_read_does_not_measure_an_ended_child_still_listed():
+    import psutil
+
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        child.kill()  # not reaped: psutil still lists it, as a zombie
+        wait_for(lambda: psutil.Process(child.pid).status() == psutil.STATUS_ZOMBIE,
+                 PROC_WAIT_S, what="the killed child to be a zombie")
+        assert _run.process_measure(child.pid) == f"process {child.pid}: has ended"
+    finally:
+        child.wait(PROC_WAIT_S)
+
+
 def test_costs_rows_against_budgets_and_the_samples_kept(d, monkeypatch):
     d.installed(DAEMONS=DAEMON, BUDGETS="{'idle_cpu': 0.01, 'rss': '1M', 'fds': 64}")
     monkeypatch.setattr(_run, "floor_ms", lambda: 12.5)
@@ -1725,6 +1740,7 @@ def test_a_windows_measure_has_handles_and_no_fds(monkeypatch, windows, fds, han
     import psutil
 
     monkeypatch.setattr(psutil, "Process", _FakeProcess)
+    monkeypatch.setattr(moxi.proc, "alive", lambda proc: True)
     monkeypatch.setattr(_run, "_WINDOWS", windows)
     got = _run.process_measure(50)
     assert (got.fds, got.handles) == (fds, handles)

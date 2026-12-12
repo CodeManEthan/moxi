@@ -16,9 +16,10 @@ from connector_kit import call, check
 from moxi import modules
 from moxi import times as moxi_times
 from moxi_dev.testing import far_clock, far_zone, time_settings
-from moxi_sessions import connector
-from moxi_sessions.connector import paths, tools
+from moxi_sessions import catalog, connector
+from moxi_sessions.connector import paths, reading, tools
 from moxi_sessions.connector.redaction import Gate, Off
+from moxi_sessions.testing import ClaudeTranscript, PiSession
 
 #: A made-up token of a credentials rule's shape.
 TOKEN = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
@@ -392,3 +393,49 @@ def test_the_real_list_answers_with_no_roots(projects, sessions, tmp_path, monke
     result, _ = call(provider, "list_sessions", {"limit": 3})
     assert not result.is_error, result.text
     assert isinstance(result.structured["sessions"], list)
+
+
+def test_the_real_list_lists_a_pi_session_and_keeps_only_pi(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    monkeypatch.setenv("OPENCODE_DATA_DIR", str(tmp_path / "none"))
+    monkeypatch.delenv("PI_CODING_AGENT_DIR", raising=False)
+    monkeypatch.setenv("PI_CODING_AGENT_SESSION_DIR", str(tmp_path / "pi"))
+    # The process's catalog is made afresh over these roots.
+    monkeypatch.setattr(catalog, "_shared", None)
+    now = datetime.now().timestamp()
+    pi = PiSession(tmp_path / "pi", session_id="pi-listed", cwd="/home/someone/work/app",
+                   start=now - 120)
+    pi.user("hello")
+    pi.write()
+    bare = PiSession(tmp_path / "pi", session_id="pi-bare", start=now - 100)
+    del bare.header["cwd"]
+    bare.user("hello")
+    bare.write()
+    claude = ClaudeTranscript(tmp_path / "cfg" / "projects", start=now - 60)
+    claude.user("hi", origin="human")
+    claude.write()
+    _, provider = built()
+    result, _ = call(provider, "list_sessions", {})
+    assert not result.is_error, result.text
+    listed = {row["session"]: row for row in result.structured["sessions"]}
+    first, second = listed["pi-listed"], listed["pi-bare"]
+    assert first["harness"] == second["harness"] == "pi"
+    assert first["folder"] == "app" and second["folder"] is None
+    assert len(listed) == 3
+    only, _ = call(provider, "list_sessions", {"harness": "pi"})
+    assert sorted(row["session"] for row in only.structured["sessions"]) == [
+        "pi-bare", "pi-listed"]
+
+
+def test_both_tools_descriptions_name_every_harness_their_choices_hold():
+    from moxi.harnesses import built_in
+
+    from moxi_sessions.shape import HARNESSES
+
+    rows = built_in()
+    names = ", ".join(rows[name].display_name for name in HARNESSES)
+    assert tools.LIST_INPUT["properties"]["harness"]["enum"] == list(HARNESSES)
+    assert reading.READ_INPUT["properties"]["harness"]["enum"] == list(HARNESSES)
+    assert f"({names})" in tools.LIST_DESCRIPTION
+    assert f"({names})" in reading.READ_DESCRIPTION

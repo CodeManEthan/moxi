@@ -268,6 +268,66 @@ def test_a_failed_refresh_is_run_again_on_a_look_with_a_growing_wait(tmp_path, m
     asyncio.run(asyncio.wait_for(body(), 10))
 
 
+def _timed_out_then(tmp_path, answers, views, **kwargs):
+    """A snapshot with a real clock whose listing times out while `answers` says "slow"
+    and answers after; `views` collects what `on_view` is given."""
+    import moxi_ui.snapshot as snapshot_mod
+
+    listing = {"modules": [{"name": "ui", "state": "present", "page": "moxi_ui.page:PAGE",
+                            "version": "1"}]}
+
+    def run(argv, *, timeout_s, cwd, env=None):
+        if (answers.pop(0) if answers else "ok") == "slow":
+            raise snapshot_mod.subprocess.TimeoutExpired(argv, timeout_s)
+        return SimpleNamespace(stdout=json.dumps(listing), returncode=0)
+
+    return ModuleSnapshot(cwd=tmp_path, dirs=[str(tmp_path)], on_view=views.append, run=run,
+                          **kwargs)
+
+
+async def _until(test, *, step_s=0.01):
+    while not test():
+        await asyncio.sleep(step_s)
+
+
+def test_a_failed_first_refresh_runs_again_when_its_wait_falls_due_with_no_request(tmp_path):
+    """A page that drew the failed first view sends nothing more, so no look comes: the
+    refresh still runs again, and the next view has the modules."""
+    views = []
+    snap = _timed_out_then(tmp_path, ["slow"], views, every=0.05)
+
+    async def body():
+        snap.start()
+        await snap.ready()
+        assert snap.current.error and snap.current.value["modules"] == []
+        await _until(lambda: snap.refreshes == 2)
+        assert snap.current.error is None
+        assert [m["name"] for m in views[-1].value["modules"]] == ["ui"]
+        await snap.aclose()
+
+    asyncio.run(asyncio.wait_for(body(), 10))
+
+
+def test_a_failed_refresh_at_its_longest_wait_runs_again_only_on_a_look(tmp_path, monkeypatch):
+    import moxi_ui.snapshot as snapshot_mod
+
+    monkeypatch.setattr(snapshot_mod, "RETRY_MAX", 0.2)
+    views = []
+    snap = _timed_out_then(tmp_path, ["slow"] * 4, views, every=0.05)
+
+    async def body():
+        snap.start()
+        await _until(lambda: snap.refreshes == 3)  # The start, then after 0.05 s and 0.1 s.
+        await asyncio.sleep(0.6)
+        assert snap.refreshes == 3 and snap.current.error, "the longest wait waits for a look"
+        snap.touch()
+        await _until(lambda: snap.refreshes == 4)
+        assert snap.current.error
+        await snap.aclose()
+
+    asyncio.run(asyncio.wait_for(body(), 10))
+
+
 # --- a real shell ------------------------------------------------------------------------
 
 

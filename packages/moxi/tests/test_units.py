@@ -188,6 +188,25 @@ def test_a_run_time_daemons_slice_needs_the_schema_that_reads_it(w, announces):
         assert decl.daemons["web"]["slice"] == "moxi-sessions.slice" and not decl.rejected
 
 
+@pytest.mark.parametrize("announces", [4, 5])
+def test_a_run_time_daemons_stop_command_needs_the_schema_that_reads_it(w, announces):
+    w.module(ANNOUNCES=str(announces), units_from="""
+             def units():
+                 return {"daemons": {"web": {"command": "moxi-demo-web",
+                                             "stop_command": "moxi-demo-stop"}}}
+             """)
+    decl = units.declarations("demo")
+    if announces == 4:
+        assert set(decl.daemons) == set()
+        assert decl.rejected[("daemon", "web")] == (
+            "UNITS_FROM (moxi_demo.runtime:units) has daemons['web'] stop_command = "
+            "'moxi-demo-stop', a daemon key that comes with ANNOUNCES = 5; the module "
+            "announces 4")
+    else:
+        assert decl.daemons["web"]["stop_command"] == "moxi-demo-stop"
+        assert not decl.rejected
+
+
 def test_switched_daemons_names_a_daemon_by_its_switch_or_its_login_key(w):
     w.module(ANNOUNCES="2", DAEMONS=(
         "{'relay': {'command': 'moxi-demo-relay', 'switch': 'relay.enabled'}, "

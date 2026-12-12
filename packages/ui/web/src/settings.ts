@@ -43,7 +43,7 @@
 // nothing leaves it without asking in the Save line's place.
 //
 // The page reads the shown module first (`GET /api/settings?module=`), draws the list
-// from `listed`, then reads every other listed module two at a time, and reads them all
+// from `listed`, then reads every other listed module four at a time, and reads them all
 // again when its tab shows again, keeping the changes held. It writes its own address
 // through `setAddress` as a module or `More` opens. When the shell draws the panel again
 // in place (a modules or session event), the new element takes over what the old one
@@ -77,8 +77,9 @@ import {
 import type { Control, Install, Row, Section, Setting, Toggle } from "./settings-model.ts";
 
 const TAG = "moxi-ui-settings";
-/** How many module reads run at once. */
-const READS_AT_ONCE = 2;
+/** How many module reads run at once: each is a `moxi config` child, slow to start on
+ * Windows, and past four more at once read no faster there. */
+const READS_AT_ONCE = 4;
 /** How long `Copied` shows after a key or command is copied. */
 const COPIED_MS = 2000;
 /** ui's keys the shell document's colours follow, applied at once when a save writes one. */

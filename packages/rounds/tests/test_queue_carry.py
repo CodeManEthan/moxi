@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -15,13 +16,17 @@ import time
 from pathlib import Path
 
 import pytest
+from moxi import proc
+from moxi_dev.testing import PROC_WAIT_S, wait_for
 from test_queue_batch import (  # noqa: F401 -- fixtures
-    OTHER, ROUND, configure, events, fake, lander_pass, queue, ready, repo)
+    OTHER, ROUND, busy_round, configure, events, fake, lander_pass, queue, ready,
+    release_busy, repo, through)
 from test_queue_local import VALUES, local_ci, recorded
+from test_queue_stack import configure_cap, make_stack, pass_obj
 from test_queue_telling import FakeComms
 
-from moxi_rounds import (batching, check_line, checking, ci, leads, queue_ci, queue_file,
-                         queue_view, rebuilding, settings)
+from moxi_rounds import (batching, check_line, checking, ci, joining, leads, queue_ci,
+                         queue_file, queue_view, rebuilding, settings, telling)
 
 REACH_PY = """
 import sys
@@ -89,8 +94,20 @@ def test_a_disjoint_batch_is_carried_on_the_scoped_check_of_the_merge(
 
     lander_pass()
 
+    assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
+    assert repo.rev("main") == head and carry_events() == []
+    (started,) = [one for one in queue().batches[0].runs
+                  if one.get("kind") == batching.CARRY_CHECK]
+    assert started["onto"] == head and started["base"] == base
+    assert started["check_kind"] == "scoped"
+    assert started["place"] == str(batching.carry_place_of(settings.load(), "proj-a"))
+    assert started["tag"] == fake.started[0].tag
+
+    lander_pass()
+
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
     landed_at = repo.rev("main")
+    assert started["commit"] == landed_at
     assert repo.git("rev-list", "--parents", "-n", "1", "main").split()[1:] == [head, tip]
     (checked,) = fake.checks
     assert checked["argv"][-2:] == ["--base", base]
@@ -153,13 +170,13 @@ def test_a_reach_that_prints_nothing_usable_fails(tmp_path):
 def test_a_leftover_rebuild_process_holds_the_carry_until_the_next_pass(
         repo, ready, fake, lander_pass, monkeypatch):
     ready()
-    lander_pass()
+    through(fake, lander_pass)
     batch = queue().running()
     repo.commit("hand.txt", "a hand commit on main")
     left = [4321]
     monkeypatch.setattr(rebuilding, "end_leftovers", lambda _place: left)
 
-    said = lander_pass()
+    said = through(fake, lander_pass)
 
     assert any("a process of an earlier rebuild of the generated files still runs "
                "there and could not be ended (pid 4321); the batch is carried at the "
@@ -168,36 +185,36 @@ def test_a_leftover_rebuild_process_holds_the_carry_until_the_next_pass(
     assert carry_events() == [] and fake.checks == []
 
     left.clear()
-    lander_pass()
+    through(fake, lander_pass)
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
 
 
 def test_a_leftover_found_while_readying_the_carry_waits_without_an_event(
         repo, ready, fake, lander_pass, monkeypatch):
     ready()
-    lander_pass()
+    through(fake, lander_pass)
     batch = queue().running()
     repo.commit("hand.txt", "a hand commit on main")
     left = iter(([], [4321]))
     monkeypatch.setattr(rebuilding, "end_leftovers", lambda _place: next(left, []))
 
-    said = lander_pass()
+    said = through(fake, lander_pass)
 
     assert any("the batch is carried at the next pass" in line for line in said)
     assert queue().running().id == batch.id
     assert carry_events() == [] and fake.checks == []
 
-    lander_pass()
+    through(fake, lander_pass)
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
 
 
 def test_a_rewritten_target_ends_the_batch_with_no_check(repo, ready, fake, lander_pass):
     ready()
-    lander_pass()
+    through(fake, lander_pass)
     base = queue().running().main
     repo.git("checkout", "--quiet", "main")
     repo.git("commit", "--amend", "--allow-empty", "--quiet", "-m", "rewritten")
-    lander_pass()
+    through(fake, lander_pass)
 
     (carried,) = carry_events()
     assert carried["carried"] is False
@@ -214,7 +231,7 @@ def _carry(repo, ready, fake, configure, lander_pass, *, extra: str = "", name: 
     configure_with(configure, extra=extra)
     moved(repo, ready, lander_pass, name=name,
           text=f"main changes {name}" if text is None else text, **ready_args)
-    lander_pass()
+    through(fake, lander_pass)
     return carry_events()[-1]
 
 
@@ -247,12 +264,12 @@ def test_a_checked_lockfile_both_sides_change_meets_on_nothing(
     repo.commit("uv.lock", LOCK)
     configure_with(configure, extra='bookkeeping = { checked_lockfiles = ["uv.lock"] }')
     ready(file="uv.lock", text=LOCK.replace('name = "alpha"', 'name = "alpha2"'))
-    lander_pass()
+    through(fake, lander_pass)
     (repo.root / "uv.lock").write_text(LOCK + "# a line main adds at the end\n",
                                        encoding="utf-8")
     repo.git("add", "uv.lock")
     repo.git("commit", "-q", "-m", "main changes uv.lock")
-    lander_pass()
+    through(fake, lander_pass)
 
     (carried,) = carry_events()
     assert carried["meeting"] == [] and carried["shared"] == []
@@ -311,7 +328,7 @@ def test_paths_both_changes_hold_end_the_carry_before_a_merge_and_the_rebuild_ej
     _base, _candidate, branch, _head = moved(repo, ready, lander_pass, name="work.txt",
                                              text="a different line")
     pushed = len(fake.pushes)
-    lander_pass()
+    through(fake, lander_pass)
 
     (carried,) = carry_events()
     assert carried["carried"] is False
@@ -320,7 +337,7 @@ def test_paths_both_changes_hold_end_the_carry_before_a_merge_and_the_rebuild_ej
     assert "commit" not in carried
     assert repo.git("branch", "--list", f"{branch}-carry") == ""
     assert queue().batches[-1].why == batching.MOVED_WHY
-    lander_pass()
+    through(fake, lander_pass)
     assert len(fake.pushes) == pushed
     assert queue().member(ROUND, "B1").state == queue_file.EJECTED
     assert events(tmp_path, ROUND, "queue.ejected")[-1]["reason"].startswith("conflict")
@@ -335,9 +352,9 @@ def test_a_bookkeeping_path_both_sides_change_meets_on_nothing_and_merges_by_uni
     repo.git("commit", "-q", "-m", "union changelog")
     configure_with(configure, extra='bookkeeping = { paths = ["CHANGELOG.md"] }')
     ready(file="CHANGELOG.md", text="# changes\n- the batch's line")
-    lander_pass()
+    through(fake, lander_pass)
     repo.commit("CHANGELOG.md", "# changes\n- main's line")
-    lander_pass()
+    through(fake, lander_pass)
 
     (carried,) = carry_events()
     assert carried["carried"] is True
@@ -352,11 +369,11 @@ def test_a_meeting_on_a_path_the_list_leaves_out_on_one_side_only_meets_on_nothi
     repo.commit("uv.lock", LOCK)
     configure_with(configure, extra='bookkeeping = { version_only = ["uv.lock"] }')
     ready(file="uv.lock", text=LOCK.replace('"0.1.0"', '"0.1.1"'))
-    lander_pass()
+    through(fake, lander_pass)
     (repo.root / "uv.lock").write_text(LOCK + "# main's line\n", encoding="utf-8")
     repo.git("add", "uv.lock")
     repo.git("commit", "-q", "-m", "main changes uv.lock")
-    lander_pass()
+    through(fake, lander_pass)
 
     carried = carry_events()[-1]
     assert carried["ignored"]["batch"] == ["uv.lock"]
@@ -416,11 +433,11 @@ def _main_changes_b(repo) -> str:
 def test_a_generated_only_carry_conflict_is_rebuilt_at_the_merge_and_carried(
         repo, ready, fake, configure, lander_pass, tmp_path):
     _generated(repo, ready, configure, command=shlex.join([sys.executable, "build.py"]))
-    lander_pass()
+    through(fake, lander_pass)
     head = _main_changes_b(repo)
     pushed = len(fake.pushes)
 
-    lander_pass()
+    through(fake, lander_pass)
 
     (carried,) = carry_events()
     assert carried["carried"] is True and carried["onto"] == head
@@ -441,9 +458,9 @@ def test_a_rebuild_that_fails_at_the_carry_ends_it_and_leaves_the_worktree_clean
                           "import pathlib, sys; pathlib.Path('stray.txt').write_text('x'); "
                           "sys.exit(3)"])
     _generated(repo, ready, configure, command=command)
-    lander_pass()
+    through(fake, lander_pass)
     _main_changes_b(repo)
-    lander_pass()
+    through(fake, lander_pass)
 
     (carried,) = carry_events()
     assert carried["carried"] is False
@@ -474,7 +491,7 @@ def test_a_hook_that_refuses_only_the_carry_branch_ends_it_and_the_rebuild_runs(
     _carry_hook(repo)
     _base, candidate, branch, head = moved(repo, ready, lander_pass)
     pushed = len(fake.pushes)
-    lander_pass()
+    through(fake, lander_pass)
 
     (carried,) = carry_events()
     assert carried["carried"] is False
@@ -482,7 +499,7 @@ def test_a_hook_that_refuses_only_the_carry_branch_ends_it_and_the_rebuild_runs(
     assert "commit" not in carried
     assert repo.git("branch", "--list", f"{branch}-carry") == ""
     assert queue().batches[-1].why == batching.MOVED_WHY
-    lander_pass()
+    through(fake, lander_pass)
     running = queue().running()
     assert running is not None and running.main == head
     assert str(running.candidate) != candidate
@@ -493,11 +510,11 @@ def test_a_hook_that_refuses_only_the_carry_branch_ends_it_and_the_rebuild_runs(
 def test_a_batch_file_under_a_path_main_replaced_with_a_file_ends_the_carry(
         repo, ready, fake, lander_pass):
     ready(file="dir/note.txt", text="a note")
-    lander_pass()
+    through(fake, lander_pass)
     branch = queue().running().branch
     repo.commit("dir", "now a file")
     pushed = len(fake.pushes)
-    lander_pass()
+    through(fake, lander_pass)
 
     (carried,) = carry_events()
     assert carried["carried"] is False
@@ -505,7 +522,7 @@ def test_a_batch_file_under_a_path_main_replaced_with_a_file_ends_the_carry(
     assert "dir" in carried["why"]
     assert carried["meeting"] == [] and carried["shared"] == []
     assert repo.git("branch", "--list", f"{branch}-carry") == ""
-    lander_pass()
+    through(fake, lander_pass)
     assert len(fake.pushes) == pushed
     assert queue().member(ROUND, "B1").state == queue_file.EJECTED
 
@@ -515,7 +532,7 @@ def test_a_check_that_fails_at_the_merge_ends_the_carry_and_the_batch_is_rebuilt
     _base, candidate, _branch, head = moved(repo, ready, lander_pass)
     fake.check_code = 1
     pushed = len(fake.pushes)
-    lander_pass()
+    through(fake, lander_pass)
 
     (carried,) = carry_events()
     commit = carried["commit"]
@@ -523,8 +540,7 @@ def test_a_check_that_fails_at_the_merge_ends_the_carry_and_the_batch_is_rebuilt
     assert carried["why"] == f"the check at {commit[:12]} exited 1"
     assert carried["check"]["exit_code"] == 1 and carried["check"]["ended"] == "exit"
     assert wait_events() == []
-    assert queue().batches[-1].why == batching.MOVED_WHY
-    lander_pass()
+    assert queue().batches[0].why == batching.MOVED_WHY
     running = queue().running()
     assert running.main == head and str(running.candidate) != candidate
     assert len(fake.pushes) > pushed
@@ -546,7 +562,7 @@ def test_a_check_the_machine_ended_leaves_the_batch_and_the_third_refuses(
         setattr(fake, key, value)
     batch = queue().running()
 
-    lander_pass()
+    through(fake, lander_pass)
 
     assert carry_events() == []
     (waited,) = wait_events()
@@ -557,10 +573,10 @@ def test_a_check_the_machine_ended_leaves_the_batch_and_the_third_refuses(
     assert queue().running().id == batch.id
     assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
 
-    lander_pass()
+    through(fake, lander_pass)
     assert len(wait_events()) == 2 and carry_events() == []
     assert len(fake.checks) == 2
-    lander_pass()
+    through(fake, lander_pass)
 
     (carried,) = carry_events()
     assert carried["carried"] is False
@@ -603,7 +619,7 @@ def test_a_merge_whose_tree_ci_read_green_runs_ci_local_in_place_of_the_scoped_c
     green = _same_tree_as(repo, base, head, tip)
     _main_read(queue_file.GREEN, green)
 
-    lander_pass()
+    through(fake, lander_pass)
 
     (carried,) = carry_events()
     assert carried["carried"] is True
@@ -618,10 +634,10 @@ def test_a_merge_whose_tree_ci_read_green_runs_ci_local_in_place_of_the_scoped_c
 def test_a_merge_whose_tree_ci_read_green_with_no_local_runs_nothing(
         repo, ready, fake, lander_pass, tmp_path):
     ready()
-    lander_pass()
+    through(fake, lander_pass)
     candidate = str(queue().running().candidate)
     repo.git("commit", "--allow-empty", "-q", "-m", "main moves with no change")
-    lander_pass()
+    through(fake, lander_pass)
 
     (carried,) = carry_events()
     assert carried["carried"] is True
@@ -641,7 +657,7 @@ def test_a_tree_read_red_unread_or_one_byte_off_runs_the_scoped_check(
     if word is not None:
         _main_read(word, other)
 
-    lander_pass()
+    through(fake, lander_pass)
 
     (carried,) = carry_events()
     assert carried["check"]["kind"] == "scoped" and carried["check"]["same_tree"] is None
@@ -666,17 +682,44 @@ def test_a_carry_recorded_and_not_landed_lands_later_with_no_new_check(
         repo, ready, fake, lander_pass, monkeypatch):
     flag = _stop_landing(monkeypatch)
     _base, _candidate, branch, head = moved(repo, ready, lander_pass)
-    lander_pass()
+    through(fake, lander_pass)
 
     assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
     assert f"carrying onto {head[:12]}" in "\n".join(
         queue_view.lines(queue(), lander_runs=False))
     assert repo.git("branch", "--list", f"{branch}-carry").strip()
     flag["stop"] = False
-    lander_pass()
+    through(fake, lander_pass)
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
     assert len(fake.checks) == 1
     assert len(carry_events()) == 1
+    assert repo.git("branch", "--list", f"{branch}-carry") == ""
+
+
+def test_a_busy_lock_holds_a_running_carry_until_a_free_pass_lands_it_with_no_new_check(
+        repo, ready, fake, lander_pass, holder):
+    _base, _candidate, branch, head = moved(repo, ready, lander_pass)
+    gate = gated(fake)
+    pushes = list(fake.pushes)
+    lander_pass()
+    (started,) = carry_checks()
+    busy = busy_round(holder)
+    try:
+        lander_pass()
+    finally:
+        release_busy(busy)
+
+    assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
+    assert carry_checks() == [started] and ended_checks() == []
+    assert carry_events() == [] and repo.rev("main") == head
+    assert not fake.started[0].ended()
+
+    gate.set()
+    wait_for(fake.started[0].ended, PROC_WAIT_S)
+    lander_pass()
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert len(fake.checks) == 1 and len(carry_events()) == 1
+    assert repo.rev("main") == started["commit"] and fake.pushes == pushes
     assert repo.git("branch", "--list", f"{branch}-carry") == ""
 
 
@@ -685,11 +728,11 @@ def test_a_carry_fast_forwarded_and_not_finished_is_resumed(
     flag = _stop_landing(monkeypatch)
     _base, _candidate, branch, _head = moved(repo, ready, lander_pass)
     tip = queue().member(ROUND, "B1").tip
-    lander_pass()
+    through(fake, lander_pass)
     commit = carry_events()[-1]["commit"]
     repo.git("merge", "--ff-only", commit)
     flag["stop"] = False
-    lander_pass()
+    through(fake, lander_pass)
 
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
     assert repo.rev("main") == commit
@@ -713,12 +756,12 @@ def test_a_target_that_moves_again_is_carried_onto_the_newer_head(
 
     monkeypatch.setattr(batching._Pass, "reread", reread)
     base, _candidate, _branch, head = moved(repo, ready, lander_pass)
-    lander_pass()
+    through(fake, lander_pass)
 
     assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
     assert len(carry_events()) == 1 and carry_events()[0]["onto"] == head
     later = repo.rev("main")
-    lander_pass()
+    through(fake, lander_pass)
 
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
     assert repo.git("rev-list", "--parents", "-n", "1", "main").split()[1:][0] == later
@@ -742,7 +785,7 @@ def test_main_change_joins_a_carried_batch_below_and_its_recorded_bookkeeping(
         repo, ready, fake, configure, lander_pass, monkeypatch, recorded, ignored):
     configure_with(configure, extra='bookkeeping = { checked_lockfiles = ["uv.lock"] }')
     ready()
-    lander_pass()
+    through(fake, lander_pass)
     built = queue().running()
     landed_at = repo.commit("landed.txt", "stands for a carried landing")
     repo.commit("later.txt", "a commit after the carry")
@@ -786,22 +829,22 @@ def test_a_red_spell_names_a_carried_landing_before_the_others(
 
     ready()
     leads.mark(ROUND, "lead-a", by="planner")
-    once()
-    once()
+    through(fake, once, 0.0)
+    through(fake, once, 0.0)
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
     normal = repo.rev("main")
     ready(OTHER, branch="other", file="other.txt")
     leads.mark(OTHER, "lead-b", by="planner")
-    once()
+    through(fake, once, 0.0)
     repo.commit("hand.txt", "a hand commit on main")
     head = repo.rev("main")
-    once()
+    through(fake, once, 0.0)
     assert queue().member(OTHER, "B1").state == queue_file.LANDED
     carried_at = repo.rev("main")
     fake.full_word = ci.RED
     fake.failed = [{"job": "linux", "test": "tests/test_a.py::test_one"}]
-    once(0.0)
-    once(batching.ABSENT_S)
+    through(fake, once, 0.0)
+    through(fake, once, batching.ABSENT_S)
 
     red = queue().mains[-1]
     assert red["event"] == queue_file.RED
@@ -861,7 +904,7 @@ def test_the_carry_runs_its_check_alone_when_the_projects_check_says_so(
                  f'ci = {{ workflows = ["ci.yml"], local = "none" }}\n')
     moved(repo, ready, lander_pass)
 
-    lander_pass()
+    through(fake, lander_pass)
 
     (checked,) = fake.checks
     assert checked["alone"] is alone
@@ -949,3 +992,576 @@ def test_a_legacy_drift_ignore_frees_its_paths_in_the_carry_as_bookkeeping(
     assert carried["carried"] is True
     assert carried["shared"] == [] and carried["ignored"] == {"batch": [],
                                                               "main": ["uv.lock"]}
+
+
+# -- the carry's check in the background --------------------------------------------------
+
+def gated(fake) -> threading.Event:
+    """Hold every check `fake` starts until the returned event is set."""
+    fake.check_gate = threading.Event()
+    return fake.check_gate
+
+
+def carry_checks(batch_id: str | None = None) -> list[dict]:
+    batch = queue().batches[0] if batch_id is None else queue().batch(batch_id)
+    return [one for one in batch.runs if one.get("kind") == batching.CARRY_CHECK]
+
+
+def recording(monkeypatch, order: list[str], owner, name: str, said: str) -> None:
+    """Note `said` in `order` each time `owner.name` is called, then call it."""
+    real = getattr(owner, name)
+
+    def call(*args, **kwargs):
+        order.append(said)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(owner, name, call)
+
+
+def no_check_lock(monkeypatch) -> None:
+    """Fail any step that asks for a place of the machine's check lock."""
+    def refused(*_args, **_kwargs):
+        raise AssertionError("a short pass asked for a place of the check lock")
+
+    monkeypatch.setattr(check_line, "slot", refused)
+
+
+def ended_checks(batch_id: str | None = None) -> list[dict]:
+    batch = queue().batches[0] if batch_id is None else queue().batch(batch_id)
+    return [one for one in batch.runs if one.get("kind") == batching.CARRY_CHECK_ENDED]
+
+
+def test_the_check_starts_at_the_carrys_step_and_the_rest_of_the_pass_builds_nothing(
+        repo, ready, fake, lander_pass, configure, monkeypatch):
+    configure_cap(configure, 3)
+    lower, _upper = make_stack(ready, fake, lander_pass)
+    gate = gated(fake)
+    repo.commit("hand.txt", "main moved")
+    head = repo.rev("main")
+    fake.words[str(lower.candidate)] = ci.GREEN
+    ready("proj-a/c-round", branch="third", file="third.txt")
+    order: list[str] = []
+    recording(monkeypatch, order, batching._Pass, "attempt_carry", "merge")
+    recording(monkeypatch, order, fake, "start_check", "start")
+    recording(monkeypatch, order, batching._Pass, "main_afterwards", "main afterwards")
+    recording(monkeypatch, order, batching._Pass, "build", "build")
+    no_check_lock(monkeypatch)
+    built, pushes = len(queue().batches), len(fake.pushes)
+
+    lander_pass(1.0)
+
+    assert order == ["merge", "start", "main afterwards"]
+    (started,) = carry_checks(lower.id)
+    assert started["onto"] == head and not fake.started[0].ended()
+    assert carry_events() == [] and wait_events() == []
+    assert (len(queue().batches), len(fake.pushes)) == (built, pushes)
+    assert queue().member("proj-a/c-round", "B1").state == queue_file.QUEUED
+    assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
+    assert repo.rev("main") == head
+    assert fake.checks[-1]["place"] == batching.carry_place_of(settings.load(), "proj-a")
+    gate.set()
+
+
+def test_a_short_pass_reads_ci_and_takes_the_red_paths_short_steps_with_short_bounds(
+        repo, ready, fake, lander_pass, configure, monkeypatch):
+    configure_cap(configure, 2)
+    lower, upper = make_stack(ready, fake, lander_pass)
+    gate = gated(fake)
+    repo.commit("hand.txt", "main moved")
+    fake.words[str(lower.candidate)] = ci.GREEN
+    lander_pass(1.0)
+    (handle,) = fake.started
+    ready("proj-a/c-round", branch="third", file="third.txt")
+    no_check_lock(monkeypatch)
+    monkeypatch.setattr(batching._Pass, "rank", lambda *_args, **_kwargs: pytest.fail(
+        "a short pass ranked a red batch"))
+    built, pushes, locals_ = len(queue().batches), len(fake.pushes), len(fake.locals)
+    fake.failed = [{"job": "linux", "test": "tests/test_one.py::test_one"}]
+
+    fake.words[str(upper.candidate)] = ci.RED
+    lander_pass(2.0)
+    assert queue().batch(upper.id).runs[-2].get("reading") == ci.RED
+    assert fake.bounds == [("rerun", 60)]
+    fake.words[str(upper.candidate)] = ci.PENDING
+    lander_pass(3.0)
+    fake.words[str(upper.candidate)] = ci.RED
+    fake.log_ran_out = True
+    said = lander_pass(4.0)
+
+    assert fake.bounds == [("rerun", 60), ("failures", 60)]
+    assert any("gave no answer; reading it again at the next pass" in line for line in said)
+    kinds = [one.get("kind") for one in queue().batch(upper.id).runs]
+    assert batching.FAILURES not in kinds and batching.READ_FAILED not in kinds
+    assert (len(queue().batches), len(fake.pushes), len(fake.locals)) == (
+        built, pushes, locals_)
+    assert queue().member("proj-a/c-round", "B1").state == queue_file.QUEUED
+    assert not any(one.get("kind") == batching.RETEST
+                   for batch in queue().batches for one in batch.runs)
+    assert not handle.ended() and queue().member(ROUND, "B1").state == queue_file.IN_BATCH
+
+    order: list[str] = []
+    recording(monkeypatch, order, batching._Pass, "land", "land")
+    recording(monkeypatch, order, telling.Teller, "retry", "retry")
+    fake.log_ran_out = False
+    gate.set()
+    assert handle.wait(fake.GATE_S)
+    lander_pass(5.0)
+
+    assert order[:2] == ["land", "retry"]
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert ("failures", None) in fake.bounds[2:]
+    assert batching.FAILURES in [one.get("kind") for one in queue().batch(upper.id).runs]
+
+
+def test_back_to_back_carries_put_off_what_follows_each_start_until_a_pass_starts_none(
+        repo, ready, fake, lander_pass, configure, monkeypatch):
+    configure_cap(configure, 3)
+    lower, upper = make_stack(ready, fake, lander_pass)
+    gate = gated(fake)
+    repo.commit("hand.txt", "main moved")
+    fake.words[str(lower.candidate)] = ci.GREEN
+    fake.words[str(upper.candidate)] = ci.GREEN
+    lander_pass(1.0)
+    (handle,) = fake.started
+    ready("proj-a/c-round", branch="third", file="third.txt")
+    with monkeypatch.context() as patched:
+        no_check_lock(patched)
+        lander_pass(2.0)
+    assert queue().member("proj-a/c-round", "B1").state == queue_file.QUEUED
+    assert not handle.ended()
+
+    gate.set()
+    assert handle.wait(fake.GATE_S)
+    gate.clear()
+    order: list[str] = []
+    recording(monkeypatch, order, batching._Pass, "land", "land")
+    recording(monkeypatch, order, fake, "start_check", "start")
+    recording(monkeypatch, order, batching._Pass, "build", "build")
+    lander_pass(3.0)
+
+    # The lower batch's landing, put off while its check ran, comes first; the upper
+    # batch's carry then starts its check, and the waiting member is put off again.
+    assert order[:2] == ["land", "start"] and "build" not in order
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert queue().member("proj-a/c-round", "B1").state == queue_file.QUEUED
+    (started,) = carry_checks(upper.id)
+    assert started["onto"] == repo.rev("main")
+
+    order.clear()
+    gate.set()
+    assert fake.started[-1].wait(fake.GATE_S)
+    lander_pass(4.0)
+
+    assert order[0] == "land" and "build" in order and "start" not in order
+    assert queue().member(OTHER, "B1").state == queue_file.LANDED
+    third = queue().batch(queue().member("proj-a/c-round", "B1").batch)
+    assert third.main == repo.rev("main")
+
+
+LOCAL_STACK = ('batches_at_once = 2\n'
+               'ci = { workflows = ["ci.yml"], local = { command = "ci-local" } }')
+
+
+def kinds_of(batch_id: str) -> list[str]:
+    return [str(one.get("kind")) for one in queue().batch(batch_id).runs]
+
+
+def local_stack(ready, fake, lander_pass, configure, **upper_ci):
+    """`make_stack` with `ci.local` declared, the upper batch built and pushed while
+    `fake` has `upper_ci`'s attributes set."""
+    configure(LOCAL_STACK)
+    fake.word = ci.PENDING
+    ready()
+    lander_pass()
+    ready(OTHER, branch="other", file="other.txt")
+    kept = {name: getattr(fake, name) for name in upper_ci}
+    for name, value in upper_ci.items():
+        setattr(fake, name, value)
+    lander_pass()
+    for name, value in kept.items():
+        setattr(fake, name, value)
+    lower, upper = queue().running_batches()
+    assert upper.on == lower.id and batching.PUSHED in kinds_of(upper.id)
+    return lower, upper
+
+
+def test_a_short_pass_leaves_a_pushed_batch_with_no_local_run_unread(
+        repo, ready, fake, lander_pass, configure):
+    lower, upper = local_stack(ready, fake, lander_pass, configure,
+                               local_refusal="the line was not free in time")
+    assert batching.LOCAL not in kinds_of(upper.id)
+    gate = gated(fake)
+    repo.commit("hand.txt", "main moved")
+    fake.words[str(lower.candidate)] = ci.GREEN
+    fake.words[str(upper.candidate)] = ci.GREEN
+
+    lander_pass(1.0)
+
+    assert carry_checks(lower.id)
+    assert fake.locals.count(str(upper.candidate)) == 1
+    assert batching.LOCAL not in kinds_of(upper.id)
+    assert batching.READ not in kinds_of(upper.id)
+    gate.set()
+    assert fake.started[-1].wait(fake.GATE_S)
+    lander_pass(2.0)
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert fake.locals.count(str(upper.candidate)) == 2
+    assert batching.LOCAL in kinds_of(upper.id)
+
+
+def test_a_short_pass_reruns_nothing_for_a_batch_whose_local_run_is_red(
+        repo, ready, fake, lander_pass, configure):
+    lower, upper = local_stack(ready, fake, lander_pass, configure, local_code=1)
+    (local,) = [one for one in queue().batch(upper.id).runs
+                if one.get("kind") == batching.LOCAL]
+    assert local["exit_code"] == 1
+    gate = gated(fake)
+    repo.commit("hand.txt", "main moved")
+    fake.words[str(lower.candidate)] = ci.GREEN
+    fake.words[str(upper.candidate)] = ci.RED
+    ran = len(fake.locals)
+
+    lander_pass(2.0)
+
+    assert carry_checks(lower.id)
+    assert fake.reruns == [] and len(fake.locals) == ran
+    assert batching.RERUN not in kinds_of(upper.id)
+    gate.set()
+    assert fake.started[-1].wait(fake.GATE_S)
+    lander_pass(3.0)
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    (rerun,) = [one for one in queue().batch(upper.id).runs
+                if one.get("kind") == batching.RERUN]
+    assert rerun["local"] is True and len(fake.locals) == ran + 1
+
+
+def test_a_lone_members_eject_and_its_notice_go_out_in_a_short_pass(
+        repo, ready, fake, lander_pass):
+    ready()
+    lander_pass()
+    batch = dataclasses.replace(queue().running(), role=batching.CONFIRMATION)
+    member = queue().member(ROUND, "B1")
+    short = pass_obj(fake)
+    short.short = True
+    failure = {"job": "linux", "test": "tests/test_one.py::test_one"}
+
+    short.decide(batch, queue_ci.Read(ci.RED, ("101",)), target="main", members=[member],
+                 compared=[{"failure": failure, "result": "new"}])
+
+    assert queue().member(ROUND, "B1").state == queue_file.EJECTED
+    assert queue().batch(batch.id).why == batching.RED_WHY
+    assert [str(one.get("key")) for one in queue().told
+            if str(one.get("key")).startswith(f"{queue_file.EJECTED}:{ROUND} B1:")]
+
+
+def test_a_target_that_moves_while_the_check_runs_ends_it_and_carries_again(
+        repo, ready, fake, lander_pass, monkeypatch):
+    gate = gated(fake)
+    _base, _candidate, _branch, head = moved(repo, ready, lander_pass)
+    lander_pass()
+    (first,) = fake.started
+    pushes = len(fake.pushes)
+    ended: list[str] = []
+    real = rebuilding.end_tagged
+    monkeypatch.setattr(rebuilding, "end_tagged",
+                        lambda tag: ended.append(tag) or real(tag))
+    repo.commit("again.txt", "main moved again")
+    later = repo.rev("main")
+
+    said = lander_pass()
+
+    assert first.ended() and ended and set(ended) == {first.tag}
+    assert sum("ended the check at" in line and "the target moved off" in line
+               for line in said) == 1
+    assert carry_events() == [] and wait_events() == []
+    (stopped,) = ended_checks()
+    assert (stopped["tag"], stopped["onto"]) == (first.tag, head)
+    assert stopped["why"] == f"the target moved off {head[:12]}"
+    assert [one["onto"] for one in carry_checks()] == [head, later]
+    assert len(fake.pushes) == pushes
+    assert not fake.started[-1].ended()
+    gate.set()
+    assert fake.started[-1].wait(fake.GATE_S)
+    lander_pass()
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert carry_events()[-1]["onto"] == later
+
+
+def test_a_member_that_leaves_while_the_check_runs_ends_it_and_the_batch(
+        repo, ready, fake, lander_pass):
+    gate = gated(fake)
+    moved(repo, ready, lander_pass)
+    lander_pass()
+    (handle,) = fake.started
+    batch = queue().running()
+    joining.leave(ROUND, "B1", by="coder")
+
+    lander_pass()
+
+    assert handle.ended()
+    assert queue().batch(batch.id).why == "a member left"
+    assert carry_events() == [] and wait_events() == []
+    assert [(one["tag"], one["why"]) for one in ended_checks()] == [
+        (handle.tag, "a member left")]
+    gate.set()
+
+
+def a_new_lander(fake, gate) -> dict:
+    """The carry's check `fake` started let go and ended, then forgotten as a lander
+    that ended forgets it: its `carry check` start, with no end after it."""
+    (first,) = fake.started
+    gate.set()
+    assert first.wait(fake.GATE_S)
+    gate.clear()
+    batching._CARRYING.clear()
+    batching._KNOWN_TAGS.clear()
+    (started,) = carry_checks()
+    return started
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="Windows ends a run's processes with its job, not by its tag")
+def test_a_check_an_ended_lander_left_running_is_ended_and_the_batch_carried_again(
+        repo, ready, fake, lander_pass):
+    gate = gated(fake)
+    _base, _candidate, _branch, head = moved(repo, ready, lander_pass)
+    lander_pass()
+    started = a_new_lander(fake, gate)
+    place = batching.carry_place_of(settings.load(), "proj-a")
+    tag_file = rebuilding.git_dir(place) / rebuilding.TAG_FILE
+    tag_file.write_text(started["tag"] + "\n", encoding="utf-8")
+    stray = place / "stray.txt"
+    stray.write_text("left by the killed check", encoding="utf-8")
+    left = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"],
+                            env={**os.environ, proc.RUN_TAG_ENV: started["tag"]})
+    try:
+        wait_for(lambda: (proc.process_env(left.pid) or {}).get(proc.RUN_TAG_ENV)
+                 == started["tag"], PROC_WAIT_S, what="the left check's environment")
+
+        said = lander_pass()
+
+        assert left.wait(timeout=PROC_WAIT_S) is not None
+    finally:
+        if left.poll() is None:
+            left.kill()
+            left.wait()
+    assert sum("has no end recorded" in line for line in said) == 1
+    assert carry_events() == [] and wait_events() == []
+    (swept,) = ended_checks()
+    assert (swept["tag"], swept["why"]) == (started["tag"], batching.LANDER_ENDED_WHY)
+    assert "left" not in swept
+    again = carry_checks()
+    assert len(again) == 2 and again[-1]["tag"] != started["tag"]
+    assert again[-1]["onto"] == head
+    assert not stray.exists()
+    assert not fake.started[-1].ended()
+    assert not any("has no end recorded" in line for line in lander_pass())
+    gate.set()
+    assert fake.started[-1].wait(fake.GATE_S)
+    lander_pass()
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert [one["carried"] for one in carry_events()] == [True]
+
+
+def test_a_process_an_ended_landers_check_left_that_cant_be_ended_holds_the_carry(
+        repo, ready, fake, lander_pass, monkeypatch):
+    gate = gated(fake)
+    moved(repo, ready, lander_pass)
+    lander_pass()
+    started = a_new_lander(fake, gate)
+    gate.set()
+    left = [4321]
+    monkeypatch.setattr(rebuilding, "end_tagged",
+                        lambda tag: list(left) if tag == started["tag"] else [])
+    merges: list[str] = []
+    recording(monkeypatch, merges, batching._Pass, "merge_onto", "merge")
+
+    said = lander_pass() + lander_pass()
+
+    assert sum("could not be ended (pid 4321)" in line for line in said) == 1
+    assert merges == [] and len(fake.started) == 1 and len(carry_checks()) == 1
+    assert carry_events() == [] and wait_events() == []
+    assert [(one["tag"], one["left"]) for one in ended_checks()] == [(started["tag"], [4321])]
+    assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
+
+    batching._KNOWN_TAGS.clear()
+    said = lander_pass()
+    assert not any("could not be ended" in line or "has ended" in line for line in said)
+    assert merges == []
+    left.clear()
+    said = lander_pass()
+
+    assert sum("the last process of the check at" in line and "has ended" in line
+               for line in said) == 1
+    assert [one.get("left") for one in ended_checks()] == [[4321], None]
+    assert merges == ["merge"] and len(carry_checks()) == 2
+    assert fake.started[-1].wait(fake.GATE_S)
+    lander_pass()
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert wait_events() == []
+
+
+def test_a_background_check_runs_todays_held_run_under_its_tag(fenced, git_repo, tmp_path):
+    candidate_ci = local_ci(tmp_path, "print('local')")
+    tag_file = rebuilding.git_dir(git_repo.root) / rebuilding.TAG_FILE
+    probe = "import pathlib, sys; print(pathlib.Path(sys.argv[1]).read_text())"
+
+    handle = candidate_ci.start_check(git_repo.root, (sys.executable, "-c", probe,
+                                                   str(tag_file)), VALUES, timeout_s=60)
+
+    assert handle.wait(60)
+    done = handle.result()
+    assert (done.exit_code, done.ended, done.held["check_lock"]) == (0, "exit", 1)
+    assert done.argv == handle.argv
+    assert done.output == str(tmp_path / "carry.log")
+    assert handle.tag in (tmp_path / "carry.log").read_text(encoding="utf-8")
+    assert not tag_file.exists()
+
+
+def test_a_background_local_run_runs_todays_held_run_under_its_tag(
+        fenced, git_repo, tmp_path):
+    tag_file = rebuilding.git_dir(git_repo.root) / rebuilding.TAG_FILE
+    code = ("import os, pathlib; "
+            f"print(pathlib.Path({str(tag_file)!r}).read_text().strip(), "
+            f"os.environ[{proc.RUN_TAG_ENV!r}])")
+    candidate_ci = local_ci(tmp_path, code)
+
+    handle = candidate_ci.start_local(git_repo.root, VALUES, wait_s=60)
+
+    assert handle.wait(60)
+    done = handle.result()
+    assert isinstance(done, queue_ci.Local)
+    assert (done.exit_code, done.ended, done.held["check_lock"]) == (0, "exit", 1)
+    assert done.argv == handle.argv
+    assert done.output == str(tmp_path / "local.log")
+    assert f"{handle.tag} {handle.tag}" in (tmp_path / "local.log").read_text(
+        encoding="utf-8")
+    assert not tag_file.exists()
+
+
+def _written(path: Path) -> bool:
+    """Whether `path` holds something: a child's write_text makes the file before it
+    writes to it."""
+    try:
+        return bool(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return False
+
+
+def test_ending_a_background_check_ends_its_process_and_frees_its_place(
+        fenced, git_repo, tmp_path):
+    candidate_ci = local_ci(tmp_path, "pass")
+    began = tmp_path / "began"
+    code = (f"import os, pathlib, time; pathlib.Path({str(began)!r}).write_text("
+            "str(os.getpid())); time.sleep(120)")
+    handle = candidate_ci.start_check(git_repo.root, (sys.executable, "-c", code), VALUES,
+                                   timeout_s=300)
+    deadline = time.monotonic() + 60
+    while not _written(began) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    me = proc.identity(int(began.read_text(encoding="utf-8")))
+    assert me is not None
+    asked = time.monotonic()
+
+    assert handle.end() == []
+
+    assert time.monotonic() - asked < 30 and handle.ended()
+    assert handle.result().duration_s < 60
+    # Windows signals an ended process's object in its own time after its exit.
+    wait_for(lambda: not proc.alive(me), timeout=PROC_WAIT_S,
+             what=f"the check's process {me.pid} to end")
+    assert check_line.tickets(checking.lock_file()) == []
+    assert not (rebuilding.git_dir(git_repo.root) / rebuilding.TAG_FILE).exists()
+
+
+def test_ending_a_background_check_that_waits_for_its_place_leaves_the_line(
+        fenced, holder, git_repo, tmp_path):
+    lock = checking.lock_file()
+    held = holder(lock)
+    try:
+        handle = local_ci(tmp_path, "pass").start_check(
+            git_repo.root, (sys.executable, "-c", "pass"), VALUES, timeout_s=60)
+        deadline = time.monotonic() + 30
+        while not check_line.tickets(lock) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert check_line.tickets(lock)
+
+        assert handle.end() == []
+
+        with pytest.raises(queue_ci.Ended):
+            handle.result()
+        assert check_line.tickets(lock) == []
+    finally:
+        held.stdin.close()
+
+
+def _failing_run(error: BaseException):
+    def call(_running: queue_ci.Background) -> object:
+        raise error
+    return call
+
+
+def test_a_background_run_that_raises_ends_with_its_cause(fenced, git_repo):
+    cause = OSError("the check lock's folder could not be made")
+    handle = queue_ci.Background(git_repo.root, ("check",), _failing_run(cause))
+
+    assert handle.wait(30) and handle.ended()
+    with pytest.raises(OSError) as raised:
+        handle.result()
+    assert raised.value is cause
+    assert not (rebuilding.git_dir(git_repo.root) / rebuilding.TAG_FILE).exists()
+    assert handle.end(timeout_s=5) == [] and handle.stopped
+
+
+def test_a_background_run_that_raises_the_unnamed_is_reported_and_kept(
+        fenced, git_repo, monkeypatch):
+    reported: list[BaseException | None] = []
+    monkeypatch.setattr(threading, "excepthook", lambda args: reported.append(args.exc_value))
+    cause = TypeError("a fault in the run itself")
+    handle = queue_ci.Background(git_repo.root, ("check",), _failing_run(cause))
+
+    assert handle.wait(30) and handle.ended()
+    with pytest.raises(TypeError) as raised:
+        handle.result()
+    assert raised.value is cause
+    handle._thread.join(30)
+    assert reported == [cause]
+    assert not (rebuilding.git_dir(git_repo.root) / rebuilding.TAG_FILE).exists()
+    assert handle.end(timeout_s=5) == [] and handle.stopped
+
+
+def test_a_rerun_a_failure_log_and_a_removal_take_the_bound_they_are_given(
+        fenced, tmp_path, monkeypatch):
+    candidate_ci = local_ci(tmp_path, "pass")
+    bounds: list[tuple[str, float]] = []
+    out = {"ran_out": False}
+
+    def said(argv, *, cwd, timeout_s):
+        bounds.append((argv[1], timeout_s))
+        if "--log-failed" in argv and out["ran_out"]:
+            return queue_ci.Said(1, "gave no answer", ran_out=True)
+        return queue_ci.Said(0, "")
+
+    monkeypatch.setattr(queue_ci, "_said", said)
+    monkeypatch.setattr(queue_ci.ci, "run_jobs", lambda *_args, **_kwargs: (
+        (), [{"name": "linux", "conclusion": "failure"}]))
+    monkeypatch.setattr(queue_ci.failing, "failed_jobs",
+                        lambda jobs, _names: [one["name"] for one in jobs])
+    read = queue_ci.Read(ci.RED, ("7",))
+
+    candidate_ci.rerun(tmp_path, ["7"], failed=True)
+    candidate_ci.rerun(tmp_path, ["7"], failed=True, timeout_s=60)
+    candidate_ci.failures(tmp_path, "c" * 40, read)
+    candidate_ci.failures(tmp_path, "c" * 40, read, timeout_s=60)
+    candidate_ci.remove(tmp_path, "ci/x")
+    candidate_ci.remove(tmp_path, "ci/x", timeout_s=60)
+    out["ran_out"] = True
+    with pytest.raises(queue_ci.RanOut) as caught:
+        candidate_ci.failures(tmp_path, "c" * 40, read, timeout_s=60)
+
+    assert isinstance(caught.value, ci.ReadFailed)
+    assert [bound for _what, bound in bounds] == [
+        queue_ci.PUSH_TIMEOUT_S, 60, queue_ci.PUSH_TIMEOUT_S, 60, queue_ci.PUSH_TIMEOUT_S,
+        60, 60]
+    assert queue_ci.PUSH_TIMEOUT_S == 300
+

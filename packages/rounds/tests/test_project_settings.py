@@ -42,7 +42,8 @@ def test_an_empty_config_gives_a_build_a_local_merge_and_no_check():
     read = settings.load()
     assert {key: settings.build_setting(read, "proj-a", key)
             for key in settings.BUILD_KEYS} == {
-        "into": None, "land": "finish", "check": None, "check_by": "local", "ci": None,
+        "into": None, "land": "finish", "check": None, "check_by": "local",
+        "cloud_check": None, "ci": None,
         "finish": [{"do": "merge", "id": "merge"}],
         "check_on": "merged", "shared_paths": [], "drift_ignore": [], "drift_merge": "always",
         "keep_branch": False,

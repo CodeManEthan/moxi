@@ -845,7 +845,8 @@ def add(call: Any) -> Any:
 
         def work() -> acts.Outcome:
             return acts.add_adopted(name, unit, enable=body.get("enable"), is_timer=timer,
-                                    by=BY, **common)
+                                    every=fields["every"], at=fields["at"],
+                                    days=fields["days"], by=BY, **common)
     try:
         rows.check_fields(fields)
     except ServicesError as exc:

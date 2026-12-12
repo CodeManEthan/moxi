@@ -228,14 +228,19 @@ def test_the_servers_block_follows_a_running_server_a_crash_and_a_failed_start(
     expect(row.locator(".state")).to_have_text("running")
     expect(row).to_have_class("ok")
     expect(row).to_contain_text(re.compile(r"pid \d+, version 0\.1\.0, over (a private socket|TCP)"))
-    shell.kill("fixture")
+    # Each kill waits for the shell's own row and ends the pid that row names: the page
+    # shows what it last drew, and the shell may have moved since.
+    first = shell.wait_server("fixture", fixture_kit.Settled())
+    fixture_kit.end(first)
     expect(row).to_contain_text("crashed just now")
     expect(row).to_contain_text("1 crash")
     expect(row).to_have_class("warn")
     expect(row.locator(".state")).to_have_text("running")
     # The next start fails: the push upstream's reconnect meets a page server that exits 3.
+    # The flag is set once no start is in flight, so only the start after the kill reads it.
+    second = shell.wait_server("fixture", fixture_kit.Settled(first))
     fixture_kit.fail_start(shell)
-    shell.kill("fixture")
+    fixture_kit.end(second)
     # One failed start is no warning of its own: the row says not running, why, and when
     # it tries again. Its tone is the warning of the crash a moment before.
     expect(row).to_contain_text("The last start failed")

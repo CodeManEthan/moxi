@@ -6,7 +6,9 @@ each entry to each harness's calls.
 - `read`: read a file's text;
 - `search`: find files by name, or lines by their text;
 - `edit`: write or change a file inside the session's starting folder;
-- `command:<words>`: run a command that starts with these words, word for word.
+- `command:<words>`: run a command that starts with these words, word for word;
+- `codemode`: run a script that calls the other tools, on a harness that has such a tool
+  (Pi's `codemode`).
 
 Every list also admits the harness's bookkeeping call, which touches nothing outside the
 session. `read-only` is the list `["read", "search"]` (`READ_ONLY`). An entry outside the
@@ -16,18 +18,29 @@ form is refused (`entry_problem`, the refusal `tool-list-entry`).
 name, the bookkeeping tools, and the tool name of the harness's shell call, which every
 shell-part entry admits through the shell part.
 
-| entry | Claude Code | Codex |
-|---|---|---|
-| `read` | `Read`; the shell part | the shell part |
-| `search` | `Grep`, `Glob`; the shell part | the shell part |
-| `edit` | `Write`, `Edit`, `NotebookEdit`, every path inside the folder | `apply_patch`, every path inside the folder |
-| `command:<words>` | the shell part | the shell part |
-| every list | `TodoWrite` | `update_plan` |
+| entry | Claude Code | Codex | Pi |
+|---|---|---|---|
+| `read` | `Read`; the shell part | the shell part | `read` |
+| `search` | `Grep`, `Glob`; the shell part | the shell part | `grep`, `find`, `ls` |
+| `edit` | `Write`, `Edit`, `NotebookEdit`, every path inside the folder | `apply_patch`, every path inside the folder | `write`, `edit`, every path inside the folder |
+| `command:<words>` | the shell part | the shell part | the shell part (`bash`) |
+| `codemode` | none | none | `codemode` |
+| every list | `TodoWrite` | `update_plan` | `tool_search` |
+
+On Pi, `read` and `search` admit Pi's own reading tools and no shell call
+(`Column.shell_reads` false): its shell, `bash`, is reached only by a command entry. Pi's
+`powershell` is in no column, so no list admits it. Every list admits `tool_search`, which
+touches no file. Only a list that names `codemode` admits `codemode`, whose script reaches
+only the tools the list admits: each call the script makes comes to the guard as its own
+call, under the tool's own name, and is judged as the model's would be. Its script can
+also call Pi's `models.classify()` and `models.generateImages()`, which are model calls,
+not tool calls, so no guard sees them.
 
 Codex's column is written and not live (`Column.live` false): a list on Codex is refused
 `not-yet` (`list_problems`). An entry the map can't express on a harness is refused
 `tool-list-unmapped`: a shell-part entry where the harness has no shell turns can read
-(`Column.shell` None), and `edit` where the column names no edit tool.
+(`Column.shell` None), `edit` where the column names no edit tool, and `codemode` where
+it names no `codemode` tool.
 
 **The shell part** (`shell_admits`), the same on every harness. A shell call is admitted
 when its text reads whole as a plain pipeline (`plain_pipeline`: every character prints,
@@ -45,10 +58,16 @@ command or argument may follow it.
 
 **Paths.** `edit` admits a write call only when every file it touches (`touched_files`,
 and a `NotebookEdit`'s `notebook_path`) resolves, against the call's directory, inside
-the session's starting folder.
+the session's starting folder. A Pi path is first read as Pi's tools read it, by the
+core's reader (`moxi.paths.pi_path`, its tool form, in the call's environment): odd
+spaces made plain, one leading `@` dropped, on Windows a Git Bash, MSYS, Cygwin or WSL
+drive path made the drive's, a leading `~` placed in Pi's home, and a `file://` URL made
+its path as Node makes it. A path the reader can't place (it raises `LookupError`) is
+not admitted, so the call is refused. Its `..` is taken before any link is followed, as
+Node's `path.resolve` takes it before Pi writes.
 
 **The guard.** `turns.tool-list` covers every call of every harness whose column is live
-(Claude Code), main loop and agents alike. It runs in a session whose launch stamped `TOOLS_ENV`
+(Claude Code and Pi), main loop and agents alike. It runs in a session whose launch stamped `TOOLS_ENV`
 (`MOXI_TURNS_TOOLS`) with a JSON object, `{"list": [entries], "dir": "<starting
 folder>"}` (`stamp`), and refuses every call the list does not admit with
 `not in this session's tool list: <tool>`. A refused shell call also names the shell
@@ -79,7 +98,7 @@ GUARD_ID = "turns.tool-list"
 #: guard.
 STAND_IN = "tool_list"
 #: The entry kinds of the form, beside `command:<words>`.
-KINDS = ("read", "search", "edit")
+KINDS = ("read", "search", "edit", "codemode")
 #: The prefix of a command entry.
 COMMAND_PREFIX = "command:"
 #: `read-only`, as a list.
@@ -115,16 +134,19 @@ _REPORT_COMMAND_RE = re.compile(
 class Column:
     """One harness's column of the map.
 
-    `tools` maps `read`, `search` and `edit` to the tools each admits by name, and
-    `always` to the bookkeeping tools every list admits. `shell` is the tool name of the
+    `tools` maps `read`, `search`, `edit` and `codemode` to the tools each admits by name,
+    and `always` to the bookkeeping tools every list admits. `shell` is the tool name of the
     shell call the shell part reads, None where the harness has no shell turns can read.
     `live` is false for a column written and not yet proven, whose lists are refused
-    `not-yet`."""
+    `not-yet`. `shell_reads` is whether `read` and `search` admit shell calls through the
+    shell part; false where the harness's own tools do their work, so only a command
+    entry reaches the shell."""
 
     harness: str
     tools: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     shell: str | None = "Bash"
     live: bool = True
+    shell_reads: bool = True
 
     def named(self, kind: str) -> tuple[str, ...]:
         """The tools entry kind `kind` (or `always`) admits by name here."""
@@ -143,7 +165,8 @@ class Column:
             return [(NOT_YET, f"tool lists on {self.harness} are not built yet")]
         for entry in entries:
             kind = entry_kind(entry)
-            if kind in ("read", "search") and self.shell is None and not self.named(kind):
+            if kind in ("read", "search") and not self.named(kind) \
+                    and (self.shell is None or not self.shell_reads):
                 out.append((UNMAPPED, f"{entry} needs a shell turns can read, and "
                                       f"{self.harness} has none here"))
             elif kind == "command" and self.shell is None:
@@ -151,6 +174,8 @@ class Column:
                                       f"{self.harness} has none here"))
             elif kind == "edit" and not self.named("edit"):
                 out.append((UNMAPPED, f"{self.harness} has no edit call turns maps"))
+            elif kind == "codemode" and not self.named("codemode"):
+                out.append((UNMAPPED, f"{self.harness} has no codemode tool turns maps"))
         return out
 
     def stamp(self, entries: Iterable[str], start_dir: str | os.PathLike | None) -> str:
@@ -167,9 +192,18 @@ class Column:
             kind = entry_kind(entry)
             if kind in KINDS:
                 out.extend(self.named(kind))
-            if kind in ("read", "search", "command") and self.shell is not None:
+            if kind in self.shell_kinds() and self.shell is not None:
                 out.append(self.shell)
         return tuple(dict.fromkeys(out))
+
+    def shell_kinds(self) -> tuple[str, ...]:
+        """The entry kinds with a shell part here."""
+        return ("read", "search", "command") if self.shell_reads else ("command",)
+
+    def shell_entries(self, entries: Iterable[str]) -> list[str]:
+        """The entries of `entries` the shell part reads here."""
+        kinds = self.shell_kinds()
+        return [e for e in entries if entry_kind(e) in kinds]
 
 
 def _claude_shell(env: Mapping[str, str] | None) -> str | None:
@@ -193,13 +227,19 @@ def tool_map(harness: str, *, env: Mapping[str, str] | None = None) -> Column | 
     if harness == "codex":
         return Column("codex", {"read": (), "search": (), "edit": ("apply_patch",),
                                 "always": ("update_plan",)}, shell="Bash", live=False)
+    if harness == "pi":
+        return Column("pi", {"read": ("read",), "search": ("grep", "find", "ls"),
+                             "edit": ("write", "edit"), "codemode": ("codemode",),
+                             "always": ("tool_search",)},
+                      shell="bash", shell_reads=False)
     return None
 
 
 # -- the form ----------------------------------------------------------------------------
 
 def entry_kind(entry: object) -> str | None:
-    """`read`, `search`, `edit` or `command` for an entry of the form, else None."""
+    """`read`, `search`, `edit`, `codemode` or `command` for an entry of the form, else
+    None."""
     if not isinstance(entry, str):
         return None
     if entry in KINDS:
@@ -220,8 +260,8 @@ def entry_problem(entry: object) -> str | None:
         return None
     if isinstance(entry, str) and entry.startswith(COMMAND_PREFIX):
         return f"{entry!r} names no command words"
-    return (f"{entry!r} is not an entry of the form: use read, search, edit or "
-            "command:<words>")
+    return (f"{entry!r} is not an entry of the form: use read, search, edit, codemode "
+            "or command:<words>")
 
 
 def list_problems(entries: Iterable[object], harness: str, *,
@@ -396,8 +436,15 @@ def _shell_refusal(tool: str, entries: Iterable[str]) -> str:
 
 # -- the judge ---------------------------------------------------------------------------
 
-def _inside(path: str, base: str, start_dir: str) -> bool:
-    full = os.path.realpath(os.path.join(base, os.path.expanduser(path)))
+def _inside(path: str, base: str, start_dir: str, *, pi: bool = False) -> bool:
+    """Whether `path`, joined to `base`, lies inside `start_dir`: a Claude Code path with
+    its `~` expanded; a Pi path, already read by the core's reader, with its `..` taken before any
+    link is followed, as Node's `path.resolve` takes it before Pi writes."""
+    if pi:
+        full = os.path.normpath(os.path.join(base, path))
+    else:
+        full = os.path.join(base, os.path.expanduser(path))
+    full = os.path.realpath(full)
     root = os.path.realpath(start_dir)
     try:
         common = os.path.commonpath([os.path.normcase(full), os.path.normcase(root)])
@@ -414,6 +461,13 @@ def _edit_paths(call) -> list[str] | None:
         path = (call.input or {}).get("notebook_path")
         return [path] if isinstance(path, str) and path else None
     paths = [t.path for t in touched_files(call)]
+    if getattr(call, "harness", None) == "pi":
+        from moxi.paths import pi_path
+
+        try:
+            return [pi_path(p, getattr(call, "env", None), tool=True) for p in paths] or None
+        except LookupError:
+            return None
     return paths or None
 
 
@@ -424,7 +478,7 @@ def admits(call, the_stamp: Stamp, column: Column) -> bool:
     if tool in column.named("always"):
         return True
     kinds = {entry_kind(e) for e in entries}
-    for kind in ("read", "search"):
+    for kind in ("read", "search", "codemode"):
         if kind in kinds and tool in column.named(kind):
             return True
     if "edit" in kinds and tool in column.named("edit"):
@@ -433,10 +487,11 @@ def admits(call, the_stamp: Stamp, column: Column) -> bool:
         if not start_dir or not paths:
             return False
         base = call.cwd or start_dir
-        return all(_inside(p, base, start_dir) for p in paths)
-    if column.shell is not None and tool == column.shell \
-            and kinds & {"read", "search", "command"}:
-        return shell_admits(call.input or {}, entries)
+        pi = call.harness == "pi"
+        return all(_inside(p, base, start_dir, pi=pi) for p in paths)
+    shell_entries = column.shell_entries(entries)
+    if column.shell is not None and tool == column.shell and shell_entries:
+        return shell_admits(call.input or {}, shell_entries)
     return False
 
 
@@ -454,7 +509,7 @@ def judge(call):
                 and report_attempt((call.input or {}).get("command"), the_stamp.entries):
             return Deny(REPORT_REFUSAL)
         if column is not None and call.tool == column.shell:
-            return Deny(_shell_refusal(call.tool, the_stamp.entries))
+            return Deny(_shell_refusal(call.tool, column.shell_entries(the_stamp.entries)))
         return Deny(REFUSAL.format(tool=call.tool))
     return None
 

@@ -376,6 +376,7 @@ def test_the_page_has_two_reads_and_one_stream_and_no_act():
     assert list(routes["/api/sessions"]["returns"]) == ["now", "listed", "harness_names",
                                                         "detail", "home", "reach", "sessions"]
     assert list(routes["/api/shells"]["query"]) == ["harness", "session"]
+    assert page.SHELLS_QUERY["harness"].values == ("claude", "codex", "opencode", "pi")
     assert list(routes["/api/shells"]["returns"]) == ["entries", "complete"]
     assert list(routes["/api/hooks"]["returns"]) == ["records"]
     hook_record = routes["/api/hooks"]["returns"]["records"]["items"]["items"]
@@ -489,6 +490,8 @@ def test_shells_reads_the_matching_codex_endpoint(make_endpoint):
     ("claude", "codex", ("shells",)),
     ("codex", "claude", ("shells",)),
     ("codex", "codex", ("deliver",)),
+    ("pi", "codex", ("shells",)),
+    ("pi", "pi", ("shells",)),
 ])
 def test_shells_is_empty_for_anything_but_a_matching_capable_codex_endpoint(
         make_endpoint, requested, endpoint, capabilities):
