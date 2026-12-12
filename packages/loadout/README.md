@@ -154,6 +154,9 @@ With the folder in a git work tree and a branch checked out, it:
    `@path`, line N the Nth new file in git's path order). Repo's shared reader of what
    a push adds (`read_added`, repo's interface 3) reads all of it; a merge brings in only what it adds against
    every parent, and a new file it doesn't add leaves its number empty;
+   when `push.sets` leaves out `private-names`, it asks whether the push URL reads
+   without credentials. If it does, the push also scans private names without private
+   allowances. A private or unknown answer keeps the setting;
 3. commits the folder's changes through repo's committer, whose prepare step scans what
    it staged, and the paths of the files it adds, with the same sets, then, in a second
    pass, pushes the branch;
@@ -199,6 +202,14 @@ at the work tree's top (credentials lines only, about values already public) and
 private file above. One that can't be read is read as empty, which only takes
 allowances away, and the push says why. A set that can't run, such as a private-names
 list that can't be read, fails the push, so nothing unscanned goes out.
+
+When `push.sets` leaves out `private-names`, the public-destination check comes from
+repo's `reads_anonymously`. A destination that answers anonymously is scanned for
+private names without private-name allowances. A refusal or not-found answer leaves the
+setting standing. So does an unknown answer: an SSH-only or offline host, a host that
+blocks anonymous HTTPS, a local path, or an older repo API without that check. A public
+destination's private-name refusal offers no private allowance, since one would not pass
+that check.
 
 The committer runs the spec `loadout/push`, built at each push and not saved in the
 repo's git config, so `moxi repo commit` never pushes the folder without the scan; `moxi

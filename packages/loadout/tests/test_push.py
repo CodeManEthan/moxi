@@ -166,6 +166,35 @@ def private_names(*words: str) -> None:
     config.set_value("secrets", "private_names.words", list(words), by="test")
 
 
+def push_sets(*sets: str) -> None:
+    from moxi import config
+
+    config.set_value("loadout", "push.sets", list(sets), by="test")
+
+
+def anonymous_read_answer(monkeypatch, *, answer: bool | None) -> list[str]:
+    """Make the repo API loaded through loadout return one anonymous-read answer."""
+    real_links = push.links
+    asked = []
+
+    def links():
+        apis, missing, broken = real_links()
+        repo = apis["repo"]
+
+        class AnsweringRepo:
+            def __getattr__(self, name):
+                return getattr(repo, name)
+
+            def reads_anonymously(self, url):
+                asked.append(url)
+                return answer
+
+        return {**apis, "repo": AnsweringRepo()}, missing, broken
+
+    monkeypatch.setattr(push, "links", links)
+    return asked
+
+
 class World:
     """A work tree whose `loadout/` folder is the loadout folder, and a bare remote."""
 
@@ -266,6 +295,72 @@ def test_a_hit_the_private_allowlist_keeps_is_pushed(world):
     result = push.push()
     assert result.status == "pushed", result.line()
     assert world.remote_tip() == run(world.work, "rev-parse", "HEAD").strip()
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+def test_a_public_remote_checks_private_names_without_private_allowances(
+        world, monkeypatch):
+    push_sets("credentials")
+    private_names("quillfeather")
+    (world.work / ".git" / push.PRIVATE_ALLOW).write_text(
+        "*\tprivate-names/private-name\ttext:quillfeather\t2026-01-01\tprivate repo\n",
+        encoding="utf-8")
+    (world.loadout_dir / "global.md").write_text("Quillfeather notes.\n", encoding="utf-8")
+    asked = anonymous_read_answer(monkeypatch, answer=True)
+
+    result = push.push()
+
+    assert result.status == "refused"
+    assert [h.words() for h in result.hits] == [
+        "staged loadout/global.md line 1 private-names/private-name"]
+    assert result.notes[-1] == push.PUBLIC_REMOTE_NOTE
+    assert asked == [str(world.remote)]
+    assert not any("allowlist" in line for line in result.advice())
+    assert world.remote_tip() is None
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+@pytest.mark.parametrize("answer", [False, None])
+def test_a_private_or_unknown_remote_keeps_credentials_only(world, monkeypatch, answer):
+    push_sets("credentials")
+    private_names("quillfeather")
+    (world.loadout_dir / "global.md").write_text("Quillfeather notes.\n", encoding="utf-8")
+    anonymous_read_answer(monkeypatch, answer=answer)
+
+    result = push.push()
+
+    assert result.status == "pushed", result.line()
+    assert world.remote_has("loadout/global.md")
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+def test_an_older_repo_api_keeps_credentials_only(world, monkeypatch):
+    push_sets("credentials")
+    private_names("quillfeather")
+    (world.loadout_dir / "global.md").write_text("Quillfeather notes.\n", encoding="utf-8")
+    real_links = push.links
+
+    def links():
+        apis, missing, broken = real_links()
+        repo = apis["repo"]
+
+        class OlderRepo:
+            def __getattr__(self, name):
+                if name == "reads_anonymously":
+                    raise AttributeError(name)
+                return getattr(repo, name)
+
+        return {**apis, "repo": OlderRepo()}, missing, broken
+
+    monkeypatch.setattr(push, "links", links)
+
+    result = push.push()
+
+    assert result.status == "pushed", result.line()
+    assert world.remote_has("loadout/global.md")
 
 
 @pytest.mark.slow
@@ -430,7 +525,7 @@ def test_the_extras_ask_for_the_repo_and_secrets_whose_calls_the_push_makes():
         return tuple(int(x) for x in re.search(r">=([0-9.]+)", spec).group(1).split("."))
 
     # repo 0.1.3 names git()'s stdin_data= and timeout_s= and offers interface 3's
-    # read_added; secrets 0.1.1 reads an allowlist with git_dir=.
+    # read_added and reads_anonymously; secrets 0.1.1 reads an allowlist with git_dir=.
     assert floor(extras["repo"][0]) >= (0, 1, 3)
     assert floor(extras["secrets"][0]) >= (0, 1, 1)
 

@@ -23,7 +23,10 @@ tree and a branch checked out:
    `@message`, a line each, trailing newlines dropped) and the path of each file it adds
    (at `@path`, line N the Nth new file in git's path order). A merge's lines and new
    files are those it adds against every parent, so a merge brings in only what it wrote
-   itself, and a new file it drops leaves its number empty. A hit refuses.
+   itself, and a new file it drops leaves its number empty. When `push.sets` leaves out
+   `private-names`, it asks repo whether the push URL reads without credentials. A public
+   destination gets a second `private-names` scan with no private allowances; a private
+   or unknown destination keeps the setting. A hit refuses.
 3. It runs repo's committer with the spec `loadout/push`, whose path is the loadout
    folder's in its repo, in two passes. The spec's prepare step scans the lines a pass
    staged, and the paths of the files it adds (numbered among the folder's new files),
@@ -61,6 +64,10 @@ The scan reads secrets' two allowlist files as notes' judges do: the public
 can't be read is read as empty, which only takes allowances away, and the result says
 why. A set that can't run (a private-names list that can't be read) fails the push, so
 nothing unscanned goes out.
+
+The public-destination check uses repo's `reads_anonymously`, reached through the same
+loaded API as its other calls. An older repo API without that call is an unknown answer,
+so the setting stands.
 
 The spec is built at each run and not saved in the repo's git config, so `moxi repo
 commit`, which runs every saved spec, never pushes the loadout folder without the scan
@@ -104,6 +111,9 @@ GIT_TIMEOUT_S = 60.0
 #: The allowlist files, as secrets reads them.
 PUBLIC_ALLOW = ".secrets-allow"
 PRIVATE_ALLOW = "secrets-allow-private"
+#: Why a private-name hit is checked even though `push.sets` leaves that set out.
+PUBLIC_REMOTE_NOTE = ("the remote reads without credentials, so private names are checked "
+                      "here whatever push.sets says")
 #: The path a commit's author and committer lines are scanned at, as notes' push gate
 #: scans them, so one allowlist line keeps a name in either.
 AUTHOR = "@author"
@@ -209,7 +219,7 @@ class Result:
             acts.append("rewrite the commits that hold them (git rebase -i --rebase-merges "
                         f"{self._upstream(made)})")
         what = ", ".join(acts)
-        if self.allow_file:
+        if self.allow_file and self._allowable_hits():
             what += f", or keep a hit that is no secret in {self.allow_file}"
         return (f"{what}, then moxi loadout push, which names each hit and the allowlist "
                 "line for it")
@@ -262,13 +272,20 @@ class Result:
                        f"--rebase-merges {self._upstream(made)} and edit it, or git commit "
                        "--amend when it is the newest), then run moxi loadout push again; "
                        "revoke a real secret too")
-        if self.hits and self.allow_file:
+        allowable = self._allowable_hits()
+        if allowable and self.allow_file:
             out.append(f"a hit that is no secret: add its line to {self.allow_file} (path, "
                        "rule, fingerprint, date, why, tab-separated), then push again:")
             today = times.day(self.at)
-            for h in dict.fromkeys((h.path, h.rule, h.fingerprint) for h in self.hits):
+            for h in dict.fromkeys((h.path, h.rule, h.fingerprint) for h in allowable):
                 out.append("  " + "\t".join((*h, today, "<why it is no secret>")))
         return out
+
+    def _allowable_hits(self) -> list[Hit]:
+        """Hits a private allowance can keep for this destination."""
+        if PUBLIC_REMOTE_NOTE not in self.notes:
+            return list(self.hits)
+        return [h for h in self.hits if not h.rule.startswith("private-names/")]
 
     def _upstream(self, hits) -> str:
         """What a rebase that rewrites `hits`' commits starts from: the oldest one's parent,
@@ -617,6 +634,16 @@ def _run(repo, secrets, machine, loadout_dir) -> Result:
                       fix=f"git -C {top} remote add {remote} <url>, or moxi config set "
                           "loadout push.remote <a remote>", **base)
 
+    public_remote = False
+    if "private-names" not in sets:
+        code, out, err = git.text("remote", "get-url", "--push", remote)
+        if code != 0 or not out.strip():
+            return Result("failed", f"git can't read {remote}'s push URL: "
+                          f"{_last_line(err, code)}", **base)
+        reads_anonymously = getattr(repo, "reads_anonymously", None)
+        if reads_anonymously is not None and reads_anonymously(out.strip()):
+            public_remote = True
+
     # 1. The remote's tip of the branch, fetched.
     tip = None
     code, out, err = git.text("ls-remote", "--exit-code", remote, ref,
@@ -638,13 +665,24 @@ def _run(repo, secrets, machine, loadout_dir) -> Result:
     allow, notes = _allowlist(secrets, top, common)
     allow_file = os.path.join(common, PRIVATE_ALLOW)
     base.update(allow_file=allow_file, notes=notes)
+    public_allow = secrets.Allowlist() if public_remote else None
+
+    def scan_for_remote(lines, *, commit: str | None):
+        found = scan(lines, sets, allow, commit=commit, scan_lines=secrets.scan_lines)
+        if public_allow is not None:
+            added = scan(lines, ("private-names",), public_allow, commit=commit,
+                         scan_lines=secrets.scan_lines)
+            if added and PUBLIC_REMOTE_NOTE not in base["notes"]:
+                base["notes"] = (*base["notes"], PUBLIC_REMOTE_NOTE)
+            found.extend(added)
+        return found
+
     code, _, _ = git.text("rev-parse", "-q", "--verify", "HEAD^{commit}")
     born = code == 0
     try:
         commits = outgoing_lines(repo, git, tip) if born else []
         hits = [h for sha, lines in commits
-                for h in scan(lines, sets, allow, commit=sha,
-                              scan_lines=secrets.scan_lines)]
+                for h in scan_for_remote(lines, commit=sha)]
     except (repo.ReadError, secrets.SetUnavailable, ValueError) as exc:
         return Result("failed", f"the scan can't run: {exc}", **base)
     if hits:
@@ -665,7 +703,7 @@ def _run(repo, secrets, machine, loadout_dir) -> Result:
                            binary=True)
         try:
             lines = staged_lines(repo, staged_git, pathspec, [c.path for c in ctx.changes])
-            found = scan(lines, sets, allow, commit=None, scan_lines=secrets.scan_lines)
+            found = scan_for_remote(lines, commit=None)
         except (repo.ReadError, secrets.SetUnavailable, ValueError) as exc:
             unscanned.append(str(exc))
             return repo.Prepared(refuse=f"the scan can't run: {exc}")
@@ -814,6 +852,7 @@ __all__ = [
     "MESSAGE",
     "NEEDS",
     "PATH",
+    "PUBLIC_REMOTE_NOTE",
     "PushState",
     "Result",
     "SPEC",

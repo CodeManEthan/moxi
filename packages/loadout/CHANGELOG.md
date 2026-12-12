@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- When `push.sets` leaves out `private-names`, `moxi loadout push` checks whether the
+  push URL reads without credentials. A public destination is also scanned for private
+  names without private allowances; a private or unknown destination keeps the setting.
 - Tests: the per-harness losses row writes its agent file as bytes, so it holds LF
   endings on Windows too, where a text-mode write gave CRLF and the served text didn't end
   in the row's LF line.
