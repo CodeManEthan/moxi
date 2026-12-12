@@ -589,7 +589,8 @@ def test_an_owed_real_boundary_keeps_the_next_failed_hand_in_unmarked_and_releas
     ep = endpoints()
     a = adapter()
     assert found(a, ep)
-    client = a.shim._client
+    client = a._headless_daemon()
+    assert client is not None
     real_call = client.call
     failed = [False]
 
