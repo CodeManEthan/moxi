@@ -2680,6 +2680,7 @@ moxi	packages/moxi/src/moxi/modules.py	_unit	name	runtime	is_runtime
 moxi	packages/moxi/src/moxi/names.py	"set": "it is the first word of `moxi config set`",	keep	set	set
 moxi	packages/moxi/src/moxi/names.py	#: moxi-dev's test tiers read (moxi-dev's `contract.DEV_ENV_PREFIX`): a module named	use	contract.DEV_ENV_PREFIX	contract.TEST_PREFIX_ENV
 moxi	packages/moxi/src/moxi/names.py	-	name	is_skill_folder	is_skill_dir
+moxi	packages/moxi/src/moxi/owned.py	return [part for value in process.environ().values() for part in _parts(value)]	keep	environ	environ
 moxi	packages/moxi/src/moxi/paths.py	"""`path` with a leading `~` expanded from `environ` alone.	keep	environ	environ
 moxi	packages/moxi/src/moxi/paths.py	-	name	ANCHOR_HOME	ANCHOR_HOME_ENV
 moxi	packages/moxi/src/moxi/paths.py	-	name	DEVICE	DEVICE_ENV
@@ -3098,6 +3099,9 @@ moxi	packages/moxi/tests/test_ipc_wire.py	hello_line	name	id	request_id
 moxi	packages/moxi/tests/test_ipc_wire.py	ours = ipc.Hello((1, 2), {"watch", "environ"})	keep	environ	environ
 moxi	packages/moxi/tests/test_ipc_wire.py	reply = inbound.receive(hello_line(0, (2, 9), ("watch", "environ")))	keep	environ	environ
 moxi	packages/moxi/tests/test_ipc_wire.py	req	name	id	request_id
+moxi	packages/moxi/tests/test_keys.py	assert cli.main(["config", "set", "alpha", "archive", "1"]) != 0	keep	set	set
+moxi	packages/moxi/tests/test_keys.py	assert cli.main(["config", "set", "alpha", "backend", "remote"]) == 0	keep	set	set
+moxi	packages/moxi/tests/test_keys.py	assert cli.main(["config", "set", "moxi", "skills.form", "copy"]) == 0	keep	set	set
 moxi	packages/moxi/tests/test_log.py	run_roller	name	out	fh
 moxi	packages/moxi/tests/test_names.py	-	name	test_a_skill_folder_is_any_but_dot_named_and_pycache	test_a_skill_dir_is_any_but_dot_named_and_pycache
 moxi	packages/moxi/tests/test_names.py	assert names.RESERVED == {"moxi", "set", "unset", "answer", "runtime", "installs",	keep	set	set
@@ -4540,9 +4544,9 @@ rounds	packages/rounds/src/moxi_rounds/sweeping.py	_under	name	folder	parent_dir
 rounds	packages/rounds/src/moxi_rounds/sweeping.py	events = log.read_round(log.round_log(home.round_folder(slug)))	use	home.round_folder	home.round_dir
 rounds	packages/rounds/src/moxi_rounds/sweeping.py	for slug in folders.slugs(home.folder):	use	home.folder	home.rounds_dir
 rounds	packages/rounds/src/moxi_rounds/sweeping.py	if any(_under(one, folder) for folder in dirs_at):	use	folder	at_dir
-rounds	packages/rounds/src/moxi_rounds/sweeping.py	names_of = {key: line.get(key) for key in ("round", "stage", "repo", "branch",	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/sweeping.py	of = (f"the {place_name} of {names['round']} {names['stage']} "	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/sweeping.py	return {"round": name, "stage": str(commissioned.get("stage")),	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/sweeping.py	return {**{key: line.get(key) for key in ("round", "stage", "repo", "branch", "build",	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/sweeping.py	run	name	stop	exc
 rounds	packages/rounds/src/moxi_rounds/tracing.py	- `closed`: answers whether a round, by name, is closed, for a question parked	use	`closed`	`on_closed`
 rounds	packages/rounds/src/moxi_rounds/tracing.py	check	name	closed	on_closed
@@ -8181,7 +8185,6 @@ rounds	packages/rounds/src/moxi_rounds/sending.py	return {"version": frames.VERS
 rounds	packages/rounds/tests/test_lane_send.py	if held.stdin and not held.stdin.closed:	keep	closed	closed
 rounds	packages/rounds/tests/test_lane_check.py	if line.startswith(waiting) and not held.stdin.closed:	keep	closed	closed
 rounds	packages/rounds/tests/test_lane_check.py	if not held.stdin.closed:	keep	closed	closed
-rounds	packages/rounds/src/moxi_rounds/sweeping.py	return [part for value in process.environ().values() for part in _parts(value)]	keep	environ	environ
 rounds	packages/rounds/src/moxi_rounds/cli.py	where.add_argument("--lane", metavar="NAME",	keep	NAME	NAME
 rounds	packages/rounds/src/moxi_rounds/doctor.py	return (f"({found.get('round')} {found.get('stage')}, repo {found.get('repo')}"	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/doctor.py	return (f"pid {fields.get('pid')} {fields.get('round')} {fields.get('stage')}{came} "	keep	round	round
