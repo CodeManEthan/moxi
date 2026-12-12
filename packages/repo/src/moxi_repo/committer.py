@@ -5,34 +5,71 @@ push, and leave a doctor record whoever called.
 has three parts under one lock, the lock file `<common git dir>/moxi-repo/lock`, shared by
 every committer on that repo:
 
-- the commit part: cadence, what changed, what to leave out, stage, prepare, commit;
+- the commit part: settle the repo's debt to the work tree's index, cadence, what
+  changed, what to leave out, stage, prepare, the git hooks, commit, land;
 - the push part, which runs on every pass that holds the lock, whatever the commit part
   returned, so a failed push is retried by the first pass after `push_backoff_s`;
 - the record part: the repo's state file, then the doctor records, then the sweep.
 
 Only a `busy` pass, which never took the lock, skips the push and record parts. A failure
-in the commit part ends it `error` (unstaging what it staged), and a failure in the push
-part is a `push_error`; either way the record part runs.
+in the commit part ends it `error`, and a failure in the push part is a `push_error`;
+either way the record part runs.
+
+The commit part works from one base, the commit `HEAD` names when it starts (none on an
+unborn branch), and stages in an index of its own, `<own dir>/index.<pid>.<n>`: a copy of
+the work tree's index with the base's tree read into it. Every git it runs on that index,
+and every git hook, gets `own_index_env`, so none runs automatic maintenance. What changed,
+what others staged, what it stages, what prepare drops and what the hooks leave are all
+read against the base. It runs the hooks `git commit` runs (pre-commit, prepare-commit-msg,
+commit-msg) with `git hook run`, sharing `COMMIT_TIMEOUT`; a path a hook takes back to the
+base is left out as "dropped by a git hook". It makes the commit with `commit-tree` on the
+base and lands it with one `update-ref --stdin` transaction from the base, so it lands
+only when the branch hasn't moved: when it has, the commit is thrown away and the pass
+starts again once from the new `HEAD`, then ends `index-busy`. Before landing it waits up
+to `catchup.INDEX_WAIT_S` for git's index lock to be free (held: `index-busy`, nothing
+landed). While the landing transaction holds the branch's ref lock it writes the debt
+(`OWED` in the state file: the commit, its parent, the ref, the spec, and the work tree
+whose index it is owed to, by its top and git dir), and only then
+commits the transaction; when the debt can't be written the transaction is aborted. After
+landing, `catchup.pay` catches the work tree's index up with the commit and the debt is
+cleared; then post-commit runs with that index and git's upkeep (`maintenance run
+--auto`) runs. When git's index lock stays held, the pass still ends `committed`, its
+line says the index is owed, and the spec's commit record opens.
+
+Every pass that holds the lock, a throttled one too, first settles a debt it finds
+(`catchup.settle`: due once the ref holds the commit, cleared once the pass held the ref's
+lock itself and found it absent) and pays it to the index of the work tree the debt
+names, whichever linked work tree of the repo the pass runs in, releasing in the same hold
+any `stranded` record an older committer left when that work tree is the pass's own. A
+debt whose work tree is gone is cleared. When it can't, the pass ends `index-busy` and
+commits nothing. The work tree's index is never written but by that catch-up, so a pass that ends
+any other way leaves it as it found it.
 
 Every path the committer hands git is literal by its own form (`:(literal)<path>`). A list
 of changed paths goes on stdin (`--pathspec-from-file=- --pathspec-file-nul`); the only
 paths in argv are the spec's own, at most 64 paths and 8 KiB. Every call goes through
 `git()` with a clean environment: the committer sets no pathspec variable and passes no
-global pathspec option, and removes the ones a caller set, so the git hooks its commit runs
-read pathspecs as git does by default.
+global pathspec option, and removes the ones a caller set, so the git hooks it runs read
+pathspecs as git does by default.
 
-The git calls of a pass:
+The git calls of a pass (`own` marks a call on the own index):
 
 | step | call |
 |---|---|
 | before the lock | `rev-parse --path-format=absolute --git-common-dir --show-toplevel --git-dir` |
+| settle | with a debt: `catchup.settle`'s calls, then the catch-up's (`catchup`) |
 | cadence | `log --all -1 --basic-regexp --author=<anchored> --format=%ct` |
+| base | `rev-parse -q --verify HEAD^{commit}` (on an unborn branch, `hash-object -t tree --stdin` for the empty tree); `symbolic-ref -q HEAD` |
 | dirty | `status --porcelain -z --untracked-files=all --no-renames -- <spec paths>` |
-| staged before | `rev-parse -q --verify HEAD^{commit}`; `diff-index --cached --raw -z --no-renames <HEAD or the empty tree> -- <spec paths>` (on an unborn branch, `hash-object -t tree --stdin` first) |
-| stage | `add --all --pathspec-from-file=- --pathspec-file-nul` |
-| ours | the same `diff-index` with `-M` in place of `--no-renames`; a path staged and not read back as ours is unstaged as below |
-| drop, unstage | `reset -q --pathspec-from-file=- --pathspec-file-nul`, then the `diff-index` again to verify |
-| commit | `rev-parse -q --verify HEAD^{commit}`; `commit -q -F <file> [--trailer k=v]... --pathspec-from-file=- --pathspec-file-nul`; `rev-list -1 --parents HEAD` (when `HEAD`'s parent isn't the `HEAD` read before, `rev-list --reverse --parents --basic-regexp --author=<anchored> HEAD ^<old HEAD>`); `diff-tree -r -z --no-renames --raw --root --no-commit-id <new commit>` |
+| staged before | `diff-index --cached --raw -z --no-renames <base> -- <spec paths>` |
+| own index | `read-tree -m <base>` (`read-tree --empty` on an unborn branch), own |
+| stage | `add --all --pathspec-from-file=- --pathspec-file-nul`, own |
+| ours | `diff-index --cached --raw -z -M <base> -- <spec paths>`, own |
+| drop | `reset -q <base> --pathspec-from-file=- --pathspec-file-nul` (`rm --cached -q --ignore-unmatch` on an unborn branch), then the `diff-index` again to verify, own |
+| message | `interpret-trailers --in-place --no-divider --trailer k=v... <file>`; `config --get commit.cleanup`; `stripspace [--strip-comments]` |
+| hooks | `hook run --ignore-missing pre-commit`, own; `diff-index --cached --raw -z --no-renames <base>`, own; `write-tree`, own; `hook run --ignore-missing prepare-commit-msg -- <file> message` and `commit-msg -- <file>`, own |
+| commit | `commit-tree <tree> [-p <base>] -F <file>`; `symbolic-ref -q HEAD`; `update-ref -m <reflog message> --stdin` (`start`, `update <ref> <commit> <base or zero id>`, `prepare`, `commit`); `diff-tree -r --raw -z --no-renames <base> <commit>` |
+| after | the catch-up's calls (`catchup`); `hook run --ignore-missing post-commit`; `-c maintenance.autoDetach=false -c gc.autoDetach=false maintenance run --auto --quiet` |
 | push | `symbolic-ref -q HEAD`; `remote`; per branch `rev-parse -q --verify refs/heads/<b>`, `rev-list --count refs/remotes/<r>/<b>..refs/heads/<b>`, `rev-parse -q --verify refs/remotes/<r>/<b>`, `rev-list --reverse --first-parent --ancestry-path <base>..refs/heads/<b>`, `push -q <r> <piece>:refs/heads/<b>` with `LC_ALL=C` and `GIT_TRACE2_EVENT` (before it, `config --get core.sshCommand`); after a failed push, `ls-remote <r> refs/heads/<b>`, `merge-base --is-ancestor` of its sha and the branch, and of the piece and its sha, `update-ref refs/remotes/<r>/<b> <its sha> <base>` when the remote moved, and for a piece too big `rev-list --count` of it and of the next; after a piece short of the tip, `rev-list --count` of what it sent and of what is left |
 
 The push part keeps, per branch, the sha its last successful push sent. A branch whose
@@ -74,9 +111,11 @@ a piece short of the tip goes in `pushed_part`.
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
 import os
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -86,16 +125,21 @@ from pathlib import Path
 
 from moxi import times
 
-from moxi_repo import _records
+from moxi_repo import _records, catchup
 from moxi_repo.run import COMMITTER_ENV, quote_arg
-from moxi_repo.gitrun import (DEFAULT_TIMEOUT, Change, GitFailed, changes, empty_tree, git,
-                              head_commit, literal_pathspec, parse_raw, paths_problem)
+from moxi_repo.gitrun import (DEFAULT_TIMEOUT, Change, GitFailed, RefTransaction, changes,
+                              empty_tree, git, head_commit, literal_pathspec, own_index_env,
+                              paths_problem, zero_id)
 
 #: Where the committer keeps its lock, state file and message file, in the common git dir.
 OWN_DIR = "moxi-repo"
 LOCK = "lock"
 STATE = "state.json"
 MESSAGE = "message"
+#: The state file's key for the repo's debt to the work tree's index.
+OWED = "owed"
+#: A pass's own index file is `<own dir>/index.<pid>.<n>`.
+OWN_INDEX = "index"
 #: The trace2 events of the push that runs, read for how its pre-push hook ended.
 TRACE = "push-trace"
 #: The git config section prefix of a saved spec: `[moxi-repo "spec.<name>"]`.
@@ -125,6 +169,8 @@ _REMOTE = re.compile(r"[^\s]+")
 
 #: The clock; tests replace it.
 _now = time.time
+#: Numbers this process's own index files.
+_own_count = itertools.count(1)
 
 
 # -- the spec -----------------------------------------------------------------------------
@@ -171,16 +217,21 @@ class Prepared:
 @dataclass(frozen=True)
 class PrepareContext:
     """What a prepare step judges: the work tree's top, and our staged changes, each with
-    its staged blob id (`Change.blob`). `git(*args)` runs git there with a clean
-    environment; a path a prepare step passes it is its own to write literally."""
+    its staged blob id (`Change.blob`). `index` is the pass's own index file, which holds
+    the base commit's tree and our staging and nothing anyone else staged. `git(*args)`
+    runs git there with a clean environment and that index (`own_index_env`); a path a
+    prepare step passes it is its own to write literally."""
 
     root: Path
     changes: tuple[Change, ...]
     spec: str
+    index: Path | None = None
 
     def git(self, *args: str, stdin_data: bytes | str | None = None,
             timeout_s: float = DEFAULT_TIMEOUT, binary: bool = False):
-        return git(self.root, *args, stdin_data=stdin_data, timeout_s=timeout_s, binary=binary)
+        extra = None if self.index is None else own_index_env(self.index)
+        return git(self.root, *args, stdin_data=stdin_data, timeout_s=timeout_s, binary=binary,
+                   extra_env=extra)
 
 
 @dataclass(frozen=True)
@@ -213,7 +264,7 @@ class CommitResult:
             "clean": "nothing to commit",
         }.get(self.status, self.status)
         text = f"repo: {self.spec} {head}"
-        if self.detail and self.status not in ("committed",):
+        if self.detail:
             text += f": {self.detail}"
         if self.left:
             text += f"; left out {len(self.left)}: " + _named(
@@ -427,7 +478,8 @@ def _state_path(cgd) -> Path:
 
 
 def read_state(cgd) -> dict:
-    """The repo's state file: {"specs": {name: entry}}."""
+    """The repo's state file: {"specs": {name: entry}}, and while a pass's commit is owed
+    to the work tree's index, its debt under `OWED`."""
     try:
         data = json.loads(_state_path(cgd).read_bytes())
     except (OSError, ValueError):
@@ -437,7 +489,8 @@ def read_state(cgd) -> dict:
     return data
 
 
-def _change_state(cgd, fn: Callable[[dict], None]) -> None:
+def _change_data(cgd, fn: Callable[[dict], None]) -> None:
+    """Edit the whole state file under its lock."""
     from moxi import files
 
     def edit(old: bytes | None) -> bytes:
@@ -447,11 +500,38 @@ def _change_state(cgd, fn: Callable[[dict], None]) -> None:
             data = {}
         if not isinstance(data, dict) or not isinstance(data.get("specs"), dict):
             data = {"specs": {}}
-        fn(data["specs"])
+        fn(data)
         return (json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False)
                 + "\n").encode("utf-8", "surrogateescape")
 
     files.update(_state_path(cgd), edit)
+
+
+def _change_state(cgd, fn: Callable[[dict], None]) -> None:
+    _change_data(cgd, lambda data: fn(data["specs"]))
+
+
+def _debt(data: dict) -> dict | None:
+    """The state file's debt, when it is whole."""
+    debt = data.get(OWED)
+    if not isinstance(debt, dict):
+        return None
+    if not all(isinstance(debt.get(k), str) and debt.get(k)
+               for k in ("commit", "ref", "top", "git_dir", "tree")):
+        return None
+    if not (debt.get("parent") is None or isinstance(debt.get("parent"), str)):
+        return None
+    return debt
+
+
+def _clear_debt(cgd, commit: str | None) -> None:
+    """Drop the debt naming `commit` (None: whatever the state file holds)."""
+    def edit(data: dict) -> None:
+        debt = data.get(OWED)
+        if commit is None or (isinstance(debt, dict) and debt.get("commit") == commit):
+            data.pop(OWED, None)
+
+    _change_data(cgd, edit)
 
 
 # -- saved specs --------------------------------------------------------------------------
@@ -641,8 +721,12 @@ class _Pass:
         self.push_records: dict[str, tuple[str, str] | None] = {}
         #: branch -> its state entry, or None to drop it
         self.push_state: dict[str, dict | None] = {}
-        #: paths this pass staged and could not unstage: path -> staged blob
-        self.stranded: dict[str, str | None] = {}
+        #: the pass's own index files, removed when it ends
+        self.own_files: list[Path] = []
+        #: True when the pass ended `index-busy` because git's index lock was held
+        self.lock_busy = False
+        #: the work tree whose index lock held the pass, when not its own
+        self.lock_at: _Where | None = None
         #: the lines of the push part's successful pushes (also in `hook_lines`)
         self.push_lines: list[str] = []
         #: branch -> the sha a push of it sent, or None to forget it
@@ -651,8 +735,14 @@ class _Pass:
         self.push_step: dict[str, dict | None] = {}
         #: (branch, sent, left) of each piece short of its branch's tip that went up
         self.pushed_part: list[tuple[str, int, int]] = []
-        #: True once git commit has made the commit
+        #: True once the pass's commit has landed
         self.landed = False
+        #: why the pass's landed commit is still owed to the work tree's index
+        self.owed: str | None = None
+        #: the spec whose debt the pass paid
+        self.paid_spec: str | None = None
+        #: True once the pass released the old stranded records
+        self.released = False
 
     def end(self, status: str, detail: str = "") -> None:
         self.status, self.detail = status, detail
@@ -714,31 +804,44 @@ def _run(name: str, where: _Where, wait: float, load: Callable[[], Spec | None]
             p.end("busy", "another pass holds the committer's lock"
                   + (f" (waited {_plain(wait)} s)" if wait else ""))
             return p.result()
-        state = read_state(where.cgd)["specs"].get(name) or {}
         try:
-            spec = load()
-        except SpecError as exc:
-            p.end("error", str(exc))
-            _record_part(p, None, state)
-            return p.result()
-        if spec is None:
-            p.end("error", f"no spec named {name} is saved in {where.top}")
-            return p.result()
-        problem = spec_problem(spec)
-        if problem:
-            p.end("error", problem)
-        else:
-            try:
-                _commit_part(spec, p, state)
-            except Exception as exc:  # noqa: BLE001 - the push and record parts still run
-                p.end("error", str(exc) if isinstance(exc, SpecError) else _describe(exc))
-        if _pushable(spec):
-            try:
-                _push_part(spec, p, state)
-            except Exception as exc:  # noqa: BLE001 - the record part still runs
-                p.push_errors.append(f"the push part failed: {_describe(exc)}")
-        _record_part(p, spec, state)
+            _held_pass(p, where, load)
+        finally:
+            _remove_own_files(where, p.own_files)
     return p.result()
+
+
+def _held_pass(p: _Pass, where: _Where, load: Callable[[], Spec | None]) -> None:
+    """The three parts of a pass, under the committer's lock."""
+    name = p.name
+    state = read_state(where.cgd)["specs"].get(name) or {}
+    try:
+        spec = load()
+    except SpecError as exc:
+        p.end("error", str(exc))
+        _record_part(p, None, state)
+        return
+    if spec is None:
+        p.end("error", f"no spec named {name} is saved in {where.top}")
+        return
+    problem = spec_problem(spec)
+    if problem:
+        p.end("error", problem)
+    else:
+        try:
+            _commit_part(spec, p, state)
+        except Exception as exc:  # noqa: BLE001 - the push and record parts still run
+            what = str(exc) if isinstance(exc, SpecError) else _describe(exc)
+            if p.landed:
+                p.end("committed", f"after the commit landed: {what}")
+            else:
+                p.end("error", what)
+    if _pushable(spec):
+        try:
+            _push_part(spec, p, state)
+        except Exception as exc:  # noqa: BLE001 - the record part still runs
+            p.push_errors.append(f"the push part failed: {_describe(exc)}")
+    _record_part(p, spec, state)
 
 
 # -- the commit part ----------------------------------------------------------------------
@@ -749,10 +852,6 @@ def _g(p: _Pass, *args: str, **kw):
 
 def _stdin(paths) -> bytes:
     return b"".join(os.fsencode(literal_pathspec(x)) + b"\0" for x in paths)
-
-
-def _index_locked(p: _Pass) -> bool:
-    return (p.where.git_dir / "index.lock").exists()
 
 
 def _bre(text: str) -> str:
@@ -795,8 +894,11 @@ def _dirty(p: _Pass, paths) -> list[tuple[str, str]]:
     return out
 
 
-def _staged(p: _Pass, paths, *, renames: bool) -> list[Change]:
-    return changes(p.where.top, staged=True, paths=paths, renames=renames)
+def _staged(p: _Pass, paths, *, renames: bool, base: str,
+            index: Path | None = None) -> list[Change]:
+    """What is staged against `base` under `paths`, in the shared index or `index`."""
+    return changes(p.where.top, staged=True, paths=paths, renames=renames, base=base,
+                   index=index)
 
 
 def _blobs(entries: list[Change]) -> dict[str, str | None]:
@@ -809,44 +911,203 @@ def _blobs(entries: list[Change]) -> dict[str, str | None]:
     return out
 
 
-def _unstage(p: _Pass, spec: Spec, paths: list[str], judged: dict) -> bool:
-    """Unstage `paths` and check they are no longer staged. While another git holds the
-    index lock, try again twice; what still can't be unstaged is kept as stranded, so the
-    next pass knows it as its own."""
-    if not paths:
+def _sides(ours: list[Change]) -> list[str]:
+    return [x for c in ours for x in ((c.path, c.old_path) if c.old_path else (c.path,))]
+
+
+def _head_ref(p: _Pass) -> str:
+    """The ref a commit on HEAD moves: the branch HEAD names, or `HEAD` when detached."""
+    done = _g(p, "symbolic-ref", "-q", "HEAD")
+    ref = done.stdout.strip()
+    return ref if done.returncode == 0 and ref else "HEAD"
+
+
+def _owed_words(p: _Pass, debt: dict) -> str:
+    """"the index of N paths commit <sha> changed is owed"."""
+    try:
+        n = len(catchup.changed_paths(p.where.top, debt.get("parent"), debt["commit"]))
+        what = f"{n} path{'s' if n != 1 else ''}"
+    except (GitFailed, OSError, subprocess.SubprocessError):
+        what = "the paths"
+    return f"the index of {what} commit {debt['commit'][:7]} changed is owed"
+
+
+def _tree_name(where: _Where) -> str:
+    """The work tree's name in its repo: its git dir relative to the common git dir, `.`
+    for the main work tree and `worktrees/<id>` for a linked one."""
+    try:
+        rel = os.path.relpath(os.path.realpath(where.git_dir), os.path.realpath(where.cgd))
+    except ValueError:  # on another drive: no name in the repo
+        return ".."
+    return Path(rel).as_posix()
+
+
+def _named_git_dir(cgd: Path, tree: str) -> Path | None:
+    """The git dir of the work tree named `tree` in the repo whose common git dir is
+    `cgd`; None for a name no work tree can have."""
+    if tree == ".":
+        return cgd
+    parts = tree.split("/")
+    if len(parts) == 2 and parts[0] == "worktrees" and parts[1] not in ("", ".", ".."):
+        return cgd / "worktrees" / parts[1]
+    return None
+
+
+def _tops_of(cgd: Path, git_dir: Path, tree: str) -> list[Path]:
+    """Where the work tree of `git_dir` stands now, as git keeps it: for a linked work
+    tree the `gitdir` file `git worktree move` rewrites (the path of its `.git` file);
+    for the main one the folder that holds the common git dir."""
+    if tree == ".":
+        return [cgd.parent]
+    try:
+        text = (git_dir / "gitdir").read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return []
+    return [(git_dir / text).parent] if text else []
+
+
+def _owed_to(where: _Where, debt: dict) -> _Where | None:
+    """The work tree whose index `debt` is owed to: the one its landing ran in, which may
+    be another linked work tree of the repo, found again where it stands after a move;
+    None once its git dir is gone from the repo or no work tree answers for it."""
+    git_dir = _named_git_dir(where.cgd, debt["tree"])
+    if git_dir is None or not git_dir.is_dir():
+        return None
+    if os.path.realpath(git_dir) == os.path.realpath(where.git_dir):
+        return where
+    for top in (Path(debt["top"]), *_tops_of(where.cgd, git_dir, debt["tree"])):
+        try:
+            found = _where(top)
+        except SpecError:
+            continue
+        if os.path.realpath(found.git_dir) == os.path.realpath(git_dir):
+            return found
+    return None
+
+
+def _same_tree(a: _Where, b: _Where) -> bool:
+    return os.path.realpath(a.git_dir) == os.path.realpath(b.git_dir)
+
+
+def _settle(p: _Pass) -> bool:
+    """Pay the repo's debt to the index it is owed to, if it owes one, and release any old
+    stranded record in the pass's own work tree, before anything else the commit part
+    does; False when the pass ended `index-busy` because it couldn't."""
+    where = p.where
+    data = read_state(where.cgd)
+    debt = _debt(data)
+    if debt is None and OWED in data:
+        _clear_debt(where.cgd, None)
+    # The stranded records passes kept before they staged in an index of their own:
+    # path -> the blob left staged (None: a deletion). Released once, never written again.
+    entries = [e for e in data["specs"].values() if isinstance(e, dict)]
+    legacy = any("stranded" in e for e in entries)
+    stranded: dict[str, str | None] = {}
+    for entry in entries:
+        record = entry.get("stranded")
+        if isinstance(record, dict):
+            stranded.update({k: v for k, v in record.items()
+                             if k and (v is None or isinstance(v, str))})
+    if debt is None and not legacy:
         return True
-    data = _stdin(paths)
-    for delay in (0, 0.05, 0.2):
-        if delay:
-            time.sleep(delay)
-        _g(p, "reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul", stdin_data=data)
-        still = _blobs(_staged(p, spec.paths, renames=False))
-        left = [x for x in paths if x in still]
-        if not left:
-            return True
-        if not _index_locked(p):
-            break
-    for x in left:
-        p.stranded[x] = judged.get(x, still.get(x))
-    return False
+    # (work tree, debt or None, stranded): one catch-up per work tree whose index is owed.
+    pays: list[tuple[_Where, dict | None, dict[str, str | None]]] = []
+    with_debt = False
+    if debt is not None:
+        at = _owed_to(where, debt)
+        # A HEAD debt is read in its own work tree, whose HEAD its landing moved.
+        found = "gone" if at is None else catchup.settle(at.top, debt["ref"], debt["commit"])
+        if found is None:
+            p.end("index-busy", f"the lock of {debt['ref']} was held through "
+                                f"{catchup.SETTLE_TRIES} tries; " + _owed_words(p, debt))
+            return False
+        if found != "due":
+            # Never landed, or owed to a work tree that is gone with its index.
+            _clear_debt(where.cgd, debt["commit"])
+        elif at is not None and _same_tree(at, where):
+            pays.append((where, debt, stranded))
+            with_debt = True
+        elif at is not None:
+            pays.append((at, debt, {}))
+    if legacy and not with_debt:
+        pays.append((where, None, stranded))
+    for at, owed, release in pays:
+        pair = None if owed is None else (owed.get("parent"), owed["commit"])
+        if not catchup.catch_up(at.top, at.git_dir, at.own, owed=pair, stranded=release):
+            p.lock_busy = True
+            mine = _same_tree(at, where)
+            p.lock_at = None if mine else at
+            why = (_owed_words(p, owed) if owed is not None else
+                   f"{len(release)} path{'s' if len(release) != 1 else ''} of an old "
+                   "stranded record are still staged")
+            whose = "git's index lock" if mine else f"git's index lock of {at.top}"
+            p.end("index-busy", f"{whose} is held; " + why)
+            return False
+        if owed is not None:
+            _clear_debt(where.cgd, owed["commit"])
+            p.paid_spec = owed.get("spec") if isinstance(owed.get("spec"), str) else None
+    if legacy:
+        def drop(specs: dict) -> None:
+            for entry in specs.values():
+                if isinstance(entry, dict):
+                    entry.pop("stranded", None)
+
+        _change_state(where.cgd, drop)
+        p.released = True
+    return True
+
+
+def _owe(p: _Pass, spec: Spec, base: _Base, new: str) -> None:
+    """Write the debt of a landing: `new`, its parent and the ref it moves."""
+    debt = {"commit": new, "parent": base.commit, "ref": base.ref, "spec": spec.name,
+            "at": _now(), "top": os.fspath(p.where.top),
+            "git_dir": os.fspath(p.where.git_dir), "tree": _tree_name(p.where)}
+    _change_data(p.where.cgd, lambda data: data.__setitem__(OWED, debt))
+
+
+class _Again(Exception):
+    """The branch moved, or HEAD now names another ref: the pass starts again."""
+
+
+class _Base:
+    """The commit a pass works from (None on an unborn branch), the tree to compare
+    against, and the ref its commit moves."""
+
+    __slots__ = ("commit", "tree", "ref")
+
+    def __init__(self, commit: str | None, tree: str, ref: str):
+        self.commit, self.tree, self.ref = commit, tree, ref
 
 
 def _commit_part(spec: Spec, p: _Pass, state: dict) -> None:
+    if not _settle(p):
+        return
     now = _now()
     since = _last_commit(p, spec.author)
     if spec.min_interval_s and since is not None and now - since < spec.min_interval_s:
         p.end("throttled", f"the last commit by {spec.author[0]} was {int(now - since)} s "
                            f"ago; the interval is {_plain(spec.min_interval_s)} s")
         return
-    stranded = state.get("stranded") or {}
+    for _ in (1, 2):
+        try:
+            _attempt(spec, p, since)
+            return
+        except _Again:
+            continue
+    p.end("index-busy", "another git committed during the pass")
+
+
+def _attempt(spec: Spec, p: _Pass, since: float | None) -> None:
+    """One try at a commit from one base; raises `_Again` when the branch moved."""
+    p.left, p.dropped, p.unjudged, p.hook_lines = [], False, [], []
+    commit_id = head_commit(p.where.top)
+    base = _Base(commit_id, commit_id or empty_tree(p.where.top), _head_ref(p))
     for attempt in (1, 2):
         candidates = _dirty(p, spec.paths)
         if not candidates:
             p.end("clean")
             return
-        before = {path: blob for path, blob in
-                  _blobs(_staged(p, spec.paths, renames=False)).items()
-                  if not (path in stranded and stranded[path] == blob)}
+        before = _blobs(_staged(p, spec.paths, renames=False, base=base.tree))
         p.left = []
         stage = []
         for _, path in candidates:
@@ -861,197 +1122,96 @@ def _commit_part(spec: Spec, p: _Pass, state: dict) -> None:
         if not stage:
             p.end("clean")
             return
+        index = _own_index(p, base)
         done = _g(p, "add", "--all", "--pathspec-from-file=-", "--pathspec-file-nul",
-                  stdin_data=_stdin(stage))
+                  stdin_data=_stdin(stage), extra_env=own_index_env(index))
         if done.returncode == 0:
             break
-        if _index_locked(p):
-            p.end("index-busy", "another git holds the index lock")
-            return
         if attempt == 2:
             p.end("error", "git add failed twice: " + _last_line(done.stderr))
             return
-    try:
-        _after_staging(spec, p, before, stage, since)
-    except Exception as exc:  # noqa: BLE001 - a failure after staging unstages our paths
-        p.end("error", str(exc) if isinstance(exc, SpecError) else _describe(exc))
-        if not p.landed:
-            _undo_staging(p, spec, stage)
-
-
-def _ours(staged_now: list[Change], before: dict) -> list[Change]:
-    """Our staged changes: what is staged now minus what was staged before the pass. When
-    git pairs one of our paths with someone else's as a rename, our side stays ours, as
-    the plain add or deletion it is."""
-    out = []
-    for c in staged_now:
-        if c.old_path is None:
-            if c.path not in before:
-                out.append(c)
-            continue
-        new_ours, old_ours = c.path not in before, c.old_path not in before
-        if new_ours and old_ours:
-            out.append(c)
-        elif new_ours:
-            out.append(Change("A", c.path, None, c.blob))
-        elif old_ours:
-            out.append(Change("D", c.old_path, None, None))
-    return out
-
-
-def _sides(ours: list[Change]) -> list[str]:
-    return [x for c in ours for x in ((c.path, c.old_path) if c.old_path else (c.path,))]
-
-
-def _undo_staging(p: _Pass, spec: Spec, stage: list[str]) -> None:
-    """After a failure, unstage what step 5 staged; what can't be is kept as stranded."""
-    try:
-        _unstage(p, spec, stage, {})
-    except Exception as exc:  # noqa: BLE001
-        p.detail += f"; its paths could not be unstaged: {_describe(exc)}"
-
-
-def _after_staging(spec: Spec, p: _Pass, before: dict, stage: list[str],
-                   since: float | None) -> None:
-    """Steps 6-10: ours, prepare, commit. Any path step 5 staged that isn't ours is
-    unstaged first, so nothing the pass staged is left in the index."""
-    ours = _ours(_staged(p, spec.paths, renames=True), before)
-    judged = _blobs(ours)
-    every = _sides(ours)
-    stray = sorted(set(stage) - set(every))
-    if stray:
-        _unstage(p, spec, stray, {})
+    ours = _staged(p, spec.paths, renames=True, base=base.tree, index=index)
     if not ours:
         p.end("clean")
         return
 
-    # Prepare: what to drop, then unstage it and verify.
     if spec.prepare is not None:
         try:
             fn = _load(spec.prepare, "prepare")
-            got = fn(PrepareContext(root=p.where.top, changes=tuple(ours), spec=spec.name))
+            got = fn(PrepareContext(root=p.where.top, changes=tuple(ours), spec=spec.name,
+                                    index=index))
         except Exception as exc:  # noqa: BLE001 - a prepare step that raises is an error
-            _back_out(p, spec, every, judged, "error", f"prepare raised {_describe(exc)}")
+            p.end("error", f"prepare raised {_describe(exc)}")
             return
         if not isinstance(got, Prepared):
-            _back_out(p, spec, every, judged, "error",
-                      f"prepare returned {type(got).__name__}, not a Prepared")
+            p.end("error", f"prepare returned {type(got).__name__}, not a Prepared")
             return
         if got.refuse is not None:
-            _back_out(p, spec, every, judged, "refused", f"prepare refused: {got.refuse}")
+            p.end("refused", f"prepare refused: {got.refuse}")
             return
-        ours = _drop(p, spec, ours, dict(got.drop), judged)
+        ours = _drop(p, spec, ours, dict(got.drop), index, base)
         if ours is None:
             return
-        judged = _blobs(ours)
-        every = _sides(ours)
         if not ours:
             p.end("clean")
             return
 
-    # Commit, our paths on stdin.
     try:
         message = _message(spec, ours)
         trailers = _trailers(spec, ours, since)
     except SpecError as exc:
-        _back_out(p, spec, every, judged, "error", str(exc))
+        p.end("error", str(exc))
         return
-    from moxi import files
+    _commit_and_land(spec, p, index, base, ours, message, trailers)
 
-    message_file = p.where.own / MESSAGE
-    files.atomic_write(message_file, message.encode("utf-8", "surrogateescape"))
-    args = ["commit", "-q", "-F", str(message_file)]
-    for key, value in trailers:
-        args += ["--trailer", f"{key}={value}"]
-    args += ["--pathspec-from-file=-", "--pathspec-file-nul"]
-    old_head = head_commit(p.where.top)
+
+def _own_index(p: _Pass, base: _Base) -> Path:
+    """A new index file of the pass's own: a copy of the work tree's index (its stat data
+    kept) with `base`'s tree read into it."""
+    index = p.where.own / f"{OWN_INDEX}.{os.getpid()}.{next(_own_count)}"
+    p.own_files.append(index)
+    shared = p.where.git_dir / "index"
+    if shared.exists():
+        shutil.copy2(shared, index)
+    env = own_index_env(index)
+    if base.commit is None:
+        done = _g(p, "read-tree", "--empty", extra_env=env)
+    else:
+        done = _g(p, "read-tree", "-m", base.commit, extra_env=env)
+        if done.returncode != 0:
+            # An index git can't merge into (one in conflict): read the tree afresh.
+            index.unlink(missing_ok=True)
+            done = _g(p, "read-tree", base.commit, extra_env=env)
+    if done.returncode != 0:
+        raise GitFailed(("read-tree",), done.returncode, done.stderr)
+    return index
+
+
+def _remove_own_files(where: _Where, mine: list[Path]) -> None:
+    """Remove this pass's own index files, and other passes' once they are older than
+    twice `COMMIT_TIMEOUT`."""
+    for path in mine:
+        for one in (path, path.with_name(path.name + ".lock")):
+            with contextlib.suppress(OSError):
+                one.unlink()
+    cutoff = time.time() - 2 * COMMIT_TIMEOUT
     try:
-        done = _g(p, *args, stdin_data=_stdin(every), author=tuple(spec.author),
-                  extra_env={COMMITTER_ENV: spec.name}, timeout_s=COMMIT_TIMEOUT)
-        code, out = done.returncode, done.stdout + done.stderr
-    except subprocess.TimeoutExpired as exc:
-        code = None
-        out = _text(exc.stdout) + _text(exc.stderr)
-    p.hook_lines = [line.rstrip() for line in out.splitlines() if line.strip()]
-    if code != 0:
-        busy = _index_locked(p)
-        if not _unstage(p, spec, every, judged) and not busy:
-            p.end("error", "the commit failed and its paths could not be unstaged")
-            return
-        if busy or _index_locked(p):
-            p.end("index-busy", "another git holds the index lock")
-        elif code is None:
-            p.end("refused", f"git commit ran past {int(COMMIT_TIMEOUT)} s and was stopped")
-        else:
-            # A piece's line starts "repo: "; the result's line adds its own.
-            first = p.hook_lines[0].removeprefix("repo: ") if p.hook_lines else ""
-            p.end("refused", first or f"git commit exited {code}")
-        return
-    p.landed = True
-    sha = _our_commit(p, spec, old_head)
-    if sha is None:
-        p.end("committed", "HEAD moved before the commit could be read back")
-        return
-    tree = _g(p, "diff-tree", "-r", "-z", "--no-renames", "--raw", "--root", "--no-commit-id",
-              sha, binary=True)
-    committed = _blobs(parse_raw(tree.stdout)) if tree.returncode == 0 else {}
-    p.sha = sha
-    p.files = sorted(committed)
-    p.unjudged = sorted(x for x, blob in committed.items()
-                        if x not in judged or judged[x] != blob)
-    p.end("committed")
-
-
-def _our_commit(p: _Pass, spec: Spec, old_head: str | None) -> str | None:
-    """The commit this pass made: `HEAD` when its parent is `old_head`, the `HEAD` just
-    before the commit. When another git committed right after, the commit by the spec's
-    author whose parent is `old_head`; None when there is none to be sure of."""
-    want = [old_head] if old_head else []
-    done = _g(p, "rev-list", "-1", "--parents", "HEAD")
-    fields = done.stdout.split()
-    if done.returncode == 0 and fields and fields[1:] == want:
-        return fields[0]
-    who = f"^{_bre(spec.author[0])} <{_bre(spec.author[1])}>$"
-    done = _g(p, "rev-list", "--reverse", "--parents", "--basic-regexp", f"--author={who}",
-              "HEAD", *([f"^{old_head}"] if old_head else []))
-    for line in done.stdout.splitlines() if done.returncode == 0 else ():
-        fields = line.split()
-        if fields[1:] == want:
-            return fields[0]
-    return None
-
-
-def _size(path: Path) -> int:
-    try:
-        return path.lstat().st_size
+        found = list(where.own.iterdir())
     except OSError:
-        return 0
-
-
-def _last_line(text: str) -> str:
-    lines = [x for x in (text or "").splitlines() if x.strip()]
-    return lines[-1].strip() if lines else "no message"
-
-
-def _text(data) -> str:
-    if data is None:
-        return ""
-    return data.decode("utf-8", "surrogateescape") if isinstance(data, bytes) else data
-
-
-def _back_out(p: _Pass, spec: Spec, every: list[str], judged: dict, status: str,
-              detail: str) -> None:
-    """Unstage everything of ours, then end the commit part."""
-    if not _unstage(p, spec, every, judged) and _index_locked(p):
-        p.end("index-busy", "another git holds the index lock")
         return
-    p.end(status, detail)
+    for path in found:
+        if not path.name.startswith((f"{OWN_INDEX}.", f"{catchup.SYNC}.")):
+            continue
+        with contextlib.suppress(OSError):
+            if path.lstat().st_mtime < cutoff:
+                path.unlink()
 
 
-def _drop(p: _Pass, spec: Spec, ours: list[Change], drops: dict[str, str],
-          judged: dict) -> list[Change] | None:
-    """Unstage what prepare dropped (a rename whole; every deletion too when an added file
-    is dropped), verify, and return what is left; None when the pass ended."""
+def _drop(p: _Pass, spec: Spec, ours: list[Change], drops: dict[str, str], index: Path,
+          base: _Base) -> list[Change] | None:
+    """Take what prepare dropped (a rename whole; every deletion too when an added file is
+    dropped) back to the base in the own index, verify, and return what is left; None
+    when the pass ended."""
     gone: list[str] = []
     kept: list[Change] = []
     added = False
@@ -1081,16 +1241,186 @@ def _drop(p: _Pass, spec: Spec, ours: list[Change], drops: dict[str, str],
             else:
                 rest.append(c)
         kept = rest
-    if not _unstage(p, spec, gone, judged):
-        if _index_locked(p):
-            p.end("index-busy", "another git holds the index lock")
-        else:
-            still = _blobs(_staged(p, spec.paths, renames=False))
-            stuck = [x for x in gone if x in still]
-            p.end("error", "a dropped path is still staged: " + _named(stuck))
-        _unstage(p, spec, _sides(kept), judged)
+    if base.commit is None:
+        args = ["rm", "--cached", "-q", "--ignore-unmatch"]
+    else:
+        args = ["reset", "-q", base.commit]
+    _g(p, *args, "--pathspec-from-file=-", "--pathspec-file-nul", stdin_data=_stdin(gone),
+       extra_env=own_index_env(index))
+    still = _blobs(_staged(p, spec.paths, renames=False, base=base.tree, index=index))
+    stuck = [x for x in gone if x in still]
+    if stuck:
+        p.end("error", "a dropped path is still staged: " + _named(stuck))
         return None
     return kept
+
+
+def _commit_and_land(spec: Spec, p: _Pass, index: Path, base: _Base, ours: list[Change],
+                     message: str, trailers: list[tuple[str, str]]) -> None:
+    """Run the commit hooks on the own index, make the commit on the base and land it by a
+    compare-and-swap of the branch; then catch the work tree's index up."""
+    from moxi import files
+
+    judged = _blobs(ours)
+    env = {**own_index_env(index), COMMITTER_ENV: spec.name, "GIT_EDITOR": ":"}
+    deadline = time.monotonic() + COMMIT_TIMEOUT
+    message_file = p.where.own / MESSAGE
+    files.atomic_write(message_file, message.encode("utf-8", "surrogateescape"))
+    if trailers:
+        args = ["interpret-trailers", "--in-place", "--no-divider"]
+        for key, value in trailers:
+            args += ["--trailer", f"{key}={value}"]
+        done = _g(p, *args, str(message_file))
+        if done.returncode != 0:
+            raise GitFailed(("interpret-trailers",), done.returncode, done.stderr)
+
+    if not _hook(spec, p, "pre-commit", env=env, deadline=deadline):
+        return
+    after = _blobs(_staged(p, (), renames=False, base=base.tree, index=index))
+    for x in _sides(ours):
+        if x not in after:
+            p.left.append((x, "dropped by a git hook"))
+            p.dropped = True
+    if not after:
+        p.end("refused", "a git hook left nothing to commit")
+        return
+    done = _g(p, "write-tree", extra_env=own_index_env(index))
+    if done.returncode != 0:
+        raise GitFailed(("write-tree",), done.returncode, done.stderr)
+    tree = done.stdout.strip()
+    if not (_hook(spec, p, "prepare-commit-msg", str(message_file), "message", env=env,
+                  deadline=deadline)
+            and _hook(spec, p, "commit-msg", str(message_file), env=env, deadline=deadline)):
+        return
+    text = _cleaned(p, message_file.read_bytes())
+    if not text.strip():
+        p.end("refused", "the commit message is empty after the git hooks")
+        return
+    files.atomic_write(message_file, text)
+    parents = ["-p", base.commit] if base.commit else []
+    done = _g(p, "commit-tree", tree, *parents, "-F", str(message_file),
+              author=tuple(spec.author))
+    if done.returncode != 0:
+        raise GitFailed(("commit-tree",), done.returncode, done.stderr)
+    new = done.stdout.strip()
+
+    if not catchup.wait_index_free(p.where.git_dir, catchup.INDEX_WAIT_S):
+        p.lock_busy = True
+        p.end("index-busy", f"git's index lock was held for {_plain(catchup.INDEX_WAIT_S)} "
+                            "s; nothing was committed")
+        return
+    if _head_ref(p) != base.ref:
+        raise _Again
+    subject = text.split(b"\n", 1)[0].decode("utf-8", "surrogateescape")
+    reflog = f"commit{' (initial)' if base.commit is None else ''}: {subject}"
+    with RefTransaction(p.where.top, message=reflog) as tx:
+        tx.update(base.ref, new, base.commit or zero_id(p.where.top),
+                  no_deref=base.ref == "HEAD")
+        if not tx.prepare():
+            raise _Again
+        # git holds the branch's ref lock: the debt is on disk before the commit lands.
+        try:
+            _owe(p, spec, base, new)
+        except Exception as exc:  # noqa: BLE001 - nothing lands without its debt
+            tx.abort()
+            p.end("error", f"the debt to the index could not be written, so nothing "
+                           f"landed: {_describe(exc)}")
+            return
+        if not tx.commit():
+            raise GitFailed(("update-ref",), 1, tx.error or "")
+    p.landed = True
+    p.sha = new
+    committed = _blobs(changes(p.where.top, rev_range=(base.tree, new), renames=False))
+    p.files = sorted(committed)
+    p.unjudged = sorted(x for x, blob in committed.items()
+                        if x not in judged or judged[x] != blob)
+    _after_landing(spec, p, base, new)
+
+
+def _after_landing(spec: Spec, p: _Pass, base: _Base, new: str) -> None:
+    """Catch the work tree's index up, then run post-commit with it and git's upkeep."""
+    try:
+        owed = None if catchup.pay(p.where.top, p.where.git_dir, p.where.own, base.commit,
+                                   new) else (f"git's index lock was held for "
+                                              f"{_plain(catchup.INDEX_WAIT_S)} s")
+    except Exception as exc:  # noqa: BLE001 - the commit stands; the index is owed
+        owed = _describe(exc)
+    if owed is None:
+        with contextlib.suppress(Exception):
+            # Paid: a debt left behind is settled and cleared by the next pass.
+            _clear_debt(p.where.cgd, new)
+    p.owed = owed
+    _hook(spec, p, "post-commit", env={COMMITTER_ENV: spec.name},
+          deadline=time.monotonic() + COMMIT_TIMEOUT)
+    with contextlib.suppress(Exception):
+        # In the foreground: `git()` ends what a git it ran left running.
+        _g(p, "-c", "maintenance.autoDetach=false", "-c", "gc.autoDetach=false",
+           "maintenance", "run", "--auto", "--quiet", timeout_s=COMMIT_TIMEOUT)
+    if owed is None:
+        p.end("committed")
+    else:
+        n = len(p.files)
+        p.end("committed", f"the index of {n} committed path{'s' if n != 1 else ''} is "
+                           f"owed: {owed}")
+
+
+def _hook(spec: Spec, p: _Pass, event: str, *args: str, env: dict[str, str],
+          deadline: float) -> bool:
+    """Run the git hooks for `event` as `git commit` would, within what is left of
+    `deadline`; their lines go to the pass's. False, with the pass ended `refused`, when
+    one exits non-zero (post-commit's exit is not judged) or they run out of time."""
+    left = deadline - time.monotonic()
+    code: int | None = None
+    lines: list[str] = []
+    if left > 0:
+        try:
+            done = _g(p, "hook", "run", "--ignore-missing", event, "--", *args,
+                      author=tuple(spec.author), extra_env=env, timeout_s=left)
+            code, out = done.returncode, done.stdout + done.stderr
+        except subprocess.TimeoutExpired as exc:
+            out = _text(exc.stdout) + _text(exc.stderr)
+        lines = [line.rstrip() for line in out.splitlines() if line.strip()]
+        p.hook_lines += lines
+    if code == 0 or event == "post-commit":
+        return True
+    if code is None:
+        p.end("refused", f"the git hooks ran past {int(COMMIT_TIMEOUT)} s and were stopped")
+    else:
+        # A piece's line starts "repo: "; the result's line adds its own.
+        first = lines[0].removeprefix("repo: ") if lines else ""
+        p.end("refused", first or f"the {event} git hook exited {code}")
+    return False
+
+
+def _cleaned(p: _Pass, data: bytes) -> bytes:
+    """The message as `git commit -F` cleans it: `commit.cleanup` when the repo sets
+    `strip` or `verbatim`, else whitespace only (`git stripspace`)."""
+    mode = _g(p, "config", "--get", "commit.cleanup").stdout.strip()
+    if mode == "verbatim":
+        return data
+    args = ["stripspace", "--strip-comments"] if mode == "strip" else ["stripspace"]
+    done = _g(p, *args, stdin_data=data, binary=True)
+    if done.returncode != 0:
+        raise GitFailed(("stripspace",), done.returncode, done.stderr)
+    return done.stdout
+
+
+def _size(path: Path) -> int:
+    try:
+        return path.lstat().st_size
+    except OSError:
+        return 0
+
+
+def _last_line(text: str) -> str:
+    lines = [x for x in (text or "").splitlines() if x.strip()]
+    return lines[-1].strip() if lines else "no message"
+
+
+def _text(data) -> str:
+    if data is None:
+        return ""
+    return data.decode("utf-8", "surrogateescape") if isinstance(data, bytes) else data
 
 
 def _message(spec: Spec, ours: list[Change]) -> str:
@@ -1522,6 +1852,8 @@ def _record_part(p: _Pass, spec: Spec | None, old: dict) -> None:
     status = p.status or "error"
     conclusive = status in CONCLUSIVE
     entry = json.loads(json.dumps(old)) if old else {}
+    if p.released:
+        entry.pop("stranded", None)
     entry["last"] = {"status": status, "detail": p.detail, "time": now, "sha": p.sha,
                      "line": p.result().line()}
     if status == "refused":
@@ -1536,7 +1868,7 @@ def _record_part(p: _Pass, spec: Spec | None, old: dict) -> None:
     elif conclusive:
         entry.pop("error_since", None)
         entry.pop("error_passes", None)
-    if status == "index-busy":
+    if status == "index-busy" and p.lock_busy:
         entry.setdefault("index_busy_since", now)
         entry["index_busy_passes"] = int(entry.get("index_busy_passes") or 0) + 1
     elif conclusive:
@@ -1575,12 +1907,6 @@ def _record_part(p: _Pass, spec: Spec | None, old: dict) -> None:
         entry["pushed_sha"] = pushed_sha
     else:
         entry.pop("pushed_sha", None)
-    stranded = {} if conclusive else dict(entry.get("stranded") or {})
-    stranded.update(p.stranded)
-    if stranded:
-        entry["stranded"] = stranded
-    else:
-        entry.pop("stranded", None)
     _change_state(p.where.cgd, lambda specs: specs.__setitem__(p.name, entry))
 
     ledger = _records.ledger()
@@ -1596,6 +1922,11 @@ def _record_part(p: _Pass, spec: Spec | None, old: dict) -> None:
                                  fix=_commit_fix(p, stale=stale))
         elif key in ledger:
             _records.close_record(key)
+    if p.paid_spec and not (p.paid_spec == p.name and (conclusive or stale or p.push_lines)):
+        # The pass paid a debt: the open record of the spec whose commit it was closes.
+        paid = _records.commit_key(p.where.cgd, p.paid_spec)
+        if paid in ledger:
+            _records.close_record(paid)
     for branch, value in sorted(p.push_records.items()):
         pkey = _records.push_key(p.where.cgd, p.name, branch)
         if value is None:
@@ -1614,13 +1945,24 @@ def _passes(n: int) -> str:
     return f"{n} pass" if n == 1 else f"{n} passes"
 
 
+def _lock_dir(p: _Pass) -> Path:
+    """The git dir whose index lock held the pass."""
+    return (p.lock_at or p.where).git_dir
+
+
 def _commit_text(p: _Pass, entry: dict, *, stale: bool) -> str | None:
     """The commit record's text, or None when the pass has none of its conditions."""
     if stale:
         since = entry.get("index_busy_since")
-        return (f"repo: {p.name}: git's index lock {p.where.git_dir / 'index.lock'} has "
+        return (f"repo: {p.name}: git's index lock {_lock_dir(p) / 'index.lock'} has "
                 f"been held for {_passes(int(entry['index_busy_passes']))} in a row, since "
                 f"{times.near(since, now=_now()) if since else 'unknown'}")
+    if p.owed is not None:
+        n = len(p.files)
+        text = (f"repo: {p.name}: commit {(p.sha or '')[:7]}'s {n} path{'s' if n != 1 else ''} "
+                f"{'are' if n != 1 else 'is'} behind in the index; a plain git commit now "
+                f"would undo {'them' if n != 1 else 'it'} ({p.owed})")
+        return text + "".join(f"\n  {x}" for x in p.hook_lines[:40])
     if not (p.status in ("refused", "error") or p.dropped or p.unjudged or p.hook_lines):
         return None
     text = p.result().line()
@@ -1636,9 +1978,12 @@ def _commit_text(p: _Pass, entry: dict, *, stale: bool) -> str | None:
 
 
 def _commit_fix(p: _Pass, *, stale: bool) -> str:
-    if stale:
+    if p.owed is not None and not stale:
         return (f"if no git is running in {p.where.top}, remove "
-                f"{p.where.git_dir / 'index.lock'}")
+                f"{p.where.git_dir / 'index.lock'}; the next pass catches the index up")
+    if stale:
+        return (f"if no git is running in {(p.lock_at or p.where).top}, remove "
+                f"{_lock_dir(p) / 'index.lock'}")
     return (f"the spec's next pass that commits cleanly clears this; to forget the spec: "
             f"moxi repo specs remove {quote_arg(p.where.top)} {p.name}")
 
