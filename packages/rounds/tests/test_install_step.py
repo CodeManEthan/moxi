@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
 from moxi import source
 from test_finish import ROUND, build_of, configure, of_type, ready, repo  # noqa: F401
 
-from moxi_rounds import builds, finishing, install_steps, places, state, switches
+from moxi_rounds import (builds, finishing, folders, install_steps, log, opening, places,
+                        state, switches, write)
 from moxi_rounds import settings as own
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, Refused
@@ -61,9 +63,10 @@ def one(view: state.State, switch_id="N1") -> switches.Switch:
 
 def record_body(*, repo: str, branch: str, paths: list[str], root: str | None = None,
                 state_name: str = "done", update: str = UPDATE,
-                extra: list[dict] | None = None) -> dict:
+                extra: list[dict] | None = None, commit: str | None = None) -> dict:
     source_row = {"root": repo if root is None else root, "repo": repo, "branch": branch,
-                  "commit": "a" * 40, "dirty": False, "paths": paths}
+                  "commit": "a" * 40 if commit is None else commit, "dirty": False,
+                  "paths": paths}
     body = {"format": 1, "state": state_name, "at": AT, "host": "build-host",
             "update": update, "sources": [source_row, *(extra or [])]}
     if state_name != "done":
@@ -415,3 +418,227 @@ def test_the_finish_command_names_the_install_step(ready, repo, monkeypatch, cap
     out = capsys.readouterr().out
     assert "finished B1" in out
     assert "install step N" in out and "carries" in out
+
+
+# -- closing -------------------------------------------------------------------------------
+
+POINTER = "comms:1234567"
+
+
+def add_project(key: str, root: Path, notes: Path) -> None:
+    from moxi import cli
+
+    notes.mkdir(parents=True, exist_ok=True)
+    assert cli.main(["projects", "add", key, "--root", str(root)]) == 0
+    assert cli.main(["projects", "set", key, "--notes-root", str(notes)]) == 0
+
+
+def put_switch(name: str, *, landing: str, prefix: Path, repo: str = "proj-a",
+               host: str | None = None, stage: str = "B1") -> Path:
+    """Open `name` when it is not open yet, append one install switch, and return
+    its log."""
+    project, slug = name.split("/", 1)
+    home = folders.home(project)
+    log_path = log.round_log(home.rounds_dir / slug)
+    if not log_path.is_file():
+        opening.open_round(name, description="a round", by="planner", flow="fix")
+    held = str(Path(prefix))
+    where = write.Where(home.project, home.rounds_dir, slug)
+
+    def recorded(view, _result):
+        return switches.install_entry(
+            view.state, stage=stage, landing=landing, repo=repo, prefix=held,
+            host=host if host is not None else places.host(),
+            what="the install carries it", how=UPDATE)
+
+    write.record(where, by="lead", gates=[], event=recorded, on_append=())
+    return log_path
+
+
+def marked_of(path: Path) -> list[dict]:
+    return [one for one in log.read_round(path) if one["type"] == switches.MARKED]
+
+
+def test_installed_writes_nothing_without_a_done_record(tmp_path):
+    absent = install_steps.installed(by="lead", prefix=str(tmp_path / "absent"))
+    broken = tmp_path / "py"
+    write_record(broken, broken="{", repo="unused", branch="main", paths=["."])
+    unreadable = install_steps.installed(by="lead", prefix=str(broken))
+
+    assert absent.marked == () and absent.pending == (
+        "this environment has no source record")
+    assert unreadable.marked == () and "not JSON" in unreadable.pending
+
+
+def test_installed_closes_a_carried_landing_and_a_second_run_writes_nothing(
+        git_repo, tmp_path):
+    head = git_repo.rev()
+    landing = git_repo.commit("work.txt", "the work")
+    prefix = tmp_path / "py"
+    write_record(prefix, repo=str(git_repo.root), branch="main", paths=["work.txt"],
+                 commit=landing)
+    add_project("proj-a", git_repo.root, tmp_path / "notes")
+    path = put_switch("proj-a/a-round", landing=head, prefix=prefix)
+
+    closed = install_steps.installed(by="lead", prefix=str(prefix))
+    again = install_steps.installed(by="lead", prefix=str(prefix))
+
+    assert [(one.name, one.switch_id, one.commit) for one in closed.marked] == [
+        ("proj-a/a-round", "N1", landing)]
+    assert again.marked == () and again.pending == ""
+    (event,) = marked_of(path)
+    assert event["read"] is True and event["value"] == landing
+    assert event["host"] == places.host() and event["turn"] == "on"
+    assert "record" not in event
+
+
+def test_installed_leaves_a_step_the_record_does_not_carry_and_one_for_another_install(
+        git_repo, tmp_path):
+    head = git_repo.rev()
+    landing = git_repo.commit("work.txt", "the work")
+    prefix = tmp_path / "py"
+    write_record(prefix, repo=str(git_repo.root), branch="main", paths=["work.txt"],
+                 commit=head, state_name="updating")
+    add_project("proj-a", git_repo.root, tmp_path / "notes")
+    behind = put_switch("proj-a/behind", landing=landing, prefix=prefix)
+    other = put_switch("proj-a/other-host", landing=head, prefix=prefix,
+                       host="other-host")
+    held = behind.read_bytes()
+
+    result = install_steps.installed(by="lead", prefix=str(prefix))
+
+    assert result.marked == () and result.pending == "the source record is updating"
+    assert behind.read_bytes() == held and marked_of(other) == []
+    write_record(prefix, repo=str(git_repo.root), branch="main", paths=["work.txt"],
+                 commit=landing)
+    done = install_steps.installed(by="lead", prefix=str(prefix))
+    assert [one.name for one in done.marked] == ["proj-a/behind"]
+    assert marked_of(other) == []
+
+
+def test_installed_closes_an_open_round_of_any_project(git_repo, tmp_path):
+    landing = git_repo.rev()
+    prefix = tmp_path / "py"
+    write_record(prefix, repo=str(git_repo.root), branch="main", paths=["README"],
+                 commit=landing)
+    add_project("proj-a", git_repo.root, tmp_path / "notes-a")
+    (tmp_path / "other-root").mkdir()
+    add_project("proj-b", tmp_path / "other-root", tmp_path / "notes-b")
+    ours = put_switch("proj-a/a-round", landing=landing, prefix=prefix)
+    theirs = put_switch("proj-b/b-round", landing=landing, prefix=prefix, repo="proj-a")
+    missed = put_switch("proj-a/missed", landing=landing, prefix=prefix, repo="proj-b",
+                        stage="B2")
+
+    result = install_steps.installed(by="lead", prefix=str(prefix))
+
+    assert {one.name for one in result.marked} == {"proj-a/a-round", "proj-b/b-round"}
+    assert marked_of(ours) and marked_of(theirs) and marked_of(missed) == []
+
+
+def test_a_local_origin_is_closed_through_the_sources_repo(git_repo, tmp_path):
+    landing = git_repo.rev()
+    checkout = tmp_path / "checkout"
+    git_repo.git("clone", "--quiet", str(git_repo.root), str(checkout))
+    prefix = tmp_path / "py"
+    write_record(prefix, repo=str(git_repo.root.resolve()), root=str(checkout.resolve()),
+                 branch="main", paths=["README"], commit=landing)
+    add_project("proj-a", checkout, tmp_path / "notes")
+    path = put_switch("proj-a/a-round", landing=landing, prefix=prefix)
+
+    (marked,) = install_steps.installed(by="lead", prefix=str(prefix)).marked
+
+    assert marked.commit == landing
+    assert marked_of(path)[0]["value"] == landing
+
+
+def _read_as(monkeypatch, body: dict) -> dict:
+    """`source.read` answers `body`, which the test replaces to change the record."""
+    held = {"body": body}
+    monkeypatch.setattr(install_steps.source, "read",
+                        lambda prefix=None: held["body"])
+    return held
+
+
+def test_mark_done_refuses_while_the_record_does_not_carry_the_landing(
+        git_repo, tmp_path, monkeypatch):
+    head = git_repo.rev()
+    landing = git_repo.commit("work.txt", "the work")
+    held = _read_as(monkeypatch, record_body(
+        repo=str(git_repo.root), branch="main", paths=["work.txt"], commit=head))
+    add_project("proj-a", git_repo.root, tmp_path / "notes")
+    path = put_switch("proj-a/a-round", landing=landing, prefix=Path(sys.prefix))
+    before = path.read_bytes()
+
+    with pytest.raises(Refused) as raised:
+        switches.mark("proj-a/a-round", "N1", by="lead")
+
+    assert path.read_bytes() == before
+    reason = raised.value.unmet[0].reason
+    assert head in reason and landing in reason
+    assert "elsewhere" in reason
+    held["body"] = record_body(repo=str(git_repo.root), branch="main", paths=["work.txt"],
+                              commit=head, state_name="updating")
+    with pytest.raises(Refused) as updating:
+        switches.mark("proj-a/a-round", "N1", by="lead")
+    assert "updating" in updating.value.unmet[0].reason and head in (
+        updating.value.unmet[0].reason)
+    assert path.read_bytes() == before
+
+
+def test_mark_done_records_the_source_commit_when_the_record_carries_it(
+        git_repo, tmp_path, monkeypatch, capsys):
+    parent = git_repo.rev()
+    landing = git_repo.commit("work.txt", "the work")
+    _read_as(monkeypatch, record_body(
+        repo=str(git_repo.root), branch="main", paths=["work.txt"], commit=landing))
+    add_project("proj-a", git_repo.root, tmp_path / "notes")
+    put_switch("proj-a/a-round", landing=parent, prefix=Path(sys.prefix))
+
+    assert main(["mark", "proj-a/a-round", "N1", "--done", "--as", "lead"]) == 0
+
+    out = capsys.readouterr().out
+    assert f"read the install at {landing[:12]} on {places.host()}" in out
+    assert main(["installed", "--as", "lead"]) == 0
+    assert capsys.readouterr().out.strip() == "nothing closed"
+
+
+def test_mark_record_marks_an_install_step_not_read(git_repo, tmp_path, capsys):
+    landing = git_repo.commit("work.txt", "later")
+    prefix = tmp_path / "py"
+    write_record(prefix, repo=str(git_repo.root), branch="main", paths=["work.txt"],
+                 commit=git_repo.rev("HEAD~1"))
+    add_project("proj-a", git_repo.root, tmp_path / "notes")
+    path = put_switch("proj-a/a-round", landing=landing, prefix=prefix)
+
+    assert main(["mark", "proj-a/a-round", "N1", "--done", "--record", POINTER,
+                 "--as", "lead"]) == 0
+
+    (event,) = marked_of(path)
+    assert event["read"] is False and event["record"] == POINTER
+    assert "value" not in event
+    assert "record:" in capsys.readouterr().out
+
+
+def test_the_installed_command_prints_what_it_closed(git_repo, tmp_path, monkeypatch,
+                                                     capsys):
+    landing = git_repo.rev()
+    _read_as(monkeypatch, record_body(
+        repo=str(git_repo.root), branch="main", paths=["README"], commit=landing))
+    add_project("proj-a", git_repo.root, tmp_path / "notes")
+    put_switch("proj-a/a-round", landing=landing, prefix=Path(sys.prefix))
+    capsys.readouterr()
+
+    assert main(["installed", "--as", "lead"]) == 0
+
+    assert capsys.readouterr().out.strip() == (
+        f"closed proj-a/a-round N1 B1: the install at {Path(sys.prefix)} on "
+        f"{places.host()} is at {landing[:12]}")
+
+
+def test_installed_help_names_the_record(capsys):
+    assert main(["installed", "--help"]) == 0
+    assert "source record" in capsys.readouterr().out
+    assert main(["mark", "--help"]) == 0
+    mark_help = " ".join(capsys.readouterr().out.split())
+    assert ("an install switch is read from this environment's source record"
+            in mark_help)

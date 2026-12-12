@@ -42,13 +42,18 @@ switch, due or not.
 **An install step.** Rounds records one at finish when a landing changes a path a
 source of the finishing environment names: a keyless switch, `kind` `install`, `needs`
 `director`, with the same id, states, due rule and close hold. `record`, a report row
-and `moxi rounds switch` do not record that kind.
+and `moxi rounds switch` do not record that kind. `moxi rounds installed` marks one
+done when this environment's finished record carries its landing, and so does
+`mark ... --done`. `--record` marks one not read, for a landing installed elsewhere.
 
 **Marks.** `mark(...)` closes a step with one `switch.marked` event. A keyed switch is
 read on the machine the mark runs on (`read_key`): a key that reads other than its
 shipped default is on, and the event records the value and the host. When the read
 can't show it, the mark takes a pointer to where it was turned on, and the event says
-it was not read. A keyless switch is marked with a pointer, as a waiting item is.
+it was not read. A keyless switch is marked with a pointer, as a waiting item is. An
+install step is read from this environment's source record (`install_steps.carry`):
+the mark is refused while that record does not carry the landing, and the refusal
+names the record's commit.
 
 **The core.** `Core` holds the two reads of the core: `read`, a key's value, default
 and install mark from `moxi config <module> show --json`, and `timers`, the timers
@@ -743,12 +748,16 @@ def restate(target: str, switch_id: str, *, by: str, how: str | None = None,
 # -- marking a step done -----------------------------------------------------------------
 
 def marked_entry(one: Switch, reading: Reading | None, *, record: str | None,
-                 host: str, name: str) -> write.Entry | Unmet | None:
+                 host: str, name: str, carry=None) -> write.Entry | Unmet | None:
     """What marking `one`'s step done writes, given what the core read of its key on
     `host` (`reading`, None for a keyless switch) and the pointer `record`: the event,
     what is unmet, or None when the switch is closed already and nothing is written.
     The `off` of a key that may be an install question is its step: a read that finds
-    the question unanswered is refused with the `moxi config answer` that writes it."""
+    the question unanswered is refused with the `moxi config answer` that writes it.
+    An install step with no pointer is marked when `carry` (`install_steps.carry`)
+    says this environment carries its landing, the event's value the source commit
+    and `read` true, and refused with `carry.why` while it does not. A pointer marks
+    an install step not read."""
     again = f"moxi rounds mark {name} {one.id} --done --record PTR"
     if one.state in (DONE, RULED_OFF):
         return None
@@ -781,6 +790,16 @@ def marked_entry(one: Switch, reading: Reading | None, *, record: str | None,
     if reading is not None and (reading.reads_on if step == ON else reading.reads_off):
         return write.Entry(MARKED, {**fields, "value": reading.value, "host": host,
                                     "read": True})
+    if one.kind == INSTALL and record is None:
+        if (carry is not None and carry.carried and isinstance(carry.commit, str)
+                and carry.commit):
+            return write.Entry(MARKED, {**fields, "value": carry.commit, "host": host,
+                                        "read": True})
+        why = (carry.why if carry is not None and carry.why
+               else f"{one.id} was not read against this environment's source record")
+        return Unmet(f"{why}; a landing installed elsewhere is marked with a pointer, "
+                     f"and PTR below is one token: {pointers.SHAPES}",
+                     f"moxi rounds mark {name} {one.id} --done --record PTR")
     if record is None:
         said = (f"{one.key} reads its default here" if reading is not None
                 and reading.declared and step == ON
@@ -796,14 +815,15 @@ def marked_entry(one: Switch, reading: Reading | None, *, record: str | None,
 
 def mark(target: str, switch_id: str, *, by: str, record: str | None = None,
          settings=None, core: Core | None = None, wait_s: float = write.WAIT_S,
-         at: str | None = None) -> Written:
+         at: str | None = None, carry=None) -> Written:
     """Mark the step of the switch `switch_id` of the round `target` done, reading its
     key on this machine (`marked_entry` says what is written).
 
-    Raises `BadArgument` for an id that can't be one, `NoRound` for a round never
-    opened, and `Refused` when the round has ended, it holds no such switch, the
-    switch has no step, or the step can't be shown done. A switch closed already is
-    returned with `found` set, and nothing is written."""
+    An install step with no pointer is read with `install_steps.carry` unless `carry`
+    is that read already. Raises `BadArgument` for an id that can't be one, `NoRound`
+    for a round never opened, and `Refused` when the round has ended, it holds no
+    such switch, the switch has no step, or the step can't be shown done. A switch
+    closed already is returned with `found` set, and nothing is written."""
     if ID.fullmatch(switch_id or "") is None:
         raise BadArgument(f"{switch_id!r} is not a switch's id", "give it as N<n>")
     name, slug, home = _where(target, settings)
@@ -816,6 +836,9 @@ def mark(target: str, switch_id: str, *, by: str, record: str | None = None,
     reading = None
     if was is not None and was.key is not None:
         reading = _core(core).read(was.module, was.name)
+    if carry is None and record is None and was is not None and was.kind == INSTALL:
+        from . import install_steps
+        carry = install_steps.carry(was)
     host = places.host()
 
     def entry(view):
@@ -823,7 +846,8 @@ def mark(target: str, switch_id: str, *, by: str, record: str | None = None,
         if one is None:
             return Unmet(f"{name} holds no switch {switch_id}",
                          f"moxi rounds show {name}")
-        return marked_entry(one, reading, record=record, host=host, name=name)
+        return marked_entry(one, reading, record=record, host=host, name=name,
+                            carry=carry)
 
     def can_be_marked(view):
         made = entry(view)
