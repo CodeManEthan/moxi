@@ -10,7 +10,7 @@ cloud task before it starts against rounds' commissioned builds (rounds optional
 two switches of its own, both off by default.
 """
 
-INTERFACES = frozenset({1})
+INTERFACES = frozenset({1, 2})
 API = "moxi_cloud.api"
 #: The verb `moxi cloud`: script, start and setup.
 CLI = "moxi_cloud.cli:main"
@@ -21,11 +21,19 @@ OPTIONAL = {
              "the stage's lead and you through comms' teller.",
     "memory": "start has memory export the project's past sessions, and setup hands the "
               "attached export to memory in the session.",
+    "notes": "a project's notes in its cloud sessions: start gives its export, picks "
+             "at launch, the VM catalogue and the doctor's export lines.",
     "projects": "moxi cloud start KEY takes a projects key, from any folder.",
+    "repo": "the notes watcher's commits and pushes go through repo's one committer "
+            "in the session.",
     "rounds": "the trigger gate's round half reads the stage a brief's commission line "
               "names (stage_build); without rounds it refuses every build.",
+    "secrets": "the notes watcher scans what it commits with secrets' credentials "
+               "set in the session.",
     "turns": "the trigger gate, the guard cloud.triggers, runs before RemoteTrigger and "
-             "shell calls while triggers_guard.round or triggers_guard.setup is on.",
+             "shell calls while triggers_guard.round or triggers_guard.setup is on; the "
+             "notes watcher's session-start hook, a ready listener, where a session "
+             "reads turns' plugins.",
 }
 GATED = {}
 #: CLAUDE_CODE_REMOTE is Claude Code's own, set to true in a cloud session's VM.

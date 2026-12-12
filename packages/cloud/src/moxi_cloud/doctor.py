@@ -134,10 +134,63 @@ def loadout_push_row() -> Row:
     return Row(MODULE, name, "ok", detail)
 
 
+def _made(value) -> str:
+    from moxi import times
+    return times.moment(value) if value else "never"
+
+
 def notes_row() -> Row:
-    """The notes a session gets: none yet."""
-    return Row(MODULE, "notes", "ok", "off: a cloud session gets notes only through notes' "
-               "per-project export, which notes doesn't have yet")
+    """The notes a session gets, per export row at interface 2."""
+    from moxi import modules
+
+    from . import noteslink, settings
+
+    name = "notes"
+    api, state, reason = noteslink.notes_available()
+    if api is None:
+        return Row(MODULE, name, "off", "off: install notes for a project's notes in its "
+                   "sessions" if state == "absent" else
+                   "off: update notes for a project's notes in its sessions",
+                   "moxi install notes")
+    try:
+        exports = list(api.exports())
+    except Exception as exc:  # noqa: BLE001
+        return Row(MODULE, name, "warn", f"notes' exports can't be read: {exc}",
+                   "moxi doctor notes")
+    parts = []
+    warn = False
+    for e in exports:
+        where = e.repo or noteslink.host_of(e.url) or "no repo"
+        parts.append(f"{e.name}: {where}, exported {_made(e.made)}")
+        if e.problem:
+            parts.append(f"{e.name}: {e.problem}")
+            warn = True
+        elif e.url and not e.repo:
+            parts.append(f"{e.name}: the environment needs a network secret for "
+                         f"{noteslink.host_of(e.url)}")
+    try:
+        cloud = settings.read()
+    except Exception:  # noqa: BLE001
+        cloud = None
+    if cloud is not None and "notes" in cloud.modules:
+        parts.append("modules lists notes: its notes repo in the VM is lost with the VM")
+        warn = True
+    if cloud is not None and any(cloud.env.get(v) for v in ("GH_TOKEN", "GITHUB_TOKEN")):
+        parts.append("env sets a GitHub token, which widens what a session can reach")
+        warn = True
+    if not parts:
+        parts.append("no export rows; a session gets no notes")
+    return Row(MODULE, name, "warn" if warn else "ok", "; ".join(parts))
+
+
+def notes_watcher_row() -> Row:
+    """In a session, whether the notes watcher runs (by its lock)."""
+    from . import watch
+
+    lines = watch.doctor_lines()
+    detail = "; ".join(lines)
+    state = "warn" if detail.startswith("notes watcher: off") or "held" in detail else "ok"
+    return Row(MODULE, "notes watcher", state, detail)
 
 
 def _export_dirs() -> list[str]:
@@ -329,12 +382,15 @@ def trigger_setup_row() -> Row:
 
 def rows() -> list[Row]:
     """Every row, in the order the module's docs give them."""
-    return [settings_row(), loadout_dir_row(), loadout_push_row(), notes_row(),
-            memory_export_row(), terminal_start_row(), install_from_row(),
-            trigger_gate_row(), trigger_setup_row()]
+    out = [settings_row(), loadout_dir_row(), loadout_push_row(), notes_row(),
+           memory_export_row(), terminal_start_row(), install_from_row(),
+           trigger_gate_row(), trigger_setup_row()]
+    if os.environ.get("CLAUDE_CODE_REMOTE") == "true":
+        out.append(notes_watcher_row())
+    return out
 
 
 __all__ = ["AUTH_TIMEOUT_S", "MODULE", "PUSH_STATE_TIMEOUT_S", "install_from_row",
            "loadout_dir_row", "loadout_push_row", "memory_export_row", "notes_row",
-           "rows", "settings_row", "terminal_start_row", "trigger_gate_row",
-           "trigger_setup_row"]
+           "notes_watcher_row", "rows", "settings_row", "terminal_start_row",
+           "trigger_gate_row", "trigger_setup_row"]

@@ -158,9 +158,8 @@ def test_loadout_push_through_the_real_interface():
 
 def test_notes_is_an_information_row():
     row = doctor.notes_row()
-    assert row.state == "ok" and row.fix is None
-    assert row.detail == ("off: a cloud session gets notes only through notes' per-project "
-                          "export, which notes doesn't have yet")
+    assert row.name == "notes"
+    assert "no export rows" in row.detail or "exported" in row.detail
 
 
 # -- memory export ---------------------------------------------------------------------------

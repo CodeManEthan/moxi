@@ -81,7 +81,9 @@ def work_out_project(found: Iterable[clones.Clone], cloud: Cloud, rows: list[rep
     if known:
         return Project(known)
     data = data_repos(cloud, rows)
-    candidates = [c for c in found if c.repo.lower() not in data]
+    from . import marker as _marker
+    candidates = [c for c in found if c.repo.lower() not in data
+                  and _marker.read_marker(c.path) is None]
     if not candidates:
         return Project(None, "no attached clone is a project repo; every clone found is a "
                              "data repo, or there is none")
@@ -301,9 +303,87 @@ def _made(record: session.Record) -> str:
     return times.moment(record.made) if record.made else "unknown (no session record)"
 
 
+def _made(value) -> str:
+    from moxi import times
+    return times.moment(value) if value else "unknown"
+
+
+def _notes(say, project, record, env, cwd, *, no_own_notes: bool) -> None:
+    from . import notesverb, notessession, watch
+    # watcher first
+    try:
+        watch.start_background(env, starter="setup", cwd=cwd)
+    except Exception:  # noqa: BLE001
+        pass
+    for line in watch.doctor_lines(env):
+        say(line)
+    if no_own_notes:
+        try:
+            session.record_no_own_notes(env)
+        except (OSError, ValueError):
+            pass
+        record = session.read(env)
+    left_out = no_own_notes or record.no_own_notes
+    present = notessession.find_present(cwd, env)
+    running = watch.watcher_running(env)
+    for p in present:
+        if running:
+            say(f"notes: {p.name} at {p.path}/notes (exported {_made(p.marker.made)}); what you write there comes home on its own while the notes watcher runs")
+        else:
+            state = watch.read_state(env)
+            why = state.get("off_reason") or "not running"
+            say(f"notes: {p.name} at {p.path}/notes (exported {_made(p.marker.made)}); the notes watcher is off ({why}), so what you write there stays in this session")
+    if left_out:
+        say("notes: this project's own notes left out at launch")
+        _token_warning(say, env)
+        return
+    if project.repo is None:
+        say("notes: skipped (no project for this session; see the project line)")
+        _token_warning(say, env)
+        return
+    markers = [p.marker for p in present]
+    rows, made = notessession.catalogue(markers, env)
+    if not rows and not present:
+        say("notes: skipped (no notes catalogue in this session; moxi cloud notes OWNER/NAME or URL brings an export in by its repo)")
+        _token_warning(say, env)
+        return
+    claims = [r for r in rows if r.get("project") and r["project"].lower() == project.repo.lower()]
+    if not claims:
+        say(f"notes: none in this session's catalogue (made {_made(made)})")
+        _token_warning(say, env)
+        return
+    if len(claims) > 1:
+        say("notes: " + ", ".join(r["name"] for r in claims) + " each claim this project; moxi cloud notes NAME brings one in")
+        _token_warning(say, env)
+        return
+    name = claims[0]["name"]
+    if any(p.name == name for p in present):
+        # its line already printed above, mark own
+        _token_warning(say, env)
+        return
+    state_name, line, path = notesverb.place_one(name, env, cwd)
+    if state_name == "attach":
+        repo = claims[0].get("repo") or name
+        say(f"attach: {repo} (this project's notes, {name})")
+    elif state_name in ("placed", "cloned"):
+        say(line + " (this project's own)" if "(this project's own)" not in line else line)
+    else:
+        say(line)
+    _token_warning(say, env)
+
+
+def _token_warning(say, env) -> None:
+    env = os.environ if env is None else env
+    for var in ("GH_TOKEN", "GITHUB_TOKEN"):
+        if env.get(var):
+            say(f"warning: notes: {var} is set in this environment; whatever repos it reads, other projects' notes exports included, this session can reach")
+            return
+
+
 def run(*, env: Mapping[str, str] | None = None, cwd: str | None = None,
         say: Callable[[str], object] = print,
-        say_err: Callable[[str], object] | None = None) -> int:
+        say_err: Callable[[str], object] | None = None,
+        no_own_notes: bool = False) -> int:
     """Run setup's steps, saying each line; the exit code, 0 inside a cloud session
     whatever is skipped, 1 outside one, whose refusal goes to `say_err` (`say` when
     None)."""
@@ -347,7 +427,7 @@ def run(*, env: Mapping[str, str] | None = None, cwd: str | None = None,
                       loadout_repo, record.loadout_path)
     if placed:
         _reads(say)
-    say(NOTES_LINE)
+    _notes(say, project, record, env, cwd or os.getcwd(), no_own_notes=no_own_notes)
     _memory(say, project, memory_repo,
             clones.by_repo(found, memory_repo) if memory_repo else None)
     say(f"cloud: {_versions()}; script made {_made(record)}; project "

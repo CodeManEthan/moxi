@@ -92,7 +92,7 @@ def test_a_whole_session_then_a_second_run(vm):
                for line in lines)
     assert f"read: {vm['loadout'] / 'global.md'}" in lines
     assert f"read: {vm['loadout'] / 'global.claude.md'}" in lines
-    assert setup.NOTES_LINE in lines
+    assert any(line.startswith("notes:") for line in lines)
     assert ("memory: skipped (acme/api-memory is not attached; attach it, then run setup "
             "again)") in lines
     summary = lines[-1]

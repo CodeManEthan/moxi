@@ -203,3 +203,31 @@ on), the notes line, each `memory_repo`'s export folder, what `start --cli` need
 gate (an error when a switch is on and turns is missing, or the round half is on and
 rounds is missing or too old), and the setup half's checks (a warning for each one left
 off by an empty `loadout_repo` or an `environment` that is not an `env_` id).
+
+## Notes in a session
+
+With notes at interface 2 (`moxi install cloud --with notes`), a session gets its
+project's notes export by default. `moxi cloud start --notes NAME` (repeatable, or a
+comma list) gives it other projects' exports too, and `--no-own-notes` leaves its own
+out. The same choices are `api.start(notes=, own_notes=)`, and a launch picker builds
+on `api.notes_choices()`. A start inside your notes repo is refused: a session there
+would get every note.
+
+In the session, `moxi cloud setup` brings the project's own export in however the
+session started, unless the launch left it out. `moxi cloud notes NAME` pulls another
+project's export in; an export on your own git server is cloned from its URL, and
+every line that names one says the bound: this session can read and write every repo
+the environment's token for that host can. Give each environment a token that reads
+and writes only the exports its sessions should get, with write access to each export
+whose notes a session should send home; a read-only token leaves a session's notes
+unpushed, which the watcher's doctor row shows.
+
+Notes written in a session come home on their own only while the session's notes
+watcher runs. It does from the session's start or resume where the session reads
+Moxi's session-start hook, and otherwise after any shell command, `moxi cloud setup`
+or `moxi cloud notes`. Where the session reads no hook, after it resumes from idle or
+in a session that runs none of those, what is written stays in the session until one
+runs. `moxi cloud doctor` in the session shows whether the watcher and the hook run.
+The watcher commits only what the watcher itself commits, scanned with the
+credentials set; a commit an agent makes by hand on the session branch is not pushed
+by the watcher, and its doctor row says so.

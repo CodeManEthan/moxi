@@ -79,7 +79,44 @@ def _setup(args) -> int:
     from . import setup
 
     return setup.run(say=lambda line: print(line, flush=True),
-                     say_err=lambda line: print(line, file=sys.stderr))
+                     say_err=lambda line: print(line, file=sys.stderr),
+                     no_own_notes=getattr(args, "no_own_notes", False))
+
+
+def _notes(args) -> int:
+    from . import notesverb
+
+    return notesverb.run(args, say=lambda line: print(line, flush=True))
+
+
+def _watch(args) -> int:
+    import json as _json
+    import os
+
+    from . import session, watch
+
+    if getattr(args, "json", False):
+        print(_json.dumps(watch.read_state()))
+        return 0
+    if args.stop:
+        return 0 if watch.stop_watcher() else 1
+    if args.once:
+        if os.environ.get("CLAUDE_CODE_REMOTE") != "true":
+            print("moxi cloud watch: runs only inside a Claude Code cloud session", file=sys.stderr)
+            return 1
+        watch.one_pass()
+        return 0
+    if getattr(args, "run", False):
+        return watch.run_loop(starter=getattr(args, "starter", "script"))
+    if os.environ.get("CLAUDE_CODE_REMOTE") != "true":
+        print("moxi cloud watch: runs only inside a Claude Code cloud session", file=sys.stderr)
+        return 1
+    if watch.watcher_running():
+        print("notes watcher: already running")
+        return 0
+    watch.start_background(starter="watch")
+    print("notes watcher: started")
+    return 0
 
 
 def own_terminal() -> bool:
@@ -119,6 +156,9 @@ def _start(args) -> int:
                                 "session with claude --cloud, and --open opens a link")
     if args.cli and not args.task:
         return _refuse("start", NO_TASK)
+    picks = []
+    for item in getattr(args, "notes", None) or []:
+        picks += [p.strip() for p in item.split(",") if p.strip()]
     where = {"key": args.key} if args.key is not None else {"root": os.getcwd()}
     shown = []
     if args.cli and own_terminal():
@@ -130,9 +170,11 @@ def _start(args) -> int:
             shown.append(True)
             return _run_here(argv, cwd)
 
-        found = start.start(**where, task=args.task, how=api.CLI, own_terminal=run_here)
+        found = start.start(**where, task=args.task, how=api.CLI, own_terminal=run_here,
+                            notes=tuple(picks), own_notes=not args.no_own_notes)
     else:
-        found = api.start(**where, task=args.task, how=api.CLI if args.cli else api.LINK)
+        found = api.start(**where, task=args.task, how=api.CLI if args.cli else api.LINK,
+                          notes=tuple(picks), own_notes=not args.no_own_notes)
     if not shown:
         for line in found.lines:
             print(line.text, flush=True)
@@ -182,7 +224,20 @@ def main(argv: Sequence[str] | None = None, *, prog: str = PROG) -> int:
                     "name the files to read, and hand the project's export to memory. "
                     "Safe to run again after attaching a repo; exits 0 whatever it "
                     "skipped. Outside a cloud session it refuses.")
+    p.add_argument("--no-own-notes", action="store_true",
+                   help="leave this project's own notes out (the launch choice)")
     p.set_defaults(run=_setup)
+    p = verbs.add_parser("notes", help="pull a notes export into this session")
+    p.add_argument("names", nargs="*", metavar="EXPORT")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(run=_notes)
+    p = verbs.add_parser("watch", help="watch notes clones and push what is written")
+    p.add_argument("--once", action="store_true")
+    p.add_argument("--stop", action="store_true")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--run", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--starter", default="script", help=argparse.SUPPRESS)
+    p.set_defaults(run=_watch)
     from .start import REMOTE_FORMS
 
     p = verbs.add_parser(
@@ -210,6 +265,10 @@ def main(argv: Sequence[str] | None = None, *, prog: str = PROG) -> int:
                         "(needs --task); the session attaches each data repo itself, "
                         "each attach waiting on a person's approval, and runs in your "
                         "default cloud environment")
+    p.add_argument("--notes", action="append", default=[], metavar="EXPORT",
+                   help="a notes export to give the session (repeatable, or a comma list)")
+    p.add_argument("--no-own-notes", action="store_true",
+                   help="leave this project's own notes out")
     p.set_defaults(run=_start)
     args = parser.parse_args(argv)
     if args.verb is None:

@@ -323,7 +323,7 @@ def test_cli_prints_lines_output_and_the_link(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out.splitlines()
     assert out[-2:] == [SESSION, SESSION]
     assert any(line.startswith("cli: the session attaches none") for line in out)
-    assert any(line.startswith("notes: none (") for line in out)
+    assert any(line.startswith("notes: ") for line in out)
 
 
 @POSIX_ONLY

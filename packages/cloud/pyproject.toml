@@ -41,6 +41,13 @@ rounds = ["moxi-rounds>=0.1.6,<0.2"]
 # comms: the gate's record of admitted builds and refusals is for a check that tells
 # the stage's lead and the operator through comms' teller.
 comms = ["moxi-comms>=0.3,<0.4"]
+# Notes at interface 2: the project's notes at start, picks, the VM catalogue and
+# the doctor's export lines. Cloud reaches notes only through
+# moxi.modules.load("notes", interface=2).
+notes = ["moxi-notes>=0.1.1,<0.2"]
+# The notes watcher's committer and credentials scan in the session.
+repo = ["moxi-repo>=0.1,<0.2"]
+secrets = ["moxi-secrets>=0.1.1,<0.2"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"
@@ -55,8 +62,13 @@ cloud = "moxi_cloud.module"
 [project.entry-points."moxi.turns.guards"]
 cloud = "moxi_cloud.guards"
 
+# The notes watcher's session-start hook, through turns.
+[project.entry-points."moxi.turns.listeners"]
+cloud = "moxi_cloud.listeners"
+
 [dependency-groups]
-dev = ["pytest", "moxi-dev", "moxi-memory", "moxi-projects", "moxi-rounds", "moxi-turns"]
+dev = ["pytest", "moxi-dev", "moxi-memory", "moxi-notes", "moxi-projects", "moxi-repo",
+       "moxi-rounds", "moxi-secrets", "moxi-turns"]
 
 [build-system]
 requires = ["hatchling>=1.27"]

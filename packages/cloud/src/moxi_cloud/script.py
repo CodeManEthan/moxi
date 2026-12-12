@@ -180,7 +180,28 @@ def _say(text: str) -> str:
     return f"say {shlex.quote(text)}"
 
 
-def build(cloud: Cloud, *, rows: list[repos.Row], loadout_dir: str, made: str) -> str:
+def _notes_catalogue():
+    """notes' judged catalogue at interface 2, or None without it."""
+    from moxi import modules
+    found = modules.load("notes", interface=2)
+    if not found.ok or found.api is None:
+        return None
+    try:
+        return list(found.api.catalogue())
+    except Exception:  # noqa: BLE001
+        return None
+
+
+SHELL_STARTER = (
+    "if command -v flock >/dev/null 2>&1; then "
+    "flock -n \"$HOME/.local/state/moxi/cloud/watch.lock\" true 2>/dev/null || "
+    "moxi cloud watch >/dev/null 2>&1 & "
+    "else moxi cloud watch >/dev/null 2>&1 & fi"
+)
+
+
+def build(cloud: Cloud, *, rows: list[repos.Row], loadout_dir: str, made: str,
+          catalogue=None) -> str:
     """The script's text for these settings, rows, loadout path and made time."""
     q = shlex.quote
     out = [f"{HEAD} {made}"]  # noqa: MX7 -- the stamp the environment rebuilds on, in UTC
@@ -242,9 +263,30 @@ def build(cloud: Cloud, *, rows: list[repos.Row], loadout_dir: str, made: str) -
         f"made = {json.dumps(made)}",
         f"loadout_path = {json.dumps(loadout_dir)}",
         "END_OF_SESSION_RECORD",
-        "",
-        "exit 0",
     ]
+    if catalogue is not None:
+        payload = json.dumps({"made": made, "catalogue": catalogue})
+        out += [
+            "",
+            "# notes' catalogue, judged on the machine, for names in the session.",
+            'cloud_state="${XDG_STATE_HOME:-$HOME/.local/state}/moxi/cloud" && '
+            'mkdir -p "$cloud_state" && cat > "$cloud_state/notes-catalogue.json" '
+            "<<'END_OF_NOTES_CATALOGUE' || " + _say("writing the notes catalogue failed"),
+            payload,
+            "END_OF_NOTES_CATALOGUE",
+            "",
+            "# The notes watcher: repo and secrets beside cloud, turns for its hook.",
+            "moxi install repo --none --no-skills || " + _say("installing repo failed; the notes watcher is off"),
+            "moxi install secrets --none --no-skills || " + _say("installing secrets failed; the notes watcher is off"),
+            "moxi install turns --none --no-skills || " + _say("installing turns failed; the notes watcher's hook is off"),
+            "moxi cloud watch || " + _say("starting the notes watcher failed"),
+            "# A shell starter for shells that read the system-wide start files.",
+            "printf '%s\\n' " + q(SHELL_STARTER) + " > /etc/profile.d/moxi-notes-watch.sh 2>/dev/null || true",
+            "grep -qxF " + q(SHELL_STARTER) + " /etc/bash.bashrc 2>/dev/null || printf '%s\\n' " + q(SHELL_STARTER) + " >> /etc/bash.bashrc 2>/dev/null || true",
+            "# No watcher pid, state, hook or lock file in the cached snapshot.",
+            'rm -f "$cloud_state/watch.pid" "$cloud_state/watch.json" "$cloud_state/watch-hook.json" "$cloud_state/watch.lock"',
+        ]
+    out += ["", "exit 0"]
     return "\n".join(out) + "\n"
 
 
@@ -287,9 +329,10 @@ def make(env: Mapping[str, str] | None = None, *, made: str | None = None) -> Sc
                                f"session can't find it in {cloud.loadout_repo}; make it a "
                                f"clone of that repo"))
     return Script(text=build(cloud, rows=rows, loadout_dir=inside,
-                             made=made if made is not None else made_now()))
+                             made=made if made is not None else made_now(),
+                             catalogue=_notes_catalogue()))
 
 
-__all__ = ["BY", "CONFIG_SET", "ENV_HEAD", "HEAD", "PACKAGES_DIR", "PYTHON", "Script", "build",
-           "distributions", "env_lines", "loadout_path", "loadout_source", "made_now",
-           "make", "unreleased"]
+__all__ = ["BY", "CONFIG_SET", "ENV_HEAD", "HEAD", "PACKAGES_DIR", "PYTHON",
+           "SHELL_STARTER", "Script", "build", "distributions", "env_lines",
+           "loadout_path", "loadout_source", "made_now", "make", "unreleased"]

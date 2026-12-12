@@ -2,7 +2,13 @@
 
 ## Unreleased
 
-The first version.
+- A project's notes reach its cloud sessions (interface 2): `moxi cloud start
+  --notes NAME [--no-own-notes]`, `api.start(notes=, own_notes=)` and
+  `api.notes_choices()`. `moxi cloud notes` pulls an export in mid-session,
+  `moxi cloud setup [--no-own-notes]` brings the project's own export in, and
+  `moxi cloud watch` sends notes written in a session home on
+  `notes-cloud/<id>` while it runs.
+- The first version.
 
 - `moxi cloud script [--env]` prints the setup script and the environment variable lines
   for a Claude Code cloud environment, the same for every project.
