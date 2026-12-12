@@ -1,0 +1,21 @@
+{
+  "tip": "568f145e0667ba09cdc1e048c1f7fee676e29fbd",
+  "base": "9bdf66cc65b47a0a0da7c59db4e5b5ee7a4f5966",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 9bdf66cc65b47a0a0da7c59db4e5b5ee7a4f5966",
+  "exit": 1,
+  "packages": {
+    "slots": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/slots/tests/test_launch_shell_hook.py::test_a_slot_whose_run_ends_shows_its_shell_window",
+    "packages/slots/tests/test_live_runs.py::test_the_hook_reaches_a_state_dir_with_awkward_characters"
+  ],
+  "environment_failures": [],
+  "duration_s": 331,
+  "notes": "git 2.43.0 (git-core PPA blocked); no failures tied to it. Only package slots selected (web skipped, so no browser tests in scope; Chromium 1248 symlinked to preinstalled 1243 and verified). 645 passed, 2 failed full run (20s tmux wait timeouts), both passed alone; all static steps passed.",
+  "failure_text": {
+    "packages/slots/tests/test_launch_shell_hook.py::test_a_slot_whose_run_ends_shows_its_shell_window": "    def wait_for(check, timeout: float = PROC_WAIT_S, what: str = \"the condition\"):\n        deadline = time.monotonic() + timeout\n        while time.monotonic() < deadline:\n            if value := check():\n                return value\n            time.sleep(0.02)\n>       raise AssertionError(f\"timed out waiting for {what}\")\nE       AssertionError: timed out waiting for slot 1's shell window\n\ntests/slots_kit.py:108: AssertionError",
+    "packages/slots/tests/test_live_runs.py::test_the_hook_reaches_a_state_dir_with_awkward_characters": "    def wait_for(check, timeout: float = PROC_WAIT_S, what: str = \"the condition\"):\n        deadline = time.monotonic() + timeout\n        while time.monotonic() < deadline:\n            if value := check():\n                return value\n            time.sleep(0.02)\n>       raise AssertionError(f\"timed out waiting for {what}\")\nE       AssertionError: timed out waiting for the record in the odd directory\n\ntests/slots_kit.py:108: AssertionError"
+  }
+}
