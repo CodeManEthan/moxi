@@ -23,6 +23,10 @@ from moxi_dev.testing import PROC_WAIT_S
 
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX sessions and groups")
 PY = sys.executable
+#: The interpreter a test starts when it reads the child's own process: the base one,
+#: since a virtual environment's `python.exe` on Windows is a launcher that keeps the
+#: real interpreter as its child.
+BASE_PY = getattr(sys, "_base_executable", None) or PY
 
 
 def script(tmp_path: Path, name: str, text: str) -> str:
@@ -1647,6 +1651,177 @@ def test_end_tree_leaves_a_pid_whose_start_time_no_longer_matches(tmp_path):
         child.wait(timeout=PROC_WAIT_S)
 
 
+# -- children ------------------------------------------------------------------------------
+
+WAITS = "import sys; print('up', flush=True); sys.stdin.read()"
+#: A child that starts a grandchild, says its pid, and ends it once its own stdin closes.
+STARTS_A_GRANDCHILD = textwrap.dedent("""
+    import subprocess, sys
+    below = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"],
+                             stdin=subprocess.PIPE)
+    print(below.pid, flush=True)
+    sys.stdin.read()
+    below.stdin.close()
+    below.wait()
+""")
+
+
+def _started(code: str) -> tuple[subprocess.Popen, str]:
+    """A child of this process running `code` with the base interpreter, and the first
+    line it printed."""
+    child = subprocess.Popen([BASE_PY, "-c", code], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE)
+    return child, child.stdout.readline().decode().strip()
+
+
+def test_children_lists_a_child_by_its_identity():
+    child, line = _started(WAITS)
+    try:
+        assert line == "up"
+        listed = proc.children(proc.identity(os.getpid()))
+        assert listed is not None and proc.identity(child.pid) in listed
+        assert listed == sorted(listed, key=lambda item: (item.started, item.pid))
+    finally:
+        _end(child)
+
+
+def test_children_lists_a_grandchild_under_the_child_and_not_this_process():
+    child, line = _started(STARTS_A_GRANDCHILD)
+    try:
+        below = int(line)
+        assert proc.children(proc.identity(child.pid)) == [proc.identity(below)]
+        mine = proc.children(proc.identity(os.getpid()))
+        assert mine is not None and below not in [item.pid for item in mine]
+    finally:
+        _end(child)
+
+
+def test_an_ended_child_is_not_listed_and_a_child_with_none_lists_none():
+    ended = subprocess.Popen([BASE_PY, "-c", "pass"])
+    ended.wait(timeout=PROC_WAIT_S)
+    child, line = _started(WAITS)
+    try:
+        assert line == "up"
+        mine = proc.children(proc.identity(os.getpid()))
+        assert mine is not None and ended.pid not in [item.pid for item in mine]
+        assert proc.children(proc.identity(child.pid)) == []
+    finally:
+        _end(child)
+
+
+def test_children_of_a_wrong_start_time_or_a_gone_pid_is_none():
+    me = proc.identity(os.getpid())
+    assert proc.children(proc.ProcId(me.pid, me.started - 10)) is None
+    gone_child = subprocess.Popen([BASE_PY, "-c", "pass"])
+    ident = proc.identity(gone_child.pid)
+    gone_child.wait(timeout=PROC_WAIT_S)
+    assert ident is None or proc.children(ident) is None
+
+
+@pytest.mark.parametrize("pid", [0, -1, True])
+def test_children_of_what_is_not_a_pid_is_none(pid):
+    assert proc.children(proc.ProcId(pid, 0.0)) is None
+
+
+@POSIX
+def test_a_child_that_ended_and_is_not_reaped_is_not_listed():
+    import psutil
+
+    child = subprocess.Popen([BASE_PY, "-c", "pass"])
+    try:
+        assert wait_for(lambda: _quiet_status(child.pid) == psutil.STATUS_ZOMBIE)
+        mine = proc.children(proc.identity(os.getpid()))
+        assert mine is not None and child.pid not in [item.pid for item in mine]
+    finally:
+        child.wait(timeout=PROC_WAIT_S)
+
+
+def _quiet_status(pid: int) -> str | None:
+    import psutil
+
+    try:
+        return psutil.Process(pid).status()
+    except psutil.Error:
+        return None
+
+
+class _Kid:
+    """A stand-in for one `psutil.Process` that `Process.children()` gives."""
+
+    def __init__(self, pid: int, started: float, *, status: str = "running",
+                 refused: Exception | None = None):
+        self.pid, self._started, self._status, self._refused = pid, started, status, refused
+
+    def status(self) -> str:
+        if self._refused is not None:
+            raise self._refused
+        return self._status
+
+    def create_time(self) -> float:
+        return self._started
+
+
+def _walk(monkeypatch, listed) -> list[bool]:
+    """Make psutil's `Process.children()` give `listed` (or raise it), and return a
+    list that gets one `recursive` value per call."""
+    import psutil
+
+    calls: list[bool] = []
+
+    def walk(self, *, recursive=False):
+        calls.append(recursive)
+        if isinstance(listed, Exception):
+            raise listed
+        return listed
+
+    monkeypatch.setattr(psutil.Process, "children", walk)
+    return calls
+
+
+def test_children_reads_through_psutils_walk_in_start_order(monkeypatch):
+    """psutil's `Process.children()` is the walk, and it leaves out a child older than
+    the parent (its pid reused), so `children` keeps what it gives, in start order."""
+    me = proc.identity(os.getpid())
+    calls = _walk(monkeypatch, [_Kid(30, me.started + 2), _Kid(20, me.started + 1),
+                                _Kid(10, me.started + 2)])
+    assert proc.children(me) == [proc.ProcId(20, me.started + 1),
+                                 proc.ProcId(10, me.started + 2),
+                                 proc.ProcId(30, me.started + 2)]
+    assert calls == [False]
+
+
+def test_children_leaves_out_a_zombie_and_a_child_gone_meanwhile(monkeypatch):
+    import psutil
+
+    me = proc.identity(os.getpid())
+    _walk(monkeypatch, [_Kid(10, me.started + 1, status=psutil.STATUS_ZOMBIE),
+                        _Kid(11, me.started + 1, refused=psutil.NoSuchProcess(11)),
+                        _Kid(12, me.started + 1, refused=psutil.ZombieProcess(12)),
+                        _Kid(13, me.started + 1)])
+    assert proc.children(me) == [proc.ProcId(13, me.started + 1)]
+
+
+def test_a_refused_walk_or_child_gives_none(monkeypatch):
+    import psutil
+
+    me = proc.identity(os.getpid())
+    _walk(monkeypatch, psutil.AccessDenied(me.pid))
+    assert proc.children(me) is None
+    _walk(monkeypatch, [_Kid(13, me.started + 1),
+                        _Kid(14, me.started + 1, refused=psutil.AccessDenied(14))])
+    assert proc.children(me) is None
+
+
+def test_a_parent_whose_pid_is_reused_during_the_walk_gives_none(monkeypatch):
+    """`alive` is read again after the walk, so the children of a process that took the
+    pid meanwhile are never given."""
+    me = proc.identity(os.getpid())
+    _walk(monkeypatch, [_Kid(13, me.started + 1)])
+    answers = iter([True, False])
+    monkeypatch.setattr(proc, "alive", lambda ident: next(answers))
+    assert proc.children(me) is None
+
+
 def test_procid_is_frozen():
     ident = proc.ProcId(1, 2.0)
     with pytest.raises(AttributeError):
@@ -1678,10 +1853,16 @@ def _end(child: subprocess.Popen) -> None:
     child.stdout.close()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no environment reader")
+def _named(env: dict[str, str], name: str) -> str | None:
+    """`env[name]`, the name compared without case on Windows, as Windows compares it."""
+    if sys.platform != "win32":
+        return env.get(name)
+    return {key.upper(): value for key, value in env.items()}.get(name.upper())
+
+
 def test_env_reads_a_child_as_it_was_started():
-    env = {"PATH": os.environ.get("PATH", ""), "MOXI_TEST_A": "1",
-           "MOXI_TEST_B": "x=y", "MOXI_TEST_C": "", "MOXI_TEST_D": "caf\u00e9"}
+    env = child_env(MOXI_TEST_A="1", MOXI_TEST_B="x=y", MOXI_TEST_C="",
+                    MOXI_TEST_D="caf\u00e9")
     if sys.platform == "darwin":
         env["HOME"] = os.environ.get("HOME", "/")
     child = _child_with(env)
@@ -1691,13 +1872,12 @@ def test_env_reads_a_child_as_it_was_started():
         _end(child)
     assert read is not None
     for key in ("MOXI_TEST_A", "MOXI_TEST_B", "MOXI_TEST_C", "MOXI_TEST_D"):
-        assert read[key] == env[key]
+        assert _named(read, key) == env[key]
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no environment reader")
-def test_env_of_this_process_reads_what_it_started_with():
+def test_env_of_this_process_reads_its_path():
     read = proc.process_env(os.getpid())
-    assert read is not None and read.get("PATH") == os.environ.get("PATH")
+    assert read is not None and _named(read, "PATH") == os.environ.get("PATH")
 
 
 def test_env_of_a_gone_process_is_none():
@@ -1857,21 +2037,33 @@ def test_env_on_macos_of_another_users_process_is_none():
 
 
 @WINDOWS
-def test_env_on_windows_is_none():
-    assert proc.process_env(os.getpid()) is None
-
-
-@WINDOWS
-def test_the_windows_reader_reads_a_child_as_it_was_started():
+def test_env_on_windows_reads_a_child_as_it_was_started():
     env = child_env(MOXI_TEST_W="here")
     child = _child_with(env)
     try:
-        read = proc._env(child.pid)
+        read = proc.process_env(child.pid)
         line = proc.cmdline(child.pid)
     finally:
         _end(child)
-    assert {k.upper(): v for k, v in read.items()}["MOXI_TEST_W"] == "here"
+    assert read is not None and _named(read, "MOXI_TEST_W") == "here"
     assert line is not None and line[1:3] == ["-c", line[2]] and "sys.stdin" in line[2]
+
+
+@WINDOWS
+def test_env_on_windows_reads_what_the_child_set_and_removed_since():
+    """Windows shows a process's current environment, not the one it started with."""
+    code = ("import os, sys; os.environ['MOXI_TEST_LATER'] = 'now'; "
+            "del os.environ['MOXI_TEST_GONE']; print('up', flush=True); sys.stdin.read()")
+    child = subprocess.Popen([BASE_PY, "-c", code], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, env=child_env(MOXI_TEST_GONE="was"))
+    assert child.stdout.readline().strip() == b"up"
+    try:
+        read = proc.process_env(child.pid)
+    finally:
+        _end(child)
+    assert read is not None
+    assert _named(read, "MOXI_TEST_LATER") == "now"
+    assert _named(read, "MOXI_TEST_GONE") is None
 
 
 # -- the start mark ------------------------------------------------------------------------

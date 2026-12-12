@@ -648,10 +648,13 @@ def test_a_changed_set_of_subscriptions_changes_the_answer_at_the_next_tick(tmp_
     assert t.asking(A, 7) == ()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no environment reader")
 def test_read_process_env_reads_a_process_and_none_for_a_gone_one():
     env = timer.read_process_env(os.getpid())
-    assert env is not None and env.get("PATH") == os.environ.get("PATH")
+    assert env is not None
+    # Windows compares names without case, and its PATH is often spelled `Path`.
+    path = ({k.upper(): v for k, v in env.items()}.get("PATH") if sys.platform == "win32"
+            else env.get("PATH"))
+    assert path == os.environ.get("PATH")
     import subprocess
 
     gone = subprocess.Popen([sys.executable, "-c", "pass"])

@@ -47,8 +47,8 @@
   confirms that process, so a process that has ended or a reused pid starts no ask; the
   watcher's log names it once and `moxi cache timers` shows it. A record without the field
   starts no ask until the next tick rewrites it.
-- On Windows a subscription with `requires_env` is refused at load ("a process's
-  environment can't be read on this system"), and so is one whose `run[0]` is a `.cmd` or
+- On Windows a subscription with `requires_env` is refused at load ("Windows shows only
+  a process's current environment, not the one it started with"), and so is one whose `run[0]` is a `.cmd` or
   `.bat` file, judged as Windows opens the name, since cmd.exe would read its words; name
   cmd.exe itself as `run[0]` to run one. `api.asking` gives the unconditional names there
   and no longer answers null. The `timer requires_env` row cache added to `moxi doctor` is

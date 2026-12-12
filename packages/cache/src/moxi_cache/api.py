@@ -169,9 +169,9 @@ def asking(env) -> tuple[str, ...]:
     `env`: the sorted names of the subscriptions the timer's own check (`timer.load`)
     accepts at the inputs as they are now, the installed modules' and cache's config's as
     `moxi cache timers` reads them, whose `requires_env` `env` meets (`timer.env_met`).
-    Where a process's environment can't be read (Windows) a subscription with
-    `requires_env` is refused at load, so the unconditional names are given. It starts no
-    process and writes no file.
+    Where a process's environment as it started can't be read (Windows, which shows only
+    its current one) a subscription with `requires_env` is refused at load, so the
+    unconditional names are given. It starts no process and writes no file.
     """
     from . import timer as _timer
     from .cli import _config_entries
