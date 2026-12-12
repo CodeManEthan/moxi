@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A reporting child's stamp takes a `checklist` (built-in items `assumptions` and
+  `claims`, or `Heading: what to check`, each item marked true, false, no record or not
+  applicable), `await_by` (the stop waits for a steer from that sender) and `at_limit`
+  (`as-is`: past the run limit's seconds turns asks for the report once and accepts it
+  as it is). The endpoint decides a reporting child's stop under the lock it admits
+  steers under: a steer the child has not seen refuses the stop once, quoted; a stop let
+  through marks the turn ending on every harness; steers from other sessions are refused
+  once the turn has run past its run limit's seconds.
 - Claude's endpoint keeps a record of the session commands it takes, in the new
   `commands` store (`commands/<session id>.jsonl` under turns' state directory): a
   `taken` line when it takes a `clear`, `exit` or `compact`, and a `settled` line with
