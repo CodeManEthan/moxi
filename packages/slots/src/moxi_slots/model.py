@@ -392,6 +392,29 @@ class PaneUse:
         return asdict(self)
 
 
+@dataclass(frozen=True)
+class Capture:
+    """A slot's run pane's visible rows as plain text, from one read: `text` (None when
+    nothing was read), `dead` whether the pane has ended (its last screen stays), and
+    `why` when there is no text (the slot has no run pane, or the pane is gone).
+    `pane_id` is None when the slot has no run pane."""
+
+    slot: int
+    pane_id: str | None
+    text: str | None = None
+    dead: bool = False
+    why: str = ""
+
+    @property
+    def rows(self) -> tuple[str, ...]:
+        """The text's rows, top to bottom; empty when there is no text."""
+        return () if self.text is None else tuple(self.text.splitlines())
+
+    def to_json(self) -> dict:
+        return {"slot": self.slot, "pane_id": self.pane_id, "text": self.text,
+                "rows": list(self.rows), "dead": self.dead, "why": self.why}
+
+
 #: A job name: letters, digits, `.`, `_`, `:` and `-`, 1-128 characters.
 JOB_NAME_MAX = 128
 _JOB_NAME = re.compile(r"[A-Za-z0-9._:-]+")
@@ -416,5 +439,5 @@ __all__ = ["LOWEST", "HIGHEST", "SESSION_PREFIX", "HOME_MARK", "RUN_MARK", "MISS
            "number_of", "check_number", "check_name", "check_label", "check_holder",
            "check_meta", "check_job_name", "Hold", "RunEnd", "Last", "Slot", "Drift", "Listing",
            "Removed", "STARTED", "FAILED", "UNCONFIRMED", "EXEC_OUTCOMES", "Placed", "Job",
-           "Ended", "ANSWER_OUTCOMES", "NOT_SETTLED", "Seen", "Answer", "PaneUse",
+           "Ended", "ANSWER_OUTCOMES", "NOT_SETTLED", "Seen", "Answer", "PaneUse", "Capture",
            "JOB_NAME_MAX", "launchable"]

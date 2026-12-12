@@ -379,6 +379,12 @@ class Harness:
     def on_expired(self, delivery_id: str) -> None:
         pass
 
+    def on_command_settled(self, request: CommandRequest, result) -> None:
+        """A command the core accepted settled with `result`, however it settled (the
+        adapter's word, a Ready, the core's bound, the endpoint's end). Called under the
+        core's lock, once per command: it may write a short record, and must not wait on
+        anything else."""
+
     def close(self) -> None:
         pass
 
