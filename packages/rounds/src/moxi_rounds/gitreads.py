@@ -129,7 +129,7 @@ class Git:
         out = self._run("for-each-ref", "--format=%(refname)%00%(objecttype)%00"
                         "%(objectname)%00%(*objecttype)%00%(*objectname)", "refs/heads")[1]
         found = {}
-        for line in out.splitlines():
+        for line in out.split("\n"):
             parts = line.split("\0")
             if len(parts) != 5 or not parts[0].startswith("refs/heads/"):
                 continue

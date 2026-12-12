@@ -81,6 +81,18 @@ def test_a_snapshot_answers_every_branch_from_one_git_read(git_repo, counted):
     assert [call[3:4] for call in counted] == [["for-each-ref"]], counted
 
 
+@pytest.mark.parametrize("separator", ["\u2028", "\u0085"],
+                         ids=["line-separator", "next-line"])
+def test_a_snapshot_keeps_unicode_line_separators_in_branch_names(git_repo, separator):
+    branch = f"feature{separator}one"
+    git_repo.switch(branch, new_from="main")
+    head = git_repo.commit("unicode.txt")
+
+    snapshot = Git(git_repo.root).snapshot()
+
+    assert snapshot.branch(branch) == head
+
+
 def test_a_branch_moved_after_a_snapshot_is_read_by_the_next_one(git_repo):
     snapshot = Git(git_repo.root).snapshot()
     first = snapshot.branch("main")
