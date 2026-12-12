@@ -222,6 +222,18 @@ def line(since: Mapping | None) -> str | None:
     return f"{SAID}: {', '.join(said)}" + (f" (and {more} more)" if more > 0 else "")
 
 
-__all__ = ["NEWEST", "TEXT_MAX_CHARS", "SAID", "Ruled", "sentence", "asked",
-           "replaced_into", "standing", "from_items",
-           "of_question", "line"]
+__all__ = [
+    # keep-sorted start
+    "NEWEST",
+    "Ruled",
+    "SAID",
+    "TEXT_MAX_CHARS",
+    "asked",
+    "from_items",
+    "line",
+    "of_question",
+    "replaced_into",
+    "sentence",
+    "standing",
+    # keep-sorted end
+]

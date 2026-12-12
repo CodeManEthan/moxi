@@ -66,4 +66,12 @@ def cut(text: str) -> tuple[str, ...]:
     return tuple(seen)
 
 
-__all__ = ["SEPARATOR", "SEPARATING_CATEGORIES", "separates", "fold", "cut"]
+__all__ = [
+    # keep-sorted start
+    "SEPARATING_CATEGORIES",
+    "SEPARATOR",
+    "cut",
+    "fold",
+    "separates",
+    # keep-sorted end
+]

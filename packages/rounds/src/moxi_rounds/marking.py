@@ -258,4 +258,12 @@ def tag(target: str, ruling_id: str, tags: str | list[str] | tuple[str, ...], *,
                   failed=written.failed)
 
 
-__all__ = ["Marked", "widen", "reopen", "Tagged", "tag"]
+__all__ = [
+    # keep-sorted start
+    "Marked",
+    "Tagged",
+    "reopen",
+    "tag",
+    "widen",
+    # keep-sorted end
+]

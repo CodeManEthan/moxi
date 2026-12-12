@@ -857,6 +857,7 @@ def freeze(name: str, *, by: str, records_only: bool = False,
 
 
 __all__ = [
+    # keep-sorted start
     "CHECKS",
     "DESIGN",
     "Frozen",
@@ -871,4 +872,5 @@ __all__ = [
     "plan",
     "searched",
     "stage_caps",
+    # keep-sorted end
 ]

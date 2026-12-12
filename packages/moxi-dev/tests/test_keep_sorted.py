@@ -11,6 +11,7 @@ from pathlib import Path
 from moxi_dev import keep_sorted, release
 
 MARK = "keep-sorted"
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def block(*entries: str, indent: str = "    ", comment: str = "#") -> str:
@@ -29,6 +30,17 @@ def git_repo(root: Path) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
     return root
+
+
+def test_the_core_module_tables_are_guarded():
+    targets = (
+        ("src/moxi_dev/contract.py", "CORE_MODULES = frozenset({"),
+        ("tests/test_contract_rules.py", "    shared = ("),
+    )
+    for path, start in targets:
+        source = (ROOT / path).read_text(encoding="utf-8")
+        block_source = source.split(start, 1)[1]
+        assert block_source.lstrip("\n").splitlines()[0].strip() == "# keep-sorted start"
 
 
 # --- refused ------------------------------------------------------------------------------

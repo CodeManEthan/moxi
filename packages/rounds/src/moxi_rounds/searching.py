@@ -597,7 +597,32 @@ def new_tags(project: str, rounds_dir: Path, tags: Iterable[str], *, log_name: s
                  and not found.questions.get(tag))
 
 
-__all__ = ["REGISTER", "NOTHING_FIX", "NO_WORDS_FIX", "has_words", "Query", "query",
-           "Entry", "Log", "Hit", "hits", "Found", "read_logs", "search_logs", "home_of",
-           "search", "as_text", "as_json", "TagUse", "Carriers", "carriers", "tags_in_use",
-           "TagListing", "tag_listing", "tag_listing_as_text", "new_tags"]
+__all__ = [
+    # keep-sorted start
+    "Carriers",
+    "Entry",
+    "Found",
+    "Hit",
+    "Log",
+    "NOTHING_FIX",
+    "NO_WORDS_FIX",
+    "Query",
+    "REGISTER",
+    "TagListing",
+    "TagUse",
+    "as_json",
+    "as_text",
+    "carriers",
+    "has_words",
+    "hits",
+    "home_of",
+    "new_tags",
+    "query",
+    "read_logs",
+    "search",
+    "search_logs",
+    "tag_listing",
+    "tag_listing_as_text",
+    "tags_in_use",
+    # keep-sorted end
+]

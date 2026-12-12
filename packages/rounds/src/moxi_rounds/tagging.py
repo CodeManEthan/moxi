@@ -102,5 +102,17 @@ def shown(tags: Iterable[str]) -> str:
     return ", ".join(tags) or "none"
 
 
-__all__ = ["TAG_MAX_CHARS", "MAX_TAGS", "TAG", "FIX", "problems", "checked", "parse",
-           "merged", "of", "shown"]
+__all__ = [
+    # keep-sorted start
+    "FIX",
+    "MAX_TAGS",
+    "TAG",
+    "TAG_MAX_CHARS",
+    "checked",
+    "merged",
+    "of",
+    "parse",
+    "problems",
+    "shown",
+    # keep-sorted end
+]

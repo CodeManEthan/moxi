@@ -706,9 +706,42 @@ def _reaches(one: states.Ruling, state: states.State, stage: str) -> bool:
     return scope_reaches(one, state, stage)
 
 
-__all__ = ["Stale", "Result", "Given", "NOT_ASKED", "NO_SEARCH", "NO_WORDS", "Rounds",
-           "rounds_of", "other", "find", "other_rulings", "trace_set", "rows", "check",
-           "stale", "stale_data", "recorded", "PASSES", "FAILS", "NOT_RUN", "outcome",
-           "said", "unmet", "passes", "is_asked", "applies_to",
-           "unrowed", "holding", "scope_reaches", "designed", "given", "follows",
-           "shown", "lines", "stale_line"]
+__all__ = [
+    # keep-sorted start
+    "FAILS",
+    "Given",
+    "NOT_ASKED",
+    "NOT_RUN",
+    "NO_SEARCH",
+    "NO_WORDS",
+    "PASSES",
+    "Result",
+    "Rounds",
+    "Stale",
+    "applies_to",
+    "check",
+    "designed",
+    "find",
+    "follows",
+    "given",
+    "holding",
+    "is_asked",
+    "lines",
+    "other",
+    "other_rulings",
+    "outcome",
+    "passes",
+    "recorded",
+    "rounds_of",
+    "rows",
+    "said",
+    "scope_reaches",
+    "shown",
+    "stale",
+    "stale_data",
+    "stale_line",
+    "trace_set",
+    "unmet",
+    "unrowed",
+    # keep-sorted end
+]
