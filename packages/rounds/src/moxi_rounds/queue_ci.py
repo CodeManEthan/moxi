@@ -50,7 +50,11 @@ takes any object with the same methods, so a test gives it a stand-in.
   same commit never stands in for it, while a candidate's run of those workflows there
   is that full run.
 - `latest_jobs(place, commit, runs)` reads each run's latest-attempt jobs, with the
-  run id and start time beside every job.
+  run id, creation time, labels, runner and start time beside every job. A project that
+  declares `ci.move` must supply the three move fields in a configured jobs read.
+- `move_check(place, commit, read, now_s)` finds old queued jobs named by `ci.move`,
+  counts running jobs on its source label and checks for a free destination runner.
+  `route` and `wait_moved` run the bounded route window around the move's rerun.
 - `rerun(place, runs, failed=...)` reruns each run, or only its failed jobs;
   `rerun_job(place, run, job)` reruns one job and its dependencies.
 - `cancel(place, runs)` cancels each run through GitHub, beside `rerun` and with the
@@ -77,6 +81,7 @@ check runs.
 
 from __future__ import annotations
 
+import json
 import shlex
 import subprocess
 import sys
@@ -84,6 +89,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 
@@ -105,6 +111,10 @@ CANCELLED = ci.CANCELLED
 LOG_FAILED = ("gh", "run", "view", ci.RUN, "--log-failed")
 #: How long `Background.end` tries to end a run, in seconds.
 END_S = 60.0
+#: The repository reads used only by a configured queued-job move.
+ACTIVE_RUNS = ("gh", "api", "--paginate",
+               "repos/{slug}/actions/runs?status={status}&per_page=100")
+RUNNERS = ("gh", "api", "--paginate", "repos/{slug}/actions/runners?per_page=100")
 
 
 @dataclass(frozen=True)
@@ -115,6 +125,32 @@ class Said:
     code: int
     said: str
     ran_out: bool = False
+
+
+@dataclass(frozen=True)
+class MoveJob:
+    """One configured job old enough to move: its run, name and wait."""
+
+    run: str
+    name: str
+    wait_s: float
+
+
+@dataclass(frozen=True)
+class MoveCheck:
+    """One queued-job move read.
+
+    ``jobs`` meet the job and full-label conditions; ``to_free`` says whether they may
+    move now. ``missed`` are old waits left in place only because the label count is
+    below the declared count. ``blocked`` means another job of the run is in progress
+    or failed.
+    """
+
+    jobs: tuple[MoveJob, ...] = ()
+    label_count: int = 0
+    to_free: bool = False
+    missed: tuple[MoveJob, ...] = ()
+    blocked: bool = False
 
 
 class RanOut(ci.ReadFailed):
@@ -608,6 +644,11 @@ class QueueCi:
         A job with no database id cannot be used for the host's job-specific rerun, so
         it is a failed read rather than a partial answer.
         """
+        return self._latest_jobs(place, commit, runs, check_move_fields=False)
+
+    def _latest_jobs(self, place: Path, commit: str, runs: Sequence[str], *,
+                     check_move_fields: bool) -> list[dict]:
+        """`latest_jobs`, with the move's three raw fields checked when requested."""
         found: list[dict] = []
         for run in runs:
             argv, jobs = ci.run_jobs(self.found, str(run), values={"tip": commit},
@@ -616,15 +657,131 @@ class QueueCi:
                 if job.get("databaseId") is None:
                     raise ci.ReadFailed(
                         argv, f"printed a job with no databaseId: {job!r}")
-                found.append({
+                if check_move_fields:
+                    _check_move_fields(job, argv)
+                result = {
                     "conclusion": job.get("conclusion"),
                     "job": str(job["databaseId"]),
                     "name": str(job.get("name")),
                     "run": str(run),
                     "started_at": job.get("startedAt"),
                     "status": job.get("status"),
-                })
+                }
+                if self.found.move is not None:
+                    result.update({
+                        "created_at": job.get("createdAt"),
+                        "labels": job.get("labels"),
+                        "runner": job.get("runner"),
+                    })
+                found.append(result)
         return found
+
+    def move_check(self, place: Path, commit: str, read: Read, now_s: float) -> MoveCheck:
+        """Read whether ``read`` has a job eligible for the configured move.
+
+        No repository-wide run or runner read is made until a named queued job has
+        reached the configured wait. A configured jobs command must include
+        ``createdAt``, ``labels`` and ``runner``; the built-in jobs read supplies them.
+        """
+        move = self.found.move
+        if move is None:
+            return MoveCheck()
+        jobs = self._latest_jobs(place, commit, read.runs, check_move_fields=True)
+        aged: list[MoveJob] = []
+        for job in jobs:
+            if (str(job.get("status")) != "queued" or job.get("runner")
+                    or _labels(job) != (move.label,)
+                    or not any(ci.matches(pattern, str(job.get("name")))
+                               for pattern in move.patterns)):
+                continue
+            created_s = _when(str(job["created_at"]), command=("ci.jobs",))
+            wait_s = max(0.0, now_s - created_s)
+            if wait_s >= move.after_s:
+                aged.append(MoveJob(str(job["run"]), str(job["name"]), wait_s))
+        if not aged:
+            return MoveCheck()
+        blocked = any(
+            str(job.get("status")) == "in_progress"
+            or (str(job.get("status")) == "completed"
+                and job.get("conclusion") not in (None, "success", "skipped", "neutral"))
+            for job in jobs)
+        if blocked:
+            return MoveCheck(blocked=True)
+        label_count = sum(
+            1 for job in self._active_jobs(place)
+            if str(job.get("status")) == "in_progress"
+            and _labels(job) == (move.label,))
+        if label_count < move.slots:
+            return MoveCheck(label_count=label_count, missed=tuple(aged))
+        to_free = any(
+            runner.get("status") == "online" and not runner.get("busy")
+            and move.to in _runner_labels(runner)
+            for runner in self._api_objects(place, RUNNERS, "runners"))
+        return MoveCheck(tuple(aged), label_count, to_free)
+
+    def _active_jobs(self, place: Path) -> list[dict]:
+        """Latest jobs of the repository's queued and in-progress workflow runs."""
+        runs: dict[str, dict] = {}
+        for status in ("queued", "in_progress"):
+            argv = tuple(word.replace("{status}", status) for word in ACTIVE_RUNS)
+            for run in self._api_objects(place, argv, "workflow_runs"):
+                if run.get("id") is not None:
+                    runs[str(run["id"])] = run
+        found: list[dict] = []
+        for run, run_fields in runs.items():
+            _argv, jobs = ci.run_jobs(
+                self.found, run,
+                values={"tip": str(run_fields.get("head_sha") or "")}, cwd=place)
+            found.extend(jobs)
+        return found
+
+    def _api_objects(self, place: Path, argv: Sequence[str], key: str) -> list[dict]:
+        """The objects under ``key`` in every paged GitHub API object."""
+        named = gh_repo(self.found)
+        command = ci.gh_api_argv(argv, named[1] if named else None)
+        text = ci._output(command, cwd=place, timeout_s=self.found.status_timeout_s)  # noqa: SLF001 -- the CI reader owns this command contract
+        decoder = json.JSONDecoder()
+        raw = text.decode(errors="replace").strip()
+        position = 0
+        found: list[dict] = []
+        try:
+            while position < len(raw):
+                page, position = decoder.raw_decode(raw, position)
+                while position < len(raw) and raw[position].isspace():
+                    position += 1
+                if not isinstance(page, dict) or not isinstance(page.get(key), list):
+                    raise ValueError
+                found.extend(one for one in page[key] if isinstance(one, dict))
+        except ValueError:
+            raise ci.ReadFailed(command, f"printed a page with no list of {key}") from None
+        return found
+
+    def route(self, place: Path, *, undo: bool = False) -> Said:
+        """Run the configured route command, or the unroute command with ``undo``."""
+        move = self.found.move
+        if move is None:
+            return Said(1, "the project declares no queued-job move")
+        return _said(move.unroute if undo else move.route, cwd=place,
+                     timeout_s=self.found.status_timeout_s)
+
+    def wait_moved(self, place: Path, commit: str, runs: Sequence[str],
+                   jobs: Sequence[MoveJob]) -> tuple[bool, list[dict]]:
+        """Read until every moved job lists the destination label or the bound passes."""
+        move = self.found.move
+        if move is None:
+            return False, []
+        wanted = {(one.run, one.name) for one in jobs}
+        deadline = time.monotonic() + self.found.status_timeout_s
+        latest: list[dict] = []
+        while True:
+            latest = self.latest_jobs(place, commit, runs)
+            seen = {(str(one.get("run")), str(one.get("name")))
+                    for one in latest if move.to in _labels(one)}
+            if wanted <= seen:
+                return True, latest
+            if time.monotonic() >= deadline:
+                return False, latest
+            time.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
 
     def rerun_job(self, place: Path, run: str, job: str, *,
                   timeout_s: float | None = None) -> Said:
@@ -643,6 +800,45 @@ class QueueCi:
             if said.code != 0:
                 return said
         return said
+
+
+def _when(text: str, *, command: Sequence[str]) -> float:
+    """An ISO timestamp from the CI host as epoch seconds."""
+    try:
+        found = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        raise ci.ReadFailed(command, f"printed a job with invalid createdAt: {text!r}") \
+            from None
+    if found.tzinfo is None:
+        found = found.replace(tzinfo=timezone.utc)
+    return found.timestamp()
+
+
+def _check_move_fields(job: Mapping, argv: Sequence[str]) -> None:
+    """Refuse a raw jobs row that omits or malforms a field a move needs."""
+    missing = [key for key in ("createdAt", "labels", "runner") if key not in job]
+    if (missing or not isinstance(job.get("createdAt"), str)
+            or not isinstance(job.get("labels"), Sequence)
+            or isinstance(job.get("labels"), (str, bytes))):
+        raise ci.ReadFailed(
+            argv, "printed a job without move fields createdAt, labels and runner: "
+            f"{dict(job)!r}")
+
+
+def _labels(job: Mapping) -> tuple[str, ...]:
+    """The normalized labels printed for one workflow job."""
+    labels = job.get("labels")
+    if not isinstance(labels, Sequence) or isinstance(labels, (str, bytes)):
+        return ()
+    return tuple(str(one) for one in labels)
+
+
+def _runner_labels(runner: Mapping) -> tuple[str, ...]:
+    """The names in a GitHub runner's labels list."""
+    labels = runner.get("labels")
+    if not isinstance(labels, Sequence) or isinstance(labels, (str, bytes)):
+        return ()
+    return tuple(str(one.get("name")) for one in labels if isinstance(one, Mapping))
 
 
 def _memory_end(output: Path, start: int) -> bool:
@@ -667,6 +863,8 @@ __all__ = [
     "LOCAL_TIMEOUT_S",
     "LOG_FAILED",
     "Local",
+    "MoveCheck",
+    "MoveJob",
     "PUSH_TIMEOUT_S",
     "QueueCi",
     "RanOut",

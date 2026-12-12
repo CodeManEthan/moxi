@@ -9,7 +9,8 @@ commands the builder runs, `claim` first so the build records who works on it,
 `moxi rounds merge-target` among them in a repo with `generated_files`, with a line
 saying when, and `moxi rounds precheck` among them where the pre-check's gate applies
 to the build (`_gated`), with a line saying it runs before the check; the one way a
-question reaches the operator (through the lead); who finishes and what must be true
+question reaches the operator (through the lead); the switch verb, for a setting the
+build adds that is off by default (`_switch_line`); who finishes and what must be true
 first; for a stage that names `systems`, each target system with the test machine the
 fix is proved on and the lead's push of the repo's `ci.full_ref` ref before finish
 (`_systems_line`); what the build step reads; the rulings
@@ -285,6 +286,7 @@ def block(state: states.State, register: states.State, *, name: str, stage: str,
         *([f"before moxi rounds check, run {PRECHECK} {name} {stage} until it says "
            "nothing is owed"] if PRECHECK in commands else []),
         "a question for the operator: tell your lead",
+        _switch_line(name, stage),
         *_finish_line(state, settings, repo=repo, stage=stage, target=target),
         *_systems_line(planned, settings, repo, branch),
         f"reads: {'; '.join(_reads(_entry(state, BUILD))) or 'nothing named'}",
@@ -299,6 +301,14 @@ def block(state: states.State, register: states.State, *, name: str, stage: str,
     uncited = (() if planned is None or planned.repo is None
                else _uncited(state, register, planned, gives))
     return Block(lines=tuple(lines), gives=gives, uncited=uncited)
+
+
+def _switch_line(name: str, stage: str) -> str:
+    """The line that has the builder record a switch when the build adds one."""
+    return ("a setting you add that is off by default, or a step the work needs after "
+            "landing before it runs as built, is a switch: record it when you add it, "
+            f"moxi rounds switch {name} (--key MODULE:KEY | --what TEXT) --how TEXT "
+            f"--needs lead|operator --stage {stage}")
 
 
 def _checklist_lines(state: states.State, settings, *, project: str,
