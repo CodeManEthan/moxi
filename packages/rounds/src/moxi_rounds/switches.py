@@ -517,24 +517,21 @@ def asks(one: Switch, reading: Reading | None = None) -> bool:
 
 
 def owed_by(one: Switch, core: Core | None = None) -> str | None:
-    """Who owes `one`'s open step, as the lines that name it say: `operator` for one
-    that is the operator's to do, `lead` for the lead's, `ANSWER_OWED` for a turn-on
-    step that waits on the operator's answer (an agent could turn it on, and no answer
-    stands); None once it is closed. Reads the core only as far as it must: the fence
-    for a turn-on step not the operator's by `needs`, then the key for an answer when
-    none is on record."""
-    if one.step is None:
-        return None
-    if one.needs == OPERATOR:
-        return OPERATOR
-    if one.step == OFF:
-        return LEAD
+    """Who owes `one`'s open step, as the lines that name it say: `owner`'s answer, with
+    `ANSWER_OWED` for a turn-on step of the operator's only because it waits on the
+    operator's answer (an agent could turn it on, and no answer stands, on record or
+    read from the core); None once it is closed. Reads the core only as far as it must:
+    the fence for a turn-on step not the operator's by `needs`, then the key for an
+    answer when none is on record."""
+    if one.step != ON or one.needs == OPERATOR:
+        return owner(one, fenced=False)
     if is_fenced(one, core):
-        return OPERATOR
+        return owner(one, fenced=True)
     reading = None
     if one.answer is None and one.key is not None:
         reading = _core(core).read(one.module, one.name)
-    return ANSWER_OWED if answer_of(one, reading) is None else LEAD
+    who = owner(one, fenced=False, reading=reading)
+    return ANSWER_OWED if who == OPERATOR and asks(one, reading) else who
 
 
 def mark_line(name: str, switch_id: str) -> str:
