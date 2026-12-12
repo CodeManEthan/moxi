@@ -218,13 +218,15 @@ def part(found: showing.Shown, seen: Mapping, *, models: Mapping | None = None) 
 class Items:
     """What of the operator's a round holds, as what waits on the operator gives it:
     open `questions`, `decisions` not ruled that are put to the operator, open `jobs`,
-    and the `switches` that are the operator's (waiting on an on or off, or a due step
-    only the operator does), each a tuple of ids."""
+    and the `switches` that are the operator's (waiting on an on or off, a due step
+    only the operator does, or a mark), each a tuple of ids. `switch_marks` is the
+    subset whose answered-off install question only needs its mark."""
 
     questions: tuple[str, ...] = ()
     decisions: tuple[str, ...] = ()
     jobs: tuple[str, ...] = ()
     switches: tuple[str, ...] = ()
+    switch_marks: tuple[str, ...] = ()
 
     @property
     def count(self) -> int:
@@ -244,7 +246,9 @@ def items_of(waiting: Mapping, name: str) -> Items:
         jobs=tuple(one["id"] for one in waiting.get("waits", ())
                    if one.get("round") == name and waits.is_job(one["id"])),
         switches=tuple(one["id"] for one in waiting.get("switches", ())
-                       if one.get("round") == name))
+                       if one.get(ROUND_PART) == name),
+        switch_marks=tuple(one["id"] for one in waiting.get("switches", ())
+                           if one.get(ROUND_PART) == name and one.get("asks") == "mark"))
 
 
 def still_off(state: states.State, stage: str) -> tuple[str, ...]:
@@ -258,6 +262,13 @@ def switch_steps_owed(state: states.State, items: Items) -> tuple[str, ...]:
     the lead's."""
     return tuple(one.id for one in switches.steps_of(state)
                  if one.id not in items.switches)
+
+
+def _lead_owes_only_marks(state: states.State, items: Items) -> bool:
+    owed = [switches.obligation(one) for one in switches.steps_of(state)
+            if one.id not in items.switches]
+    return bool(owed) and all(one is not None and one.what == switches.MARK_OWED
+                              for one in owed)
 
 
 def fixes_owed(state: states.State) -> tuple[waits.Wait, ...]:
@@ -448,9 +459,12 @@ def cell(part_: Part, step: steps.Step, items: Items) -> dict:
 def close_cell(part_: Part, items: Items) -> dict:
     """The close's cell: what holds the round's close."""
     if items.jobs or items.switches:
-        return _cell(YOURS, count=len(items.jobs) + len(items.switches), by=OPERATOR)
+        marks_only = (not items.jobs and len(items.switch_marks) == len(items.switches))
+        return _cell(YOURS, word="mark" if marks_only else None,
+                     count=len(items.jobs) + len(items.switches), by=OPERATOR)
     if switch_steps_owed(part_.state, items):
-        return _cell(OWED, word="switch", by=LEAD)
+        return _cell(OWED, word="mark" if _lead_owes_only_marks(part_.state, items)
+                     else "switch", by=LEAD)
     if fixes_owed(part_.state):
         return _cell(OWED, word="fix", by=LEAD)
     return _cell(TODO)
@@ -1298,7 +1312,7 @@ def answer_line(what: str, name: str, entry: Mapping) -> str:
     if what == WAIT:
         return waits.mark_line(name, entry["id"])
     if what == SWITCH:
-        if entry.get("asks") == "step":
+        if entry.get("asks") in ("mark", "step"):
             return switches.mark_line(name, entry["id"])
         return switches.rule_line(name, entry["id"])
     raise ValueError(what)

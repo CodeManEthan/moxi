@@ -109,6 +109,8 @@ LEFT = "left"
 
 #: Who owes a turn-on step that waits on the operator's answer (`owed_by`).
 ANSWER_OWED = "answer"
+MARK_OWED = "mark"
+STEP_OWED = "step"
 
 #: What a ruling of a switch applies to: no stage.
 BLOCKS = "none"
@@ -518,6 +520,15 @@ def _core(core: Core | None) -> Core:
     return CORE if core is None else core
 
 
+@dataclass(frozen=True)
+class Obligation:
+    """Who owes an open switch and what remains: an `answer`, its `step`, or the
+    `mark` of an install question the core already reads answered off."""
+
+    by: str
+    what: str
+
+
 def is_fenced(one: Switch, core: Core | None = None) -> bool:
     """Whether the core keeps `one`'s key for the operator: it switches a timer."""
     return one.key is not None and bool(_core(core).timers(one.module, one.name))
@@ -556,6 +567,33 @@ def asks(one: Switch, reading: Reading | None = None) -> bool:
     return one.is_open and answer_of(one, reading) is None
 
 
+_UNREAD = object()
+
+
+def obligation(one: Switch, core: Core | None = None, *,
+               reading: Reading | None | object = _UNREAD) -> Obligation | None:
+    """Who owes `one` and what they owe. A keyed turn-on whose install question the
+    core reads answered off needs only its mark; it never becomes a turn-on step
+    again. Reads a keyed turn-on's answer and, where it can change ownership, fence."""
+    if one.step is None:
+        return None
+    if (reading is _UNREAD and one.step == ON and one.answer is None
+            and one.key is not None):
+        reading = _core(core).read(one.module, one.name)
+    elif reading is _UNREAD:
+        reading = None
+    fenced = (one.step == ON and one.needs != OPERATOR and is_fenced(one, core))
+    who = owner(one, fenced=fenced, reading=reading)
+    if who is None:
+        return None
+    if (reading is not None and reading.answered
+            and answer_of(one, reading) == OFF):
+        return Obligation(who, MARK_OWED)
+    if who == OPERATOR and asks(one, reading) and one.needs != OPERATOR and not fenced:
+        return Obligation(who, ANSWER_OWED)
+    return Obligation(who, STEP_OWED)
+
+
 def owed_by(one: Switch, core: Core | None = None) -> str | None:
     """Who owes `one`'s open step, as the lines that name it say: `owner`'s answer, with
     `ANSWER_OWED` for a turn-on step of the operator's only because it waits on the
@@ -564,15 +602,10 @@ def owed_by(one: Switch, core: Core | None = None) -> str | None:
     `off` is the lead's to mark. Reads the core only as far as it must: the fence for a
     turn-on step not the operator's by `needs`, then the key for an answer when none is
     on record."""
-    if one.step != ON or one.needs == OPERATOR:
-        return owner(one, fenced=False)
-    if is_fenced(one, core):
-        return owner(one, fenced=True)
-    reading = None
-    if one.answer is None and one.key is not None:
-        reading = _core(core).read(one.module, one.name)
-    who = owner(one, fenced=False, reading=reading)
-    return ANSWER_OWED if who == OPERATOR and asks(one, reading) else who
+    found = obligation(one, core)
+    if found is None:
+        return None
+    return ANSWER_OWED if found.what == ANSWER_OWED else found.by
 
 
 def mark_line(name: str, switch_id: str) -> str:
@@ -915,6 +948,7 @@ __all__ = ["RECORDED", "CHANGED", "MARKED", "ANSWERED", "ID", "ITEM", "KEY", "ST
            "find", "open_of", "is_due", "steps_of", "of_stage", "next_id", "item",
            "Reading", "parse_show", "one_show_per_module", "module_show", "read_key",
            "fenced_timers", "Core", "CORE",
-           "is_fenced", "answer_of", "owner", "asks", "owed_by", "ANSWER_OWED",
+           "is_fenced", "answer_of", "owner", "asks", "obligation", "Obligation",
+           "owed_by", "ANSWER_OWED", "MARK_OWED", "STEP_OWED",
            "mark_line", "rule_line",
            "Written", "record", "restate", "marked_entry", "mark"]

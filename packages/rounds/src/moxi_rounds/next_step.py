@@ -557,30 +557,41 @@ def groups(found: showing.Shown, every: Sequence[steps.Step], models, seen=None,
     return found_groups
 
 
-def switch_group(name: str, one: switches.Switch) -> dict:
-    """The group of the switch-on step of `one`, a step the lead owes."""
+def switch_group(name: str, one: switches.Switch,
+                 owed: switches.Obligation | None = None) -> dict:
+    """The group of `one`'s due obligation. An answered-off install question says to
+    mark it and carries no turn-on instructions."""
+    owed = switches.Obligation(switches.LEAD, switches.STEP_OWED) if owed is None else owed
+    detail = ({"id": one.id, "line": one.line(), "mark": switches.OFF}
+              if owed.what == switches.MARK_OWED else
+              {"id": one.id, "line": one.line(), "how": one.how, "turns": one.step})
     return {"step": f"switch {one.id}", "stage": one.stage, "state": steps.READY,
-            "built": True, "by": switches.LEAD, "tier": None, "model": None,
+            "built": True, "by": owed.by, "tier": None, "model": None,
             "reads": [], "write": None, "then": [switches.mark_line(name, one.id)],
             "questions": [], "waits": [], "causes": [],
-            "switch": {"id": one.id, "line": one.line(), "how": one.how,
-                       "turns": one.step}}
+            "switch": detail}
+
+
+def switch_steps(state: states.State, *,
+                 core: switches.Core | None = None) -> tuple[tuple[switches.Switch,
+                                                                  switches.Obligation], ...]:
+    """Due switch obligations `next` names: every lead obligation and every mark of
+    an install question answered off, including one the operator owns."""
+    found = []
+    for one in switches.steps_of(state):
+        owed = switches.obligation(one, core)
+        if owed is not None and (owed.by == switches.LEAD
+                                 or owed.what == switches.MARK_OWED):
+            found.append((one, owed))
+    return tuple(found)
 
 
 def lead_steps(state: states.State, *,
                core: switches.Core | None = None) -> tuple[switches.Switch, ...]:
     """The round's switch-on steps that are due and that the lead owes, reading the
     core for each keyed one whose owner can depend on that read (`switches.owner`)."""
-    owed = []
-    for one in switches.steps_of(state):
-        if one.needs == switches.OPERATOR:
-            continue
-        reading = (None if one.key is None
-                   else (core or switches.CORE).read(one.module, one.name))
-        fenced = switches.is_fenced(one, core)
-        if switches.owner(one, fenced=fenced, reading=reading) == switches.LEAD:
-            owed.append(one)
-    return tuple(owed)
+    return tuple(one for one, owed in switch_steps(state, core=core)
+                 if owed.by == switches.LEAD)
 
 
 def _groups(found: showing.Shown, models, seen) -> list[dict]:
@@ -588,8 +599,8 @@ def _groups(found: showing.Shown, models, seen) -> list[dict]:
                      register=found.register, seen=seen)
     found_groups = groups(found, every, models, seen)
     if found.state.status == states.OPEN:
-        found_groups += [switch_group(found.name, one)
-                         for one in lead_steps(found.state)]
+        found_groups += [switch_group(found.name, one, owed)
+                         for one, owed in switch_steps(found.state)]
     return found_groups
 
 
@@ -766,9 +777,13 @@ def _group_lines(said: dict, group: dict) -> list[str]:
             lines.append(f"claim: {group['claim']}, first")
         if isinstance(group.get("switch"), dict):
             one = group["switch"]
-            lines.append(f"switch: {one['id']} {one['line']}, a step that turns it "
-                         f"{one['turns']}")
-            lines.append(f"how:   {one['how']}")
+            if "mark" in one:
+                lines.append(f"switch: {one['id']} {one['line']}, answered "
+                             f"{one['mark']}; mark it")
+            else:
+                lines.append(f"switch: {one['id']} {one['line']}, a step that turns it "
+                             f"{one['turns']}")
+                lines.append(f"how:   {one['how']}")
         if group["write"] is not None or group["reads"]:
             lines.append(f"reads: {'; '.join(group['reads']) or 'nothing named'}")
         if group["write"] is not None:
@@ -862,6 +877,6 @@ def as_json(said: dict) -> str:
 
 
 __all__ = ["ANSWER", "SCHEMAS", "LINES", "OPERATOR", "schema", "model_of", "group",
-           "groups", "lead_steps", "read", "stage_lines", "switch_group",
+           "groups", "lead_steps", "switch_steps", "read", "stage_lines", "switch_group",
            "as_text", "as_json", "DESIGN_MOVED", "BELOW_TIER", "STALE_ROW",
            "HOLDS_STAGE", "PROJECT_LOG_UNREADABLE"]

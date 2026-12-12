@@ -143,10 +143,12 @@ def waiting() -> dict:
     `builds` each open build to look at. `switches` each open switch of an open round
     that is the operator's, as `{"round", "id", "key", "what", "how", "needs", "stage",
     "answer", "step", "due", "by", "at", "asks", "once_done"}`: `asks` is `answer` for
-    one that waits on the operator's on or off, due or not, and `step` for a due step
-    only the operator does; `once_done` is the command that answers it. It is read from
+    one that waits on the operator's on or off, due or not, `step` for a due step only
+    the operator does, and `mark` when an answered-off install question only needs its
+    mark; `once_done` is the command that answers it. It is read from
     the log and the core, one `moxi config <module> show --json` per module in the
-    listing; a key whose install question the core reads answered is not listed.
+    listing; a key whose install question the core reads answered is listed only when
+    the operator still owes its mark.
     `unreadable` names each log that can't be read, whose rows are not here."""
     return listing.waiting(refresh=False).data()
 
@@ -225,7 +227,7 @@ def operator_items() -> dict:
     `due`, `by`, `asks`, `once_done`); its `text` is its key or what it is, then its
     `how`. A switch is read from the log and the core, one `moxi config <module> show
     --json` per module in the listing; a key whose install question the core reads
-    answered is not listed. `answered` holds the open questions the operator
+    answered is listed only when the operator still owes its mark. `answered` holds the open questions the operator
     answered and an agent owes. `owed` counts the other work agents owe: those fixes and
     the waits marked as agents' work. `waits` counts the jobs and those marked waits, so
     subtracting the jobs leaves the marked count. `unreadable` is how many logs can't be

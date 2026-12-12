@@ -10,7 +10,8 @@ a finish made or found on the target, or the lander's merge of that member.
 still off (`off_of`): the stage's own, and, at the landing that leaves no stage of the
 plan unfinished, the ones with no stage. With any of them open it begins `Landed, still
 off:`, and groups follow the landing: `Yours:` (the operator's steps, each with its
-`how`), `Lead's:`, `Your answer, on or off:` (a step that waits on the operator's
+`how`), `Lead's:`, `Yours to mark off:`, `Lead's to mark off:`,
+`Your answer, on or off:` (a step that waits on the operator's
 answer), `Off by your ruling:` and `Not switches:` (each with its reason). A line that
 says anything of switches goes to every `landed_to` name, the ones another notice of
 the landing reached included. With no switch the line is as above.
@@ -87,7 +88,10 @@ def names_of(state: states.State, stage: str | None, settings) -> list[str]:
 
 #: The groups a line names switches in, in the order it says them: the field of `Off`
 #: and the words before it.
-GROUPS = (("yours", "Yours"), ("leads", "Lead's"), ("answer", "Your answer, on or off"),
+GROUPS = (("yours", "Yours"), ("leads", "Lead's"),
+          ("your_marks", "Yours to mark off"),
+          ("lead_marks", "Lead's to mark off"),
+          ("answer", "Your answer, on or off"),
           ("ruled_off", "Off by your ruling"), ("not_switches", "Not switches"))
 
 
@@ -95,11 +99,15 @@ GROUPS = (("yours", "Yours"), ("leads", "Lead's"), ("answer", "Your answer, on o
 class Off:
     """What a line says of a landing's switches, each group's items in the order
     recorded: the operator's open steps (`yours`), the lead's (`leads`), the steps that
-    wait on the operator's answer (`answer`), the switches the operator ruled off
-    (`ruled_off`) and the rows found not switches (`not_switches`)."""
+    wait on the operator's answer (`answer`), answered-off install questions waiting
+    only on the operator's or lead's mark (`your_marks`, `lead_marks`), the switches
+    the operator ruled off (`ruled_off`) and the rows found not switches
+    (`not_switches`)."""
 
     yours: tuple[str, ...] = ()
     leads: tuple[str, ...] = ()
+    your_marks: tuple[str, ...] = ()
+    lead_marks: tuple[str, ...] = ()
     answer: tuple[str, ...] = ()
     ruled_off: tuple[str, ...] = ()
     not_switches: tuple[str, ...] = ()
@@ -107,7 +115,8 @@ class Off:
     @property
     def is_open(self) -> bool:
         """Some step is still open: the landing is still off."""
-        return bool(self.yours or self.leads or self.answer)
+        return bool(self.yours or self.leads or self.your_marks or self.lead_marks
+                    or self.answer)
 
     def said(self) -> str:
         """The groups as sentences, `Yours: N2 ...: how. Lead's: N1 ...`; empty for
@@ -136,9 +145,14 @@ def off_from(listed: Iterable[switches.Switch], *,
         elif one.state == switches.RULED_OFF:
             found["ruled_off"].append(one.id)
         elif one.is_open:
-            owed = switches.owed_by(one, core)
-            field = {switches.OPERATOR: "yours", switches.LEAD: "leads"}.get(owed,
-                                                                            "answer")
+            owed = switches.obligation(one, core)
+            if owed is not None and owed.what == switches.MARK_OWED:
+                field = "your_marks" if owed.by == switches.OPERATOR else "lead_marks"
+            else:
+                by = None if owed is None else owed.by
+                what = None if owed is None else owed.what
+                field = ("answer" if what == switches.ANSWER_OWED else
+                         "yours" if by == switches.OPERATOR else "leads")
             found[field].append(_item(one, with_how=field == "yours"))
     return Off(**{field: tuple(items) for field, items in found.items()})
 

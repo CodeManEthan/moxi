@@ -424,33 +424,50 @@ def test_the_close_is_the_operator_s_with_switches_else_owed_for_a_lead_step(rou
     assert (lead["state"], lead["word"], lead["by"]) == ("owed", "switch", "lead")
 
 
-def test_a_lead_key_the_core_reads_answered_off_agrees_across_the_surfaces(
-        rounds, monkeypatch):
-    record(key="rounds:a.b", what=None, how="set it", stage="B1")
+@pytest.mark.parametrize(("case", "needs", "timers", "by"), [
+    ("lead", "lead", (), "lead"),
+    ("needs-operator", "operator", (), "operator"),
+    ("fenced", "lead", ("notice",), "operator"),
+    ("fenced-needs-operator", "operator", ("notice",), "operator"),
+])
+def test_a_key_the_core_reads_answered_off_is_a_mark_on_every_surface(
+        rounds, monkeypatch, case, needs, timers, by):
+    record(key="rounds:a.b", what=None, how="set it", needs=needs, stage="B1")
     made = finished_part(rounds)
     view = made.state
     answered_off = switches.Reading(
         declared=True, value=False, default=False,
         install={"question": "Turn it on?", "answered": True})
-    given = core(answered_off)
+    given = core(answered_off, timers=timers)
     monkeypatch.setattr(switches, "CORE", given)
 
+    owed = switches.obligation(switches.find(view, "N1"), given)
+    assert (owed.by, owed.what) == (by, switches.MARK_OWED), case
     off = landed.off_of(view, "B1", core=given)
-    assert off.yours == () and off.answer == () and off.ruled_off == ()
-    assert off.leads == ("N1 rounds:a.b",)
-    assert [one.id for one in next_step.lead_steps(view, core=given)] == ["N1"]
+    expected_marks = ("N1 rounds:a.b",)
+    assert off.your_marks == (expected_marks if by == "operator" else ()), case
+    assert off.lead_marks == (expected_marks if by == "lead" else ()), case
+    assert not (off.yours or off.leads or off.answer or off.ruled_off), case
     switch_groups = [group for group in next_step._groups(made.found, {}, {})
                      if group["step"] == "switch N1"]
-    assert len(switch_groups) == 1 and switch_groups[0]["by"] == "lead"
-    assert switch_groups[0]["step"] == "switch N1"
-    assert switch_groups[0]["then"] == [switches.mark_line(A, "N1")]
-    assert switch_groups[0]["switch"] == {
-        "id": "N1", "line": "rounds:a.b", "how": "set it", "turns": "on"}
-    assert switch_groups[0]["reads"] == [] and switch_groups[0]["write"] is None
+    assert len(switch_groups) == 1 and switch_groups[0]["by"] == by, case
+    group = switch_groups[0]
+    assert group["then"] == [switches.mark_line(A, "N1")]
+    assert group["switch"] == {
+        "id": "N1", "line": "rounds:a.b", "mark": "off"}, case
+    lines = next_step._group_lines({board.ROUND_PART: A, "flow": "full"}, group)
+    assert any("answered off; mark it" in line for line in lines), case
+    assert not any(line.startswith("how:") or "turns it on" in line for line in lines), case
     waiting = api.waiting()
-    assert waiting["switches"] == []
-    assert api.operator_items()["switches"] == []
+    if by == "operator":
+        assert [(one["id"], one["asks"], one["answer"], one["how"], one["step"])
+                for one in waiting["switches"]] == [("N1", "mark", "off", None, None)], case
+        assert api.operator_items()["switches"][0]["text"] == "rounds:a.b", case
+    else:
+        assert waiting["switches"] == [] and api.operator_items()["switches"] == [], case
     items = board.items_of(waiting, A)
-    assert board.switch_steps_owed(view, items) == ("N1",)
+    assert board.switch_steps_owed(view, items) == (() if by == "operator" else ("N1",)), case
     close = board.close_cell(made, items)
-    assert (close["state"], close["word"], close["by"]) == ("owed", "switch", "lead")
+    expected_state = "yours" if by == "operator" else "owed"
+    assert (close["state"], close["word"], close["by"]) == \
+        (expected_state, "mark", by), case

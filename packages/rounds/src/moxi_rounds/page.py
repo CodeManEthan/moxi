@@ -143,7 +143,8 @@ WAIT = lb.Out("table", items={
 #: what it is, how it is turned on, who it needs, its stage, the answer on record, the
 #: way its step turns it, whether it is due, who recorded it and when, what it waits on
 #: (`asks`: `answer` for the operator's on or off, `step` for a due step only the
-#: operator does) and the command that answers it (`once_done`).
+#: operator does, `mark` for an answered-off install question) and the command that
+#: answers it (`once_done`).
 SWITCH = lb.Out("table", items={
     "round": TEXT, "id": TEXT, "key": _s(), "what": _s("scrub"), "how": _s("scrub"),
     "needs": _s(), "stage": _s(), "answer": _s(), "step": _s(),

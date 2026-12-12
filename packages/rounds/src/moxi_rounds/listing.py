@@ -61,7 +61,7 @@ from datetime import datetime
 
 from moxi import store, times
 
-from . import (builds, checking, decisions, export, folders, index, leads, log,
+from . import (builds, checking, decisions, export, flows, folders, index, leads, log,
                notices, open_builds, questions, steps, switches, waits)
 from . import numbers as counted
 from . import settings as own
@@ -408,6 +408,7 @@ def _wait_lines(rows: Sequence, now: str) -> list[str]:
 #: What a switch of the operator's waits on: the operator's answer, on or off, or a
 #: due step only the operator does.
 ASKS_ANSWER = "answer"
+ASKS_MARK = "mark"
 ASKS_STEP = "step"
 
 
@@ -426,20 +427,22 @@ def switch_asks(body: Mapping, core: switches.Core | None = None) -> str | None:
     if step not in switches.ANSWERS:
         return None
     key = body.get("key")
+    reading = None
     if body.get("answer") is None and isinstance(key, str):
         module, _colon, name = key.partition(":")
         reading = (switches.CORE if core is None else core).read(module, name)
-        if reading.answered:
-            return None
     if body.get("due"):
-        mine = body.get("needs") == switches.OPERATOR
-        if not mine and step == switches.ON and isinstance(key, str):
-            keyed = switches.Switch(id="", key=key, what=None, how=None,
-                                    needs=switches.LEAD, stage=None, by=None, at=None,
-                                    raised=0)
-            mine = switches.is_fenced(keyed, core)
-        if mine:
-            return ASKS_STEP
+        keyed = switches.Switch(id="", key=key if isinstance(key, str) else None,
+                                what=body.get("what"), how=body.get("how"),
+                                needs=body.get("needs") or switches.LEAD,
+                                stage=body.get("stage"), answer=body.get("answer"),
+                                by=body.get("by"), at=body.get("at"), raised=0)
+        owed = switches.obligation(keyed, core, reading=reading)
+        if owed is not None and owed.by == switches.OPERATOR:
+            return {switches.ANSWER_OWED: ASKS_ANSWER,
+                    switches.MARK_OWED: ASKS_MARK}.get(owed.what, ASKS_STEP)
+    if reading is not None and reading.answered:
+        return None
     return ASKS_ANSWER if body.get("answer") is None else None
 
 
@@ -456,12 +459,15 @@ class SwitchRow:
     @property
     def once_done(self) -> str:
         """The command that answers it: the operator's ruling, or the step's mark."""
-        if self.asks == ASKS_STEP:
+        if self.asks in (ASKS_MARK, ASKS_STEP):
             return switches.mark_line(self.round, self.id)
         return switches.rule_line(self.round, self.id)
 
     def data(self) -> dict:
-        return {"round": self.round, "id": self.id, **dict(self.body), "asks": self.asks,
+        body = dict(self.body)
+        if self.asks == ASKS_MARK:
+            body.update(answer=switches.OFF, how=None, step=None)
+        return {flows.ROUND: self.round, "id": self.id, **body, "asks": self.asks,
                 "once_done": self.once_done}
 
 
@@ -484,10 +490,11 @@ def _switch_lines(rows: Sequence, now: str) -> list[str]:
         said = body.get("key") or body.get("what")
         due = "due" if body.get("due") else "not due"
         stage = body.get("stage") or "none"
-        waits_on = ("your on or off" if row.asks == ASKS_ANSWER
-                    else "yours to do")
+        waits_on = ("your on or off" if row.asks == ASKS_ANSWER else
+                    "yours to mark off" if row.asks == ASKS_MARK else "yours to do")
         lines += [f"  {row.round} {row.id}: {said}",
-                  f"    how: {body.get('how') or 'not said'}",
+                  *([] if row.asks == ASKS_MARK else
+                    [f"    how: {body.get('how') or 'not said'}"]),
                   f"    {waits_on}   stage: {stage}, {due}   by: {body.get('by')}   "
                   f"at: {times.moment(body.get('at'))}   age: {age(body.get('at'), now)}",
                   f"    {'answer' if row.asks == ASKS_ANSWER else 'once done'}: "
@@ -927,7 +934,7 @@ def _error(error: RoundsError) -> dict:
 
 
 __all__ = ["Project", "Projects", "projects", "COUNTS", "Round", "Rounds", "rounds",
-           "rounds_as_text", "Kind", "ASKS_ANSWER", "ASKS_STEP", "SwitchRow", "switch_asks",
+           "rounds_as_text", "Kind", "ASKS_ANSWER", "ASKS_MARK", "ASKS_STEP", "SwitchRow", "switch_asks",
            "WAITING", "YOURS", "AGENTS", "SECTIONS", "Waiting", "waiting",
            "waiting_as_text", "COUNTED", "Summary", "summary", "summary_as_text",
            "Numbers", "numbers",
