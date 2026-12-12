@@ -23,6 +23,7 @@ from .shell import ShellCommand, ShellWord, command_word_index, read_shell, shel
 SESSION_ENDING = "session-ending verb"
 RUNTIME_PID = "a pid fed at run time, which can't be checked"
 GIT_BASH_PID = "a Git Bash pid on Windows"
+RUNTIME_STOP = "a stop target fed at run time, which can't be checked"
 
 WINDOWS = "win32"
 SCRIPT_DEPTH = 3
@@ -71,6 +72,22 @@ _SPECIAL_UNITS = frozenset({
     "default.target",
     "exit.target",
     "graphical-session.target",
+})
+_SYSTEMD_STOP_VERBS = frozenset({
+    "kill",
+    "reload-or-restart",
+    "restart",
+    "stop",
+    "try-reload-or-restart",
+    "try-restart",
+})
+_TMUX_STOP_VERBS = frozenset({
+    "kill-pane",
+    "kill-server",
+    "kill-session",
+    "kill-window",
+    "respawn-pane",
+    "respawn-window",
 })
 _LOOPBACK_NAMES = frozenset({
     "ip6-localhost",
@@ -231,7 +248,10 @@ def _command(words: list[ShellWord], dialect: str, before: ShellCommand | None,
     if name == "ssh":
         return _ssh(args, system, local_names)
     ending = _always_refused(name, args)
-    return [ending] if ending is not None else []
+    if ending is not None:
+        return [ending]
+    stop = _stop_action(name, args)
+    return [stop] if stop is not None else []
 
 
 def _track_assignment(command: ShellCommand, own_vars: set[str]) -> None:
@@ -573,6 +593,142 @@ def _always_refused(name: str, args: list[ShellWord]) -> KillAction | None:
     return None
 
 
+def _stop_action(name: str, args: list[ShellWord]) -> KillAction | None:
+    if name == "systemctl":
+        return _systemd_stop(args)
+    if name == "tmux":
+        return _tmux_stop(args)
+    if name == "screen":
+        return _screen_stop(args)
+    if name == "launchctl":
+        return _launchd_stop(args)
+    return None
+
+
+def _systemd_stop(args: list[ShellWord]) -> KillAction | None:
+    texts = [word.text.lower() for word in args]
+    if "--user" not in texts:
+        return None
+    verb_at = next((at for at, text in enumerate(texts)
+                    if text in _SYSTEMD_STOP_VERBS or text in ("disable", "mask")), None)
+    if verb_at is None:
+        return None
+    verb = texts[verb_at]
+    if verb in ("disable", "mask") and "--now" not in texts:
+        return None
+    targets = _systemd_targets(args[verb_at + 1:])
+    if targets is None:
+        return KillAction("systemctl", refusal=RUNTIME_STOP)
+    return KillAction("systemctl", tuple(
+        KillTarget("stop-systemd", target, (verb,)) for target in targets
+    ))
+
+
+def _systemd_targets(args: list[ShellWord]) -> tuple[str, ...] | None:
+    valued = frozenset({
+        "--job-mode", "--kill-whom", "--message", "--property", "--signal", "--type",
+        "-p", "-s", "-t",
+    })
+    targets: list[str] = []
+    i = 0
+    while i < len(args):
+        word = args[i]
+        text = word.text
+        i += 1
+        key = text.partition("=")[0]
+        if key in valued:
+            if "=" not in text:
+                i += 1
+            continue
+        if text.startswith("-"):
+            continue
+        if word.is_sub or _runtime_variable(word):
+            return None
+        targets.append(text)
+    return tuple(targets)
+
+
+def _tmux_stop(args: list[ShellWord]) -> KillAction | None:
+    verb_at = next((at for at, word in enumerate(args)
+                    if word.text.lower() in _TMUX_STOP_VERBS), None)
+    if verb_at is None:
+        return None
+    verb = args[verb_at].text.lower()
+    prefix = args[:verb_at]
+    suffix = args[verb_at + 1:]
+    socket = _option_value(prefix, ("-L", "-S"))
+    if socket is False or isinstance(socket, ShellWord) and (
+            socket.is_sub or _runtime_variable(socket)):
+        return KillAction("tmux", refusal=RUNTIME_STOP)
+    target = _option_value(suffix, ("-t",))
+    if target is False or isinstance(target, ShellWord) and (
+            target.is_sub or _runtime_variable(target)):
+        return KillAction("tmux", refusal=RUNTIME_STOP)
+    if verb.startswith("respawn-") and "-k" not in (word.text for word in suffix):
+        return None
+    socket_text = socket.text if isinstance(socket, ShellWord) else ""
+    socket_kind = next((word.text[:2] for word in prefix
+                        if word.text[:2] in ("-L", "-S")), "")
+    target_text = target.text if isinstance(target, ShellWord) else ""
+    all_others = "-a" in (word.text for word in suffix)
+    return KillAction("tmux", (KillTarget(
+        "stop-tmux", target_text,
+        (verb, socket_kind, socket_text, "all" if all_others else "one"),
+    ),))
+
+
+def _screen_stop(args: list[ShellWord]) -> KillAction | None:
+    x_at = next((at for at, word in enumerate(args) if word.text == "-X"), None)
+    if x_at is None or x_at + 1 >= len(args):
+        return None
+    verb = args[x_at + 1].text.lower()
+    if verb not in ("kill", "quit"):
+        return None
+    target = _option_value(args, ("-S",))
+    if target is False or isinstance(target, ShellWord) and (
+            target.is_sub or _runtime_variable(target)):
+        return KillAction("screen", refusal=RUNTIME_STOP)
+    return KillAction("screen", (KillTarget(
+        "stop-screen", target.text if isinstance(target, ShellWord) else "", (verb,),
+    ),))
+
+
+def _launchd_stop(args: list[ShellWord]) -> KillAction | None:
+    if not args:
+        return None
+    verb_at = next((at for at, word in enumerate(args) if not word.text.startswith("-")), None)
+    if verb_at is None:
+        return None
+    verb = args[verb_at].text.lower()
+    if verb not in ("bootout", "kickstart", "kill", "remove", "stop", "unload"):
+        return None
+    if verb == "kickstart" and "-k" not in (word.text for word in args[verb_at + 1:]):
+        return None
+    rest = [word for word in args[verb_at + 1:] if not word.text.startswith("-")]
+    if verb == "kill" and len(rest) > 1:
+        rest = rest[1:]
+    if not rest:
+        return KillAction("launchctl")
+    if any(word.is_sub or _runtime_variable(word) for word in rest):
+        return KillAction("launchctl", refusal=RUNTIME_STOP)
+    return KillAction("launchctl", tuple(
+        KillTarget("stop-launchd", word.text, (verb,)) for word in rest
+    ))
+
+
+def _option_value(
+    words: Sequence[ShellWord],
+    names: tuple[str, ...],
+) -> ShellWord | bool | None:
+    for at, word in enumerate(words):
+        for name in names:
+            if word.text == name:
+                return words[at + 1] if at + 1 < len(words) else False
+            if word.text.startswith(name) and len(word.text) > len(name):
+                return replace(word, text=word.text[len(name):])
+    return None
+
+
 def _osascript_ends_login(args: list[str]) -> bool:
     text = " ".join(args)
     return any(phrase in text for phrase in ("log out", "restart", "shut down"))
@@ -631,6 +787,7 @@ __all__ = [
     "KillAction",
     "KillTarget",
     "RUNTIME_PID",
+    "RUNTIME_STOP",
     "SESSION_ENDING",
     "classify",
 ]

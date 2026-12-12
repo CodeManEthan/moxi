@@ -370,6 +370,18 @@ class ProcessChecker:
                     pids.append(pid)
         return ActionDecision(action, tuple(self.read(pid) for pid in pids))
 
+    def read_tree(self, root_pid: int) -> tuple[ProcessDecision, ...]:
+        """Read a process and every descendant in this checker's frozen table."""
+        return tuple(
+            self.read(proc.pid)
+            for proc in self.processes
+            if _path_to(proc.pid, root_pid, self.view)
+        )
+
+    def root_env(self) -> Mapping[str, str] | None:
+        """Read the session root's inherited environment when it is available."""
+        return None if self.root is None else self._env(self.root.pid)
+
     def _is_own(self, proc: Process) -> bool:
         if self.root is None:
             return False

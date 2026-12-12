@@ -48,15 +48,11 @@ def test_session_ending_shapes_are_refused(text):
 
 
 @pytest.mark.parametrize("text", [
-    "systemctl --user stop work.service",
     "systemctl suspend",
     "systemctl hibernate",
     "loginctl suspend",
-    "launchctl bootout gui/501/com.example.job",
-    "tmux -L mine kill-server",
-    "tmux -S /run/user/1000/mine kill-server",
 ])
-def test_non_session_ending_shapes_wait_for_the_stop_reader(text):
+def test_non_stopping_manager_shapes_pass(text):
     assert actions(text) == ()
 
 
