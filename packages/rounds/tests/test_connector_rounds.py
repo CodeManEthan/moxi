@@ -418,6 +418,26 @@ def test_when_redaction_cant_run_each_tool_refuses_with_its_own_sentence(rounds)
     assert shown_result.text == connector.SHOW_REDACTION_OFF
 
 
+@pytest.mark.parametrize(("name", "target", "attr", "args", "message"), [
+    (connector.LIST_TOOL, listing, "rounds", {},
+     "Moxi couldn't list rounds. Nothing was shown."),
+    (connector.SHOW_TOOL, showing, "data",
+     {connector.SHOW_INPUT["required"][0]: A},
+     "Moxi couldn't show the round. Nothing was shown."),
+])
+def test_an_unexpected_read_failure_is_not_called_redaction_off(
+        rounds, monkeypatch, name, target, attr, args, message):
+    def broken(*_args, **_kwargs):
+        raise OSError("the read failed")
+
+    monkeypatch.setattr(target, attr, broken)
+
+    result, _fields = call(provider(), name, args)
+
+    assert result.refusal == "tool-error"
+    assert result.text == message
+
+
 def test_a_call_writes_nothing(rounds):
     built(rounds["proj-a"] / "a-round")
     before = {str(path): path.read_bytes() for root in rounds.values()

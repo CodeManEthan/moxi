@@ -697,6 +697,8 @@ LIST_REDACTION_OFF = ("Moxi can't safely list rounds because chat redaction or "
                       "local-path cutting is off. Nothing was shown.")
 SHOW_REDACTION_OFF = ("Moxi can't safely show the round because chat redaction or "
                       "local-path cutting is off. Nothing was shown.")
+_LIST_FAILED = "Moxi couldn't list rounds. Nothing was shown."
+_SHOW_FAILED = "Moxi couldn't show the round. Nothing was shown."
 
 LIST_INPUT = {
     "type": "object",
@@ -1491,9 +1493,11 @@ class Questions:
 
     # -- `list_rounds` and `show_round` ----------------------------------------------
 
-    def _guarded(self, read: Callable[[Callable[[str], str]], Any], off: str):
+    def _guarded(self, read: Callable[[Callable[[str], str]], Any], off: str,
+                 failed: str):
         """`read` with one call's redaction, refused `redaction-off` with `off` when it
-        can't run, and `tool-error` with the reason, redacted, for a rounds error."""
+        can't run, `tool-error` with the redacted reason for a rounds error, and
+        `tool-error` with `failed` for any other failure."""
         try:
             redact = self.redaction()
         except Off:
@@ -1507,8 +1511,8 @@ class Questions:
             return self.api.Result.refused("redaction-off", off)
         except UnfencedTest:
             raise
-        except Exception:  # noqa: BLE001 - a redaction that fails mid-read shows nothing
-            return self.api.Result.refused("redaction-off", off)
+        except Exception:  # noqa: BLE001 - no detail from an unexpected failure is safe
+            return self.api.Result.refused("tool-error", failed)
 
     def _list_rounds(self, args: Mapping[str, Any], redact: Callable[[str], str]):
         project = args.get("project")
@@ -1569,7 +1573,7 @@ class Questions:
         """The `list_rounds` call under the provider's shared limit, logged by counts."""
         result = await self.limit.run(functools.partial(
             self._guarded, functools.partial(self._list_rounds, dict(args)),
-            LIST_REDACTION_OFF))
+            LIST_REDACTION_OFF, _LIST_FAILED))
         value = result.structured or {}
         ctx.log(refusal=result.refusal, rounds=len(value.get("rows") or ()),
                 more=value.get("more"))
@@ -1805,7 +1809,7 @@ class Questions:
         """The `show_round` call under the provider's shared limit, logged by counts."""
         result = await self.limit.run(functools.partial(
             self._guarded, functools.partial(self._show_round, dict(args)),
-            SHOW_REDACTION_OFF))
+            SHOW_REDACTION_OFF, _SHOW_FAILED))
         value = result.structured or {}
         rows = value.get("rows")
         ctx.log(refusal=result.refusal, round=value.get("name"), part=value.get("part"),
