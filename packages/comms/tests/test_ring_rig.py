@@ -78,7 +78,7 @@ class Runner:
         if not hold:
             self.release.set()
 
-    def __call__(self, claude, session, text, *, env=None):
+    def __call__(self, claude, session, text, *, env=None, child_env=None):
         self.calls.append((claude, session, text))
         self.started.set()
         self.release.wait(30)

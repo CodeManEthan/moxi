@@ -490,6 +490,15 @@ def test_a_tick_with_no_live_list_changes_nothing(tmp_path, exe):
     assert asks(t, {A: record()}, T0 + TTL + 20) == []
 
 
+def test_a_held_session_keeps_its_track_and_is_not_asked_about(tmp_path, exe):
+    t, _, _ = make_timer(tmp_path, [raw_sub(exe, name="r", at=0)])
+    assert asks(t, {A: record()}, T0 + TTL) == [("r", A)]
+    assert [(e["subscriber"], e["session"])
+            for e in t.tick({B: record(B)}, T0 + TTL + 10, held={A})] == [("r", B)]
+    assert ("r", A) in t.tracks
+    assert asks(t, {A: record(), B: record(B)}, T0 + TTL + 20) == []
+
+
 def test_after_a_restart_it_asks_inside_a_window_and_not_for_a_closed_one(tmp_path, exe):
     subs = [raw_sub(exe, name="r", at=0), raw_sub(exe, name="kw", at=-900, until=0)]
     t, _, _ = make_timer(tmp_path, subs)
@@ -1149,14 +1158,13 @@ def test_the_watcher_hands_its_records_to_the_timer(tmp_path):
     root.mkdir(parents=True)
     fake = Fake([entry(11, A)])
     w = watch.Watcher(agents=fake.agents, read=fake.read, now=fake.now,
-                      started=lambda pid: STARTED,
-                      projects_root=lambda: str(root), records_dir=tmp_path / "clock",
-                      session_files_dir=tmp_path / "sessions")
+                      started=lambda pid: STARTED, records_dir=tmp_path / "clock")
     w.tick()
     assert set(w.current) == {A} and w.current[A]["pid"] == 11
     assert w.tick_at == fake.t
     fake.doc = watch.AgentsUnreadable("no claude")
-    w._ask = True
+    for listing in w.listings.values():
+        listing.ask = True
     assert w.tick() == [] and w.current is None
 
 
@@ -1168,6 +1176,7 @@ def test_run_ticks_the_timer_after_the_watcher_and_closes_it(tmp_path):
         records_dir = tmp_path
         current = {A: record()}
         tick_at = T0
+        held = frozenset()
 
         def tick(self):
             calls.append("watch")
@@ -1183,7 +1192,7 @@ def test_run_ticks_the_timer_after_the_watcher_and_closes_it(tmp_path):
         def asking(self, session, pid):
             return ()
 
-        def tick(self, live, now):
+        def tick(self, live, now, held=()):
             calls.append(("timer", live, now))
             stop.set()
 
@@ -1204,6 +1213,7 @@ def test_a_failing_timer_tick_is_logged_and_the_watcher_goes_on(tmp_path):
         records_dir = tmp_path
         current = None
         tick_at = T0
+        held = frozenset()
         n = 0
 
         def tick(self):
@@ -1223,7 +1233,7 @@ def test_a_failing_timer_tick_is_logged_and_the_watcher_goes_on(tmp_path):
         def asking(self, session, pid):
             return None
 
-        def tick(self, live, now):
+        def tick(self, live, now, held=()):
             raise ValueError("boom")
 
         def close(self):

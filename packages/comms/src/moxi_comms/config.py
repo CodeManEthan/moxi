@@ -70,6 +70,7 @@ so this module stops it out loud rather than trusting discipline.
 from __future__ import annotations
 
 import os
+import re
 import threading
 import tomllib
 from dataclasses import dataclass, field
@@ -230,13 +231,16 @@ class McpConfig:
 #: The longest `[connector] wait_max_s` may be, in seconds: Cloudflare ends an origin's
 #: answer at 100 s, and a JSON reply sends nothing until the wait is over.
 CONNECTOR_WAIT_CEILING = 99
+#: How an account id is written in the core's accounts list (`moxi.accounts`).
+ACCOUNT_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 
 
 @dataclass
 class ConnectorConfig:
     """`[connector]`: what comms' tools in the Claude apps send and receive as, how long
     `send_and_wait` waits, and how mail rings the chat (`ring_chat`, `ring_text`, the
-    `claude` command). Read by comms' provider when the connector starts it."""
+    `claude` command and the Claude `account` it runs as). Read by comms' provider when
+    the connector starts it."""
 
     identity: str = _default("connector.identity")
     wait_default_s: int = _default("connector.wait_default_s")
@@ -244,6 +248,7 @@ class ConnectorConfig:
     ring_chat: bool = _default("connector.ring_chat")
     ring_text: bool = _default("connector.ring_text")
     claude: str = _default("connector.claude")
+    account: str = _default("connector.account")
 
 
 @dataclass
@@ -525,8 +530,10 @@ def _typed(settings, path: Path | None) -> CommsConfig:
 
 def _connector(bad, v, operator: str) -> ConnectorConfig:
     """`[connector]`, checked: the identity is a plain global name that is neither the
-    operator's nor an agent-N, and the waits are whole seconds with the default inside the
-    cap and the cap under `CONNECTOR_WAIT_CEILING`."""
+    operator's nor an agent-N, the waits are whole seconds with the default inside the
+    cap and the cap under `CONNECTOR_WAIT_CEILING`, and the account is empty or written
+    as an account id is. Whether the core lists that account is the ring's check
+    (`ring.ring_env`), made each time it reads the core's list."""
     from .scoping import NAME_RE, is_auto_name
 
     identity = str(v["connector.identity"]).strip()
@@ -545,10 +552,16 @@ def _connector(bad, v, operator: str) -> ConnectorConfig:
     if not 1 <= wait_default <= wait_max:
         raise bad("connector.wait_default_s", f"is {wait_default}",
                   f"set it to a whole number of seconds from 1 to wait_max_s ({wait_max})")
+    account = str(v["connector.account"] or "").strip()
+    if account and not ACCOUNT_ID_RE.fullmatch(account):
+        raise bad("connector.account", f"is {account!r}",
+                  "name a Claude account by its id in the core's accounts list (letters, "
+                  "digits, _ or -), or leave it empty for the default")
     return ConnectorConfig(identity=identity, wait_default_s=wait_default,
                            wait_max_s=wait_max, ring_chat=bool(v["connector.ring_chat"]),
                            ring_text=bool(v["connector.ring_text"]),
-                           claude=str(v["connector.claude"] or "").strip())
+                           claude=str(v["connector.claude"] or "").strip(),
+                           account=account)
 
 
 def _chain(bad, chain) -> tuple:

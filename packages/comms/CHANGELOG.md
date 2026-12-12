@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `[connector] account` names the Claude account, by its id in the core's accounts list
+  (`moxi.accounts`), that the ring runs `claude -p --cloud` as: the ring runs with that
+  account's environment, or the default Claude account's when it is empty, which with no
+  accounts listed is the process's own, as before. An id the core doesn't list rings
+  nothing; the ring row, `ring_chat`'s answer and the doctor's new `ring account` row say
+  why. comms' config refuses an id that isn't written as one (`ring.ring_env` makes the
+  listing check each time a ring reads the list).
 - A claim holder's file is removed once: the first close that asks for removal does
   it, a close that comes while it runs waits for it to finish and removes nothing,
   and a later close removes nothing. Two closes of one holder no longer race to

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- The watcher watches every Claude account the core lists (`moxi.accounts`): it runs
+  `claude agents --json` once per account with that account's environment, reads each
+  account's sessions folder, and finds a session's transcript under its account's projects
+  root first, then across every root sessions reads. Each clock record carries `account`,
+  its account's id. One account whose list can't be read leaves the others' records
+  written and its own kept as they stood; the reading's new `unread` names it with why,
+  the timer holds what it keeps of that account's sessions (`Timer.tick`'s `held`), and
+  cache's page, `moxi cache doctor` and the watcher's doctor row name it. With no
+  `accounts` rows the watcher reads its own folder, as before. The watcher's
+  `claude_binary` and `install_place` are gone: it finds `claude` through the core
+  (`moxi.harnesses.binary`). `Watcher` takes `accounts` and no longer takes
+  `projects_root` or `session_files_dir`.
 - cache reads Pi sessions: `api.read("pi", session_id, cache_source=...)` and
   `moxi cache read --harness pi` give a Pi session's clock from its session file, found
   through sessions under the Pi sessions root the caller names, or every Pi root sessions

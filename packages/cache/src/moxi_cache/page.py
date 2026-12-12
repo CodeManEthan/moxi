@@ -10,8 +10,8 @@
                       through sessions' `session_opened`, for the row the page opens
 
 The first two answer from `api.clock_records()`, the listing `moxi cache timers` reads,
-and from the watcher's reading (`records.reading()`), cut to `tick_at`, `listed_at` and
-`stale_after`: null with no reading file, or when `state` is `error`. `today` is the page
+and from the watcher's reading (`records.reading()`), cut to `tick_at`, `listed_at`,
+`stale_after` and the names of the accounts in its `unread`: null with no reading file, or when `state` is `error`. `today` is the page
 server's date in the shown zone (the core's `time.zone`), `YYYY-MM-DD`, which the page
 words a day against; the topic carries it too, so it publishes when the date changes. The
 last two read the clock records for their keys and ask sessions, which cache requires, in
@@ -50,12 +50,15 @@ ROW = lb.Out("table", items={
 })
 
 #: The watcher's reading as the page sends it: when it last ticked, when it last listed
-#: Claude Code's live sessions (null until it has), and the `stale_after` it writes into
-#: its records. The whole table is null when there is no reading.
+#: Claude Code's live sessions (null until it has), the `stale_after` it writes into its
+#: records, and the name of each account whose live list it could not read (`unread`;
+#: why is left out, since it may hold a path). The whole table is null when there is no
+#: reading.
 READING = lb.Out("table", nullable=True, items={
     "tick_at": lb.Out("float"),
     "listed_at": lb.Out("float", nullable=True),
     "stale_after": lb.Out("float"),
+    "unread": lb.Out("list", items=lb.Out("string")),
 })
 
 #: The list and how it stands: `state` is `up` or `error`, and `detail` is null when up;

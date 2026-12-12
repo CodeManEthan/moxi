@@ -44,10 +44,19 @@ reads `cold`, code `changed`. For Pi,
 `--source` is the Pi sessions root; with none, every Pi root sessions knows is asked. Pi
 keeps its own cache warm while idle, so the watcher and the timer don't time Pi sessions.
 
+The watcher watches every Claude account in the core's accounts list (`moxi config
+moxi`, the `accounts` setting): it reads each account's sessions folder and runs `claude
+agents --json` once per account, with that account's `CLAUDE_CONFIG_DIR`, and finds each
+session's transcript under its account's projects folder first. Each clock record names
+its account (`account`). With no rows, the one account is the folder the watcher's own
+`CLAUDE_CONFIG_DIR` (or `~/.claude`) names, as before. One account whose list can't be
+read never blinds the others: its sessions' records are kept as they stood, so they show
+dim, and the page, `moxi cache doctor` and `moxi doctor` name the account and why.
+
 The watcher also writes its reading, `watch.json` beside the clock records, after every
-tick: when it last ticked and when it last listed Claude Code's live sessions. Its page
-and `moxi cache doctor` read it to say whether the watcher is reading, running but not
-listing, or stopped, and when. A watcher started before cache 0.1.5 writes no reading
+tick: when it last ticked, when it last listed Claude Code's live sessions, and each
+account whose list it could not read. Its page and `moxi cache doctor` read it to say
+whether the watcher is reading, running but not listing, or stopped, and when. A watcher started before cache 0.1.5 writes no reading
 until it restarts; until then the page and doctor judge it by the clock records alone.
 
 `moxi doctor` runs cache's health check for the watcher while its unit is active, the
@@ -55,7 +64,7 @@ row `daemon watch health`. It fails when the watcher has stopped or can't list C
 Code's sessions, and when two or more live sessions whose process started 30 minutes ago
 or more all have no clock, so the timer asks nothing about any of them; one such session
 alone warns. It warns too when the watcher has been active over 10 minutes and has
-written no reading. It reads only the reading, the clock records and the unit's state.
+written no reading, and when it can't list one account's sessions. It reads only the reading, the clock records and the unit's state.
 
 The timer starts each ask detached, through the core, so it outlives the watcher: a stop
 or restart of the watcher's unit leaves the asks it started running. Each ask writes its
@@ -89,7 +98,8 @@ since, the lifetime in words, a line saying when an old record was last rewritte
 harness, model, start and folder, a link to the session on the Sessions page when
 sessions holds it, and `Copy id`. The foot says when the records were last read and
 links to cache's settings. When the watcher is not reading, a row above the groups says
-so and, when it has stopped or never ran, gives the command that starts it. The page
+so and, when it has stopped or never ran, gives the command that starts it; when it can't
+list one account's sessions, the row names that account. The page
 says nothing it did not read: a fact that is missing is not drawn. The chip, one
 session's cache age, stays offered to other pages.
 
@@ -172,7 +182,8 @@ clock to the sessions Moxi turns hosts, such as a headless Claude Code session, 
 `claude agents` does not list (`moxi install cache --with turns`). The watcher lists
 live sessions with Claude Code's `claude agents --json`, so it needs `claude` on PATH or
 at Claude Code's install place under your home, `~/.local/bin/claude` (`claude.exe` on
-Windows). With turns installed, each tick that reads that list also calls
+Windows), as the core finds it (`moxi.harnesses.binary`). With turns installed, each tick
+that reads some account's list also calls
 `turns.sessions()`, which probes every live turns endpoint and sweeps dead ones in turns'
 runtime folder, and adds each Claude session it lists that `claude agents` did not. Its
 unit is written by the core, so it needs a supervisor the core writes units for: a

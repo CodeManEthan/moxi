@@ -120,7 +120,7 @@ class Comms:
             self.tools.ringer = Ringer(
                 self.tools, identity=cfg.connector.identity,
                 carries_text=cfg.connector.ring_text, claude=cfg.connector.claude,
-                env=self.env)
+                account=cfg.connector.account, env=self.env)
             self.tools.ringer.start()
 
     async def stop(self) -> None:

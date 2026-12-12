@@ -44,6 +44,12 @@ line comms writes goes through `envelope.one_line`.
 `--disable-slash-commands`, run through `moxi.proc.run` from an empty folder, `ring/` in
 comms' state folder, with the text on stdin.
 
+**The account.** The chat belongs to one claude.ai sign-in, which no folder lookup can
+find, so the ring runs `claude` as the Claude account `[connector] account` names in the
+core's accounts list, or the default Claude account when it is empty (`ring_env`). An id
+that names no listed Claude account rings nothing, and the ring row and comms' doctor say
+why. Moving the default account doesn't move a named ring.
+
 Everything here is comms' own and imports nothing of the connector package or of
 what only comms' `connector` extra installs, so `moxi_comms.api` can offer `ring_chat`,
 the one-line notice another module rings with. secrets, which redacts a refusal's reason,
@@ -494,6 +500,47 @@ def resolve(setting: str | None) -> str | None:
     return moxi_paths.which(setting.strip() if setting and setting.strip() else "claude")
 
 
+def ring_env(account_id: str, env=None) -> tuple[dict[str, str] | None, str | None]:
+    """The environment a ring runs `claude` in, as `[connector] account` names it:
+    `(environment, None)`, or `(None, why)` when the ring must not run. The account is
+    the Claude account whose id is `account_id` in the core's accounts list
+    (`moxi.accounts`, read through `env`), or the default Claude account when it is
+    empty; the environment is this process's own with that account's variable set or
+    removed (`moxi.accounts.env_for`), or None, this process's own as it is, for an empty
+    id while the list has no Claude row. An id that names no listed Claude account is
+    refused. An `accounts` setting that is refused or can't be read reads as no rows:
+    only the one Claude account this process has, so an empty id runs as it, and any id
+    is refused."""
+    import os
+
+    from moxi import accounts as core_accounts
+    from moxi.config import ConfigError
+
+    try:
+        listed = core_accounts.listed("claude", env)
+        refused = None
+    except (ConfigError, LookupError, OSError) as exc:
+        listed, refused = [], f"the core's accounts list can't be read ({exc})"
+    if not account_id:
+        account = next((found for found in listed if found.default), None)
+        if account is None or not account.configured:
+            return None, None              # this process's own Claude folder, as it is
+    else:
+        account = next((found for found in listed if found.id == account_id), None)
+        if account is None:
+            ids = ", ".join(found.id for found in listed) or "none"
+            why = (f"[connector] account is {account_id!r}, which names no listed Claude "
+                   f"account (listed: {ids})")
+            return None, f"{why}; {refused}" if refused else why
+    child = dict(os.environ)
+    for name, value in core_accounts.env_for(account).items():
+        if value is None:
+            child.pop(name, None)
+        else:
+            child[name] = value
+    return child, None
+
+
 def ring_dir(env=None) -> Path:
     path = state_dir(env) / RING_DIR
     path.mkdir(parents=True, exist_ok=True)
@@ -537,12 +584,13 @@ def _json(text) -> dict | None:
     return None
 
 
-def run_claude(claude: str, session: str, text: str, *, env=None):
-    """Run the ring's command. Returns what `proc.run` returns; raises what it raises."""
+def run_claude(claude: str, session: str, text: str, *, env=None, child_env=None):
+    """Run the ring's command in `child_env` (`ring_env`; None: this process's own
+    environment). Returns what `proc.run` returns; raises what it raises."""
     from moxi import proc
 
     return proc.run(command(claude, session), timeout_s=RING_TIMEOUT_S, stdin_data=text,
-                    cwd=ring_dir(env))
+                    cwd=ring_dir(env), env=child_env)
 
 
 def shown_reason(reason: str | None, redact: Callable[[str], str] | None) -> str | None:
@@ -587,10 +635,12 @@ class Attempt:
 
 def attempt(*, identity: str, session: str, text: str, ids: list[str], claude: str,
             now: float, by: str = BY_LINK, env=None, run=run_claude,
+            child_env: Mapping[str, str] | None = None,
             cancelled: threading.Event | None = None,
             expect: Mapping | None = None,
             settle: Callable[[str], None] | None = None) -> Attempt:
-    """Claim, run, and write the outcome, in this thread. `expect` is what the look read
+    """Claim, run (in `child_env`, `ring_env`'s environment), and write the outcome, in
+    this thread. `expect` is what the look read
     from the file (the claim checks it still holds); `settle(cls)` settles the digest
     once the outcome or abort is written, read (`ACCEPTED`) only after an accepted
     outcome this thread wrote. A claim that finds the file changed writes nothing and
@@ -643,7 +693,7 @@ def attempt(*, identity: str, session: str, text: str, ids: list[str], claude: s
             settle(ABORT)
         return got
     try:
-        done, error = run(claude, session, text, env=env), None
+        done, error = run(claude, session, text, env=env, child_env=child_env), None
     except OSError as exc:
         return _aborted(got, before, env, settle, hide_session(
             f"the claude command couldn't be started: {exc}", session))
@@ -760,6 +810,9 @@ def _ring_chat(*, by: str, what: str, identity: str | None, env, clock, run) -> 
     claude = resolve(cfg.claude)
     if claude is None:
         return Ringing("failed", why="the claude command isn't on this machine's PATH")
+    child_env, why = ring_env(cfg.account, env)
+    if why is not None:
+        return Ringing("failed", why=why)
     now = clock()
     doc = view(address_mod.read(env))
     if open_wait(doc, now) == 0.0:
@@ -774,7 +827,7 @@ def _ring_chat(*, by: str, what: str, identity: str | None, env, clock, run) -> 
         return Ringing("too-soon", wait_s=wait)
     got = attempt(identity=identity, session=doc["session"], text=notice_from(by, what),
                   ids=[], claude=claude, now=now, by=BY_RING_CHAT, env=env, run=run,
-                  expect=doc)
+                  child_env=child_env, expect=doc)
     if got.changed:
         later = view(address_mod.read(env))
         return Ringing("too-soon", wait_s=max(1.0, open_wait(later, now) or 0.0,
@@ -794,5 +847,5 @@ __all__ = ["ABORT", "ACCEPTED", "BY_LINK", "BY_RING_CHAT", "DONE", "OPEN", "REFU
            "RING_TRIES", "RINGING_STATES", "ROW_LOGGER", "SEQ_GONE", "STOPPED", "UNKNOWN",
            "Attempt", "Plan", "Ringing", "abort", "aged_closed", "attempt", "claim", "classify", "close_aged",
            "close_open", "command", "log_attempt", "mark_done", "notice_from",
-           "notice_text", "outcome", "plan", "ring_chat", "ring_identity", "framed_text",
-           "ringable", "verified_agent", "view", "write_done"]
+           "notice_text", "outcome", "plan", "ring_chat", "ring_env", "ring_identity",
+           "framed_text", "ringable", "verified_agent", "view", "write_done"]

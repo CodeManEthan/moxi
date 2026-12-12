@@ -156,7 +156,7 @@ import os
 import re
 import sys
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from importlib import metadata
 from pathlib import Path
@@ -776,25 +776,31 @@ class Timer:
 
     # -- the tick ---------------------------------------------------------------------------
 
-    def tick(self, live: Mapping[str, Mapping] | None, now: float | None = None) -> list[dict]:
+    def tick(self, live: Mapping[str, Mapping] | None, now: float | None = None, *,
+             held: Collection[str] = ()) -> list[dict]:
         """One tick over the watcher's records of the live sessions (`live`, keyed by
-        session id), or None when the watcher could not read the live list. Returns the
-        asks it started."""
+        session id), or None when the watcher could not read any live list. `held` names
+        the sessions of an account whose list could not be read: nothing is asked about
+        them, and what the timer keeps of them stays, as for every session when `live` is
+        None. Returns the asks it started."""
         try:
-            return self._tick(live, now)
+            return self._tick(live, now, held)
         finally:
             self._unread.clear()
 
-    def _tick(self, live: Mapping[str, Mapping] | None, now: float | None) -> list[dict]:
+    def _tick(self, live: Mapping[str, Mapping] | None, now: float | None,
+              held: Collection[str]) -> list[dict]:
         now = self.now() if now is None else now
         self.reap(now)
         loaded = self.reload()
         if live is None:
             return []
-        self.tracks = {k: v for k, v in self.tracks.items() if k[1] in live}
+        held = set(held) - set(live)
+        self.tracks = {k: v for k, v in self.tracks.items() if k[1] in live or k[1] in held}
         self.environs = {k: v for k, v in self.environs.items()
-                         if k[0] in live and live[k[0]].get("pid") == k[1]}
-        self.unverified = {k: v for k, v in self.unverified.items() if k in live}
+                         if k[0] in held or (k[0] in live and live[k[0]].get("pid") == k[1])}
+        self.unverified = {k: v for k, v in self.unverified.items()
+                           if k in live or k in held}
         started = []
         for session, record in live.items():
             clock = _clock(record)

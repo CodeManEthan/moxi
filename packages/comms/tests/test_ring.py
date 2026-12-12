@@ -97,10 +97,12 @@ class Runner:
     def __init__(self, *answers):
         self.answers = list(answers) or [{"ok": True}]
         self.calls: list[tuple[str, str, str]] = []
+        self.child_envs: list = []
         self.during = None
 
-    def __call__(self, claude, session, text, *, env=None):
+    def __call__(self, claude, session, text, *, env=None, child_env=None):
         self.calls.append((claude, session, text))
+        self.child_envs.append(child_env)
         if self.during:
             self.during()
         got = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
@@ -569,7 +571,8 @@ STUB = """import json, os, subprocess, sys, time
 out = {out!r}
 data = sys.stdin.buffer.read()
 open(os.path.join(out, "stdin.bin"), "wb").write(data)
-json.dump({{"argv": sys.argv[1:], "cwd": os.getcwd(), "listing": os.listdir(os.getcwd())}},
+json.dump({{"argv": sys.argv[1:], "cwd": os.getcwd(), "listing": os.listdir(os.getcwd()),
+           "config_dir": os.environ.get("CLAUDE_CONFIG_DIR")}},
           open(os.path.join(out, "call.json"), "w"))
 if {child!r}:
     subprocess.Popen([sys.executable, {beat!r}, os.path.join(out, "beat")])
@@ -635,6 +638,95 @@ def test_a_timeout_ends_the_stub_and_its_child_and_the_ids_are_done(tmp_path, mo
     r.link.push(msg(1))
     r.clock.t += 60
     assert once(r) is None                        # done: never carried again
+
+
+# --------------------------------------------------------------------------- the account
+
+def set_accounts(*rows):
+    """Write the core's config with these `accounts` rows, whole, by a rename."""
+    from moxi.paths import Layout
+
+    path = Layout("moxi").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = "".join("[[accounts]]\n" + "".join(f"{key} = {json.dumps(value)}\n"
+                                              for key, value in one.items())
+                   for one in rows)
+    tmp = path.with_name(f".{path.name}.{len(text)}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def account_row(account_id, home, **more):
+    return {"id": account_id, "harness": "claude", "name": account_id.title(),
+            "home": str(home), **more}
+
+
+def test_with_no_rows_and_no_account_the_ring_runs_in_this_process_env():
+    assert ring.ring_env("") == (None, None)
+
+
+def test_the_ring_runs_as_the_named_account_or_the_default(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "inherited"))
+    set_accounts(account_row("main", "default", default=True),
+                 account_row("spare", tmp_path / "spare"))
+    named, why = ring.ring_env("spare")
+    assert why is None and named["CLAUDE_CONFIG_DIR"] == str(tmp_path / "spare")
+    default, why = ring.ring_env("")
+    assert why is None and "CLAUDE_CONFIG_DIR" not in default
+
+
+def test_an_account_the_core_does_not_list_is_refused(tmp_path):
+    set_accounts(account_row("main", tmp_path / "main"))
+    assert ring.ring_env("gone") == (
+        None, "[connector] account is 'gone', which names no listed Claude account "
+              "(listed: main)")
+    set_accounts({"id": "main"})                 # refused: every row needs its fields
+    child, why = ring.ring_env("main")
+    assert child is None and "listed: none" in why and "can't be read" in why
+    assert ring.ring_env("") == (None, None)
+
+
+def test_the_command_runs_in_the_accounts_env(tmp_path):
+    claude = stub_claude(tmp_path / "bin")
+    set_accounts(account_row("spare", tmp_path / "spare"))
+    ring.run_claude(claude, A, "x", child_env=ring.ring_env("spare")[0])
+    call = json.loads((tmp_path / "bin" / "call.json").read_text())
+    assert call["config_dir"] == str(tmp_path / "spare")
+
+
+def test_ring_chat_with_an_unlisted_account_runs_nothing_and_says_why(tmp_path):
+    from conftest import write_config
+
+    record()
+    write_config(None, '[connector]\naccount = "gone"\n')
+    runner = Runner()
+    got = ring.ring_chat(by="memory", what="x", clock=lambda: T0 + 3600, run=runner)
+    assert got.state == "failed" and "names no listed Claude account" in got.why
+    assert runner.calls == []
+
+
+def test_ring_chat_hands_the_accounts_env_to_the_run(tmp_path):
+    from conftest import write_config
+
+    record()
+    set_accounts(account_row("spare", tmp_path / "spare"))
+    write_config(None, '[connector]\naccount = "spare"\n')
+    runner = Runner()
+    assert ring.ring_chat(by="memory", what="x", clock=lambda: T0 + 3600,
+                          run=runner).state == "rung"
+    assert runner.child_envs[0]["CLAUDE_CONFIG_DIR"] == str(tmp_path / "spare")
+
+
+def test_an_unlisted_account_is_no_attempt_and_the_ring_row_says_so(r, tmp_path):
+    set_accounts(account_row("main", tmp_path / "main"))
+    r.ringer.account = "gone"
+    r.link.push(msg(1))
+    assert once(r) is None and r.link.digests == {} and r.run.calls == []
+    level, text = r.ringer.status_rows()[0][1:]
+    assert level == "warn" and "names no listed Claude account" in text
+    r.ringer.account = "main"
+    assert once(r) == 0 and len(r.run.calls) == 1
+    assert r.run.child_envs[0]["CLAUDE_CONFIG_DIR"] == str(tmp_path / "main")
 
 
 def test_a_missing_claude_is_no_attempt_and_says_so(r):

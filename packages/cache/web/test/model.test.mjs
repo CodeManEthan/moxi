@@ -6,8 +6,8 @@ import { timesFor } from "../../../ui/web/src/times.ts";
 import {
   Arrivals, CACHE_LINE, coldAt, countdown, EMPTY_LINE, isCold, isOld, keep, keyOf, lastLines, NAME_WAIT_MS,
   NAMES_FAILED, NamesFeed, NO_READING_LINE, NOT_READING_LINE, openedModel, pageModel, parseNames, parsePageClocks,
-  parseSession, READ_TAIL, sortRows, STOPPED_LINE, timed, untimedFact, WAITING_LINE, WAITING_MS, WATCH_COMMAND,
-  watcherRow, watching, namesBy,
+  parseSession, READ_TAIL, sortRows, STOPPED_LINE, timed, UNREAD_LINE, untimedFact, WAITING_LINE, WAITING_MS,
+  WATCH_COMMAND, watcherRow, watching, namesBy,
 } from "../src/model.ts";
 import { sessionName, setHarnessWords } from "../src/words.ts";
 
@@ -489,4 +489,18 @@ test("names are asked one at a time, and a change while one is out is asked once
   closed.close();
   await closed.ask();
   assert.equal(closed.answer, null);
+});
+
+test("a fresh reading that names accounts it could not list draws the Watcher row", () => {
+  const parsed = parsePageClocks({ state: "up", detail: null, today: TODAY, clocks: [],
+                                   reading: { ...reading(NOW - 2, NOW - 2), unread: ["Spare", 7, "Old"] } });
+  assert.deepEqual(parsed.reading.unread, ["Spare", "Old"]);
+  assert.equal(parsePageClocks(clocks([])).reading.unread, undefined);
+  const fresh = { outcome: "fresh", at: NOW, last: NOW };
+  assert.deepEqual(watcherRow(fresh, TODAY, UTC, ["Spare", "Old"]),
+                   { what: "Not listing Spare, Old", line: UNREAD_LINE, copy: null });
+  assert.equal(watcherRow(fresh, TODAY, UTC, []), null);
+  const drawn = page(clocks([row("a")], { reading: { ...reading(NOW - 2, NOW - 2), unread: ["Spare"] } }));
+  assert.equal(drawn.watcher.what, "Not listing Spare");
+  assert.equal(drawn.groups[0].label, "1 warm");
 });
