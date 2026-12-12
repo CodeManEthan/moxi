@@ -450,9 +450,6 @@ def test_no_presets_file_reads_empty():
     status, said, _ = get("/api/presets")
     assert status == 200 and said["state"] == "up" and said["presets"] == []
     assert said["default_children"] == [] and said["problems"] == []
-    subconscious = next(child for child in said["children"]
-                        if child["name"] == "subconscious")
-    assert subconscious["origin"] == "memory" and subconscious["user"] is False
 
 
 # --- /api/form ----------------------------------------------------------------------------

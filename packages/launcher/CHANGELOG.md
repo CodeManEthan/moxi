@@ -14,6 +14,16 @@
   (`child-needs`). A parent harness turns' tool-list guard does not judge (every plain
   harness, a launch without turns, and Codex) is refused `not-yet`, so the key is never
   stamped where nothing enforces it.
+- A module can retire a shipped child preset with a marker that is hidden from preset
+  lists and the page. Turning it on refuses the whole launch as `retired-child`; a user
+  preset that starts from it is reported by `presets check` with the module's migration
+  text and a copy-keys remedy. A user's own table of that name still works normally.
+- The retired `subconscious` and `subconscious_route` options now point to a child preset
+  of your own instead of memory's former shipped preset.
+- exit-session reads a session's background shells through the core's
+  `moxi.proc.children` and `moxi.proc.cmdline`. A child that has ended but is not yet
+  reaped is no longer listed, and a child whose start time the system refuses makes the
+  child list unreadable, so the exit holds `unreadable` rather than missing a shell.
 - A queued Antigravity slot run held at agy's file-access card is told to its notify
   name and the chains behind it once per showing, and `queue list` marks it held. The
   waiter presses nothing and ends nothing.
