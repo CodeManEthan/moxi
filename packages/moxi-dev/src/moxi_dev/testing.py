@@ -461,7 +461,9 @@ process (SIGSEGV) when a thread is running Python at that moment. pytest's fault
 plugin cancels only its own timer, so a failed or errored test earlier in the process
 doesn't stop the dump. A process stuck in C code that never lets go of the GIL writes
 nothing. Each process opens its file at the start, so one that ended in time leaves it
-empty. `moxi-dev check` sets both for each package's run, shortly before
+empty. The thread's clock and sleep are the kit's own, bound when the kit is imported, as
+are the parent watcher's sleep and liveness read below, so no test's patch of
+`time.sleep`, `time.time` or `moxi.proc.alive` reaches either thread. `moxi-dev check` sets both for each package's run, shortly before
 its bound (`arm_stacks`). It also sets `MOXI_TEST_PARENT_PID` to its own pid: the run's
 first process watches that process (`watch_parent`) and, once it has ended by any death
 (a SIGKILL, a TerminateProcess), ends every process under it, SIGTERM and then SIGKILL,
@@ -583,6 +585,13 @@ TIMED_MODES = ("hold", "only")
 PARENT_POLL_S = 1.0
 #: How long the run's processes get after SIGTERM when its parent is gone, before SIGKILL.
 PARENT_GRACE_S = 2.0
+#: The clock, sleep and liveness read of the kit's own threads (module doc, Stacks), bound
+#: when the kit is imported: a test that patches `time.sleep`, `time.time` or
+#: `moxi.proc.alive` patches them for every thread, and its stand-in must never run on
+#: the stacks thread or the parent watcher.
+_alive = proc.alive
+_sleep = time.sleep
+_time = time.time
 
 #: The marker of a test that asserts a wall-clock budget (module doc, Timed tests).
 TIMED = "timed"
@@ -1638,8 +1647,8 @@ def _write_stacks(fh: Any, at: float) -> None:
     """Wait for `at`, then write every thread's stack to `fh`. Called from a Python
     thread, `faulthandler.dump_traceback` holds the GIL while it reads the frames, so no
     other thread changes them under it (module doc, Stacks)."""
-    while (left_s := at - time.time()) > 0:
-        time.sleep(min(left_s, 1.0))
+    while (left_s := at - _time()) > 0:
+        _sleep(min(left_s, 1.0))
     try:
         faulthandler.dump_traceback(file=fh, all_threads=True)
         fh.flush()
@@ -1667,8 +1676,8 @@ def watch_parent(env: Mapping[str, str]) -> threading.Thread | None:
     parent = proc.identity(pid)
 
     def watch() -> None:
-        while parent is not None and proc.alive(parent):
-            time.sleep(PARENT_POLL_S)
+        while parent is not None and _alive(parent):
+            _sleep(PARENT_POLL_S)
         _end_this_run(pid)
 
     thread = threading.Thread(target=watch, name="moxi-dev-parent", daemon=True)

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The test kit's stacks thread and parent watcher no longer call a test's patched
+  `time.sleep`, `time.time` or `moxi.proc.alive`: they use the kit's own, bound when the
+  kit is imported. A test that patched `time.sleep` could see its stand-in called in a
+  tight loop from the stacks thread.
 - The test of a scheduled thread-stack dump now waits for the main thread's frame before
   reading the dump. It could read as soon as the first thread header appeared, while the
   rest of the dump was still being written, and fail on a partial main-thread frame.
