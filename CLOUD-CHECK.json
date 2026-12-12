@@ -1,0 +1,20 @@
+{
+ "tip": "34d1955c388ce4b416aa87888f31a91cfe06921e",
+ "base": "af2fded3b32b1dd81966a9b1c2507ffd57a244d4",
+ "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base af2fded3b32b1dd81966a9b1c2507ffd57a244d4",
+ "exit": 1,
+ "packages": {
+  "moxi-dev": "passed",
+  "rounds": "passed"
+ },
+ "failed_ids": [],
+ "flaky": [
+  "packages/rounds/tests/test_lane_doctor.py::test_a_host_not_reached_is_a_warn_with_ssh_s_words"
+ ],
+ "environment_failures": [],
+ "duration_s": 920,
+ "failure_text": {
+  "packages/rounds/tests/test_lane_doctor.py::test_a_host_not_reached_is_a_warn_with_ssh_s_words": "far = <test_lane_doctor.Far object at 0x7fa61dfd6f30>\n\n    def test_a_host_not_reached_is_a_warn_with_ssh_s_words(far):\n        far.configure(ssh=stand_in(255, \"ssh: connect to host far-test port 22: timed out\"))\n        row = lane_row()\n        assert row.state == \"warn\"\n>       assert row.detail == (\"lane far: ssh could not reach far-test: ssh: connect to host \"\n                              \"far-test port 22: timed out\")\nE       assert \"lane far: ss...robe's answer\" == 'lane far: ss...22: timed out'\nE         - lane far: ssh could not reach far-test: ssh: connect to host far-test port 22: timed out\nE         + lane far: ssh could not reach far-test: the session ended before the probe's answer\n\ntests/test_lane_doctor.py:198: AssertionError"
+ },
+ "notes": "git 2.43.0 (git-core PPA blocked by proxy); no old-git failures seen. First run failed only the web step (no root node_modules), so ran npm ci and reran with /opt/node22/bin appended to PATH; rerun: all static steps pass, moxi-dev 2674 passed, rounds 7051 passed/1 failed (flaky, passed alone), browser tests included (Chromium 1243 symlinked as 1248)."
+}
