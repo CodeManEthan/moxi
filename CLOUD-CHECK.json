@@ -1,0 +1,34 @@
+{
+ "tip": "c423f73b53c0c1a7b79b2791377a1352c46f767e",
+ "base": "1685f59b82de007c826f5fb88e3555eadfed1ba1",
+ "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 1685f59b82de007c826f5fb88e3555eadfed1ba1",
+ "exit": 1,
+ "packages": {
+  "comms": "passed",
+  "launcher": "failed",
+  "rounds": "passed"
+ },
+ "failed_ids": [],
+ "flaky": [
+  "packages/comms/tests/test_claude_launch.py::test_a_killed_adapter_is_replaced_at_the_next_prompt_with_no_relaunch"
+ ],
+ "failure_text": {
+  "packages/comms/tests/test_claude_launch.py::test_a_killed_adapter_is_replaced_at_the_next_prompt_with_no_relaunch": "    @LAUNCHES\n    def test_a_killed_adapter_is_replaced_at_the_next_prompt_with_no_relaunch(\n            rig, fake_claude, turns_plugins):\n        script, out, release = fake_claude\n        sid = \"5e55a1d0-0000-4000-8000-0000000000b1\"\n        proc, adapter = start_wrapper(sid, script)\n        try:\n            assert wait_until(lambda: out.exists() and \"args\" in out.read_text(),\n                              timeout=PROC_WAIT_S)\n            env = claude_env(proc.pid)\n            assert prompt(env) == \"\", \"a live adapter is not named\"\n            kill_adapter(rig, adapter)\n>           assert cf.adapter_gone(cf.read(sid))\nE           AssertionError: assert False\nE            +  where False = <function adapter_gone at 0x7f1bf222f060>({'claim': {'directors': ['fleet-lead'], 'global': True, 'name': 'launched', 'policy_directors': ['fleet-lead'], ...}, 'ever_held': True, 'hold': 1, 'key': '5e55a1d0-0000-4000-8000-0000000000b1', ...})\ntests/test_claude_launch.py:1013: AssertionError"
+ },
+ "environment_failures": [
+  {
+   "id": "packages/comms/tests/test_page_messages.py::test_no_connection_stays_open_after_the_read_answers",
+   "kind": "root-only",
+   "why": "psutil open_files() got EACCES stat-ing the run's stdout log, which sat in a root-only scratch folder (runner artifact)",
+   "rerun": "passed"
+  },
+  {
+   "id": "packages/launcher/tests/test_folder_trust.py::test_a_relative_paths_worktree_opened_through_a_symlink_gets_rules",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54 (git worktree add --relative-paths exits 129)",
+   "rerun": "not run"
+  }
+ ],
+ "duration_s": 2320,
+ "notes": "git 2.43.0 (git-core PPA blocked by proxy); Playwright Chromium 1248 download blocked, preinstalled 1243 symlinked and browser tests ran. A first run failed only the web step (no node_modules); ran npm ci and reran; this is that second run. launcher reads failed only for the old-git test; no real failures."
+}
