@@ -7,7 +7,8 @@
   parts, and the closest sessions. It takes search's project, scratch, fork and subagent
   scope plus `--session` to leave the prompting session out, and offers the same result
   as JSON. The new public `weigh()` and `note()` library calls can share one deadline and
-  return a partial result without raising for lateness. `weigh.glue` can replace the
+  return a partial result without raising for lateness; the API gains them as interface
+  4, which is interface 3 and `weigh`, `note` and `Weighing`. `weigh.glue` can replace the
   packaged English glue-word list. A word in 50 or more sessions is common rather than
   named as history; phrases become common at 200 sessions.
 - memory indexes Pi sessions, read through sessions as the other harnesses' are: config
