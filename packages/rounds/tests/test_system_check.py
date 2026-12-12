@@ -20,7 +20,7 @@ from test_ci import Stub, bare_remote
 from test_queue_join import no_lander_process, repo, verify  # noqa: F401 -- fixtures
 
 from moxi_rounds import (checking, ci, commission_block, commissioning, freezing, joining,
-                         log, opening, settings, steps, system_check)
+                         log, numbers, opening, settings, steps, system_check)
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, BadBlock, Refused
@@ -704,6 +704,23 @@ def test_the_check_row_and_next_owe_the_systems_read(
     configure(table=ci_table(fake, stub, systems={"windows": SYSTEMS["windows"]}))
     [owed] = check_row(path).owes
     assert "ci.systems names no job of macos" in owed and "[projects.proj-a.ci]" in owed
+
+
+def logged_row(path: Path) -> steps.Step:
+    state = states.fold(log.read_round(path))
+    return steps.one(state, "check", "B1", name=ROUND, seen=numbers.logged(state))
+
+
+def test_the_log_alone_reads_the_check_done_once_the_systems_read_is_met(
+        made, repo, fake, stub, tmp_path, capsys):  # noqa: F811 -- fixtures
+    path, tree, bare = made()
+    checked("local", repo, tree, tmp_path, bare, stub, capsys)
+
+    [owed] = logged_row(path).owes
+    assert "macos has no read at the tip" in owed and "ci.systems" not in owed
+
+    assert systems_read(fake, tree, proof(repo, tree), jobs=[a_job(MAC)]).met
+    assert logged_row(path).state == steps.DONE
 
 
 # -- refused up front -----------------------------------------------------------------------

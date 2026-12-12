@@ -541,15 +541,15 @@ def _check(state: states.State, about: Asked) -> Step:
 def _checked(state: states.State, stage: str, seen: Seen, name: str) -> Step:
     """The check step of a stage whose check is met at the head: done, unless the stage
     names `systems` and their read at the head is not met (`system_check.owed`), when
-    it owes that read."""
+    it owes that read. Where the settings were not read (`seen.systems` None, as in
+    `numbers.logged`), the log alone decides."""
     planned = stages.find(state, stage)
     if planned is None or not planned.systems or seen.head is None:
         return Step(CHECK, DONE, stage=stage)
     from . import system_check
 
-    now = seen.systems if seen.systems is not None else system_check.Now(None)
     owes = system_check.owed(state, stage, tip=seen.head, systems=planned.systems,
-                             now=now, name=name)
+                             now=seen.systems, name=name)
     if not owes:
         return Step(CHECK, DONE, stage=stage)
     waits = _before_a_run(stage, seen, "check")

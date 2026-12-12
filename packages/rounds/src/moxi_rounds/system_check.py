@@ -544,16 +544,20 @@ def _merge_base_at(state: states.State, stage: str, tip: str) -> str | None:
     return found
 
 
-def owed(state: states.State, stage: str, *, tip: str, systems: Sequence[str], now: Now,
-         name: str = "ROUND", branch: str | None = None) -> tuple[str, ...]:
+def owed(state: states.State, stage: str, *, tip: str, systems: Sequence[str],
+         now: Now | None, name: str = "ROUND",
+         branch: str | None = None) -> tuple[str, ...]:
     """What the stage owes on its target `systems` at `tip`, a line each starting with
     `OWED`; empty when the newest read there covers each, each met, and the repo still
-    declares `ci.systems` for each (`now`)."""
+    declares `ci.systems` for each (`now`). With `now` None the settings were not read:
+    the log alone decides, and no line names the proof ref's push."""
     command = f"moxi rounds check {name} {stage} --systems"
     build = builds.current(state, stage)
     repo = "<key>" if build is None else build.repo
     branch = branch if branch is not None else (None if build is None else build.branch)
-    if now.systems is None or any(system not in now.systems for system in systems):
+    if now is None:
+        now = Now(tuple(systems))
+    elif now.systems is None or any(system not in now.systems for system in systems):
         missing = [system for system in systems
                    if now.systems is None or system not in now.systems]
         return (f"{OWED}{repo}'s ci.systems names no job of {', '.join(missing)}, so "
