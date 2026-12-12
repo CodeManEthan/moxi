@@ -433,6 +433,10 @@ class Clock:
         self.now += seconds
 
 
+#: The brief `look` with the job's fire text below it.
+LOOK = f"look\n\n{children.FIRE_HEADING}\nfix the bug"
+
+
 def job(invocation="inv-9", **over):
     base = dict(invocation=invocation, parent=PARENT_SID, parent_request="p1",
                 harness="claude", cwd="/work", prompt="fix the bug", child=child("sub"),
@@ -459,7 +463,7 @@ def test_the_firing_launches_and_tells_launched(conn):
         return firing.Launched("c9", CHILD_SID)
 
     assert run(turns, job(), launch=launch, ending=lambda row: "x") == 0
-    assert seen == ["look"]
+    assert seen == [LOOK]
     assert turns.calls == [("launched", "inv-9", "c9", CHILD_SID)]
 
 
@@ -553,7 +557,7 @@ def test_a_running_with_parent_child_takes_the_later_brief_as_its_next_turn(
     turns = FakeTurns()
     run(turns, later_job(), launch=lambda j, b: pytest.fail("launched beside it"),
         ending=lambda row: pytest.fail("ended it"))
-    assert turns.calls == [("deliver", "look", "inv-9", "launcher"),
+    assert turns.calls == [("deliver", LOOK, "inv-9", "launcher"),
                            ("launched", "inv-9", "c1", CHILD_SID)]
 
 
@@ -568,9 +572,9 @@ def test_a_with_parent_child_that_reports_to_no_one_takes_each_later_brief_as_a_
         run(turns, later_job(invocation=invocation, hold="none", report={"to": "none"}),
             launch=lambda j, b: pytest.fail("launched beside it"),
             ending=lambda row: pytest.fail("ended it"))
-    assert turns.calls == [("deliver", "look", None, "launcher"),
+    assert turns.calls == [("deliver", LOOK, None, "launcher"),
                            ("launched", "inv-8", "c1", CHILD_SID),
-                           ("deliver", "look", None, "launcher"),
+                           ("deliver", LOOK, None, "launcher"),
                            ("launched", "inv-9", "c1", CHILD_SID)]
 
 
@@ -1295,3 +1299,181 @@ def test_a_headless_child_that_ends_within_its_grace_is_left_to_end(conn, monkey
                             exit_session=lambda *a, **kw: pytest.fail("exited"),
                             grace_s=15.0, clock=clock, sleep=sleep) == "exited"
     assert clock.now == 2 * firing.HELD_STEP_S
+
+
+# -- a child's slot list, its own children and the wait ------------------------------------
+
+class SlotsApi:
+    """slots' `show`, each slot number to what it shows (None: no such slot)."""
+
+    def __init__(self, shown):
+        self.shown, self.asked = shown, []
+
+    def show(self, number):
+        self.asked.append(number)
+        return self.shown.get(number)
+
+
+def shown(*, launchable=False, state="running", hold=None, created="2026-12-01"):
+    return SimpleNamespace(launchable=launchable, state=state, hold=hold, created=created)
+
+
+def test_a_slot_list_takes_its_first_free_slot(conn):
+    named_parent(conn)
+    start = Started()
+    api_ = SlotsApi({18: shown(), 19: shown(state="missing"), 20: shown(launchable=True)})
+    firing.launch_child(job(child=child("sub", rows={"slot": ["17", "18", "19", "20"]})),
+                        "b", turns=FakeTurns(), comms=FakeComms(), start=start,
+                        slots_api=api_)
+    assert start.calls[0][1]["child"].rows["slot"] == "19"
+    assert api_.asked == [17, 18, 19]
+
+
+def test_a_slot_list_with_no_free_slot_fails_naming_them(conn):
+    named_parent(conn)
+    comms = FakeComms()
+    api_ = SlotsApi({18: shown(), 19: shown(state="missing", hold="x"),
+                     20: shown(launchable=True, created=None)})
+    with pytest.raises(firing.LaunchFailed, match="none of slots 18, 19, 20 is free"):
+        firing.launch_child(job(child=child("sub", rows={"slot": ["18", "19", "20"]})),
+                            "b", turns=FakeTurns(), comms=comms, start=Started(),
+                            slots_api=api_)
+    assert comms.calls == []
+
+
+def test_a_slot_list_is_dropped_headless(conn, monkeypatch):
+    from moxi_launcher import catalog
+
+    monkeypatch.setattr(catalog, "CONDITIONS", {**catalog.CONDITIONS,
+                                                "slots-here": lambda harness: "no tmux"})
+    named_parent(conn)
+    start = Started()
+    firing.launch_child(job(child=child("sub", target=["slot", "headless"],
+                                        rows={"slot": ["18"]})),
+                        "b", turns=FakeTurns(), comms=FakeComms(), start=start,
+                        slots_api=SlotsApi({}))
+    assert "slot" not in start.calls[0][1]["child"].rows
+
+
+PART = {"preset": "part", "name": "", "route": "session", "report": {"to": "parent"}}
+
+
+def test_a_childs_own_children_go_on_its_mark(conn):
+    named_parent(conn)
+    start = Started()
+    firing.launch_child(job(child=child("sub", children=[PART])), "b", turns=FakeTurns(),
+                        comms=FakeComms(), start=start)
+    assert list(start.calls[0][1]["child"].children) == [PART]
+
+
+@pytest.mark.parametrize("kids, named", [([PART], True),
+                                         ([{**PART, "report": {"to": "none"}}], False),
+                                         ([], False)])
+def test_a_fresh_child_a_child_of_its_own_reports_to_takes_a_comms_name(
+        conn, monkeypatch, kids, named):
+    monkeypatch.setattr(slots, "links", lambda name: True)
+    named_parent(conn)
+    launched = []
+
+    def fresh_launch(request):
+        launched.append(request)
+        return SimpleNamespace(exit_code=0, request_id=request.request_id,
+                               session_id=CHILD_SID)
+
+    firing.launch_child(job(child=child("sub", start="fresh", children=kids)), "b",
+                        turns=FakeTurns(), comms=FakeComms(), fresh_launch=fresh_launch)
+    [request] = launched
+    tag = request.request_id.replace("-", "")[:8]
+    assert request.typed.get("identity") == (f"builder-fork-{tag}@acme" if named else None)
+    assert list(request.child.children) == kids
+
+
+@pytest.mark.parametrize("kids, named", [([PART], True),
+                                         ([{**PART, "route": "subagent"}], False),
+                                         ([], False)])
+def test_a_child_fork_takes_a_comms_name_only_when_its_own_child_reports_to_it(
+        conn, monkeypatch, kids, named):
+    monkeypatch.setattr(slots, "links", lambda name: True)
+    row = named_parent(conn)
+    mark = api.ChildMark(of=PARENT_SID, name="sub", lifetime="until-report",
+                         children=kids)
+    request = SimpleNamespace(row=row, child=mark, request_id="3f2a1b9c-0000")
+    assert api._fork_name(request) == (("builder-fork-3f2a1b9c@acme", None) if named
+                                       else (None, None))
+
+
+class WaitTurns:
+    """turns as the wait reads it: each invocation's answers, in turn, the last kept."""
+
+    REPORT_ENV = REPORT_ENV
+
+    def __init__(self, answers):
+        self.answers = {k: list(v) for k, v in answers.items()}
+
+    def find(self, *, pid):
+        return self
+
+    def invocation(self, invocation):
+        said = self.answers[invocation]
+        return said.pop(0) if len(said) > 1 else said[0]
+
+
+OPEN, ENDED = {"state": "open", "end": None}, {"state": "ended", "end": "launch-failed"}
+PASSED = {"state": "ended", "end": "passed"}
+@pytest.fixture
+def wait_env():
+    """This session's environment, its launch `p1`."""
+    return {**os.environ, listeners.REQUEST_ENV: "p1"}
+
+
+def test_the_wait_ends_once_every_newest_firing_has_reported_or_ended(conn, wait_env):
+    parent(conn)
+    child_launch(conn, "c1", invocation="inv-2", name="part1")
+    for invocation, name in (("inv-1", "part1"), ("inv-2", "part1"), ("inv-3", "part2")):
+        firing.note_fired("p1", invocation, name, env=wait_env)
+    clock = Clock()
+    turns_ = WaitTurns({"inv-2": [OPEN, OPEN, PASSED], "inv-3": [OPEN, ENDED]})
+    states, done = firing.wait_children(wait_s=60, env=wait_env, turns=turns_,
+                                        clock=clock, sleep=clock.sleep)
+    assert done and states == [("part1", "reported"), ("part2", "ended")]
+    assert 0 < clock.now < 60
+
+
+def test_the_wait_gives_each_childs_state_when_its_bound_passes(conn, wait_env):
+    parent(conn)
+    child_launch(conn, "c1", invocation="inv-1", name="part1")
+    firing.note_fired("p1", "inv-1", "part1", env=wait_env)
+    firing.note_fired("p1", "inv-2", "part2", env=wait_env)
+    firing.note_fired("p1", "inv-3", "part3", env=wait_env)
+    clock = Clock()
+    turns_ = WaitTurns({"inv-1": [OPEN], "inv-2": [OPEN],
+                        "inv-3": [{"state": "in-flight", "end": None}]})
+    states, done = firing.wait_children(wait_s=5, env=wait_env, turns=turns_,
+                                        clock=clock, sleep=clock.sleep)
+    assert not done and clock.now == 5
+    assert states == [("part1", "running"), ("part2", "fired"), ("part3", "reported")]
+
+
+def test_the_wait_in_no_launched_session_is_refused():
+    with pytest.raises(ValueError, match="no launched session"):
+        firing.wait_children(env={}, turns=WaitTurns({}))
+
+
+def test_the_child_verb_waits_and_prints_each_childs_state(monkeypatch, capsys):
+    asked = {}
+
+    def wait(*, wait_s):
+        asked["wait_s"] = wait_s
+        return [("part1", "reported"), ("part2", "running")], False
+
+    monkeypatch.setattr(firing, "wait_children", wait)
+    assert cli.main(["child", "--wait", "--wait-s", "30"]) == 1
+    out = capsys.readouterr().out
+    assert "part1: reported\npart2: running\n" in out and "30 s" in out
+    assert asked == {"wait_s": 30.0}
+
+
+@pytest.mark.parametrize("argv", [["child", "part1", "--wait"], ["child", "--wait-s", "5"],
+                                  ["child"], ["child", "--wait", "--wait-s", "-1"]])
+def test_the_child_verb_refuses_a_wait_it_cannot_run(argv, capsys):
+    assert cli.main(argv) == 2

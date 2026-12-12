@@ -29,7 +29,8 @@ bound is waited on for as long as it runs.
 A queued run's waiter also watches its run while it runs (`wrapup.watch`): at the
 queue's switch-off it asks the run to wrap up once, or lets it finish, as
 `queue.on_switch_off` says; a slot run's waiter exits its session once its first turn has
-ended, unless its job set `--keep-open`.
+ended, through turns or, for a plain harness, from its own record through sessions,
+unless its job set `--keep-open`.
 
 A queued slot run has a waiter too (`moxi launcher wait REQUEST_ID --slot`,
 `tick.follow_slot`), started by the tick beside the slot launch. It is not the harness's

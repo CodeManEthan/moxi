@@ -1293,6 +1293,8 @@ def _print_status(found: Any) -> None:
                 line += f", {row[name]} {name}"
         if row.get("compressed"):
             line += f", {row['compressed']} compressed"
+        if row.get("other_root"):
+            line += f", {row['other_root']} from another root, left as they are"
         print(line)
         if row.get("reason") and row["state"] != "absent":     # absent: never there
             print(f"  {'':<16} {row['reason']}")

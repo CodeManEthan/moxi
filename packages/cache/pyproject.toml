@@ -12,6 +12,8 @@ classifiers = [
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.12",
@@ -71,7 +73,3 @@ only-include = ["CHANGELOG.md", "LICENSE", "README.md", "conftest.py", "src/moxi
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-m 'not browser and not slow and not build and not live'"
-
-[tool.moxi-dev.operating-system-classifier-exception]
-reason = "The package requires Linux."
-pointer = "moxi/cache-every-os"

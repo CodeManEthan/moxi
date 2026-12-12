@@ -100,7 +100,8 @@ def test_renders_cover_exactly_the_tools_with_output_schemas():
 def test_with_nothing_the_counts_and_text_say_so():
     result = answer(found())
 
-    assert result.structured["counts"] == {"questions": 0, "decisions": 0, "jobs": 0}
+    assert result.structured["counts"] == {"questions": 0, "decisions": 0, "jobs": 0,
+                                           "switches": 0}
     assert result.structured["items"] == [] and result.structured["more"] == 0
     assert result.text.splitlines()[1] == "Nothing waits on you."
 
@@ -123,7 +124,8 @@ def test_each_kind_carries_its_fields_and_the_shown_zone_offset():
     assert question_item["asked_at_shown"] == moxi_times.moment(T1)
     assert decision_item["holder"] == A and decision_item["blocks"] is None
     assert job_item["holder"] == A and job_item["asked_by"] is None
-    assert result.structured["counts"] == {"questions": 1, "decisions": 1, "jobs": 1}
+    assert result.structured["counts"] == {"questions": 1, "decisions": 1, "jobs": 1,
+                                           "switches": 0}
 
 
 def test_questions_that_hold_more_stages_come_first_then_each_kind_oldest_first():
@@ -421,3 +423,24 @@ def test_the_real_notes_root_and_round_lookup_give_each_note(
     assert item["from_note"] == "rounds/a-round/design.md"
     assert [one["note"] for one in item["see"]] == [
         "rounds/a-round/versions/design-v1.md", None]
+
+
+def test_the_provider_acts_as_no_identity_only_where_the_host_reads_it(monkeypatch):
+    """Its tools and section are the same whatever the grant, so it says `identity="none"`
+    to a host offering interface 8, and says nothing to an older one."""
+    import importlib
+    from types import SimpleNamespace
+
+    from moxi import modules as moxi_modules
+
+    provider_module = importlib.import_module("moxi_rounds.connector")
+
+    def provider():
+        got = provider_module.build()
+        return got[1] if isinstance(got, tuple) else got
+
+    assert provider().identity == "none"
+    real = moxi_modules.load
+    monkeypatch.setattr(moxi_modules, "load", lambda name, interface=None: (
+        SimpleNamespace(ok=False) if interface == 8 else real(name, interface=interface)))
+    assert provider().identity is None

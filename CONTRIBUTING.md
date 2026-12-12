@@ -144,10 +144,3 @@ A package with marked lists carries `tests/test_keep_sorted.py`, which asserts
 `moxi_dev.keep_sorted.check` of the package finds nothing. The check also refuses a
 heading in that package's README that starts with a number, outside code blocks, and
 names any package that has a marked list and no such test.
-
-### CI on a fork
-
-`.github/workflows/ci.yml` runs every macOS job on the repository's own self-hosted
-runners, labelled `moxi-mac-1`. A fork has none, so on a fork with Actions turned on each
-macOS job (web's on every branch push) waits for one until GitHub gives up on it after 24
-hours, and then fails. The Linux and Windows jobs run on GitHub's runners as usual.

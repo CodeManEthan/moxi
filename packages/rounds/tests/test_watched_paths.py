@@ -5,6 +5,7 @@ line it adds once per agent, that it never refuses and fails open, and its switc
 from __future__ import annotations
 
 import importlib
+import logging
 import os
 import types
 from pathlib import Path
@@ -57,6 +58,15 @@ def write(path, *, agent=None, cwd=None, tool="Write"):
 def patch(text, *, cwd, agent=None):
     call = turns.ToolCall(harness="codex", session_id="s", agent_id=agent,
                           tool="apply_patch", input={"command": text}, cwd=str(cwd))
+    return watching.judge(call)
+
+
+def pi(path, *, tool="write", cwd=None, env=None, agent=None):
+    tool_input = ({"path": str(path), "content": "x"} if tool == "write"
+                  else {"path": str(path), "edits": [{"oldText": "a", "newText": "x"}]})
+    call = turns.ToolCall(harness="pi", session_id="s", agent_id=agent, tool=tool,
+                          input=tool_input, cwd=None if cwd is None else str(cwd),
+                          env=env or {})
     return watching.judge(call)
 
 
@@ -304,6 +314,48 @@ def test_the_config_is_read_again_when_it_changes(root, write_config):
     write_config("")
 
     assert write(root / "packages" / "core" / "src" / "b.py") is None
+
+
+# -- Pi ----------------------------------------------------------------------------------
+
+FRESH = ("rounds: watched path of proj-a: packages/fresh/ - A new package folder. "
+         "Load: layout-review.")
+
+
+def test_pi_write_and_edit_get_the_line_once_per_agent(root):
+    assert line_of(pi(root / "packages" / "fresh" / "a.md")) == FRESH
+    assert pi(root / "packages" / "fresh" / "b.md", tool="edit") is None
+    assert line_of(pi(root / "packages" / "fresh" / "b.md", tool="edit",
+                      agent="second")) == FRESH
+    said = line_of(pi(Path("packages") / "core" / "pyproject.toml", tool="edit", cwd=root))
+    assert said is not None and "packages/core/pyproject.toml" in said
+    assert pi(root / "packages" / "core" / "README.md") is None
+
+
+def test_a_pi_path_is_read_as_pi_reads_it(root):
+    fresh = root / "packages" / "fresh" / "a.md"
+    assert line_of(pi("@" + str(fresh), agent="at")) == FRESH
+    assert line_of(pi(fresh.as_uri(), agent="url")) == FRESH
+    home = str(Path.home())
+    tilde = "~/" + fresh.relative_to(Path.home()).as_posix()
+    assert line_of(pi(tilde, agent="tilde", env={"HOME": home, "USERPROFILE": home})) == FRESH
+
+
+def test_a_pi_path_the_reader_cannot_place_is_in_no_project_and_said_in_a_debug_line(
+        root, caplog):
+    caplog.set_level(logging.DEBUG, logger=watching.__name__)
+
+    assert pi("file:///roots/%zz", cwd=root) is None
+    said = [one for one in caplog.records if one.name == watching.__name__]
+    assert [one.levelno for one in said] == [logging.DEBUG]
+    assert "file:///roots/%zz" in said[0].getMessage()
+
+
+def test_the_guard_covers_pi_write_and_edit():
+    from moxi_rounds import guards
+
+    (guard,) = guards.GUARDS
+    assert guard.calls["pi"] == ("write", "edit")
 
 
 # -- the guard as turns loads it ---------------------------------------------------------

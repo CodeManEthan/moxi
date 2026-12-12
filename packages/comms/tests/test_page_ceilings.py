@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import os
 import random
-import sys
 import time
 
 import pytest
@@ -40,8 +39,6 @@ from test_page_messages import read as read_messages
 from test_page_thread import read as read_thread
 
 pytestmark = [
-    pytest.mark.skipif(not sys.platform.startswith("linux"),
-                       reason="comms runs on Linux only"),
     pytest.mark.slow,
     pytest.mark.timed,
 ]

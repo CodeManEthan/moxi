@@ -41,7 +41,8 @@ from moxi import aio, doctor
 from moxi import exit as codes
 
 from . import calllog, grants, instructions, listen
-from .codes import mint_method
+from .callbacks import Callbacks
+from .codes import mint_key_method, mint_method
 from .control import Control, Method
 from . import origin as origins
 from . import settings as connector_settings
@@ -55,6 +56,10 @@ log = logging.getLogger("moxi.connector")
 MODULE = "connector"
 #: The doctor record a run leaves when it can't listen.
 LISTEN_RECORD = "listen"
+#: Seconds calls in flight get to finish before the stop cuts them.
+DRAIN_S = 5.0
+#: Seconds a cut tool gets to end before its restart answer goes out anyway.
+CUT_WAIT_S = 5.0
 
 
 class Daemon:
@@ -86,6 +91,12 @@ class Daemon:
     async def start(self) -> None:
         await self.control.start()
         await self.host.registry.start(self.env)
+        signin = self.host.signin
+        if hasattr(signin, "identities"):
+            loop = asyncio.get_running_loop()
+            # The grants file is read off the loop: a change hands the read to a thread.
+            signin.on_change = lambda: loop.run_in_executor(None, self.push_identities)
+        await _blocking(self.push_identities)
         found = await _blocking(self.read_origin)
         self.watch = origins.Watch(found)
         app = build_app(found, self.host)
@@ -106,8 +117,21 @@ class Daemon:
             except Exception:  # noqa: BLE001 - one bad read never stops the door
                 log.exception("the origin couldn't be read")
 
+    def push_identities(self) -> None:
+        """Hand the identity of every live grant to the caller providers. Never raises."""
+        identities = getattr(self.host.signin, "identities", None)
+        if identities is None:
+            return
+        try:
+            ids = identities()
+        except Exception:  # noqa: BLE001 - a grants file that can't be read waits a poll
+            log.exception("the grants' identities couldn't be read")
+            return
+        self.host.registry.push_identities(ids)
+
     async def tick(self) -> None:
-        """One read of the origin, and the swap it calls for; then the call log's flush."""
+        """One read of the origin, and the swap it calls for; then the identities handed
+        to the caller providers, and the call log's flush."""
         assert self.watch is not None and self.front is not None
         found = await _blocking(self.read_origin)
         verdict = self.watch.see(found)
@@ -125,6 +149,7 @@ class Daemon:
                 log.info("the connector's origin is now %s", new.url if new else "none")
                 await _blocking(calllog.event, self.host.calllog, "origin-changed",
                                 old=old.url if old else None, new=new.url if new else None)
+        await _blocking(self.push_identities)
         await _blocking(self.host.calllog.flush)
 
     async def stop(self) -> None:
@@ -132,10 +157,10 @@ class Daemon:
             self._poller.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._poller
+        if self.front is not None:
+            await self.front.drain(DRAIN_S, CUT_WAIT_S)
         if self.endpoint is not None:
             await self.endpoint.stop()
-        with contextlib.suppress(Exception):
-            await self.control.stop()
         if self.front is not None:
             await self.front.close()
         try:
@@ -150,6 +175,8 @@ class Daemon:
         await self.host.registry.stop()
         with contextlib.suppress(Exception):
             await _blocking(self.host.calllog.close)
+        with contextlib.suppress(Exception):
+            await self.control.stop()
 
 
 async def _blocking(fn, *args, **kwargs):
@@ -167,8 +194,14 @@ def _read_origin() -> origins.Origin | None:
     return origins.read(connector_settings.load()["public_url"])
 
 
+def _read_resource() -> str | None:
+    found = _read_origin()
+    return found.resource if found is not None else None
+
+
 async def _serve(daemon: Daemon) -> int:
     stopping = asyncio.Event()
+    daemon.control.register("stop", _stop_method(stopping))
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT, getattr(signal, "SIGHUP", None)):
         if sig is None:
@@ -186,6 +219,19 @@ async def _serve(daemon: Daemon) -> int:
     await stopping.wait()
     await daemon.stop()
     return codes.OK
+
+
+def _stop_method(stopping: asyncio.Event) -> Method:
+    """The control method that sends this run through its normal stop path."""
+    async def request(peer, params: object) -> dict[str, bool]:
+        from moxi import ipc
+
+        if params not in (None, {}):
+            raise ipc.RpcError(-32602, "stop takes no parameters")
+        stopping.set()
+        return {"stopping": True}
+
+    return request
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -214,17 +260,19 @@ def main(argv: list[str] | None = None) -> int:
     calls = calllog.CallLog()
     with contextlib.suppress(Exception):
         calls.prune()
-    redirect_uris = tuple(values["redirect_uris"])
+    callbacks = Callbacks.from_settings(values)
     signin = OAuth(grants.Store(days=int(values["refresh_days"])), calls,
-                   redirect_uris=redirect_uris)
+                   callbacks=callbacks)
     host = Host(Registry.from_group(withheld=values["tools.withheld"]), signin=signin,
-                calllog=calls, redirect_uris=redirect_uris, version=_version())
+                calllog=calls, redirect_uris=callbacks.entries, version=_version())
     daemon = Daemon(taken.sock, host, read_origin=_read_origin,
                     switch=connector_settings.enabled,
                     methods={"mint_code": mint_method(signin, host.registry),
+                             "mint_key": mint_key_method(signin, host.registry,
+                                                         _read_resource),
                              "instructions_accept": instructions.accept_method(
                                  host.registry, calls)})
     return aio.run(lambda: _serve(daemon))
 
 
-__all__ = ["Daemon", "LISTEN_RECORD", "main"]
+__all__ = ["CUT_WAIT_S", "DRAIN_S", "Daemon", "LISTEN_RECORD", "main"]

@@ -323,6 +323,9 @@ def test_a_fork_binds_the_grant_to_the_new_id_the_wrapper_names(monkeypatch, lau
     assert named != SID and grant_of(seen) == f"{named}:exit"
 
 
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="Windows: an unnamed resume is refused before anything starts, "
+                           "since no pid there says which session is the launch's")
 def test_an_unnamed_resume_keeps_the_grant_bare(monkeypatch, launched):
     monkeypatch.setenv("MOXI_TURNS_COMMANDS", "exit")
     code, seen = launched("--continue", own=None)
@@ -540,7 +543,11 @@ def test_the_contributor_and_listener_import_light(timed_reading):
         total = 0
         for line in done.stderr.splitlines():
             parts = line.split("|")
-            if len(parts) == 3 and parts[2].strip() in mods:
+            # A cumulative time holds the imports nested under it (their names indented
+            # further), so only the imports at the top of the tree are added up; adding
+            # a nested one too would count its time twice.
+            if (len(parts) == 3 and parts[2].strip() in mods
+                    and not parts[2].startswith("  ")):
                 total += int(parts[1])
         assert total > 0, done.stderr
         totals.append(total)

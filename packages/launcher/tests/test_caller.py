@@ -6,12 +6,13 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import types
 from pathlib import Path
 
 import pytest
 from moxi import proc
 
-from moxi_launcher import api, caller, children, first, presets, store
+from moxi_launcher import api, caller, children, firing, first, presets, store
 
 turns = first.turns_api(quiet=True)
 if turns is None:
@@ -204,6 +205,67 @@ def test_a_refused_or_failed_launch_ends_launch_failed(launched):
     write(RECALL)
     got, _ = launch(launch=launched)
     assert got.end == "launch-failed" and got.exit_code == 1 and got.invocation
+
+
+# -- a slot list ---------------------------------------------------------------------------
+
+class SlotsApi:
+    """slots' `show`, each slot number to what it shows (None: no such slot)."""
+
+    def __init__(self, shown):
+        self.shown, self.asked = shown, []
+
+    def show(self, number):
+        self.asked.append(number)
+        return self.shown.get(number)
+
+
+def slot_shown(*, launchable=False, state="running", hold=None):
+    return types.SimpleNamespace(launchable=launchable, state=state, hold=hold,
+                                 created="2026-12-01")
+
+
+SLOT_RECALL = FORK_RECALL.replace('target = ["headless"]',
+                                  'target = ["slot", "headless"]\nslot = [18, 19]')
+
+
+def slot_launch(monkeypatch, place, slots_api):
+    write(SLOT_RECALL)
+    monkeypatch.setattr(firing, "place", lambda settings, harness: place)
+    with contextlib.closing(store.connect()) as conn:
+        store.insert(conn, request_id="p1", by="someone", harness="claude", target="slot",
+                     cwd="/work", values={}, argv=["claude"], env={},
+                     posture="operator", session_id=PARENT_SID, identity="lead")
+    started = []
+
+    def start(session_id, **kw):
+        started.append(kw)
+        return api.LaunchResult(request_id=kw["request_id"], harness="claude",
+                                target=kw["target"], state="started", exit_code=0,
+                                session_id=CHILD_SID), session_id
+
+    got, _ = launch(parent=PARENT_SID, start=start, slots_api=slots_api)
+    return got, started
+
+
+def test_a_caller_childs_slot_list_takes_its_first_free_slot(monkeypatch):
+    slots_api = SlotsApi({18: slot_shown(), 19: slot_shown(launchable=True)})
+    got, started = slot_launch(monkeypatch, "slot", slots_api)
+    assert got.end is None and started[0]["child"].rows["slot"] == "19"
+    assert slots_api.asked == [18, 19]
+
+
+def test_a_caller_childs_slot_list_with_none_free_ends_launch_failed_naming_them(
+        monkeypatch):
+    got, started = slot_launch(monkeypatch, "slot", SlotsApi({18: slot_shown()}))
+    assert got.end == "launch-failed" and started == []
+    assert "none of slots 18, 19 is free" in (got.reason or "")
+
+
+def test_a_caller_childs_slot_list_is_dropped_headless(monkeypatch):
+    got, started = slot_launch(monkeypatch, None, SlotsApi({}))
+    assert got.end is None and started[0]["target"] == "headless"
+    assert "slot" not in started[0]["child"].rows
 
 
 # -- wait_report ----------------------------------------------------------------------------
