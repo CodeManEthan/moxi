@@ -58,6 +58,7 @@ class AcpHost(Harness):
         self.launch = dict(launch or {})
         self.pid = os.getpid()
         self.agent_pid: int | None = None
+        self.agent_started: float | None = None
         self.session_id: str | None = None
         self.protocol_version: int | None = None
         self.agent_info: dict = {}
@@ -120,6 +121,8 @@ class AcpHost(Harness):
         assert process.stdin is not None and process.stdout is not None
         self._proc = process
         self.agent_pid = process.pid
+        identity = proc.identity(process.pid)
+        self.agent_started = None if identity is None else identity.started
         self._conn = Connection(process.stdout, process.stdin, handler=self._incoming)
         self._write_agent_record()
         initialized = self._call("initialize", self._initialize_params())
@@ -136,6 +139,7 @@ class AcpHost(Harness):
         if self.profile.server_name and self.agent_info.get("name") != self.profile.server_name:
             raise ProtocolError(f"expected {self.profile.server_name}, got "
                                 f"{self.agent_info.get('name') or 'an unnamed agent'}")
+        self._write_agent_record()
         start_context = self.endpoint.ready("startup" if self.resume is None else "resume",
                                             None, announce=False)
         self._start_context = start_context
@@ -195,7 +199,13 @@ class AcpHost(Harness):
         from moxi.files import atomic_write
 
         path = self.endpoint.dir / "agent.json"
-        data = json.dumps({"pid": self.agent_pid}) + "\n"
+        record = {"harness": self.name, "pid": self.agent_pid, "started": self.agent_started}
+        if self.protocol_version is not None:
+            record["protocol_version"] = self.protocol_version
+        version = self.agent_info.get("version")
+        if isinstance(version, str) and version:
+            record["agent_version"] = version
+        data = json.dumps(record, sort_keys=True) + "\n"
         atomic_write(path, data)
 
     def live(self) -> Live:

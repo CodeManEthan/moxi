@@ -29,7 +29,10 @@ def test_start_prompt_outcome_and_close_share_the_turns_endpoint(turns_env, tmp_
         assert endpoint.session()["pid"] == host.pid
         assert endpoint.session()["session_id"] == host.session_id
         assert endpoint.session()["transport"] == "acp"
-        assert (endpoint.dir / "agent.json").read_text().startswith('{"pid": ')
+        agent = json.loads((endpoint.dir / "agent.json").read_text())
+        assert agent["harness"] == "test-acp"
+        assert agent["pid"] == host.agent_pid and isinstance(agent["started"], float)
+        assert agent["protocol_version"] == 1 and agent["agent_version"] == "1.0"
 
         delivery = endpoint.deliver("hello", by="test")
         ended = endpoint.wait(delivery.id, "ended", 5)
