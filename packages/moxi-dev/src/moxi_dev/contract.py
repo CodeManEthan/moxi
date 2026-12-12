@@ -126,6 +126,7 @@ GROUP = "moxi.modules"
 #: are its own.
 CORE_MODULES = frozenset({
     # keep-sorted start
+    "accounts",
     "aio",
     "archives",
     "catalogue",

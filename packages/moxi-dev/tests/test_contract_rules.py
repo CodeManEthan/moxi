@@ -143,6 +143,7 @@ def test_a_private_name_from_an_api_is_refused(repo):
 def test_the_core_modules_another_module_may_import(repo):
     shared = (
         # keep-sorted start
+        "accounts",
         "aio",
         "archives",
         "catalogue",

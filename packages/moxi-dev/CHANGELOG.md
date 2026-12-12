@@ -5,6 +5,8 @@
 - The contract check counts `words` among the core modules another module may import.
 - The core's table of modules another module may import (`CORE_MODULES`) holds
   `owned`.
+- The contract check counts `accounts` among the core modules another module may import,
+  and the names check reads its surface.
 - The contract check counts `source` among the core modules another module may import,
   and the names check reads its surface.
 - `moxi-dev timed schedule` puts the scheduled timed run on the `moxi services` registry,

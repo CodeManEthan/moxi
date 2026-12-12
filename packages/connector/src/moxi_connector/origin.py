@@ -36,8 +36,8 @@ log = logging.getLogger("moxi.connector.origin")
 
 #: Seconds between two reads of O.
 POLL = 30.0
-#: The ports Claude's connector service is known to reach. A port outside this set is
-#: warned about, never refused.
+#: The ports chat apps' connector services are known to reach. A port outside this set
+#: is warned about, never refused.
 REACHED_PORTS = frozenset({443})
 #: The tunnel target the connector declares.
 TARGET = ("connector", "mcp")
@@ -132,14 +132,14 @@ class Origin:
 
 
 def port_warning(port: int, reached: Iterable[int] = REACHED_PORTS) -> str | None:
-    """The text of the port row's `warn` for `port`, or None for a port Claude is known to
-    reach."""
+    """The text of the port row's `warn` for `port`, or None for a port chat apps are known
+    to reach."""
     known = sorted(reached)
     if port in known:
         return None
     ports = ", ".join(str(p) for p in known)
-    return (f"Claude's connector service is known to reach only ports {ports}. Claude may "
-            "say it couldn't reach the server.")
+    return (f"Chat apps' connector services are known to reach only ports {ports}. The app "
+            "may say it couldn't reach the server.")
 
 
 def parse(text: str) -> Origin:
