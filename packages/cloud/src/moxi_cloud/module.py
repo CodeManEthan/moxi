@@ -7,18 +7,21 @@ cloud start` gets the project's data ready and starts a session (a link, or `cla
 loadout, read through loadout's interface 1, and takes memory and projects as optional
 links. With turns it offers the trigger gate, the guard `cloud.triggers`, which judges a
 cloud task before it starts against rounds' commissioned builds (rounds optional) under
-two switches of its own, both off by default.
+two switches of its own, both off by default, and keeps a ledger of the triggers each
+RemoteTrigger result shows, which `moxi cloud triggers check` joins with the gate's
+admissions and tells, once each, through comms (optional).
 """
 
 INTERFACES = frozenset({1, 2})
 API = "moxi_cloud.api"
-#: The verb `moxi cloud`: script, start and setup.
+#: The verb `moxi cloud`: script, start, setup and triggers check.
 CLI = "moxi_cloud.cli:main"
 SUMMARY = ("Set up a Claude Code cloud session with your chosen Moxi modules and the "
            "project's data")
 OPTIONAL = {
-    "comms": "the gate's records of admitted builds and refusals are for a check that tells "
-             "the stage's lead and you through comms' teller.",
+    "comms": "moxi cloud triggers check tells what it finds through comms' teller: each "
+             "admitted build to its round's lead, the rest to triggers_check.tell; without "
+             "comms it prints them.",
     "memory": "start has memory export the project's past sessions, and setup hands the "
               "attached export to memory in the session.",
     "notes": "a project's notes in its cloud sessions: start gives its export, picks "
@@ -32,10 +35,12 @@ OPTIONAL = {
                "set in the session.",
     "turns": "the trigger gate, the guard cloud.triggers, runs before RemoteTrigger and "
              "shell calls while triggers_guard.round or triggers_guard.setup is on; the "
-             "notes watcher's session-start hook, a ready listener, where a session "
-             "reads turns' plugins.",
+             "notes watcher's ready listener runs where a session reads turns' plugins, "
+             "and the trigger ledger's after-tool row reads each RemoteTrigger result.",
 }
 GATED = {}
+#: The send-only name moxi cloud triggers check tells under, through comms' teller.
+RESERVED_NAMES = ["cloud"]
 #: CLAUDE_CODE_REMOTE is Claude Code's own, set to true in a cloud session's VM.
 INTERNAL_ENV = {}
 #: The module keys: the session's modules and extras, where it installs Moxi from, the

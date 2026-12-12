@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- services' own `alerts` timer is a module row, `services/alerts`: `list`, `show`, the
+  page and the alerts pass read it, `enable` and `disable` set `alerts.enabled`, and the
+  pass counts its silence. A crashed pass is still told once, as `alerts pass`, and not
+  again as the row's last run. `add` refuses the name `alerts` (exit 3) before storing
+  anything. A row stored under it by an older add is hidden from every verb and read but
+  `remove`, which removes it and leaves the timer's unit and switch alone; the doctor
+  warns of it with that fix.
+
 - An act's and a read's wait for the core lock (an act's 30 s, the page's and a
   row read's `ROWS_WAIT_S`) lasts its whole time before it says the lock stayed held.
   On Windows a timed lock wait ends on the system's clock tick and could give up as

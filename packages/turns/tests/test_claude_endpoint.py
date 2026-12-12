@@ -5,6 +5,7 @@ API. The tie's window and its three ends, holding, the context asks, `/clear` an
 
 from __future__ import annotations
 
+import json
 import os
 import queue
 import subprocess
@@ -1477,6 +1478,101 @@ def test_compact_runs_through_the_gate_and_settles_at_its_session_start(claude,
     runner.post(leg.PATH_CONTEXT, {"event": "ready", "source": "compact",
                                    "session_id": "s-1"})
     assert out.get(timeout=3) == turns.Ran(None)
+
+
+def _record(session_id):
+    from moxi_turns import commandlog
+
+    path = commandlog.store_dir() / commandlog.file_name(session_id)
+    return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_the_command_record_has_a_taken_and_a_settled_line_per_command(claude, monkeypatch):
+    monkeypatch.setenv("MOXI_TURNS_COMMANDS", "clear")
+    ep, runner = claude()
+    s = turns.find(session_id="s-1")
+    out: queue.Queue = queue.Queue()
+    threading.Thread(target=_command, args=(s, "clear", out), daemon=True).start()
+    line = runner.next_line()
+    taken = _record("s-1")
+    assert [(x["line"], x["request"], x["command"]) for x in taken] == [
+        ("taken", line["request"], "clear")]
+    _gate_pass(runner, line)
+    runner.post(leg.PATH_CONTEXT, {"event": "ready", "source": "clear",
+                                   "session_id": "s-2"})
+    assert out.get(timeout=3) == turns.Ran("s-2")
+    got = _record("s-1")
+    assert [x["line"] for x in got] == ["taken", "settled"]
+    assert got[1]["result"] == {"kind": "ran", "new_session_id": "s-2", "shells": None}
+
+
+def test_a_command_the_runner_never_runs_leaves_only_its_taken_line(claude, monkeypatch):
+    monkeypatch.setenv("MOXI_TURNS_COMMANDS", "compact")
+    ep, runner = claude()
+    s = turns.find(session_id="s-1")
+    out: queue.Queue = queue.Queue()
+    threading.Thread(target=_command, args=(s, "compact", out), daemon=True).start()
+    line = runner.next_line()
+    _gate_pass(runner, line)
+    assert not _settles(out)
+    got = _record("s-1")
+    assert [(x["line"], x["request"]) for x in got] == [("taken", line["request"])]
+
+
+def test_a_command_refused_at_the_gate_settles_refused_in_the_record(claude, monkeypatch):
+    monkeypatch.setenv("MOXI_TURNS_COMMANDS", "clear")
+    ep, runner = claude()
+    s = turns.find(session_id="s-1")
+    out: queue.Queue = queue.Queue()
+    threading.Thread(target=_command, args=(s, "clear", out), daemon=True).start()
+    line = runner.next_line()
+    runner.post(leg.PATH_GATE_COMMAND, {"request": line["request"], "agents": 0,
+                                        "draft": True})
+    assert out.get(timeout=3) == turns.Refused("draft")
+    got = _record("s-1")
+    assert [x["line"] for x in got] == ["taken", "settled"]
+    assert got[1]["result"] == {"kind": "refused", "reason": "draft"}
+
+
+def test_a_command_open_when_the_endpoint_ends_settles_failed_in_the_record(claude,
+                                                                         monkeypatch):
+    monkeypatch.setenv("MOXI_TURNS_COMMANDS", "compact")
+    ep, runner = claude()
+    s = turns.find(session_id="s-1")
+    out: queue.Queue = queue.Queue()
+    threading.Thread(target=_command, args=(s, "compact", out), daemon=True).start()
+    line = runner.next_line()
+    _gate_pass(runner, line)
+    ep.stop("SIGTERM: Claude Code ended the endpoint")
+    assert out.get(timeout=3) == turns.Failed("SIGTERM: Claude Code ended the endpoint")
+    got = _record("s-1")
+    assert [(x["line"], x["request"]) for x in got] == [("taken", line["request"]),
+                                                       ("settled", line["request"])]
+    assert got[1]["result"] == {"kind": "failed",
+                                "reason": "SIGTERM: Claude Code ended the endpoint"}
+
+
+def test_a_command_that_expires_before_its_hand_off_has_a_settled_line_alone(claude,
+                                                                            monkeypatch):
+    monkeypatch.setenv("MOXI_TURNS_COMMANDS", "compact")
+    ep, runner = claude()
+    ep.pending_ttl_s = 0.3
+    s = turns.find(session_id="s-1")
+    held = threading.Event()
+    ep._worker.put(lambda: held.wait(5))        # hold the worker before the hand-off
+    out: queue.Queue = queue.Queue()
+    threading.Thread(target=_command, args=(s, "compact", out), daemon=True).start()
+    try:
+        result = out.get(timeout=4)
+    finally:
+        held.set()
+    assert isinstance(result, turns.Failed)
+    assert result.reason.startswith(endpoint_mod.EXPIRED)
+    got = _record("s-1")
+    assert [(x["line"], x["taken"], x["command"]) for x in got] == [
+        ("settled", False, "compact")]
+    assert got[0]["session"] == "s-1" and got[0]["result"] == {"kind": "failed",
+                                                               "reason": result.reason}
 
 
 def _settles(out, timeout=0.3):

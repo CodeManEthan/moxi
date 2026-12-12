@@ -134,9 +134,48 @@ commands:
   (`ui[gateway]`). `--costs` also measures each module's daemons. `--fix` ends each
   Moxi memory scope whose waiter is gone. `moxi doctor --clear <module> <key>` removes a
   record a program left for the doctor.
+  In an environment installed from a source tree that holds a source record (below), the
+  doctor's `install source` row on module `moxi`, right after its setup versions row,
+  compares the install with its branch: `ok` when it is level ("level with main at
+  7b8491c9d (updated 2026-12-09 03:09)"); a warning when it is behind ("behind main by 12
+  commits that change its packages, the oldest 3h old", the record's update line as the
+  fix), was built from uncommitted changes, can't be read in its repo by git, or is
+  being updated right now; and a failure when the record can't be read or an update
+  started and didn't finish within 10 minutes, since the environment may then hold mixed
+  code. Being behind is a warning, not a failure: a branch moves minutes before its
+  installs are updated.
 - `moxi help [<command>|<module>]` prints the command list, or one command's or module's
   help.
-- `moxi version` prints the versions of `moxi` and the modules it sees.
+- `moxi version` prints the versions of `moxi` and the modules it sees, and, with a
+  source record, one line per source tree: `source main 7b8491c9d (level)` or `source
+  main 7b8491c9d (behind by 12)`.
+
+An environment installed from a source tree (a checkout of this repository, installed with
+uv) can record which tree and commit it came from. Run with the environment's own Python
+after each update, `python -m moxi.source write --root ~/src/moxi` writes
+`moxi-source.json` in the environment's root: each tree's path, the repo it follows (its
+origin when that is a local path, else the tree itself), the branch it follows there, its
+commit, whether it held uncommitted changes under the installed paths, and those paths
+(by default the tree's uv workspace members, `pyproject.toml` and `uv.lock`).
+`--repo PATH`, `--branch NAME` and `--paths P ...` give those for the `--root` before
+them, so one write records an environment built from several trees, each with its own:
+
+```
+python -m moxi.source write \
+    --root ~/src/moxi --branch main --paths packages/moxi pyproject.toml uv.lock \
+    --root ~/src/addons --branch main --paths addon
+```
+
+With one `--root` they may also come before it. A root is the top of its checkout and
+its paths are relative to it, so a part installed from a subfolder is recorded as its
+checkout's top with the subfolder as a path; only commits that touch a source's paths
+count as its being behind. The record keeps the old record's file mode, or the umask's
+for a new one. `--update TEXT` gives the one line the doctor names as the fix (by default "update this
+environment from <root>"); `--state updating` before an update and `--state failed` after
+one that stopped keep the last finished record's sources. `moxi.source.carries(repo,
+commit)` answers whether the install holds a commit, and `moxi.source.behind()` how many
+commits on each source's branch since its commit change its paths, each by asking git in
+the source repo.
 
 A module that keeps an act for the person at the keyboard asks `moxi.terminal.agent()`,
 which names the harness whose session started the run (a row's name in the harness table

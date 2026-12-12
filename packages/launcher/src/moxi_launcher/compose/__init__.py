@@ -38,8 +38,8 @@ from moxi import modules as moxi_modules
 from moxi import paths
 from moxi.paths import Layout
 
-from .. import (catalog, codex_trust, first, folder_trust, handoffs, presets, settings,
-                skills, slots)
+from .. import (catalog, codex_trust, first, folder_trust, handoffs, identity, presets,
+                settings, skills, slots)
 from . import claude, codex, common, plain
 from .common import (Additions, Composition, Context, NoBrief, NotYet, PromptFile,
                      SettingsFile, TooLong, TurnsAdditions, Unreadable, child_env, first_turn,
@@ -257,9 +257,12 @@ def launch_additions(*, cwd: str, env: Mapping[str, str], session_id: str | None
 
 def build(request, resolved, *, env: Mapping[str, str] | None = None,
           child_env: Mapping[str, str] | None = None,
-          modules: frozenset[str] | None = None, create: bool = False) -> Composition:
+          modules: frozenset[str] | None = None, create: bool = False,
+          fork_of_name: str | None = None) -> Composition:
     """Compose the launch `request` asks for, from its `resolved` values
-    (`presets.resolve`'s `Resolved`).
+    (`presets.resolve`'s `Resolved`). `fork_of_name` is the comms name the session a
+    fresh fork forks ran as (`identity.shown`'s form), read from that session's
+    launch row; a replay fork reads it from its own row.
 
     `request` gives `request_id`, `session_id` and `actor`, each read as None when it is
     missing (an id is then minted, the actor read from the environment). A scratch launch
@@ -307,8 +310,17 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
                   preset_kind=getattr(resolved, "preset_kind", None),
                   preset_name=getattr(resolved, "preset_name", None),
                   env=env, child_env=child_env, modules=modules,
-                  create=create, replay=replay if replay is not None else _stamped(request))
+                  create=create, replay=_with_fork_name(
+                      replay if replay is not None else _stamped(request), fork_of_name))
     return compose(values, ctx)
+
+
+def _with_fork_name(fields: dict[str, object] | None, name: str | None
+                    ) -> dict[str, object] | None:
+    """`fields` with `fork_of_name` set to `name` when they make a fork that names none."""
+    if fields is None or not fields.get("fork_of") or not name or fields.get("fork_of_name"):
+        return fields
+    return {**fields, "fork_of_name": name}
 
 
 def _replay(request) -> dict[str, object] | None:
@@ -326,6 +338,10 @@ def _replay(request) -> dict[str, object] | None:
     return {"posture": getattr(request, "posture", None),
             "resume": bool(getattr(request, "resume_of", None)),
             "fork_of": getattr(request, "fork_of", None) or None,
+            "fork_of_name": (identity.shown(request.row.identity,
+                                            request.row.scope or None)
+                             if getattr(request, "fork_of", None) and request.row.identity
+                             else None),
             "relaunched": relaunched, "extra_stamps": stamped,
             "stable_prefix": request.row.values.get("stable_prefix") is True}
 

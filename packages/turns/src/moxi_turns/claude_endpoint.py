@@ -140,6 +140,13 @@ Monitors after the command has taken effect, and both settle only at its `comman
 which carries the stop's report: a `clear`'s SessionStart records the new id and marks the
 moment of effect, and settles nothing.
 
+The command record: the endpoint writes a `taken` line for each command it takes, before
+its line goes to the runner, and a `settled` line with the result when the command
+settles, however it settles (`moxi_turns.commandlog`, `commands/<session id>.jsonl` under
+turns' state directory). A command with a `taken` line and no `settled` line never
+settled; one that settled before its hand-off (it expired in the core's queue) has a
+`settled` line alone, marked `"taken": false`. A record that can't be written costs one log line, never the command.
+
 The record path: the file Claude Code writes the session's records to, which the stale
 judgment (`claude_stale`) reads beside and after-tool rows get. Each `ready` names it (the
 hook input's `transcript_path`). A runner loaded again in a running session (a plugin
@@ -174,6 +181,7 @@ from moxi import paths
 
 from . import claude_leg as leg
 from . import claude_stale
+from . import commandlog
 from . import listeners as turns_listeners
 from .guards import ToolCall
 from .guards import seen as guards_seen
@@ -249,7 +257,8 @@ class ClaudeHarness(Harness):
 
     def __init__(self, out: BinaryIO, *, pid: int | None = None, cwd: str | None = None,
                  on_end=None, guards: GuardRunner | None = None,
-                 seen_path: str | os.PathLike | None = None, watched: bool = True):
+                 seen_path: str | os.PathLike | None = None, watched: bool = True,
+                 command_log: commandlog.CommandLog | None = None):
         self.pid = os.getppid() if pid is None else pid
         self.cwd = os.getcwd() if cwd is None else cwd
         #: The guard runner; made at `attach` with the endpoint's environment when None.
@@ -260,6 +269,9 @@ class ClaudeHarness(Harness):
         #: Where each table handed over is recorded; set at `attach` from the endpoint's
         #: environment when None.
         self.seen_path = None if seen_path is None else Path(seen_path)
+        #: The command record's writer; made at `attach` from the endpoint's environment
+        #: when None.
+        self.command_log = command_log
         #: The file Claude writes the session's records to, once the runner names it or
         #: the lookup by session id finds it (the record path, in the module's doc).
         self.record_path: str | None = None
@@ -306,6 +318,8 @@ class ClaudeHarness(Harness):
             self.seen_path = guards_seen.record_path(endpoint.env)
         if self.guards.seen_path is None:
             self.guards.seen_path = self.seen_path
+        if self.command_log is None:
+            self.command_log = commandlog.CommandLog(commandlog.store_dir(endpoint.env))
 
     def serve(self, path: str) -> None:
         """Listen on `mod.sock` at `path`."""
@@ -536,10 +550,16 @@ class ClaudeHarness(Harness):
     def command(self, request: CommandRequest) -> None:
         with self._lock:
             self._commands[request.id] = request
+        if self.command_log is not None:
+            self.command_log.taken(request, self.endpoint.ledger.session_id)
         if not self._lines.write({"op": leg.LINE_COMMAND, "request": request.id,
                                   "name": request.name,
                                   "stop_shells": request.stop_shells}):
             raise OSError("the runner's line is closed")
+
+    def on_command_settled(self, request: CommandRequest, result) -> None:
+        if self.command_log is not None:
+            self.command_log.settled(request, result, self.endpoint.ledger.session_id)
 
     # -- the window ---------------------------------------------------------------------
 
