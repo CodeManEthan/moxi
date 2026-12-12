@@ -262,6 +262,26 @@ example `moxi config set turns guards.removal true`:
   Codex's column is written but not yet live, so a tool list on Codex is refused at
   launch.
 
+- **Parent refusals**, part of the tool-list guard: a launch may stamp
+  `MOXI_TURNS_REFUSE` with the calls it reserves for its children
+  (`moxi_turns.refuse_stamp`), as the launcher does for a child preset's `parent_refuse`.
+  Each entry is `command:<words>`, which refuses a shell call when any command in it,
+  chained, piped or nested as turns' shell reader splits it, starts with those words (a
+  command name may be a path or end in `.exe`; turns unwraps `uv run`, `uvx`, `python
+  -m` and `xargs`, and skips option words between the named words), or
+  `tool:<name>`, which refuses a harness tool of exactly that name. The refusal reads
+  ``<entry> is refused while child <name> is on: ask it with `moxi launcher child <name>
+  "<what>"` ``. The refusals are checked first, with or without a tool list, on the
+  session's main loop and its agents alike; every fork agent turns starts is a child and
+  keeps the calls its parent reserves for it, whether or not the fork has its own tool
+  list. `eval` and arbitrary command wrappers are only matched when the shell reader can
+  see the wrapped command, so refusal against those is best-effort. A refusal stamp that
+  does not read refuses every call. The stamp is a session stamp, so a launch scrubs it
+  from what it inherits and a child launched from the parent never carries it. Parent
+  refusals run on Claude Code and Pi only, the harnesses with a live `tool_map` column;
+  Codex and the plain harnesses (Grok Build, Muse Code, Antigravity, OpenCode) are not
+  judged, and the launcher refuses `parent_refuse` on them `not-yet`.
+
 - **The run-limit guard** (`turns.run-limit`, no switch): on only in a Claude Code or Pi
   session whose launch stamped `MOXI_TURNS_RUN_LIMIT`, such as a child preset with
   `run_limit_s` or `run_limit_calls`. Seconds run from the turn's start; a call counts

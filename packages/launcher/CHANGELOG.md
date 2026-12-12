@@ -6,6 +6,14 @@
   `queue.context_handoffs` only for a context end whose run made no known commit. A run
   that committed records `spent: false` on its `context_handoff` and continues. Every
   other job spends on each context end, and a record with no `spent` key still counts.
+- A child preset takes `parent_refuse`, a list of `command:<words>` and `tool:<name>`
+  entries (default `[]`). The launch that turns the child on stamps the list on the
+  parent session through turns' tool-list guard, which refuses those calls there and
+  names `moxi launcher child NAME` instead; the child's own launch never carries the
+  stamp. An entry outside the form is refused `child-key`, and the key needs turns
+  (`child-needs`). A parent harness turns' tool-list guard does not judge (every plain
+  harness, a launch without turns, and Codex) is refused `not-yet`, so the key is never
+  stamped where nothing enforces it.
 - A queued Antigravity slot run held at agy's file-access card is told to its notify
   name and the chains behind it once per showing, and `queue list` marks it held. The
   waiter presses nothing and ends nothing.

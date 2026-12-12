@@ -10,6 +10,16 @@
   steers under: a steer the child has not seen refuses the stop once, quoted; a stop let
   through marks the turn ending on every harness; steers from other sessions are refused
   once the turn has run past its run limit's seconds.
+- The tool-list guard takes parent refusals: a launch stamps `MOXI_TURNS_REFUSE`
+  (`refuse_stamp`, entries `command:<words>` and `tool:<name>`, checked by
+  `refuse_entry_problem`) with the calls it reserves for its children, and the guard
+  refuses a matching call of that session, its agents included, naming the child and the
+  `moxi launcher child` command that asks it. Command names compare by basename without
+  `.exe`; known command launchers and intervening option words are normalized. Every
+  fork agent turns starts is exempt from its parent's refusals, whether or not it has a
+  tool list. A refusal stamp that does not read refuses every call. The variable is a
+  session stamp, so a launch's scrub drops it. A Claude Code fork's start note now reads
+  only the tool list's own stamp.
 - Claude's endpoint keeps a record of the session commands it takes, in the new
   `commands` store (`commands/<session id>.jsonl` under turns' state directory): a
   `taken` line when it takes a `clear`, `exit` or `compact`, and a `settled` line with
