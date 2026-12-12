@@ -241,3 +241,129 @@ def test_an_unreadable_state_store_raises_searchs_exception():
     path.write_bytes(b"not a database" * 100)
     with pytest.raises(index.StateUnreadable):
         weigh.count("swift", glue=frozenset())
+
+
+def test_weigh_names_parts_new_units_and_the_closest_sessions():
+    make_index([
+        ("claude", "one", "p", 100.0, "clip producer stalled"),
+        ("codex", "two", "p", 200.0, "clip producer again"),
+        ("claude", "three", "p", 50.0, "unrelated"),
+    ])
+    found = weigh.weigh("clip producer, flimflam")
+    assert [(part.text, part.sessions, part.last_at) for part in found.parts] == [
+        ("clip producer", 2, 200.0)]
+    assert [(unit.text, unit.sessions) for unit in found.new] == [("flimflam", 0)]
+    assert found.common == 0 and found.common_at_least == weigh.WORD_COMMON
+    assert not found.partial and found.uncounted == 0 and found.notes == ()
+    assert found.weighed_tokens == 3
+    assert [(item.session_id, item.around, item.read_command) for item in found.closest] == [
+        ("two", 200.0,
+         "moxi sessions read two --harness codex --around 1970-01-01T00:03:20Z"),
+        ("one", 100.0, "moxi sessions read one --around 1970-01-01T00:01:40Z"),
+    ]
+
+
+def weighing(**fields):
+    values = {"parts": (), "new": (), "common": 0, "common_at_least": weigh.WORD_COMMON,
+              "uncounted": 0, "partial": False, "closest": (), "weighed_tokens": 3,
+              "elapsed_ms": 1, "notes": ()}
+    values.update(fields)
+    return weigh.Weighing(**values)
+
+
+def test_the_note_has_the_heading_and_each_line_only_when_it_has_something():
+    from moxi_memory.clock import day
+    from moxi_memory.listener import REMINDER
+
+    long_text = "x" * 60
+    text = weigh.note(weighing(
+        parts=(weigh.Part(text="clip producer", sessions=12, last_at=1000.0),
+               weigh.Part(text=long_text, sessions=3, last_at=None)),
+        new=(weigh.NewUnit(text="160GB", sessions=0), weigh.NewUnit(text="300GB", sessions=0),
+             weigh.NewUnit(text="flimflam", sessions=1)),
+        common=5, uncounted=3, partial=True,
+        closest=(weigh.Closest(session_id="a", harness="claude", around=1.0,
+                               read_command="moxi sessions read a"),
+                 weigh.Closest(session_id="b", harness="codex", around=2.0,
+                               read_command="moxi sessions read b --harness codex"))))
+    assert text.splitlines() == [
+        f"{REMINDER} {weigh.HEADING}",
+        f'  "clip producer" 12, last {day(1000.0)}; "{"x" * 39}…" 3',
+        '  new: in no past session: "160GB", "300GB"; in one: "flimflam"',
+        "  common: 5 other parts came up in 50 or more sessions each; not counted in time: 3",
+        "  closest past sessions: moxi sessions read a; "
+        "moxi sessions read b --harness codex",
+    ]
+    assert "important" not in text and "decided" not in text
+
+
+def test_only_common_parts_give_the_heading_and_the_common_line():
+    from moxi_memory.listener import REMINDER
+
+    assert weigh.note(weighing(common=1)).splitlines() == [
+        f"{REMINDER} {weigh.HEADING}",
+        "  common: 1 part came up in 50 or more sessions"]
+    assert weigh.note(weighing(common=2)).splitlines()[1] == (
+        "  common: 2 parts came up in 50 or more sessions each")
+
+
+def test_an_incomplete_index_calls_nothing_new():
+    text = weigh.note(weighing(new=(weigh.NewUnit(text="heron", sessions=0),),
+                               notes=("index still filling: 1 of 3 sources read",)))
+    assert "heron" not in text and "new:" not in text
+    assert text.splitlines()[1] == "  index incomplete, so no part is called new"
+
+
+def test_nothing_to_weigh_gives_no_note_and_opens_no_index():
+    found = weigh.weigh("the and, of it 42")
+    assert found.parts == () and found.new == () and found.common == 0
+    assert weigh.note(found) is None
+
+
+def test_a_weighing_with_no_time_left_is_partial_and_never_raises_late():
+    make_index([("claude", "one", "p", 1.0, "heron egret")])
+    found = weigh.weigh("heron egret", timeout_s=0)
+    assert found.partial and found.uncounted == 3
+    assert found.parts == () and found.new == ()
+    assert weigh.note(found).splitlines()[1] == "  not counted in time: 3"
+
+
+def test_running_out_mid_count_keeps_what_was_counted(monkeypatch):
+    make_index([("claude", "one", "p", 1.0, "heron"),
+                ("claude", "two", "p", 2.0, "heron"),
+                ("claude", "two", "p", 3.0, "egret egret")])
+    real_count = weigh._session_count
+    calls = []
+
+    def count(conn, candidate, filters, session_id):
+        calls.append(candidate.text)
+        if len(calls) > 1:
+            raise state.Late("deadline")
+        return real_count(conn, candidate, filters, session_id)
+
+    monkeypatch.setattr(weigh, "_session_count", count)
+    found = weigh.weigh("egret, heron", timeout_s=30)
+    assert calls == ["egret", "heron"]
+    assert found.partial and found.uncounted == 1
+    assert [(unit.text, unit.sessions) for unit in found.new] == [("egret", 1)]
+
+
+def test_an_index_lock_held_past_the_deadline_is_a_partial_weighing():
+    import fcntl
+    import os
+
+    make_index([("claude", "one", "p", 1.0, "heron")])
+    fd = os.open(index.lock_path(index.current()), os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        found = weigh.weigh("heron", timeout_s=0.05)
+    finally:
+        os.close(fd)
+    assert found.partial and found.uncounted == 1
+
+
+def test_the_api_exports_weigh_and_note():
+    from moxi_memory import api
+
+    assert api.weigh is weigh.weigh and api.note is weigh.note
+    assert api.Weighing is weigh.Weighing

@@ -1,4 +1,11 @@
-"""Pick prompt parts and count the past sessions that hold them.
+"""Weigh a prompt against past sessions: `weigh(text)` and `note(weighing)`.
+
+`weigh` returns a `Weighing`: the parts of the prompt that came up in 2 or more past
+sessions (`parts`, at most 5), the units that came up in none or one (`new`, at most 4),
+how many parts came up in so many sessions that a count says nothing (`common`), the
+two past sessions closest to the prompt (`closest`), and what left the counting short:
+candidates not counted in time (`uncounted`, `partial`) and the lines search adds while
+the index is incomplete (`notes`). `note` turns it into the short text a session reads.
 
 The prompt is cut with the index tokenizer's Unicode rule. Short punctuation joins keep
 technical names and paths in one unit; other punctuation ends a clause. English function
@@ -139,6 +146,58 @@ class Counted:
     filling: search.Filling | None
     rebuilding: float | None
     unread: tuple[str, ...]
+
+
+@dataclass(frozen=True, kw_only=True)
+class Part:
+    """A part with history: its text as the prompt wrote it, how many past sessions hold
+    it, and the newest time among their scanned matching rows (seconds since the epoch;
+    None when no row had one)."""
+
+    text: str
+    sessions: int
+    last_at: float | None
+
+
+@dataclass(frozen=True, kw_only=True)
+class NewUnit:
+    """A unit held by no past session (`sessions` 0) or by one (1)."""
+
+    text: str
+    sessions: int
+
+
+@dataclass(frozen=True, kw_only=True)
+class Closest:
+    """A past session worth opening: its id and harness, `around` the newest time of its
+    rows holding a scoring part (seconds since the epoch; None when none had one), and
+    the `moxi sessions read` command that opens it there."""
+
+    session_id: str
+    harness: str
+    around: float | None
+    read_command: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class Weighing:
+    """What `weigh` found. `parts` and `new` are in prompt order. `common` counts the
+    parts at `common_at_least` sessions or more (a phrase's own cap is higher, so every
+    common part came up in at least that many). `uncounted` is how many candidates
+    weren't counted for lack of time, and `partial` says whether any was. `notes` holds
+    one line for each state that leaves the index incomplete. `weighed_tokens` is how
+    many of the prompt's tokens were weighed."""
+
+    parts: tuple[Part, ...]
+    new: tuple[NewUnit, ...]
+    common: int
+    common_at_least: int
+    uncounted: int
+    partial: bool
+    closest: tuple[Closest, ...]
+    weighed_tokens: int
+    elapsed_ms: int
+    notes: tuple[str, ...]
 
 
 class _Clock:
@@ -501,25 +560,137 @@ def _count_all(conn, clock: _Clock, all_candidates: tuple[Candidate, ...], filte
         finished.add(candidate.key)
 
 
+def weigh(text: str, *, project: str | None = None, session_id: str | None = None,
+          scratch: bool = False, forks: bool = False, subagents: bool = False,
+          timeout_s: float | None = None, env: Mapping[str, str] | None = None) -> Weighing:
+    """Weigh `text` against the past sessions search would search.
+
+    `project` counts only that project label's sessions; `session_id`'s rows never
+    count. `scratch`, `forks` and `subagents` count those sessions or rows too, as they
+    do on `search`. With `timeout_s`, running out stops the counting and returns what
+    was counted, `partial` true: `weigh` never raises `Late`. A missing or unreadable
+    index or state store raises search's exceptions.
+    """
+    from .cli import incomplete, read_line
+
+    counted = count(text, glue=load_glue(), project=project, session_id=session_id,
+                    scratch=scratch, forks=forks, subagents=subagents,
+                    timeout_s=timeout_s, env=env)
+    parts = tuple(Part(text=item.candidate.text, sessions=len(item.count.sessions),
+                       last_at=_newest(item.count.sessions))
+                  for item in counted.parts)
+    new = tuple(NewUnit(text=item.candidate.text, sessions=item.sessions)
+                for item in counted.new)
+    closest = []
+    for item in counted.closest:
+        matched = item.session
+        around = matched.at or None
+        closest.append(Closest(
+            session_id=matched.session_id, harness=matched.harness, around=around,
+            read_command=read_line(_Seen(matched.harness, matched.session_id, around))))
+    return Weighing(parts=parts, new=new, common=counted.common,
+                    common_at_least=WORD_COMMON, uncounted=counted.uncounted,
+                    partial=counted.partial, closest=tuple(closest),
+                    weighed_tokens=counted.tokens, elapsed_ms=counted.elapsed_ms,
+                    notes=tuple(incomplete(counted)))
+
+
+@dataclass(frozen=True)
+class _Seen:
+    """What `cli.read_line` reads of a hit."""
+
+    harness: str
+    session_id: str
+    time: float | None
+
+
+def _newest(sessions: tuple[SessionMatch, ...]) -> float | None:
+    return max((matched.at for matched in sessions), default=0.0) or None
+
+
+#: What the note says before its lines, after the reminder's sentence.
+HEADING = ("Parts of this prompt they mention (sessions, last time; a count, not a "
+           "decision):")
+#: The most characters of a part's text the note shows.
+TEXT_CHARS = 40
+
+
+def note(weighing: Weighing) -> str | None:
+    """The note for `weighing`: a heading opening with the reminder's sentence, then a
+    line each for the parts with history, the new units, the common and uncounted parts,
+    and the closest sessions, each only when it has something. None when there was
+    nothing to weigh."""
+    from .clock import day
+    from .listener import REMINDER
+
+    if not (weighing.parts or weighing.new or weighing.common or weighing.uncounted):
+        return None
+    lines = [f"{REMINDER} {HEADING}"]
+    if weighing.parts:
+        lines.append("  " + "; ".join(
+            f"{_quote(part.text)} {part.sessions}"
+            + ("" if part.last_at is None else f", last {day(part.last_at)}")
+            for part in weighing.parts))
+    complete = not weighing.notes
+    if complete and weighing.new:
+        groups = []
+        for sessions, words in ((0, "in no past session"), (1, "in one")):
+            shown = [_quote(unit.text) for unit in weighing.new if unit.sessions == sessions]
+            if shown:
+                groups.append(f"{words}: {', '.join(shown)}")
+        lines.append("  new: " + "; ".join(groups))
+    rest = []
+    if weighing.common:
+        other = " other" if weighing.parts else ""
+        noun = "part" if weighing.common == 1 else "parts"
+        each = "" if weighing.common == 1 else " each"
+        rest.append(f"common: {weighing.common}{other} {noun} came up in "
+                    f"{weighing.common_at_least} or more sessions{each}")
+    if weighing.uncounted:
+        rest.append(f"not counted in time: {weighing.uncounted}")
+    if not complete:
+        rest.append("index incomplete, so no part is called new")
+    if rest:
+        lines.append("  " + "; ".join(rest))
+    if weighing.closest:
+        lines.append("  closest past sessions: "
+                     + "; ".join(item.read_command for item in weighing.closest))
+    return "\n".join(lines)
+
+
+def _quote(text: str) -> str:
+    if len(text) > TEXT_CHARS:
+        text = text[:TEXT_CHARS - 1] + "…"
+    return f'"{text}"'
+
+
 __all__ = [
     # keep-sorted start
     "CLOSEST_SHOWN",
     "Candidate",
+    "Closest",
     "Counted",
+    "HEADING",
     "JOIN",
     "MAX_TOKENS",
     "NEW_SHOWN",
+    "NewUnit",
     "PARTS_SHOWN",
     "PHRASE_COMMON",
+    "Part",
     "ROW_PROBE",
+    "TEXT_CHARS",
     "Token",
     "Unit",
     "WORD_COMMON",
+    "Weighing",
     "candidates",
     "count",
     "cut",
     "is_glue",
     "load_glue",
+    "note",
     "units",
+    "weigh",
     # keep-sorted end
 ]
