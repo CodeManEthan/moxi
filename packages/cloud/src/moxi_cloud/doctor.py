@@ -30,8 +30,8 @@
   checks that is off: the loadout check while `loadout_repo` is empty, the environment
   check while `environment` is empty or a name rather than an `env_` id.
 - trigger ledger: `off`, needing turns, without turns; `warn` when cloud's after-tool row
-  is not registered with turns (no `moxi.turns.listeners` entry named cloud), so no
-  `RemoteTrigger` result reaches the ledger; otherwise `ok`, with how many triggers the
+  is not registered with turns (no `moxi.turns.listeners` entry named cloud), or its
+  newest ledger line is unread; otherwise `ok`, with how many triggers the
   ledger holds and when a full list last fed it.
 - trigger ledger drops: `warn` when the ledger holds a line for a `RemoteTrigger` result
   turns dropped for passing the 4 MiB a message carries, with how many and the last one's
@@ -357,6 +357,12 @@ def trigger_ledger_row() -> Row:
     held = len(found.triggers)
     fed = (f"a full RemoteTrigger list last fed it {times.near(found.last_list)}"
            if found.last_list else "no full RemoteTrigger list has fed it yet")
+    if found.latest_unread is not None:
+        return Row(MODULE, name, "warn", "the trigger ledger's newest RemoteTrigger line "
+                   f"is unread: {found.latest_unread}; the ledger holds {held} "
+                   f"trigger{'s' if held != 1 else ''}, and {fed}",
+                   "run RemoteTrigger list again; if its input and result still do not "
+                   "reach the row, moxi install turns")
     return Row(MODULE, name, "ok", "cloud's after-tool row reads each RemoteTrigger "
                f"result; the ledger holds {held} trigger{'s' if held != 1 else ''}, and "
                f"{fed}")

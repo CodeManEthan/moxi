@@ -390,6 +390,19 @@ def test_the_ledger_row_says_what_fed_it(monkeypatch):
     assert "holds 1 trigger, and a full RemoteTrigger list last fed it" in row.detail
 
 
+def test_the_ledger_row_warns_while_its_latest_result_is_unread(monkeypatch):
+    from moxi_cloud import ledger
+
+    monkeypatch.setattr(modules, "extensions",
+                        lambda group: [types.SimpleNamespace(name="cloud")])
+    ledger.on_tool(types.SimpleNamespace(tool="RemoteTrigger", session_id="s", env={}))
+    row = doctor.trigger_ledger_row()
+    assert row.state == "warn" and "newest RemoteTrigger line is unread" in row.detail
+    assert "didn't reach the row" in row.detail
+    ledger.record("list", {"status": 200, "json": '{"data": []}'})
+    assert doctor.trigger_ledger_row().state == "ok"
+
+
 def test_the_drops_row_warns_once_a_result_was_dropped():
     from moxi_cloud import ledger
 

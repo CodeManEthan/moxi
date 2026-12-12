@@ -201,8 +201,9 @@ its id, name, when and how it was made, its environment, its repos, the lines of
 brief that say what it is, and the same hash of the brief the gate's admissions hold. It
 keeps no brief text. A `list` also writes a line saying a full list was read. A result
 that doesn't read writes one line saying why; so does a result turns dropped for passing
-the 4 MiB it carries in a message, which the doctor counts. The row reads nothing else,
-rounds included, and a fault in it never stops the call.
+the 4 MiB it carries in a message. The doctor warns while the newest ledger line is
+unread and counts the dropped ones. The row reads nothing else, rounds included, and a
+fault in it never stops the call.
 
 `moxi cloud triggers check` joins the ledger with `admitted.jsonl` by brief hash and finds:
 
@@ -245,6 +246,6 @@ on), the notes line, each `memory_repo`'s export folder, what `start --cli` need
 gate (an error when a switch is on and turns is missing, or the round half is on and
 rounds is missing or too old), the setup half's checks (a warning for each one left
 off by an empty `loadout_repo` or an `environment` that is not an `env_` id), the trigger
-ledger's row (a warning when it isn't registered with turns, else how many triggers the
-ledger holds and when a full list last fed it), and the results turns dropped before they
-reached the ledger (a warning naming how many).
+ledger's row (a warning when it isn't registered with turns or its newest line is
+unread, else how many triggers the ledger holds and when a full list last fed it), and
+the results turns dropped before they reached the ledger (a warning naming how many).

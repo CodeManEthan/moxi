@@ -34,7 +34,8 @@ The first version.
   since the last check and a ledger not fed within `triggers_check.fresh_s`, to
   `triggers_check.tell`, and each admitted build to its round's lead, through comms'
   teller under the new reserved name `cloud`; without comms it prints. `moxi doctor
-  cloud` shows the row's registration and the results turns dropped.
+  cloud` shows the row's registration, warns while its newest ledger line is unread, and
+  shows the results turns dropped.
 - The trigger gate judges Pi's `bash` and `powershell` calls by their `command`, a
   `codemode` script's nested calls included: `powershell` read as PowerShell, `bash` as a
   POSIX shell. Pi's row is declared to turns only while turns' guard table lists Pi, so the

@@ -216,12 +216,14 @@ def _text(value: object) -> str | None:
 @dataclass(frozen=True)
 class Ledger:
     """The ledger folded: each trigger's last line by its id, when a full list was last
-    read (None for never), and the pairs turns dropped, with the last one's time."""
+    read (None for never), the pairs turns dropped, with the last one's time, and why
+    the newest recorded result was unread (None when the newest result read)."""
 
     triggers: dict[str, dict] = field(default_factory=dict)
     last_list: str | None = None
     dropped: int = 0
     last_dropped: str | None = None
+    latest_unread: str | None = None
 
 
 def path(env: Mapping[str, str] | None = None):
@@ -236,18 +238,23 @@ def read(env: Mapping[str, str] | None = None) -> Ledger:
     from moxi import files
 
     found: dict[str, dict] = {}
-    last_list = last_dropped = None
+    last_list = last_dropped = latest_unread = None
     dropped = 0
     for line in files.read_records(path(env)):
         kind = line.get("kind")
         if kind == TRIGGER and isinstance(line.get("id"), str):
             found[line["id"]] = line
+            latest_unread = None
         elif kind == LIST and isinstance(line.get("at"), str):
             last_list = line["at"]
-        elif kind == UNREAD and line.get("dropped") is True:
-            dropped += 1
-            last_dropped = line.get("at") if isinstance(line.get("at"), str) else None
-    return Ledger(found, last_list, dropped, last_dropped)
+            latest_unread = None
+        elif kind == UNREAD:
+            why = line.get("why")
+            latest_unread = why if isinstance(why, str) else "the result was unreadable"
+            if line.get("dropped") is True:
+                dropped += 1
+                last_dropped = line.get("at") if isinstance(line.get("at"), str) else None
+    return Ledger(found, last_list, dropped, last_dropped, latest_unread)
 
 
 def _write(lines: list[dict], env: Mapping[str, str] | None) -> list[dict]:
