@@ -418,13 +418,13 @@ def test_a_claim_that_finds_the_file_changed_writes_nothing_and_goes_once_allowe
     real = address.update
     calls = []
 
-    def racing(fn, env=None):
+    def racing(fn, name=None, env=None):
         if not calls:
             calls.append(1)
             real(lambda old: (lambda d: (ring.claim(d, identity=ME, session=A, ids=[],
                                                     now=T0, by="ring_chat"), d)[1])(
-                ring.view(old)), env)
-        return real(fn, env)
+                ring.view(old)), name, env)
+        return real(fn, name, env)
 
     ring.address_mod.update = racing
     try:
@@ -552,6 +552,71 @@ def test_ring_chat_shares_the_gap_and_the_backoff_and_opens_with_comms(monkeypat
     later = ring.ring_chat(by="memory", what="again", clock=lambda: T0 + 100, run=runner)
     assert later.state == "too-soon" and later.wait_s == pytest.approx(400)
     assert doc()["messages"] == {} and len(runner.calls) == 1
+
+
+def test_ring_chat_rings_a_listed_name_from_its_own_file(monkeypatch):
+    from conftest import write_config
+
+    monkeypatch.setattr(ring, "resolve", lambda s: CLAUDE)
+    monkeypatch.setattr(ring, "redaction", lambda: (redactor, None))
+    write_config(None, '[connector]\nidentities = ["claude-call"]\n')
+    record()
+    address.record_session("claude-call", B, clock=lambda: T0 - 3600)
+    runner = Runner({"ok": True})
+    got = ring.ring_chat(by="memory", what="x", identity="claude-call",
+                         clock=lambda: T0, run=runner)
+    assert got.state == "rung" and runner.calls[0][1] == B
+    assert ring.view(address.read("claude-call"))["seq"] == 1
+    assert ring.view(address.read())["seq"] == 0
+    # The gap is per name: the default name still rings at the same time.
+    got = ring.ring_chat(by="memory", what="x", clock=lambda: T0, run=runner)
+    assert got.state == "rung"
+
+
+def test_ring_chat_for_an_unlisted_name_is_off_and_creates_no_file(monkeypatch):
+    monkeypatch.setattr(ring, "resolve", lambda s: CLAUDE)
+    record()
+    got = ring.ring_chat(by="memory", what="x", identity="claude-call",
+                         clock=lambda: T0, run=Runner())
+    assert got.state == "off"
+    assert got.why == "claude-call isn't a name comms' connector acts for"
+    assert not address.address_path("claude-call").exists()
+    assert not address.address_path("claude-call").parent.exists()
+
+
+def test_write_done_and_close_open_take_a_name():
+    record()
+    address.record_session("claude-call", B, clock=lambda: T0 - 3600)
+    address.update(lambda old: {**old, "messages": {
+        "7": {"state": ring.REFUSED, "tries": 1, "seq": None}}}, "claude-call")
+    ring.write_done(["7"], name="claude-call")
+    assert ring.view(address.read("claude-call"))["messages"]["7"]["state"] == "done"
+    assert ring.view(address.read())["messages"] == {}
+    # An open attempt past its age in the second name's file closes there alone.
+    address.update(lambda old: (lambda d: (ring.claim(
+        d, identity="claude-call", session=B, ids=["7"], now=T0 - 3600), d)[1])(
+            ring.view(old)), "claude-call")
+    ring.close_open(name="claude-call", clock=lambda: T0)
+    closed = ring.view(address.read("claude-call"))
+    assert closed["attempt"] is None and closed["messages"]["7"]["state"] == "done"
+    assert ring.view(address.read())["attempt"] is None
+
+
+def test_a_second_names_ringer_keeps_its_gap_apart():
+    other_tools = SimpleNamespace(link=FakeLink(), waiting=0,
+                                  _opening=asyncio.Lock(), consumed=OrderedDict())
+    runner = Runner({"ok": True})
+    other = Ringer(other_tools, identity="claude-call", clock=Clock(),
+                   run=runner, redaction=lambda: (redactor, None),
+                   resolver=lambda s: CLAUDE)
+    address.record_session("claude-call", B, clock=lambda: T0 - 3600)
+    record()
+    other_tools.link.push(msg(1))
+    assert asyncio.run(other.once()) == 0
+    assert runner.calls[0][1] == B
+    assert ring.view(address.read("claude-call"))["seq"] == 1
+    assert ring.view(address.read())["seq"] == 0
+    assert other.status_rows()[0][0] == "ring: claude-call"
 
 
 def test_ring_chat_from_a_second_process_is_too_soon_while_an_attempt_is_open(monkeypatch):
@@ -755,11 +820,11 @@ def failing_write(monkeypatch, nth):
     would."""
     real, calls = address.update, []
 
-    def update(fn, env=None):
+    def update(fn, name=None, env=None):
         calls.append(fn)
         if len(calls) == nth:
             raise OSError("no space left on device")
-        return real(fn, env)
+        return real(fn, name, env)
     monkeypatch.setattr(address, "update", update)
 
 
@@ -819,9 +884,9 @@ def after_claim(monkeypatch, then):
     a hook between the claim and the thread's check."""
     real, calls = address.update, []
 
-    def update(fn, env=None):
+    def update(fn, name=None, env=None):
         calls.append(fn)
-        got = real(fn, env)
+        got = real(fn, name, env)
         if len(calls) == 1:
             then()
         return got

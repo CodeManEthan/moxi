@@ -26,8 +26,10 @@ either. When no load works, importing this package raises `ImportError` with the
   3. `NOTE` is the line
   `startup` shows above its sections, given under interface 3 while `[connector]
   ring_chat` is on. `status()` adds the address row and the ring's.
-* While `ring_chat` is on, `start` closes a ring attempt left open past its age and
-  starts the ringer (`ringer.Ringer`) on the connector's loop; `stop` stops it first.
+* While `ring_chat` is on, `start` closes a ring attempt left open past its age in
+  each listed name's address file and starts the ringer (`ringer.Ringer`) on the
+  connector's loop; `stop` stops it first. `status()` gives an address row per
+  listed name.
 * `gate` is comms' mint gate (`gate`).
 """
 
@@ -116,7 +118,8 @@ class Comms:
             record=self.record, env=dict(env))
         await asyncio.to_thread(link.start)
         if cfg.connector.ring_chat and takes_sessions(self.api):
-            await asyncio.to_thread(ring_mod.close_open, self.env)
+            for name in cfg.connector.names:
+                await asyncio.to_thread(ring_mod.close_open, self.env, name=name)
             self.tools.ringer = Ringer(
                 self.tools, identity=cfg.connector.identity,
                 carries_text=cfg.connector.ring_text, claude=cfg.connector.claude,
@@ -141,7 +144,8 @@ class Comms:
                 rows.append(("mail section", "warn",
                              f"off, startup shows no mail: secrets can't be checked ({why})"))
         if takes_sessions(self.api) and self.config is not None:
-            rows.extend(address_mod.status_rows(self.config.identity, self.env))
+            for name in self.config.names:
+                rows.extend(address_mod.status_rows(name, self.env))
             ringer = self.tools.ringer if self.tools is not None else None
             if not self.config.ring_chat:
                 rows.append(("ring", "ok", "ringing is off ([connector] ring_chat = "

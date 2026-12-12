@@ -225,6 +225,46 @@ def test_a_renamed_key_is_refused_naming_the_new_one(text, old, new):
     assert caught.value.fix == f"renamed: set {new} instead"
 
 
+def test_connector_identities_default_to_none_and_names_is_identity_alone():
+    cfg = config.load().connector
+    assert cfg.identities == () and cfg.names == (cfg.identity,) == ("claude-app",)
+
+
+def test_connector_identities_list_more_names_in_order():
+    write_config(None, '[connector]\nidentity = "claude-app"\n'
+                       'identities = ["claude-call", "claude-two"]\n')
+    cfg = config.load().connector
+    assert cfg.identities == ("claude-call", "claude-two")
+    assert cfg.names == ("claude-app", "claude-call", "claude-two")
+    assert config.check_text('[connector]\nidentities = ["claude-call"]\n') is None
+
+
+@pytest.mark.parametrize("text, key", [
+    ('[connector]\nidentities = ["Claude-Call"]\n', "connector.identities"),
+    ('[connector]\nidentities = ["bad name"]\n', "connector.identities"),
+    ('[connector]\nidentities = ["a@b"]\n', "connector.identities"),
+    ('[connector]\nidentities = [3]\n', "connector.identities"),
+    ('[connector]\nidentities = ["operator"]\n', "connector.identities"),
+    ('[connector]\nidentities = ["agent-3"]\n', "connector.identities"),
+    ('[connector]\nidentities = ["claude-app"]\n', "connector.identities"),
+    ('[connector]\nidentities = ["claude-call", "claude-call"]\n',
+     "connector.identities"),
+    ('[connector]\nidentities = ["n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8"]\n',
+     "connector.identities"),
+    ('[connector]\nidentity = "My.App"\nidentities = ["claude-call"]\n',
+     "connector.identity"),
+    ('[provision]\noperator = "claude-call"\n[connector]\n'
+     'identities = ["claude-call"]\n', "connector.identities"),
+])
+def test_a_bad_connector_identities_entry_is_refused_naming_the_key(text, key):
+    write_config(None, text)
+    with pytest.raises(config.ConfigError) as caught:
+        config.load()
+    assert caught.value.key == key and caught.value.fix
+    with pytest.raises(config.ConfigError):
+        config.check_text(text)
+
+
 def test_the_retired_provision_slots_key_says_to_remove_it():
     write_config(None, "[provision]\nslots = 2\n")
     with pytest.raises(config.ConfigError) as caught:

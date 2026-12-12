@@ -14,10 +14,13 @@ from types import SimpleNamespace
 import pytest
 from moxi import modules
 
+from conftest import write_config
+
 from moxi_comms import connector
 from moxi_comms import chat_address as address
 
 ME = "claude-app"
+OTHER = "claude-call"
 T0 = 1_800_000_000.0
 A = "session_" + "a1" * 12
 A_CSE = "cse_" + "a1" * 12
@@ -124,6 +127,28 @@ def test_two_writers_under_the_lock_leave_one_whole_file():
     assert doc["seq"] == 2 * rounds
     assert (doc["by_one"], doc["by_two"]) == (rounds, rounds)
     assert doc["session"] in (A, B) and doc["identity"] == ME
+
+
+def test_a_second_names_file_is_kept_apart_under_chat_addresses():
+    write_config(None, '[connector]\nidentities = ["claude-call"]\n')
+    record(A, T0)
+    record(B, T0, identity=OTHER)
+    assert address.address_path(ME).name == "chat-address.json"
+    other_path = address.address_path(OTHER)
+    assert other_path.parent.name == "chat-addresses"
+    assert other_path.name == "claude-call.json"
+    assert address.read(ME)["session"] == A and address.read(OTHER)["session"] == B
+    assert address.read()["session"] == A
+    # A stale mark and a ring-state write on one name touch no other name's file.
+    address.update(lambda old: {**old, "stale": {"at": address.stamp(T0 + 5),
+                                                  "reason": "Session not found"}},
+                   OTHER)
+    assert address.read(OTHER)["stale"] is not None
+    assert address.read(ME)["stale"] is None
+    [mine] = address.status_rows(ME)
+    [other] = address.status_rows(OTHER)
+    assert mine[0] == "chat address" and other[0] == "chat address: claude-call"
+    assert other[1] == "warn"
 
 
 # --------------------------------------------------------------------------- the status row

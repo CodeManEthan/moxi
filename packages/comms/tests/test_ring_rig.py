@@ -430,6 +430,45 @@ def test_ring_chat_from_a_second_process_shares_the_open_attempt_and_the_gap(tmp
                                                               "tries": 0, "seq": 1}}
 
 
+def test_two_names_ring_state_is_kept_apart_over_the_attempt_steps():
+    """Claim, outcome, abort, the aged close and `write_done` each write the name's own
+    file, over the real address store the rig uses."""
+    write_config(None, '[connector]\nidentities = ["claude-call"]\n')
+    now = time.time()
+    address.record_session(ME, A, clock=lambda: now - 3600)
+    address.record_session("claude-call", B, clock=lambda: now - 3600)
+
+    def doc(name):
+        return ring.view(address.read(name))
+
+    # A claim and its refused outcome land in the second name's file alone.
+    got = ring.attempt(identity="claude-call", session=B, text="x", ids=["7"],
+                       claude=CLAUDE, now=now, run=Runner({"ok": False,
+                                                           "error": "gone"}),
+                       env=dict(os.environ))
+    assert got.cls == ring.REFUSED_CLASS
+    assert doc("claude-call")["messages"]["7"]["state"] == ring.REFUSED
+    assert doc(ME)["messages"] == {} and doc(ME)["seq"] == 0
+
+    # An abort puts that name's ids back; the default name's file is untouched.
+    before = {"7": dict(doc("claude-call")["messages"]["7"])}
+    changed = doc("claude-call")
+    seq = ring.claim(changed, identity="claude-call", session=B, ids=["7"], now=now)
+    assert ring.abort(changed, seq, before)
+    address.update(lambda old: changed, "claude-call")
+    assert doc("claude-call")["messages"]["7"] == before["7"]
+
+    # The aged close and `write_done` for the second name write its file alone.
+    address.update(lambda old: (lambda d: (ring.claim(
+        d, identity="claude-call", session=B, ids=["7"], now=now - 3600), d)[1])(
+            ring.view(old)), "claude-call")
+    ring.close_open(name="claude-call", clock=lambda: now)
+    assert doc("claude-call")["messages"]["7"]["state"] == "done"
+    ring.write_done(["8"], name="claude-call")
+    assert doc("claude-call")["messages"]["8"]["state"] == "done"
+    assert doc(ME)["messages"] == {}
+
+
 def test_ring_chat_with_ringing_off_is_off(tmp_path):
     write_config(None, "[connector]\nring_chat = false\n")
     address.record_session(ME, A)

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- comms' `[connector]` gains `identities`, more names the connector acts for beside
+  `identity`, and each listed name keeps its own chat address and ring state: the
+  default name's in `chat-address.json`, every other name's in
+  `chat-addresses/<name>.json` in comms' state folder, declared as the
+  `chat-addresses` store. `api.ring_chat` rings a listed name's chat from its own
+  file and answers `off` for a name the connector doesn't act for. With `identities`
+  empty nothing changes.
+
 - A claim holder's file is removed once: the first close that asks for removal does
   it, a close that comes while it runs waits for it to finish and removes nothing,
   and a later close removes nothing. Two closes of one holder no longer race to

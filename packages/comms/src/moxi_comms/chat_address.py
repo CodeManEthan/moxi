@@ -1,7 +1,11 @@
 """The chat's address: the Claude Code session id a chat in the Claude apps gave the
-connector's `startup` tool, kept as where comms' connector identity's chat can be reached.
+connector's `startup` tool, kept as where a comms connector name's chat can be reached.
 
-One file, `chat-address.json` in comms' state folder (`paths.state_dir()`), holds it:
+Each name the connector acts for has its own file in comms' state folder
+(`paths.state_dir()`): the default name's (`[connector] identity`) is
+`chat-address.json`; every other name's is `chat-addresses/<name>.json`, with its lock
+beside it. Every read and write here takes the name and opens that name's file. A file
+holds:
 
 * `identity`, the connector identity the address belongs to;
 * `session`, the id as startup was given it, in its `session_` or `cse_` form;
@@ -12,8 +16,8 @@ One file, `chat-address.json` in comms' state folder (`paths.state_dir()`), hold
   `next_ring_at` and `last_at`.
 
 Every change is one write: the file is read, changed and replaced whole under its lock
-file, `chat-address.json.lock` (`moxi.files.update`), so two processes never interleave
-one. Nothing holds the lock for longer than that read and write.
+file, the file's name plus `.lock` (`moxi.files.update`), so two processes never
+interleave one. Nothing holds the lock for longer than that read and write.
 
 `record_session` is what startup's hand-off calls (`on_chat_session`). It writes only the
 address fields; the ring state stays as it was, an open attempt included. The newest call
@@ -41,8 +45,10 @@ from .paths import state_dir
 
 log = logging.getLogger("comms.chat_address")
 
-#: The address file's name in comms' state folder.
+#: The default name's address file in comms' state folder.
 FILE = "chat-address.json"
+#: The folder, in comms' state folder, that holds every other name's address file.
+ADDRESSES_DIR = "chat-addresses"
 #: The address fields startup writes; every other field is the ring's.
 ADDRESS_FIELDS = ("identity", "session", "at", "changed_at", "stale")
 #: The ring state a new file starts with.
@@ -55,9 +61,26 @@ SESSION_ID = re.compile(r"(?<![0-9A-Za-z])(session|cse)_[0-9A-Za-z]{8,}", re.IGN
 TAIL_MIN_CHARS = 8
 
 
-def address_path(env=None) -> Path:
-    """`STATE/comms/chat-address.json`."""
-    return state_dir(env) / FILE
+def default_name(env=None) -> str:
+    """The default connector name, `[connector] identity`, read from the config `env`
+    names; the schema's default when the config can't be read."""
+    try:
+        from . import config as config_mod
+
+        return config_mod.load(env).connector.identity
+    except Exception:  # noqa: BLE001 - a bad config: the default name's file is still read
+        return "claude-app"
+
+
+def address_path(name=None, env=None) -> Path:
+    """The address file of `name`: the default name's `STATE/comms/chat-address.json`,
+    or any other name's `STATE/comms/chat-addresses/<name>.json`. No name, or the
+    default name, gives the first. A mapping given as `name` is read as `env`."""
+    if isinstance(name, dict):
+        name, env = None, name
+    if name is None or name == default_name(env):
+        return state_dir(env) / FILE
+    return state_dir(env) / ADDRESSES_DIR / f"{name}.json"
 
 
 def stamp(t: float) -> str:
@@ -103,11 +126,12 @@ def parse(data: bytes | None) -> dict | None:
     return doc if isinstance(doc, dict) else None
 
 
-def read(env=None) -> dict | None:
-    """The file's fields, or None when it is missing or unreadable. Takes no lock: every
-    write replaces the file whole, so a read sees one whole version."""
+def read(name=None, env=None) -> dict | None:
+    """`name`'s file's fields, or None when it is missing or unreadable. Takes no lock:
+    every write replaces the file whole, so a read sees one whole version. No name
+    reads the default name's file; a mapping given as `name` is read as `env`."""
     try:
-        return parse(address_path(env).read_bytes())
+        return parse(address_path(name, env).read_bytes())
     except OSError:
         return None
 
@@ -120,14 +144,15 @@ class _Unchanged(Exception):
     """`fn` of `update` returned None: leave the file as it is."""
 
 
-def update(fn: Callable[[dict | None], dict | None], env=None) -> dict | None:
-    """Change the file in one write under its lock: `fn` gets the fields (None when the
-    file is missing or unreadable) and returns the new ones. Returns what was written.
-    When `fn` returns None, nothing is written and None is returned: `fn` read the file
-    under its lock and changed nothing."""
+def update(fn: Callable[[dict | None], dict | None], name=None, env=None) -> dict | None:
+    """Change `name`'s file in one write under its lock: `fn` gets the fields (None when
+    the file is missing or unreadable) and returns the new ones. Returns what was
+    written. When `fn` returns None, nothing is written and None is returned: `fn` read
+    the file under its lock and changed nothing. No name changes the default name's
+    file; a mapping given as `name` is read as `env`."""
     from moxi import files
 
-    path = address_path(env)
+    path = address_path(name, env)
     path.parent.mkdir(parents=True, exist_ok=True)
     written: dict = {}
 
@@ -166,17 +191,21 @@ def with_session(old: dict | None, identity: str, session: str, now: float) -> d
 
 def record_session(identity: str, session: str, *, env=None,
                    clock: Callable[[], float] = time.time) -> None:
-    """Keep `session` as `identity`'s chat address: one write under the file's lock."""
-    update(lambda old: with_session(old, identity, session, clock()), env)
+    """Keep `session` as `identity`'s chat address: one write under that name's file's
+    lock."""
+    update(lambda old: with_session(old, identity, session, clock()), identity, env)
     log.info("chat address: recorded for %s", identity)
 
 
 def status_rows(identity: str, env=None) -> list[tuple[str, str, str]]:
-    """The address row, `chat address`: whether one is recorded for `identity`, when,
-    when it last changed, and whether it is stale. Never the id."""
-    doc = read(env)
+    """The address row for `identity`: whether one is recorded for it, when, when it
+    last changed, and whether it is stale. Never the id. The default name's row is
+    `chat address`, as before; every other name's row carries its name."""
+    label = "chat address" if identity == default_name(env) \
+        else f"chat address: {identity}"
+    doc = read(identity, env)
     if doc is None or doc.get("identity") != identity or not doc.get("session"):
-        return [("chat address", "ok",
+        return [(label, "ok",
                  f"none recorded for {identity}: no chat has given startup its session "
                  "id, so nothing rings it")]
     text = f"recorded {doc.get('at')}, last changed {doc.get('changed_at')}"
@@ -185,12 +214,13 @@ def status_rows(identity: str, env=None) -> list[tuple[str, str, str]]:
         reason = (hide_session(stale.get("reason"), doc.get("session"))
                   if isinstance(stale, dict) else None)
         since = stale.get("at") if isinstance(stale, dict) else None
-        return [("chat address", "warn",
+        return [(label, "warn",
                  f"{text}; stale since {since}" + (f": {reason}" if reason else "")
                  + "; the chat's next startup with its session id records it again")]
-    return [("chat address", "ok", text)]
+    return [(label, "ok", text)]
 
 
-__all__ = ["ADDRESS_FIELDS", "FILE", "RING_DEFAULTS", "SESSION_ID", "TAIL_MIN_CHARS",
-           "address_path", "form", "hide_session", "parse", "read", "record_session",
-           "same_session", "stamp", "status_rows", "update", "with_session"]
+__all__ = ["ADDRESS_FIELDS", "ADDRESSES_DIR", "FILE", "RING_DEFAULTS", "SESSION_ID",
+           "TAIL_MIN_CHARS", "address_path", "default_name", "form", "hide_session",
+           "parse", "read", "record_session", "same_session", "stamp", "status_rows",
+           "update", "with_session"]

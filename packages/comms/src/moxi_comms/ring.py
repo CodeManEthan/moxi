@@ -1,5 +1,5 @@
-"""The ring: comms starts a turn in the connector identity's chat, at the address startup
-recorded (`chat_address`), when a verified agent's mail reaches the identity's binding. A ring
+"""The ring: comms starts a turn in a connector name's chat, at the address startup
+recorded for that name (`chat_address`), when a verified agent's mail reaches the name's binding. A ring
 is one `claude -p --cloud <session>` run that posts comms' framed text into that session.
 
 **Which mail rings.** Mail the link was handed whose author is `verified` and whose tier
@@ -7,8 +7,8 @@ is neither `operator` nor `send-only` (`verified_agent`), whatever harness the a
 on. The operator's mail, a module's post under a reserved name and every unverified post
 wait for `check_messages`, as before.
 
-**The delivery state** lives in the address file beside the address (`chat_address`), and
-every change of it is one write under the file's lock:
+**The delivery state** lives in that name's address file beside the address (`chat_address`),
+and every change of it is one write under that file's lock:
 
 * `messages`, id to `{state, tries, seq}`: `open` (carried by the open attempt),
   `refused` (carried by `tries` refused attempts, fewer than `RING_TRIES`) or `done`
@@ -335,13 +335,18 @@ def mark_done(doc: dict, ids: Iterable[str]) -> None:
     bound(doc)
 
 
-def write_done(ids: Iterable[str], env=None) -> None:
-    """`mark_done` in one write under the lock. A failure is logged."""
+def write_done(ids: Iterable[str], env=None, name: str | None = None,
+               identity: str | None = None) -> None:
+    """`mark_done` in one write under the lock, in `name`'s file (the default name's
+    when none is given; `identity` names the same). A failure is logged. A string given
+    as `env` is read as the name."""
+    if isinstance(env, str) and name is None and identity is None:
+        name, env = env, None
     ids = [str(i) for i in ids]
     if not ids:
         return
     try:
-        address_mod.update(lambda old: _done(old, ids), env)
+        address_mod.update(lambda old: _done(old, ids), name or identity, env)
     except OSError as exc:
         log.warning("couldn't write %d shown message(s) as done: %s", len(ids), exc)
 
@@ -617,7 +622,7 @@ def attempt(*, identity: str, session: str, text: str, ids: list[str], claude: s
         got.seq = claim(doc, identity=identity, session=session, ids=ids, now=now, by=by)
         return doc
 
-    address_mod.update(claim_fn, env)
+    address_mod.update(claim_fn, identity, env)
     if got.changed:
         if settle:
             settle(ABORT)
@@ -636,7 +641,7 @@ def attempt(*, identity: str, session: str, text: str, ids: list[str], claude: s
             return doc
         return None
 
-    address_mod.update(check_fn, env)
+    address_mod.update(check_fn, identity, env)
     if verdict:
         got.cls, got.reason = ABORT, verdict[0]
         if settle:
@@ -646,12 +651,12 @@ def attempt(*, identity: str, session: str, text: str, ids: list[str], claude: s
         done, error = run(claude, session, text, env=env), None
     except OSError as exc:
         return _aborted(got, before, env, settle, hide_session(
-            f"the claude command couldn't be started: {exc}", session))
+            f"the claude command couldn't be started: {exc}", session), identity)
     except BaseException as exc:  # noqa: BLE001 - every other end of the run is unknown
         done, error = None, exc
     got.cls, got.reason = classify(done, error)
     got.reason = hide_session(got.reason, session)
-    address_mod.update(lambda old: _outcome(old, got, session), env)
+    address_mod.update(lambda old: _outcome(old, got, session), identity, env)
     if got.late:
         got.reason = f"{got.reason}; {LATE}" if got.reason else LATE
     if settle:
@@ -671,9 +676,10 @@ def _outcome(old, got: Attempt, session: str):
     return doc
 
 
-def _aborted(got: Attempt, before, env, settle, reason: str) -> Attempt:
+def _aborted(got: Attempt, before, env, settle, reason: str,
+             identity: str | None = None) -> Attempt:
     got.cls, got.reason = ABORT, reason
-    address_mod.update(lambda old: _abort(old, got.seq, before), env)
+    address_mod.update(lambda old: _abort(old, got.seq, before), identity, env)
     if settle:
         settle(ABORT)
     return got
@@ -715,12 +721,17 @@ def ring_identity(identity: str, redact) -> str:
         return identity
 
 
-def close_open(env=None, clock: Callable[[], float] = time.time) -> None:
-    """Close an attempt open past its age, if the file holds one: the provider's look at
-    start."""
-    doc = address_mod.read(env)
+def close_open(env=None, clock: Callable[[], float] = time.time,
+               name: str | None = None, identity: str | None = None) -> None:
+    """Close an attempt open past its age, if `name`'s file holds one (the default
+    name's when none is given; `identity` names the same): the provider's look at
+    start, once per listed name. A string given as `env` is read as the name."""
+    if isinstance(env, str) and name is None and identity is None:
+        name, env = env, None
+    name = name or identity
+    doc = address_mod.read(name, env)
     if doc is not None and open_wait(view(doc), clock()) == 0.0:
-        address_mod.update(lambda old: aged_closed(old, clock()), env)
+        address_mod.update(lambda old: aged_closed(old, clock()), name, env)
 
 
 # --------------------------------------------------------------------------- ring_chat
@@ -757,13 +768,15 @@ def _ring_chat(*, by: str, what: str, identity: str | None, env, clock, run) -> 
     if not cfg.ring_chat:
         return Ringing("off", why="ringing is off ([connector] ring_chat = false)")
     identity = identity or cfg.identity
+    if identity not in cfg.names:
+        return Ringing("off", why=f"{identity} isn't a name comms' connector acts for")
     claude = resolve(cfg.claude)
     if claude is None:
         return Ringing("failed", why="the claude command isn't on this machine's PATH")
     now = clock()
-    doc = view(address_mod.read(env))
+    doc = view(address_mod.read(identity, env))
     if open_wait(doc, now) == 0.0:
-        doc = view(address_mod.update(lambda old: aged_closed(old, now), env))
+        doc = view(address_mod.update(lambda old: aged_closed(old, now), identity, env))
     why = address_ok(doc, identity)
     if why is not None:
         return Ringing("off", why=why)
@@ -776,7 +789,7 @@ def _ring_chat(*, by: str, what: str, identity: str | None, env, clock, run) -> 
                   ids=[], claude=claude, now=now, by=BY_RING_CHAT, env=env, run=run,
                   expect=doc)
     if got.changed:
-        later = view(address_mod.read(env))
+        later = view(address_mod.read(identity, env))
         return Ringing("too-soon", wait_s=max(1.0, open_wait(later, now) or 0.0,
                                               clock_wait(later, now)))
     if got.cls != ABORT and got.reason:

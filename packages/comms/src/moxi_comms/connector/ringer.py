@@ -216,10 +216,12 @@ class Ringer:
         return notice_text(identity, [by_id[m] for m in the_plan.counted], chat_redact)
 
     def look(self, now: float) -> dict:
-        """The file, read, with an attempt open past its age closed first (one write)."""
-        doc = address_mod.read(self.env)
+        """This name's file, read, with an attempt open past its age closed first (one
+        write)."""
+        doc = address_mod.read(self.identity, self.env)
         if doc is not None and open_wait(view(doc), now) == 0.0:
-            doc = address_mod.update(lambda old: aged_closed(old, now), self.env)
+            doc = address_mod.update(lambda old: aged_closed(old, now),
+                                     self.identity, self.env)
         return view(doc)
 
     def _settle(self, digest, cls: str) -> None:
@@ -254,24 +256,28 @@ class Ringer:
 
     # ---------------------------------------------------------------- status
     def status_rows(self) -> list[tuple[str, str, str]]:
-        """The `ring` row. The last attempt's seq, and the backoff, come from the address
-        file, so they hold after a restart and count `ring_chat`'s attempts from any
-        process. The file keeps no attempt's outcome: the row gives it, with its time
-        and reason, only for an attempt this ringer made; for another it says so and
-        gives the start of the last attempt that may have run `claude`."""
+        """The `ring` row for this name. The last attempt's seq, and the backoff, come
+        from this name's address file, so they hold after a restart and count
+        `ring_chat`'s attempts from any process. The file keeps no attempt's outcome:
+        the row gives it, with its time and reason, only for an attempt this ringer
+        made; for another it says so and gives the start of the last attempt that may
+        have run `claude`. The default name's row is `ring`, as before; every other
+        name's row carries its name."""
+        label = "ring" if self.identity == address_mod.default_name(self.env) \
+            else f"ring: {self.identity}"
         if self.missing:
-            return [("ring", "warn", "the claude command isn't on this machine's PATH; "
+            return [(label, "warn", "the claude command isn't on this machine's PATH; "
                      "set [connector] claude to its path, mail waits for check_messages")]
         if self.held is not None and self.clock() < self.held[1]:
-            return [("ring", "warn", self.held[2])]
-        doc = view(address_mod.read(self.env))
+            return [(label, "warn", self.held[2])]
+        doc = view(address_mod.read(self.identity, self.env))
         seq = int(doc.get("seq") or 0)
         opened = doc.get("attempt")
         if opened:
-            return [("ring", "ok", f"attempt {opened.get('seq')} open since "
+            return [(label, "ok", f"attempt {opened.get('seq')} open since "
                      f"{opened.get('at')}")]
         if seq == 0:
-            return [("ring", "ok", "on; no ring yet")]
+            return [(label, "ok", "on; no ring yet")]
         last = self.last
         level = "ok"
         if last is not None and last.seq == seq and last.cls is not None:
@@ -288,7 +294,7 @@ class Ringer:
             level = "warn"
             text += (f"; {fails} refused in a row, the next ring waits until "
                      f"{doc.get('next_ring_at')}")
-        return [("ring", level, text)]
+        return [(label, level, text)]
 
 
 

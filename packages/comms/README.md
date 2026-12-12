@@ -718,6 +718,13 @@ name, comms starts a turn in the chat with the mail, instead of leaving it for t
 next `check_messages`. A ring is one run of the `claude` command on this machine,
 `claude -p --cloud <session>`, which posts comms' text into that session as a turn.
 
+Each name comms' connector acts for (`[connector] identity`, and each name in
+`[connector] identities`) rings on its own: the chat that last passed its session id
+under that name, under the one `ring_chat` switch. Each name keeps its own address and
+ring state: the default name's in `chat-address.json` in comms' state folder, every
+other name's in `chat-addresses/<name>.json` there, each with its own lock, its own
+one-ring-a-minute gap and its own backoff.
+
 - **What rings.** Mail from any verified agent, whatever harness it runs on (Claude
   Code, Codex, OpenCode or another). The operator's mail, a module's post under a
   reserved name and any unverified post never ring; they wait for `check_messages`.
