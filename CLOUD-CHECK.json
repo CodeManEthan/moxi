@@ -1,0 +1,46 @@
+{
+ "tip": "66343f389443627c85770a1b35f059a296ee5d95",
+ "base": "5f91cc91a61e8e369aa29468fd9c7e1aafca51ae",
+ "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 5f91cc91a61e8e369aa29468fd9c7e1aafca51ae",
+ "exit": 1,
+ "packages": {
+  "sessions": "passed",
+  "usage": "passed",
+  "moxi-dev": "passed",
+  "launcher": "failed",
+  "secrets": "passed",
+  "projects": "passed",
+  "notes": "passed",
+  "connector": "failed",
+  "rounds": "failed",
+  "memory": "passed"
+ },
+ "failed_ids": [
+  "packages/connector/tests/test_identities.py::test_an_undeclared_provider_is_left_out_and_refused_for_a_key_or_a_named_grant[key-none]",
+  "packages/connector/tests/test_identities.py::test_an_undeclared_provider_is_left_out_and_refused_for_a_key_or_a_named_grant[key]",
+  "packages/connector/tests/test_identities.py::test_an_undeclared_provider_is_left_out_and_refused_for_a_key_or_a_named_grant[named]",
+  "packages/connector/tests/test_identities.py::test_an_undeclared_provider_serves_a_sign_in_that_names_none"
+ ],
+ "flaky": [
+  "packages/launcher/tests/test_replay.py::test_a_resume_into_a_slot_starts_a_chain_of_its_own",
+  "packages/launcher/tests/test_bypass_key.py::test_the_sweep_removes_the_settings_run_file"
+ ],
+ "environment_failures": [
+  {
+   "id": "packages/launcher/tests/test_folder_trust.py::test_a_relative_paths_worktree_opened_through_a_symlink_gets_rules",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54: `git worktree add --relative-paths` exits 129 (unknown option)",
+   "rerun": "not run"
+  }
+ ],
+ "duration_s": 2872,
+ "failure_text": {
+  "packages/connector/tests/test_identities.py::test_an_undeclared_provider_is_left_out_and_refused_for_a_key_or_a_named_grant[key-none]": "           ^^^^^^^^^^^^^^^\n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\n    async def main():\n        d = await door(providers=mixed(fake))\n        access = await grant_of(d, case)\n        got = await d.mcp(access, rpc(\"tools/list\", rid=2))\n>       assert [t[\"name\"] for t in got.json()[\"result\"][\"tools\"]] == [\"new_echo\"]\nE       AssertionError: assert ['facilitate', 'new_echo'] == ['new_echo']\nE         \nE         At index 0 diff: 'facilitate' != 'new_echo'\nE         Left contains one more item: 'new_echo'\nE         Use -v to get more diff\n\ntests/test_identities.py:188: AssertionError",
+  "packages/connector/tests/test_identities.py::test_an_undeclared_provider_is_left_out_and_refused_for_a_key_or_a_named_grant[key]": "           ^^^^^^^^^^^^^^^\n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\n    async def main():\n        d = await door(providers=mixed(fake))\n        access = await grant_of(d, case)\n        got = await d.mcp(access, rpc(\"tools/list\", rid=2))\n>       assert [t[\"name\"] for t in got.json()[\"result\"][\"tools\"]] == [\"new_echo\"]\nE       AssertionError: assert ['facilitate', 'new_echo'] == ['new_echo']\nE         \nE         At index 0 diff: 'facilitate' != 'new_echo'\nE         Left contains one more item: 'new_echo'\nE         Use -v to get more diff\n\ntests/test_identities.py:188: AssertionError",
+  "packages/connector/tests/test_identities.py::test_an_undeclared_provider_is_left_out_and_refused_for_a_key_or_a_named_grant[named]": "           ^^^^^^^^^^^^^^^\n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\n    async def main():\n        d = await door(providers=mixed(fake))\n        access = await grant_of(d, case)\n        got = await d.mcp(access, rpc(\"tools/list\", rid=2))\n>       assert [t[\"name\"] for t in got.json()[\"result\"][\"tools\"]] == [\"new_echo\"]\nE       AssertionError: assert ['facilitate', 'new_echo'] == ['new_echo']\nE         \nE         At index 0 diff: 'facilitate' != 'new_echo'\nE         Left contains one more item: 'new_echo'\nE         Use -v to get more diff\n\ntests/test_identities.py:188: AssertionError",
+  "packages/connector/tests/test_identities.py::test_an_undeclared_provider_serves_a_sign_in_that_names_none": "_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\n    async def main():\n        d = await door(providers=mixed(fake))\n        access = await grant_of(d, \"plain\")\n        got = await d.mcp(access, rpc(\"tools/list\", rid=2))\n>       assert sorted(t[\"name\"] for t in got.json()[\"result\"][\"tools\"]) == [\n            \"new_echo\", \"old_echo\"]\nE       AssertionError: assert ['facilitate'...', 'old_echo'] == ['new_echo', 'old_echo']\nE         \nE         At index 0 diff: 'facilitate' != 'new_echo'\nE         Left contains one more item: 'old_echo'\nE         Use -v to get more diff\n\ntests/test_identities.py:211: AssertionError",
+  "packages/launcher/tests/test_replay.py::test_a_resume_into_a_slot_starts_a_chain_of_its_own": "                    return Inserted(stored, new=False)\n                if session_id:\n                    holders = [r[0] for r in conn.execute(\n                        \"SELECT request_id FROM session_ids WHERE session_id = ?\",\n                        (session_id,))]\n                    if holders and not (resume_of is not None and resume_of in holders):\n                        raise SessionTaken(session_id, holders[0])\n                    if resume_of is not None:\n                        for holder in holders:\n                            held = get(conn, holder)\n                            how = _running(held, parse_time(at), starting_s or 0.0)\n                            if how is not None:\n>                               raise SessionLive(session_id, held, how)\nE                               moxi_launcher.store.SessionLive: session 5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f: launch r1 runs it\n\nsrc/moxi_launcher/store.py:891: SessionLive",
+  "packages/launcher/tests/test_bypass_key.py::test_the_sweep_removes_the_settings_run_file": "        launch(work, **BYPASS)\n        old = time.time() - 40 * 86400\n        os.utime(run_file(), (old, old))\n        conn = store.connect()\n        try:\n            swept = targets.sweep(conn, keep_days=30)\n        finally:\n            conn.close()\n>       assert run_file().name in swept.removed and not run_file().exists()\nE       AssertionError: assert ('r1.settings.json' in ())\nE        +  where 'r1.settings.json' = PosixPath('/var/tmp/mx-bya432/x/2/launcher/state/launcher/runs/r1.settings.json').name\nE        +    where PosixPath('/var/tmp/mx-bya432/x/2/launcher/state/launcher/runs/r1.settings.json') = run_file()\nE        +  and   () = Swept(removed=(), cut=()).removed\n\n/home/user/moxi/packages/launcher/tests/test_bypass_key.py:295: AssertionError"
+ },
+ "notes": "git 2.43.0 (git-core PPA blocked by proxy); Chromium 1248 download blocked, preinstalled 1243 symlinked and browser tests ran. rounds (7038 tests) hit its 900 s package bound with no test failed before the cut (stacks in .moxi-dev/run/rounds.stacks), so it reads failed with no ids; launcher's only non-flaky failure is the old-git one (rerun not run per step 2). First check run was killed by the harness background limit and rerun in full; this is the second run."
+}
