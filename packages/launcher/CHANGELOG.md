@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A queued fix job, read from the rounds fixed line in its brief, spends
+  `queue.context_handoffs` only for a context end whose run made no known commit. A run
+  that committed records `spent: false` on its `context_handoff` and continues. Every
+  other job spends on each context end, and a record with no `spent` key still counts.
 - A queued Antigravity slot run held at agy's file-access card is told to its notify
   name and the chains behind it once per showing, and `queue list` marks it held. The
   waiter presses nothing and ends nothing.
