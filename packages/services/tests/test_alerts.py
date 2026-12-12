@@ -241,6 +241,32 @@ def test_a_previous_pass_that_did_not_complete_is_told_on_sight():
     assert [o.row for o in owed] == [("services", "alerts pass")]
 
 
+def test_the_pass_reads_services_own_timer_and_tells_its_crash_once(fake, monkeypatch):
+    from fake_units import Unit
+    from services_kit import add, written
+
+    failed = {"at": "2026-12-08T10:00:00Z", "result": "ran", "exit": 1, "seconds": 1.0}
+    add(**written("nightly", kind="timer", every="15m", enabled=True))
+    # Its switch on, so its view's cause is its failed last run, not its switch.
+    moxi.config.set_value("services", "alerts.enabled", value=True, by="test")
+    # The core's read of services gives its own timer beside the written rows.
+    fake.written["alerts"] = Unit("timer", enabled=True, runs=[failed])
+    fake.written["nightly"] = Unit("timer", enabled=True, runs=[dict(failed, exit=2)])
+    monkeypatch.setattr(moxi.units, "last_runs", fake.last_runs)
+    monkeypatch.setattr(moxi.doctor, "record", lambda *a, **k: None)
+    monkeypatch.setattr(moxi.doctor, "clear", lambda *a: None)
+    assert "services/alerts" in [row.id for row in alerts._all_rows()]
+    for step in range(5):
+        passed = alerts.run(now=T0 + step * 15 * MINUTE, comms=FakeComms(), host="box-1",
+                            doctor=lambda: ([], None), say=lambda text: None,
+                            identity=lambda: "claude-app", sleep=lambda s: None)
+    assert [f.row for f in passed.failing] == [
+        ("services", "alerts pass"), ("services", "services/nightly last run")]
+    # Its silence is counted like any timer's.
+    assert passed.record.silent["services/alerts"].silent
+    assert passed.record.silent["services/nightly"].silent
+
+
 # --- the message, the key and the tell ---------------------------------------------------
 
 class FakeComms:
