@@ -689,4 +689,6 @@ def test_startup_hands_the_id_to_comms_and_records_it(registry):
     assert logged["session"] == "recorded" and got.structured is None
     assert comms("connector").NOTE in got.text
     assert not set(got.text.splitlines()) & set(startup.SESSION_LINES.values())
-    assert comms("chat_address").read()["session"] == session
+    connector_cfg = comms("config").load().connector
+    assert comms("chat_address").read(
+        name=connector_cfg.identity, names=connector_cfg.names)["session"] == session
