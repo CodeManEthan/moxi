@@ -6,13 +6,15 @@ from __future__ import annotations
 
 import pytest
 
-from moxi_rounds import next_step, report_block, state, switch_scan, switches, verdicts
-from moxi_rounds.errors import BadBlock
+from moxi_rounds import (commissioning, log, next_step, opening, report_block, state,
+                         switch_scan, switches, verdicts)
+from moxi_rounds.errors import BadBlock, Refused
 from moxi_rounds.gitreads import Git
 from moxi_rounds.switches import Core, Reading
 
 HEAD = "0123456789abcdef0123456789abcdef01234567"
 AT = "2026-12-08T10:00:00Z"
+ROUND = "proj-a/a-round"
 TOP = f"""kind = "build"
 verdict = "publishable"
 pass = "full"
@@ -197,6 +199,32 @@ def module_repo(git_repo):
     return git_repo, base
 
 
+@pytest.fixture
+def verdict_build(git_repo, tmp_path, capsys):
+    """A commissioned build whose target moved after its branch was cut."""
+    from moxi import cli
+
+    git_repo.commit("pkg/pyproject.toml", PYPROJECT)
+    base = git_repo.commit(SETTINGS, key("kept", "bool", "true"))
+    assert cli.main(["projects", "add", "proj-a", "--root",
+                     str(git_repo.root)]) == 0
+    assert cli.main(["projects", "set", "proj-a", "--notes-root",
+                     str(tmp_path / "notes")]) == 0
+    opening.open_round(ROUND, description="a placeholder round", by="planner",
+                       flow="fix")
+    round_dir = tmp_path / "notes" / "rounds" / "a-round"
+    log.append(log.round_log(round_dir), "stage.declared",
+               {"id": "B1", "repo": "proj-a", "branch": "work", "after": []},
+               by="planner")
+    made = commissioning.commission(ROUND, "B1", builder="coder", by="planner")
+    tree = type(git_repo)(made.worktree)
+    target = git_repo.commit("target.txt", "the target moved")
+    head = tree.commit(SETTINGS, key("kept", "bool", "true")
+                       + key("added", "bool", "false"))
+    capsys.readouterr()
+    return round_dir, git_repo, tree, base, target, head
+
+
 def test_the_scan_finds_a_new_key_off_by_default_and_one_turned_off(module_repo):
     repo, base = module_repo
     head = repo.commit(SETTINGS, key("kept", "bool", "true") + key("turned", "int", "0")
@@ -267,6 +295,48 @@ def test_the_scan_takes_a_key_another_stage_s_open_switch_names_as_named(tmp_pat
     assert [one.reason for one in said] == [
         f"the build adds thing:mine off by default (False, in {SETTINGS}), and no "
         "[[switch]] row names it"]
+
+
+def test_record_runs_the_scan_against_the_build_s_merge_base(
+        verdict_build, tmp_path, monkeypatch):
+    round_dir, repo, tree, base, target, head = verdict_build
+    scanned = []
+    real_scan = switch_scan.scan
+
+    def scan(git, read, compared):
+        scanned.append((git.root, read, compared))
+        return real_scan(git, read, compared)
+
+    monkeypatch.setattr(switch_scan, "scan", scan)
+    top = TOP.replace(HEAD, head) + 'switches = "none"\n'
+    path = write(round_dir, top)
+
+    with pytest.raises(Refused) as caught:
+        verdicts.record(ROUND, path, by="critic")
+
+    assert base != target
+    assert scanned == [(repo.root, tree.rev(), base)]
+    assert (f"the build adds thing:added off by default (False, in {SETTINGS}), and "
+            "no [[switch]] row names it") in str(caught.value)
+
+
+def test_record_does_not_scan_a_step_report(verdict_build, monkeypatch):
+    round_dir, _repo, tree, _base, _target, head = verdict_build
+    log.append(log.round_log(round_dir), "render.ran",
+               {"stage": "B1", "shot_at": "base", "argv": ["render"], "tip": head,
+                "exit_code": 0, "folder": "shots", "pages": 1, "missing": [],
+                "problems": []}, by="coder")
+
+    def scan(*_args):
+        raise AssertionError("a step report must not scan the build's settings")
+
+    monkeypatch.setattr(switch_scan, "scan", scan)
+    top = TOP.replace('kind = "build"', 'kind = "step"\nstep = "render"')
+    path = write(round_dir, top.replace(HEAD, tree.rev()))
+
+    done = verdicts.record(ROUND, path, by="critic")
+
+    assert (done.verdict.kind, done.verdict.step) == ("step", "render")
 
 
 # -- next ----------------------------------------------------------------------------------
