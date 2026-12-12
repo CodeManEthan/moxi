@@ -96,7 +96,11 @@ the default. The file is parsed again only when its size or modification time ch
 missing file means every default. A malformed file, an unknown key, a retired key or a
 value of the wrong type raises `ConfigError` naming the file, the key and the fix; a
 retired key marked `left_out` raises nothing, and the `Settings` list it in `left_out`,
-each with its `retired` words.
+each with its `retired` words. An unknown key or group that another copy of the module
+installed on this machine declares (`moxi._keys`) is left out the same way, listed in
+`left_out` with the declaring copy's version and environment; every other unknown key
+is refused, so a typo still refuses at start. A record that cannot be used is no
+record, and the refusal is the ordinary unknown-key one.
 `path=` reads that file in place of the module's own.
 
 `check_text(module, schema, text)` is the same reader over a config file's text alone: no
@@ -460,8 +464,9 @@ def _core_schema() -> Schema:
 
 class Settings(_Frozen):
     """A module's settings at one reading: every live key's value and its source, and
-    `left_out`, each retired key marked `left_out` that the file still sets, by name, with
-    its `retired` words.
+    `left_out`, each key the file still sets that is read as unset, by name: a retired
+    key marked `left_out` with its `retired` words, or an unknown key another installed
+    copy declares with that copy's version and environment.
 
     A switch table's entry reads by its name, `settings["rows.backup"]`: its bool, or
     false when the table holds no such entry.
@@ -642,7 +647,7 @@ def _settings(module, schema, path, data, env) -> Settings:
     from_file: dict = {}
     left_out: dict = {}
     if data is not None:
-        _walk_file(data, "", schema, path, from_file, env, left_out)
+        _walk_file(data, "", schema, path, from_file, env, left_out, module, {})
     values: dict = {}
     sources: dict = {}
     for key in schema.live():
@@ -669,7 +674,8 @@ def _copied(value):
     return value
 
 
-def _walk_file(table, prefix, schema, path, out, env, left_out) -> None:
+def _walk_file(table, prefix, schema, path, out, env, left_out, module=None,
+               declared=None) -> None:
     fix_unknown = "remove it, or check its spelling against the module's schema"
     for name, value in table.items():
         dotted = f"{prefix}{name}"
@@ -685,9 +691,37 @@ def _walk_file(table, prefix, schema, path, out, env, left_out) -> None:
             if not isinstance(value, dict):
                 raise ConfigError(path, dotted, "is a table of settings, not a value",
                                   f"write it as [{dotted}] with its keys under it")
-            _walk_file(value, f"{dotted}.", schema, path, out, env, left_out)
+            _walk_file(value, f"{dotted}.", schema, path, out, env, left_out, module,
+                       declared)
         else:
+            hit = _declared_elsewhere(module, dotted, declared)
+            if hit is not None:
+                version, where = hit
+                own = _own_version(module)
+                left_out[dotted] = (f"declared by {module} {version} in {where}; "
+                                    f"this copy ({own}) does not know it and "
+                                    "leaves it out")
+                continue
             raise ConfigError(path, dotted, "is not a setting of this module", fix_unknown)
+
+
+def _declared_elsewhere(module, dotted, declared):
+    """`(version, environment)` of another installed copy that declares
+    `dotted` for `module`, or None. The record (`moxi._keys`) is read at most
+    once per load, held in `declared`, and only on an unknown name."""
+    if module is None or declared is None:
+        return None
+    if "names" not in declared:
+        from . import _keys
+
+        declared["names"] = _keys.declared_names(module)
+    return declared["names"].get(dotted)
+
+
+def _own_version(module) -> str:
+    from . import _keys
+
+    return _keys.own_version(module) or "unknown"
 
 
 def _item_ok(kind, value) -> bool:

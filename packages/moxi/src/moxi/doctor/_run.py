@@ -62,10 +62,12 @@ each, a `HEALTH` target with `HEALTH_SECONDS`; one that overruns, raises or retu
 another type is a `fail` row naming it, and a thread that overran is left to finish on
 its own (a daemon thread, its result dropped).
 
-The checks only read (the placements too: the doctor never places or removes one), with two
-exceptions: `--costs` appends one sample per measured
-daemon to `STATE/moxi/costs.jsonl`, the history its idle CPU rate is taken against, and
-`--fix` ends each Moxi memory scope whose waiter is gone.
+The checks only read (the placements too: the doctor never places or removes one), with
+three exceptions: `--costs` appends one sample per measured
+daemon to `STATE/moxi/costs.jsonl`, the history its idle CPU rate is taken against,
+`--fix` ends each Moxi memory scope whose waiter is gone, and the settings check
+records each present module's declared keys in `STATE/moxi/keys.json`
+(`moxi._keys`), so an older copy elsewhere can leave out a key it does not know.
 """
 
 from __future__ import annotations
@@ -203,7 +205,7 @@ def _install_line(module: str) -> str:
 # -- 2. settings -------------------------------------------------------------------------------
 
 def _check_settings(ctx: _Context) -> list[Row]:
-    from .. import config, names
+    from .. import _keys, config, names
 
     targets = []
     if ctx.wanted(names.HARNESS):
@@ -220,6 +222,7 @@ def _check_settings(ctx: _Context) -> list[Row]:
             continue
         if schema is None:
             continue
+        _keys.record_keys(module, schema)
         try:
             config._check_config(module, schema, check)
             settings = config.load(module, schema)
@@ -227,9 +230,19 @@ def _check_settings(ctx: _Context) -> list[Row]:
             rows.append(Row(module, "settings", "fail", _problem(exc), exc.fix))
             continue
         path = settings.file
-        rows.append(Row(module, "settings", "ok",
-                        f"{path} reads clean" if path is not None and Path(path).exists()
-                        else "no config file: every key at its default"))
+        declared = [name for name, words in settings.left_out.items()
+                    if words.startswith("declared by ")]
+        if declared:
+            rows.append(Row(module, "settings", "warn",
+                            f"{path}: {', '.join(declared)} "
+                            f"{'is' if len(declared) == 1 else 'are'} left out: "
+                            f"{settings.left_out[declared[0]]}",
+                            "compare the copies: moxi doctor moxi's dependent rows"))
+        else:
+            rows.append(Row(module, "settings", "ok",
+                            f"{path} reads clean" if path is not None
+                            and Path(path).exists()
+                            else "no config file: every key at its default"))
         for key in schema.live():
             needs = key.needs
             if (needs and not ctx.is_present(needs)

@@ -817,6 +817,32 @@ usage: moxi config <module> [show [--json]|path|check|init]
 """
 
 
+def _record_keys(module: str, schema) -> None:
+    """Record `module`'s declared keys for other copies (`moxi._keys`); a
+    failed record never fails the verb."""
+    from . import _keys
+
+    _keys.record_keys(module, schema)
+
+
+def _record_module_keys(module: str) -> None:
+    """Record `module`'s declared keys when its schema can be read here."""
+    from . import config, modules
+
+    try:
+        if module == names.HARNESS:
+            schema = config._core_schema()
+        else:
+            found = modules.load(module)
+            if found.state != modules.PRESENT:
+                return
+            schema = config.schema_for(found)
+    except Exception:  # noqa: BLE001 - recording never fails a verb
+        return
+    if schema is not None:
+        _record_keys(module, schema)
+
+
 def _config(argv: list[str]) -> int:
     if argv and argv[0] in ("set", "unset"):
         return _config_change(argv[0], argv[1:])
@@ -865,6 +891,8 @@ def _config(argv: list[str]) -> int:
     except config.ConfigError as exc:
         _error(f"{module}'s settings schema cannot be read: {exc}")
         return 1
+    if schema is not None and args.action != "check":
+        _record_keys(module, schema)
     tabled = found is not None and bool(found.config_tables)
     if schema is None and not (tabled and args.action == "show"):
         if args.json:
@@ -899,8 +927,13 @@ def _config(argv: list[str]) -> int:
             _error(str(exc))
             return 1
         for name, words in checked.left_out.items():
-            print(f"warning: {path}: {name} is retired and left out: {words}",
-                  file=sys.stderr)
+            held = schema.keys.get(name) if schema is not None else None
+            if held is not None and held.retired is not None:
+                print(f"warning: {path}: {name} is retired and left out: {words}",
+                      file=sys.stderr)
+            else:
+                print(f"warning: {path}: {name} is left out: {words}",
+                      file=sys.stderr)
         state = "" if path.exists() else " (no file: every key at its default)"
         print(f"ok: {path}{state}")
         return 0
@@ -1285,6 +1318,7 @@ def _config_change(op: str, argv: list[str]) -> int:
         from . import exit as codes
 
         return codes.REFUSED
+    _record_module_keys(args.module)
     try:
         changed = config._change(args.module, args.key, op, value, by=args.by, text=True)
     except config.ConfigError as exc:
@@ -1361,6 +1395,7 @@ def _config_answer(argv: list[str]) -> int:
         else:
             _error(f"config answer {args.module} {args.key}: {refused}")
         return codes.REFUSED
+    _record_module_keys(args.module)
     try:
         with held():
             changed = config._change(args.module, args.key, "set", value, by=args.by,

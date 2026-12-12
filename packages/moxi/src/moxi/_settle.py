@@ -488,6 +488,19 @@ class Settle:
         return not self.units_only and self.found.version != self.before
 
 
+def _record_keys(module: str, found) -> None:
+    """Record `module`'s declared keys for other copies (`moxi._keys`); a
+    schema that cannot be read, or a failed record, never fails the step."""
+    from . import _keys, config
+
+    try:
+        schema = config.schema_for(found)
+    except Exception:  # noqa: BLE001 - recording never fails the settle step
+        return
+    if schema is not None:
+        _keys.record_keys(module, schema)
+
+
 def settle(module: str, *, replace: bool = False, accept_diff: bool = False,
            install_skills: bool | None = None) -> int:
     """Run `module`'s settle step in this process; returns the exit code: 0, 1 on a
@@ -499,6 +512,7 @@ def settle(module: str, *, replace: bool = False, accept_diff: bool = False,
         say(f"{module}: not set up, the module is {found.state}"
             + (f": {found.reason}" if found.reason else ""), err=True)
         return 1
+    _record_keys(module, found)
     step = Settle(module, found, replace, setup_version(module), skills=install_skills,
                   accept_diff=accept_diff)
     try:
@@ -1444,6 +1458,7 @@ def setup_only(module: str) -> int:
         say(f"setup {module}: not run, the module is {found.state}"
             + (f": {found.reason}" if found.reason else ""), err=True)
         return 1
+    _record_keys(module, found)
     if not found.setup:
         say(f"setup {module}: the module declares no SETUP; nothing ran and nothing was "
             f"recorded")
