@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- The config reader now leaves out, with a warning, an unknown key or group that
+  another copy of the same module installed on this machine declares, and still
+  refuses every other unknown key, so typos are caught at start. Each copy records
+  the keys it declares in `STATE/moxi/keys.json` when its module settles, on a
+  `moxi config` verb, and in the doctor's settings check; an entry counts only
+  while that copy is still installed as it was, and an editable copy records
+  nothing. `moxi config <module> check` and the doctor's settings row show a key
+  left out this way; `moxi config set` still refuses a key this copy does not know.
+
+- New `moxi.owned`: the reads and removal steps for a folder a program made and owns.
+  `Processes(skip=, reads=).using(paths)` names each process of the user's whose working
+  folder, open files, mapped files, argument words or environment values reach a path
+  (on Windows the open files are read in a child process, bounded by
+  `OPEN_FILES_TIMEOUT_S`); `changed_since(place, since_s)` names the first entry that
+  changed after a moment; `move_to_trash(place, trash_dir, name)` renames a folder into a
+  trash folder and deletes it there, or gives `NotMoved`; `TrashLog(trash_dir, log_file)`
+  writes the lines around that move and `retry` deletes again an entry its log names with
+  no delete line; `delete` deletes a tree following no link and leaving an entry on
+  another device. Rounds' sweep and removal now call these.
 - New `moxi.source`: an environment installed from a source tree records which trees and
   commits it came from in `moxi-source.json` in its root, written by `python -m
   moxi.source write --root PATH [--repo PATH] [--branch NAME] [--paths P ...] [--update
@@ -38,6 +57,16 @@
 - `moxi.units.remove_task` can call `on_owned` after the task's mark matches and before
   it ends the task, so a tool can remove its registry row without touching a row for a
   task another source owns.
+- New `proc.children(proc)`: the live direct children of the process a `ProcId` names,
+  as `ProcId`s ordered by start time, then pid, on Linux, macOS and Windows. A process
+  whose parent pid names an earlier holder of the pid, a zombie and a child that ends
+  during the read are left out, and grandchildren are not listed. It answers `[]` for
+  none, and None when the process is not alive before or after the walk, or a child's
+  start time or the process table can't be read.
+- `proc.process_env` answers on Windows too, through psutil, which reads the process's
+  current environment there: a variable it set or removed since it started is seen.
+  Linux and macOS still read the environment it started with. Before, it gave None on
+  Windows.
 - `proc.identity`'s docstring now says that on Windows an ended process can still be
   named while a handle on it is open, and `alive` says whether it runs.
 
