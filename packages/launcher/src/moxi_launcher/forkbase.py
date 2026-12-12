@@ -93,7 +93,7 @@ from typing import Any
 from moxi import modules, times
 from moxi.config import ConfigError
 
-from . import api, catalog, presets, queue_store, rotation, store
+from . import api, catalog, presets, queue_store, rotation, store, usage_client
 
 #: How long a git read of a repository's identity may take, in seconds.
 GIT_WAIT_S = 10.0
@@ -397,12 +397,24 @@ class Bases:
             settings=base_settings(item, table), runs=(), entry=None, request_id=None,
             place=None, updated_at=now, ended_at=None)
 
+    def _selected(self, item: rotation.Entry):
+        """The entry's usage selection, as a launch reads it; None when it can't be
+        read here (a configured core list then resolves the account itself)."""
+        if not item.usage_account:
+            return None
+        try:
+            return usage_client.select(item.harness, item.usage_account,
+                                       api=self.tick.usage_api, env=self.env)
+        except (LookupError, ValueError):
+            return None
+
     def _rows(self, job: queue_store.Job, item: rotation.Entry
               ) -> Mapping[str, object] | None:
         from . import tick
 
         request = tick.launch_request(job, item, f"probe-{uuid.uuid4()}",
-                                      first=not job.runs, run_n=len(job.runs) + 1)
+                                      first=not job.runs, run_n=len(job.runs) + 1,
+                                      selected=self._selected(item))
         try:
             return compared_rows(request, item, env=self.env)
         except (catalog.Refused, ConfigError, ValueError):
@@ -420,7 +432,8 @@ class Bases:
         from . import tick
 
         request = tick.launch_request(job, item, f"probe-{uuid.uuid4()}",
-                                      first=not job.runs, run_n=len(job.runs) + 1)
+                                      first=not job.runs, run_n=len(job.runs) + 1,
+                                      selected=self._selected(item))
         try:
             resolved = presets.resolve(request, env=self.env)
             rows = compared_rows(request, item, env=self.env)

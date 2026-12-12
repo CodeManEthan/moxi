@@ -306,7 +306,7 @@ def test_the_profile_and_usage_roots_reach_the_launch_and_its_record(work, harne
     assert caller["MOXI_USAGE_STATE_HOME"] == main_usage
 
 
-def test_the_list_default_wins_and_the_losing_inherited_folder_is_recorded(
+def test_the_list_default_wins_and_the_losing_inherited_dir_is_recorded(
         work, harness, no_exec, tmp_path):
     main = tmp_path / "profiles" / "main"
     backup = tmp_path / "profiles" / "backup"

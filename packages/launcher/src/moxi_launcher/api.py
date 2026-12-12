@@ -232,6 +232,7 @@ from . import signin as signin_mod
 from . import slots
 from . import store
 from . import targets
+from . import usage_client
 from . import waiter
 from .compose import Composition
 from .compose import common

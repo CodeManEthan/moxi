@@ -185,14 +185,14 @@ def no_readings(harness: str, limit: Mapping[str, object] | None, *,
     rule = limit or {}
     marks = rule.get("marks")
     if not marks:
-        return Answer(True, False, "no-rule",
-                      f"{harness} account {account} has no marks to hold it")
+        return Answer(has_room=True, wrap=False, reason="no-rule",
+                      why=f"{harness} account {account} has no marks to hold it")
     when_unknown = rule.get("when_unknown", "wait")
     has_room = when_unknown == "go"
     action = "has room" if has_room else "waits"
-    return Answer(has_room, False, "unavailable",
-                  f"{harness} account {account} has no readings and {action} because "
-                  f"when_unknown is {when_unknown}")
+    return Answer(has_room=has_room, wrap=False, reason="unavailable",
+                  why=f"{harness} account {account} has no readings and {action} because "
+                      f"when_unknown is {when_unknown}")
 
 
 def expected(room_at: Any) -> str:

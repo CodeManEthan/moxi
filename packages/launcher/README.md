@@ -521,6 +521,38 @@ the table's last own key, above any `[defaults.<x>]` sub-table. A change reaches
 made after it; a relaunch or resume keeps what its session launched with. `moxi launcher presets check` warns, at `defaults`, of
 what a launch with no preset and nothing typed meets from `[defaults]`.
 
+**Which account a launch runs under.** Every launch resolves to one account of its
+harness, or to `unlisted`, and records it on its launch row. The first of these that
+names one decides: `--account ID` on the command; a preset's `account` key or its
+`profile_dir` (the account whose home holds that folder, or `unlisted` when none does),
+or a rotation entry's `usage_account`; then the core accounts list's default for the
+harness. Accounts are the core list (`moxi config moxi` names its file): an id that
+names no listed account is refused, and a preset whose `profile_dir` and `account`
+name different accounts is refused once the list is configured. Before the list is
+configured, ids keep resolving through usage as they did, a pair that disagrees keeps
+its old resolution, and `moxi doctor` names each such pair and pin as a warning, so it
+is seen before the list makes it a refusal. When no list is configured at all, the one
+implicit account is the folder the launching process itself uses.
+
+When a launch names no account, the list's default wins over a `CLAUDE_CONFIG_DIR`
+the launch inherits from whoever started it. A person's own terminal running the
+harness directly is not a launch and keeps its folder. When an inherited folder
+names a different account than the one resolved, the launch's printed line names
+both (`inherited CLAUDE_CONFIG_DIR <folder> not used; account <id> from <source>`),
+and the launch row records the inherited folder beside the account. `moxi doctor`
+also warns when a launcher or queue service's own environment carries
+`CLAUDE_CONFIG_DIR` (a systemd service's effective environment, or a launchd
+plist's `EnvironmentVariables`; a Task Scheduler task carries no service
+environment, so there is nothing to warn about there), since every launch it
+starts would print that line.
+
+A relaunch, repair or resume keeps its row's recorded account and its recorded
+environment, whatever the list or the relaunching shell says now. `CLAUDE_CONFIG_DIR`
+is refused in `relaunch.pass_env` and `relaunch.director_pass_env`, since it would
+override the record. The queue's room check asks about the account the job will
+launch on, by the same order; an `unlisted` launch is checked under the entry's
+limit rule over no readings, as an account with no readings is.
+
 **Writing a seat or project preset.** `moxi launcher presets set seat|project NAME
 ROW=VALUE ... [--unset ROW ...]` writes the rows it is given to one preset, making it
 at the file's end when the file lacks it, and removes the rows `--unset` names, as `moxi
@@ -1831,14 +1863,17 @@ brief plus the launch settings passed beside it, never as headers inside it:
 
 The brief's text is copied in at add, so a later edit of the file changes nothing.
 
-Each `[rotation.NAME]` table in `presets.toml` may set `usage_account = "ID"`. The id
-must be a usage account of that entry's harness. The queue applies only that harness's
-own-directory variable for the selected account, removes the variable for its default
-home, and stamps `MOXI_USAGE_ACCOUNT` on the launch. With two configured accounts for a
+Each `[rotation.NAME]` table in `presets.toml` may set `usage_account = "ID"`. Once
+the core accounts list is configured for the harness, the id must name one of its
+accounts, and it must agree with the account its preset pins, or the launch is
+refused; before that, it resolves through usage as it did, and `moxi doctor` warns
+about a pair that disagrees. The queue applies only that harness's own-directory
+variable for the selected account, removes the variable for its default home, and
+stamps `MOXI_USAGE_ACCOUNT` on the launch. With two configured accounts for a
 harness, every entry of that harness must name one. An account-bearing entry is refused
 when usage or the account is unavailable; an accountless entry keeps working without
 usage. Every selected run is bracketed in usage's passive job log from before launch
-until settlement, and its room checks use the same account.
+until settlement, and its room checks use the account the run will launch on (above).
 
 The settings, each a flag of `queue add`:
 
@@ -3121,10 +3156,11 @@ Set with `moxi config set launcher <key> <value>`:
   `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, a provider's keys), list it here: the launcher
   never records a credential, so without this a relaunched or resumed session starts
   signed out. `MOXI_USAGE_STATE_HOME` is refused here: all usage readers and writers on
-  a machine share one canonical store.
+  a machine share one canonical store. `CLAUDE_CONFIG_DIR` is refused here too: it
+  would override the launch row's recorded account.
 - `relaunch.director_pass_env` (empty): the same for a director's relaunch, read from
   the director's environment. Empty, nothing of the director's reaches the session;
-  `MOXI_USAGE_STATE_HOME` is refused here too.
+  `MOXI_USAGE_STATE_HOME` and `CLAUDE_CONFIG_DIR` are refused here too.
 - `relaunch.notice_retry_s` (30): how long a refused notice is tried again.
 - `wake_guard.enabled` (on): whether the wake guard runs where cache is installed (see
   "The wake guard").

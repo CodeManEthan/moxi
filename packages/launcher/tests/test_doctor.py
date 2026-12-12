@@ -118,7 +118,7 @@ def test_a_service_profile_dir_is_one_doctor_warning(monkeypatch):
     assert "CLAUDE_CONFIG_DIR=/accounts/old" in row.detail
 
 
-def test_systemd_service_environment_reader_uses_the_public_unit_id(monkeypatch):
+def test_systemd_service_env_reader_uses_the_public_unit_id(monkeypatch):
     monkeypatch.setattr(doctor, "_service_profile_dirs", SERVICE_PROFILE_DIRS)
     monkeypatch.setattr(units, "backend", lambda: "systemd")
     monkeypatch.setattr(
@@ -132,6 +132,43 @@ def test_systemd_service_environment_reader_uses_the_public_unit_id(monkeypatch)
             stdout='"CLAUDE_CONFIG_DIR=/accounts/with space" OTHER=value\n'))
     assert doctor._service_profile_dirs() == [
         ("moxi-launcher-queue.service", "/accounts/with space")]
+
+
+def launchd_plist(tmp_path, monkeypatch, variables):
+    """A queue plist carrying `variables`, as launchd's writer would leave it."""
+    import plistlib
+
+    label = "moxi.launcher.queue"
+    agents = tmp_path / "Library" / "LaunchAgents"
+    agents.mkdir(parents=True)
+    (agents / f"{label}.plist").write_bytes(plistlib.dumps(
+        {"Label": label, "EnvironmentVariables": variables}))
+    monkeypatch.setattr(doctor, "_service_profile_dirs", SERVICE_PROFILE_DIRS)
+    monkeypatch.setattr(units, "backend", lambda: "launchd")
+    monkeypatch.setattr(units, "ids", lambda module, name, kind: (label,))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    return label
+
+
+def test_launchd_service_env_reader_reads_the_plist(tmp_path, monkeypatch):
+    label = launchd_plist(tmp_path, monkeypatch,
+                          {"CLAUDE_CONFIG_DIR": "/accounts/old", "PATH": "/usr/bin"})
+    assert doctor._service_profile_dirs() == [(label, "/accounts/old")]
+    row = doctor.account_service_row()
+    assert row is not None and "CLAUDE_CONFIG_DIR=/accounts/old" in row.detail
+
+
+def test_launchd_service_without_a_profile_dir_says_nothing(tmp_path, monkeypatch):
+    launchd_plist(tmp_path, monkeypatch, {"PATH": "/usr/bin"})
+    assert doctor._service_profile_dirs() == []
+    assert doctor.account_service_row() is None
+
+
+def test_schtasks_service_env_says_nothing(monkeypatch):
+    monkeypatch.setattr(doctor, "_service_profile_dirs", SERVICE_PROFILE_DIRS)
+    monkeypatch.setattr(units, "backend", lambda: "schtasks")
+    assert doctor._service_profile_dirs() == []
+    assert doctor.account_service_row() is None
 
 
 def test_a_removed_flag_fails_with_a_fix():

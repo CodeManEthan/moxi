@@ -399,7 +399,7 @@ marks = [{ window = "5h", percent = 90 }]
     asks: list[str] = []
     fake_usage = SimpleNamespace(
         check_rule=lambda h, r: [],
-        room=lambda h, r: (
+        room=lambda h, r, usage_account=None: (
             asks.append(h),
             SimpleNamespace(has_room=False, wrap=False, reason="at-mark",
                             why="5h at 95% (mark 90%)", window="5h", used_percent=95.0,

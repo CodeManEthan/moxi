@@ -1159,8 +1159,9 @@ class _Tick:
                                                api=self.usage_api, env=self.env)
             except (LookupError, ValueError):
                 if not accounts.configured(item.harness, self.env):
-                    answer = room.Answer(False, False, room.USAGE_ERROR,
-                                         f"account {item.usage_account} cannot be resolved")
+                    answer = room.Answer(
+                        has_room=False, wrap=False, reason=room.USAGE_ERROR,
+                        why=f"account {item.usage_account} cannot be resolved")
                     self.shown[item.name] = answer
                     return answer
         request = launch_request(job, item, "room-check", first=not job.runs,
@@ -1176,7 +1177,8 @@ class _Tick:
                                       caller_env=self.env)
             account_id = str(resolved.values.get(accounts.ACCOUNT) or accounts.UNLISTED)
         except (catalog.Refused, ConfigError, LookupError, ValueError) as exc:
-            answer = room.Answer(False, False, room.USAGE_ERROR, str(exc))
+            answer = room.Answer(has_room=False, wrap=False, reason=room.USAGE_ERROR,
+                                 why=str(exc))
             self.shown[item.name] = answer
             return answer
         key = f"{item.name}:{account_id}"
@@ -1399,17 +1401,20 @@ class _Tick:
         first = not runs or (again and len(runs) == 1)
         last_run = job.last_run or {}
         selected_id = last_run.get("usage_account") if again else item.usage_account
+        recorded_choice = (_run_account_choice(last_run, item.harness)
+                           if again else None)
         try:
             selected_seed = usage_client.select(item.harness, selected_id,
                                                 api=self.usage_api, env=self.env)
         except (LookupError, ValueError) as exc:
-            if not accounts.configured(item.harness, self.env):
+            if recorded_choice is None and not accounts.configured(item.harness, self.env):
                 self._fail(job, "usage-account", _words(exc), expect=(job.state,))
                 return None
             selected_seed = None
-        recorded_choice = (_run_account_choice(last_run, item.harness,
-                                               selected=selected_seed)
-                           if again else None)
+        if recorded_choice is not None and selected_seed is not None:
+            recorded_choice = (_run_account_choice(last_run, item.harness,
+                                                   selected=selected_seed)
+                               or recorded_choice)
         request = launch_request(job, item, request_id, first=first,
                                  run_n=len(runs) if again else len(runs) + 1,
                                  selected=selected_seed, choice=recorded_choice)

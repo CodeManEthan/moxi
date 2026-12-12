@@ -51,6 +51,7 @@ A record is fresh when its `seen_at` is no older than its own `stale_after`.
 from __future__ import annotations
 
 import os
+import plistlib
 import shlex
 import sqlite3
 import subprocess
@@ -199,9 +200,25 @@ def account_conflict_rows(*, env: Mapping[str, str] | None = None) -> Iterator[R
 
 
 def _service_profile_dirs() -> list[tuple[str, str]]:
-    """Systemd launcher services whose effective environment pins Claude's folder."""
-    if units.backend() != "systemd":
-        return []
+    """Launcher or queue services whose own environment pins Claude's folder.
+
+    systemd reads the service's effective environment from the user manager;
+    launchd reads the `EnvironmentVariables` of the unit's plist, the file
+    `moxi.units` writes for it. Task Scheduler tasks carry no service
+    environment at all: a task's XML holds only its action's command,
+    arguments and working directory, and its writer passes a unit's
+    variables only as the gate's `--home` argument, so this says nothing
+    on that backend.
+    """
+    backend = units.backend()
+    if backend == "systemd":
+        return _systemd_profile_dirs()
+    if backend == "launchd":
+        return _launchd_profile_dirs()
+    return []
+
+
+def _systemd_profile_dirs() -> list[tuple[str, str]]:
     found: list[tuple[str, str]] = []
     for unit in units.ids(MODULE, "queue", "timer"):
         if not unit.endswith(".service"):
@@ -218,6 +235,29 @@ def _service_profile_dirs() -> list[tuple[str, str]]:
             name, equal, value = word.partition("=")
             if equal and name == "CLAUDE_CONFIG_DIR" and value:
                 found.append((unit, value))
+    return found
+
+
+def _launchd_profile_dirs() -> list[tuple[str, str]]:
+    # launchd's unit files are the plists in ~/Library/LaunchAgents, one per
+    # label `moxi.units` gives in `units.ids`.
+    from pathlib import Path
+
+    agents = Path(os.path.expanduser("~")) / "Library" / "LaunchAgents"
+    found: list[tuple[str, str]] = []
+    for label in units.ids(MODULE, "queue", "timer"):
+        try:
+            body = plistlib.loads((agents / f"{label}.plist").read_bytes())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(body, dict):
+            continue
+        variables = body.get("EnvironmentVariables")
+        if not isinstance(variables, dict):
+            continue
+        value = variables.get("CLAUDE_CONFIG_DIR")
+        if isinstance(value, str) and value:
+            found.append((str(body.get("Label") or label), value))
     return found
 
 
