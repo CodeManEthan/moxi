@@ -483,13 +483,14 @@ counts as passed, and one that passed and then failed on a re-run counts as fail
 the check passes, each `full-jobs` job's conclusion goes in the gate's notes, which
 `moxi publishing tag` and `ci gate` print; when it refuses, the notes name each one too.
 
-Only the names in `full-jobs` are read. Moxi's own list names its ten Windows and macOS
-jobs, nine matrix legs and one job of its own (`secrets-windows`); two of the legs,
-`rounds-windows (first)` and `rounds-windows (rest)`, check rounds on Windows apart from
-`other (windows-latest)`, half its test files each. So of the Linux jobs the gate reads
-`check-job` alone: not the `web` matrix's `web (ubuntu-latest)` leg, and not the
-`browser` matrix (`browser (<module>, <browser>)`). Moxi's PyPI publishers are set up
-only once every job of main's run is green, those three included, which covers them.
+Only the names in `full-jobs` are read. Moxi's own list names every job of a whole run of
+`ci.yml` except its `pick` job and `check-job`, on Linux, Windows and macOS alike: the
+Linux legs `web (ubuntu-latest)` and each `browser (<module>, <browser>)`, and on Windows
+and macOS the `web`, `other (<system>, <group>)`, `rounds-windows` and `rounds-macos`
+(`first`, `rest`), `every-os` and `browser-other` legs, and `secrets-windows`, a job with
+no matrix. The jobs a whole run schedules come from `tools/ci/pick.py`'s table, and
+moxi-dev's tests hold the list equal to it, so a job added to the table is a job the gate
+reads.
 
 ### Setting the next version
 

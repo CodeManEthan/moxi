@@ -282,6 +282,50 @@ def test_a_forks_carried_parent_requests_do_not_latch_the_stop(where, carried, l
     assert (stop.latched("claude", SESSION) is not None) is latches
 
 
+def pi_forked_record(root, *, parent_peak, forked):
+    """A Pi session at `SESSION`: its parent's four settled requests and its
+    `parent_peak` request, then four of its own. With `forked` the session is a fork, so
+    the parent's five are its carried copy; else they are its own."""
+    model = "claude-small-window"
+    write_config(f'''[[model]]
+id = "{model}"
+input = 10.0
+output = 50.0
+cache_read = 0.5
+window = 100000
+''')
+    testing = sessions.testing
+
+    def request(session, tokens):
+        session.user("go")
+        session.assistant("ok", model=model, usage=testing.pi_usage(
+            fresh=tokens - 1_000, cache_read=1_000))
+
+    first = testing.PiSession(root, session_id="pi-parent" if forked else SESSION)
+    for tokens in (40_000, 40_000, 40_000, 40_000, parent_peak):
+        request(first, tokens)
+    first.write()
+    session = (testing.fork(first, session_id=SESSION, at=first.tick(60)) if forked
+               else first)
+    for _ in range(4):
+        request(session, 40_000)
+    session.write()
+    return session
+
+
+@pytest.mark.parametrize("forked,past", [(True, False), (False, True)])
+def test_a_pi_forks_carried_parent_requests_do_not_pass_the_stop_mark(
+        where, forked, past):
+    session = pi_forked_record(Path(where.root) / "pi", parent_peak=95_000, forked=forked)
+    env = {**stamps(where, "1.5x"), "MOXI_USAGE_WARN_AT": "1x"}
+    pi_call = SimpleNamespace(**{**vars(call(where, env=env, record_path=str(session.path))),
+                                 "harness": "pi"})
+    assert (stop._read_cause(pi_call, "1.5x", env, None) is not None) is past
+    state = stop.stop_state(SESSION, harness="pi", stamps=env,
+                            record_path=str(session.path))
+    assert state.past_mark is past
+
+
 def test_a_session_with_no_stop_mark_never_reads_its_record(where, monkeypatch):
     monkeypatch.setattr(sessions, "records_since",
                         lambda *args, **kwargs: pytest.fail("record read"))
@@ -345,19 +389,19 @@ def test_queue_mode_with_no_valid_file_allows_no_markdown_write(where):
            "MOXI_USAGE_STOP_WAY_OUT": "queue", "HOME": where.home}
     latch(purpose=stop.QUEUE)
     assert stop.handoff_roots(env) == ()
+    path = os.path.join(where.handoffs, "left.md")
     reason = stop.decide(call(where, "Write", {
-        "file_path": os.path.join(where.handoffs, "left.md"), "content": "state: left"},
-        env=env))
-    assert reason.endswith("(the hand-off file is outside every hand-off root)")
+        "file_path": path, "content": "state: left"}, env=env))
+    assert repr(path) in reason and "the hand-off roots []" in reason
 
 
 @pytest.mark.parametrize("tool,tool_input,why", [
     ("Grep", {"pattern": "x"}, "Grep is not a wrap-up operation"),
     ("Agent", {"prompt": "go on"}, "Agent is not a wrap-up operation"),
     ("Bash", {"command": "pytest -q"}, "pytest is not a wrap-up command"),
-    ("Bash", {"command": "git push"}, "git push is not a wrap-up git form"),
+    ("Bash", {"command": "git push"}, "wrap-up git takes status, diff, add [--] <path>"),
     ("Write", {"file_path": "{work}/a.md", "content": "x"},
-     "the hand-off file is outside every hand-off root"),
+     "is outside the hand-off roots"),
     ("Write", {"file_path": "{handoffs}/a.py", "content": "x"},
      "a hand-off file must end in .md"),
     ("Read", {"file_path": "{handoffs}/handoff.md"},
@@ -376,10 +420,9 @@ def test_latched_everything_else_is_refused_with_the_stop_text(where, tool, tool
     latch()
     filled = fill(tool, tool_input, handoffs=where.handoffs, work=where.work)
     reason = stop.decide(call(where, tool, filled))
-    assert reason == (f"This session is past its stop mark (2.5x). Only wrap-up works now: "
-                      f"commit your work with git, write your handoff in {where.handoffs}, "
-                      "send what you owe on comms, then run moxi launcher relaunch --self "
-                      f"--handoff FILE. ({why})")
+    assert reason.startswith(f"{stopped(where)} (") and why in reason
+    if tool == "Write" and "outside" in why:
+        assert repr(filled["file_path"]) in reason and repr(where.handoffs) in reason
     denied = stop.judge(call(where, tool, filled, turns_call=True))
     assert isinstance(denied, turns.Deny) and denied.reason == reason
 
@@ -544,7 +587,7 @@ def test_a_launch_that_stamped_no_handoffs_may_write_no_notes(where):
                                                "content": "x"}, env=env))
     assert reason.startswith("This session is past its stop mark (2.5x)")
     assert f"write your handoff in {stop.NO_HANDOFF_DIR}," in reason
-    assert reason.endswith("(the hand-off file is outside every hand-off root)")
+    assert repr(f"{where.handoffs}/h.md") in reason and "the hand-off roots []" in reason
 
 
 def test_the_words_are_the_users_setting(where):
@@ -639,9 +682,9 @@ def codex_call(where, tool, tool_input, *, env=None, record_path=None):
     return SimpleNamespace(**fields, prompts=())
 
 
-def codex_latch():
+def codex_latch(*, purpose=stop.RELAUNCH):
     assert stop.latch("codex", SESSION, mark="2.5x", tokens=400_000, threshold=399_000,
-                      model="gpt-5.6-sol", at=NOW)
+                      model="gpt-5.6-sol", at=NOW, purpose=purpose)
 
 
 def patch(path):
@@ -668,15 +711,30 @@ def test_a_latched_codex_session_may_still_wrap_up(where, tool, tool_input):
     ("Bash", {"command": "pytest -q"}, "pytest is not a wrap-up command"),
     ("apply_patch", {"command": patch("{work}/a.py")}, "a hand-off file must end in .md"),
     ("apply_patch", {"command": patch("{work}/notes.md")},
-     "the hand-off file is outside every hand-off root"),
+     "is outside the hand-off roots"),
     ("spawn_agent", {}, "spawn_agent is not a wrap-up operation"),
     ("mcp__notes__search", {}, "mcp__notes__search is not a wrap-up operation"),
 ])
 def test_a_latched_codex_session_is_refused_the_rest(where, tool, tool_input, why):
     codex_latch()
     filled = {k: v.format(work=where.work) for k, v in tool_input.items()}
-    assert stop.decide(codex_call(where, tool, filled)) == f"{stopped(where)} ({why})"
+    reason = stop.decide(codex_call(where, tool, filled))
+    assert reason.startswith(f"{stopped(where)} (") and why in reason
+    if tool == "apply_patch" and "outside" in why:
+        assert repr(filled["command"].split("*** Add File: ", 1)[1].splitlines()[0]) in reason
+        assert repr(where.handoffs) in reason
     assert stop.decide(call(where, "Grep", {"pattern": "x"})) is None  # claude's: no latch
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_a_latched_queue_run_takes_path_add_and_a_new_tracked_commit(where, harness):
+    env = queue_stamps(where)
+    latch(purpose=stop.QUEUE)
+    codex_latch(purpose=stop.QUEUE)
+    make = codex_call if harness == "codex" else call
+    for command in ("git add tracked.py nested/new.py",
+                    "git commit -am 'finish the slice'"):
+        assert stop.decide(make(where, "Bash", {"command": command}, env=env)) is None
 
 
 def test_turns_runs_the_guard_on_codex_calls_in_a_stamped_session(where):
@@ -721,6 +779,39 @@ def test_a_latched_run_writes_notes_under_its_handoffs_and_its_round_dir(where, 
     assert write(where, f"{r.mine}/sub/notes.md", env, harness=harness) is None
 
 
+def test_the_handoff_named_in_the_queue_stop_text_accepts_each_file_tool(where):
+    env = queue_stamps(where)
+    latch(purpose=stop.QUEUE)
+    codex_latch(purpose=stop.QUEUE)
+    marker = "write the queue hand-off at "
+    named = stop.stop_text(env).split(marker, 1)[1].split(", send", 1)[0]
+    assert named == env[stop.STOP_HANDOFF_ENV]
+    for tool, tool_input in (
+            ("Write", {"file_path": named, "content": "state: left"}),
+            ("Edit", {"file_path": named, "old_string": "left", "new_string": "done"}),
+            ("apply_patch", {"command": patch(named)})):
+        make = codex_call if tool == "apply_patch" else call
+        assert stop.decide(make(where, tool, tool_input, env=env)) is None
+
+
+def test_one_patch_may_add_the_round_report_and_queue_handoff(where):
+    env = queue_stamps(where)
+    r = rounds(where)
+    report = os.path.join(r.mine, "b1-build.md")
+    handoff = env[stop.STOP_HANDOFF_ENV]
+    text = ("*** Begin Patch\n"
+            f"*** Add File: {report}\n+result\n"
+            f"*** Add File: {handoff}\n+state: done\n"
+            "*** End Patch\n")
+    codex_latch(purpose=stop.QUEUE)
+    assert stop.decide(codex_call(
+        where, "apply_patch", {"command": text},
+        env={**env, stop.STOP_ROOT_ENV: r.mine})) is None
+    reason = stop.decide(codex_call(where, "apply_patch", {"command": text}, env=env))
+    assert repr(report) in reason
+    assert repr(os.path.dirname(handoff)) in reason
+
+
 @pytest.mark.parametrize("target", ["{parent}/build-report.md", "{sibling}/build-report.md",
                                     "{mine}/../other-round/build-report.md", "{mine}/a.py"])
 def test_a_latched_run_is_refused_notes_outside_its_round_dir(where, target):
@@ -736,8 +827,9 @@ def test_a_round_dir_that_is_not_an_existing_absolute_path_is_no_root(where, roo
     missing = os.path.join(where.root, "no-such-round")
     env = with_root(where, root.format(missing=missing))
     assert stop.hand_in_roots(env) == (where.handoffs,)
-    assert write(where, f"{missing}/build-report.md", env).endswith(
-        "(the hand-off file is outside every hand-off root)")
+    report = f"{missing}/build-report.md"
+    reason = write(where, report, env)
+    assert repr(report) in reason and repr(where.handoffs) in reason
 
 
 def test_with_nothing_set_the_allowance_is_the_handoffs_and_its_own_commands(where):
@@ -811,8 +903,10 @@ def test_a_queue_stop_keeps_its_round_dir_and_listed_commands_but_no_self_relaun
     assert stop.commands(session_env=env) == (*stop.QUEUE_COMMANDS,
                                               *(tuple(c) for c in (CAPPED, *CHECK)))
     assert write(where, f"{r.mine}/build-report.md", env) is None
-    assert write(where, f"{where.handoffs}/handoff.md", env).endswith(
-        "(the hand-off file is outside every hand-off root)")
+    outside = f"{where.handoffs}/handoff.md"
+    reason = write(where, outside, env)
+    assert repr(outside) in reason
+    assert repr(os.path.dirname(handoff)) in reason and repr(r.mine) in reason
     assert stop.decide(bash(where, "moxi rounds check", env=env)) is None
     relaunch = f"moxi launcher relaunch --self --handoff '{handoff}'"
     assert stop.decide(bash(where, relaunch, env=env)).endswith(

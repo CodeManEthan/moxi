@@ -26,6 +26,13 @@ takes any object with the same methods, so a test gives it a stand-in.
   waiting at most that long for it. The lander's carry runs the repo's scoped check at
   its merge this way. Its output goes to `carry.log` beside `local_log`, and the
   `HeldRun` it gives says how the run ended.
+- `start_check(...)`, with `check`'s arguments, and `start_local(place, values)`, with
+  `local`'s, run that same held run in a thread of this process and give at once its
+  `Background` handle, which the lander keeps from pass to pass. The run's tag is chosen
+  first and written into the checkout's git folder (`rebuilding.TAG_FILE`) before the
+  thread starts, so the holder record, every process the run starts and that file carry
+  the same tag; the thread removes the file when the run ends. `Background.end` stops a
+  run still waiting for its place and ends every process carrying the tag.
 - `retest(place, values, report)` runs the setting's focused retest command from
   `place`, expanding the standalone `{tests}` word and writing its output to
   `retest.log`. It removes `report` first and holds the same check line as `local`,
@@ -42,25 +49,38 @@ takes any object with the same methods, so a test gives it a stand-in.
   full run's workflows (`ci.Declared.full_workflows`), so a candidate's scoped run at the
   same commit never stands in for it, while a candidate's run of those workflows there
   is that full run.
-- `rerun(place, runs, failed=...)` reruns each run, or only its failed jobs.
+- `latest_jobs(place, commit, runs)` reads each run's latest-attempt jobs, with the
+  run id and start time beside every job.
+- `rerun(place, runs, failed=...)` reruns each run, or only its failed jobs;
+  `rerun_job(place, run, job)` reruns one job and its dependencies.
+- `cancel(place, runs)` cancels each run through GitHub, beside `rerun` and with the
+  same repository and timeout.
 - `failures(place, commit, read)` lists the failures of a red read's runs at `commit`
   (`failures.of_run`): each run's failed jobs by the setting's `jobs` command, of the
   jobs the setting names where every workflow is read by its jobs, and the tests their
   logs name (`LOG_FAILED`), each failure of a job the read's workflows give a
   `stands_for` holding the job it stands for. Raises `ci.ReadFailed` when either
-  command fails, and, running nothing, for a read with a run still running.
+  command fails, and, running nothing, for a read with a run still running; `RanOut`, a
+  `ci.ReadFailed`, when a failure log gave no answer within its bound.
 
-The two `gh` commands the setting does not give, the rerun and `LOG_FAILED`, take the
+The three `gh` commands the setting does not give, cancellation, the rerun and
+`LOG_FAILED`, take the
 repository the setting's own commands name (`ci.gh_repo`: the first `--repo` or `-R`
 of `status`, `ids` or `jobs`), so they read the runs those commands read.
 - `remove(place, ref)` deletes `ref` on the remote; what git said is not read, since the
   sweep removes a ref left behind.
+
+A rerun, a failure log and a removal each take `timeout_s`, their bound in seconds,
+`PUSH_TIMEOUT_S` when None: the lander gives them `ci.status_timeout_s` while a carry's
+check runs.
 """
 
 from __future__ import annotations
 
 import shlex
 import subprocess
+import sys
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -69,8 +89,9 @@ from pathlib import Path
 
 from moxi import config, files, proc
 
-from . import check_line, checking, ci, gitreads, retesting
+from . import check_line, checking, ci, gitreads, rebuilding, retesting
 from . import failures as failing
+from .errors import RoundsError, UnfencedTest
 
 #: How long a push or a rerun may take, in seconds.
 PUSH_TIMEOUT_S = checking.PUSH_TIMEOUT_S
@@ -78,18 +99,128 @@ PUSH_TIMEOUT_S = checking.PUSH_TIMEOUT_S
 LOCAL_TIMEOUT_S = 4 * 3600.0
 #: The step a carry's check names in the check lock's holder record.
 CARRY_STEP = "queue.carry"
-#: The reading of a run that was cancelled.
-CANCELLED = "cancelled"
+#: The reading of a run or gating job that was cancelled.
+CANCELLED = ci.CANCELLED
 #: The command that prints the logs of a run's failed jobs, `{run}` its id.
 LOG_FAILED = ("gh", "run", "view", ci.RUN, "--log-failed")
+#: How long `Background.end` tries to end a run, in seconds.
+END_S = 60.0
 
 
 @dataclass(frozen=True)
 class Said:
-    """What a command did: its exit code (1 when it could not run) and what it printed."""
+    """What a command did: its exit code (1 when it could not run) and what it printed;
+    `ran_out` when it gave no answer within its bound."""
 
     code: int
     said: str
+    ran_out: bool = False
+
+
+class RanOut(ci.ReadFailed):
+    """A failure log that gave no answer within its bound."""
+
+
+class Ended(Exception):
+    """A background run stopped by `Background.end` before its command started."""
+
+
+#: What a background run can raise: a stop before its command started, a wait for its
+#: place that ran out, the write guard's refusal, rounds' own errors, a setting it could
+#: not read, and a file or process it could not use. `result` raises it.
+RUN_RAISES = (Ended, check_line.NotFree, UnfencedTest, RoundsError, config.ConfigError,
+              OSError, ValueError)
+
+
+class Background:
+    """A held run in a thread of this process: its checkout (`place`), its `tag`, the
+    words it runs (`argv`), and, once it has ended, what it gave (`result`).
+
+    The tag is written into the checkout's git folder (`rebuilding.TAG_FILE`) before
+    the thread starts and removed by the thread when the run ends, if it still holds
+    this tag. `call(self)` is the run; it reads `stopped` and calls `on_start` with its
+    first process."""
+
+    def __init__(self, place: Path, argv: Sequence[str],
+                 call: Callable[[Background], object], *, tag: str | None = None):
+        self.place = place
+        self.argv = tuple(str(word) for word in argv)
+        self.tag = tag or check_line.new_tag()
+        self._call = call
+        self._stop = threading.Event()
+        self._done = threading.Event()
+        self._result: object = None
+        self._error: BaseException | None = None
+        self._first: proc.ProcId | None = None
+        self._tag_file = rebuilding.git_dir(place) / rebuilding.TAG_FILE
+        files.atomic_write(self._tag_file, self.tag + "\n", mode=0o644)
+        self._thread = threading.Thread(target=self._run, daemon=True,
+                                        name=f"carry-check-{self.tag[:8]}")
+        self._thread.start()
+
+    def _run(self) -> None:
+        try:
+            self._result = self._call(self)
+        except RUN_RAISES as exc:
+            self._error = exc
+        finally:
+            # Anything else is not caught: the thread's excepthook reports it, and it is
+            # kept here so that `result` raises it too.
+            if self._error is None:
+                self._error = sys.exc_info()[1]
+            try:
+                if self._tag_file.read_text(encoding="utf-8").strip() == self.tag:
+                    self._tag_file.unlink(missing_ok=True)
+            except OSError:
+                pass
+            self._done.set()
+
+    @property
+    def stopped(self) -> bool:
+        """Whether `end` has been asked for."""
+        return self._stop.is_set()
+
+    def on_start(self, first: proc.ProcId) -> None:
+        """Note the run's first process, which `end` ends where no tag is read."""
+        self._first = first
+
+    def ended(self) -> bool:
+        """Whether the run has ended."""
+        return self._done.is_set()
+
+    def wait(self, timeout_s: float) -> bool:
+        """Wait at most `timeout_s` for the run to end; whether it has."""
+        return self._done.wait(timeout_s)
+
+    def result(self) -> object:
+        """What the ended run gave; what it raised (`check_line.NotFree`, `Ended`, any of
+        `RUN_RAISES`, or anything else that ended its thread) is raised."""
+        if self._error is not None:
+            raise self._error
+        return self._result
+
+    def end(self, *, timeout_s: float = END_S) -> list[int]:
+        """Stop the run: a wait for its place ends at its next poll, and every process
+        carrying its tag is ended (`rebuilding.end_tagged`), its first process too, until
+        the thread has ended or `timeout_s` has passed. Gives the pids still running."""
+        import psutil
+
+        self._stop.set()
+        deadline = time.monotonic() + timeout_s
+        left: list[int] = []
+        while not self._done.is_set() and time.monotonic() < deadline:
+            left = rebuilding.end_tagged(self.tag)
+            first = self._first
+            if first is not None and proc.alive(first):
+                try:
+                    psutil.Process(first.pid).terminate()
+                except psutil.Error:
+                    pass
+            self._done.wait(1.0)
+        if self._done.is_set():
+            return []
+        first = self._first
+        return left or ([] if first is None or not proc.alive(first) else [first.pid])
 
 
 @dataclass(frozen=True)
@@ -139,8 +270,10 @@ class HeldRun:
 class Read:
     """A read of a candidate's CI: the whole reading (`ci.GREEN`, `ci.RED`, `ci.PENDING`,
     `ci.ABSENT` or `CANCELLED`), the ids of the runs read, each workflow as `ci.reading`
-    gives it, the argvs that ran, and the ids of the runs read that have not completed
-    where they hold the reading at pending (`running`)."""
+    gives it, the argvs that ran, the ids of every run not completed (`going`), and the
+    subset that holds the reading at pending (`running`), the gating jobs still waited
+    for (`waiting`), the run read by each workflow (`workflow_runs`), and the runs whose
+    recorded cancellation is still taking effect (`cancelling`)."""
 
     word: str
     runs: tuple[str, ...] = ()
@@ -149,6 +282,49 @@ class Read:
     ids_argv: tuple[str, ...] = ()
     jobs_argvs: tuple[tuple[str, ...], ...] = ()
     running: tuple[str, ...] = ()
+    going: tuple[str, ...] = ()
+    waiting: tuple[str, ...] = ()
+    workflow_runs: tuple[str | None, ...] = ()
+    cancelling: tuple[str, ...] = ()
+
+
+def _pending_names(workflows: Sequence[Mapping]) -> tuple[str, ...]:
+    """The names of the gating jobs or whole workflows still pending."""
+    found: list[str] = []
+    for workflow in workflows:
+        jobs = workflow.get("jobs")
+        if isinstance(jobs, Sequence) and not isinstance(jobs, (str, bytes)):
+            found.extend(str(job.get("name")) for job in jobs
+                         if isinstance(job, Mapping)
+                         and job.get("reading") == ci.PENDING)
+        elif workflow.get("reading") == ci.PENDING:
+            found.append(str(workflow.get("path")))
+    return tuple(found)
+
+
+def without_cancelled(read: Read, runs: set[str]) -> str:
+    """The gating reading with cancelled jobs of lander-cancelled `runs` left out."""
+    words: list[str] = []
+    workflow_runs = read.workflow_runs
+    if not workflow_runs and len(read.runs) == 1:
+        workflow_runs = tuple(read.runs[0] for _workflow in read.workflows)
+    for workflow, run in zip(read.workflows, workflow_runs, strict=True):
+        jobs = workflow.get("jobs")
+        if isinstance(jobs, Sequence) and not isinstance(jobs, (str, bytes)):
+            job_words = [str(job.get("reading")) for job in jobs
+                         if isinstance(job, Mapping)
+                         and not (run in runs and job.get("reading") == CANCELLED)]
+            word = (ci.GREEN if all(one in (ci.GREEN, ci.SKIPPED) for one in job_words)
+                    else next(one for one in (CANCELLED, ci.RED, ci.ABSENT, ci.PENDING)
+                              if one in job_words))
+        else:
+            word = str(workflow.get("reading"))
+            if run in runs and word == CANCELLED:
+                word = ci.GREEN
+        words.append(word)
+    return (ci.GREEN if all(one in (ci.GREEN, ci.SKIPPED) for one in words)
+            else next(one for one in (CANCELLED, ci.RED, ci.ABSENT, ci.PENDING)
+                      if one in words))
 
 
 #: The `--repo` argument the setting's own commands give gh.
@@ -160,7 +336,8 @@ def _said(argv: Sequence[str], *, cwd, timeout_s: float | None) -> Said:
         done = proc.run(list(argv), timeout_s=timeout_s, env=gitreads.git_env(), cwd=cwd,
                         stdin_data="")
     except subprocess.TimeoutExpired:
-        return Said(1, f"{shlex.join(argv)} gave no answer in {timeout_s:g} seconds")
+        return Said(1, f"{shlex.join(argv)} gave no answer in {timeout_s:g} seconds",
+                    ran_out=True)
     except OSError as exc:
         return Said(1, f"{shlex.join(argv)} could not run: {exc}")
     said = "\n".join(part.strip() for part in (done.stdout or "", done.stderr or "")
@@ -192,14 +369,15 @@ class QueueCi:
         return _said(["git", "push", str(self.found.remote), f"+{commit}:refs/heads/{ref}"],
                      cwd=place, timeout_s=PUSH_TIMEOUT_S)
 
-    def remove(self, place: Path, ref: str) -> Said:
+    def remove(self, place: Path, ref: str, *, timeout_s: float | None = None) -> Said:
         return _said(["git", "push", str(self.found.remote), "--delete",
-                      f"refs/heads/{ref}"], cwd=place, timeout_s=PUSH_TIMEOUT_S)
+                      f"refs/heads/{ref}"], cwd=place, timeout_s=timeout_s or PUSH_TIMEOUT_S)
 
     def _held_run(self, place: Path, argv: tuple[str, ...], *, timeout_s: float,
                   memory_mib: int | None, step: str, output: Path,
                   values: Mapping[str, object], workers: int | None = None,
-                  alone: bool = False, limit_s: float | None = None) -> HeldRun:
+                  alone: bool = False, limit_s: float | None = None,
+                  background: Background | None = None) -> HeldRun:
         try:
             cap = checking.check_cap(memory_mib, env=self.env)
         except (OSError, config.ConfigError) as exc:
@@ -210,13 +388,29 @@ class QueueCi:
         fields = {**check_line.me(), "round": values.get("round"),
                   "stage": values.get("stage"), "step": step,
                   "repo": values.get("repo")}
+        alert = None if self.new_alert is None else self.new_alert()
+
+        def on_poll(ticket: Path) -> None:
+            if background is not None and background.stopped:
+                raise Ended("the run was ended while it waited for its place")
+            if alert is not None:
+                alert(ticket)
+
+        def on_start(path: Path, first: proc.ProcId) -> None:
+            check_line.name_first(path, first)
+            if background is not None:
+                background.on_start(first)
+
         with check_line.slot(checking.lock_file(self.env), fields,
                              memory_mib=memory_mib, workers=workers, alone=alone,
                              root=place, limits=self.limits,
                              first=True, say=self.say,
-                             on_poll=None if self.new_alert is None else self.new_alert(),
+                             on_poll=on_poll if background is not None or alert else None,
                              available=check_line.available_mib,
-                             limit_s=limit_s) as taken:
+                             limit_s=limit_s,
+                             tag=None if background is None else background.tag) as taken:
+            if background is not None and background.stopped:
+                raise Ended("the run was ended before its command started")
             check_line.update_holder(taken.path, output=str(output), cwd=str(place))
             began = time.monotonic()
             try:
@@ -229,7 +423,7 @@ class QueueCi:
                     done = proc.run(list(argv), timeout_s=timeout_s,
                                     env=gitreads.git_env(), cwd=place, output=output,
                                     tag=taken.tag,
-                                    on_start=partial(check_line.name_first, taken.path),
+                                    on_start=partial(on_start, taken.path),
                                     end_leftovers=True, cap=cap)
                 code: int | None = done.returncode
                 ended = "signal" if code < 0 else "exit"
@@ -249,10 +443,7 @@ class QueueCi:
               wait_s: float | None = None) -> Local | None:
         if self.found.local is None:
             return None
-        argv = tuple(checking.fill(self.found.local, values))
-        if "base" in values:
-            filled = str(values["base"])
-            argv = tuple(word.replace("{base}", filled) for word in argv)
+        argv = self._local_argv(values)
         ran = self._held_run(place, argv,
                              timeout_s=self.found.local_timeout_s or LOCAL_TIMEOUT_S,
                              memory_mib=self.found.local_memory_mib,
@@ -261,6 +452,13 @@ class QueueCi:
                              output=self.local_log, values=values, limit_s=wait_s)
         return Local(ran.argv, ran.exit_code, ran.duration_s, ran.output, ran.held,
                      ran.ended)
+
+    def _local_argv(self, values: Mapping[str, str]) -> tuple[str, ...]:
+        argv = tuple(checking.fill(self.found.local, values))
+        if "base" in values:
+            filled = str(values["base"])
+            argv = tuple(word.replace("{base}", filled) for word in argv)
+        return argv
 
     def check(self, place: Path, argv: Sequence[str], values: Mapping[str, object], *,
               timeout_s: float, memory_mib: int | None = None, workers: int | None = None,
@@ -275,6 +473,38 @@ class QueueCi:
                               alone=alone, step=CARRY_STEP,
                               output=self.local_log.with_name("carry.log"), values=values,
                               limit_s=wait_s)
+
+    def start_check(self, place: Path, argv: Sequence[str], values: Mapping[str, object],
+                    *, timeout_s: float, memory_mib: int | None = None,
+                    workers: int | None = None, alone: bool = False,
+                    wait_s: float | None = None) -> Background:
+        """`check`'s run in a thread of this process, its handle given at once."""
+        words = tuple(str(word) for word in argv)
+        return Background(place, words, lambda running: self._held_run(
+            place, words, timeout_s=timeout_s, memory_mib=memory_mib, workers=workers,
+            alone=alone, step=CARRY_STEP, output=self.local_log.with_name("carry.log"),
+            values=values, limit_s=wait_s, background=running))
+
+    def start_local(self, place: Path, values: Mapping[str, str], *,
+                    wait_s: float | None = None) -> Background:
+        """`local`'s run in a thread of this process, its handle given at once; its
+        result is the `Local`. The setting must declare `local`."""
+        if self.found.local is None:
+            raise ValueError("the project declares no local CI")
+        argv = self._local_argv(values)
+
+        def call(running: Background) -> Local:
+            ran = self._held_run(place, argv,
+                                 timeout_s=self.found.local_timeout_s or LOCAL_TIMEOUT_S,
+                                 memory_mib=self.found.local_memory_mib,
+                                 workers=self.found.local_workers,
+                                 alone=self.found.local_alone, step=ci.LOCAL,
+                                 output=self.local_log, values=values, limit_s=wait_s,
+                                 background=running)
+            return Local(ran.argv, ran.exit_code, ran.duration_s, ran.output, ran.held,
+                         ran.ended)
+
+        return Background(place, argv, call)
 
     def retest(self, place: Path, values: Mapping[str, object], report: Path, *,
                wait_s: float | None = None) -> RetestRun:
@@ -315,20 +545,26 @@ class QueueCi:
         # A run with no id is still named, so it still holds the read at pending.
         going = tuple(str(run.get("databaseId", "unknown")) for run in runs
                       if run.get("status") != "completed")
+        waiting = _pending_names(reading.workflows)
         word = reading.whole
-        if any(run.get("conclusion") == CANCELLED for run in runs):
-            word = CANCELLED
-        # GitHub refuses a rerun and a failure log while a run goes, and a run not
-        # shown yet may still start, so only a green reading stands while one goes.
-        running = going if word != ci.GREEN else ()
+        # A red gating read stands once every gate has ended. Its still-going runs are
+        # cancelled by the lander before a rerun or a failure-log read.
+        running = going if waiting else ()
         if running:
             word = ci.PENDING
+        by_workflow = {
+            run.get("workflowDatabaseId"): str(run["databaseId"])
+            for run in runs if run.get("databaseId") is not None
+        }
         return Read(word, tuple(str(run.get("databaseId")) for run in runs
                                 if run.get("databaseId") is not None),
                     reading.workflows, reading.status_argv, reading.ids_argv,
-                    reading.jobs_argvs, running)
+                    reading.jobs_argvs, running, going, waiting,
+                    tuple(by_workflow.get(workflow.get("id"))
+                          for workflow in reading.workflows))
 
-    def failures(self, place: Path, commit: str, read: Read) -> list[dict]:
+    def failures(self, place: Path, commit: str, read: Read, *,
+                 timeout_s: float | None = None) -> list[dict]:
         if read.running:
             raise ci.ReadFailed(LOG_FAILED, "the run " + ", ".join(read.running)
                                 + " has not completed, so its failures are not final")
@@ -345,18 +581,65 @@ class QueueCi:
                 continue
             argv = [*(word.replace(ci.RUN, run) for word in LOG_FAILED),
                     *gh_repo(self.found)]
-            log = _said(argv, cwd=place, timeout_s=PUSH_TIMEOUT_S)
+            log = _said(argv, cwd=place, timeout_s=timeout_s or PUSH_TIMEOUT_S)
+            if log.ran_out:
+                raise RanOut(argv, log.said)
             if log.code != 0:
                 raise ci.ReadFailed(argv, f"exited {log.code}", said=log.said)
             found.extend(failing.of_run(failed, failing.tests_of_log(log.said),
                                         stands_for))
         return found
 
-    def rerun(self, place: Path, runs: Sequence[str], *, failed: bool) -> Said:
+    def rerun(self, place: Path, runs: Sequence[str], *, failed: bool,
+              timeout_s: float | None = None) -> Said:
         said = Said(0, "")
         for run in runs:
             said = _said(["gh", "run", "rerun", run, *(["--failed"] if failed else []),
-                          *gh_repo(self.found)], cwd=place, timeout_s=PUSH_TIMEOUT_S)
+                          *gh_repo(self.found)], cwd=place,
+                         timeout_s=timeout_s or PUSH_TIMEOUT_S)
+            if said.code != 0:
+                return said
+        return said
+
+    def latest_jobs(self, place: Path, commit: str,
+                    runs: Sequence[str]) -> list[dict]:
+        """The latest-attempt jobs of `runs`, each with its run id and start time.
+
+        A job with no database id cannot be used for the host's job-specific rerun, so
+        it is a failed read rather than a partial answer.
+        """
+        found: list[dict] = []
+        for run in runs:
+            argv, jobs = ci.run_jobs(self.found, str(run), values={"tip": commit},
+                                     cwd=place)
+            for job in jobs:
+                if job.get("databaseId") is None:
+                    raise ci.ReadFailed(
+                        argv, f"printed a job with no databaseId: {job!r}")
+                found.append({
+                    "conclusion": job.get("conclusion"),
+                    "job": str(job["databaseId"]),
+                    "name": str(job.get("name")),
+                    "run": str(run),
+                    "started_at": job.get("startedAt"),
+                    "status": job.get("status"),
+                })
+        return found
+
+    def rerun_job(self, place: Path, run: str, job: str, *,
+                  timeout_s: float | None = None) -> Said:
+        """Rerun one `job` of `run`, including its dependencies."""
+        return _said(["gh", "run", "rerun", run, "--job", job,
+                      *gh_repo(self.found)], cwd=place,
+                     timeout_s=timeout_s or PUSH_TIMEOUT_S)
+
+    def cancel(self, place: Path, runs: Sequence[str], *,
+               timeout_s: float | None = None) -> Said:
+        """Cancel each GitHub run, stopping at the first refusal."""
+        said = Said(0, "")
+        for run in runs:
+            said = _said(["gh", "run", "cancel", run, *gh_repo(self.found)], cwd=place,
+                         timeout_s=timeout_s or PUSH_TIMEOUT_S)
             if said.code != 0:
                 return said
         return said
@@ -375,16 +658,21 @@ def _memory_end(output: Path, start: int) -> bool:
 
 
 __all__ = [
+    "Background",
     "CANCELLED",
     "CARRY_STEP",
+    "END_S",
+    "Ended",
     "HeldRun",
     "LOCAL_TIMEOUT_S",
     "LOG_FAILED",
     "Local",
     "PUSH_TIMEOUT_S",
     "QueueCi",
+    "RanOut",
     "Read",
     "RetestRun",
     "Said",
     "gh_repo",
+    "without_cancelled",
 ]

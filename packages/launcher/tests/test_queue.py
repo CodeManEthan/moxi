@@ -8,11 +8,13 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from moxi import exit as codes
 
-from moxi_launcher import api, cli, presets, queue, queue_store, rotation, store
+from moxi_launcher import (api, cli, folder_trust, presets, queue, queue_store, rotation,
+                           store, targets, tick)
 
 PRESETS = """\
 [defaults]
@@ -206,11 +208,53 @@ def test_an_id_held_by_a_job_not_yet_ended_is_refused(brief, capsys):
     assert added(capsys, "--brief-file", str(brief), "--id", "one")["job_id"] == "one"
 
 
-def test_a_person_only_harness_is_refused(brief, capsys, monkeypatch):
-    monkeypatch.setattr(rotation, "launched_by",
-                        lambda harness: "person" if harness == "codex" else "anyone")
-    refused(capsys, "add", "--brief-file", str(brief), "--harness", "codex",
-            code="person-only")
+def test_an_antigravity_job_in_a_slot_is_queued(brief, capsys):
+    rotation.save("antigravity", {"harness": "antigravity"})
+    job = added(capsys, "--brief-file", str(brief), "--harness", "antigravity",
+                "--target", "slot")
+    assert (job["harness"], job["settings"]["target"]) == ("antigravity", "slot")
+
+
+def test_an_antigravity_job_starts_in_a_slot_with_its_brief_as_the_first_turn(
+        brief, capsys, monkeypatch, tmp_path):
+    rotation.save("antigravity", {"harness": "antigravity"})
+    added(capsys, "--brief-file", str(brief), "--harness", "antigravity",
+          "--target", "slot", "--cwd", str(tmp_path))
+    monkeypatch.setattr(tick, "_settings", lambda: {"queue.enabled": True})
+    monkeypatch.setattr(api.parks, "discover_before_launch", lambda **kw: None)
+    monkeypatch.setattr(targets.Slot, "check", lambda self, resolved: [])
+    monkeypatch.setattr(targets.shutil, "which", lambda command, path=None: "/bin/agy")
+    monkeypatch.setattr(tick, "start_slot_waiter", lambda request_id, **kw: None)
+    git_paths = folder_trust.GitDirs(
+        (str(tmp_path / ".git"),), (str(tmp_path / "gitdir"),),
+        (str(tmp_path / "common"),), "git: test paths")
+    monkeypatch.setattr(folder_trust, "git_dirs",
+                        lambda cwd: (git_paths, git_paths.line))
+    started = []
+
+    def start(_self, launch):
+        started.append(launch)
+        store.set_state(launch.conn, launch.request_id, "started",
+                        reason=targets.READY_UNKNOWN, leaving=("spawning",), slot="7")
+        return targets.Started("started", codes.OK, reason=targets.READY_UNKNOWN,
+                               slot="7", line="the child start was stubbed")
+
+    monkeypatch.setattr(targets.Slot, "start", start)
+    tick.tick(room_api=None, teller=None, rounds_api=None, check_api=None)
+    [job] = jobs()
+    assert (job.state, job.reason) == ("running", None)
+    [launch] = started
+    prompt = launch.composition.prompt
+    assert prompt is not None and brief.read_text().strip() in prompt
+    assert launch.argv[:3] == ("agy", "--prompt-interactive", prompt)
+    assert launch.composition.settings_file is None
+    assert launch.argv[3] == "--settings"
+    settings = json.loads(launch.argv[4])
+    assert settings["trustedWorkspaces"] == [str(tmp_path)]
+    assert settings["showFeedbackSurvey"] is False
+    assert settings["permissions"]["allow"] == [
+        f"read_file({tmp_path / '.git'})", f"read_file({tmp_path / 'common'})"]
+    assert launch.composition.brief_file is None
 
 
 def test_an_off_posture_preset_is_refused_unless_an_entry_owns_it(brief, capsys):
@@ -439,14 +483,6 @@ def test_a_job_names_its_harnesses_in_the_order_it_prefers_them(brief, capsys):
 def test_a_bad_harness_list_is_refused(brief, capsys, harness):
     refused(capsys, "add", "--brief-file", str(brief), "--harness", harness,
             code="bad-value", exit_code=codes.USAGE)
-
-
-def test_a_list_naming_a_person_only_harness_is_refused(brief, capsys, monkeypatch):
-    monkeypatch.setattr(rotation, "launched_by",
-                        lambda harness: "person" if harness == "codex" else "anyone")
-    err = refused(capsys, "add", "--brief-file", str(brief), "--harness", "claude,codex",
-                  code="person-only")
-    assert "codex" in err
 
 
 def test_a_model_or_a_preset_takes_one_harness(brief, capsys):

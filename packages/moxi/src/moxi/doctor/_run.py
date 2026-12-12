@@ -1399,8 +1399,12 @@ def cgroup_measure(pid: int) -> Measure | None:
 
 def process_measure(pid: int) -> Measure | str:
     """psutil over process `pid` and its children: CPU times, resident memory (and swap
-    where psutil gives it) and open fds, or on Windows open handles and no fds."""
+    where psutil gives it) and open fds, or on Windows open handles and no fds. A process
+    that has ended is not measured, even while a handle on it keeps it listed on Windows
+    (`moxi.proc.alive`)."""
     import psutil
+
+    from ..proc import ProcId, alive
 
     try:
         main = psutil.Process(pid)
@@ -1408,6 +1412,8 @@ def process_measure(pid: int) -> Measure | str:
         started = main.create_time()
     except psutil.Error as exc:
         return f"process {pid}: {_describe(exc)}"
+    if not alive(ProcId(pid, started)):
+        return f"process {pid}: has ended"
     cpu = 0.0
     memory = opened = 0
     for proc in procs:

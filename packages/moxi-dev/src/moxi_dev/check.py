@@ -65,6 +65,15 @@ package name stops it there, before any step runs. Then, in order:
    Then the shown-time step (`moxi_dev.times`): every shipped Python and TypeScript
    source formats a moment through the core or ui formatter, or carries an `MX7`
    reason or a matching pending row.
+   Then the read step (`moxi_dev.reads`): no package names another member it doesn't
+   declare. Every member's `.py` files are read for a dynamic import, a module-level
+   `pytest_plugins`, a `moxi.modules` load, a child's script, another member's folder
+   pulled by a path and a `touches` glob that names a member outside the package's set
+   (`moxi_dev.passes.member_sets`, read from the `pyproject.toml` files). Each such read
+   is printed as `reads: <package> reaches <member> (<path>:<line>, <mark>)` with the fix,
+   the declaration in the package's `[dependency-groups] dev`. A name the step can't read
+   is printed `unread`, one line a package, and fails nothing. A plain `import` is the
+   lint's (deptry's).
 3. Pick the packages. The changed paths are the commits since the branch left `main`
    (`git merge-base main HEAD`, or `--base REV` in place of `main`) plus the working
    tree's staged, unstaged and untracked files. The check runs the packages the change
@@ -243,8 +252,8 @@ package name stops it there, before any step runs. Then, in order:
    prints the scope's memory state at once and ends the check by that signal, with no
    summary.
 
-The tags, references, names, Ruff, renames, release, pronoun, machine-text and shown-time
-steps all
+The tags, references, names, Ruff, renames, release, pronoun, machine-text, shown-time
+and read steps all
 run even when one before them failed, as do each package's lint and each package's
 tests, so one run shows every failure of its kind. Outside `--full`, when a static step
 failed the check stops there, printing `moxi-dev check: a static step failed, so the
@@ -267,8 +276,8 @@ expected, `uv` not on PATH, a private-names list secrets can't read). The summar
 printed in every case but a caller's signal.
 
 `--static` reads the workspace and runs step 2 alone, over the whole repository: the
-tag, comment-reference, naming, Ruff, renames, release, pronoun, machine-text and shown-time
-steps,
+tag, comment-reference, naming, Ruff, renames, release, pronoun, machine-text, shown-time
+and read steps,
 with the same printed lines, the same summary line (every other step `not run`,
 `packages: none`, `temp not run`, `memory not run`) and the same exit codes. It reads no
 changed paths and no worker count, makes no memory scope and runs no lock check, so no
@@ -330,8 +339,8 @@ from moxi import config, proc
 from moxi import exit as codes
 from moxi.paths import REAL_PLACES_ENV, publish_real_places
 
-from . import (durations, lint, machine_text, naming, passes, pronouns, refs, release,
-               rename, ruff_check, scope, stamp, tags, temp, times)
+from . import (durations, lint, machine_text, naming, passes, pronouns, reads, refs,
+               release, rename, ruff_check, scope, stamp, tags, temp, times)
 from .kit_names import (CHANGED_ENV, DURATIONS_ENV, FINDING_ENV, FINDING_NAME,
                         LEAVE_OUT_ENV, PARENT_PID_ENV, SELECTION_ENV, STACKS_AT_ENV,
                         STACKS_ENV, TIERS_ENV, TIMED_ENV, durations_journal,
@@ -824,6 +833,7 @@ STATIC_STEPS = (
     "pronouns",
     "machine",
     "times",
+    "reads",
 )
 
 
@@ -930,6 +940,7 @@ class Result:
     pronouns: str = "not run"
     machine: str = "not run"
     shown_times: str = "not run"
+    reads: str = "not run"
     stamps: str = "not run"
     web: str = "not run"
     sync: str = "not run"
@@ -1020,7 +1031,7 @@ class Result:
                 f"lock {self.lock} | tags {self.tags} | refs {self.refs} | "
                 f"names {self.names} | ruff {self.ruff} | renames {self.renames} | "
                 f"release {self.release} | pronouns {self.pronouns} | "
-                f"machine {self.machine} | times {self.shown_times} | "
+                f"machine {self.machine} | times {self.shown_times} | reads {self.reads} | "
                 f"stamps {self.stamps} | "
                 f"web {self.web} | sync {self.sync} | "
                 f"lint {self.lint_text()} | {suites} | timed {timed} | {self.timing()} | "
@@ -1341,7 +1352,8 @@ class _Steps:
 
     def static(self) -> bool:
         """The tag, comment-reference, naming, Ruff, renames, release, pronoun,
-        machine-text and shown-time steps over the whole tree, each run after a failure;
+        machine-text, shown-time and read steps over the whole tree, each run after a
+        failure;
         True when all passed."""
         ok = True
         for name in STATIC_STEPS:
@@ -1354,6 +1366,7 @@ class _Steps:
             "machine": self.machine,
             "names": self.names,
             "pronouns": self.pronouns,
+            "reads": self.reads,
             "refs": self.references,
             "release": self.release,
             "renames": self.renames,
@@ -1633,6 +1646,18 @@ class _Steps:
         self.result.shown_times = "fail" if hits else "pass"
         return not hits
 
+    def reads(self) -> bool:
+        try:
+            found = reads.scan(self.root)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise CheckError(f"the read step could not read the tree ({exc})") from exc
+        for hit in found.reads:
+            print(f"moxi-dev check: {hit}", flush=True)
+        for line in reads.unread_lines(found.unread):
+            print(f"moxi-dev check: {line}", flush=True)
+        self.result.reads = "fail" if found.reads else "pass"
+        return not found.reads
+
     def references(self) -> bool:
         try:
             hits = refs.scan(self.root)
@@ -1778,7 +1803,7 @@ def _parser() -> argparse.ArgumentParser:
         prog="moxi-dev check",
         description="Run the checks a change must pass before it merges: the lock, the "
                     "tag, comment-reference, naming and Ruff checks, the renames step, "
-                    "the release, pronoun, machine-text and shown-time steps, "
+                    "the release, pronoun, machine-text, shown-time and read steps, "
                     "then the import rules and the tests "
                     "of every package the change touches (or of the packages "
                     "--package or --leave-out select), in an environment of the "
@@ -1818,7 +1843,7 @@ def _parser() -> argparse.ArgumentParser:
                              "folder; give it once for each file")
     parser.add_argument("--static", action="store_true",
                         help="run only the tag, comment-reference, naming, Ruff, renames, "
-                             "release, pronoun, machine-text and shown-time steps, over the whole "
+                             "release, pronoun, machine-text, shown-time and read steps, over the whole "
                              "repository")
     parser.add_argument("--pick", action="store_true",
                         help="print the packages the change picks, as one JSON line, and "

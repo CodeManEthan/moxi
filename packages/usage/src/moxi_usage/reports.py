@@ -814,19 +814,20 @@ def _window(reported: Any, facts: Any) -> Any:
     return UNKNOWN
 
 
-#: The newest claimed request of a session's main file. It goes by the session's files
-#: and their requests' primary key; the `+` keeps SQLite off the won-and-time index.
+#: The newest claimed request of a session's main file. It goes by the session's files,
+#: named so that no SQLite version's planner walks a harness's files instead, and their
+#: requests' primary key; the `+` keeps SQLite off the won-and-time index.
 _NEWEST_SQL = (
     f"SELECT r.input, {MODEL_SQL}, r.provider, r.ts, r.context_window, r.speed,"
     " r.service_tier"
-    " FROM files f JOIN requests r ON r.file_id = f.id"
+    " FROM files f INDEXED BY files_session JOIN requests r ON r.file_id = f.id"
     " WHERE f.session_id = ? AND f.harness = ? AND f.kind = 'main'"
     " AND f.parent_session IS NULL AND +r.won = 1"
     " ORDER BY r.ts IS NULL, r.ts DESC, f.id DESC, r.seq DESC LIMIT 1")
 #: The cache writes of a session's main file, and their 1-hour part, by the same files.
 _WRITES_SQL = (
     "SELECT SUM(r.cache_write), SUM(r.cache_write_1h)"
-    " FROM files f JOIN requests r ON r.file_id = f.id"
+    " FROM files f INDEXED BY files_session JOIN requests r ON r.file_id = f.id"
     " WHERE f.session_id = ? AND f.harness = ? AND f.kind = 'main'"
     " AND f.parent_session IS NULL AND +r.won = 1")
 #: The words for a resume's write: `1h` is the 1-hour write, `5m` the 5-minute one.

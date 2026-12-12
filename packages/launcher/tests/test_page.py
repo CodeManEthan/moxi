@@ -284,6 +284,8 @@ def test_a_launch_request_takes_every_settable_catalog_key_and_no_other():
 def catalog_answer() -> dict[str, list[dict]]:
     status, said, _ = get("/api/catalog")
     assert status == 200 and said["state"] == "up" and said["detail"] is None
+    assert all(set(harness) == {"name", "fields", "child"}
+               for harness in said["harnesses"])
     return {h["name"]: {f["name"]: f for f in h["fields"]} for h in said["harnesses"]}
 
 
@@ -1513,4 +1515,3 @@ def test_the_launcher_works_without_the_ui(tmp_path):
     assert out["loaded"] == []
     assert out["refused"].startswith("the launcher's page server needs the ui module")
     assert out["findings"] == []
-

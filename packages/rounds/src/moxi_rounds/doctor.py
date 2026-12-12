@@ -204,14 +204,17 @@ def _ci() -> Iterator[Row]:
         if checking.by_ci(settings, repo):
             about += (" Its builds are checked by CI, read under "
                       + ", ".join(one.path for one in found.build_workflows) + ".")
-        commands = (found.status, found.ids, *((found.jobs,) if found.reads_jobs else ()))
+        jobs = ((found.jobs or ci.JOBS),) if found.reads_jobs else ()
+        commands = (found.status, found.ids, *jobs)
         missing = [argv[0] for argv in commands if shutil.which(argv[0]) is None]
         if missing:
             yield Row(MODULE, name, "warn",
                       f"{', '.join(dict.fromkeys(missing))} is not on PATH, so CI can't be "
                       f"read for a build in it.{about}", way)
             continue
-        if (found.status, found.ids) == (ci.STATUS, ci.IDS) and not _gh_logged_in():
+        uses_default_gh = ((found.status, found.ids) == (ci.STATUS, ci.IDS)
+                           or (found.reads_jobs and found.jobs is None))
+        if uses_default_gh and not _gh_logged_in():
             yield Row(MODULE, name, "warn",
                       "gh auth status does not exit 0: gh is not logged in to the repo's "
                       f"host, so CI can't be read.{about}", f"gh auth login, or {way}")

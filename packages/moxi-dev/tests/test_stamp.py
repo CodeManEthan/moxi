@@ -301,7 +301,7 @@ def test_check_fails_a_stale_stamp_before_the_sync(repo, capsys):
     assert result.code == 1
     assert calls == [["uv", "lock", "--check"]]
     assert ("| packages: alpha | lock pass | tags pass | refs pass | names pass | ruff pass | "
-            "renames none | release pass | pronouns pass | machine pass | times pass | stamps fail | web not run | "
+            "renames none | release pass | pronouns pass | machine pass | times pass | reads pass | stamps fail | web not run | "
             "sync not run |") in result.line()
     assert "npm run build" in capsys.readouterr().err
     rebuild(repo)

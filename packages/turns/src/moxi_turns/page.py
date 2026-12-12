@@ -117,7 +117,7 @@ SHELLS = {
 }
 
 SHELLS_QUERY = {
-    "harness": lb.Field("enum", values=("claude", "codex", "opencode")),
+    "harness": lb.Field("enum", values=("claude", "codex", "opencode", "pi")),
     "session": lb.Field("string"),
 }
 

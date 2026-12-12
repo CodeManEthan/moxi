@@ -998,7 +998,7 @@ def open_session(cat: Catalog | None = None, *, harness: str, session: str,
     else:
         row["subagents"] = None
         row["more"] = None
-    row["resume"] = (resume(entry.harness, entry.session, row["folder"])
+    row["resume"] = (resume(entry.harness, entry.session, details.work_dir, entry.path)
                      if entry.held_in == LIVE else None)
     return row
 

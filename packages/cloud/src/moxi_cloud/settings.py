@@ -33,6 +33,9 @@ MODULE = "cloud"
 SCHEMA_FILE = os.path.join(os.path.dirname(__file__), "settings.toml")
 #: The module loadout, which every session installs.
 LOADOUT = "loadout"
+#: The trigger gate's two switches: its round half and its setup half.
+ROUND_SWITCH = "triggers_guard.round"
+SETUP_SWITCH = "triggers_guard.setup"
 
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _EXTRA = re.compile(r"[a-z0-9][a-z0-9_-]*")
@@ -50,7 +53,8 @@ def schema() -> config.Schema:
 
 @dataclass(frozen=True)
 class Cloud:
-    """cloud's module keys at one reading, checked."""
+    """cloud's module keys at one reading, checked. `triggers_round` and `triggers_setup`
+    are the trigger gate's switches, `triggers_guard.round` and `triggers_guard.setup`."""
 
     modules: tuple[str, ...]
     extras: Mapping[str, tuple[str, ...]]
@@ -59,6 +63,8 @@ class Cloud:
     loadout_repo: str
     env: Mapping[str, str]
     cli_wait_s: int
+    triggers_round: bool = False
+    triggers_setup: bool = False
     file: str | None = None
     sources: Mapping[str, str] = field(default_factory=dict)
 
@@ -145,10 +151,12 @@ def read(env: Mapping[str, str] | None = None) -> Cloud:
         loadout_repo=settings["loadout_repo"],
         env=MappingProxyType(dict(settings["env"])),
         cli_wait_s=int(settings["cli_wait_s"]),
+        triggers_round=bool(settings[ROUND_SWITCH]),
+        triggers_setup=bool(settings[SETUP_SWITCH]),
         file=settings.file,
         sources=MappingProxyType({key: settings.source(key) for key in settings}),
     )
 
 
-__all__ = ["LOADOUT", "MODULE", "Cloud", "check", "git_url_problem", "problem", "read",
-           "schema"]
+__all__ = ["LOADOUT", "MODULE", "ROUND_SWITCH", "SETUP_SWITCH", "Cloud", "check",
+           "git_url_problem", "problem", "read", "schema"]

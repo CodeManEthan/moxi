@@ -800,6 +800,75 @@ def test_a_forks_live_and_public_points_exclude_carried_parent_requests(monkeypa
         name: value.tokens for name, value in live_point.marks.items()}
 
 
+def pi_session(root, own, *, parent=(30_000, 34_000, 38_000), forked=True):
+    """A Pi session at `SESSION`: the parent's requests at the contexts `parent`, then
+    the session's own `(context, cache read)` requests. With `forked` the session is a
+    fork, so the parent's requests are its carried copy; else they are its own."""
+    testing = sessions.testing
+
+    def request(session, tokens, read):
+        session.user("go")
+        session.assistant("ok", model=MODEL, usage=testing.pi_usage(
+            fresh=tokens - read, cache_read=read))
+
+    first = testing.PiSession(root, session_id="pi-parent" if forked else SESSION)
+    for tokens in parent:
+        request(first, tokens, tokens - 2_000)
+    first.write()
+    session = (testing.fork(first, session_id=SESSION, at=first.tick(60)) if forked
+               else first)
+    for tokens, read in own:
+        request(session, tokens, read)
+    session.write()
+    return session
+
+
+def pi_event(session, env=None):
+    return SimpleNamespace(
+        event="after-tool", harness="pi", session_id=SESSION,
+        env={"MOXI_USAGE_WARN_AT": "1x"} if env is None else env, agent_id=None,
+        tool="bash", tool_use_id="call_1", is_error=False, point="after",
+        record_path=str(session.path), cwd="/work/project")
+
+
+@pytest.mark.parametrize("forked,calls,settled,p", [(True, 2, 110_000, 80_000),
+                                                     (False, 5, 100_000, 28_000)])
+def test_a_pi_forks_live_fold_and_restart_point_leave_its_carried_requests_out(
+        monkeypatch, tmp_path, forked, calls, settled, p):
+    live(monkeypatch)
+    session = pi_session(tmp_path / "pi", ((100_000, 80_000), (110_000, 100_000)),
+                         forked=forked)
+    assert mark.on_tool(pi_event(session)) is None
+    live_point = thresholds.point(reader_of("pi").fold, marks=("1x", "1.5x"))
+    assert (live_point.calls, live_point.s, live_point.p) == (calls, settled, p)
+    source = sessions.Source("pi", str(session.path), SESSION)
+    restart = thresholds.point(thresholds.fold(marks._reader_calls(
+        sessions, source, own_chain_only=True)), marks=("1x", "1.5x"))
+    assert (restart.calls, restart.s, restart.p) == (calls, settled, p)
+    assert {name: value.tokens for name, value in restart.marks.items()} == {
+        name: value.tokens for name, value in live_point.marks.items()}
+
+
+def test_a_pi_forks_own_cache_warming_counts_in_its_live_fold(tmp_path):
+    session = pi_session(tmp_path / "pi", ((100_000, 80_000),))
+    session.usage_entry(sessions.testing.pi_usage(fresh=0, output=1, cache_read=100_000))
+    session.write()
+    mark.on_tool(pi_event(session))
+    assert reader_of("pi").fold.calls == 2
+
+
+def test_only_claudes_and_pis_own_carried_facts_are_carried_requests():
+    pi_marked = {"carried": {"parentSession": "/p/parent.jsonl"}}
+    claude_marked = {"forkedFrom": {"sessionId": "parent", "messageUuid": "message"}}
+    cases = [("pi", pi_marked, True), ("pi", claude_marked, False),
+             ("claude", claude_marked, True), ("claude", pi_marked, False),
+             ("codex", pi_marked, False), ("codex", claude_marked, False),
+             ("opencode", pi_marked, False), ("pi", {}, False), ("pi", None, False)]
+    for harness, extra, carried in cases:
+        record = SimpleNamespace(harness=harness, extra=extra)
+        assert mark.carried_request(record) is carried, (harness, extra)
+
+
 @pytest.mark.parametrize("notice_fired,stop_fired", [
     (False, False),
     (False, True),

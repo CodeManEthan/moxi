@@ -5,8 +5,8 @@
 [harnesses]
 type = "list"
 items = "str"
-default = ["claude", "codex", "opencode"]
-doc = "The harnesses whose transcripts are indexed: any of claude, codex and opencode."
+default = ["claude", "codex", "opencode", "pi"]
+doc = "The harnesses whose transcripts are indexed: any of claude, codex, opencode and pi."
 read = "use"
 
 [index.include_subagents]

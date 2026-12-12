@@ -22,6 +22,10 @@ from moxi import paths
 from moxi_remote import cli, far, run
 
 FAKE_SSH = Path(__file__).with_name("fake_ssh.py")
+# Read when the file is collected, before the fence empties the environment: the ssh host
+# of a Windows machine the live row runs on, and the agent ssh signs in with.
+LIVE_REAL = {key: os.environ[key] for key in ("MOXI_TEST_REMOTE_WINDOWS", "SSH_AUTH_SOCK")
+             if key in os.environ}
 
 
 def write(module: str, text: str) -> Path:
@@ -284,6 +288,30 @@ def test_heartbeat_is_written_while_the_session_runs(tmp_path, monkeypatch):
     assert time.monotonic() - started < 20
 
 
+@pytest.mark.live
+def test_a_far_windows_command_outlives_the_silence_while_the_heartbeat_runs(monkeypatch,
+                                                                             capfd):
+    """Through the real sshd of the Windows machine `MOXI_TEST_REMOTE_WINDOWS` names: a
+    command of 40 s outlives a 25 s silence, which is longer than the heartbeat's 10 s,
+    so only heartbeats the far side reads after the first keep it running."""
+    host = LIVE_REAL.get("MOXI_TEST_REMOTE_WINDOWS")
+    if not host:
+        pytest.skip("set MOXI_TEST_REMOTE_WINDOWS to the ssh host of a Windows machine")
+    if "SSH_AUTH_SOCK" in LIVE_REAL:
+        monkeypatch.setenv("SSH_AUTH_SOCK", LIVE_REAL["SSH_AUTH_SOCK"])
+    write("machines", f"[machines.far]\nos = \"windows\"\nshell = \"powershell\"\n"
+                      f"host = {json.dumps(host)}\nssh = [\"ssh\"]\n")
+    monkeypatch.setattr(far, "SILENCE_S", 25)
+    assert run.HEARTBEAT_S < far.SILENCE_S
+    started = time.monotonic()
+    code = cli.main(["run", "far", "--no-tree", "--line",
+                     "Start-Sleep 40; Write-Output slept-through"])
+    out, err = capfd.readouterr()
+    assert code == 0, err
+    assert "slept-through" in out
+    assert time.monotonic() - started >= 40
+
+
 def test_exit_line_is_taken_out_of_stderr_across_chunks():
     out = io.BytesIO()
     exit_filter = run._ExitFilter("abc", out)
@@ -434,8 +462,8 @@ def slow_tar(tmp_path: Path, monkeypatch, before: str) -> None:
 @pytest.mark.skipif(sys.platform == "win32",
                     reason="on Windows the far tar.exe's progress lines come from its I/O")
 @pytest.mark.parametrize(("before", "silence_s"), [
-    ("for n in 1 2 3 4; do echo entry-$n; sleep 1; done", 2),
-    ("echo one-large-entry; sleep 9", 7),
+    ("for n in 1 2 3 4 5 6 7 8 9 10; do echo entry-$n; sleep 1; done", 5),
+    ("echo one-large-entry; sleep 16", 8),
 ], ids=["listing-grows", "one-slow-entry"])
 def test_far_progress_lines_keep_prepare_waiting_past_its_silence(
         tmp_path, monkeypatch, capfd, before, silence_s):

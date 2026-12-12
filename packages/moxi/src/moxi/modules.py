@@ -81,7 +81,8 @@ A hook may import this module and call `available`, `announced` and `load`: neit
 nor the import load `importlib.metadata`, `dataclasses`, `inspect`, `typing`, `zipfile` or
 `json` (beyond what the announcement's own package imports). So the record types are plain
 frozen classes, not dataclasses, and `importlib.metadata` is imported only inside the
-functions off that path.
+functions off that path. The patterns that check an announcement's names compile on their
+first match, not at import, so a hook that loads an absent module compiles none of them.
 """
 
 from __future__ import annotations
@@ -104,8 +105,8 @@ BROKEN = "broken"
 
 #: The newest announcement schema this moxi reads. Schema 2 adds the switch form of a
 #: socket daemon's `start`; schema 3 adds a timer's `stop`; schema 4 adds a daemon's
-#: `slice`.
-ANNOUNCES = 4
+#: `slice`; schema 5 adds a daemon's Windows `stop_command`.
+ANNOUNCES = 5
 
 _EMPTY: Mapping = MappingProxyType({})
 
@@ -145,29 +146,57 @@ KNOWN: Mapping[str, object] = MappingProxyType({
 _FIELD = {name: name.lower() for name in KNOWN}
 _FIELD["API"] = "api_name"
 
-_DOTTED = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*")
-_TARGET = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*:[A-Za-z_]\w*")
-_GROUP = re.compile(r"moxi\.[a-z0-9]+(\.[a-z0-9_]+)?")
+
+class _Deferred:
+    """A pattern compiled on its first `fullmatch`, not when the module is imported."""
+
+    __slots__ = ("_compiled", "pattern")
+
+    def __init__(self, pattern: str):
+        self.pattern = pattern
+        self._compiled: re.Pattern | None = None
+
+    def fullmatch(self, text: str) -> re.Match | None:
+        if self._compiled is None:
+            self._compiled = re.compile(self.pattern)
+        return self._compiled.fullmatch(text)
+
+
+_DOTTED = _Deferred(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*")
+_TARGET = _Deferred(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*:[A-Za-z_]\w*")
+_GROUP = _Deferred(r"moxi\.[a-z0-9]+(\.[a-z0-9_]+)?")
 #: A daemon, timer or command name: lower-case words joined by single hyphens.
-_UNIT_NAME = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
+_UNIT_NAME = _Deferred(r"[a-z0-9]+(-[a-z0-9]+)*")
 #: A store's name: lower-case words joined by single hyphens or underscores.
-_STORE_NAME = re.compile(r"[a-z0-9]+([-_][a-z0-9]+)*")
+_STORE_NAME = _Deferred(r"[a-z0-9]+([-_][a-z0-9]+)*")
 #: A settings key, dotted for a key inside a table.
-_KEY = re.compile(r"[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*")
+_KEY = _Deferred(r"[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*")
 #: A table's name in `CONFIG_TABLES`: a lower-case word, `_` joining more.
-_TABLE_NAME = re.compile(r"[a-z][a-z0-9]*(_[a-z0-9]+)*")
-_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_SIZE = re.compile(r"[0-9]+[KMG]?")
-_AGE = re.compile(r"[0-9]+d")
-_EVERY = re.compile(r"([0-9]+)([mh])")
-_AT = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
+_TABLE_NAME = _Deferred(r"[a-z][a-z0-9]*(_[a-z0-9]+)*")
+_ENV_NAME = _Deferred(r"[A-Za-z_][A-Za-z0-9_]*")
+_SIZE = _Deferred(r"[0-9]+[KMG]?")
+_AGE = _Deferred(r"[0-9]+d")
+_EVERY = _Deferred(r"([0-9]+)([mh])")
+_AT = _Deferred(r"([01][0-9]|2[0-3]):[0-5][0-9]")
 #: A daemon's `slice`: one of Moxi's slices, `moxi-<group>.slice`.
-_SLICE = re.compile(r"moxi-[a-z0-9]+\.slice")
+_SLICE = _Deferred(r"moxi-[a-z0-9]+\.slice")
 
 _PLATFORMS = ("linux", "darwin", "win32")
 _DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
-_DAEMON_KEYS = frozenset({"command", "args", "doc", "stop", "upgrade", "memory_high",
-                          "memory_swap_max", "platforms", "switch", "socket", "slice"})
+_DAEMON_KEYS = frozenset({
+    "args",
+    "command",
+    "doc",
+    "memory_high",
+    "memory_swap_max",
+    "platforms",
+    "slice",
+    "socket",
+    "stop",
+    "stop_command",
+    "switch",
+    "upgrade",
+})
 _TIMER_KEYS = frozenset({"command", "args", "doc", "every", "at", "days", "switch",
                          "platforms", "stop"})
 #: A daemon's `socket` keys, and what may start such a daemon: its sockets at the first
@@ -182,6 +211,8 @@ _START_SWITCH_SCHEMA = 2
 _TIMER_STOP_SCHEMA = 3
 #: The schema that brought a daemon's `slice`.
 _DAEMON_SLICE_SCHEMA = 4
+#: The schema that brought a daemon's Windows `stop_command`.
+_DAEMON_STOP_COMMAND_SCHEMA = 5
 #: Keys a run-time declaration (from `UNITS_FROM`) may carry beside the others.
 _RUNTIME_KEYS = frozenset({"argv", "cwd", "enabled"})
 _STORE_KEYS = frozenset({"root", "path", "kind", "private", "retention", "rebuildable",
@@ -944,7 +975,9 @@ def _across(values: Mapping[str, object], fields: dict, module: str | None) -> l
     announces = values.get("ANNOUNCES", KNOWN["ANNOUNCES"])
     for name, entry in daemons.items():
         problem = (start_schema_problem(f"DAEMONS[{name!r}]", entry, announces)
-                   or daemon_slice_schema_problem(f"DAEMONS[{name!r}]", entry, announces))
+                   or daemon_slice_schema_problem(f"DAEMONS[{name!r}]", entry, announces)
+                   or daemon_stop_command_schema_problem(
+                       f"DAEMONS[{name!r}]", entry, announces))
         if problem:
             problems.append(problem)
     for name, entry in timers.items():
@@ -995,7 +1028,7 @@ def _summary(value, name):
     return value
 
 
-def _pattern(pattern: re.Pattern | None, what: str):
+def _pattern(pattern: _Deferred | None, what: str):
     def check(value, name):
         if value is None:
             return None
@@ -1160,6 +1193,10 @@ def _daemon(where: str, entry: Mapping) -> None:
     if "upgrade" in entry and get("upgrade") not in ("restart", "keep"):
         raise _Bad(f"has {where} upgrade = {get('upgrade')!r}; it must be 'restart' or "
                    "'keep'")
+    if "stop_command" in entry and not (isinstance(get("stop_command"), str)
+                                         and _UNIT_NAME.fullmatch(get("stop_command"))):
+        raise _Bad(f"has {where} stop_command = {get('stop_command')!r}; it must be a "
+                   "console script's name, not a path")
     for key in ("memory_high", "memory_swap_max"):
         if key in entry and not _size(get(key)):
             raise _Bad(f"has {where} {key} = {get(key)!r}; it must be a size: digits with "
@@ -1252,6 +1289,21 @@ def daemon_slice_schema_problem(where: str, entry: object,
         return None
     return (f"has {where} slice = {entry['slice']!r}, a daemon key that comes with "
             f"ANNOUNCES = {_DAEMON_SLICE_SCHEMA}; the module announces {announces!r}")
+
+
+def daemon_stop_command_schema_problem(where: str, entry: object,
+                                       announces: object) -> str | None:
+    """Why a daemon entry's `stop_command` is refused under schema `announces`: it came
+    with schema 5, so a module that announces less can't mean it. None when the entry has
+    no `stop_command` or the schema reads it."""
+    if not isinstance(entry, Mapping) or "stop_command" not in entry:
+        return None
+    if isinstance(announces, int) and not isinstance(announces, bool) \
+            and announces >= _DAEMON_STOP_COMMAND_SCHEMA:
+        return None
+    return (f"has {where} stop_command = {entry['stop_command']!r}, a daemon key that "
+            f"comes with ANNOUNCES = {_DAEMON_STOP_COMMAND_SCHEMA}; the module announces "
+            f"{announces!r}")
 
 
 def stem_clashes(daemons: Mapping, timers: Mapping) -> list[tuple[str, str, str]]:

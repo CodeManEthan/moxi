@@ -18,8 +18,9 @@ asks the person. A guard at the ask step approves nothing: an `Allow` there read
 A data-only guard at the ask step refuses every ask it covers. Breaks follow the call
 step's rule: `on_error = "allow"` leaves the ask to the harness, `deny` refuses it. Only
 Claude has an ask step: Codex runs under turns with approval policy `never`, so it asks no
-one, and opencode has no such event. The loader refuses an ask-step guard that names a
-Codex or opencode pattern.
+one, opencode has no such event, and Pi has no permission system at all (it runs every
+enabled tool and asks no one). The loader refuses an ask-step guard that names a Codex,
+opencode or Pi pattern.
 
 Guards come from two places:
 
@@ -46,6 +47,15 @@ Codex's hook matcher also selects by alias (`Agent` for `spawn_agent`, `Write` a
 for `apply_patch`), but turns matches the canonical tool name the hook input carries, so a
 guard naming an alias would never cover the call. `calls.codex` holds canonical names
 only: the loader refuses an alias and names the canonical name, and maps none.
+
+Pi (`calls.pi`) names its tools in lower case, as Pi 1.9.0 spells them: `bash`, and
+`powershell` where it is enabled (Pi offers it for Windows), are the shell tools, each
+with its `command`; `write` (`path`, `content`) and `edit` (`path`, and `edits`, a list of
+`oldText` and `newText` pairs) are the writers; `read`, `grep`, `find` and `ls` read by
+`path`; `codemode` runs a script that calls the other tools; `tool_search` declares tools
+and touches no file; an MCP tool is `mcp__<server>__<tool>`. Each call a `codemode` script
+makes reaches the guards as its own call, with the tool's own name and input, so a guard
+judges a nested call as it judges the model's. Pi has no subagents and no question tool.
 
 A `match` regex is held to what Python's `re` and JavaScript's `RegExp` both read the
 same: no inline flags, no lookbehind, no named, atomic or conditional groups, no
@@ -92,8 +102,9 @@ GROUP = "moxi.turns.guards"
 ON_KEY = "guards.run"
 #: turns' config key: the most any judge may take, in milliseconds.
 MAX_WAIT_KEY = "guards.max_wait_ms"
-#: The harnesses a guard may name in `calls`.
-HARNESSES = ("claude", "codex", "opencode")
+#: The harnesses a guard may name in `calls`, in the order the docs and the doctor's rows
+#: follow.
+HARNESSES = ("claude", "codex", "opencode", "pi")
 #: Whose calls a guard covers.
 WHO = ("any", "main", "agents")
 #: The facts a judge may ask for beyond the call.
@@ -248,11 +259,13 @@ class Guard:
 TOUCH_KINDS = ("write", "add", "update", "delete", "moved-from", "moved-to")
 
 #: Each write tool's path fields, the first its input holds counting, and its text field,
-#: per harness. OpenCode 1 names the path `filePath`, OpenCode 2 `path`.
+#: per harness. OpenCode 1 names the path `filePath`, OpenCode 2 `path`. Pi's `edit`,
+#: which holds its new text in a list, is read by `_pi_edit_text`.
 _WRITE_FIELDS = {("claude", "Write"): (("file_path",), "content"),
                  ("claude", "Edit"): (("file_path",), "new_string"),
                  ("opencode", "write"): (("filePath", "path"), "content"),
-                 ("opencode", "edit"): (("filePath", "path"), "newString")}
+                 ("opencode", "edit"): (("filePath", "path"), "newString"),
+                 ("pi", "write"): (("path",), "content")}
 _PATCH_SECTION = re.compile(r"\*\*\* (Add File|Update File|Delete File|Move to): (.*)")
 _PATCH_KINDS = {"Add File": "add", "Update File": "update", "Delete File": "delete"}
 
@@ -273,7 +286,9 @@ def touched_files(call: object) -> tuple[TouchedFile, ...]:
     """The files `call` (a `ToolCall`) touches, in the call's order.
 
     Claude Code's `Write` and `Edit` and OpenCode's `write` and `edit` give one `write`
-    entry, its path from OpenCode 1's `filePath` or OpenCode 2's `path`. A Codex
+    entry, its path from OpenCode 1's `filePath` or OpenCode 2's `path`. Pi's `write`
+    gives one `write` entry from `path` and `content`, and Pi's `edit` one from `path`
+    and its edits' `newText`, each edit's on its own line in the call's order. A Codex
     `apply_patch` gives one entry per section of its `command`: `add`,
     `update` or `delete`, and an update with `*** Move to:` gives `moved-from` for its old
     path and `moved-to` for the target, each with the section's added lines. A line of a
@@ -286,6 +301,11 @@ def touched_files(call: object) -> tuple[TouchedFile, ...]:
             return ()
         if (harness, tool) == ("codex", "apply_patch"):
             return _patch_files(tool_input.get("command"))
+        if (harness, tool) == ("pi", "edit"):
+            path, text = tool_input.get("path"), _pi_edit_text(tool_input)
+            if not isinstance(path, str) or not path or text is None:
+                return ()
+            return (TouchedFile(path, "write", text),)
         fields = _WRITE_FIELDS.get((harness, tool))
         if fields is None:
             return ()
@@ -297,6 +317,27 @@ def touched_files(call: object) -> tuple[TouchedFile, ...]:
         return (TouchedFile(path, "write", text),)
     except Exception:  # noqa: BLE001 - a reader for guards, which must never break on one
         return ()
+
+
+def _pi_edit_text(tool_input: Mapping) -> str | None:
+    """A Pi `edit`'s new text: each edit's `newText` joined by a newline, in the call's
+    order, or None when an edit doesn't read. Like Pi, it takes a single edit given
+    in place of the list, and a top-level `oldText` and `newText` pair as one more edit."""
+    edits = tool_input.get("edits")
+    if isinstance(edits, Mapping):
+        edits = [edits]
+    elif edits is None:
+        edits = []
+    if not isinstance(edits, list):
+        return None
+    edits = list(edits)
+    if isinstance(tool_input.get("oldText"), str) and isinstance(tool_input.get("newText"),
+                                                                 str):
+        edits.append({"newText": tool_input["newText"]})
+    texts = [e.get("newText") if isinstance(e, Mapping) else None for e in edits]
+    if not texts or not all(isinstance(t, str) for t in texts):
+        return None
+    return "\n".join(texts)
 
 
 def _patch_files(command: object) -> tuple[TouchedFile, ...]:
@@ -916,11 +957,13 @@ NO_NESTED_AGENTS_DENY = (
 #: no-nested-agents names both, and judges by the call's `agent_id` (none on the main
 #: loop). On OpenCode a subagent runs in a child session, whose id is the call's agent id.
 #: OpenCode 1 names the shell call `bash` and a spawn `task`, OpenCode 2 `shell` and
-#: `subagent`; the names don't collide, so each guard names both.
+#: `subagent`; the names don't collide, so each guard names both. Pi's shell tools are
+#: `bash` and `powershell`, the extension's own `SHELL_TOOLS`; Pi has no subagent and no
+#: question tool, so no-nested-agents and question mode name nothing there.
 GUARDS = (
     Guard(name="removal",
           calls={"claude": ("Bash",), "codex": ("Bash",),
-                 "opencode": ("bash", "shell")},
+                 "opencode": ("bash", "shell"), "pi": ("bash", "powershell")},
           match={"command": REMOVAL_MATCH}, match_flags="i",
           judge="moxi_turns.guards.removal:judge", on_error="allow", switch="guards.removal",
           doc="Refuse a shell command with a cd, an rm and a *, which Claude Code would stop "
@@ -937,14 +980,14 @@ GUARDS = (
           deadline_ms=3000, switch="guards.question_mode",
           doc="Let agents ask the person questions only in a turn where they typed something "
               "about a question."),
-    # Claude Code only: a Codex tool list is refused at launch until its column is live,
+    # Claude Code and Pi: a Codex tool list is refused at launch until its column is live,
     # and a Codex pattern here would put every Codex call through the user-level hook.
-    Guard(name="tool-list", calls={"claude": ("*",)},
+    Guard(name="tool-list", calls={"claude": ("*",), "pi": ("*",)},
           judge="moxi_turns.tool_list:judge", on_error="deny", deadline_ms=1000,
           sessions="moxi_turns.tool_list:stamped",
           doc="Refuse every call a session's tool list does not admit, in a session whose "
               "launch stamped one."),
-    Guard(name="run-limit", calls={"claude": ("*",)},
+    Guard(name="run-limit", calls={"claude": ("*",), "pi": ("*",)},
           judge="moxi_turns.run_limit:judge", on_error="deny", deadline_ms=1000,
           sessions="moxi_turns.run_limit:stamped",
           doc="Refuse further calls after a stamped turn reaches its seconds or tool-call "

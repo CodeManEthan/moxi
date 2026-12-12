@@ -69,6 +69,9 @@ out of the harness. This package is turns' whole public API, the announcement's
                               # group moxi.turns.additions (a Contribution each;
                               # its mcp_servers McpServer(url, token_env) values);
                               # refuse(fragment) -> str | None skips one module's alone
+    names = turns.mcp_server_names(harness, *, cwd, env)
+                              # {server name: module}: each MCP server a launch of harness
+                              # registers through the additions; asks as the doctor does
     p = turns.start_plan(harness, env=None)   # StartPlan(harness, total, limit, ceiling,
                               # entries, skipped): the start list as a session would get
                               # it, each StartEntry(name, kind, share, size) with its
@@ -173,8 +176,8 @@ _WHERE = {
                      "Session",
                      "Delivery", "Watch", "StopHandler", "TurnsError", "VersionError"),
                     "client"),
-    **dict.fromkeys(("launch_additions", "LaunchAdditions", "Contribution",
-                     "AdditionsRequest", "McpServer"), "additions"),
+    **dict.fromkeys(("launch_additions", "mcp_server_names", "LaunchAdditions",
+                     "Contribution", "AdditionsRequest", "McpServer"), "additions"),
     "codex_host_available": "codex_host",
     "codex_command_lookup": "codex_shell",
     "claude_host_refusal": "claude_host",
@@ -215,8 +218,8 @@ __all__ = [
     "opencode_host_available",
     "opencode_command_lookup",
     "codex_rate_limits", "CodexLimits", "start_plan", "StartPlan", "StartEntry",
-    "launch_additions", "LaunchAdditions", "Contribution", "AdditionsRequest",
-    "McpServer", "Session", "Delivery", "Watch", "StopHandler", "TurnsError", "VersionError",
+    "launch_additions", "mcp_server_names", "LaunchAdditions", "Contribution",
+    "AdditionsRequest", "McpServer", "Session", "Delivery", "Watch", "StopHandler", "TurnsError", "VersionError",
     "Facts", "Agents", "Agent", "OpenTurn", "Started", "Refused", "Lost", "Ended", "Ran",
     "Shells", "LeftShell", "Failed", "Ready", "TurnStarted", "TurnSteered", "TurnEnded",
     "DeliveryRef", "Gone", "StopFacts", "SessionEvent", "Fired", "HOLDS",

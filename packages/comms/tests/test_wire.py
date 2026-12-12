@@ -193,7 +193,7 @@ def test_the_hello_agrees_the_version_and_answers_the_daemons_own_capabilities(r
     assert answer["version"] == wire.VERSIONS[1]
     assert set(answer["capabilities"]) == {"remove", "expiry", "interrupt", "reserved-names",
                                            "mcp", "connector", "scoped-senders",
-                                           "granted-senders"}
+                                           "granted-senders", "unread"}
     # Each side holds the other's set: the daemon's connection holds what the client
     # offered, not an intersection.
     bound(line)

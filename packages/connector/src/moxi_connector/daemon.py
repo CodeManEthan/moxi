@@ -55,6 +55,10 @@ log = logging.getLogger("moxi.connector")
 MODULE = "connector"
 #: The doctor record a run leaves when it can't listen.
 LISTEN_RECORD = "listen"
+#: Seconds calls in flight get to finish before the stop cuts them.
+DRAIN_S = 5.0
+#: Seconds a cut tool gets to end before its restart answer goes out anyway.
+CUT_WAIT_S = 5.0
 
 
 class Daemon:
@@ -132,10 +136,10 @@ class Daemon:
             self._poller.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._poller
+        if self.front is not None:
+            await self.front.drain(DRAIN_S, CUT_WAIT_S)
         if self.endpoint is not None:
             await self.endpoint.stop()
-        with contextlib.suppress(Exception):
-            await self.control.stop()
         if self.front is not None:
             await self.front.close()
         try:
@@ -150,6 +154,8 @@ class Daemon:
         await self.host.registry.stop()
         with contextlib.suppress(Exception):
             await _blocking(self.host.calllog.close)
+        with contextlib.suppress(Exception):
+            await self.control.stop()
 
 
 async def _blocking(fn, *args, **kwargs):
@@ -169,6 +175,7 @@ def _read_origin() -> origins.Origin | None:
 
 async def _serve(daemon: Daemon) -> int:
     stopping = asyncio.Event()
+    daemon.control.register("stop", _stop_method(stopping))
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT, getattr(signal, "SIGHUP", None)):
         if sig is None:
@@ -186,6 +193,19 @@ async def _serve(daemon: Daemon) -> int:
     await stopping.wait()
     await daemon.stop()
     return codes.OK
+
+
+def _stop_method(stopping: asyncio.Event) -> Method:
+    """The control method that sends this run through its normal stop path."""
+    async def request(peer, params: object) -> dict[str, bool]:
+        from moxi import ipc
+
+        if params not in (None, {}):
+            raise ipc.RpcError(-32602, "stop takes no parameters")
+        stopping.set()
+        return {"stopping": True}
+
+    return request
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -227,4 +247,4 @@ def main(argv: list[str] | None = None) -> int:
     return aio.run(lambda: _serve(daemon))
 
 
-__all__ = ["Daemon", "LISTEN_RECORD", "main"]
+__all__ = ["CUT_WAIT_S", "DRAIN_S", "Daemon", "LISTEN_RECORD", "main"]

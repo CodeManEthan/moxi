@@ -1,12 +1,14 @@
 """The announcement of Moxi's rounds module, which moxi.modules reads.
 
-It offers interfaces 1 to 4, the read API in `moxi_rounds.api` (interface 2 adds
-`queue_work` and `step_launch`, interface 3 `check_runs`, interface 4 `check_due`), the verb `moxi rounds`, with ui its page in the browser
-UI shell, and with the connector the questions section of the connector's startup tool.
+It offers interfaces 1 to 6, the read API in `moxi_rounds.api` (interface 2 adds
+`queue_work` and `step_launch`, interface 3 `check_runs`, interface 4 `check_due`,
+interface 5 `stage_build`, interface 6 `check_requests`), the verb `moxi rounds`, with
+ui its page in the browser UI shell, and with the connector the questions section of the
+connector's startup tool.
 """
 
 ANNOUNCES = 3
-INTERFACES = frozenset({1, 2, 3, 4})
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6})
 API = "moxi_rounds.api"
 #: What `moxi rounds` runs, in process, as `main(argv, prog="moxi rounds")`.
 CLI = "moxi_rounds.cli:main"

@@ -32,8 +32,10 @@ moxi services show ID [--json]
 moxi services add NAME [--timer (--every N | --at TIME[,TIME...] [--days mon,...])]
                        [--cwd DIR] [--health "CMD ARGS"] [--project KEY]
                        [--launches-session] [--doc TEXT] [--enable] -- ARGV...
-moxi services add NAME --unit REF (--enable | --disable) [--timer] [--health "CMD ARGS"]
-                       [--project KEY] [--launches-session] [--doc TEXT]
+moxi services add NAME --unit REF (--enable | --disable)
+                       [--timer [--every N | --at TIME[,TIME...] [--days mon,...]]]
+                       [--health "CMD ARGS"] [--project KEY] [--launches-session]
+                       [--doc TEXT]
 moxi services remove ID
 moxi services start|stop|restart ID...
 moxi services enable|disable ID...
@@ -47,6 +49,14 @@ on. Adopting a unit takes `--enable` or `--disable`, so the row says what is tru
 neither, `add` tells you what the supervisor reads now. On Windows an adopted task is a
 daemon, judged by whether its process runs, unless you give `--timer`; give it for a
 scheduled task, or for a launcher whose action starts a program and exits.
+
+An adopted timer may take `--every`, or `--at` with `--days`: the schedule its unit
+already runs on. Moxi records it on the row and never writes it into the unit, whose own
+schedule still decides when it runs; `list`, `show` and the page print it as they print a
+written timer's. The alerts pass counts a timer's silence by that period, so an adopted
+timer the gate wraps is counted only when it has one, and a schedule that is wrong makes
+the count early or late for that row alone. No verb changes it later: `remove` the row
+and `add` it again.
 
 A timer's `--at` times are times of day in either clock (`--at "9:00 AM, 5:30 PM"` or
 `--at 09:00,17:30`), and a schedule runs in the machine's own time zone. Every time

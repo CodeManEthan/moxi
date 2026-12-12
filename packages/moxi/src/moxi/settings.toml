@@ -28,8 +28,8 @@ common = true
 # under $CODEX_HOME, else ~/.codex (not ~/.agents/skills, which other harnesses read too);
 # `~` is expanded), and for the agent test display_name, programs (bare process names),
 # own_dir_env (the variable that moves its own folder), own_dir and tool_marks (variables
-# its tools set on every command). Moxi ships rows for claude, codex, opencode, grok, muse
-# and antigravity: a row of one of those names may set display_name and add programs and
+# its tools set on every command). Moxi ships rows for claude, codex, opencode, grok, muse,
+# antigravity and pi: a row of one of those names may set display_name and add programs and
 # tool_marks, and its own_dir_env and own_dir are not read.
 [harnesses]
 type = "list"

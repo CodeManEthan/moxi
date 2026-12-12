@@ -17,3 +17,15 @@ The first version.
 - `moxi doctor cloud` checks the settings and repos rows, the loadout folder and its
   push, notes, memory's export folders, what `start --cli` needs here, and
   `install_from`.
+- The trigger gate, a turns guard `cloud.triggers` behind two switches, both off by
+  default: `triggers_guard.round` lets a cloud task that changes a repository start only
+  from a commissioned stage of a round, and `triggers_guard.setup` holds a trigger to
+  cloud's environment and the loadout repo. It judges Claude Code's `RemoteTrigger`
+  calls, `claude --cloud` in shell and PowerShell commands, and `moxi cloud start --task`
+  run by an agent, records admissions and refusals under cloud's state folder, and fails closed.
+  `moxi doctor cloud` reports a switch on without what it needs. turns, rounds and comms
+  are optional extras.
+- The trigger gate judges Pi's `bash` and `powershell` calls by their `command`, a
+  `codemode` script's nested calls included: `powershell` read as PowerShell, `bash` as a
+  POSIX shell. Pi's row is declared to turns only while turns' guard table lists Pi, so the
+  guard loads as before where it doesn't.

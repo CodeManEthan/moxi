@@ -397,7 +397,7 @@ def test_usage_offers_interfaces_1_to_13_and_no_other():
     # what interface 9 adds is the queue stop's stamps and fired-purpose reading
     assert callable(api.fired_purposes)
     assert api.session_readers() == (
-        "claude", "codex", "opencode", "muse", "grok", "antigravity")
+        "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi")
     assert (api.STOP_HANDOFF_ENV, api.STOP_WAY_OUT_ENV) == (
         "MOXI_USAGE_STOP_HANDOFF", "MOXI_USAGE_STOP_WAY_OUT")
     assert api.QUEUE_STOP_WAY_OUT == "queue"
@@ -927,6 +927,8 @@ def test_status_cuts_the_lane_facts_and_held_reasons_to_declared_lists(seeded):
         conn.close()
     body = get("/api/status")
     assert body["harness_names"]["grok"] == "Grok Build"
+    assert body["harness_names"]["pi"] == "Pi"
+    assert set(body["harness_names"]) == set(page.HARNESSES)
     by_lane = {lane["lane"]: lane for lane in body["lanes"]}
     assert set(by_lane) == {"claude", "codex", "opencode"}
     claude, codex = by_lane["claude"], by_lane["codex"]
@@ -2271,11 +2273,16 @@ def test_the_poller_publishes_limits_only_when_they_change(monkeypatch):
 def test_the_poller_starts_with_the_first_stream_and_runs_for_the_servers_life(monkeypatch):
     monkeypatch.setattr(pagehandlers, "PERIOD", 0.1)
     gathered = []
+    gathering = threading.Event()
     real = pagehandlers.gather_limits
 
     def counted():
+        gathering.set()
         gathered.append(1)
-        return real()
+        try:
+            return real()
+        finally:
+            gathering.clear()
 
     monkeypatch.setattr(pagehandlers, "gather_limits", counted)
 
@@ -2293,9 +2300,15 @@ def test_the_poller_starts_with_the_first_stream_and_runs_for_the_servers_life(m
         await one.close()
         await two.close()
         count = len(gathered)
-        await asyncio.sleep(0.4)
+        try:
+            await until(lambda: len(gathered) > count)
+        except TimeoutError as exc:
+            exc.add_note(
+                f"gather count did not grow: before={count}, after={len(gathered)}, "
+                f"gather running={gathering.is_set()}"
+            )
+            raise
         assert feed.poller is poller and not poller.done()
-        assert len(gathered) > count
         again = Stream(app, "limits")
         assert (await again.next(PROC_WAIT_S))[0] == "limits"
         assert feed.poller is poller

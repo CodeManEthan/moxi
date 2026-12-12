@@ -324,7 +324,7 @@ def test_an_archive_lane_that_lists_empty_or_goes_offline_keeps_its_rows(reading
     write_config(f'[[claude.archive_roots]]\npath = {toml_string(archive)}\nid = "old"\n')
     result = run(readings)
     [row] = files("archive:old")
-    assert row["rank"] == 6 and row["held"] is None and result.read == 1
+    assert row["rank"] == 7 and row["held"] is None and result.read == 1
 
     shutil.move(archive / "projects", tmp_path / "away")
     (archive / "projects").mkdir()
@@ -468,8 +468,8 @@ def test_archive_ranks_follow_the_config_and_a_reorder_moves_the_claim(readings,
                  f'[[claude.archive_roots]]\npath = {toml_string(one)}\nid = "one"\n')
     result = run(readings)
     assert result.read == 0 and result.reused == 2
-    assert {row["lane"]: row["rank"] for row in files()} == {"archive:two": 6,
-                                                              "archive:one": 7}
+    assert {row["lane"]: row["rank"] for row in files()} == {"archive:two": 7,
+                                                              "archive:one": 8}
     assert {r["lane"] for r in requests() if r["won"]} == {"archive:two"}
 
 
@@ -882,7 +882,7 @@ def test_a_harness_this_machine_does_not_have_is_absent_not_offline(readings, tm
     result = run(readings)
     assert {lane: state["state"] for lane, state in result.lanes.items()} == {
         "claude": "absent", "codex": "absent", "opencode": "absent",
-        "muse": "absent", "grok": "absent", "antigravity": "absent",
+        "muse": "absent", "grok": "absent", "antigravity": "absent", "pi": "absent",
         "archive:usb": "offline"}
 
 
@@ -942,7 +942,7 @@ def test_status_shows_each_lane_its_holds_duplicates_and_imports(readings, roots
     found = api.report("status", fresh=False)
     lanes = {row["lane"]: row for row in found.rows}
     assert [row["lane"] for row in found.rows] == [
-        "claude", "codex", "opencode", "muse", "grok", "antigravity",
+        "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi",
         "archive:one", "archive:two"]
     assert (lanes["codex"]["files"], lanes["codex"]["excluded"],
             lanes["codex"]["requests"]) == (2, 1, 1)
@@ -1034,7 +1034,7 @@ def test_archive_roots_are_read_in_config_order(tmp_path):
     assert roots[0].path == os.path.normpath(os.path.expanduser("~/old"))
     assert roots[1].path == os.path.normpath("/mnt/usb")
     assert [lane.id for lane in index.configured_lanes()] == [
-        "claude", "codex", "opencode", "muse", "grok", "antigravity",
+        "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi",
         "archive:b", "archive:a"]
 
 

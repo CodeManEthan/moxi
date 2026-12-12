@@ -435,6 +435,51 @@ def test_a_watched_place_s_handle_costs_the_read_only_that_handle(file_holder):
         watcher.communicate(timeout=30)
 
 
+def test_a_read_that_fails_as_a_process_changes_costs_only_that_read(tmp_path, monkeypatch):
+    import psutil
+
+    place = tmp_path / "place"
+    place.mkdir()
+    env = {**os.environ, "HELD_AT": str(place)}
+    sleeper = [sys.executable, "-c", "import time; time.sleep(60)"]
+    started = [subprocess.Popen(sleeper, cwd=place, env=env) for _ in range(3)]
+    unread_env, unread_name, read = (one.pid for one in started)
+    try:
+        real_env_read, real_name = psutil.Process.environ, psutil.Process.name
+
+        def env_read(self):
+            if self.pid == unread_env:
+                raise SystemError("<built-in function proc_environ> returned a result "
+                                  "with an exception set")
+            return real_env_read(self)
+
+        def name(self):
+            if self.pid == unread_name:
+                raise SystemError("<built-in function proc_name> returned a result "
+                                  "with an exception set")
+            return real_name(self)
+
+        monkeypatch.setattr(psutil.Process, "environ", env_read)
+        monkeypatch.setattr(psutil.Process, "name", name)
+
+        cwd = psutil.Process(unread_env).cwd()
+        table = {pid: used for pid, _name, used in sweeping._process_table(
+            reads=(sweeping._env_parts, sweeping._cwd))}
+        users = sweeping._Processes(reads=(sweeping._env_parts,)).using([place])
+    finally:
+        for one in started:
+            one.kill()
+            one.communicate(timeout=30)
+
+    assert unread_name not in table
+    assert table[unread_env] == (cwd,)
+    assert str(place) in table[read]
+    found = {int(one.split()[1]) for one in users}
+    assert unread_env not in found
+    assert unread_name not in found
+    assert read in found
+
+
 def test_a_file_changed_within_the_grace_keeps_the_dir(ended):
     _path, _tree, event = ended
     written = placed(event, "scratch") / "out.log"

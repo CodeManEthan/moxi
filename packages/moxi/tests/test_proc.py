@@ -154,8 +154,8 @@ def test_a_timed_out_run_with_output_kills_the_tree_and_keeps_the_file(tmp_path)
     assert caught.value.output is None
     word, pid = out.read_text().split()
     assert word == "ready"
-    assert wait_for(lambda: proc.identity(int(pid)) is None
-                    or not proc.alive(proc.identity(int(pid))), PROC_WAIT_S)
+    assert wait_for(lambda: (ident := proc.identity(int(pid))) is None
+                    or not proc.alive(ident), PROC_WAIT_S)
 
 
 def test_run_refuses_a_single_string():
@@ -186,8 +186,8 @@ def test_a_timed_out_run_kills_the_whole_tree_and_keeps_its_output(tmp_path):
     word, pid = caught.value.output.split()
     assert word == b"ready"
     assert caught.value.timeout == 3
-    assert wait_for(lambda: proc.identity(int(pid)) is None
-                    or not proc.alive(proc.identity(int(pid))), PROC_WAIT_S)
+    assert wait_for(lambda: (ident := proc.identity(int(pid))) is None
+                    or not proc.alive(ident), PROC_WAIT_S)
 
 
 @POSIX
@@ -1529,12 +1529,75 @@ def test_a_start_time_moved_by_a_clock_adjustment_is_still_alive(monkeypatch, sh
     assert proc.alive(me) is expected
 
 
-def test_an_ended_process_has_no_identity():
+def test_an_ended_process_is_not_alive_and_off_windows_has_no_identity():
     child = subprocess.Popen([PY, "-c", "pass"])
     ident = proc.identity(child.pid)
     child.wait()
-    assert proc.identity(child.pid) is None or proc.identity(child.pid) != ident
+    found = proc.identity(child.pid)
+    if sys.platform == "win32":
+        assert found in (None, ident)
+    else:
+        assert found is None or found != ident
     assert not proc.alive(ident)
+
+
+class _Listed:
+    """psutil's reading of a process it still lists as running, started at `started`."""
+
+    def __init__(self, started: float):
+        self.started = started
+
+    def create_time(self) -> float:
+        return self.started
+
+    def status(self) -> str:
+        import psutil
+
+        return psutil.STATUS_RUNNING
+
+
+@pytest.mark.parametrize("handle, expected", [("ended", False), ("running", True),
+                                              ("denied", True), ("gone", False)])
+def test_on_windows_a_process_its_own_handle_reads_ended_is_not_alive(monkeypatch, handle,
+                                                                      expected):
+    """psutil lists the process as running; `alive` takes the end its handle reads, a pid
+    that names no process, and psutil's reading where the process can't be opened."""
+    import psutil
+
+    from moxi import _win
+
+    me = proc.identity(os.getpid())
+    closed: list[int] = []
+
+    def wait_handle(pid):
+        assert pid == me.pid
+        if handle == "gone":
+            raise ProcessLookupError(pid)
+        return None if handle == "denied" else 7
+
+    monkeypatch.setattr(proc, "_WINDOWS", True)
+    monkeypatch.setattr(psutil, "Process", lambda pid: _Listed(me.started))
+    monkeypatch.setattr(_win, "wait_handle", wait_handle)
+    monkeypatch.setattr(_win, "wait_process", lambda found, timeout_ms: (
+        found == 7 and timeout_ms == 0 and handle == "ended"))
+    monkeypatch.setattr(_win, "close_handle", closed.append)
+    assert proc.alive(me) is expected
+    assert closed == ([7] if handle in ("ended", "running") else [])
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="a process handle is Windows's")
+def test_on_windows_an_exited_child_psutil_still_lists_is_not_alive(monkeypatch):
+    """A child that exited while its `Popen` still holds a handle on it, read through a
+    psutil that lists it as running, is not alive."""
+    import psutil
+
+    child = subprocess.Popen([PY, "-c", "pass"])
+    ident = proc.identity(child.pid)
+    assert child.wait(timeout=PROC_WAIT_S) == 0
+    monkeypatch.setattr(psutil, "Process", lambda pid: _Listed(ident.started))
+    assert proc.identity(child.pid) == ident
+    assert not proc.alive(ident)
+    assert child.returncode == 0  # the Popen, and its handle, outlive the read
 
 
 def test_identity_of_no_pid_is_none():

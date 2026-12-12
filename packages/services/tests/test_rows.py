@@ -135,6 +135,55 @@ def test_a_schedule_out_of_form_is_a_usage_error(schedule):
         rows.check_schedule(**schedule)
 
 
+def _adopted(**fields):
+    base = dict(name="backup", form="adopted", kind="timer", unit="backup.timer",
+                platform="linux")
+    return {**base, **fields}
+
+
+@pytest.mark.parametrize("schedule", [
+    {}, {"every": "5m"}, {"at": ["08:00", "09:00"]}, {"at": ["09:00"], "days": ["mon"]},
+])
+def test_an_adopted_timer_may_record_the_schedule_its_unit_runs_on(schedule):
+    rows.check_fields(_adopted(**schedule))
+
+
+@pytest.mark.parametrize(("fields", "said"), [
+    (_adopted(kind="daemon", unit="web.service", every="5m"), "a daemon takes no schedule"),
+    (_adopted(kind="daemon", unit="web.service", at=["09:00"]), "a daemon takes no schedule"),
+    (_adopted(days=["mon"]), "exactly one of --every and --at"),
+    (_adopted(every="5m", days=["mon"]), "--days goes with --at"),
+    (_adopted(every="5m", at=["09:00"]), "exactly one of --every and --at"),
+    (_adopted(every="25h"), "--every '25h'"),
+    (_adopted(cwd="/srv"), "an adopted row has no cwd"),
+])
+def test_an_adopted_rows_schedule_out_of_place_is_a_usage_error(fields, said):
+    with pytest.raises(Usage) as caught:
+        rows.check_fields(fields)
+    assert said in caught.value.reason
+
+
+def test_a_systemd_service_with_a_schedule_is_pointed_at_its_timer_not_at_timer():
+    # --timer on a .service is refused by check_ref, so the hint can't send the user there.
+    with pytest.raises(Usage) as caught:
+        rows.check_fields(_adopted(kind="daemon", unit="web.service", every="5m"))
+    assert "--timer" not in caught.value.reason
+    assert "web.service is a service; adopt the .timer that starts it" in caught.value.reason
+    with pytest.raises(Usage) as caught:
+        rows.check_ref("web.service", "systemd", is_timer=True)
+    assert "leave out --timer" in caught.value.reason
+
+
+@pytest.mark.parametrize("platform", ["darwin", "win32"])
+def test_a_daemon_with_a_schedule_elsewhere_is_told_to_add_timer(platform):
+    fields = _adopted(kind="daemon", unit="web", every="5m", platform=platform)
+    with pytest.raises(Usage) as caught:
+        rows.check_fields(fields)
+    assert caught.value.reason == "a daemon takes no schedule; add --timer for a timer"
+    assert rows.check_ref("web", "launchd" if platform == "darwin" else "schtasks",
+                          is_timer=True) == "timer"
+
+
 # --- module rows ------------------------------------------------------------------------
 
 JOTTER = '''

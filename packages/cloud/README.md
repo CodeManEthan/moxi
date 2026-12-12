@@ -95,6 +95,8 @@ has no bound.
 | `loadout_repo` | empty | the GitHub repo, `owner/name`, that holds your loadout folder |
 | `env` | `{ CLAUDE_CODE_PROMPT_CACHE_TTL = "1h" }` | the lines `moxi cloud script --env` prints; anyone who uses the environment can read them, so no secrets |
 | `cli_wait_s` | `120` | how long, in seconds, `start --cli` lets `claude --cloud` run on a private terminal |
+| `triggers_guard.round` | `false` | the trigger gate's round half: a cloud build starts only from a commissioned stage of a round (needs turns and rounds) |
+| `triggers_guard.setup` | `false` | the trigger gate's setup half: a trigger's environment and sources must carry your loadout (needs turns) |
 
 The `env` default asks Claude Code for the 1-hour prompt cache, which needs Claude Code
 2.1.242 or later. A subscription within its included usage already gets the 1-hour cache.
@@ -111,6 +113,81 @@ moxi config set cloud repos.acme/api '{ memory_repo = "acme/api-memory" }'
 A row may set `memory_repo` (the repo memory exports this project to), `environment`
 and `loadout_repo` (each in place of the module key for this project).
 
+## The trigger gate
+
+An agent can start work in Claude's cloud in three ways: a trigger it makes or changes
+(Claude Code's `RemoteTrigger`), a `claude --cloud` command, or `moxi cloud start --task`.
+Work started there can change a repository as work on your machine can, out of sight of
+your local checks. The trigger gate holds such work to the same rule as any other build
+when you use rounds: a cloud build starts only from a commissioned stage.
+
+It is a turns guard, `cloud.triggers`, so it needs turns
+(`moxi install cloud --with turns`), and its round half needs rounds too. Two switches turn it on, both off by
+default; a switch takes effect for agent sessions started after it is set:
+
+- `triggers_guard.round`, the round half. A task whose repositories, less your data repos
+  (the loadout repo and each `memory_repo`), are not empty is a build. Its brief must
+  hold, on a line of its own, the first line of the block `moxi rounds commission`
+  prints:
+
+  ```
+  round <project>/<slug>   stage B<n>   flow <flow>
+  ```
+
+  The stage must be an open build, and the repositories the task attaches must be
+  exactly the stage's repo. A task that changes no repository says so with a line
+  `Not a build: <what it does>` instead, and passes. With rounds missing, every build is
+  refused, since a gate that admits because its reader is gone is no gate.
+- `triggers_guard.setup`, the setup half. A trigger made or changed must name an
+  environment cloud's settings name (as an `env_` id) and attach the loadout repo, so
+  every trigger session gets your skills and global instructions. The loadout check is
+  off while `loadout_repo` is empty, and the environment check while `environment` is
+  empty or not an `env_` id.
+
+Calls that only read or fire a trigger already judged pass without the gate reading
+anything: `list`, `get`, `list_runs`, `get_run_log`, `create_webhook_trigger`, a `run`
+with no body, and an `update` that sets only its name, schedule, enabled state or MCP
+connections. A `create` is judged whole. With the round half on, an `update` or `run`
+that changes the brief or the sources must send both, so the brief is judged against the
+repositories it will run with; the setup half alone judges only the environment and the
+sources it sets. An action or a body field the gate doesn't know is refused until cloud
+names it.
+
+In a shell command, the gate reads Claude Code's `Bash` and `PowerShell` calls and each
+other harness's shell call, Pi's `bash` and `powershell` among them. A `PowerShell` call,
+Pi's `powershell` call, and Codex's shell call on Windows, where Codex runs PowerShell,
+are read as PowerShell; the rest as a POSIX shell, Pi's `bash` included (on Windows it
+runs Git Bash or another `bash.exe`). A call a Pi `codemode` script makes is judged as the
+model's own. On Pi the gate runs only where turns serves Pi's endpoint, which is not on
+Windows, and only once turns' guard table lists Pi: until then cloud declares Pi's calls
+to turns not at all. A
+`claude --cloud` start's task is `--cloud`'s own argument, the word right after it (or
+`--cloud=<task>`), as Claude Code reads it; a start that gives `--cloud` none and has
+more than one other word that is no option is refused, asking for the task right after
+`--cloud`.
+
+A refusal tells the agent each reason and its fix. A gate that errors or runs out of
+time refuses what it would judge, naming `moxi doctor cloud`; a broken gate never stops a
+read or a disable. `moxi cloud start` judges its own task only when an agent session
+started it; a person at their own terminal is not judged.
+
+The gate keeps records under cloud's state folder, in `triggers/`: `admitted.jsonl`
+(each build admitted, with its round, stage, the round's lead and a hash of the brief),
+`refusals.jsonl` (each refusal and its reasons), and `round_on.json` (when the round half
+was first found on).
+
+What it can't see:
+
+- shell indirection: a `claude --cloud` inside `bash -c` is read, but one in a script
+  file, behind a variable or inside `eval` is not seen, and one after a `cd` is judged
+  against the folder the command started in;
+- a command or flag spelt through an expansion, such as `--cl$'o'ud` or `--c${X}loud`:
+  the shell builds `--cloud` only when it runs, so the gate never sees it;
+- a trigger made on claude.ai or in the Claude app, outside an agent's tools;
+- a bodiless `run` or a webhook firing a trigger that was made around the gate;
+- a repo whose `origin` is an SSH host alias: the stage's repo is read from the URL
+  without resolving the alias, so the build is refused; use a `github.com` origin.
+
 ## Notes
 
 A cloud session gets no notes yet. cloud attaches a project's notes only through a
@@ -122,4 +199,7 @@ doctor each say so.
 `moxi doctor cloud` checks the settings and the `repos` rows, the loadout folder's
 remote, loadout's push (a warning when it is off, naming the install line that turns it
 on), the notes line, each `memory_repo`'s export folder, what `start --cli` needs here
-(`claude` on `PATH` and signed in, and a private terminal), and `install_from`.
+(`claude` on `PATH` and signed in, and a private terminal), `install_from`, the trigger
+gate (an error when a switch is on and turns is missing, or the round half is on and
+rounds is missing or too old), and the setup half's checks (a warning for each one left
+off by an empty `loadout_repo` or an `environment` that is not an `env_` id).

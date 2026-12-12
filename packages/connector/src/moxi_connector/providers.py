@@ -30,6 +30,11 @@ row, and the rest of the provider serves. A provider that declares
 `on_identified_session` is handed the session id through it alone: its
 `on_chat_session` is never called, and when its `on_identified_session` is refused it is
 handed no session id.
+
+The connector's second tool of its own, `facilitate` (`moxi_connector.facilitate`), the
+switch of facilitate mode, follows `startup` in the table, with `connector` as its
+provider. It is served unless `withheld` names it, and while it is served a provider's tool
+named `facilitate` is left out, with a `warn` row.
 """
 
 from __future__ import annotations
@@ -43,6 +48,7 @@ from dataclasses import dataclass, field
 
 from moxi import modules, names
 
+from . import facilitate as facilitate_mod
 from . import startup as startup_mod
 from .provider import (GROUP, LEVELS, Provider, Section, StatusRow, Tool, note_problem,
                        section_problem)
@@ -139,10 +145,13 @@ class Registry:
     withheld: frozenset[str] = frozenset()
     #: The connector's own tool over the sections, made with the registry.
     startup: startup_mod.Startup = field(init=False, repr=False)
+    #: The connector's own switch of facilitate mode, made with the registry.
+    facilitate: facilitate_mod.Facilitate = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         self.startup = startup_mod.Startup(self.sections, notes=self.notes,
                                            takers=self.takers)
+        self.facilitate = facilitate_mod.Facilitate()
 
     @classmethod
     def from_group(cls, *, withheld: Iterable[str] = ()) -> Registry:
@@ -231,14 +240,20 @@ class Registry:
         return (startup_mod.TOOL_NAME not in self.withheld
                 and (bool(self.sections()) or startup_mod.settings.instructions_enabled()))
 
+    def serves_facilitate(self) -> bool:
+        """Whether the door serves `facilitate`: unless it is withheld."""
+        return facilitate_mod.TOOL_NAME not in self.withheld
+
     def tools(self) -> dict[str, tuple[str, Tool]]:
         """The tools served: name to (provider module, tool), `startup` first while it is
-        served, then in provider and tool order, every clashing name and every withheld
-        name left out."""
+        served, `facilitate` next while it is served, then in provider and tool order,
+        every clashing name and every withheld name left out."""
         left_out = set(self.clashes()) | self.withheld
         out: dict[str, tuple[str, Tool]] = {}
         if self.serves_startup():
             out[startup_mod.TOOL_NAME] = (startup_mod.OWNER, self.startup.tool)
+        if self.serves_facilitate():
+            out[facilitate_mod.TOOL_NAME] = (facilitate_mod.OWNER, self.facilitate.tool)
         for entry in self.entries:
             if entry.state != "started" or entry.provider is None:
                 continue
@@ -280,10 +295,11 @@ class Registry:
 
     def _startup_rows(self) -> list[StatusRow]:
         """A row per refused section, note, `on_chat_session` and
-        `on_identified_session`, one per provider tool `startup` leaves out, and the
-        `startup` row."""
+        `on_identified_session`, one per provider tool `startup` or `facilitate` leaves
+        out, and the `startup` row."""
         rows: list[StatusRow] = []
         served = self.serves_startup()
+        facilitate_served = self.serves_facilitate()
         for entry in self._started():
             section = getattr(entry.provider, "section", None)
             problem = section_problem(section) if section is not None else None
@@ -308,6 +324,11 @@ class Registry:
             if served and any(t.name == startup_mod.TOOL_NAME for t in entry.provider.tools):
                 rows.append(StatusRow(f"{entry.module} tool {startup_mod.TOOL_NAME}", "warn",
                                       "left out: the connector serves its own startup"))
+            if facilitate_served and any(t.name == facilitate_mod.TOOL_NAME
+                                         for t in entry.provider.tools):
+                rows.append(StatusRow(f"{entry.module} tool {facilitate_mod.TOOL_NAME}",
+                                      "warn",
+                                      "left out: the connector serves its own facilitate"))
         name = startup_mod.TOOL_NAME
         if name in self.withheld:
             rows.append(StatusRow(name, "warn", "startup is withheld"))

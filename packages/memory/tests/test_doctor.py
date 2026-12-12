@@ -211,6 +211,7 @@ def test_a_harness_with_no_root_is_not_a_walk_missing():
     assert row.state == "ok", row.detail
     assert "codex: nothing to read, no root at " in row.detail
     assert "opencode: nothing to read, no root at " in row.detail
+    assert "pi: nothing to read, no root at " in row.detail
     os.makedirs(api.root("codex"), exist_ok=True)
     row = by_name()["ingest"]
     assert row.state == "warn" and "codex: no walk yet" in row.detail

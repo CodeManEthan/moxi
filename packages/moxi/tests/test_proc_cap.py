@@ -309,7 +309,7 @@ def test_run_with_a_cap_keeps_its_timeout_and_end_leftovers(stand_in, tmp_path):
                     cap=WATCH, end_leftovers=True)
     left = int(done.stdout.split()[0])
     time.sleep(0.2)
-    assert proc.identity(left) is None or not proc.alive(proc.identity(left))
+    assert (ident := proc.identity(left)) is None or not proc.alive(ident)
     time.sleep(3.2)
     assert not marker.exists()
 
