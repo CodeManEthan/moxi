@@ -110,6 +110,14 @@ def test_both_tools_are_read_only_with_their_descriptions_and_renders():
     assert {connector.LIST_TOOL, connector.SHOW_TOOL} <= set(connector.RENDERS)
 
 
+def test_the_module_exports_the_names_of_both_tools():
+    exported = set(connector.__all__)
+    assert {"LIST_DESCRIPTION", "LIST_REDACTION_OFF", "LIST_TOOL", "PARTS",
+            "SHOW_DESCRIPTION", "SHOW_INPUT", "SHOW_REDACTION_OFF", "SHOW_TOOL", "matches",
+            "render_list_rounds", "render_show_round"} <= exported
+    assert all(hasattr(connector, name) for name in exported)
+
+
 @pytest.mark.parametrize(("match", "found"), [
     ("rounds tool", True), ("round tools", True), ("tools rounds", True),
     ("moxi", True), ("CONNECTOR_rounds", True), ("to", False), ("ools", False),
