@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The config reader now leaves out, with a warning, an unknown key or group that
+  another copy of the same module installed on this machine declares, and still
+  refuses every other unknown key, so typos are caught at start. Each copy records
+  the keys it declares in `STATE/moxi/keys.json` when its module settles, on a
+  `moxi config` verb, and in the doctor's settings check; an entry counts only
+  while that copy is still installed as it was, and an editable copy records
+  nothing. `moxi config <module> check` and the doctor's settings row show a key
+  left out this way; `moxi config set` still refuses a key this copy does not know.
+
 - New `moxi.source`: an environment installed from a source tree records which trees and
   commits it came from in `moxi-source.json` in its root, written by `python -m
   moxi.source write --root PATH [--repo PATH] [--branch NAME] [--paths P ...] [--update
