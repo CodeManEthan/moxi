@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A render of a round's note reads each repo's branch heads once, in one `git
+  for-each-ref`, in place of one `git rev-parse` per branch for each open build, and
+  writes a generated file (the note, the numbers, the register, the questions) only when
+  its text differs from the file on disk: an unchanged file keeps its time and inode.
+  The listing of open builds reads each repo's heads once per read the same way. The
+  text of every file, and when it is made, are as before.
 - A build report carries a fourth list, its switches: `switches = "listed"` with
   `[[switch]]` rows, or `"none"`; blank is refused. `moxi rounds verdict` refuses a build
   report that leaves a switch of its stage unrestated, misnames a switch, gives the lead a

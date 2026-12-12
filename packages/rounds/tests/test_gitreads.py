@@ -64,3 +64,37 @@ def test_a_commit_the_repo_lacks_is_asked_again_once_it_arrives(git_repo, counte
     git_repo.git("fetch", "-q", str(other.root), "main")
     assert git.present([base, later]) == (base, later)
     assert git.oldest_past(base, later) == later
+
+
+def test_a_snapshot_answers_every_branch_from_one_git_read(git_repo, counted):
+    git_repo.switch("feature/one", new_from="main")
+    one = git_repo.commit("one.txt")
+    git_repo.switch("main")
+    git = Git(git_repo.root)
+    expected = {name: git.branch(name) for name in ("main", "feature/one", "gone")}
+    counted.clear()
+
+    snapshot = git.snapshot()
+    found = {name: snapshot.branch(name) for name in ("main", "feature/one", "gone")}
+
+    assert found == expected and found["feature/one"] == one and found["gone"] is None
+    assert [call[3:4] for call in counted] == [["for-each-ref"]], counted
+
+
+def test_a_branch_moved_after_a_snapshot_is_read_by_the_next_one(git_repo):
+    snapshot = Git(git_repo.root).snapshot()
+    first = snapshot.branch("main")
+    later = git_repo.commit("b.txt")
+
+    assert snapshot.branch("main") == first != later
+    assert Git(git_repo.root).snapshot().branch("main") == later
+    assert gitreads.Snapshots().git(git_repo.root).branch("main") == later
+
+
+def test_snapshots_read_each_repo_once(git_repo, counted):
+    snapshots = gitreads.Snapshots()
+    first = snapshots.git(git_repo.root)
+
+    assert snapshots.git(git_repo.root) is first
+    assert snapshots.git(str(git_repo.root)) is first
+    assert sum("for-each-ref" in call for call in counted) == 1, counted
