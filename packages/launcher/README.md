@@ -128,7 +128,8 @@ environment. A mode without one launches with the warning.
 starts the same TUI there. A headless launch runs `pi -p` and needs a brief or handoff.
 The launcher mints Pi's session id before the start, records it, adds the seat text with
 `--append-system-prompt`, and puts the first turn in a run file it passes as `@<file>`
-after `--`, so the whole turn reaches Pi on every system. `moxi launcher resume
+after `--`, so the whole turn reaches Pi on every system. One plain line before the file
+tells the model the file is its request. `moxi launcher resume
 SESSION_ID` opens it again with `pi --session SESSION_ID`; an optional resume brief is
 the resumed session's first turn, in the same file form.
 

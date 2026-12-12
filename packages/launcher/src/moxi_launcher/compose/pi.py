@@ -7,7 +7,7 @@ refuses one).
     pi [-p] --session-id <U> --append-system-prompt <F> [--model M] [--thinking T]
       [--tools A,B] [--exclude-tools C] [--no-context-files] [--no-skills]
       [--no-prompt-templates] [--no-mcp] [--session-dir D] [-e <turns' extension>]
-      [extra flags] [-- @<first-turn file>]
+      [extra flags] [-- <first-turn line> @<first-turn file>]
 
 **The session id** is minted before the start and passed as `--session-id`, so the
 launch is found by it from the first moment. A resume (`Context.resume`) passes
@@ -20,6 +20,10 @@ system. Pi reads a text `@<file>` into its first prompt, so the whole multi-line
 reaches Pi as its first turn; no word of it rides the command line, where a Windows
 batch command (`pi.cmd`) would cut it at its first newline. Pi sends it as the
 session's first turn in both modes; a headless launch with none is refused (`NoBrief`).
+Pi wraps the file's text as an attached `<file>` and puts a positional word after it in
+the same message, so one plain line (`FIRST_TURN_LINE`, before the file word) tells the
+model the file above is its request. The line holds no newline and none of cmd.exe's
+metacharacters, so it reaches Pi whole on every system.
 
 **The seat** (the identity block, the instructions and the launch lines) goes in the
 system prompt file, `<runs>/<request id>.prompt.md`, written before the start and passed
@@ -51,6 +55,10 @@ RESUME_FLAG = "--session"
 PROMPT_FLAG = "--append-system-prompt"
 #: The word that ends Pi's flags; the first turn follows it.
 END = "--"
+#: The plain line sent with the first-turn file: Pi joins it after the file's text in one
+#: message. No newline and no cmd.exe metacharacter (& | % ^ < > " !).
+FIRST_TURN_LINE = ("The file above is your first turn: act on it as the request of the "
+                   "person who launched you.")
 #: turns' flag that loads its extension, which reads the compaction control.
 EXTENSION_FLAG = "-e"
 #: The rows in the order they are composed.
@@ -139,7 +147,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     brief_file = (PromptFile(plain.brief_path(ctx.runs_dir, ctx.request_id), text)
                   if text is not None else None)
     if brief_file is not None:
-        argv += [END, f"@{brief_file.path}"]
+        argv += [END, FIRST_TURN_LINE, f"@{brief_file.path}"]
 
     if additions is not None:
         warnings += list(additions.notes)
@@ -167,5 +175,5 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                        warnings=tuple(warnings), compaction_controlled=controlled)
 
 
-__all__ = ["END", "EXTENSION_FLAG", "HARNESS", "ORDER", "PROMPT_FLAG", "RESUME_FLAG",
-           "UNSERVED", "UNSERVED_HINT", "compose", "mode"]
+__all__ = ["END", "EXTENSION_FLAG", "FIRST_TURN_LINE", "HARNESS", "ORDER", "PROMPT_FLAG",
+           "RESUME_FLAG", "UNSERVED", "UNSERVED_HINT", "compose", "mode"]

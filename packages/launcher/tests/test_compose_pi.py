@@ -44,8 +44,8 @@ def test_a_terminal_or_slot_launch_runs_the_tui_with_its_minted_id(target):
 def test_a_headless_launch_runs_print_with_the_first_turn_after_the_end_of_flags():
     got = compose.compose(values(target="headless"), ctx(brief="fix the build"))
     assert got.mode == "print"
-    assert list(got.argv[:-2]) == ["pi", "-p", *HEAD, *SEAT]
-    assert got.argv[-2] == "--"
+    assert list(got.argv[:-3]) == ["pi", "-p", *HEAD, *SEAT]
+    assert got.argv[-3:-1] == ("--", pi.FIRST_TURN_LINE)
     assert got.argv[-1] == "@" + str(Path("/state/runs") / "r1.brief.md")
     assert got.brief_file is not None and got.brief_file.text.endswith("fix the build")
     assert got.prompt is None and got.first is None
@@ -53,7 +53,7 @@ def test_a_headless_launch_runs_print_with_the_first_turn_after_the_end_of_flags
 
 def test_a_terminal_launch_with_a_brief_carries_it_as_pi_s_message():
     got = compose.compose(values(), ctx(brief="look around"))
-    assert got.argv[-2] == "--"
+    assert got.argv[-3:-1] == ("--", pi.FIRST_TURN_LINE)
     assert got.brief_file is not None and got.brief_file.text.endswith("look around")
 
 
@@ -65,9 +65,17 @@ def test_a_batch_command_carries_a_multi_line_first_turn_whole_in_its_brief_file
     assert got.brief_file.text == (
         "Brief from launcher, launched by ann\n\n" + brief)
     assert all("\n" not in word for word in got.argv)
+    assert got.argv[-2] == pi.FIRST_TURN_LINE
     other = compose.compose(values(), ctx(request_id="r2", brief=brief))
     assert other.brief_file is not None
     assert other.brief_file.path != got.brief_file.path
+
+
+def test_the_first_turn_line_is_one_plain_line_a_batch_command_passes_whole():
+    line = pi.FIRST_TURN_LINE
+    assert line.strip() == line and "\n" not in line and "\r" not in line
+    assert not set(line) & set('&|%^<>"!')
+    assert not line.startswith(("-", "@"))
 
 
 def test_a_headless_launch_without_a_brief_is_refused():
@@ -84,6 +92,7 @@ def test_a_resume_opens_the_session_by_id_in_place_of_minting_one():
 def test_a_resume_with_a_brief_sends_it_as_the_message():
     got = compose.compose(values(), ctx(resume=True, brief="carry on"))
     assert got.argv[:3] == ("pi", "--session", SID)
+    assert got.argv[-3:-1] == ("--", pi.FIRST_TURN_LINE)
     assert got.argv[-1] == "@" + str(Path("/state/runs") / "r1.brief.md")
     assert got.brief_file is not None and got.brief_file.text.endswith("carry on")
 
@@ -124,7 +133,7 @@ def test_the_order_covers_every_row_pi_s_catalog_spells():
 
 def test_extra_flags_go_after_the_rows_and_before_the_message():
     got = compose.compose(values(extra_flags=["--offline"]), ctx(brief="hi"))
-    assert list(got.argv[-3:-1]) == ["--offline", "--"]
+    assert list(got.argv[-4:-1]) == ["--offline", "--", pi.FIRST_TURN_LINE]
 
 
 def test_turns_additions_load_the_extension_after_the_seat():

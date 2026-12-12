@@ -3,7 +3,9 @@
 ## Unreleased
 
 - A Pi launch or resume puts its first turn in a run file passed as `@<file>`, so the
-  whole multi-line turn reaches Pi where its command is a Windows batch file.
+  whole multi-line turn reaches Pi where its command is a Windows batch file. One plain
+  line beside the file tells the model the file is its request, so it acts on the brief
+  rather than reading it as an attachment.
 - The launcher can start Pi in a terminal, a slot or headless, and resume a Pi session
   by the id it minted before the first start. Pi has catalog and page rows for its model,
   thinking level, tools, context and extension layers, and session folder. With turns,
