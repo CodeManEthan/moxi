@@ -39,6 +39,11 @@ due once the round has at least one finished stage and no stage of its plan unfi
 A due switch that is open is a switch-on step. The round's close waits for every open
 switch, due or not.
 
+**An install step.** Rounds records one at finish when a landing changes a path a
+source of the finishing environment names: a keyless switch, `kind` `install`, `needs`
+`director`, with the same id, states, due rule and close hold. `record`, a report row
+and `moxi rounds switch` do not record that kind.
+
 **Marks.** `mark(...)` closes a step with one `switch.marked` event. A keyed switch is
 read on the machine the mark runs on (`read_key`): a key that reads other than its
 shipped default is on, and the event records the value and the host. When the read
@@ -81,10 +86,14 @@ KEY = re.compile(r"([a-z][a-z0-9_-]*):([A-Za-z0-9_][A-Za-z0-9_.-]*)")
 STAGE = questions.STAGE
 
 #: Who owes a switch, and the value of a row that finds one is not a switch.
+#: `director` is an install step rounds records at finish. It is not a choice
+#: `record`, a report row or `moxi rounds switch` accepts.
 LEAD = "lead"
 OPERATOR = "operator"
 NONE = "none"
 NEEDS = (LEAD, OPERATOR)
+INSTALL = "install"
+DIRECTOR = "director"
 
 #: The two answers, and the way a step turns.
 ON = "on"
@@ -115,7 +124,10 @@ class Switch:
     (False), or found it declared in no read yet (None). `answer` is the operator's
     answer that stands (`on` or `off`), with the ruling's id or `install` (`answered_by`) and its
     line (`answered_n`). `turned` is which way the newest mark found it, with that
-    mark's fields (`mark`). `left` says its stage left the plan."""
+    mark's fields (`mark`). `left` says its stage left the plan. `kind` is `install`
+    for an install step rounds records at finish, with the `landing`, the build's
+    `repo`, and the finishing environment's `prefix` and `host`. None on every other
+    switch."""
 
     id: str
     key: str | None
@@ -134,6 +146,11 @@ class Switch:
     turned: str | None = None
     mark: Mapping | None = None
     left: bool = False
+    kind: str | None = None
+    landing: str | None = None
+    repo: str | None = None
+    prefix: str | None = None
+    host: str | None = None
 
     @property
     def module(self) -> str | None:
@@ -177,12 +194,16 @@ class Switch:
         return self.key if self.key is not None else str(self.what)
 
     def data(self) -> dict:
-        return {"id": self.id, "key": self.key, "what": self.what, "how": self.how,
-                "needs": self.needs, "stage": self.stage, "by": self.by, "at": self.at,
-                "report": self.report, "install": self.install, "answer": self.answer,
-                "answered_by": self.answered_by, "turned": self.turned,
-                "state": self.state, "step": self.step,
-                "mark": None if self.mark is None else dict(self.mark)}
+        shown = {"id": self.id, "key": self.key, "what": self.what, "how": self.how,
+                 "needs": self.needs, "stage": self.stage, "by": self.by, "at": self.at,
+                 "report": self.report, "install": self.install, "answer": self.answer,
+                 "answered_by": self.answered_by, "turned": self.turned,
+                 "state": self.state, "step": self.step,
+                 "mark": None if self.mark is None else dict(self.mark)}
+        if self.kind is not None:
+            shown.update(kind=self.kind, landing=self.landing, repo=self.repo,
+                         prefix=self.prefix, host=self.host)
+        return shown
 
 
 # -- the fold ----------------------------------------------------------------------------
@@ -195,6 +216,16 @@ def _rows(event: Mapping) -> list[dict]:
 
 def _said(value) -> str | None:
     return value if isinstance(value, str) and value.strip() else None
+
+
+def _install_of(event: Mapping) -> dict:
+    """The install-step fields of a `switch.recorded` event, or nothing when it is
+    another kind of switch. A value other than `install` is ignored."""
+    if event.get("kind") != INSTALL:
+        return {}
+    return {"kind": INSTALL, "landing": _said(event.get("landing")),
+            "repo": _said(event.get("repo")), "prefix": _said(event.get("prefix")),
+            "host": _said(event.get("host"))}
 
 
 def _install(*, was: bool | None, read) -> bool | None:
@@ -268,7 +299,8 @@ def of_round(state: states.State) -> tuple[Switch, ...]:
                 what=_said(event.get("what")), how=_said(event.get("how")),
                 needs=str(event.get("needs") or LEAD), stage=_said(event.get("stage")),
                 by=event.get("actor"), at=event.get("at"), raised=event.get("n", 0),
-                install=_install(was=None, read=event.get("install"))))
+                install=_install(was=None, read=event.get("install")),
+                **_install_of(event)))
         elif kind == CHANGED and event.get("id") in found:
             was = found[event["id"]]
             found[event["id"]] = replace(
@@ -577,6 +609,22 @@ def _not_fenced(key: str | None, needs: str | None, timers: list[str], again: st
     return gate
 
 
+def install_entry(state: states.State, *, stage: str, landing: str, repo: str,
+                  prefix: str, host: str, what: str, how: str) -> write.Entry | None:
+    """The `switch.recorded` entry for an install step of `stage` at `landing`, or None
+    when the round already holds one for that stage and landing. The caller appends it.
+    Rounds records this kind itself: the entry's `needs` is `director`."""
+    same = next((one for one in of_round(state)
+                 if one.kind == INSTALL and one.stage == stage and one.landing == landing),
+                None)
+    if same is not None:
+        return None
+    return write.Entry(RECORDED, {
+        "id": next_id(state), "what": what, "how": how, "needs": DIRECTOR,
+        "stage": stage, "kind": INSTALL, "landing": landing, "repo": repo,
+        "prefix": prefix, "host": host})
+
+
 def record(target: str, *, how: str, needs: str, by: str, key: str | None = None,
            what: str | None = None, stage: str | None = None, settings=None,
            core: Core | None = None, wait_s: float = write.WAIT_S,
@@ -798,9 +846,10 @@ def mark(target: str, switch_id: str, *, by: str, record: str | None = None,
 
 
 __all__ = ["RECORDED", "CHANGED", "MARKED", "ANSWERED", "ID", "ITEM", "KEY", "STAGE",
-           "LEAD", "OPERATOR", "NONE", "NEEDS", "ON", "OFF", "ANSWERS", "OPEN", "DONE",
-           "RULED_OFF", "NOT_SWITCH", "LEFT", "BLOCKS", "READ_S", "Switch", "of_round",
-           "find", "open_of", "is_due", "steps_of", "of_stage", "next_id", "item",
-           "Reading", "parse_show", "read_key", "fenced_timers", "Core", "CORE",
-           "is_fenced", "answer_of", "owner", "asks", "mark_line", "rule_line",
-           "Written", "record", "restate", "marked_entry", "mark"]
+           "LEAD", "OPERATOR", "NONE", "NEEDS", "INSTALL", "DIRECTOR", "ON", "OFF",
+           "ANSWERS", "OPEN", "DONE", "RULED_OFF", "NOT_SWITCH", "LEFT", "BLOCKS",
+           "READ_S", "Switch", "of_round", "find", "open_of", "is_due", "steps_of",
+           "of_stage", "next_id", "item", "Reading", "parse_show", "read_key",
+           "fenced_timers", "Core", "CORE", "is_fenced", "answer_of", "owner", "asks",
+           "mark_line", "rule_line", "Written", "record", "restate", "install_entry",
+           "marked_entry", "mark"]

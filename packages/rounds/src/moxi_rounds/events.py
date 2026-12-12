@@ -317,9 +317,14 @@ TYPES = _types(
     EventType("decision.raised", ("id", "record", "by"), required=("id", "record", "by")),
     # A switch was recorded: its id (`N<n>`), the config `key` it sets as
     # `MODULE:KEY` or, with no key, `what` it is, `how` it is turned on, who it `needs`
-    # (`lead` or `operator`), the `stage` it lands with, and `install` when the core
-    # read its key as an install question.
-    EventType("switch.recorded", ("id", "key", "what", "how", "needs", "stage", "install"),
+    # (`lead` or `operator`, or `director` for an install step rounds records at
+    # finish), the `stage` it lands with, and `install` when the core read its key as
+    # an install question. An install step also carries its `kind` (`install`), the
+    # `landing`, the build's `repo`, and the finishing environment's `prefix` and
+    # `host`.
+    EventType("switch.recorded",
+              ("id", "key", "what", "how", "needs", "stage", "install", "kind",
+               "landing", "repo", "prefix", "host"),
               required=("id", "how", "needs")),
     # A switch was said again: the `stage` attached, `how` or `needs` restated, and
     # `install` when the core read its key as an install question.
