@@ -78,16 +78,15 @@ OPTIONAL = {
     "fleet": "The fleet lead: the lead_fleet row stamps the variable that makes a launch "
              "the fleet lead, whose start text gives its role, its task paths and the "
              "Moxi modules installed. A fork drops it. Without it the row isn't offered.",
-    "loadout": "Loadout's project placements: the doctor reads project_folders to say "
-               "when that setting still points at a folder a person-only harness reads. "
-               "Without it the doctor still warns about the stale placement but gives no repair.",
     "rounds": "Round leads for the cold-lead alert, the memory gate's check peaks, and "
-              "round steps: the watch reads the open rounds' leads and tells one whose "
+              "round jobs and steps: the watch reads the open rounds' leads and tells one whose "
               "launched session went cold with work out, the queue's memory gate counts a "
               "running check's scopes up to the peak the check line expects of it, and a "
+              "marked job gets its confirmed round folder as a usage stop root, while a "
               "launch or queued job for a round's step (--round, --step, --stage) runs "
               "in the step's folder on its tier's model, and a stage's check due after "
-              "its build job ends is queued. Without it the watch tells no lead, the "
+              "its build job ends is queued. Without it no round stop root is stamped, the "
+              "watch tells no lead, the "
               "gate counts each check's scopes up to their own bounds, --round is "
               "refused, and no check follows a build.",
     "machines": "Other machines: run, show, log and signins take --machine NAME, a launch "
@@ -260,6 +259,8 @@ SESSION_ENV = {
                                "scrubbed even without usage installed",
     "MOXI_USAGE_STOP_HANDOFFS": "the handoff folder a stopped session may still write in, "
                                 "set with stop_at; scrubbed even without usage installed",
+    "MOXI_USAGE_STOP_ROOT": "a marked queued run's confirmed round folder; scrubbed even "
+                            "without usage installed",
     "MOXI_USAGE_STOP_WAY_OUT": "queue on a queued run whose stop's way out is the queue's "
                                "next run; scrubbed even without usage installed",
 }

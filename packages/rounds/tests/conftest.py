@@ -306,9 +306,22 @@ def _holders(top_dir: Path) -> list[str]:
         held = [one for one in used if os.path.normcase(one).startswith(under)]
         if held:
             said.append(f"  pid {pid}: {', '.join(held)}")
-    for one in psutil.process_iter(["pid", "name", "cmdline"]):
-        if "git" in (one.info["name"] or "").lower():
-            said.append(f"  git still running: {one.info['pid']} {one.info['cmdline']}")
+    for one in psutil.process_iter():
+        try:
+            name = one.name()
+        except (psutil.AccessDenied, psutil.ZombieProcess):
+            name = None
+        except (psutil.NoSuchProcess, SystemError):
+            continue
+        if "git" not in (name or "").lower():
+            continue
+        try:
+            argv = one.cmdline()
+        except (psutil.AccessDenied, psutil.ZombieProcess):
+            argv = None
+        except (psutil.NoSuchProcess, SystemError):
+            continue
+        said.append(f"  git still running: {one.pid} {argv}")
     return said
 
 

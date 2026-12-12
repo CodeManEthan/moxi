@@ -91,8 +91,9 @@ case (`held_next`), and a run that ends `held` or `not-exited` says its next ste
 exit the run ends `stopped` and a self run's session is told by a note; from the exit on,
 the stop waits until the relaunch was tried. It reads the job's process from slots and
 checks it still runs; a run that is not a relaunch or repair run is refused
-`not-relaunch`, one that has ended `not-open`, and one whose job is gone `job-gone`. Anyone
-who can run the launcher's CLI as this user may stop a run.
+`not-relaunch`, one that has ended `not-open`, one whose job is gone `job-gone`, and one
+whose running job this user may not signal `stop-denied`. Anyone who can run the
+launcher's CLI as this user may stop a run.
 
 **A repair** (`--from-record`) is for a run that exited its session and did not relaunch
 it (`relaunch-failed`, `gone`, `exit-pending` once a person has answered the exit dialog,
@@ -806,8 +807,10 @@ def stop_run(run_id: str, *, conn: sqlite3.Connection | None = None,
              kill: Callable[[int, int], None] = os.kill) -> Result:
     """Send the job of the open relaunch or repair run `run_id` SIGTERM, and say what that
     does. Refused, with nothing sent: no such run (`no-run`), a run of another kind
-    (`not-relaunch`), an ended run (`not-open`), and a run whose job is gone or can't be
-    read (`job-gone`). A repair's session is down already, so its job only records the
+    (`not-relaunch`), an ended run (`not-open`), a run whose job is gone or can't be
+    read (`job-gone`), and a running job this user may not signal (`stop-denied`). A
+    job has ended when `moxi.proc.alive` says so, even while a handle on it keeps it
+    listed on Windows. A repair's session is down already, so its job only records the
     stop and ends after the launch is tried; the line says so. `kill` stands in for
     `os.kill`."""
     from moxi import proc
@@ -831,7 +834,8 @@ def stop_run(run_id: str, *, conn: sqlite3.Connection | None = None,
         except Exception:  # noqa: BLE001  (a job that can't be read is not stopped)
             found = None
     pid = getattr(found, "pane_pid", None) if getattr(found, "running", False) else None
-    if not isinstance(pid, int) or proc.identity(pid) is None:
+    ident = proc.identity(pid) if isinstance(pid, int) else None
+    if ident is None or not proc.alive(ident):
         raise Refused("job-gone", f"run {run_id}'s job {run.job or '(none)'} is not running",
                       f"nothing was sent; moxi launcher relaunch --status {run_id} shows "
                       "the run, and --from-record repairs one that exited its session")
@@ -840,6 +844,11 @@ def stop_run(run_id: str, *, conn: sqlite3.Connection | None = None,
     except ProcessLookupError:
         raise Refused("job-gone", f"run {run_id}'s job ended before the stop reached it",
                       f"moxi launcher relaunch --status {run_id} shows the run") from None
+    except PermissionError:
+        raise Refused("stop-denied", f"run {run_id}'s job (process {pid}) is running, but "
+                                     "this user may not signal it",
+                      f"nothing was sent; stop it as the user it runs as, and moxi launcher "
+                      f"relaunch --status {run_id} shows the run") from None
     said = ("its session is down already, so the stop is recorded and the run ends after "
             "the launch is tried" if run.mode == "repair"
             else "it ends stopped before the exit; from the exit on, it ends after the "

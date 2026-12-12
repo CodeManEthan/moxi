@@ -5,6 +5,7 @@ API. The tie's window and its three ends, holding, the context asks, `/clear` an
 
 from __future__ import annotations
 
+import json
 import os
 import queue
 import subprocess
@@ -1479,6 +1480,101 @@ def test_compact_runs_through_the_gate_and_settles_at_its_session_start(claude,
     assert out.get(timeout=3) == turns.Ran(None)
 
 
+def _record(session_id):
+    from moxi_turns import commandlog
+
+    path = commandlog.store_dir() / commandlog.file_name(session_id)
+    return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_the_command_record_has_a_taken_and_a_settled_line_per_command(claude, monkeypatch):
+    monkeypatch.setenv("MOXI_TURNS_COMMANDS", "clear")
+    ep, runner = claude()
+    s = turns.find(session_id="s-1")
+    out: queue.Queue = queue.Queue()
+    threading.Thread(target=_command, args=(s, "clear", out), daemon=True).start()
+    line = runner.next_line()
+    taken = _record("s-1")
+    assert [(x["line"], x["request"], x["command"]) for x in taken] == [
+        ("taken", line["request"], "clear")]
+    _gate_pass(runner, line)
+    runner.post(leg.PATH_CONTEXT, {"event": "ready", "source": "clear",
+                                   "session_id": "s-2"})
+    assert out.get(timeout=3) == turns.Ran("s-2")
+    got = _record("s-1")
+    assert [x["line"] for x in got] == ["taken", "settled"]
+    assert got[1]["result"] == {"kind": "ran", "new_session_id": "s-2", "shells": None}
+
+
+def test_a_command_the_runner_never_runs_leaves_only_its_taken_line(claude, monkeypatch):
+    monkeypatch.setenv("MOXI_TURNS_COMMANDS", "compact")
+    ep, runner = claude()
+    s = turns.find(session_id="s-1")
+    out: queue.Queue = queue.Queue()
+    threading.Thread(target=_command, args=(s, "compact", out), daemon=True).start()
+    line = runner.next_line()
+    _gate_pass(runner, line)
+    assert not _settles(out)
+    got = _record("s-1")
+    assert [(x["line"], x["request"]) for x in got] == [("taken", line["request"])]
+
+
+def test_a_command_refused_at_the_gate_settles_refused_in_the_record(claude, monkeypatch):
+    monkeypatch.setenv("MOXI_TURNS_COMMANDS", "clear")
+    ep, runner = claude()
+    s = turns.find(session_id="s-1")
+    out: queue.Queue = queue.Queue()
+    threading.Thread(target=_command, args=(s, "clear", out), daemon=True).start()
+    line = runner.next_line()
+    runner.post(leg.PATH_GATE_COMMAND, {"request": line["request"], "agents": 0,
+                                        "draft": True})
+    assert out.get(timeout=3) == turns.Refused("draft")
+    got = _record("s-1")
+    assert [x["line"] for x in got] == ["taken", "settled"]
+    assert got[1]["result"] == {"kind": "refused", "reason": "draft"}
+
+
+def test_a_command_open_when_the_endpoint_ends_settles_failed_in_the_record(claude,
+                                                                         monkeypatch):
+    monkeypatch.setenv("MOXI_TURNS_COMMANDS", "compact")
+    ep, runner = claude()
+    s = turns.find(session_id="s-1")
+    out: queue.Queue = queue.Queue()
+    threading.Thread(target=_command, args=(s, "compact", out), daemon=True).start()
+    line = runner.next_line()
+    _gate_pass(runner, line)
+    ep.stop("SIGTERM: Claude Code ended the endpoint")
+    assert out.get(timeout=3) == turns.Failed("SIGTERM: Claude Code ended the endpoint")
+    got = _record("s-1")
+    assert [(x["line"], x["request"]) for x in got] == [("taken", line["request"]),
+                                                       ("settled", line["request"])]
+    assert got[1]["result"] == {"kind": "failed",
+                                "reason": "SIGTERM: Claude Code ended the endpoint"}
+
+
+def test_a_command_that_expires_before_its_hand_off_has_a_settled_line_alone(claude,
+                                                                            monkeypatch):
+    monkeypatch.setenv("MOXI_TURNS_COMMANDS", "compact")
+    ep, runner = claude()
+    ep.pending_ttl_s = 0.3
+    s = turns.find(session_id="s-1")
+    held = threading.Event()
+    ep._worker.put(lambda: held.wait(5))        # hold the worker before the hand-off
+    out: queue.Queue = queue.Queue()
+    threading.Thread(target=_command, args=(s, "compact", out), daemon=True).start()
+    try:
+        result = out.get(timeout=4)
+    finally:
+        held.set()
+    assert isinstance(result, turns.Failed)
+    assert result.reason.startswith(endpoint_mod.EXPIRED)
+    got = _record("s-1")
+    assert [(x["line"], x["taken"], x["command"]) for x in got] == [
+        ("settled", False, "compact")]
+    assert got[0]["session"] == "s-1" and got[0]["result"] == {"kind": "failed",
+                                                               "reason": result.reason}
+
+
 def _settles(out, timeout=0.3):
     try:
         out.put(out.get(timeout=timeout))
@@ -1654,3 +1750,40 @@ def test_an_after_tool_events_cwd_is_the_launch_dir_not_the_calls(claude):
         "rows": ["listener_targets:after"]})
     (after,) = [c for c in listener_targets.CALLS if c[0] == "after"]
     assert after[6] == ep.harness.cwd
+
+
+def test_a_named_tools_input_and_response_come_whole_through_the_leg(claude):
+    import listener_targets
+
+    listener_targets.CALLS.clear()
+    registry = Registry((
+        Listener("cloud", frozenset({"after-tool"}), "listener_targets:io",
+                 tools=frozenset({"RemoteTrigger"})),
+        Listener("usage", frozenset({"after-tool"}), "listener_targets:io")))
+    ep, runner = claude(registry=registry)
+    assert runner.first["after_tool_io"] == ["RemoteTrigger"]
+    response = {"status": 200, "json": "t" * 150_000, "summary": "12 triggers"}
+    runner.post(leg.PATH_AFTER_TOOL, {"call": {
+        "tool": "RemoteTrigger", "tool_use_id": "u1", "tool_input": {"action": "list"},
+        "tool_response": response}})
+    runner.post(leg.PATH_AFTER_TOOL, {"call": {
+        "tool": "RemoteTrigger", "tool_use_id": "u2", "tool_io_dropped": True}})
+    runner.post(leg.PATH_AFTER_TOOL, {"call": {
+        "tool": "Bash", "tool_use_id": "u3", "tool_input": {"command": "ls"},
+        "tool_response": {"stdout": ""}}})
+    calls = [c for c in listener_targets.CALLS if c[0] == "io"]
+    assert sorted(calls, key=repr) == sorted([
+        ("io", "RemoteTrigger", {"action": "list"}, response, None),
+        ("io", "RemoteTrigger", None, None, None),
+        ("io", "RemoteTrigger", None, None, True),
+        ("io", "RemoteTrigger", None, None, None),
+        ("io", "Bash", None, None, None),
+        ("io", "Bash", None, None, None)], key=repr)
+    assert ep.session()["after_tool_dropped"] == {"listener_targets:io": 1}
+
+
+def test_a_hello_with_no_named_tool_names_none(claude):
+    registry = Registry((Listener("usage", frozenset({"after-tool"}),
+                                  "listener_targets:io"),))
+    _, runner = claude(registry=registry)
+    assert runner.first["after_tool_io"] == []

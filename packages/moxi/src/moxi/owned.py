@@ -94,7 +94,10 @@ def process_table(*, skip: frozenset[int] = frozenset(), reads=None
     """Each process of the user's but this one and those in `skip`: its pid, its name,
     and the absolute paths its working folder, open files, mapped files, argument words
     and environment values name, or those of the fields `reads` gives. A field that
-    can't be read gives nothing."""
+    can't be read gives nothing, and a process whose user or name can't be read is left
+    out. A read that fails as psutil's macOS reads do for a process that changes or ends
+    while it is read (`SystemError`) counts as unreadable too, so it never ends the
+    read."""
     import psutil
 
     me = os.getpid()
@@ -115,14 +118,14 @@ def process_table(*, skip: frozenset[int] = frozenset(), reads=None
             if user is not None and process.username() != user:
                 continue
             name = process.name()
-        except (psutil.Error, OSError):
+        except (psutil.Error, OSError, SystemError):
             continue
         used: list[str] = []
         for read in reads:
             try:
                 used += read(process)
             except (psutil.Error, OSError, AttributeError, NotImplementedError,
-                    ValueError):
+                    SystemError, ValueError):
                 continue
         table.append((process.pid, name, tuple(one for one in used
                                                 if one and os.path.isabs(one))))

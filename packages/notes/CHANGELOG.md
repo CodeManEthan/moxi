@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- The home-paths guard covers Pi's `write` and `edit`, main loop and each call a
+  `codemode` script makes, which reaches it as its own call. It reads them as turns'
+  `touched_files` does, and each path as Pi's tools read it, through the core's reader
+  `moxi.paths.pi_path`: a leading `@` dropped, `~` in Pi's home, a `file://` URL made a
+  path. A path the reader can't place is read as outside the notes root, with one debug
+  line, and the call runs: the guard still never refuses.
+- On Windows two `handoff` calls at once no longer refuse one of them as `write-failed`
+  with "the chat-handoffs folder is outside the notes folder". While one call made the
+  identifier's folder, the other could read it back in the `\\?\` long form, which failed
+  a plain test that its spelling began with the notes root's. The folder now lies under
+  the root when it, or a folder above it, is the root by identity, as the read tools
+  decide it, so a long form, case or a short name never moves it outside; a folder that
+  leads outside through a link is still refused. The call log names which check refused
+  and the two spellings it compared.
 - On Windows `moxi notes home-paths` finds a link whose target is under the home folder
   again (rule L): it read the target in the `\\?\` long form Windows reads a link back
   with, so no link matched and each was left as it was with no word. A link's target is

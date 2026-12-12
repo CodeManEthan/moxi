@@ -10,7 +10,6 @@ the view shows. The kit (the local-backend rig, the pinned date, `post`, the str
 from __future__ import annotations
 
 import datetime as dt
-import sys
 import urllib.parse
 
 import pytest
@@ -25,8 +24,6 @@ from test_page_messages import (  # noqa: F401 -- fixtures, found by pytest by n
     MAIN, PLANNER, at, backend, drop_row, fresh_log, get_with_query, post, prose, queued,
     today)
 
-pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                reason="comms runs on Linux only")
 
 OTHER = "main@proj-b"
 KEYS = ["state", "detail", "today", "messages", "count_today", "earlier", "changed"]

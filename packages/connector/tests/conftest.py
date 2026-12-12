@@ -88,3 +88,37 @@ def door(make_host, clock):
         return Door(Front(app, host), oauth, clock)
 
     return make
+
+
+@pytest.fixture
+def reminded_values(monkeypatch):
+    """Every structured value a tool of a declared output schema answers through the door,
+    with the facilitate reminder added as `facilitate`, is checked against the schema
+    the door lists for that tool. Gives the names of the tools whose values were checked;
+    a value that doesn't validate fails the test at its end."""
+    import jsonschema
+
+    from moxi_connector import app as app_mod
+    from moxi_connector import facilitate
+
+    checked: list[str] = []
+    failures: list[str] = []
+    real = app_mod.Tools.call_tool
+
+    async def call_tool(self, ctx, params):
+        got = await real(self, ctx, params)
+        entry = self.table.get(params.name)
+        if (entry is not None and entry[1].output_schema is not None
+                and got.structured_content is not None):
+            listed = app_mod._listed_schema(entry[1].output_schema)
+            value = {**got.structured_content, facilitate.TOOL_NAME: facilitate.REMINDER}
+            try:
+                jsonschema.validate(value, listed)
+            except jsonschema.ValidationError as exc:
+                failures.append(f"{params.name}: {exc.message}")
+            checked.append(params.name)
+        return got
+
+    monkeypatch.setattr(app_mod.Tools, "call_tool", call_tool)
+    yield checked
+    assert not failures, failures

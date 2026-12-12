@@ -504,11 +504,13 @@ def test_ending_the_gate_ends_the_job_unless_a_child_broke_away(demo, tmp_path, 
 
     pidfile = tmp_path / "grandchild"
     child = py(f"""
-        import pathlib, sys, time
+        import os, pathlib, sys, time
         from moxi import proc
         pid = proc.spawn([sys.executable, "-c", "import time; time.sleep(60)"],
                          detached=True)
-        pathlib.Path({str(pidfile)!r}).write_text(str(pid))
+        part = pathlib.Path({str(pidfile) + '.part'!r})
+        part.write_text(str(pid))
+        os.replace(part, {str(pidfile)!r})
         time.sleep(60)
         """)
     gate_proc = subprocess.Popen([*GATE, "--record", "demo/daemon", "--stop", stop, "--",

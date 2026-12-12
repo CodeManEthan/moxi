@@ -70,6 +70,7 @@ why = ""
 files = 12
 packages = ["search", "index"]
 render_pages = ["search", "search:proj-a/notes"]
+systems = ["macos", "windows"]
 
   [[stage.slice]]
   id = "1a"
@@ -193,8 +194,10 @@ def test_every_key_of_a_design_block_is_read(design):
         ("1a", "the index and its reader", 40), ("1b", "the search verb", 30)]
     assert (build.files, build.packages) == (12, ("search", "index"))
     assert build.render_pages == ("search", "search:proj-a/notes")
+    assert build.systems == ("macos", "windows")
     assert (later.after, later.slices) == (("B1",), ())
-    assert (later.files, later.packages, later.render_pages) == (None, None, ())
+    assert (later.files, later.packages, later.render_pages, later.systems) == (
+        None, None, (), ())
     assert later.why == "links can wait for the index to be in use"
     assert (child.id, child.repo, child.branch, child.round) == (
         "B3", None, None, "proj-b/search-page")
@@ -316,6 +319,12 @@ WRONG_VALUES = [
     ("[[stage]]", STAGE, 'render_pages = ["rounds:"]', "which is not <module> or <module>:<route>"),
     ("[[stage]]", STAGE, "render_pages = [3]", "holds a page that is an int, not a page's name"),
     ("[[stage]]", STAGE, 'render_pages = ["rounds", "rounds"]', "`render_pages` names rounds twice"),
+    ("[[stage]]", STAGE, "systems = []", "`systems` is empty; a stage that targets no system leaves the key out"),
+    ("[[stage]]", STAGE, 'systems = "macos"', '`systems` is "macos", not a list'),
+    ("[[stage]]", STAGE, 'systems = ["linux"]', "holds a system that is 'linux', which is not macos or windows"),
+    ("[[stage]]", STAGE, 'systems = ["macOS"]', "holds a system that is 'macOS', which is not macos or windows"),
+    ("[[stage]]", STAGE, "systems = [3]", "holds a system that is an int, not a system's name"),
+    ("[[stage]]", STAGE, 'systems = ["macos", "macos"]', "`systems` names macos twice"),
     ("[[stage]]", {"id": 'id = "B1"'}, 'round = "proj-b"', '`round` is "proj-b", which is not a round\'s name'),
     ("[[stage]]", {"id": 'id = "B1"'}, 'round = "proj-b/Not A Slug"', "which is not a round's name"),
     ("[[trace]]", TRACE, 'id = "Q1"', '`id` is "Q1", which is not S<n>, C<n> or R<n>'),
@@ -490,13 +499,19 @@ def test_a_stage_is_a_build_or_a_round_and_not_both(block):
     [problem] = problems(path)
     assert problem.line == line_with(path, "files = 3")
     assert "names a round and has `files` too" in problem.what
-    assert "no repo, branch, size, pages or slices of its own" in problem.what
+    assert "no repo, branch, size, pages, systems or slices of its own" in problem.what
 
     path = block(entry("[[stage]]", {"id": 'id = "B1"', "round": 'round = "proj-b/child"'},
                        'render_pages = ["rounds"]'))
     [problem] = problems(path)
     assert problem.line == line_with(path, "render_pages =")
     assert "names a round and has `render_pages` too" in problem.what
+
+    path = block(entry("[[stage]]", {"id": 'id = "B1"', "round": 'round = "proj-b/child"'},
+                       'systems = ["windows"]'))
+    [problem] = problems(path)
+    assert problem.line == line_with(path, "systems =")
+    assert "names a round and has `systems` too" in problem.what
 
 
 @pytest.mark.parametrize(("left_out", "says"), [
@@ -580,7 +595,7 @@ FILL = {
     ("[[stage]]", "needs"): ["[]", '["proj-b/other:B1"]'],
     ("[[stage]]", "why"): '"it is the first"', ("[[stage]]", "round"): '"proj-b/child"',
     ("[[stage]]", "files"): "6", ("[[stage]]", "packages"): '["search"]',
-    ("[[stage]]", "render_pages"): '["search"]',
+    ("[[stage]]", "render_pages"): '["search"]', ("[[stage]]", "systems"): '["macos"]',
     ("[[stage.slice]]", "id"): '"1a"', ("[[stage.slice]]", "what"): '"the index"',
     ("[[stage.slice]]", "minutes"): "40",
     ("[[trace]]", "id"): '"S1"', ("[[trace]]", "as"): '"amended"',
@@ -636,6 +651,7 @@ def test_the_empty_block_is_refused_as_it_stands_and_read_once_filled(design):
         ("B1", "proj-a", None), ("B2", None, "proj-b/child")]
     assert read.stages[0].slices[0].minutes == 40
     assert read.stages[0].render_pages == ("search",)
+    assert read.stages[0].systems == ("macos",)
     assert read.traces[0].question == "Q1"
     assert read.commitments[0].where == "the index"
 

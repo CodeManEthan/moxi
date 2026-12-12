@@ -71,7 +71,7 @@ wall_clock_s = 14400
 marks = [{ window = "5h", percent = 90 }]
 wrap_marks = [{ window = "5h", percent = 92 }]
 
-[rotation.bad]
+[rotation.anti]
 harness = "antigravity"
 max_running = 1
 """
@@ -93,9 +93,9 @@ max_running = 1
     status, said, _ = get("/api/queue")
     assert status == 200 and said["state"] == "up"
     entries = said["entries"]
-    assert [entry["name"] for entry in entries] == ["grok", "codex", "bad"]
+    assert [entry["name"] for entry in entries] == ["grok", "codex", "anti"]
 
-    grok, codex, bad = entries
+    grok, codex, anti = entries
     assert grok["harness"] == "grok"
     assert grok["in_rotation"] is True
     assert grok["running"] == 0 and grok["max_running"] == 2
@@ -115,8 +115,8 @@ max_running = 1
     assert codex["answer"] is None
     assert "Codex host can't start here" in (codex["wrap_marks_note"] or "")
 
-    assert bad["harness"] == "antigravity"
-    assert any("only a person may start antigravity" in problem for problem in bad["refused"])
+    assert anti["harness"] == "antigravity"
+    assert anti["refused"] == []
 
     # CLI listing text matches the same data.
     listed = tick.listing()

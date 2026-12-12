@@ -29,6 +29,7 @@ from tab_shells import DEAREST, SECOND, SESSIONS, SONNET, open_tab, run, seed_sh
 _browser = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
 press = _browser.press
 settled = _browser.settled
+ZONE = pytest.importorskip("moxi_ui.testing.times", reason="ui is not installed").ZONE
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -53,8 +54,11 @@ from pathlib import Path
 from moxi_sessions import api as sessions
 T = sessions.testing
 now = time.time()
+zone = sys.argv[3] if len(sys.argv) > 3 else None
 r = T.CodexRollout(Path(sessions.root("codex")), thread_id=sys.argv[2], cwd=sys.argv[1],
-                   start=T.today_at(600, oldest_s=600, now=now))
+                   start=T.today_at(
+                       600, oldest_s=600, now=now,
+                       **({"zone": zone} if zone is not None else {})))
 r.turn("gpt-5.1-codex")
 r.user("Tidy the build.")
 r.request(T.token_usage(input_tokens=3000, cached=1000, output=500), limits=False)
@@ -64,10 +68,19 @@ r.write()
 """
 
 
-def seeded_shell(ui_shells, options):
+def seeded_shell(ui_shells, options, *, zone: str | None = None):
     """A shell with the sessions, the bulk and Codex's session indexed."""
-    shell = seed_shell(ui_shells, SESSIONS + BULK, **options)
-    run(shell, sys.executable, "-c", CODEX_SEED, str(Path(shell.env["HOME"]) / "work" / "proj-a"), CODEX)
+    shell = seed_shell(ui_shells, SESSIONS + BULK, zone=zone, **options)
+    seed_args = [
+        sys.executable,
+        "-c",
+        CODEX_SEED,
+        str(Path(shell.env["HOME"]) / "work" / "proj-a"),
+        CODEX,
+    ]
+    if zone is not None:
+        seed_args.append(zone)
+    run(shell, *seed_args)
     run(shell, sys.executable, "-m", "moxi", "usage", "index")
     return shell
 
@@ -86,7 +99,7 @@ def page(shell, ui_contexts):
 def times_shell(ui_shells, ui_shell_options):
     """The same shell again, for the tests run in ui's time arrangements (`ui_times`),
     which set its zone and clock."""
-    return seeded_shell(ui_shells, ui_shell_options)
+    return seeded_shell(ui_shells, ui_shell_options, zone=ZONE)
 
 
 @pytest.fixture

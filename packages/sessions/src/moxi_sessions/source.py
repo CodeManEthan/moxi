@@ -9,7 +9,8 @@ Claude Code's projects root, Codex's sessions root and OpenCode's database. Each
 config key that names it when one does, else the harness's own default over the
 environment the caller hands in (this process's when it hands in none). Claude can then
 have more live projects roots, one for each account folder in `claude.account_dirs`.
-No reader reaches a root its caller did not give or configure.
+No reader reaches a root its caller did not give or configure. Pi's root is read by
+`pi_root`, from config `pi.root` or Pi's own rule.
 """
 
 from __future__ import annotations
@@ -24,9 +25,10 @@ from pathlib import Path
 from typing import Any, BinaryIO, NamedTuple
 
 from moxi import harnesses as harness_table
+from moxi import paths as moxi_paths
 
-from . import claude, codex, grok
-from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE,
+from . import claude, codex, grok, pi
+from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE, PI,
                     UNKNOWN)
 
 #: How far a header looks into a file's head for its facts: the first lines, up to this
@@ -101,6 +103,10 @@ class Header:
       thread another thread spawned (`codex.SpawnLink`: parent thread, depth, agent path,
       nickname and role), None for a thread no thread spawned, `UNKNOWN` with no line 1.
     * OpenCode: `session_row` (`opencode.SessionRow`).
+    * Pi: from the file's line 1, `cwd`, `started` and, for a fork, `parent` (the parent
+      session's id); `version` stays `UNKNOWN`, since line 1 writes the session format's
+      version, not Pi's; `extra` holds that format version as "format_version" and,
+      for a fork, the parent's file as line 1 names it as "parent_session".
 
     A fact the source did not write is `UNKNOWN`; an object a harness never has is None.
     """
@@ -386,6 +392,23 @@ def simple_header(source: Source, handle: BinaryIO, end: int) -> Header:
                   started=started if started is not None else UNKNOWN)
 
 
+def pi_header(source: Source, handle: BinaryIO, end: int) -> Header:
+    """A Pi session file's header from its line 1 (`pi.head`); a file whose head can't be
+    read (no header, a newer format) gives a header naming the harness and ids alone."""
+    head = pi.head(handle, end)
+    if head.unreadable is not None:
+        return Header(harness=pi.PI, session_id=source.session_id,
+                      agent_id=source.agent_id)
+    extra: dict[str, Any] = {"format_version": head.version}
+    if head.parent_session is not None:
+        extra["parent_session"] = head.parent_session
+    return Header(harness=pi.PI,
+                  session_id=(source.session_id if source.session_id is not None
+                              else head.session_id),
+                  agent_id=source.agent_id, cwd=head.cwd, started=head.started,
+                  parent=head.parent, extra=extra)
+
+
 def file_header(source: Source, handle: BinaryIO, end: int) -> Header:
     """The header of a Claude or Codex file, read from its head on `handle` up to
     `end`."""
@@ -404,7 +427,8 @@ def _codex_file_header(source: Source, handle: BinaryIO, end: int) -> Header:
 
 #: The file-header reader for each harness; OpenCode reads a database row instead.
 FILE_HEADERS = {CLAUDE: claude_header, CODEX: _codex_file_header, OPENCODE: None,
-                MUSE: simple_header, GROK: grok_header, ANTIGRAVITY: simple_header}
+                MUSE: simple_header, GROK: grok_header, ANTIGRAVITY: simple_header,
+                PI: pi_header}
 
 
 # --- the roots ------------------------------------------------------------------------------
@@ -412,14 +436,22 @@ FILE_HEADERS = {CLAUDE: claude_header, CODEX: _codex_file_header, OPENCODE: None
 #: The config key that names each harness's root.
 ROOT_KEYS = {CLAUDE: "claude.projects", CODEX: "codex.sessions",
              OPENCODE: "opencode.database", MUSE: "muse.sessions",
-             GROK: "grok.sessions", ANTIGRAVITY: "antigravity.sessions"}
+             GROK: "grok.sessions", ANTIGRAVITY: "antigravity.sessions",
+             PI: "pi.root"}
 #: The built-in rows' home variables whose presence `root_origin` reports.
 CLAUDE_HOME_ENV = harness_table.built_in()["claude"].own_dir_env
 CODEX_HOME_ENV = harness_table.built_in()["codex"].own_dir_env
+PI_HOME_ENV = harness_table.built_in()["pi"].own_dir_env
 
 
 def _home(env: Mapping[str, str]) -> str:
     return env.get("HOME") or str(Path.home())
+
+
+def _os_home(env: Mapping[str, str]) -> str:
+    """The home as Grok finds it: `USERPROFILE` on Windows, else `HOME`, from `env`;
+    else this account's."""
+    return env.get("USERPROFILE" if sys.platform == "win32" else "HOME") or str(Path.home())
 
 
 def _expand(value: str, home: str) -> Path:
@@ -465,8 +497,7 @@ def grok_root(env: Mapping[str, str] | None = None) -> Path:
         if configured is not None:
             return configured
         env = os.environ
-    home_key = "USERPROFILE" if sys.platform == "win32" else "HOME"
-    home = env.get(home_key) or str(Path.home())
+    home = _os_home(env)
     base = env.get("GROK_HOME")
     return (_expand(base, home) if base else Path(home) / ".grok") / "sessions"
 
@@ -497,8 +528,99 @@ def antigravity_root(env: Mapping[str, str] | None = None) -> Path:
     return Path(_home(env)) / ".gemini" / "antigravity-cli"
 
 
+class _PiFound(NamedTuple):
+    """Pi's sessions root over an env (`_pi_found`): the folder, what named it (a
+    variable, `sessionDir in <file>`, or "" for the default agent folder), why the core's
+    reader can't place it (None when it can), and whether a session folder was named
+    (`PI_CODING_AGENT_SESSION_DIR` or Pi's `sessionDir` setting) rather than the agent
+    folder's `sessions`."""
+
+    path: Path
+    named_by: str
+    unplaced: str | None
+    is_session_dir: bool
+
+
+def _pi_placed(value: str, env: Mapping[str, str]) -> tuple[Path, str | None]:
+    """A session folder as Pi places it (`moxi.paths.pi_path`), and None; or, where the
+    core's reader can't place it, the value as given and why."""
+    try:
+        return Path(moxi_paths.pi_path(value, env)), None
+    except LookupError as exc:
+        return Path(value), str(exc)
+
+
+def _pi_found(env: Mapping[str, str]) -> _PiFound:
+    """Pi's own rule for its sessions root over `env` (see `pi_root`). Never raises for a
+    folder the core's reader can't place: that one is taken as given, and `unplaced` says
+    why."""
+    named = env.get("PI_CODING_AGENT_SESSION_DIR")
+    if named:
+        path, unplaced = _pi_placed(named, env)
+        return _PiFound(path, "PI_CODING_AGENT_SESSION_DIR", unplaced, is_session_dir=True)
+    agent_named = PI_HOME_ENV if env.get(PI_HOME_ENV) else ""
+    try:
+        agent_dir = moxi_paths.pi_agent_dir(env)
+    except LookupError as exc:
+        given = env.get(PI_HOME_ENV) or harness_table.built_in()[pi.PI].own_dir
+        return _PiFound(Path(given) / "sessions", agent_named, str(exc),
+                        is_session_dir=False)
+    named = _pi_settings_dir(agent_dir)
+    if named is not None:
+        path, unplaced = _pi_placed(named, env)
+        return _PiFound(path, f"sessionDir in {agent_dir / 'settings.json'}", unplaced,
+                        is_session_dir=True)
+    return _PiFound(agent_dir / "sessions", agent_named, None, is_session_dir=False)
+
+
+def _pi_settings_dir(agent_dir: Path) -> str | None:
+    """The `sessionDir` of `<agent_dir>/settings.json` when it is a non-empty string; None
+    for a file that is missing, unreadable, not JSON or not an object, or for any other
+    `sessionDir`. A byte-order mark is read past, as Pi reads it. Never raises."""
+    try:
+        settings = json.loads((agent_dir / "settings.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(settings, dict):
+        return None
+    found = settings.get("sessionDir")
+    return found if isinstance(found, str) and found else None
+
+
+def pi_root(env: Mapping[str, str] | None = None) -> Path:
+    """Pi's sessions root: `PI_CODING_AGENT_SESSION_DIR` when it is set and not empty, else
+    the `sessionDir` of the `settings.json` in Pi's agent folder (`moxi.paths.pi_agent_dir`)
+    when that is a non-empty string, else `<agent folder>/sessions`, over `env`; the
+    variable and `sessionDir` are read by the core's reader (`moxi.paths.pi_path`) as Pi
+    reads them: a leading `~` under Pi's home, a `file://` URL as its path and, on
+    Windows, a Git Bash or WSL drive path as the drive's. A folder the core's reader can't
+    place is taken as given, so the listing finds nothing there, and `root_origin` says it
+    can't be placed and what named it. With None, config `pi.root` when it is set, else
+    the rule over this process's environment. A project's own Pi settings are not read.
+    Raises `moxi.config.ConfigError` when the config file cannot be read."""
+    if env is None:
+        from .settings import configured
+
+        found = configured("pi.root")
+        if found is not None:
+            return found
+        env = os.environ
+    return _pi_found(env).path
+
+
+def pi_session_dir(work_dir: str, env: Mapping[str, str] | None = None) -> Path:
+    """The folder Pi itself looks in for the id `pi --session` is given when it runs in
+    `work_dir`: the session folder `PI_CODING_AGENT_SESSION_DIR` or Pi's own `sessionDir`
+    setting names, else `<agent folder>/sessions/--<work_dir>--`, placed as `pi_root`
+    places them, over `env` (this process's environment with None). Sessions' own
+    `pi.root` is not read: Pi doesn't look there. Never raises."""
+    found = _pi_found(os.environ if env is None else env)
+    return found.path if found.is_session_dir else found.path / pi.cwd_dir_name(work_dir)
+
+
 def root(harness: str, env: Mapping[str, str] | None = None) -> Path:
-    """The harness's root (see `claude.projects_root`, `codex_root`, `opencode_root`)."""
+    """The harness's root (see `claude.projects_root`, `codex_root`, `opencode_root`,
+    `pi_root`)."""
     if harness == CLAUDE:
         return claude.projects_root(env)
     if harness == CODEX:
@@ -511,6 +633,8 @@ def root(harness: str, env: Mapping[str, str] | None = None) -> Path:
         return grok_root(env)
     if harness == ANTIGRAVITY:
         return antigravity_root(env)
+    if harness == PI:
+        return pi_root(env)
     raise ValueError(f"{harness!r} is not a harness sessions reads")
 
 
@@ -572,11 +696,36 @@ def root_origin(harness: str) -> RootOrigin:
         return RootOrigin(harness, path, "default", "~/.local/share/muse/sessions")
     if harness == ANTIGRAVITY:
         return RootOrigin(harness, path, "default", "~/.gemini/antigravity-cli")
+    if harness == PI:
+        return _pi_origin(path)
     if os.environ.get("XDG_DATA_HOME"):
         return RootOrigin(harness, path, "environment",
                           "XDG_DATA_HOME/opencode/opencode.db")
     return RootOrigin(harness, path, "default",
                       "~/.local/share/opencode/opencode.db (XDG_DATA_HOME is unset)")
+
+
+def _pi_origin(path: Path) -> RootOrigin:
+    """Where Pi's root came from when sessions' config doesn't name it, in `pi_root`'s
+    order. Pi's own `sessionDir` setting is Pi's default rule, so its source is
+    `default`. A folder the core's reader can't place is said to be one, with what
+    named it."""
+    found = _pi_found(os.environ)
+    if found.named_by == "PI_CODING_AGENT_SESSION_DIR":
+        source, detail = "environment", found.named_by
+    elif found.is_session_dir:
+        source, detail = "default", found.named_by
+    elif found.named_by:
+        source, detail = "environment", f"{found.named_by}/sessions"
+    else:
+        default = "%USERPROFILE%/.pi/agent/sessions" if sys.platform == "win32" \
+            else "~/.pi/agent/sessions"
+        source, detail = "default", f"{default} ({PI_HOME_ENV} is unset)"
+    if found.unplaced is not None:
+        what = found.named_by or "the default agent folder"
+        detail += (f"; Pi's folder can't be placed ({found.unplaced}), so {what} is read "
+                   "as given")
+    return RootOrigin(PI, path, source, detail)
 
 
 #: Each root kind (`held_in`): where sessions holds a harness's sessions.
@@ -682,7 +831,8 @@ __all__ = ["HEAD_LINES", "HEAD_BYTES", "Source", "Header", "unpack", "sidecar_la
            "file_header", "claude_header", "claude_head_name", "claude_named_head",
            "codex_header", "codex_head", "opencode_header",
            "codex_root", "opencode_root", "muse_root", "grok_root", "antigravity_root",
-           "grok_header", "simple_header", "root",
+           "pi_root", "pi_session_dir", "grok_header", "pi_header", "simple_header",
+           "root",
            "root_origin", "RootOrigin", "ROOT_KEYS", "FILE_HEADERS",
            "LIVE", "COWORK", "CLOUD", "UPLOADED", "ARCHIVE", "HELD_IN",
            "HarnessRoot", "roots", "root_kind"]

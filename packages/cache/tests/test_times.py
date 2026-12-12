@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 from moxi_dev.testing import assert_no_raw_times, time_settings
 
-from moxi_cache import cli, codex, pagehandlers
+from moxi_cache import cli, codex, health, pagehandlers
 
 AT = 1_794_146_589.0  # 2026-11-08T14:03:09Z; 19:33:09 in Asia/Kolkata
 
@@ -18,10 +18,10 @@ AT = 1_794_146_589.0  # 2026-11-08T14:03:09Z; 19:33:09 in Asia/Kolkata
 def test_cli_times_follow_the_shown_zone_and_clock(clock, shown):
     time_settings("Asia/Kolkata", clock)
     assert cli._clock_time(AT, AT) == f"now ({shown})"
-    assert cli._when(AT, AT) == shown
+    assert health._when(AT, AT) == shown
     # Three days back is another day in Kolkata: the watcher line names its date.
-    assert cli._when(AT - 3 * 86400, AT) == f"Nov 5 {shown}"
-    for text in (cli._clock_time(AT, AT), cli._when(AT, AT), cli._when(AT - 3 * 86400, AT)):
+    assert health._when(AT - 3 * 86400, AT) == f"Nov 5 {shown}"
+    for text in (cli._clock_time(AT, AT), health._when(AT, AT), health._when(AT - 3 * 86400, AT)):
         assert_no_raw_times(text, clock)
 
 
