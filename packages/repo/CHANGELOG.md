@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- The committer no longer stages in the work tree's index. A pass reads `HEAD` once,
+  stages, judges and drops in an index of its own built from that commit, runs the
+  pre-commit, prepare-commit-msg, commit-msg and post-commit hooks itself with `git hook
+  run`, makes the commit with `commit-tree` and lands it only while the branch still holds
+  the commit it started from (else it starts again once, then ends `index-busy`). Before,
+  a hook that unstaged a path from git's commit index, a failed undo, or a pass killed
+  after `git add` could leave its staging in the shared index, and every later pass then
+  left those paths out as "staged by someone else". A path a hook takes back out is now
+  left out as "dropped by a git hook". A prepare step's `ctx.git` reads the pass's own
+  index. After landing, the work tree's index is caught up under git's index lock; what
+  can't be is kept as a debt in the state file, shown in the pass's line and a doctor
+  record, and paid first by the next pass that holds the committer's lock, throttled ones
+  included, to the index of the work tree the commit landed from, found again after a
+  move. The `stranded` record an older committer kept is released once and no longer
+  written. `index-busy` names its cause; only git's index lock counts toward the
+  stale-lock record. Automatic maintenance no longer runs under the pass's index; the
+  pass runs `git maintenance run --auto` once after landing. The unborn-branch,
+  split-index and linked-worktree tests also run on Windows.
 - The committer pushes a branch too far ahead of its remote in pieces. A push was one
   `git push` capped at 120 s, all or nothing, so a pile bigger than that never went up
   and every try failed the same way while the pile grew. Now a push that runs out of
