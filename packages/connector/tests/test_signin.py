@@ -74,7 +74,7 @@ def test_the_full_sign_in_from_registration_to_tools_list(door):
         got = await d.mcp(access, body, headers=headers)
         assert got.status == 200 and "tools" in got.json()["result"]["capabilities"]
         got = await d.mcp(access, rpc("tools/list", rid=2))
-        assert [t["name"] for t in got.json()["result"]["tools"]] == ["echo"]
+        assert [t["name"] for t in got.json()["result"]["tools"]] == ["facilitate", "echo"]
         for method, key in (("prompts/list", "prompts"), ("resources/list", "resources")):
             got = await d.mcp(access, rpc(method, rid=4))
             assert got.json()["result"][key] == []

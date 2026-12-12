@@ -47,7 +47,7 @@ NONE_OPEN = "none open; moxi config set projects chat.read --add KEY opens one"
 
 #: The host's interface that reads what a provider does with a grant's identity: this
 #: provider acts as no identity, so its tools answer the same whatever the grant.
-IDENTITY_INTERFACE = 6
+IDENTITY_INTERFACE = 8
 #: The secrets interface the provider asks for.
 SECRETS_INTERFACE = 1
 

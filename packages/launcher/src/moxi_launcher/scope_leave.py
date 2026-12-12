@@ -27,12 +27,13 @@ PowerShell for Claude's `PowerShell` tool and Codex's `Bash` on Windows and as `
 otherwise. Every command `read_shell` gives is read from its command word
 (`command_word_index`, past assignments and the wrappers turns names); so is the text of
 each substitution in it and each script it hands a shell (`shell_scripts`: a `-c`
-argument, a heredoc, literal text piped in), the command a starter the person guard reads
-hands on (`uv run`, `xargs`, `flock`, `tmux new-window` and the rest of its `STARTERS`
-but `ssh` and `machinectl`), and a script file it runs: a file given to `sh`, `bash` and
-the other shells, to `source` or `.`, or to `pwsh -File`, and a command word that is a
-path ending in `.sh` or `.ps1`, opened from the call's folder when its path is relative,
-up to `SCRIPT_MAX_BYTES`. All of it is read three levels deep at most (`SCRIPT_DEPTH`).
+argument, a heredoc, literal text piped in), the command a starter hands on as
+`moxi_launcher.starters` reads it (`uv run`, `xargs`, `flock`, `tmux new-window` and the
+rest of its `STARTERS` but `ssh` and `machinectl`), and a script file it runs: a file
+given to `sh`, `bash` and the other shells, to `source` or `.`, or to `pwsh -File`, and a
+command word that is a path ending in `.sh` or `.ps1`, opened from the call's folder when
+its path is relative, up to `SCRIPT_MAX_BYTES`. All of it is read three levels deep at
+most (`SCRIPT_DEPTH`).
 
 **What it can't read, so lets run.** A script it doesn't open: past its depth, written
 in the same call (it reads the file as it is before the call runs), not yet on disk,
@@ -50,8 +51,7 @@ through the guard's `switch` at the endpoint's start and at each session's start
 judge that breaks or runs late lets the call through (`on_error = "allow"`).
 
 Importing this module imports the standard library, `moxi_launcher.wake` and
-`moxi_launcher.person_guard` (with the harness catalog it reads); turns and psutil load
-at the first call that needs them.
+`moxi_launcher.starters`; turns and psutil load at the first call that needs them.
 """
 
 from __future__ import annotations
@@ -65,7 +65,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import person_guard
+from . import starters
 from .wake import CALLS, SCRIPT_DEPTH, WINDOWS, _command_words, _subs, _turns
 
 #: The guard's name in the launcher's `GUARDS`, its id, and the setting that turns it on.
@@ -232,7 +232,7 @@ class _Reader:
         if not words or words[0].is_sub:
             return None
         texts = [word.text for word in words]
-        program, rest = person_guard._program(texts[0]), texts[1:]
+        program, rest = starters._program(texts[0]), texts[1:]
         if program == _SYSTEMD_RUN and self.systemd_run(rest):
             return SYSTEMD_RUN
         if program == _SYSTEMCTL and self.systemctl(rest):
@@ -246,8 +246,8 @@ class _Reader:
             reason = self.open(*script, depth)
             if reason is not None:
                 return reason
-        if program in person_guard.STARTERS and program not in _ELSEWHERE:
-            handed = person_guard._starter_command(program, rest)
+        if program in starters.STARTERS and program not in _ELSEWHERE:
+            handed = starters._starter_command(program, rest)
             if handed:
                 # One word is a command line the starter gives a shell; more are an argv.
                 text = handed[0] if len(handed) == 1 else shlex.join(handed)
@@ -257,7 +257,7 @@ class _Reader:
     def systemd_run(self, rest: Sequence[str]) -> bool:
         """Whether `systemd-run`'s words `rest` start a user unit here outside a Moxi
         slice."""
-        parsed = _read_options(rest, person_guard._STARTER_OPTIONS[_SYSTEMD_RUN])
+        parsed = _read_options(rest, starters._STARTER_OPTIONS[_SYSTEMD_RUN])
         if parsed is None:
             return False
         flags = parsed[0]
@@ -319,7 +319,7 @@ class _Reader:
 
     def ssh(self, rest: Sequence[str]) -> bool:
         """Whether `ssh`'s words `rest` connect to this machine to run something."""
-        parsed = _read_options(rest, person_guard._STARTER_OPTIONS[_SSH])
+        parsed = _read_options(rest, starters._STARTER_OPTIONS[_SSH])
         if parsed is None:
             return False
         flags, at = parsed
@@ -421,9 +421,9 @@ def _script_file(program: str, texts: Sequence[str], dialect: str) -> tuple[str,
 def _read_options(words: Sequence[str], table: Any) \
         -> tuple[list[tuple[str, str | None]], int] | None:
     """The options before a command's first operand, each with its value or None, and the
-    operand's index; None when an option isn't in `table` (person guard's option table)
-    or wants a value that isn't there."""
-    kind_of = person_guard._option_kind
+    operand's index; None when an option isn't in `table` (a starter's option table in
+    `moxi_launcher.starters`) or wants a value that isn't there."""
+    kind_of = starters._option_kind
     flags: list[tuple[str, str | None]] = []
     index = 0
     while index < len(words):

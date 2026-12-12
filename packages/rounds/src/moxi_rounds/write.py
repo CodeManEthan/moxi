@@ -9,7 +9,8 @@ writing verb:
    nothing;
 4. do the verb's act outside the log, when it has one;
 5. append the verb's events, close the round when nothing is left for it to wait
-   for, call the after-append callbacks, and release the lock.
+   for, call the after-append callbacks, and release the lock;
+6. rebuild the generated files under their own render locks.
 
 **The locks.** A round's lock file is `locks/rounds/<project>/<slug>.lock` and a project
 log's is `locks/projects/<project>.lock`, both in rounds' state directory and never in a
@@ -35,9 +36,11 @@ to a round, the log as it then stands is asked whether its close waits for anyth
 and when it does not the closing event is appended too (`Written.closed`). That is
 asked after every write to a round, so a close that stopped short is made by the next
 one. Then the callbacks in `ON_APPEND` (or `on_append`) run, with the lock still held.
-A close or a callback that raises does not undo the events, which are on disk by then:
-the rest still runs, and `Written.failed` names it for the verb to report. Whatever
-such a callback keeps is rebuilt by the next verb's write.
+With the module's callbacks, the generated files are rebuilt after the lock is
+released; passing `on_append` replaces that render as well as the callbacks. A close,
+callback or render that raises does not undo the events, which are on disk by then:
+the rest still runs for an ordinary exception, and `Written.failed` names it for the
+verb to report. Whatever such a step keeps is rebuilt by the next verb's write.
 
 **Watching.** `with watching() as writes:` collects the `Written` of every write made
 inside it, in order. Whatever runs a verb for a person uses it to say what a write did
@@ -51,6 +54,8 @@ from __future__ import annotations
 
 import contextvars
 import dataclasses
+import threading
+import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
@@ -60,7 +65,7 @@ from moxi import files
 
 from . import events as event_types
 from . import index, log, paths, state
-from .errors import Locked, NoLog, Refused, UnfencedTest, Unmet
+from .errors import Locked, NoLog, Refused, RoundsError, UnfencedTest, Unmet
 
 #: How long a verb waits for a lock before it refuses, in seconds.
 WAIT_S = 30.0
@@ -74,6 +79,10 @@ PROJECT = "project"
 ROUND_LOCKS_DIR = "rounds"
 #: The folder of the locks folder that holds each project log's lock file.
 PROJECT_LOCKS_DIR = "projects"
+#: The folder of the locks folder that holds each round's render lock file.
+ROUND_RENDER_LOCKS_DIR = "round-renders"
+#: The folder of the locks folder that holds each project's render lock file.
+PROJECT_RENDER_LOCKS_DIR = "project-renders"
 
 
 def round_lock(project: str, slug: str, env=None) -> Path:
@@ -84,6 +93,16 @@ def round_lock(project: str, slug: str, env=None) -> Path:
 def project_lock(project: str, env=None) -> Path:
     """The lock file of the project's log, in rounds' state directory."""
     return paths.locks_dir(env) / PROJECT_LOCKS_DIR / f"{project}.lock"
+
+
+def round_render_lock(project: str, slug: str, env=None) -> Path:
+    """The render lock file of the round `<project>/<slug>`."""
+    return paths.locks_dir(env) / ROUND_RENDER_LOCKS_DIR / project / f"{slug}.lock"
+
+
+def project_render_lock(project: str, env=None) -> Path:
+    """The render lock file of the project's generated files."""
+    return paths.locks_dir(env) / PROJECT_RENDER_LOCKS_DIR / f"{project}.lock"
 
 
 @dataclass(frozen=True)
@@ -138,8 +157,8 @@ class Written:
     `result` is what the act returned; `view` is what was read before the append.
     `closed` is the event that closed the round, when this write did. `round_events`
     and `project_events` are each whole log after it, a closing event included.
-    `failed` pairs the close or each after-append callback that raised with what it
-    raised."""
+    `failed` pairs the close, each after-append callback or the render that raised with
+    what it raised."""
 
     where: Where
     view: View
@@ -169,13 +188,13 @@ def watching() -> Iterator[list[Written]]:
         _WATCHED.reset(token)
 
 
-def _render(written: Written) -> None:
+def _render(written: Written, wait_s: float, env) -> None:
     """Write the generated files of the logs the write touched."""
     # Imported here: what renders a log reads it as the verbs do, and they import
     # this module.
     from . import rendering
 
-    rendering.on_append(written)
+    rendering.on_append(written, wait_s=wait_s, env=env)
 
 
 def _close(where: Where, round_events: Sequence[dict], *, by: str,
@@ -207,9 +226,10 @@ def _close(where: Where, round_events: Sequence[dict], *, by: str,
     return log.append(where.round_log, entry.type, entry.fields, by=by, at=when)
 
 
-#: The callbacks every write calls after its append, in order, each with the `Written`.
-#: A module that keeps something derived from the logs adds its function here.
-ON_APPEND: tuple[Callable[[Written], None], ...] = (index.on_append, _render)
+#: The callbacks every write calls inside the lock after its append, in order, each
+#: with the `Written`. A module that keeps something derived from the logs adds its
+#: function here. The generated files are rebuilt after the lock is released.
+ON_APPEND: tuple[Callable[[Written], None], ...] = (index.on_append,)
 
 
 def record(where: Where, *, by: str,
@@ -220,6 +240,7 @@ def record(where: Where, *, by: str,
            long_act: bool = False, with_project: bool = False, opens: bool = False,
            wait_s: float = WAIT_S, at: str | None = None,
            on_append: Sequence[Callable[[Written], None]] | None = None,
+           render_wait_s: float | None = None,
            env=None) -> Written:
     """Run one verb's write on `where` and return what it wrote.
 
@@ -239,13 +260,18 @@ def record(where: Where, *, by: str,
       no events. Without it a missing round's log raises `NoLog`.
     - `wait_s`: how long to wait for each lock before `Locked`.
     - `at`: the events' time, as `log.stamp` writes one; now when left out.
-    - `on_append`: the after-append callbacks, in place of `ON_APPEND`.
+    - `on_append`: the after-append callbacks, in place of `ON_APPEND` and the render.
+    - `render_wait_s`: how long the generated files wait for their render lock; the
+      module's `WAIT_S` when left out, read when this call starts.
 
     An unreadable log raises `Unreadable` at the read, before any gate.
     """
     if long_act and act is None:
         raise ValueError("a long act needs the act")
     callbacks = ON_APPEND if on_append is None else tuple(on_append)
+    render = on_append is None
+    if render_wait_s is None:
+        render_wait_s = WAIT_S
 
     def hold():
         return _hold(where, with_project=with_project, wait_s=wait_s, env=env)
@@ -254,16 +280,35 @@ def record(where: Where, *, by: str,
         entries = _entries(event(view, result), where, with_project=with_project)
         return _append(view, entries, result, by=by, at=at, callbacks=callbacks)
 
+    def finish(written: Written) -> Written:
+        if render:
+            try:
+                _render(written, render_wait_s, env)
+            except UnfencedTest:
+                raise
+            except Exception as exc:  # the append stands; the next write renders it
+                written = dataclasses.replace(
+                    written, failed=(*written.failed, (_render, exc)))
+        watched = _WATCHED.get()
+        if watched is not None:
+            watched.append(written)
+        return written
+
     with hold():
         view = _read(where, facts, opens=opens)
         unmet = _unmet(gates, view)
         if unmet:
             raise Refused(unmet)
         if not long_act:
-            return append(view, None if act is None else act(view))
+            written = append(view, None if act is None else act(view))
+        else:
+            written = None
+    if written is not None:
+        return finish(written)
     result = act(view)
     with hold():
-        return append(_read(where, facts, opens=opens), result)
+        written = append(_read(where, facts, opens=opens), result)
+    return finish(written)
 
 
 def look(where: Where, *, facts: Callable[[Where], object] | None = None,
@@ -300,6 +345,50 @@ def _lock(path: Path, wait_s: float) -> Iterator[None]:
         yield
     finally:
         held.__exit__(None, None, None)
+
+
+class _RenderLocked(Locked):
+    """A render lock that timed out after the record was already appended."""
+
+    def __init__(self, file: Path, holder: int | None, waited_s: float):
+        self.file = Path(file)
+        self.holder = holder
+        self.waited_s = waited_s
+        who = f"pid {holder}" if holder else "another render"
+        RoundsError.__init__(
+            self,
+            f"{self.file} was still locked by {who} after {waited_s:g} seconds, so "
+            "the generated files were not rebuilt this time",
+            "the next write rebuilds them",
+        )
+
+
+_RENDER_GATES: dict[Path, threading.Lock] = {}
+_RENDER_GATES_LOCK = threading.Lock()
+
+
+@contextmanager
+def _render_lock(path: Path, wait_s: float) -> Iterator[None]:
+    """Queue this process's threads, then hold the render file lock within one wait."""
+    path = Path(path)
+    started = time.monotonic()
+    with _RENDER_GATES_LOCK:
+        gate = _RENDER_GATES.setdefault(path, threading.Lock())
+    if not gate.acquire(timeout=max(0.0, wait_s)):
+        raise _RenderLocked(path, None, wait_s)
+    try:
+        left_s = max(0.0, wait_s - (time.monotonic() - started))
+        held = files.lock(path, timeout_s=left_s)
+        try:
+            held.__enter__()
+        except files.LockTimeout as exc:
+            raise _RenderLocked(path, exc.holder, wait_s) from None
+        try:
+            yield
+        finally:
+            held.__exit__(None, None, None)
+    finally:
+        gate.release()
 
 
 # -- read, gate, append ------------------------------------------------------------------
@@ -401,12 +490,10 @@ def _append(view: View, entries: list[Entry], result: object, *, by: str,
         except Exception as exc:  # the events are on disk; nothing here undoes them
             failed.append((callback, exc))
     done = dataclasses.replace(done, failed=tuple(failed)) if failed else done
-    watched = _WATCHED.get()
-    if watched is not None:
-        watched.append(done)
     return done
 
 
 __all__ = ["WAIT_S", "ROUND", "PROJECT", "ROUND_LOCKS_DIR", "PROJECT_LOCKS_DIR",
-           "ON_APPEND", "round_lock", "project_lock",
+           "ROUND_RENDER_LOCKS_DIR", "PROJECT_RENDER_LOCKS_DIR", "ON_APPEND",
+           "round_lock", "project_lock", "round_render_lock", "project_render_lock",
            "Where", "Entry", "View", "Written", "Gate", "record", "look", "watching"]

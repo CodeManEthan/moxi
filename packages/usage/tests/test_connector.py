@@ -25,7 +25,7 @@ from types import SimpleNamespace
 import pytest
 
 import moxi.store
-from moxi import modules, times
+from moxi import harnesses, modules, times
 from moxi.config import ConfigError
 from moxi_dev.testing import (assert_no_raw_times, change_time_settings, move_wall_clock,
                               pin_machine_time, time_settings)
@@ -455,8 +455,9 @@ def test_an_unpriced_model_makes_today_incomplete(env):
             today["requests"]) == (2.0, False, 500, 2)
 
 
-@pytest.mark.parametrize("version, state", [(-1, "old-version"), (999, "too-new")])
-def test_an_index_another_usage_wrote_gives_its_state(env, version, state):
+@pytest.mark.parametrize("version, state, done", [(-1, "old-version", "old-version"),
+                                                  (999, "too-new", "not-run")])
+def test_an_index_another_usage_wrote_gives_its_state(env, version, state, done):
     index_rows([request("r1", NOW - 60)])
     conn = store.open_index()
     target = store.INDEX_VERSION - 1 if version < 0 else version
@@ -464,7 +465,7 @@ def test_an_index_another_usage_wrote_gives_its_state(env, version, state):
     conn.close()
     today = answer.today_part(env, NOW)
     assert today["index"]["state"] == state
-    assert (today["cost_usd"], today["index"]["pass"]) == (None, "not-run")
+    assert (today["cost_usd"], today["index"]["pass"]) == (None, done)
 
 
 def test_a_daily_read_that_raises_gives_read_failed(env, monkeypatch, caplog):
@@ -766,7 +767,7 @@ TOKEN = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
 PLANTED = ("/home/someone/private", "/srv/projects/acme-secret", "Fix the payroll leak",
            "model-xyz-secret", TOKEN)
 FIXED = {"claude", "codex", "fresh", "reset", "unavailable", "5h", "7d", "other",
-         "Claude Code", "Codex", "OpenCode", "Grok Build", "Muse Code", "Antigravity",
+         *(facts.display_name for facts in harnesses.built_in().values()),
          *answer.WHYS, *answer.INDEX_STATES, *answer.PASSES}
 PATTERNS = [re.compile(p) for p in (
     r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", r"\d{4}-\d{2}-\d{2}", r"[+-]\d{2}:\d{2}",
@@ -1346,6 +1347,26 @@ def test_a_child_that_ignores_terminate_is_killed_and_gives_cut(env, children):
     assert proc.returncode == -signal.SIGKILL
 
 
+def test_a_cut_childs_warning_names_its_last_step(env, children, caplog):
+    stale_index()
+    source = ('sys.stderr.write(f"index pass child: imports done at 0.000 s '
+              'wall {time.time():.3f}\\n")\n'
+              "sys.stderr.flush()\n" + SLEEPS)
+    assert judged(env, source) == "cut"
+    assert all(proc.returncode is not None for proc in children)
+    assert "was ended; last step: index pass child: imports done" in caplog.text
+    age = re.search(r"first step at (\d+\.\d{3}) s", caplog.text)
+    assert age is not None
+    assert 0 <= float(age.group(1)) < 5
+
+
+def test_a_cut_child_that_wrote_no_step_says_so_in_the_warning(env, children, caplog):
+    stale_index()
+    assert judged(env, SLEEPS) == "cut"
+    assert all(proc.returncode is not None for proc in children)
+    assert "the child wrote none (it never reached main)" in caplog.text
+
+
 def test_a_child_ended_after_it_printed_its_line_is_still_cut(env, children):
     stale_index()
     assert judged(env, f'print("ran", flush=True)\n{SLEEPS}') == "cut"
@@ -1423,7 +1444,18 @@ def child_out(monkeypatch, capsys):
 
 
 def test_the_child_runs_the_pass_with_no_wait_no_pool_and_its_own_env(child_out, env):
-    assert child_out(index.PassResult(), "30") == (0, "ran\n", "")
+    before = time.time()
+    status, out, err = child_out(index.PassResult(), "30")
+    after = time.time()
+    assert (status, out) == (0, "ran\n")
+    assert [re.sub(r" at .*", "", line) for line in err.splitlines()] == [
+        "index pass child: started", "index pass child: imports done",
+        "index pass child: pass begun", "index pass child: pass ended"]
+    assert all(re.fullmatch(r"index pass child: .+ at \d+\.\d{3} s wall \d+\.\d{3}", line)
+               for line in err.splitlines())
+    walls = [float(line.rsplit(" wall ", 1)[1]) for line in err.splitlines()]
+    assert walls == sorted(walls)
+    assert before - 1 <= walls[0] <= after + 1
     (kw,) = child_out.calls
     assert (kw["wait"], kw["workers"], kw["env"]) == (0, 1, dict(os.environ))
     assert set(kw) == {"env", "wait", "workers", "cancel"}
@@ -1453,23 +1485,27 @@ def test_the_child_refuses_an_argument_that_is_not_seconds(child_out, args):
     assert child_out.calls == []
 
 
-@pytest.mark.parametrize("older", [False, True])
-def test_no_index_or_an_older_one_gives_not_run_and_builds_nothing(env, fake_run, older):
-    if older:
-        stale_index()
-        conn = store.open_index()
-        conn.execute(f"PRAGMA user_version = {store.INDEX_VERSION - 1}")
-        conn.close()
+def test_no_index_gives_not_run_and_builds_nothing(env, fake_run):
     _usage, provider = started(env, run_pass=fake_run)
     result, fields = call(provider)
     assert pass_of(result) == fields["index_pass"] == "not-run"
     assert fake_run.calls == []
-    if older:
-        conn = store.connect(env=env, create=False)
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == store.INDEX_VERSION - 1
-        conn.close()
-    else:
-        assert not store.index_path(env).exists()
+    assert not store.index_path(env).exists()
+
+
+def test_refresh_usage_names_an_old_version_index(env, fake_run):
+    stale_index()
+    conn = store.open_index()
+    conn.execute(f"PRAGMA user_version = {store.INDEX_VERSION - 1}")
+    conn.close()
+    _usage, provider = started(env, run_pass=fake_run)
+    result, fields = call(provider)
+    assert pass_of(result) == fields["index_pass"] == "old-version"
+    assert result.structured["today"]["index"]["state"] == "old-version"
+    assert fake_run.calls == []
+    conn = store.connect(env=env, create=False)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.INDEX_VERSION - 1
+    conn.close()
 
 
 # --- today's dearest sessions ---------------------------------------------------------
@@ -1658,7 +1694,7 @@ def test_dearest_sessions_use_table_names_and_raw_fallback(env):
 
 def test_the_provider_acts_as_no_identity_only_where_the_host_reads_it(monkeypatch):
     """Its tools and section are the same whatever the grant, so it says `identity="none"`
-    to a host offering interface 6, and says nothing to an older one."""
+    to a host offering interface 8, and says nothing to an older one."""
     import importlib
     from types import SimpleNamespace
 
@@ -1673,5 +1709,5 @@ def test_the_provider_acts_as_no_identity_only_where_the_host_reads_it(monkeypat
     assert provider().identity == "none"
     real = moxi_modules.load
     monkeypatch.setattr(moxi_modules, "load", lambda name, interface=None: (
-        SimpleNamespace(ok=False) if interface == 6 else real(name, interface=interface)))
+        SimpleNamespace(ok=False) if interface == 8 else real(name, interface=interface)))
     assert provider().identity is None

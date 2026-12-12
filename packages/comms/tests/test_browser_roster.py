@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import itertools
 import re
-import sys
 import time
 import uuid
 
@@ -31,9 +30,7 @@ from test_reply_enforcement import PLANNER, REVIEWER, P, R, indexed, send
 WAIT_S = pytest.importorskip("moxi_ui.testing", reason="ui is not installed").WAIT_S
 settled = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed").settled
 
-pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
-              pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                 reason="comms runs on Linux only")]
+pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
 
 HELP = "An identity is a name only one session can hold at a time."
 OFFLINE = "The comms daemon isn't answering. moxi doctor comms says why."

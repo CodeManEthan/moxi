@@ -1,0 +1,610 @@
+"""A queue project's check in a cloud session (`check_by = "cloud"`): rounds asks for the
+check and reads its result; someone else runs it.
+
+**Who does what.** rounds pushes nothing, starts nothing and calls no other module for
+such a check. `moxi rounds check` records a request (`check.requested`); whoever runs
+the project's cloud-check lanes reads the open requests (`open_requests`, `moxi rounds
+show ROUND --json`, the read API's `check_requests`), pushes one commit to the
+request's branch whose parent is the tip and whose tree is the tip's, starts a cloud
+session on it, and the session pushes the result file `CLOUD-CHECK.json` (`RESULT_FILE`)
+on top of it. rounds then reads that file from the branch and records what it says.
+Nothing rounds recorded before meant "a check asked of someone else, not yet run", so
+the request is a record of its own.
+
+**The check** (`check`), with none of `step`, `--full` and `--local`, through the write
+path, the round's lock held only to read and to append:
+
+1. Under the lock: what any run of the build's check needs (`checking`'s step 1: the
+   build is open with no open finding, its worktree is here, clean and on the branch,
+   the build has work, the merge-base of the tip and the target is one commit). No
+   pre-check gate, no pick, no check-line ticket: nothing runs here (`moxi rounds check
+   --local` runs the scoped check here instead, through `checking`'s own path).
+2. **Ask.** With no request of the build at the tip `T` and its merge-base `B`, or with
+   `again`, it records `check.requested` with `T`, `B` and the branch (`branch_of`): the
+   project's `cloud_check.branch` template filled in for the request, with `-r<n>`
+   added for the `n`th request at `T` from the second on. It reads nothing and is
+   pending.
+3. **Read.** Else it reads the newest request at `T` and `B`, with the round's lock
+   released: the branch's head on `cloud_check.remote` (`git ls-remote`, then `git
+   fetch` of that branch alone into the worktree's `FETCH_HEAD`), and the result there
+   (`read_result`). No branch yet, or the branch at a commit with the tip's tree and no
+   result file: pending. A result counts only when its commit has one parent, that
+   parent's tree is the tip's tree, the commit changes `CLOUD-CHECK.json` and nothing
+   else, its message holds `[skip ci]`, and the file is a JSON object whose `tip` and
+   `base` are `T` and `B`; any other head is unusable, said with why, and nothing is
+   recorded.
+4. **Record.** The result is the build's check: nothing after it runs what it
+   skipped. So it is green (`not_green` gives no reason) when its `exit` is 0 or 1,
+   `failed_ids` is empty, `packages` names at least one package, and every environment
+   failure passed its rerun alone (`rerun` is `"passed"`), whatever its kind; tests
+   under `flaky` don't count against it. An `exit` of 1 needs a flaky test or a
+   rerun-passed environment failure to account for it, and every package must be
+   `"passed"`: a package whose only failures were flaky or passed their rerun reads
+   `"passed"`, so one that doesn't had a failure of another kind, and nothing in
+   `flaky` or `environment_failures` makes it green. An environment failure that
+   didn't pass its rerun is a test the cloud couldn't run (`not_run_there`): `moxi rounds check
+   --local` runs the build's scoped check here, whose pass meets the gate. Under the
+   lock again, with the tip still `T` and the
+   worktree still clean, it appends a `check.ran` under the step `check` with
+   `by = "cloud"` (`checking.BY_CLOUD`): `T`, `B`, the exit code (0 green, 1 not), the
+   `branch`, the `result_commit`, the file's own `exit` (`result_exit`), its
+   `failed_ids`, `flaky` and `environment_failures`. A result already recorded is not
+   recorded again: the check says what it holds.
+5. **Again.** After a result that is not green, or a request whose lane ended with no
+   result, `again` records a fresh request under the next `-r<n>` branch. A result
+   counts for the gate only at the tip it was asked at.
+6. With `wait`, a pending read is made again every `POLL_S` seconds until the result is
+   there or the project's `cloud_check.wait_s` have passed since the call began. A read
+   git couldn't make (`ReadFailed`) is said once and made again at the next poll; the
+   last one is refused when the time runs out.
+
+**The gate** (`why_not`): the check step and join's gate 3 of such a build are met by
+the newest `check.ran` of the build recorded `by = "cloud"` at the tip with exit 0, read
+under the project's `check_by` as it is now. A passing scoped or `--full` run here meets
+them too, as for any queue project.
+
+**Open requests** (`open_requests`): for each open build, its newest request when no
+`check.ran` by the cloud has been recorded for that request's branch since. A request
+stays open until rounds reads its result, so a lane that finished still shows its
+request until the next `moxi rounds check` of the build.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import re
+import subprocess
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+from moxi import proc
+
+from . import builds, checking, folders, gitreads, places, write
+from . import settings as own
+from . import state as states
+from .errors import BadArgument, Refused, Unmet
+from .gitreads import Git, GitError
+
+#: The record of a request for a check in the cloud.
+REQUESTED = "check.requested"
+#: The file a cloud session writes its result to, at the root of the branch.
+RESULT_FILE = "CLOUD-CHECK.json"
+#: What a result commit's message must hold, so no CI runs on the branch.
+SKIP_CI = "[skip ci]"
+#: The rerun an environment failure must have passed for the result to be green: one
+#: that failed or was not run is a test the cloud couldn't run.
+RERUN_PASSED = "passed"
+#: What every package of a result must be for the result to be green.
+PACKAGE_PASSED = "passed"
+#: The exit codes a green result may carry: 0, or 1 for flaky tests and environment
+#: failures that passed their rerun alone.
+GREEN_EXITS = (0, 1)
+#: How long a `git ls-remote` or `git fetch` of the request's branch may take.
+FETCH_TIMEOUT_S = 120
+#: How often `check` with `wait` reads a pending result again, in seconds.
+POLL_S = 60.0
+#: What a read is: pending, unusable, or a result.
+PENDING = "pending"
+UNUSABLE = "unusable"
+RESULT = "result"
+#: What a check did besides a read: asked for a run, or read a result green or red.
+ASKED = "asked"
+GREEN = "green"
+RED = "red"
+#: The clock and the sleep `check` waits with; a test that fakes them patches these.
+_monotonic = time.monotonic
+_sleep = time.sleep
+
+
+# -- the requests ------------------------------------------------------------------------
+
+def branch_of(template: str, *, name: str, stage: str, tip: str, n: int = 1) -> str:
+    """The branch of the `n`th request at `tip` for `stage` of the round `name`:
+    `template` with each of `settings.CLOUD_CHECK_FIELDS` filled in, the stage in lower
+    case, and `-r<n>` added from the second request on."""
+    project, slug = folders.split(name)
+    values = {"project": project, "slug": slug, "stage": stage.lower(), "tip8": tip[:8]}
+    filled = re.sub(r"\{(" + "|".join(own.CLOUD_CHECK_FIELDS) + r")\}",
+                    lambda match: values[match.group(1)], template)
+    return filled if n <= 1 else f"{filled}-r{n}"
+
+
+def requests(state: states.State, stage: str) -> list[dict]:
+    """Every `check.requested` of the stage's current build, oldest first."""
+    build = builds.current(state, stage)
+    if build is None:
+        return []
+    return [event for event in state.history
+            if event["n"] > build.n and event["type"] == REQUESTED
+            and event.get("stage") == stage]
+
+
+def results(state: states.State, stage: str) -> list[dict]:
+    """Every `check.ran` of the stage's current build recorded `by = "cloud"`, oldest
+    first."""
+    return [one for one in checking.runs(state, stage, checking.CHECK)
+            if one.get("by") == checking.BY_CLOUD]
+
+
+def asked_at(state: states.State, stage: str, *, tip: str, base: str) -> dict | None:
+    """The newest request of the stage's current build at `tip` and `base`, or None."""
+    found = [one for one in requests(state, stage)
+             if one.get("commit") == tip and one.get("merge_base") == base]
+    return found[-1] if found else None
+
+
+def result_of(state: states.State, stage: str, request: Mapping) -> dict | None:
+    """The newest `check.ran` by the cloud recorded for `request`'s branch after it."""
+    found = [one for one in results(state, stage)
+             if one["n"] > request["n"] and one.get("branch") == request.get("branch")]
+    return found[-1] if found else None
+
+
+def open_request(state: states.State, stage: str) -> dict | None:
+    """The stage's open request: the newest request of its current build while the
+    build is open and no result has been recorded for it; else None."""
+    build = builds.current(state, stage)
+    found = requests(state, stage)
+    if build is None or build.ended is not None or not found:
+        return None
+    return None if result_of(state, stage, found[-1]) is not None else found[-1]
+
+
+def open_requests(state: states.State, name: str) -> list[dict]:
+    """Each open request of the round `name`, by stage in the order commissioned: `{"round",
+    "stage", "repo", "tip", "merge_base", "branch", "n", "at", "worktree"}`, `n` being the
+    request's line in the round's log and `worktree` the build's, as a path here."""
+    if state.status != states.OPEN:
+        return []
+    found = []
+    for build in builds.builds(state):
+        if builds.current(state, build.stage) != build:
+            continue
+        request = open_request(state, build.stage)
+        if request is None:
+            continue
+        worktree = checking.commission_of(state, build).get("worktree")
+        found.append({"round": name, "stage": build.stage, "repo": build.repo,
+                      "tip": request.get("commit"), "merge_base": request.get("merge_base"),
+                      "branch": request.get("branch"), "n": request["n"],
+                      "at": request.get("at"),
+                      "worktree": (places.expand_home(worktree)
+                                   if isinstance(worktree, str) else None)})
+    return found
+
+
+def every_open_request(project: str | None = None, *, settings=None) -> dict:
+    """Each open request of every open round, or of the rounds of `project` (a
+    project's key): `{"requests", "unreadable"}`, `requests` each as `open_requests`
+    gives it, by project and round, and `unreadable` naming each round whose log can't
+    be read, whose requests are not here. Takes no lock and writes nothing.
+
+    Raises `UnknownProject` or `NoFolder` for a `project` with no rounds folder."""
+    from . import index, log
+    from .errors import NoLog, Unreadable
+
+    settings = own.load() if settings is None else settings
+    homes = ([folders.home(project, settings)] if project is not None
+             else folders.homes(settings)[0])
+    found: list[dict] = []
+    unreadable: list[str] = []
+    for home in homes:
+        for summary in index.rounds(home.project, home.rounds_dir):
+            if summary.unreadable is not None:
+                unreadable.append(summary.unreadable.reason)
+                continue
+            if summary.status != states.OPEN:
+                continue
+            try:
+                state = states.fold(log.read_round(log.round_log(summary.log_dir)))
+            except (NoLog, Unreadable) as exc:
+                unreadable.append(exc.reason)
+                continue
+            found += open_requests(state, summary.name)
+    return {"requests": found, "unreadable": unreadable}
+
+
+# -- the gate ------------------------------------------------------------------------------
+
+def why_not(state: states.State, stage: str, *, tip: str) -> str | None:
+    """Why the stage's check in the cloud is not met at `tip`, in words; None when the
+    newest `check.ran` by the cloud of its build is at `tip` and exited 0."""
+    found = results(state, stage)
+    if not found:
+        asked = [one for one in requests(state, stage) if one.get("commit") == tip]
+        if asked:
+            return (f"the check asked at {tip[:12]} on {asked[-1].get('branch')} has no "
+                    "result on record yet")
+        return f"{stage} has no check in the cloud on record"
+    newest = found[-1]
+    if newest.get("commit") != tip:
+        return (f"the newest check in the cloud of {stage} was at "
+                f"{str(newest.get('commit'))[:12]}, not at the tip {tip[:12]}")
+    if newest.get("exit_code") != 0:
+        not_run = not_run_there(newest.get("environment_failures") or [])
+        return (f"the check in the cloud at {tip[:12]} on {newest.get('branch')} was not "
+                "green" + ("" if not not_run else
+                           f"; {len(not_run)} of its tests couldn't run there, and "
+                           "moxi rounds check --local runs the scoped check here"))
+    return None
+
+
+# -- the read --------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Read:
+    """What the request's branch holds: `state` is `PENDING`, `UNUSABLE` or `RESULT`;
+    `head`, the branch's head (None with no branch); `why`, what makes it pending or
+    unusable; for a result, the `data` of its file."""
+
+    state: str
+    head: str | None = None
+    why: tuple[str, ...] = ()
+    data: Mapping | None = None
+
+
+class ReadFailed(Exception):
+    """git could not read the request's branch: `argv` and git's words (`why`)."""
+
+    def __init__(self, argv: list[str], why: str):
+        super().__init__(why)
+        self.argv, self.why = argv, why
+
+
+def _git(argv: list[str], cwd: Path, *, ok: tuple[int, ...] = (0,)) -> tuple[int, str]:
+    try:
+        done = proc.run(argv, timeout_s=FETCH_TIMEOUT_S, env=gitreads.git_env(), cwd=cwd,
+                        stdin_data="")
+    except subprocess.TimeoutExpired:
+        raise ReadFailed(argv, f"gave no answer in {FETCH_TIMEOUT_S:g} s") from None
+    except OSError as exc:
+        raise ReadFailed(argv, f"could not run: {exc}") from None
+    if done.returncode not in ok:
+        said = " ".join((done.stderr or "").split())[:300]
+        raise ReadFailed(argv, said or f"exited {done.returncode}")
+    return done.returncode, done.stdout or ""
+
+
+def read_result(cwd: Path, *, remote: str, branch: str, tip: str, base: str) -> Read:
+    """Read the result of the request at `tip` and `base` from `branch` on `remote`,
+    fetched into the repo at `cwd` (a build's worktree, whose `FETCH_HEAD` it is).
+    Raises `ReadFailed` when git can't read the remote."""
+    ref = f"refs/heads/{branch}"
+    code, _out = _git(["git", "ls-remote", "--exit-code", remote, ref], cwd, ok=(0, 2))
+    if code == 2:
+        return Read(PENDING, why=(f"{branch} is not on {remote} yet: the check's code has "
+                                  "not been pushed",))
+    _git(["git", "fetch", "--no-tags", "--quiet", remote, ref], cwd)
+    head = _git(["git", "rev-parse", "--verify", "FETCH_HEAD^{commit}"], cwd)[1].strip()
+    git = Git(cwd)
+    try:
+        tip_tree = git.tree(tip)
+        holds = _git(["git", "cat-file", "-e", f"{head}:{RESULT_FILE}"], cwd,
+                     ok=(0, 1, 128))[0] == 0
+        if not holds:
+            if git.tree(head) == tip_tree:
+                return Read(PENDING, head, (f"{branch} holds the check's code at "
+                                            f"{head[:12]} and no result yet",))
+            return Read(UNUSABLE, head, (f"{branch} is at {head[:12]}, which holds neither "
+                                         f"the tip's tree nor {RESULT_FILE}",))
+        why = []
+        parents = git.parents(head)
+        if len(parents) != 1:
+            why.append(f"the result commit {head[:12]} has {len(parents)} parents, not one")
+        elif git.tree(parents[0]) != tip_tree:
+            why.append(f"the result commit's parent {parents[0][:12]} does not hold the "
+                       f"tip's tree, so the session checked other code")
+        else:
+            changed = sorted(git.changed_paths(parents[0], head))
+            if changed != [RESULT_FILE]:
+                why.append(f"the result commit changes {', '.join(changed) or 'nothing'}, "
+                           f"not {RESULT_FILE} alone")
+        message = _git(["git", "log", "-1", "--format=%B", head], cwd)[1]
+        if SKIP_CI not in message:
+            why.append(f"the result commit's message has no {SKIP_CI}")
+        text = _git(["git", "show", f"{head}:{RESULT_FILE}"], cwd)[1]
+    except GitError as exc:
+        raise ReadFailed(list(exc.argv), exc.reason) from None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        why.append(f"{RESULT_FILE} is not a JSON object")
+        return Read(UNUSABLE, head, tuple(why))
+    if data.get("tip") != tip:
+        why.append(f"{RESULT_FILE} names the tip {str(data.get('tip'))[:12]}, not "
+                   f"{tip[:12]}")
+    if data.get("base") != base:
+        why.append(f"{RESULT_FILE} names the base {str(data.get('base'))[:12]}, not "
+                   f"{base[:12]}")
+    return Read(UNUSABLE if why else RESULT, head, tuple(why), data)
+
+
+def not_green(data: Mapping) -> list[str]:
+    """Why the result `data` is not green, a line each; empty when it is."""
+    why = []
+    code = data.get("exit")
+    if isinstance(code, bool) or code not in GREEN_EXITS:
+        notes = data.get("notes")
+        why.append(f"the check exited {code!r}"
+                   + (f": {notes}" if isinstance(notes, str) and notes else ""))
+    failed = data.get("failed_ids")
+    if not isinstance(failed, list):
+        why.append("it gives no list of failed tests (failed_ids)")
+    elif failed:
+        why.append(f"{len(failed)} failed: {', '.join(str(one) for one in failed)}")
+    packages = data.get("packages")
+    if not isinstance(packages, dict) or not packages:
+        why.append("it names no package it checked")
+        packages = {}
+    failures = data.get("environment_failures") or []
+    if not isinstance(failures, list):
+        why.append("its environment_failures is not a list")
+        failures = []
+    passed_there = []
+    for one in failures:
+        rerun = one.get("rerun") if isinstance(one, dict) else None
+        if rerun == RERUN_PASSED:
+            passed_there.append(str(one.get("id")))
+            continue
+        what = one.get("id") if isinstance(one, dict) else one
+        kind = one.get("kind") if isinstance(one, dict) else None
+        why.append(f"the environment failure {what}"
+                   + ("" if kind is None else f" ({kind})")
+                   + f" did not pass its rerun (rerun {rerun or 'not given'})")
+    flaky = data.get("flaky") or []
+    if not isinstance(flaky, list):
+        why.append("its flaky is not a list")
+        flaky = []
+    why.extend(f"the package {package} is {value!r}, not {PACKAGE_PASSED!r}"
+               for package, value in packages.items() if value != PACKAGE_PASSED)
+    if code == 1 and not flaky and not passed_there and not why:
+        why.append("the check exited 1 and nothing in flaky or environment_failures "
+                   "accounts for it")
+    return why
+
+
+def not_run_there(failures) -> list[str]:
+    """The tests the cloud couldn't run: the ids of the environment failures in
+    `failures` (a result's `environment_failures`) that didn't pass their rerun."""
+    if not isinstance(failures, list):
+        return []
+    return [str(one.get("id") if isinstance(one, dict) else one) for one in failures
+            if not (isinstance(one, dict) and one.get("rerun") == RERUN_PASSED)]
+
+
+# -- the check ---------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class CloudChecked:
+    """What a check in the cloud did: the round's `name`, the `stage`, the tip
+    (`commit`) and its `merge_base`, the `branch` of the request it asked or read, and
+    `state`: `asked` (a request was recorded now), `pending`, `unusable`, `green` or
+    `red`. `request` is the request read or made, `ran` the `check.ran` by the cloud
+    for it (recorded now, or before when `already`), `read` what the branch held, `why`
+    what keeps it from green or makes it pending, `waited_s` how long a `wait` read for,
+    and `failed` the after-append callbacks that raised."""
+
+    name: str
+    stage: str
+    commit: str
+    merge_base: str
+    branch: str
+    state: str
+    request: Mapping
+    ran: Mapping | None = None
+    read: Read | None = None
+    why: tuple[str, ...] = ()
+    already: bool = False
+    waited_s: float = 0.0
+    failed: tuple = ()
+
+    @property
+    def passed(self) -> bool:
+        return self.state == GREEN
+
+
+class _ReadRefused(Refused):
+    """A check refused because git could not read the request's branch, which a `wait`
+    reads again; `repo` is the build's project."""
+
+    def __init__(self, unmet, *, repo: str):
+        super().__init__(unmet)
+        self.repo = repo
+
+
+@dataclass
+class _Found:
+    look: object = None
+    request: dict | None = None
+    recorded: dict | None = None
+
+
+def check(name: str, stage: str, *, by: str, settings, home: folders.Home, slug: str,
+          again: bool = False, wait: bool = False, wait_s: float = write.WAIT_S,
+          at: str | None = None, env=None,
+          say: Callable[[str], None] | None = None) -> CloudChecked:
+    """Ask for, or read, the check in the cloud of the build of `stage` in the round
+    `name` (`<project>/<slug>`, its project's `home` given), as the module's docstring
+    says. `again` records a fresh request; `wait` reads a pending result again every
+    `POLL_S` seconds up to the project's `cloud_check.wait_s`, saying each wait to
+    `say`, and reads again a branch git couldn't read, saying the first such failure.
+    `wait_s` is how long to wait for the round's lock.
+
+    Raises `Refused` with every condition of the build that does not hold, with a tip
+    or worktree that changed during the read, and with a branch git can't read (with
+    `wait`, still can't read when the time runs out), in which case nothing is
+    recorded."""
+    started = _monotonic()
+    again_now = again
+    said_failed = False
+    while True:
+        try:
+            done = _once(name, stage, by=by, settings=settings, home=home, slug=slug,
+                         again=again_now, wait_s=wait_s, at=at, env=env)
+        except _ReadRefused as exc:
+            waited_s = _monotonic() - started
+            limit_s = float(own.cloud_check(settings, exc.repo)["wait_s"])
+            if not wait or waited_s + POLL_S > limit_s:
+                raise
+            if say is not None and not said_failed:
+                say(f"{exc.unmet[0].reason}; reading it again every {POLL_S:g} s until "
+                    f"{limit_s:g} s have passed")
+            said_failed = True
+            _sleep(POLL_S)
+            continue
+        again_now = False
+        waited_s = _monotonic() - started
+        limit_s = float(own.cloud_check(settings, str(done.request["repo"]))["wait_s"])
+        if not wait or done.state not in (ASKED, PENDING) or waited_s + POLL_S > limit_s:
+            return dataclasses.replace(done, waited_s=waited_s)
+        if say is not None:
+            said = done.why[0] if done.why else PENDING
+            say(f"{said}; reading {done.branch} again in {POLL_S:g} s ({waited_s:.0f} s "
+                f"of {limit_s:g} s waited)")
+        _sleep(POLL_S)
+
+
+def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug: str,
+          again: bool, wait_s: float, at: str | None, env) -> CloudChecked:
+    where = write.Where(home.project, home.rounds_dir, slug)
+    command = f"moxi rounds check {name} {stage}"
+    found = _Found()
+
+    def gate(view):
+        look = checking.look_build(view, name=name, stage=stage, settings=settings,
+                                   again=command)
+        found.look = look
+        if look.unmet or look.tip is None or look.merge_base is None:
+            return look.unmet
+        if not again:
+            found.request = asked_at(view.state, stage, tip=look.tip, base=look.merge_base)
+        if found.request is not None:
+            found.recorded = result_of(view.state, stage, found.request)
+        return None
+
+    def act(view):
+        look = found.look
+        if found.request is None or found.recorded is not None:
+            return None
+        table = own.cloud_check(settings, look.build.repo)
+        try:
+            return read_result(look.worktree, remote=str(table["remote"]),
+                               branch=str(found.request["branch"]), tip=look.tip,
+                               base=look.merge_base)
+        except ReadFailed as exc:
+            raise _ReadRefused([Unmet(
+                f"{found.request['branch']} could not be read: {' '.join(exc.argv)}: "
+                f"{exc.why}", "fix what git says (the remote, or its sign-in), then "
+                f"{command}")], repo=str(look.build.repo)) from None
+
+    def event(view, read: Read | None):
+        look = found.look
+        moved = checking.moved_since(look, name=name, stage=stage, again=command)
+        if moved:
+            raise Refused(moved)
+        fields = {"stage": stage, "commit": look.tip, "merge_base": look.merge_base}
+        if found.request is None:
+            table = own.cloud_check(settings, look.build.repo)
+            n = 1 + len([one for one in requests(view.state, stage)
+                         if one.get("commit") == look.tip])
+            branch = branch_of(str(table["branch"]), name=name, stage=stage, tip=look.tip,
+                               n=n)
+            return write.Entry(REQUESTED, {**fields, "branch": branch})
+        if read is None or read.state != RESULT:
+            return None
+        branch = found.request.get("branch")
+        found.recorded = next((one for one in results(view.state, stage)
+                               if one.get("result_commit") == read.head
+                               and one.get("branch") == branch), None)
+        if found.recorded is not None:
+            return None
+        data = read.data or {}
+        return write.Entry(checking.RAN, {
+            **fields, "step": checking.CHECK, "by": checking.BY_CLOUD,
+            "exit_code": 1 if not_green(data) else 0, "branch": branch,
+            "result_commit": read.head, "result_exit": data.get("exit"),
+            "packages": data.get("packages") if isinstance(data.get("packages"), dict)
+            else {},
+            "failed_ids": _listed(data.get("failed_ids")),
+            "flaky": _listed(data.get("flaky")),
+            "environment_failures": _listed(data.get("environment_failures")),
+            **checking.first_at(look)})
+
+    written = write.record(where, by=by, gates=[gate], act=act, event=event,
+                           long_act=True, wait_s=wait_s, at=at, env=env)
+    look = found.look
+    base = {"name": name, "stage": stage, "commit": look.tip, "merge_base": look.merge_base,
+            "failed": written.failed}
+    if found.request is None:
+        request = written.events[-1]
+        return CloudChecked(**base, branch=request["branch"], state=ASKED,
+                            request={**request, "repo": look.build.repo},
+                            why=(f"asked: {request['branch']} waits for a cloud-check "
+                                 "lane to push the tip and run it",))
+    request = {**found.request, "repo": look.build.repo}
+    branch = str(found.request["branch"])
+    read: Read | None = written.result
+    if found.recorded is not None:
+        return _from_ran(base, branch, request, found.recorded, already=True, read=read)
+    if read is None or read.state != RESULT:
+        return CloudChecked(**base, branch=branch, state=PENDING if read is None
+                            else read.state, request=request, read=read,
+                            why=() if read is None else read.why)
+    ran = next(one for one in written.events if one["type"] == checking.RAN)
+    return _from_ran(base, branch, request, ran, read=read)
+
+
+def _from_ran(base: dict, branch: str, request: Mapping, ran: Mapping, *,
+              already: bool = False, read: Read | None = None) -> CloudChecked:
+    """What a check did that found, or recorded, the result `ran` for its request."""
+    green = ran.get("exit_code") == 0
+    why = () if green else tuple(not_green({
+        "exit": ran.get("result_exit"), "failed_ids": ran.get("failed_ids") or [],
+        "packages": ran.get("packages") or {}, "flaky": ran.get("flaky") or [],
+        "environment_failures": ran.get("environment_failures") or []}))
+    return CloudChecked(**base, branch=branch, state=GREEN if green else RED,
+                        request=request, ran=ran, read=read, why=why, already=already)
+
+
+def _listed(value) -> list:
+    return list(value) if isinstance(value, list) else []
+
+
+def refuse_elsewhere(*, urgent: bool, lane: str | None) -> None:
+    """Refuse `urgent` and `lane` for a check in the cloud, which runs nowhere here."""
+    if urgent or lane is not None:
+        raise BadArgument("this build's check runs in a cloud session, so it takes no "
+                          "--urgent or --lane", "leave them out")
+
+
+__all__ = ["REQUESTED", "RESULT_FILE", "SKIP_CI", "RERUN_PASSED", "GREEN_EXITS",
+           "FETCH_TIMEOUT_S", "POLL_S", "PENDING", "UNUSABLE", "RESULT", "ASKED", "GREEN",
+           "RED", "branch_of", "requests", "results", "asked_at", "result_of",
+           "open_request", "open_requests", "every_open_request", "why_not", "Read",
+           "ReadFailed", "read_result", "not_green", "not_run_there", "CloudChecked",
+           "check", "refuse_elsewhere"]

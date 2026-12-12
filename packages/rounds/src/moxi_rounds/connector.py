@@ -66,7 +66,7 @@ INTERFACE = 2
 FALLBACK = 1
 #: The host's interface that reads what a provider does with a grant's identity: this
 #: provider acts as no identity, so its tools answer the same whatever the grant.
-IDENTITY_INTERFACE = 6
+IDENTITY_INTERFACE = 8
 #: The interfaces of secrets and sessions the section reads them at.
 SECRETS_INTERFACE = 1
 SESSIONS_INTERFACE = 7

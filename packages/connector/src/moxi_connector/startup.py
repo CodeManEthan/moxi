@@ -14,13 +14,15 @@ link. `check_session` strips
 a `https://` and a `claude.ai/code/` prefix and any `?…` query, then takes only
 `SESSION_PATTERN`, from a value of at most `SESSION_MAX_CHARS` characters. It asks no one
 whether the session exists. The connector stores nothing of it: it hands an id that passes
-to every `on_chat_session` the started providers declare, each in a thread of its own
-started with the section reads, and waits for each until `SESSION_WAIT_S` past the call's
-start, never past the sections' deadline. A function that raises or runs longer is logged
-and counted; it never reaches the chat and never fails the call. A value that fails the
-check reaches no provider, and the text gains one line, `SESSION_REFUSED`. An id no provider
-took in time gains `SESSION_NOT_TAKEN`. An id a provider took gains no line: the chat knows
-it gave one.
+to every session taker the started providers declare (`on_identified_session` with the
+call's identifier where a provider declares it, else `on_chat_session`), each in a thread
+of its own started with the section reads, and waits for each until `SESSION_WAIT_S` past
+the call's start, never past the sections' deadline. A function that raises or runs longer
+is logged and counted; it never reaches the chat and never fails the call. An
+`on_identified_session` that answers False didn't take the id: it is neither logged nor
+counted as failed. A value that fails the check reaches no provider, and the text gains
+one line, `SESSION_REFUSED`. An id no provider took in time gains `SESSION_NOT_TAKEN`. An
+id a provider took gains no line: the chat knows it gave one.
 
 For each declared section a call joins only the identical module, kind, keyed
 identifier and (for a section that declares `read_as`) grant identity read, or starts one in a thread, under one private aggregate live-read cap. It
@@ -38,7 +40,7 @@ in one fixed line (`GLOBAL_MISSING`, `SPECIFIC_MISSING`); with both missing the 
 one line, `NO_INSTRUCTIONS`, and the rest of the answer is unchanged. The keyed
 `last-handoff` section forms a Handoff block under one source line, or an explicit
 fresh-start sentence when it returns None.
-It is never repeated in ordinary context. Start-up context opens with a source line,
+It is never repeated in ordinary context. A keyed section of any other kind is ordinary. Start-up context opens with a source line,
 then the notes providers declare, the session line where the call has one, and each
 ordinary section shown: its title, then its lines, with no indent and no closing line. Sections
 come in the order of `SECTION_KINDS`, kinds not in it after them, ties by module name, all
@@ -53,7 +55,7 @@ Calls run under a `Limit` of their own, shared with no provider. The call's log 
 carries versions and counts but no identifier or returned body, including `sections`,
 `late`, `failed`, `off`, `cut`,
 `unscanned`, `chars`, `notes` (the notes shown) and `session_failed` (the providers'
-`on_chat_session` calls that raised or ran past their wait), and `session`: `recorded` (a
+session takers that raised or ran past their wait), and `session`: `recorded` (a
 provider took the id in time), `refused` (it failed the check), `not-taken` (no started
 provider takes one, or none took it in time) or `absent` (the call gave none). Never the
 id, and nothing read.
@@ -91,7 +93,7 @@ SECTION_MAX_LINES = 6
 LINE_MAX_CHARS = 200
 #: Seconds a read may run before the status row names it.
 HUNG_READ_S = 60.0
-#: Seconds a call waits for each provider's `on_chat_session`, from its own start.
+#: Seconds a call waits for each provider's session taker, from its own start.
 SESSION_WAIT_S = 1.0
 #: The longest `session` input, and the form an id takes once its link prefix is gone.
 SESSION_MAX_CHARS = 200
@@ -357,19 +359,20 @@ def _display_safe(values: Sequence[str]) -> bool:
     return True
 
 
-def _hand(module: str, take: Callable[[str], None], session: str
-          ) -> concurrent.futures.Future:
-    """Run `take(session)` in a thread of its own; the future ends when it returns."""
+def _hand(module: str, take: Callable[[str, str], bool | None], identifier: str,
+          session: str) -> concurrent.futures.Future:
+    """Run `take(identifier, session)` in a thread of its own; the future ends with its
+    answer when it returns."""
     future: concurrent.futures.Future = concurrent.futures.Future()
 
     def body() -> None:
         try:
-            take(session)
+            answer = take(identifier, session)
         except BaseException as exc:  # noqa: BLE001 - kept for the log, never the chat
             log.error("%s couldn't take the chat's session id", module, exc_info=exc)
             future.set_exception(exc)
         else:
-            future.set_result(None)
+            future.set_result(answer)
 
     try:
         threading.Thread(target=body, daemon=True,
@@ -387,13 +390,15 @@ def _no_pairs() -> Sequence[tuple[str, Any]]:
 class Startup:
     """The tool over the sections `declared()` gives, `(module, section)` pairs already
     checked, the notes `notes()` gives and the session takers `takers()` gives, each
-    `(module, value)` pairs already checked, in module-name order. `wait_s`,
+    `(module, value)` pairs already checked, in module-name order. A taker is a function
+    of the identifier and the session id; one that answers False didn't take the id. `wait_s`,
     `session_wait_s` and `clock` are the call's wait for the sections, its wait for the
     takers and the time it reads (tests hand in their own)."""
 
     def __init__(self, declared: Callable[[], Sequence[tuple[str, Section]]], *,
                  notes: Callable[[], Sequence[tuple[str, str]]] = _no_pairs,
-                 takers: Callable[[], Sequence[tuple[str, Callable[[str], None]]]]
+                 takers: Callable[[], Sequence[tuple[str, Callable[[str, str],
+                                                                      bool | None]]]]
                  = _no_pairs,
                  wait_s: float = SECTION_WAIT_S,
                  session_wait_s: float = SESSION_WAIT_S,
@@ -472,7 +477,8 @@ class Startup:
         session = check_session(given) if given is not None else None
         takers = (self.takers(bound=True, identity=identity) if bound or identity
                   else self.takers())
-        handed = ([(module, _hand(module, take, session)) for module, take in takers]
+        handed = ([(module, _hand(module, take, identifier, session))
+                   for module, take in takers]
                   if session is not None else [])
         declared = ordered(self.declared(bound=True) if bound else self.declared())
         joined = [(module, section, self.reads.join(module, section, identifier, identity))
@@ -492,7 +498,7 @@ class Startup:
                     session_failed += 1
                 elif future.exception() is not None:
                     session_failed += 1
-                else:
+                elif future.result() is not False:
                     took += 1
             session_state = "recorded" if took else "not-taken"
         remaining = max(0.0, started + self.wait_s - time.monotonic())

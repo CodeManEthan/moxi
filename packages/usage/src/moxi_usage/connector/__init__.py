@@ -55,7 +55,7 @@ MODULE = "connector"
 INTERFACE = 1
 #: The host's interface that reads what a provider does with a grant's identity: this
 #: provider acts as no identity, so its tools answer the same whatever the grant.
-IDENTITY_INTERFACE = 6
+IDENTITY_INTERFACE = 8
 
 NAME = "refresh_usage"
 TITLE = "Refresh and read usage"

@@ -725,6 +725,9 @@ def cmd_cache(args, ctx: Context) -> int:
 
 #: The adapter binaries `moxi comms doctor` looks for.
 DOCTOR_BINARIES = ("claude", "codex", "opencode")
+#: The doctor's line under `codex` on Windows, until a real machine has shown it.
+CODEX_SANDBOX_UNPROVED = ("on Windows, whether Codex's sandbox lets the agent's shell "
+                          "reach comms' named pipe is not proved yet")
 #: How long one `<binary> --version` may take before doctor says so and moves on.
 DOCTOR_VERSION_TIMEOUT = 5.0
 
@@ -786,6 +789,8 @@ def cmd_doctor(args, ctx: Context) -> int:
     """What this box's comms is and where it lives. Read-only."""
     import shutil
 
+    from moxi import paths as moxi_paths
+
     from . import record as gw, secrets
     from .paths import LAYOUT, daemon_socket
 
@@ -829,8 +834,10 @@ def cmd_doctor(args, ctx: Context) -> int:
     # Other programs, found on PATH the way their users find them. comms' own entry
     # points are never looked up there (`moxi.paths.script` names them).
     for name in DOCTOR_BINARIES:
-        path = shutil.which(name, path=ctx.env.get("PATH", os.environ.get("PATH")))
+        path = moxi_paths.which(name, {**os.environ, **ctx.env})
         row(name, f"{path}, {_binary_version(path)}" if path else "not on PATH")
+        if name == "codex" and sys.platform == "win32":
+            row("", CODEX_SANDBOX_UNPROVED)
 
     socket_path = ctx.socket_path or daemon_socket()
     try:

@@ -430,6 +430,16 @@ session without that session asking, each with what bounds it:
   sessions the machine's claude.ai sign-in can reach, the same framed and capped text,
   and the next `startup` with the right id takes the address back. `moxi connector
   status` shows when the address last changed.
+- **Facilitate mode.** `facilitate` turns facilitate mode on or off for the calling
+  sign-in, and it stays that way in every later chat under that sign-in until a chat
+  switches it back or the sign-in is revoked. While it is on, every tool reply under the
+  sign-in carries the fixed reminder. The app calls `facilitate` only when you ask, but
+  the connector can't tell an ask from a call a steered chat makes, so a steered chat can
+  turn it on or off. Bounds: the reminder is fixed text that no chat or agent writes;
+  its file, `STATE/connector/facilitate/facilitate.json`, holds grant ids only; `moxi
+  connector status` names the sign-ins it is on for; and the call log marks each saved
+  switch and each reminded answer. To take the write away, withhold `facilitate` with
+  `tools.withheld`; while it is withheld, facilitate mode is off for every sign-in.
 
 *Text that reaches a later session unasked*
 
@@ -720,7 +730,9 @@ the client's id and the first 64 characters of the user agent. A read tool adds 
 to its row (hits, rows, redactions, whether the answer was cut; `refresh_usage` its rows,
 what its index pass step did and how many sessions it named), and `read_note` adds the
 note's path, so you can see afterwards which notes a chat opened; `handoff` adds the path
-of the handoff it filed, so you can see each one a chat filed; no row holds the words
+of the handoff it filed, so you can see each one a chat filed; a saved `facilitate` call
+adds `facilitate`, `on` or `off`, and a row whose answer carried the facilitate reminder
+adds `reminded: true`, neither with the reminder's text; no row holds the words
 searched for, the text read or a session id. No row holds a token, a code, an
 `Authorization` header, a query string, a request or answer body, or a message body: the
 writer refuses those fields. Every row a caller without a token can cause is

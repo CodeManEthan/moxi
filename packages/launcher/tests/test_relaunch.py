@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 from moxi import modules, proc
 from moxi.paths import Layout
-from moxi_dev.testing import PROC_WAIT_S
+from moxi_dev.testing import PROC_WAIT_S, wait_for
 
 from moxi_launcher import job as job_module
 from moxi_launcher import relaunch, store, target
@@ -1844,6 +1844,35 @@ def test_a_stop_whose_pid_has_ended_is_refused(conn, child):
     with pytest.raises(relaunch.Refused) as caught:
         relaunch.stop_run(run.run_id, conn=conn, slots_api=JobSlots(running_job(child.pid)))
     assert caught.value.code == "job-gone"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a zombie is POSIX")
+def test_a_stop_whose_job_ended_but_is_still_listed_is_refused(conn, child):
+    import psutil
+
+    def sent(pid, sig):
+        raise AssertionError("a stop was sent to an ended job")
+
+    child.kill()  # not reaped: psutil still lists it, as a zombie
+    wait_for(lambda: psutil.Process(child.pid).status() == psutil.STATUS_ZOMBIE,
+             PROC_WAIT_S, what="the killed child to be a zombie")
+    run = open_relaunch(conn)
+    with pytest.raises(relaunch.Refused) as caught:
+        relaunch.stop_run(run.run_id, conn=conn, slots_api=JobSlots(running_job(child.pid)),
+                          kill=sent)
+    assert caught.value.code == "job-gone" and store.get_run(conn, run.run_id).open
+
+
+def test_a_stop_this_user_may_not_send_is_refused_and_leaves_the_run_open(conn, child):
+    def denied(pid, sig):
+        raise PermissionError(13, "Access is denied")
+
+    run = open_relaunch(conn)
+    with pytest.raises(relaunch.Refused) as caught:
+        relaunch.stop_run(run.run_id, conn=conn, slots_api=JobSlots(running_job(child.pid)),
+                          kill=denied)
+    assert caught.value.code == "stop-denied" and store.get_run(conn, run.run_id).open
+    assert child.poll() is None
 
 
 # -- repair -----------------------------------------------------------------------------------

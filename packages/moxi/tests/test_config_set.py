@@ -562,7 +562,7 @@ def test_load_and_config_read_a_named_file_in_place(tmp_path):
 def test_the_cores_schema_and_its_defaults(tmp_path, monkeypatch):
     monkeypatch.setenv("MOXI_HOME", str(tmp_path))
     schema = config._core_schema()
-    assert list(schema.keys) == ["skills.form", "skills.harnesses", "harnesses",
+    assert list(schema.keys) == ["skills.form", "skills.harnesses", "harnesses", "dependents",
                                  "memory_cap.checks", "memory_cap.dev_scopes",
                                  "memory_cap.required", "memory_cap.static_max_mib",
                                  "memory_cap.tests", "memory_cap.tests_max_mib",

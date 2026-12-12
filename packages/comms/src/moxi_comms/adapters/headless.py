@@ -42,8 +42,9 @@ its clock is injected and it reads nothing itself.
   empty or the session has been idle `SHELLS_WAIT_S`. A list turns can't vouch for counts
   as busy. A session that offers no such list waits for nothing.
 
-`end(handle, cause)` logs the cause and sends SIGTERM to the host through its pidfd, so
-a pid the system has given to another process since can't take it.
+`end(handle, cause)` logs the cause and ends the host through its handle
+(`moxi.proc.Handle`), so a pid the system has given to another process since can't take
+it.
 
 `launch_plan` reads a wrapper's `--headless`, `--exit`, `--brief` and `--brief-file`, the
 same for every harness. `HeadlessEnding` is the adapter's half, the same for every
@@ -56,14 +57,12 @@ from __future__ import annotations
 import json
 import logging
 import re
-import signal
 import time
 import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from .terminal import pidfd_send_signal
 
 log = logging.getLogger("comms.headless")
 
@@ -71,6 +70,9 @@ log = logging.getLogger("comms.headless")
 #: once it is, and how long its cache may read `unknown` with no turn before `cold`
 #: fires as `cache-unreadable`, in seconds.
 HEADLESS_READY_WAIT_S = 300
+#: How long a headless host has after SIGTERM to end before `end` kills it, in seconds
+#: (POSIX; Windows has no polite end and terminates it at once).
+HOST_END_GRACE_S = 10.0
 #: How often the adapter asks the watch for a cause when no event comes, in seconds.
 TICK_S = 5.0
 #: How long after a turn's end `done` reads the daemon's rows, in seconds: the last read
@@ -442,7 +444,7 @@ class HeadlessEnding:
         #: A headless launch's exit rule; None for a launch with a person.
         self.exit_rule = exit_rule
         #: The watch, from the bind; the cause it ended on, once it has; what ends the
-        #: host (`headless.end` on the host's pidfd, which the adapter's `serve` sets).
+        #: host (`headless.end` on the host's handle, which the adapter's `serve` sets).
         self.exit_watch: ExitWatch | None = None
         self.ended_cause: str | None = None
         #: A cause asked for before the bind built the watch (`exit-session` while the
@@ -632,21 +634,30 @@ def end_line(cause: str, waiting: int | None, why: str = "") -> str:
     return f"headless session ended: {cause}{f' ({why})' if why else ''}{rows}"
 
 
-def end(handle: int, cause: str, *, waiting: int | None = None, why: str = "",
+def end(handle, cause: str, *, waiting: int | None = None, why: str = "",
         say: Callable[[str], None] | None = None) -> bool:
-    """End a headless session: log its cause (`end_line`) and send SIGTERM to the host
-    through `handle`, a pidfd on it. True when the signal went; False when the host had
-    ended already."""
+    """End a headless session: log its cause (`end_line`) and end the host through
+    `handle`, a `moxi.proc.Handle` on it (SIGTERM, then SIGKILL after `HOST_END_GRACE_S`
+    on POSIX; on Windows the host is terminated). The ending runs on a thread of its
+    own, so the caller (the exit watch, or the claim socket answering `end`) doesn't
+    wait through the grace. True when the host was running; False when it had ended
+    already."""
     (say or log.info)(end_line(cause, waiting, why))
-    try:
-        pidfd_send_signal(handle, signal.SIGTERM)
-    except ProcessLookupError:
+    if handle.ended():
         return False
+
+    def finish() -> None:
+        try:
+            handle.end(HOST_END_GRACE_S)
+        except (OSError, ValueError) as exc:
+            log.warning("the headless host could not be ended: %s", exc)
+
+    threading.Thread(target=finish, name="comms-headless-end", daemon=True).start()
     return True
 
 
 __all__ = ["AFTER", "BRIEF_FAILED", "BRIEF_REF", "CACHE_READ_EVERY_S", "CACHE_UNREADABLE",
            "CAUSES", "COLD", "COLD_GAP", "DEFAULT_EXIT", "DONE", "DONE_READ_AFTER_S",
            "EXIT_SESSION", "ExitRule", "ExitWatch", "HEADLESS", "HEADLESS_READY_WAIT_S",
-           "HOST_ENDED", "HeadlessEnding", "IDLE", "SHELLS_WAIT_S", "TICK_S",
+           "HOST_ENDED", "HOST_END_GRACE_S", "HeadlessEnding", "IDLE", "SHELLS_WAIT_S", "TICK_S",
            "WAITS_FOR_SHELLS", "end", "end_line", "launch_plan", "parse_exit"]

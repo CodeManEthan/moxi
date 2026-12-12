@@ -1208,7 +1208,15 @@ def test_the_startup_list_holds_every_screen_with_its_setting():
 def test_slots_exit_dialog_is_never_on_the_startup_list():
     names = [name for _, name in startup.SCREENS["claude"]]
     assert "CLAUDE_EXIT_DIALOG" not in names
-    assert set(startup.HINTS) == set(names)
+    all_names = {name for entries in startup.SCREENS.values() for _, name in entries}
+    assert set(startup.HINTS) == all_names | {"AGY_FILE_ACCESS"}
+
+
+def test_an_older_slots_skips_only_an_undeclared_screen_with_no_setting():
+    older = SimpleNamespace()
+    assert startup.listed("antigravity", older) == []
+    with pytest.raises(AttributeError):
+        startup.listed("claude", older, settings_of())
 
 
 def test_the_screens_are_read_from_slots_api_module_only():
@@ -1379,7 +1387,7 @@ def test_a_slot_one_process_started_in_reads_taken_in_another(rig, tmp_path):
 #: Every name the launcher reads from slots' API module.
 USED = ("supported", "list_slots", "show", "create", "start", "read_screen", "answer_screen",
         "SlotsError", "Refused", "TryAgain", "TmuxError", "RegistryError", "UsageError",
-        "CLAUDE_TRUST_DIR", "CLAUDE_DEV_CHANNELS", "CLAUDE_BYPASS_WARNING",
+        "AGY_FILE_ACCESS", "AGY_TRUST_DIR", "CLAUDE_TRUST_DIR", "CLAUDE_DEV_CHANNELS", "CLAUDE_BYPASS_WARNING",
         "CLAUDE_THEME_PICKER", "CLAUDE_WELCOME", "CLAUDE_CHROME_DIALOG")
 #: The shapes the launcher reads, as the fake gives them.
 SHAPES = ("Support", "Hold", "RunEnd", "Last", "Slot", "Listing", "Placed", "Screen", "Seen",
@@ -1421,6 +1429,8 @@ def test_the_launcher_reads_only_names_slots_api_has(real_slots):
         ("CLAUDE_THEME_PICKER", real_slots.CLAUDE_THEME_PICKER),
         ("CLAUDE_WELCOME", real_slots.CLAUDE_WELCOME),
         ("CLAUDE_CHROME_DIALOG", real_slots.CLAUDE_CHROME_DIALOG)]
+    assert startup.listed("antigravity", real_slots) == [
+        startup.Listed("AGY_TRUST_DIR", real_slots.AGY_TRUST_DIR, None, answer=False)]
 
 
 def test_the_fakes_shapes_are_slots_own(real_slots):
@@ -1458,6 +1468,7 @@ def test_the_fakes_screens_are_slots_own(real_slots):
         assert mine.name == theirs.name == name
         assert (mine.phrases, mine.option, mine.move, mine.then, mine.marker) == (
             theirs.phrases, theirs.option, theirs.move, theirs.then, theirs.marker)
+        assert (mine.ruled, mine.answerable) == (theirs.ruled, theirs.answerable)
         assert (mine.items is None) == (theirs.items is None)
         if mine.items is not None:
             assert (mine.items.after, mine.items.kinds) == (theirs.items.after,

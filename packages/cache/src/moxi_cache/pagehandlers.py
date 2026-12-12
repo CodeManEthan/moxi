@@ -59,7 +59,7 @@ READING_KEYS = tuple(READING.items)
 #: The most keys one call of sessions' `session_facts` takes.
 FACTS_MAX = 200
 #: The harnesses sessions names and opens; a record of any other is not asked about.
-SESSION_HARNESSES = ("claude", "codex", "opencode")
+SESSION_HARNESSES = ("claude", "codex", "opencode", "pi")
 
 log = logging.getLogger("moxi.cache.page")
 
@@ -124,7 +124,7 @@ def gather() -> dict[str, Any]:
     from moxi.harnesses import display_name
 
     today = _today()
-    names = ("claude", "codex", "opencode")
+    names = ("claude", "codex", "opencode", "pi")
     harness_names = {name: display_name(name) for name in names}
     try:
         rows = [_row(record) for record in api.clock_records()]

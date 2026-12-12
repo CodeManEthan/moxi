@@ -51,6 +51,10 @@ if not modules.load("comms").ok or not (COMMS_TESTS / "conftest.py").is_file():
     pytest.skip("comms and its tests aren't beside this package; the joins run in the "
                 "workspace", allow_module_level=True)
 
+#: Every value a tool answers here, with the facilitate reminder added, is checked against
+#: the schema the door lists for it.
+pytestmark = pytest.mark.usefixtures("reminded_values")
+
 
 def _comms_rig():
     """comms' test kit, its `conftest.py`, as a module of its own name."""

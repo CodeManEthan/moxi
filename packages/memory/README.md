@@ -1,7 +1,7 @@
 # moxi-memory
 
 Moxi's memory module lets an agent search its past sessions. It keeps a keyword index of
-the transcripts Claude Code, Codex and OpenCode write, read where each harness keeps them,
+the transcripts Claude Code, Codex, OpenCode and Pi write, read where each harness keeps them,
 and tells every session at its start that the search is there.
 
 1. **It indexes what was written in each session.** The messages a person or an agent
@@ -80,7 +80,7 @@ line. A search for one word is a single search.
   (`time.zone`). A weekday with no date, such as `Wed 23:58`, is refused: give the date.
   A bare number of four digits or fewer, such as `2026`, is refused rather than read as a
   moment in 1970; give `2026-01-01` for a year.
-- `--harness H`: only `claude`, `codex` or `opencode` sessions.
+- `--harness H`: only `claude`, `codex`, `opencode` or `pi` sessions.
 - `--results`: search the ends of tool results too.
 - `--subagents`: search subagent sessions too, which are indexed only while
   `index.include_subagents` is on.
@@ -99,7 +99,8 @@ is one command that opens the first hit's session around its time:
 moxi sessions read <session> --around 2026-11-06T14:03:22Z
 ```
 
-For a Codex or OpenCode hit it adds `--harness codex` or `--harness opencode`. `moxi
+For a Codex, OpenCode or Pi hit it adds `--harness codex`, `--harness opencode` or
+`--harness pi`. `moxi
 sessions read` is the sessions module's command; memory has no command of its own that
 shows a session.
 
@@ -313,7 +314,9 @@ Export and import run where memory runs, Linux and macOS.
 From the next session on, a Claude Code session, a Codex session started through turns'
 Codex host and an OpenCode session under turns' host (experimental in turns) gets these
 through turns. A Codex session started by hand, outside turns, gets none of them, but its
-transcript is still indexed by the catch-up walk.
+transcript is still indexed by the catch-up walk. A Pi session gets none of them either:
+no install places turns' Pi extension yet and Moxi launches no Pi session, so Pi sessions
+are indexed by the catch-up walk alone.
 
 At each start, resume, `/clear` and compaction, one line:
 
@@ -359,6 +362,8 @@ A launch through turns also lets the two commands the start line names run witho
 approval prompt: Claude Code gets `Bash(moxi memory search:*)` and `Bash(moxi sessions
 read:*)`, OpenCode the matching `bash` rules. The second also lets `moxi sessions read
 --all` run. Codex has no rule of this kind for one launch, so turns adds nothing there.
+Pi has no permission system: it runs every enabled tool and asks nothing, so it needs no
+rule, and memory names none for it.
 
 ## When transcripts are read
 
@@ -459,7 +464,10 @@ user messages in Codex and OpenCode are in tier 1, and a program's text submitte
 user turn there can't be told apart from a person's.
 
 Subagents are Claude Code's subagent files, the threads a Codex thread spawned, and
-OpenCode's child sessions. A subagent that ran as an earlier memory's recall fork is
+OpenCode's child sessions. Pi has none: each Pi session is a main session. A Pi fork's
+file starts with a copy of its parent's entries; memory leaves that copy out, so a fork's
+rows are its own turns and the copied part is found once, under the parent (and not at
+all when the parent's file is gone or in a folder memory doesn't read). A subagent that ran as an earlier memory's recall fork is
 never indexed, even with `index.include_subagents` on: it holds a copy of its parent's
 conversation. memory knows it by the fork id in the old recall log, and takes out any
 rows of it read before that id was written.
@@ -600,6 +608,8 @@ longer open it.
   thread's rollout moves under `archived_sessions/`, which sessions doesn't read, so the
   next rebuild drops it.
 - **OpenCode**: sessions reads no retention setting for it.
+- **Pi**: sessions gives no retention entry for it, so setup and the doctor print no line
+  for Pi.
 
 Setup prints these lines for each harness, and the doctor's `retention` row repeats them.
 
@@ -748,7 +758,7 @@ effect at the next read.
 
 | key | default | what |
 |---|---|---|
-| `harnesses` | `["claude", "codex", "opencode"]` | the harnesses whose transcripts are indexed |
+| `harnesses` | `["claude", "codex", "opencode", "pi"]` | the harnesses whose transcripts are indexed |
 | `index.include_subagents` | `false` | index subagent sessions too, searched only with `--subagents` |
 | `index.tail_chars` | `1000` | how many characters from the end of each tool result tier 2 keeps; at least 1 |
 | `redact.sets` | `["credentials", "broad"]` | the secrets sets every stored text is redacted with; at least one |
@@ -903,7 +913,7 @@ or one of its chat sets can't run (python-stdnum removed, say), the tool refuses
 1 to 500 characters, cut into at most 64 tokens as `moxi memory search` cuts them),
 `project` (a project label), `since` (what `--since` reads: an age such as `7d` or
 `12h`, a time as the tool's text shows one, a day, or an ISO 8601 time),
-`harness` (`claude`, `codex` or `opencode`), `results`, `subagents`, `scratch` and
+`harness` (`claude`, `codex`, `opencode` or `pi`), `results`, `subagents`, `scratch` and
 `forks` (each off by default, as the flags of `moxi memory search`), and `limit` (1 to 20, default 8).
 Each hit gives `session` (the main session's id, which `read_session` opens), `agent`
 (the subagent's id, or null), `harness`, `at` as ISO 8601 with the shown zone's offset,

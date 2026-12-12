@@ -262,9 +262,12 @@ def _count(n: int, word: str) -> str:
 def _with_withheld(parts: list[str], withheld: list[str], entries: list[dict],
                    *, has_sections: bool = False) -> str:
     """`parts` joined, then each withheld tool with the provider that declares it, the
-    connector itself for `startup` while a provider gives a section."""
+    connector itself for `facilitate`, and for `startup` while a provider gives a
+    section."""
     if withheld:
-        owners: dict[str, str] = {"startup": "the connector"} if has_sections else {}
+        owners: dict[str, str] = {"facilitate": "the connector"}
+        if has_sections:
+            owners["startup"] = "the connector"
         for entry in entries:
             for tool in entry.get("tools") or ():
                 owners.setdefault(str(tool), str(entry.get("module")))

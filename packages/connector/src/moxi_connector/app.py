@@ -22,7 +22,9 @@ work: a client that sends `server/discover` first and one that sends `initialize
 both reach the tools. `tools/list` answers every tool of every started provider
 (`moxi_connector.providers.Registry.tools`); `prompts/list` and `resources/list` answer
 empty lists. Every tool answer, a refusal included, is scrubbed of control and format
-characters before it goes out (`moxi_connector.scrub`). A request body is at most
+characters before it goes out (`moxi_connector.scrub`). While the facilitate switch of
+a call's grant is on, its answer carries `moxi_connector.facilitate.REMINDER`
+(`Tools.call_tool`); while `tools.withheld` names `facilitate`, no answer does. A request body is at most
 `MAX_BODY` bytes. The SDK's DNS-rebinding check is
 set from O too: O's host as the one allowed host and O as the one allowed `Origin`.
 
@@ -48,8 +50,9 @@ set from O too: O's host as the one allowed host and O as the one allowed `Origi
 - writes one row of the request to the call log (`moxi_connector.calllog`): time, id,
   method, route class, JSON-RPC method, tool and provider, status, milliseconds, grant
   and client, the first 64 characters of the user agent, the `X-Forwarded-For` value as an
-  untrusted hint, `dropped` when the caller hung up, and the fields the tool added
-  through `ctx.log`.
+  untrusted hint, `dropped` when the caller hung up, `facilitate` (`on` or `off`) for a
+  call of the switch that was saved, `reminded` when the answer carried the facilitate
+  reminder, and the fields the tool added through `ctx.log`.
 
 The tool learns its call through a context variable set just before the SDK's app runs.
 """
@@ -74,7 +77,8 @@ from mcp.server.streamable_http_manager import (StreamableHTTPASGIApp,
                                                 StreamableHTTPSessionManager)
 from mcp.server.transport_security import TransportSecuritySettings
 
-from . import calllog
+from . import calllog, facilitate, grants
+from .oauth import OAuth
 from .origin import ASM_PATH, MCP_PATH, PRM_PATH, Origin
 from .probe import HEADER as PROBE_HEADER
 from .probe import Probes
@@ -122,6 +126,21 @@ class Host:
     name: str = "connector"
     version: str = ""
 
+    def __post_init__(self) -> None:
+        # The switch of facilitate mode drops the ids of grants no longer live, read from
+        # the sign-in this host holds when the switch is called.
+        self.registry.facilitate.live = self.live_grants
+
+    def live_grants(self) -> frozenset[str] | None:
+        """The ids of the live grants of the sign-in's grants store, or None while the
+        sign-in keeps none (`OAuth` keeps one)."""
+        if not isinstance(self.signin, OAuth):
+            return None
+        store = self.signin.store
+        now = store.clock()
+        return frozenset(gid for gid, grant in store.view()["grants"].items()
+                         if grants.is_live(grant, now, store.days))
+
 
 @dataclass(eq=False)
 class Call:
@@ -150,6 +169,17 @@ class Call:
     dropped: bool = False
     #: The tasks running this request's tool calls, cancelled when the caller hangs up.
     tasks: set[asyncio.Task] = field(default_factory=set, repr=False)
+    #: Set when the stop drain cuts this call, or when it arrived during the drain.
+    cut: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
+    cut_wait_s: float = 0.0
+    restarting: bool = False
+    arrived_during_drain: bool = False
+    read_only: bool = False
+    tool_started: bool = False
+    tracked: list[bool] = field(default_factory=lambda: [False], repr=False)
+    did_lines: dict[object, str] = field(default_factory=dict, repr=False)
+    did_keyless: list[int] = field(default_factory=lambda: [0], repr=False)
+    done: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
     body: bytearray = field(default_factory=bytearray, repr=False)
 
     def ctx(self) -> Ctx:
@@ -157,6 +187,8 @@ class Call:
         return Ctx(grant_id=grant.id if grant else None,
                    grant_label=grant.label if grant else None,
                    request_id=self.request_id, _after=self.after, _fields=self.fields,
+                   _tracked=self.tracked, _did=self.did_lines,
+                   _did_keyless=self.did_keyless,
                    grant_identity=grant.identity if grant else None,
                    _bound=bool(grant and grant.bound))
 
@@ -213,7 +245,9 @@ def _annotations(given: Mapping[str, Any] | None) -> types.ToolAnnotations | Non
 
 
 def _listed_schema(output_schema: Mapping[str, Any]) -> dict[str, Any]:
-    """A success `output_schema` widened to admit the connector's refusal value."""
+    """A success `output_schema` widened to admit the connector's refusal value, and any
+    object that holds the facilitate reminder as a string `facilitate`, so a value valid
+    without that key stays valid with it."""
     return {
         "type": "object",
         "anyOf": [
@@ -225,6 +259,11 @@ def _listed_schema(output_schema: Mapping[str, Any]) -> dict[str, Any]:
                     "message": {"type": "string"},
                 },
                 "required": ["refusal", "message"],
+            },
+            {
+                "type": "object",
+                "properties": {facilitate.TOOL_NAME: {"type": "string"}},
+                "required": [facilitate.TOOL_NAME],
             },
         ],
     }
@@ -238,22 +277,58 @@ def _listed(tool: Tool) -> types.Tool:
                       annotations=_annotations(tool.annotations))
 
 
-def to_mcp(result: Result) -> types.CallToolResult:
+def to_mcp(result: Result, *, reminder: str | None = None) -> types.CallToolResult:
     """A provider's `Result` as the SDK's answer, its text and every string of its
-    structured value scrubbed (`moxi_connector.scrub`)."""
+    structured value scrubbed (`moxi_connector.scrub`). A `reminder` follows the text after
+    one blank line, and is the structured value's top-level `facilitate`, replacing a
+    provider's own value of that key."""
     structured = dict(result.structured) if result.structured is not None else None
     if result.is_error:
         structured = {**(structured or {}), "refusal": result.refusal or "tool-error",
                       "message": result.text}
-    text = scrub_text(result.text)
+    text = result.text
+    if reminder is not None:
+        text = f"{text}\n\n{reminder}"
+        if structured is not None:
+            structured[facilitate.TOOL_NAME] = reminder
+    text = scrub_text(text)
     if structured is not None:
         structured = scrub_value(structured)
     return types.CallToolResult(content=[types.TextContent(type="text", text=text)],
                                 structured_content=structured, is_error=result.is_error)
 
 
+def _refused(text: str, refusal: str | None = None) -> Result:
+    return Result(text, None, is_error=True, refusal=refusal)
+
+
 def _error(text: str, refusal: str | None = None) -> types.CallToolResult:
-    return to_mcp(Result(text, None, is_error=True, refusal=refusal))
+    return to_mcp(_refused(text, refusal))
+
+
+def _restarting(call: Call) -> Result:
+    """The restart refusal for `call`, from what its provider recorded."""
+    if call.arrived_during_drain:
+        text = ("Moxi's connector is restarting. Nothing was done; call again in a few "
+                "seconds.")
+    elif call.did_lines:
+        lines = "\n".join(f"- {line}" for line in call.did_lines.values())
+        text = f"Moxi's connector restarted during this call. It had already:\n{lines}"
+    elif call.tracked[0] or call.read_only or not call.tool_started:
+        text = ("Moxi's connector restarted during this call. Nothing was done; call "
+                "again.")
+    else:
+        text = ("Moxi's connector restarted during this call, and the tool may have done "
+                "part of its work: check before you call it again.")
+    return _refused(text, "restarting")
+
+
+#: What a tool call the host cancelled answers, carrying no reminder: nobody reads it.
+_HUNG_UP = _refused(HUNG_UP, "hung-up")
+
+
+class _Restarted(Exception):
+    """The stop drain cut this call after its grace period."""
 
 
 class Tools:
@@ -288,50 +363,75 @@ class Tools:
         return types.ListResourcesResult(resources=[])
 
     async def call_tool(self, ctx, params) -> types.CallToolResult:
-        name = params.name
+        """The answer to one tool call. Once the tool has answered, a call under a grant
+        whose facilitate switch is on gets the reminder (`to_mcp`) while `facilitate` is
+        served; a withheld `facilitate` reads as off, whatever the switch file holds. A
+        call refused for want of its context, or cut off by its caller's hang-up, gets
+        nothing."""
         call = CALL.get(None)
-        entry = self.table.get(name)
         if call is None:
-            # The context variable reaches every call in stateless JSON mode. A call
-            # without one would run with no grant, and its callbacks would never settle,
-            # so it is refused: an SDK change that loses the context fails loudly here.
-            log.error("a tool call of %s arrived without its request's context; refused",
-                      clean(name))
-            await write(self.host.calllog, {
-                "at": calllog.now(), "kind": "tool-error", "request": None,
-                "tool": clean(name), "provider": entry[0] if entry else None,
-                "error": "no-context", "grant": None}, durable=True, collapse=None)
-            return _error(NO_CONTEXT, "no-context")
+            return await self._no_context(params.name)
+        result = await self._answer(call, params)
+        if result is _HUNG_UP:
+            return to_mcp(result)
+        registry = self.host.registry
+        reminded = (call.grant is not None and registry.serves_facilitate()
+                    and registry.facilitate.switches.is_on(call.grant.id))
+        if reminded:
+            call.fields["reminded"] = True
+        return to_mcp(result, reminder=facilitate.REMINDER if reminded else None)
+
+    async def _no_context(self, name: str) -> types.CallToolResult:
+        entry = self.table.get(name)
+        # The context variable reaches every call in stateless JSON mode. A call
+        # without one would run with no grant, and its callbacks would never settle,
+        # so it is refused: an SDK change that loses the context fails loudly here.
+        log.error("a tool call of %s arrived without its request's context; refused",
+                  clean(name))
+        await write(self.host.calllog, {
+            "at": calllog.now(), "kind": "tool-error", "request": None,
+            "tool": clean(name), "provider": entry[0] if entry else None,
+            "error": "no-context", "grant": None}, durable=True, collapse=None)
+        return _error(NO_CONTEXT, "no-context")
+
+    async def _answer(self, call: Call, params) -> Result:
+        name = params.name
+        entry = self.table.get(name)
         call.tool = name
         if entry is None:
-            return _error(f"There is no tool named {clean(name)}.", "unknown-tool")
+            return _refused(f"There is no tool named {clean(name)}.", "unknown-tool")
         grant = call.grant
         if grant is not None and grant.bound and name not in self.served(grant):
             call.provider = entry[0]
-            return _error(_unsupported(grant, clean(name) or ""), "identity-unsupported")
+            return _refused(_unsupported(grant, clean(name) or ""), "identity-unsupported")
         module, tool = entry
         call.provider = module
+        call.read_only = bool((tool.annotations or {}).get("readOnlyHint", False))
+        if call.restarting:
+            return _restarting(call)
         args = dict(params.arguments or {})
         try:
             jsonschema.validate(args, dict(tool.input_schema))
         except jsonschema.ValidationError as exc:
             if module == "connector" and name == "startup":
-                return _error("The arguments don't fit the startup tool.",
-                              "invalid-arguments")
-            return _error(f"The arguments don't fit the tool: {clean(exc.message, 200)}",
-                          "invalid-arguments")
+                return _refused("The arguments don't fit the startup tool.",
+                                "invalid-arguments")
+            return _refused(f"The arguments don't fit the tool: {clean(exc.message, 200)}",
+                            "invalid-arguments")
         except jsonschema.SchemaError:
             log.error("the tool %s of %s declares a schema that doesn't read", name, module)
             return await self._failed(call, module, name, "its input schema doesn't read")
         try:
-            result = await _run(call, tool.call(args, call.ctx()))
+            result = await _run(call, tool.call, args, call.ctx())
             if not isinstance(result, Result):
                 raise TypeError(f"the tool answered {type(result).__name__}, not a Result")
+        except _Restarted:
+            result = _restarting(call)
         except asyncio.CancelledError:
             if not call.dropped or _cancelling():
                 raise
             # The host cancelled the tool because its caller hung up; nobody reads this.
-            return _error(HUNG_UP, "hung-up")
+            return _HUNG_UP
         except Exception as exc:  # noqa: BLE001 - a provider's fault stays its own
             log.exception("the tool %s of %s failed (request %s)", name, module,
                           call.request_id)
@@ -340,15 +440,17 @@ class Tools:
             # An error answer is never the tool's work done: what it registered runs
             # with False, whatever becomes of the answer's bytes.
             await _settle(call, written=False)
-        return to_mcp(result)
+        elif module == facilitate.OWNER and name == facilitate.TOOL_NAME:
+            call.fields[facilitate.TOOL_NAME] = "on" if args["on"] else "off"
+        return result
 
-    async def _failed(self, call: Call, module: str, name: str, why: str):
+    async def _failed(self, call: Call, module: str, name: str, why: str) -> Result:
         await _settle(call, written=False)
         await write(self.host.calllog, {
             "at": calllog.now(), "kind": "tool-error", "request": call.request_id,
             "tool": name, "provider": module, "error": why,
             "grant": call.grant.id if call.grant else None}, durable=True, collapse=None)
-        return _error(TOOL_FAILED, "tool-error")
+        return _refused(TOOL_FAILED, "tool-error")
 
 
 def _unsupported(grant: Grant, name: str) -> str:
@@ -361,15 +463,46 @@ def _unsupported(grant: Grant, name: str) -> str:
             f"serving {name} was built before them; upgrade it.")
 
 
-async def _run(call: Call, work) -> Any:
+async def _run(call: Call, fn, args: dict[str, Any], ctx: Ctx) -> Any:
     """Await one tool call in a task of its own, kept on the request's `Call`, so a
     hang-up cancels the tool wherever the SDK runs its handler."""
-    task = asyncio.ensure_future(work)
+    async def invoke() -> Any:
+        if call.restarting:
+            raise _Restarted
+        call.tool_started = True
+        return await fn(args, ctx)
+
+    task = asyncio.create_task(invoke())
+    cut = asyncio.ensure_future(call.cut.wait())
     call.tasks.add(task)
     try:
-        return await task
+        done, _ = await asyncio.wait({task, cut}, return_when=asyncio.FIRST_COMPLETED)
+        if task in done and not call.restarting:
+            return task.result()
+        if not call.restarting:
+            return task.result()
+        task.cancel()
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=call.cut_wait_s)
+        except (TimeoutError, asyncio.CancelledError):
+            pass
+        except Exception:  # noqa: BLE001 - the cut answer supersedes the tool's failure
+            pass
+        if not task.done():
+            task.add_done_callback(_take_task_result)
+        raise _Restarted
+    except asyncio.CancelledError:
+        task.cancel()
+        raise
     finally:
+        cut.cancel()
         call.tasks.discard(task)
+
+
+def _take_task_result(task: asyncio.Task) -> None:
+    """Take a cut tool's eventual result or exception after its answer has gone."""
+    with contextlib.suppress(asyncio.CancelledError, Exception):
+        task.result()
 
 
 def _cancelling() -> bool:
@@ -575,6 +708,8 @@ class Front:
         self.app = app
         self.host = host
         self._retiring: set[asyncio.Task] = set()
+        self._calls: set[Call] = set()
+        self._draining = False
 
     @property
     def origin(self) -> Origin | None:
@@ -604,6 +739,20 @@ class Front:
                 await task
         await self.app.stop()
 
+    async def drain(self, wait_s: float, cut_wait_s: float) -> None:
+        """Let calls in flight finish, then cut and answer the ones still running."""
+        self._draining = True
+        calls = {call for call in self._calls if call.route == "mcp"}
+        await _wait_calls(calls, wait_s)
+        running = {call for call in calls if not call.done.is_set()}
+        for call in running:
+            call.cut_wait_s = cut_wait_s
+            call.restarting = True
+            call.cut.set()
+            for task in list(call.tasks):
+                task.cancel()
+        await _wait_calls(running, cut_wait_s)
+
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] == "lifespan":
             await _lifespan(receive, send)
@@ -615,6 +764,10 @@ class Front:
                     time.monotonic(),
                     user_agent=clean(header(scope, b"user-agent")),
                     forwarded_for=clean(header(scope, b"x-forwarded-for")))
+        if self._draining and call.route == "mcp":
+            call.restarting = True
+            call.arrived_during_drain = True
+        self._calls.add(call)
         # Before the Host gate: the check asks whether its request reached this process
         # at all. Only a nonce the check registered counts.
         self.host.probes.saw(header(scope, PROBE_HEADER))
@@ -691,6 +844,8 @@ class Front:
                 call.rpc = _rpc_method(call.body)
             call.body = bytearray()
             await self._log(call)
+            call.done.set()
+            self._calls.discard(call)
 
     async def _log(self, call: Call) -> None:
         status = call.status or 0
@@ -700,6 +855,21 @@ class Front:
         collapse = None if call.grant is not None else f"{call.route}-{status}"
         durable = call.tool is not None and call.grant is not None
         await write(self.host.calllog, call.row(), durable=durable, collapse=collapse)
+
+
+async def _wait_calls(calls: set[Call], wait_s: float) -> None:
+    """Wait at most `wait_s` for every call in `calls` to leave the front."""
+    pending = [asyncio.create_task(call.done.wait()) for call in calls
+               if not call.done.is_set()]
+    if not pending:
+        return
+    try:
+        await asyncio.wait_for(asyncio.gather(*pending), timeout=wait_s)
+    except TimeoutError:
+        pass
+    finally:
+        for task in pending:
+            task.cancel()
 
 
 async def _settle(call: Call, *, written: bool) -> None:

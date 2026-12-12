@@ -381,7 +381,7 @@ def test_every_tool_only_reads():
 
 def test_the_provider_acts_as_no_identity_only_where_the_host_reads_it(monkeypatch):
     """Its tools and section are the same whatever the grant, so it says `identity="none"`
-    to a host offering interface 6, and says nothing to an older one."""
+    to a host offering interface 8, and says nothing to an older one."""
     import importlib
     from types import SimpleNamespace
 
@@ -396,5 +396,5 @@ def test_the_provider_acts_as_no_identity_only_where_the_host_reads_it(monkeypat
     assert provider().identity == "none"
     real = moxi_modules.load
     monkeypatch.setattr(moxi_modules, "load", lambda name, interface=None: (
-        SimpleNamespace(ok=False) if interface == 6 else real(name, interface=interface)))
+        SimpleNamespace(ok=False) if interface == 8 else real(name, interface=interface)))
     assert provider().identity is None

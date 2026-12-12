@@ -39,7 +39,7 @@ from . import tools as tools_mod
 from .host import INTERFACE, MODULE
 #: The host's interface that reads what a provider does with a grant's identity: this
 #: provider acts as no identity, so its tools answer the same whatever the grant.
-IDENTITY_INTERFACE = 6
+IDENTITY_INTERFACE = 8
 
 #: Each schema-bearing tool's text render.
 RENDERS = {"list_notes": tools_mod.render_list_notes,

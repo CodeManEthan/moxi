@@ -324,7 +324,7 @@ def test_an_archive_lane_that_lists_empty_or_goes_offline_keeps_its_rows(reading
     write_config(f'[[claude.archive_roots]]\npath = {toml_string(archive)}\nid = "old"\n')
     result = run(readings)
     [row] = files("archive:old")
-    assert row["rank"] == 6 and row["held"] is None and result.read == 1
+    assert row["rank"] == 7 and row["held"] is None and result.read == 1
 
     shutil.move(archive / "projects", tmp_path / "away")
     (archive / "projects").mkdir()
@@ -468,8 +468,8 @@ def test_archive_ranks_follow_the_config_and_a_reorder_moves_the_claim(readings,
                  f'[[claude.archive_roots]]\npath = {toml_string(one)}\nid = "one"\n')
     result = run(readings)
     assert result.read == 0 and result.reused == 2
-    assert {row["lane"]: row["rank"] for row in files()} == {"archive:two": 6,
-                                                              "archive:one": 7}
+    assert {row["lane"]: row["rank"] for row in files()} == {"archive:two": 7,
+                                                              "archive:one": 8}
     assert {r["lane"] for r in requests() if r["won"]} == {"archive:two"}
 
 
@@ -481,6 +481,18 @@ def test_an_archive_lane_whose_id_left_the_config_is_dropped(readings, tmp_path)
     write_config("")
     result = run(readings)
     assert result.dropped_lanes == ["archive:old"] and files() == []
+
+
+def test_an_archive_id_pointed_at_a_new_path_drops_the_old_paths_rows(readings, tmp_path):
+    old, new = tmp_path / "old-machine", tmp_path / "new-machine"
+    transcript(old / "projects", SESSION_A).write()
+    transcript(new / "projects", SESSION_B).write()
+    write_config(f'[[claude.archive_roots]]\npath = {toml_string(old)}\nid = "old"\n')
+    run(readings)
+    write_config(f'[[claude.archive_roots]]\npath = {toml_string(new)}\nid = "old"\n')
+    result = run(readings)
+    assert [row["session_id"] for row in files("archive:old")] == [SESSION_B]
+    assert result.deleted == 1 and result.lanes["archive:old"]["other_root"] == 0
 
 
 # --- the codex lane ---------------------------------------------------------------------
@@ -870,7 +882,7 @@ def test_a_harness_this_machine_does_not_have_is_absent_not_offline(readings, tm
     result = run(readings)
     assert {lane: state["state"] for lane, state in result.lanes.items()} == {
         "claude": "absent", "codex": "absent", "opencode": "absent",
-        "muse": "absent", "grok": "absent", "antigravity": "absent",
+        "muse": "absent", "grok": "absent", "antigravity": "absent", "pi": "absent",
         "archive:usb": "offline"}
 
 
@@ -930,7 +942,7 @@ def test_status_shows_each_lane_its_holds_duplicates_and_imports(readings, roots
     found = api.report("status", fresh=False)
     lanes = {row["lane"]: row for row in found.rows}
     assert [row["lane"] for row in found.rows] == [
-        "claude", "codex", "opencode", "muse", "grok", "antigravity",
+        "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi",
         "archive:one", "archive:two"]
     assert (lanes["codex"]["files"], lanes["codex"]["excluded"],
             lanes["codex"]["requests"]) == (2, 1, 1)
@@ -1022,7 +1034,7 @@ def test_archive_roots_are_read_in_config_order(tmp_path):
     assert roots[0].path == os.path.normpath(os.path.expanduser("~/old"))
     assert roots[1].path == os.path.normpath("/mnt/usb")
     assert [lane.id for lane in index.configured_lanes()] == [
-        "claude", "codex", "opencode", "muse", "grok", "antigravity",
+        "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi",
         "archive:b", "archive:a"]
 
 
@@ -1452,3 +1464,228 @@ def test_a_version_2_index_migrates_and_reads_each_claude_file_once_more(reading
     reads.clear()
     assert run(readings).read == 0
     assert [(harness, cursor is None) for harness, cursor in reads] == [("opencode", False)]
+
+
+# --- rows read from another root ------------------------------------------------------
+
+def other_claude_root(tmp_path, monkeypatch, name="backup"):
+    """Point the implicit claude lane at another config dir, and return its projects
+    root."""
+    config_dir = tmp_path / name
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
+    return config_dir / "projects"
+
+
+def without_won(found):
+    """Request rows without `won`, which the claim moves when another copy of a key
+    comes."""
+    return [{name: value for name, value in row.items() if name != "won"} for row in found]
+
+
+def keep_columns(row):
+    return {name: row[name] for name in ("id", "path", "cursor", "held", "size",
+                                         "source_root", "first_ts", "last_ts")}
+
+
+def test_a_pass_from_another_claude_root_keeps_the_rows_of_the_first(readings, roots,
+                                                                     tmp_path, monkeypatch):
+    transcript(roots["claude"], SESSION_A).write()
+    run(readings)
+    before = [keep_columns(row) for row in files("claude")]
+    first_requests = without_won(row for row in requests()
+                                 if row["path"] == before[0]["path"])
+
+    other = other_claude_root(tmp_path, monkeypatch)
+    transcript(other, SESSION_B).write()
+    result = run(readings)
+
+    assert result.deleted == 0 and result.held == 0 and result.read == 1
+    kept = [keep_columns(row) for row in files("claude")
+            if row["path"] == before[0]["path"]]
+    assert kept == before
+    assert without_won(row for row in requests()
+                       if row["path"] == before[0]["path"]) == first_requests
+    added = [row for row in files("claude") if row["path"] != before[0]["path"]]
+    assert [row["session_id"] for row in added] == [SESSION_B]
+    assert added[0]["source_root"] == stored(other)
+
+
+def test_a_row_with_null_source_root_under_another_root_is_not_deleted(readings, roots,
+                                                                       tmp_path,
+                                                                       monkeypatch):
+    transcript(roots["claude"], SESSION_A).write()
+    run(readings)
+    conn = store.connect()
+    try:
+        conn.execute("UPDATE files SET source_root = NULL")
+    finally:
+        conn.close()
+
+    other = other_claude_root(tmp_path, monkeypatch)
+    transcript(other, SESSION_B).write()
+    result = run(readings)
+
+    assert result.deleted == 0
+    by_session = {row["session_id"]: row for row in files("claude")}
+    assert set(by_session) == {SESSION_A, SESSION_B}
+    assert by_session[SESSION_A]["source_root"] is None
+    assert by_session[SESSION_A]["held"] is None
+    assert len(requests(by_session[SESSION_A]["path"])) == 2
+
+
+def test_a_gone_file_under_the_listed_root_is_still_deleted(readings, roots, tmp_path,
+                                                            monkeypatch):
+    other = other_claude_root(tmp_path, monkeypatch)
+    transcript(other, SESSION_B).write()
+    run(readings)
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+    transcript(roots["claude"], SESSION_A).write()
+    gone = transcript(roots["claude"], "0190b000-0000-7000-8000-0000000000c3")
+    gone.write()
+    run(readings)
+    [gone_row] = [row for row in files("claude")
+                  if row["session_id"] == "0190b000-0000-7000-8000-0000000000c3"]
+    os.remove(gone_row["path"])
+
+    result = run(readings)
+
+    assert result.deleted == 1
+    assert {row["session_id"] for row in files("claude")} == {SESSION_A, SESSION_B}
+    assert result.lanes["claude"]["other_root"] == 1
+
+
+def test_foreign_rows_are_counted_as_other_root_in_the_lane_state(readings, roots,
+                                                                  tmp_path, monkeypatch,
+                                                                  capsys):
+    from moxi_usage import reports
+
+    transcript(roots["claude"], SESSION_A).write()
+    run(readings)
+    assert run(readings).lanes["claude"]["other_root"] == 0
+
+    other = other_claude_root(tmp_path, monkeypatch)
+    transcript(other, SESSION_B).write()
+    result = run(readings)
+
+    assert result.lanes["claude"]["other_root"] == 1
+    assert json.loads(rows("SELECT value FROM meta WHERE key = 'lanes'")[0]["value"])[
+        "claude"]["other_root"] == 1
+    found = reports.read("status")
+    [lane] = [row for row in found.rows if row["lane"] == "claude"]
+    assert lane["other_root"] == 1
+    cli._print_status(found)
+    assert "1 from another root, left as they are" in capsys.readouterr().out
+
+
+def test_an_opencode_pass_on_another_database_keeps_the_first_databases_sessions(
+        readings, roots, tmp_path, monkeypatch):
+    first = opencode(roots)
+    session = first.session(title="first", work_dir="/work/project")
+    session.user("go")
+    reply = session.assistant()
+    reply.step(input_tokens=900, output=40)
+    reply.complete()
+    first.write()
+    run(readings)
+    before = [keep_columns(row) for row in files("opencode")]
+
+    data = tmp_path / "otherdata"
+    monkeypatch.setenv("XDG_DATA_HOME", str(data))
+    second = OpenCodeDb(data / "opencode", name="opencode.db")
+    other = second.session(title="second", work_dir="/work/project")
+    other.user("go")
+    answer = other.assistant()
+    answer.step(input_tokens=100, output=7)
+    answer.complete()
+    second.write()
+    result = run(readings)
+
+    assert result.deleted == 0
+    assert result.lanes["opencode"]["other_root"] == 1
+    kept = [keep_columns(row) for row in files("opencode")
+            if row["path"] == stored(roots["opencode"])]
+    assert kept == before
+    assert len(requests(roots["opencode"])) == 1
+    assert {row["part"] for row in files("opencode")} == {session.id, other.id}
+    assert sorted(r["output"] for r in requests()) == [7, 40]
+
+
+# --- a store an earlier build numbered differently ------------------------------------
+
+def to_branch_version(version):
+    """Take the index to the shape a build that numbered source-root ownership as its
+    step 4 left: version 3's tables with `source_root` and `usage_account_id`, no carried
+    columns, at `version` (5 adds the loads table, as main's step 5 does)."""
+    to_version_3()
+    conn = store.connect()
+    try:
+        conn.execute("DROP VIEW claimed")
+        conn.execute("ALTER TABLE files ADD COLUMN source_root TEXT")
+        conn.execute("ALTER TABLE files ADD COLUMN usage_account_id TEXT")
+        conn.execute("CREATE INDEX files_source_root ON files(harness, source_root)")
+        conn.execute("CREATE INDEX files_usage_account "
+                     "ON files(usage_account_id, harness, session_id)")
+        conn.execute(store.CLAIMED_6)
+        if version == 5:
+            conn.executescript(store.SCHEMA_5)
+        conn.execute(f"UPDATE meta SET value = '{version}' WHERE key = 'index_version'")
+        conn.execute(f"PRAGMA user_version = {version}")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def columns(table):
+    return {row["name"] for row in rows(f"PRAGMA table_info({table})")}
+
+
+SIX_COLUMNS = {"marks_read", "prompts_read", "carried_read", "loads_read", "source_root",
+               "usage_account_id"}
+
+
+@pytest.mark.parametrize("version", [4, 5])
+def test_a_branch_v4_store_with_source_root_migrates_to_6(readings, roots, version):
+    transcript(roots["claude"], SESSION_A).write()
+    run(readings)
+    to_branch_version(version)
+    assert "carried_read" not in columns("files")
+
+    conn = store.connect()
+    try:
+        migration = store.migrate(conn)
+    finally:
+        conn.close()
+
+    assert (migration.before, migration.after) == (version, store.INDEX_VERSION)
+    assert SIX_COLUMNS <= columns("files") and "carried" in columns("requests")
+    assert {row["name"] for row in rows("SELECT name FROM sqlite_master WHERE type = 'index'")
+            } >= {"files_source_root", "files_usage_account", "loads_key"}
+    assert rows("SELECT value FROM meta WHERE key = 'index_version'") == [
+        {"value": str(store.INDEX_VERSION)}]
+    assert [row["carried_read"] for row in files("claude")] == [0]
+    result = run(readings)
+    assert result.read == 1 and result.deleted == 0
+    assert [row["carried_read"] for row in files("claude")] == [1]
+    assert sorted(r["output"] for r in won()) == [11, 22]
+    assert len(rows("SELECT * FROM claimed")) == 2
+
+
+def test_a_main_v4_store_still_migrates_to_6(readings, roots):
+    transcript(roots["claude"], SESSION_A).write()
+    run(readings)
+    to_version_3()
+    conn = store.connect()
+    try:
+        conn.executescript(store.SCHEMA_4)
+        conn.execute("UPDATE meta SET value = '4' WHERE key = 'index_version'")
+        conn.execute("PRAGMA user_version = 4")
+        conn.commit()
+        assert store.repair_carried(conn) is False
+        migration = store.migrate(conn)
+    finally:
+        conn.close()
+
+    assert (migration.before, migration.after) == (4, store.INDEX_VERSION)
+    assert SIX_COLUMNS <= columns("files") and "carried" in columns("requests")
+    result = run(readings)
+    assert result.deleted == 0 and sorted(r["output"] for r in won()) == [11, 22]
