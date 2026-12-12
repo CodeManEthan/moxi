@@ -98,8 +98,8 @@ def run():
         note("teardown", begin=True)
         return None
     try:
-        note("teardown", begin=True)
-{pause}        time.sleep(30)
+        note("teardown", begin=True){pause}
+        time.sleep(30)
     finally:
         note("teardown", ran_finally=True)
 """
@@ -815,7 +815,7 @@ def test_ctrl_c_during_teardown_abandons_it_and_its_finally_runs(box, job):
 def test_ctrl_c_in_the_pause_after_teardown_begin_still_runs_its_finally(box, job):
     box.installed(DAEMONS=ONE, TEARDOWN="'moxi_demo.down:run'")
     box.site.write("moxi_demo/down.py",
-                   TEARDOWN.format(pause="        time.sleep(0.5)\n"))
+                   TEARDOWN.format(pause="; time.sleep(0.5)"))
     j = job("demo", "--teardown")
     j.wait("teardown", "begin")
     j.type(b"\x03")
