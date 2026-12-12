@@ -5,6 +5,9 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
+import subprocess
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -15,6 +18,9 @@ from moxi_launcher.compose import Context, common
 from moxi_launcher.presets import Request
 
 from test_presets import NONE, write
+
+POSIX = pytest.mark.skipif(sys.platform == "win32",
+                           reason="native Windows has no slot target or POSIX git paths")
 
 
 @pytest.fixture
@@ -46,15 +52,18 @@ def test_antigravity_is_a_plain_harness_anyone_may_start_in_the_three_lists():
     cat = catalog.load("antigravity")
     assert catalog.plain("antigravity") and cat.command == "agy"
     assert not hasattr(cat, "launched_by") and cat.links == ("slots",)
-    assert not cat.passthrough
-    assert cat.trust == catalog.Trust(
+    assert not cat.passthrough and cat.trust is not None
+    assert (cat.trust.flag, cat.trust.key, cat.trust.saved) == (
         "--settings", "trustedWorkspaces",
         "~/.gemini/antigravity-cli/settings.json")
+    assert cat.trust.git == catalog.TrustGit(
+        "permissions", ("read_file({dotgit})", "read_file({common})"))
+    assert dict(cat.trust.quiet) == {"showFeedbackSurvey": False}
     assert list(cat.modes) == ["interactive"]
     mode = cat.modes["interactive"]
     assert mode.args == () and mode.targets == ("terminal", "slot")
     assert (mode.prompt, mode.prompt_flag) == ("flag", "--prompt-interactive")
-    assert cat.checked == "1.5.28"
+    assert cat.checked == "1.5.29"
     assert [help_.name for help_ in cat.helps] == ["agy"]
     assert "--prompt-interactive" not in cat.helps[0].others
     assert "-i" in cat.helps[0].others
@@ -84,13 +93,33 @@ def test_an_unset_launch_runs_agy_alone(work):
 
 
 def trust_context(work: Path, *, brief: str | None = None,
-                  user_settings=None) -> Context:
-    record, forms = compose.folder_trust.settle(
+                  user_settings=None, git=False) -> Context:
+    record, forms, saved = compose.folder_trust.settle(
         str(work), dict(HOME=str(work / "home"), USERPROFILE=str(work / "home")),
         catalog.load("antigravity").trust)
+    git_paths = None
+    git_line = None
+    if git:
+        git_paths, git_line = compose.folder_trust.git_dirs(str(work))
+        assert git_paths is not None
     return Context(request_id="r1", actor="ann", runs_dir=str(work / "runs"),
                    brief=brief, mode="interactive", plain_trust=record,
-                   trusted_workspaces=forms, user_settings=user_settings)
+                   trusted_workspaces=forms, user_settings=user_settings,
+                   saved_settings=saved, git_dirs=git_paths, git_line=git_line)
+
+
+def link_worktree(work: Path) -> tuple[Path, Path]:
+    common = work.parent / "main" / ".git"
+    gitdir = common / "worktrees" / "one"
+    (common / "objects").mkdir(parents=True)
+    (common / "refs").mkdir()
+    gitdir.mkdir(parents=True)
+    dotgit = work / ".git"
+    dotgit.write_text(f"gitdir: {gitdir}\n")
+    (gitdir / "HEAD").write_text("ref: refs/heads/main\n")
+    (gitdir / "gitdir").write_text(f"{dotgit}\n")
+    (gitdir / "commondir").write_text("../..\n")
+    return dotgit, common
 
 
 @pytest.mark.parametrize("brief", [None, "do it"])
@@ -106,7 +135,9 @@ def test_a_slot_launch_puts_one_inline_settings_word_after_its_first_turn(
         assert settings_at == 1
     else:
         assert got.argv[1] == "--prompt-interactive" and settings_at == 3
-    assert json.loads(got.argv[settings_at + 1])["trustedWorkspaces"] == [str(work)]
+    settings = json.loads(got.argv[settings_at + 1])
+    assert settings["trustedWorkspaces"] == [str(work)]
+    assert settings["showFeedbackSurvey"] is False
     assert got.values["trust"]["case"] == "no-entry"
 
 
@@ -120,10 +151,202 @@ def test_a_slot_launch_merges_the_settings_row_without_recording_the_merge(work)
     got = compose.compose(resolved.values, trust_context(work, user_settings=user))
     assert got.argv.count("--settings") == 1
     assert json.loads(got.argv[got.argv.index("--settings") + 1]) == {
-        "theme": "dark", "trustedWorkspaces": ["/kept", str(work)]}
+        "theme": "dark", "trustedWorkspaces": ["/kept", str(work)],
+        "showFeedbackSurvey": False}
     assert got.settings_file is None
     assert got.values["settings"] == str(own)
     assert own.read_bytes() == before
+
+
+@POSIX
+def test_a_linked_worktree_keeps_both_permission_sets_then_adds_only_reads(work):
+    link_worktree(work)
+    saved = work / "home" / ".gemini" / "antigravity-cli" / "settings.json"
+    saved.parent.mkdir(parents=True)
+    saved.write_text(json.dumps({
+        "trustedWorkspaces": [str(work)],
+        "permissions": {
+            "allow": ["same", "saved-allow"],
+            "deny": ["saved-deny"],
+            "ask": ["saved-ask"],
+            "savedOnly": 1,
+            "shared": "saved",
+        },
+    }))
+    before = (saved.read_bytes(), saved.stat().st_mtime_ns)
+    user = {
+        "permissions": {
+            "allow": ["row-allow", "same"],
+            "deny": ["row-deny"],
+            "ask": ["row-ask"],
+            "rowOnly": 2,
+            "shared": "row",
+        },
+        "showFeedbackSurvey": True,
+    }
+    resolved = resolve(typed={"harness": "antigravity", "target": "slot",
+                              "settings": json.dumps(user)}, cwd=str(work),
+                       off_posture=True)
+    got = compose.compose(resolved.values, trust_context(
+        work, user_settings=user, git=True))
+    settings = json.loads(got.argv[got.argv.index("--settings") + 1])
+    git_paths, _ = compose.folder_trust.git_dirs(str(work))
+    assert git_paths is not None
+    assert settings["permissions"] == {
+        "allow": [
+            "row-allow", "same", "saved-allow",
+            *[f"read_file({path})" for path in git_paths.dotgit],
+            *[f"read_file({path})" for path in git_paths.common],
+        ],
+        "deny": ["row-deny", "saved-deny"],
+        "ask": ["row-ask", "saved-ask"],
+        "savedOnly": 1,
+        "rowOnly": 2,
+        "shared": "row",
+    }
+    assert settings["showFeedbackSurvey"] is True
+    assert not any(rule.startswith("write_file(")
+                   for rule in settings["permissions"]["allow"])
+    assert got.values["trust"]["git"]["dotgit"] == list(git_paths.dotgit)
+    assert "git: reads" in got.values["trust"]["git"]["line"]
+    assert (saved.read_bytes(), saved.stat().st_mtime_ns) == before
+
+
+@POSIX
+@pytest.mark.parametrize(("source", "permissions", "said"), [
+    ("row", [], "settings row.*not a JSON object"),
+    ("row", {"allow": "one"}, "settings row.*permissions.allow"),
+    ("saved", [], "saved settings file.*not a JSON object"),
+    ("saved", {"deny": [1]}, "saved settings file.*permissions.deny"),
+])
+def test_a_malformed_permission_set_refuses_without_dropping_its_rules(
+        work, source, permissions, said):
+    link_worktree(work)
+    user = {"permissions": permissions} if source == "row" else {}
+    before = None
+    if source == "saved":
+        saved = work / "home" / ".gemini" / "antigravity-cli" / "settings.json"
+        saved.parent.mkdir(parents=True)
+        saved.write_text(json.dumps({"permissions": permissions}))
+        before = (saved.read_bytes(), saved.stat().st_mtime_ns)
+    resolved = resolve(typed={"harness": "antigravity", "target": "slot"},
+                       cwd=str(work))
+    with pytest.raises(catalog.Refused, match=said) as caught:
+        compose.compose(resolved.values, trust_context(
+            work, user_settings=user, git=True))
+    assert caught.value.code == "trust-unsettled"
+    if before is not None:
+        assert (saved.read_bytes(), saved.stat().st_mtime_ns) == before
+
+
+@POSIX
+def test_a_linked_worktree_keeps_only_the_saved_permission_set_then_adds_reads(work):
+    link_worktree(work)
+    saved = work / "home" / ".gemini" / "antigravity-cli" / "settings.json"
+    saved.parent.mkdir(parents=True)
+    saved.write_text(json.dumps({
+        "trustedWorkspaces": [str(work)],
+        "permissions": {
+            "allow": ["saved-allow"], "deny": ["saved-deny"], "ask": ["saved-ask"],
+            "savedOnly": 1,
+        },
+    }))
+    before = (saved.read_bytes(), saved.stat().st_mtime_ns)
+    user: dict = {}
+    resolved = resolve(typed={"harness": "antigravity", "target": "slot"},
+                       cwd=str(work))
+    got = compose.compose(resolved.values, trust_context(
+        work, user_settings=user, git=True))
+    settings = json.loads(got.argv[got.argv.index("--settings") + 1])
+    git_paths, _ = compose.folder_trust.git_dirs(str(work))
+    assert git_paths is not None
+    assert settings["permissions"] == {
+        "allow": [
+            "saved-allow",
+            *[f"read_file({path})" for path in git_paths.dotgit],
+            *[f"read_file({path})" for path in git_paths.common],
+        ],
+        "deny": ["saved-deny"], "ask": ["saved-ask"], "savedOnly": 1,
+    }
+    assert settings["showFeedbackSurvey"] is False
+    assert (saved.read_bytes(), saved.stat().st_mtime_ns) == before
+
+
+@POSIX
+def test_a_linked_worktree_keeps_only_the_row_permission_set_then_adds_reads(work):
+    link_worktree(work)
+    saved = work / "home" / ".gemini" / "antigravity-cli" / "settings.json"
+    saved.parent.mkdir(parents=True)
+    saved.write_text(json.dumps({"trustedWorkspaces": [str(work)]}))
+    before = (saved.read_bytes(), saved.stat().st_mtime_ns)
+    user = {"permissions": {
+        "allow": ["row-allow"], "deny": ["row-deny"], "ask": ["row-ask"],
+        "rowOnly": 2,
+    }}
+    resolved = resolve(typed={"harness": "antigravity", "target": "slot"},
+                       cwd=str(work))
+    got = compose.compose(resolved.values, trust_context(
+        work, user_settings=user, git=True))
+    settings = json.loads(got.argv[got.argv.index("--settings") + 1])
+    git_paths, _ = compose.folder_trust.git_dirs(str(work))
+    assert git_paths is not None
+    assert settings["permissions"] == {
+        "allow": [
+            "row-allow",
+            *[f"read_file({path})" for path in git_paths.dotgit],
+            *[f"read_file({path})" for path in git_paths.common],
+        ],
+        "deny": ["row-deny"], "ask": ["row-ask"], "rowOnly": 2,
+    }
+    assert (saved.read_bytes(), saved.stat().st_mtime_ns) == before
+
+
+def _git(*args, cwd: Path) -> None:
+    subprocess.run(
+        ["git", *args], cwd=cwd, check=True, capture_output=True,
+        env={"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+             "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+             "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"})
+
+
+@POSIX
+def test_a_slot_launch_in_a_real_git_worktree_carries_only_reads(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "f.txt").write_text("x\n")
+    _git("init", "-q", cwd=repo)
+    _git("add", ".", cwd=repo)
+    _git("commit", "-q", "-m", "one", cwd=repo)
+    linked = tmp_path / "linked"
+    _git("worktree", "add", "-q", str(linked), cwd=repo)
+    resolved = resolve(typed={"harness": "antigravity", "target": "slot"},
+                       cwd=str(linked))
+    got = compose.compose(resolved.values, trust_context(linked, git=True))
+    settings = json.loads(got.argv[got.argv.index("--settings") + 1])
+    git_paths, _ = compose.folder_trust.git_dirs(str(linked))
+    assert git_paths is not None
+    assert git_paths.common == (str((repo / ".git").resolve()),)
+    assert settings["permissions"] == {"allow": [
+        *[f"read_file({path})" for path in git_paths.dotgit],
+        *[f"read_file({path})" for path in git_paths.common],
+    ]}
+    assert not any(rule.startswith(("write_file(", "deny", "ask"))
+                   for rule in settings["permissions"]["allow"])
+
+
+def test_without_a_tied_git_set_saved_permissions_are_not_read(work):
+    saved = work / "home" / ".gemini" / "antigravity-cli" / "settings.json"
+    saved.parent.mkdir(parents=True)
+    saved.write_text('{"permissions": [], "theme": "saved"}')
+    before = (saved.read_bytes(), saved.stat().st_mtime_ns)
+    user = {"theme": "row"}
+    resolved = resolve(typed={"harness": "antigravity", "target": "slot"},
+                       cwd=str(work))
+    got = compose.compose(resolved.values, trust_context(work, user_settings=user))
+    settings = json.loads(got.argv[got.argv.index("--settings") + 1])
+    assert "permissions" not in settings and settings["theme"] == "row"
+    assert (saved.read_bytes(), saved.stat().st_mtime_ns) == before
 
 
 def test_a_non_list_trusted_workspaces_row_value_is_refused(work):
@@ -151,6 +374,8 @@ def test_context_settles_a_slot_and_reads_its_settings_row(work, monkeypatch):
     assert context.plain_trust.case == "no-entry"
     assert context.trusted_workspaces == (str(work),)
     assert context.user_settings == {"theme": "dark"}
+    assert dict(context.saved_settings) == {}
+    assert context.git_dirs is None and context.git_line is not None
 
 
 def test_context_maps_an_unreadable_slot_settings_row_to_trust_unsettled(

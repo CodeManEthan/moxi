@@ -13,8 +13,8 @@ from pathlib import Path
 import pytest
 from moxi import exit as codes
 
-from moxi_launcher import (api, cli, presets, queue, queue_store, rotation, store, targets,
-                           tick)
+from moxi_launcher import (api, cli, folder_trust, presets, queue, queue_store, rotation,
+                           store, targets, tick)
 
 PRESETS = """\
 [defaults]
@@ -225,6 +225,11 @@ def test_an_antigravity_job_starts_in_a_slot_with_its_brief_as_the_first_turn(
     monkeypatch.setattr(targets.Slot, "check", lambda self, resolved: [])
     monkeypatch.setattr(targets.shutil, "which", lambda command, path=None: "/bin/agy")
     monkeypatch.setattr(tick, "start_slot_waiter", lambda request_id, **kw: None)
+    git_paths = folder_trust.GitDirs(
+        (str(tmp_path / ".git"),), (str(tmp_path / "gitdir"),),
+        (str(tmp_path / "common"),), "git: test paths")
+    monkeypatch.setattr(folder_trust, "git_dirs",
+                        lambda cwd: (git_paths, git_paths.line))
     started = []
 
     def start(_self, launch):
@@ -244,7 +249,11 @@ def test_an_antigravity_job_starts_in_a_slot_with_its_brief_as_the_first_turn(
     assert launch.argv[:3] == ("agy", "--prompt-interactive", prompt)
     assert launch.composition.settings_file is None
     assert launch.argv[3] == "--settings"
-    assert json.loads(launch.argv[4])["trustedWorkspaces"] == [str(tmp_path)]
+    settings = json.loads(launch.argv[4])
+    assert settings["trustedWorkspaces"] == [str(tmp_path)]
+    assert settings["showFeedbackSurvey"] is False
+    assert settings["permissions"]["allow"] == [
+        f"read_file({tmp_path / '.git'})", f"read_file({tmp_path / 'common'})"]
     assert launch.composition.brief_file is None
 
 

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The API offers interface 9: `turn_end` and `TurnEnd` say whether an Antigravity
+  session's last turn has ended, read from its own transcript. A turn counts as ended
+  only when its last record is a final model answer and no background command it
+  started is still to come back.
 - sessions reads Pi's paths through the core's reader (`moxi.paths.pi_path` and
   `moxi.paths.pi_agent_dir`) and keeps no copy of its own. The transcript-read guard
   refuses a Pi `read`, `grep`, `find` or `ls` whose path that reader can't place, such as

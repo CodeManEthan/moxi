@@ -1,4 +1,4 @@
-"""sessions' interfaces 2 to 8, the module other Moxi modules import
+"""sessions' interfaces 2 to 9, the module other Moxi modules import
 (`moxi_sessions.api`).
 
 Interface 3 is interface 2 plus `retention()` and `Retention`; interface 4 is interface 3
@@ -16,7 +16,9 @@ a row's `held_in`, `find` and `sources` reading a root handed in by its kind, Gr
 Build's reader (`grok`) and `testing.GrokSession`, Pi's session-file reader (`pi`), and
 the `SkillLoad` record and
 `SKILL_LOAD_VERSION`, which a caller that keeps loads uses to decide when to read every
-source again. Every call of interface 7 behaves as it did.
+source again. Interface 9 is interface 8 plus `turn_end` and `TurnEnd`
+(`moxi_sessions.turnend`), whether an Antigravity session's last turn has ended.
+Every call of interface 7 behaves as it did.
 A caller loads sessions with the newest interface whose names it uses.
 
 The one shape (`moxi_sessions.shape`):
@@ -175,6 +177,7 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("claude", "codex", "opencode", "muse", "grok", "antigravity",
                     "pi", "testing"), ""),
     **dict.fromkeys(("projects_root",), "claude"),
+    **dict.fromkeys(("turn_end", "TurnEnd"), "turnend"),
     **dict.fromkeys(("retention", "Retention"), "retention"),
     **dict.fromkeys(("sessions_list", "sessions_more", "sessions_newest",
                      "session_dirs", "session_opened", "session_facts"), "lists"),
