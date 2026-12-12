@@ -376,7 +376,9 @@ def run(*, show_all: bool = False, say: Callable[[str], None] = print,
                 done.shown.append(line)
             else:
                 done.failed.append((line, why))
-        _write_record(shown, found.refusals_through, env)
+        through = after if any(line.kind == REFUSALS for line, _ in done.failed) \
+            else found.refusals_through
+        _write_record(shown, through, env)
     if not done.shown and not done.failed and not show_all:
         before = len(found.lines)
         say("nothing new" + (f" ({before} line{'s' if before != 1 else ''} shown before; "

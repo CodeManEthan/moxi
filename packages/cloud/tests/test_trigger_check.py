@@ -277,6 +277,19 @@ def test_refusals_are_counted_since_the_last_check(teller):
     assert [line for line in third.shown if line.kind == "refusals"] == []
 
 
+def test_a_refusals_tell_that_raises_is_tried_again_at_the_next_check(monkeypatch):
+    listed()
+    refuse("sess-1")
+    monkeypatch.setattr(trigger_check, "comms_api", lambda: Teller(broken=True))
+    first, _ = run()
+    assert [line.kind for line, _ in first.failed] == ["refusals"]
+
+    working = Teller()
+    monkeypatch.setattr(trigger_check, "comms_api", lambda: working)
+    second, _ = run()
+    assert kinds(second) == ["refusals"] and len(working.calls) == 1
+
+
 def test_refusals_sharing_a_second_with_the_last_counted_are_not_lost():
     records = [{"at": "2026-12-09T06:00:00Z", "session": "a"},
                {"at": "2026-12-09T06:00:01Z", "session": "a"},
