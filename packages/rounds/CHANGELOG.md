@@ -44,6 +44,14 @@
   full id.
 - The shipped `moxi-rounds` skill tells the drafter how to search past rulings and tag
   new ones, and the verifier how to judge a design's searches.
+- A build report carries a fourth list, its switches: `switches = "listed"` with
+  `[[switch]]` rows, or `"none"`; blank is refused. `moxi rounds verdict` refuses a build
+  report that leaves a switch of its stage unrestated, misnames a switch, gives the lead a
+  key the core keeps for the operator, or leaves unnamed a key the build's
+  `settings.toml` adds or turns off by default. `moxi rounds repair --reread` adds
+  switches too, and still reads a build report written before the field. The commission
+  block and `next` at the design step name `moxi rounds switch`, and `next` gives a
+  `switch N<n>` group for each due step the lead owes.
 - A queue project's optional `ci.move` table can move named jobs that have waited on a
   full runner label to an online, idle runner with another label. The lander cancels
   the run, waits for it to end, runs the route command, reruns its cancelled jobs once,

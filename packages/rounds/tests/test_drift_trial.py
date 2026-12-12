@@ -96,7 +96,7 @@ def round_dir(repo, tmp_path):
 
 
 def report(round_dir, head, *, step: str | None = None):
-    kind = 'kind = "build"' if step is None else f'kind = "step"\nstep = "{step}"'
+    kind = 'kind = "build"\nswitches = "none"' if step is None else f'kind = "step"\nstep = "{step}"'
     path = round_dir / f"report-{step or 'build'}.md"
     path.write_text("# report\n\n```toml rounds\n" + "\n".join([
         kind, 'verdict = "publishable"', 'pass = "full"', 'by = "critic"',

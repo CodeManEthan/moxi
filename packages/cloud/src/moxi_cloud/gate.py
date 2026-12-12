@@ -88,9 +88,7 @@ def facts(env: Mapping[str, str] | None = None) -> triggers.Facts:
 
     cloud = settings.read(env)
     rows = [row for row in repos.rows(env) if row.problem is None]
-    loadouts = [cloud.loadout_repo] if cloud.loadout_repo else []
-    loadouts += [row.loadout_repo for row in rows if row.loadout_repo]
-    data = set(loadouts) | {row.memory_repo for row in rows if row.memory_repo}
+    loadouts, data = _repo_sets(cloud, rows)
     environments: tuple[str, ...] = ()
     if cloud.environment.startswith(triggers.ENV_ID_PREFIX):
         environments = tuple(dict.fromkeys(
@@ -100,10 +98,28 @@ def facts(env: Mapping[str, str] | None = None) -> triggers.Facts:
     if cloud.triggers_round:
         read_stage, why = stage_reader()
     return triggers.Facts(round_on=cloud.triggers_round, setup_on=cloud.triggers_setup,
-                          data_repos=frozenset(data),
+                          data_repos=data,
                           loadout_repos=tuple(dict.fromkeys(loadouts)),
                           environments=environments, read_stage=read_stage,
                           rounds_why=why or "rounds is not installed")
+
+
+def data_repos(env: Mapping[str, str] | None = None) -> frozenset[str]:
+    """The data repos now, each `owner/name`, as the facts hold them. Raises
+    `moxi.config.ConfigError` when cloud's settings or its repos table don't read."""
+    from . import repos, settings
+
+    rows = [row for row in repos.rows(env) if row.problem is None]
+    return _repo_sets(settings.read(env), rows)[1]
+
+
+def _repo_sets(cloud, rows) -> tuple[list[str], frozenset[str]]:
+    """The loadout repos, the module key's first, and the data repos, from cloud's
+    settings and its readable repos rows."""
+    loadouts = [cloud.loadout_repo] if cloud.loadout_repo else []
+    loadouts += [row.loadout_repo for row in rows if row.loadout_repo]
+    return loadouts, frozenset(set(loadouts) | {row.memory_repo for row in rows
+                                                if row.memory_repo})
 
 
 def stage_reader() -> tuple[triggers.StageReader | None, str]:
@@ -350,6 +366,6 @@ def round_on_since(env: Mapping[str, str] | None = None) -> str | None:
 
 __all__ = ["ADMITTED", "CLAUDE", "CLOUD_FLAG", "DIR", "REFUSALS", "ROUND_ON",
            "ROUNDS_INTERFACE", "SCRIPT_DEPTH", "Start", "VIA_SHELL", "VIA_START",
-           "VIA_TRIGGER", "cwd_repos", "facts", "judge_shell", "judge_start",
+           "VIA_TRIGGER", "cwd_repos", "data_repos", "facts", "judge_shell", "judge_start",
            "judge_trigger", "mark_round_on", "record", "round_on_since", "shell_starts",
            "stage_reader", "state_dir", "turns_api"]

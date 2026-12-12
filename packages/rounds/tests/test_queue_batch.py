@@ -327,7 +327,7 @@ def ready(repo, configure, capsys, tmp_path):
         checking.check(name, "B1", by="coder")
         report = path.parent / "build-report-B1.md"
         report.write_text("# report\n\n```toml rounds\n" + "\n".join([
-            'kind = "build"', 'verdict = "publishable"', 'pass = "full"',
+            'kind = "build"', 'switches = "none"', 'verdict = "publishable"', 'pass = "full"',
             'by = "critic"', 'model = "a-model"', 'stage = "B1"',
             f'head = "{tree.rev()}"']) + "\n```\n", encoding="utf-8")
         verdicts.record(name, report, by="critic")
@@ -2275,7 +2275,7 @@ def test_the_queue_says_a_run_is_still_running():
 def _gains_a_finding(tree, tmp_path):
     report = round_log_of(tmp_path, OTHER).parent / "second.md"
     report.write_text("# second\n\n```toml rounds\n" + "\n".join([
-        'kind = "build"', 'verdict = "publishable"', 'pass = "full"', 'by = "critic"',
+        'kind = "build"', 'switches = "none"', 'verdict = "publishable"', 'pass = "full"', 'by = "critic"',
         'model = "a-model"', 'stage = "B1"', f'head = "{tree.rev()}"',
         "[[finding]]", 'id = "L1"', 'severity = "minor"', 'state = "open"',
         'text = "a name is unclear"']) + "\n```\n", encoding="utf-8")

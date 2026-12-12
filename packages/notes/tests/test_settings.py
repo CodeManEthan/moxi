@@ -21,7 +21,7 @@ def test_the_schema_passes_the_cores_check_with_its_page_fields():
 
 def test_show_json_gives_every_key_a_label(capsys):
     keys = show_json(capsys)
-    assert len(keys) == 17
+    assert len(keys) == 18
     assert all(key["label"] for key in keys.values())
     assert keys["snapshot.push"]["label"] == "Push snapshots to"
     assert keys["snapshot.timer"]["label"] == "Snapshot on a timer"

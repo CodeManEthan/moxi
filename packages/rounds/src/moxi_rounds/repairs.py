@@ -14,7 +14,8 @@ never supplies a value, and records no step's completion.
   target, not against the base.
 - `reread(round, report, actor=...)` parses a recorded report again, at the SHA-256 its
   verdict recorded, with the current reader, and adds to that verdict's record the
-  findings, waiting items and decisions the block holds and the record lacks. It only
+  findings, waiting items, decisions and switches the block holds and the record
+  lacks, a build report written before switches were asked for included. It only
   adds: one that would take an item away or change one on record, or change any other
   field of the verdict, its word included, is refused, naming what. A report whose
   bytes changed since it was recorded is refused: it is a new report, recorded with
@@ -67,7 +68,8 @@ _RULING = re.compile(r"[CS][1-9][0-9]*(,[CS][1-9][0-9]*)*")
 # What starts a ruling that skips a step or a finish action.
 _SKIPS = ("skip:", "skip-action:")
 # What each list of a verdict holds, in words.
-_CALLED = {"findings": "finding", "waits": "waiting item", "decisions": "decision"}
+_CALLED = {"findings": "finding", "waits": "waiting item", "decisions": "decision",
+           "switches": "switch"}
 
 
 @dataclass(frozen=True)
@@ -233,7 +235,7 @@ def reread(target: str, report: Path | str, *, by: str, settings=None,
                 "name the report's file as it is on this machine"))
         found = _Read(sha256=hashlib.sha256(raw).hexdigest())
         try:
-            found.block = report_block.read(report)
+            found.block = report_block.read(report, reread=True)
         except BadBlock as exc:
             found.error = exc
         return found

@@ -162,6 +162,7 @@ def test_the_core_modules_another_module_may_import(repo):
         "place",
         "proc",
         "render",
+        "source",
         "store",
         "terminal",
         "times",

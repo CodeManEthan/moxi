@@ -240,6 +240,7 @@ def preview(root, *, push: str | None = None, common_dir=None) -> Preview:
     home = os.path.normpath(os.path.expanduser("~"))
     try:
         settings = judge.config()
+        configured = judge.configured_sets(settings)
         cap = judge.max_bytes(settings)
         common = common_dir or judge.common_dir(run)
         allow, found.problem = judge.allowlist(root, common)
@@ -254,7 +255,7 @@ def preview(root, *, push: str | None = None, common_dir=None) -> Preview:
                 continue
             found.judged += 1
             text = blobs.text(data)
-            hits = moxi_secrets.scan(text, judge.SETS, path=path, allow=allow)
+            hits = moxi_secrets.scan(text, configured, path=path, allow=allow)
             if hits:
                 found.found[path] = [judge.of_hit(h) for h in hits]
                 if home in text:
@@ -264,6 +265,8 @@ def preview(root, *, push: str | None = None, common_dir=None) -> Preview:
                         _add_name(found.names, f"{h.set}/{h.rule}",
                                   _word(text[h.start:h.end]))
         for who in _identities(run, push):
+            if "private-names" not in configured:
+                break
             hits = moxi_secrets.scan(who, ("private-names",), path="@author", allow=allow)
             if hits:
                 found.authors += 1
@@ -297,7 +300,7 @@ def print_preview(found: Preview, *, action: str, common_dir, out: TextIO,
         return
     count = len(found.found)
     print(f"notes: judged {found.judged} files as a snapshot would; {count} hold a "
-          "secret by notes' sets (credentials and private names)", file=out)
+          "secret by notes' sets", file=out)
     if found.problem:
         print(f"notes: judged with no allowances, since {found.problem}", file=out)
     if count:

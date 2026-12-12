@@ -145,6 +145,7 @@ CORE_MODULES = frozenset({
     "place",
     "proc",
     "render",
+    "source",
     "store",
     "terminal",
     "times",
