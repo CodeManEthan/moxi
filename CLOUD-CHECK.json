@@ -1,0 +1,19 @@
+{
+  "tip": "a9b4be943b5b846d0dc185665140629e62f0d130",
+  "base": "c20b5ff2978e473cb96a7d3ea588b512e4c61282",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base c20b5ff2978e473cb96a7d3ea588b512e4c61282",
+  "exit": 1,
+  "packages": {
+    "comms": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/comms/tests/test_page_messages.py::test_no_connection_stays_open_after_the_read_answers"
+  ],
+  "environment_failures": [],
+  "duration_s": 913,
+  "notes": "comms: 1 failed, 6063 passed, 58 skipped; the one failure (psutil.AccessDenied in open_files) passed on rerun alone. git 2.43.0 (git-core PPA blocked by proxy), no failures from it; web step skipped by scope; Playwright Chromium symlinked 1248->preinstalled 1243.",
+  "failure_text": {
+    "packages/comms/tests/test_page_messages.py::test_no_connection_stays_open_after_the_read_answers": "_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\nself = <psutil._pslinux.Process object at 0x7ff1386ce4d0>, args = ()\nkwargs = {}\n\n    @functools.wraps(fun)\n    def wrapper(self, *args, **kwargs):\n        pid, name = self.pid, self._name\n        try:\n            return fun(self, *args, **kwargs)\n        except PermissionError as err:\n>           raise AccessDenied(pid, name) from err\nE           psutil.AccessDenied: (pid=1553)\n\n../../.moxi-dev/env-3.12/lib/python3.12/site-packages/psutil/_pslinux.py:1595: AccessDenied"
+  }
+}
