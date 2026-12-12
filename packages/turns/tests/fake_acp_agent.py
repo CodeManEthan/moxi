@@ -46,7 +46,13 @@ for line in sys.stdin:
             },
         })
     elif method == "session/new":
-        result(request_id, {"sessionId": str(uuid.uuid4())})
+        session_id = str(uuid.uuid4())
+        result(request_id, {"sessionId": session_id})
+        if os.environ.get("FAKE_ACP_UPDATE_ON_NEW"):
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": session_id,
+                "update": {"sessionUpdate": "available_commands_update", "availableCommands": []},
+            }})
     elif method in ("session/load", "session/resume"):
         if os.environ.get("FAKE_ACP_REPLAY"):
             send({"jsonrpc": "2.0", "method": "session/update", "params": {

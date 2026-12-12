@@ -150,16 +150,26 @@ def test_the_base_acp_row_checks_command_pin_and_selected_protocol(monkeypatch):
     assert "version 1.2.3, tested 1.2.3; ACP v1" in rows[0].detail
 
 
-def test_the_base_acp_row_versions_the_command_in_use(monkeypatch):
+@pytest.mark.parametrize(
+    ("override", "found", "expected"),
+    [
+        (("npx", "-y", "@example/acp@2.0.0"), "/tools/npx",
+         ("/tools/npx", "-y", "@example/acp@2.0.0", "--version")),
+        (("/tools/sample-acp",), "/tools/sample-acp",
+         ("/tools/sample-acp", "--version")),
+    ],
+)
+def test_the_base_acp_row_versions_the_command_in_use(
+        monkeypatch, override, found, expected):
     profile = profiles.Profile(
         name="sample",
         title="Sample",
-        command=lambda _settings, _env: ("sample-acp",),
+        command=lambda _settings, _env: ("npx", "-y", "@example/acp@1.0.0"),
         tested="9.9",
-        version_cmd=("sample-acp", "--version"),
+        version_cmd=("npx", "-y", "@example/acp@1.0.0", "--version"),
     )
     monkeypatch.setattr(profiles, "_PROFILES", {"sample": profile})
-    monkeypatch.setattr(doctor, "_found_command", lambda _word: "/other/sample-acp")
+    monkeypatch.setattr(doctor, "_found_command", lambda _word: found)
     seen = []
 
     def run(cmd, **_kwargs):
@@ -167,9 +177,9 @@ def test_the_base_acp_row_versions_the_command_in_use(monkeypatch):
         return types.SimpleNamespace(returncode=0, stdout=b"sample-acp 9.9\n", stderr=b"")
 
     monkeypatch.setattr(moxi_proc, "run", run)
-    settings = {"acp.commands": {"sample": ["/other/sample-acp"]}}
+    settings = {"acp.commands": {"sample": list(override)}}
     rows = list(doctor._acp_rows(settings, []))  # noqa: SLF001 -- doctor seam test
-    assert seen == [("/other/sample-acp", "--version")]
+    assert seen == [expected]
     assert rows[0].state == "ok"
 
 

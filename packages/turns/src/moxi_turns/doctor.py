@@ -469,7 +469,15 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
             yield moxi_doctor.Row(MODULE, f"ACP {name}", "off",
                                   f"{asked} was not found; {protocol_text}")
             continue
-        version_cmd = (command, *profile.version_cmd[1:]) if profile.version_cmd else argv
+        version_cmd = profile.version_cmd
+        if version_cmd:
+            default_argv = profile.command(values, os.environ)
+            if version_cmd[:len(default_argv)] == default_argv:
+                version_cmd = (*argv, *version_cmd[len(default_argv):])
+            if version_cmd and version_cmd[0] == argv[0]:
+                version_cmd = (command, *version_cmd[1:])
+        else:
+            version_cmd = argv
         try:
             done = proc.run(version_cmd, timeout_s=ACP_VERSION_WAIT_S,
                             env=os.environ)

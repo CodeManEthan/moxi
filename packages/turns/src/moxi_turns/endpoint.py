@@ -642,11 +642,11 @@ class Endpoint:
         self._ask(self._event("gone", reason=reason), wait=True)
         self._after_tool.close()
         closed = self._close_server()
+        with contextlib.suppress(Exception):
+            self.harness.close()
         self._remove_files()
         if closed:
             protocol.remove_lock(self.address)
-        with contextlib.suppress(Exception):
-            self.harness.close()
         self._end_life()
         self._closed.set()
         log.info("endpoint %s ended: %s", self.nonce, reason)

@@ -80,6 +80,8 @@ class AcpHost(Harness):
         self._replaying = False
         self._seen_tool_calls: set[str] = set()
         self._children: dict[str, Agent] = {}
+        self._own_session_ids: set[str] = set()
+        self._opening_updates: list[tuple[dict, str]] | None = None
         self._sessions_resolved = profile.sessions
         self.can = frozenset({"agents", "deliver", "environ", "exit", "keep",
                               "only-if-idle", "stop-handler"})
@@ -205,9 +207,9 @@ class AcpHost(Harness):
         params: dict[str, object] = {"cwd": self.cwd, "mcpServers": []}
         if resume:
             held = []
-            if start_context and self.profile.start_context == "session":
+            if start_context and self.profile.start_context in ("first-prompt", "session"):
                 held.append(start_context)
-            if self.instructions and self.profile.instructions == "session":
+            if self.instructions and self.profile.instructions in ("first-prompt", "session"):
                 held.append(self.instructions)
             if held:
                 self._first_prompt_context = "\n\n".join(held)
@@ -224,7 +226,7 @@ class AcpHost(Harness):
                     p for p in (self._first_prompt_context, self.instructions) if p)
             if pieces and self._system_prompt_allowed():
                 params["systemPrompt"] = {"content": "\n\n".join(pieces), "mode": "append"}
-            elif pieces and self.profile.start_context == "session":
+            elif pieces:
                 self._first_prompt_context = "\n\n".join(
                     p for p in (self._first_prompt_context, *pieces) if p)
         meta = dict(self.profile.session_meta(self.launch))
@@ -233,6 +235,8 @@ class AcpHost(Harness):
         if resume:
             assert self.resume is not None
             params["sessionId"] = self.resume
+            with self._lock:
+                self._own_session_ids.add(self.resume)
             method = "session/resume" if self._sessions.resume else "session/load"
             if method.endswith("load") and not self._sessions.load:
                 raise ValueError(f"{self.profile.title} does not offer session resume or load")
@@ -241,7 +245,24 @@ class AcpHost(Harness):
                 return self._call(method, params)
             finally:
                 self._replaying = False
-        return self._call("session/new", params)
+        with self._lock:
+            self._opening_updates = []
+        try:
+            response = self._call("session/new", params)
+        except BaseException:
+            with self._lock:
+                self._opening_updates = None
+            raise
+        session_id = response.get("sessionId") if isinstance(response, dict) else None
+        with self._lock:
+            if isinstance(session_id, str) and session_id:
+                self._own_session_ids.add(session_id)
+                self.session_id = session_id
+            queued = self._opening_updates or []
+            self._opening_updates = None
+        for queued_update, queued_session_id in queued:
+            self._update(queued_update, session_id=queued_session_id)
+        return response
 
     def _set_capabilities(self) -> None:
         offered = set(self.can)
@@ -408,8 +429,12 @@ class AcpHost(Harness):
             if lifeline is not None:
                 with contextlib.suppress(OSError):
                     lifeline.close()
-            with contextlib.suppress(subprocess.TimeoutExpired):
+            try:
                 process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                return
+            with contextlib.suppress(OSError):
+                (self.endpoint.dir / "agent.json").unlink()
 
     def _incoming(self, method: str, params: object) -> object:
         if method != "session/update" or not isinstance(params, dict):
@@ -420,6 +445,9 @@ class AcpHost(Harness):
         return {}
 
     def _register_child(self, child_id: str, update: dict) -> None:
+        existing = self._children.get(child_id)
+        if existing is not None and existing.final:
+            return
         status = update.get("status") or update.get("state")
         final = status in ("done", "completed", "failed", "stopped", "cancelled")
         state = {"completed": "done", "cancelled": "stopped"}.get(status, status) \
@@ -439,13 +467,22 @@ class AcpHost(Harness):
             if kind == "subagent_update":
                 child = update.get("sessionId") or update.get("subagentId") \
                     or update.get("id") or session_id
-                if isinstance(child, str) and child and child != self.session_id:
+                if isinstance(child, str) and child and child != self.session_id \
+                        and child not in self._own_session_ids:
                     self._register_child(child, update)
                 return
-            if isinstance(session_id, str) and self.session_id is not None \
-                    and session_id != self.session_id:
-                self._register_child(session_id, update)
-                return
+            if isinstance(session_id, str):
+                if self._opening_updates is not None:
+                    if session_id in self._own_session_ids:
+                        return
+                    self._opening_updates.append((update, session_id))
+                    return
+                if session_id != self.session_id:
+                    if session_id in self._own_session_ids:
+                        return
+                    if self.session_id is not None or self._own_session_ids:
+                        self._register_child(session_id, update)
+                        return
             if kind == "tool_call":
                 call_id = update.get("toolCallId") or update.get("id")
                 if isinstance(call_id, str) and call_id:

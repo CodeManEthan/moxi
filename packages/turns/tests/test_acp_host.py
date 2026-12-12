@@ -14,6 +14,7 @@ import pytest
 from moxi_turns.acp.host import launch
 from moxi_turns.acp.profiles import Sessions
 from moxi_turns.acp.profiles import test_profile as make_test_profile
+from moxi_turns.endpoint import Endpoint
 from moxi_turns.harness import CommandRequest
 
 from conftest import write_config
@@ -89,17 +90,32 @@ def test_cancel_has_its_own_path_and_refuses_an_idle_session(turns_env, tmp_path
         assert endpoint.wait_closed(10)
 
 
-def test_resume_and_instructions_use_the_session_calls(turns_env, tmp_path):
+def test_resume_keeps_first_prompt_context_and_instructions(
+        turns_env, tmp_path, monkeypatch):
+    ready = Endpoint.ready
+
+    def with_context(endpoint, source, session_id, **kwargs):
+        context = ready(endpoint, source, session_id, **kwargs)
+        return "start rules" if source == "resume" else context
+
+    monkeypatch.setattr(Endpoint, "ready", with_context)
     log = tmp_path / "agent.jsonl"
     env = {**os.environ, "FAKE_ACP_LOG": str(log)}
-    host, endpoint = launch_test_host(cwd=tmp_path, env=env, resume="saved-session",
-                                      instructions="keep this short")
+    profile = replace(make_test_profile((sys.executable, str(FAKE))),
+                      start_context="first-prompt")
+    host, endpoint = launch_test_host(profile, cwd=tmp_path, env=env,
+                                      resume="saved-session", instructions="keep this short")
     try:
         assert host.session_id == "saved-session"
+        delivery = endpoint.deliver("hello")
+        assert endpoint.wait(delivery.id, "ended", 5).outcome == "answer"
         frames = [json.loads(line) for line in log.read_text().splitlines()]
-        opened = next(frame for frame in frames if frame.get("method") == "session/resume")
-        assert opened["params"]["sessionId"] == "saved-session"
-        assert "systemPrompt" not in opened["params"]
+        resumed = next(frame for frame in frames if frame.get("method") == "session/resume")
+        assert resumed["params"]["sessionId"] == "saved-session"
+        assert "systemPrompt" not in resumed["params"]
+        prompted = next(frame for frame in frames if frame.get("method") == "session/prompt")
+        assert [part["text"] for part in prompted["params"]["prompt"]] == [
+            "hello", "start rules\n\nkeep this short"]
     finally:
         endpoint.stop("the test ended")
         assert endpoint.wait_closed(10)
@@ -190,37 +206,105 @@ def test_load_keeps_the_requested_id_and_drops_its_replay(turns_env, tmp_path):
 
 
 def test_sessions_default_from_agent_capabilities(turns_env, tmp_path):
+    log = tmp_path / "agent.jsonl"
     profile = replace(make_test_profile((sys.executable, str(FAKE))), sessions=Sessions())
-    host, endpoint = launch_test_host(profile, cwd=tmp_path, resume="saved-3")
+    env = {**os.environ, "FAKE_ACP_LOG": str(log)}
+    host, endpoint = launch_test_host(profile, cwd=tmp_path, env=env, resume="saved-3")
     try:
         assert host.session_id == "saved-3"
+        methods = [json.loads(line).get("method") for line in log.read_text().splitlines()]
+        assert "session/resume" in methods
+        assert "session/load" not in methods
     finally:
         endpoint.stop("the test ended")
         assert endpoint.wait_closed(10)
 
 
-def test_system_prompt_needs_the_agent_capability(turns_env, tmp_path):
+def test_system_prompt_falls_back_with_first_prompt_context(
+        turns_env, tmp_path, monkeypatch):
+    ready = Endpoint.ready
+
+    def with_context(endpoint, source, session_id, **kwargs):
+        context = ready(endpoint, source, session_id, **kwargs)
+        return "start rules" if source == "startup" else context
+
+    monkeypatch.setattr(Endpoint, "ready", with_context)
     log = tmp_path / "agent.jsonl"
     env = {**os.environ, "FAKE_ACP_LOG": str(log), "FAKE_ACP_NO_PROMPT_CAP": "1"}
-    host, endpoint = launch_test_host(cwd=tmp_path, env=env, instructions="keep this short")
+    profile = replace(make_test_profile((sys.executable, str(FAKE))),
+                      start_context="first-prompt")
+    host, endpoint = launch_test_host(profile, cwd=tmp_path, env=env,
+                                      instructions="keep this short")
     try:
         frames = [json.loads(line) for line in log.read_text().splitlines()]
         opened = next(f for f in frames if f.get("method") == "session/new")
         assert "systemPrompt" not in opened["params"]
         delivery = endpoint.deliver("hello")
         assert endpoint.wait(delivery.id, "ended", 5).outcome == "answer"
+        frames = [json.loads(line) for line in log.read_text().splitlines()]
+        prompted = next(frame for frame in frames if frame.get("method") == "session/prompt")
+        assert [part["text"] for part in prompted["params"]["prompt"]] == [
+            "hello", "start rules\n\nkeep this short"]
     finally:
         endpoint.stop("the test ended")
         assert endpoint.wait_closed(10)
 
 
-def test_clear_closes_then_opens_a_new_session(turns_env, tmp_path):
-    host, endpoint = launch_test_host(cwd=tmp_path)
+def test_clear_closes_opens_and_keeps_ready_context_without_phantom_children(
+        turns_env, tmp_path, monkeypatch):
+    seen = []
+    ready = Endpoint.ready
+
+    def with_context(endpoint, source, session_id, **kwargs):
+        seen.append((source, session_id))
+        context = ready(endpoint, source, session_id, **kwargs)
+        return "start rules" if source == "startup" else context
+
+    monkeypatch.setattr(Endpoint, "ready", with_context)
+    log = tmp_path / "agent.jsonl"
+    env = {**os.environ, "FAKE_ACP_LOG": str(log), "FAKE_ACP_UPDATE_ON_NEW": "1"}
+    host, endpoint = launch_test_host(cwd=tmp_path, env=env)
+    call = host._call  # noqa: SLF001 -- hold the command thread behind the reader
+
+    def delayed_new(method, params=None, *, timeout_s=30):
+        response = call(method, params, timeout_s=timeout_s)
+        if method == "session/new":
+            time.sleep(0.05)
+        return response
+
+    monkeypatch.setattr(host, "_call", delayed_new)
     old = host.session_id
     try:
         host.command(CommandRequest("c1", "clear"))
         assert host.session_id != old
         assert endpoint.session()["session_id"] == host.session_id
+        assert ("clear", host.session_id) in seen
+        frames = [json.loads(line) for line in log.read_text().splitlines()]
+        closes = [frame for frame in frames if frame.get("method") == "session/close"]
+        opened = [frame for frame in frames if frame.get("method") == "session/new"]
+        assert closes[0]["params"]["sessionId"] == old
+        assert opened[-1]["params"]["systemPrompt"]["content"] == "start rules"
+        assert host.agents().busy() == 0
+        host._update({"sessionUpdate": "usage_update"},  # noqa: SLF001 -- seam test
+                     session_id=old)
+        assert host.agents().busy() == 0
+    finally:
+        endpoint.stop("the test ended")
+        assert endpoint.wait_closed(10)
+
+
+def test_a_completed_child_stays_final_after_late_updates(turns_env, tmp_path):
+    host, endpoint = launch_test_host(cwd=tmp_path)
+    try:
+        host._update({"sessionUpdate": "subagent_update", "sessionId": "child-1",  # noqa: SLF001
+                      "status": "running"})
+        host._update({"sessionUpdate": "subagent_update", "sessionId": "child-1",  # noqa: SLF001
+                      "status": "completed"})
+        host._update({"sessionUpdate": "usage_update"},  # noqa: SLF001 -- seam test
+                     session_id="child-1")
+        child, = host.agents().entries
+        assert child.id == "child-1" and child.final and child.state == "done"
+        assert host.agents().busy() == 0
     finally:
         endpoint.stop("the test ended")
         assert endpoint.wait_closed(10)
@@ -247,7 +331,7 @@ def test_v2_and_identity_and_version_refusals(turns_env, tmp_path):
             launch_test_host(cwd=tmp_path, env=env)
 
 
-def test_agent_exit_reports_gone_and_host_end_kills_the_agent(turns_env, tmp_path):
+def test_agent_exit_reports_gone(turns_env, tmp_path):
     from moxi import proc
 
     host, endpoint = launch_test_host(cwd=tmp_path)
@@ -266,6 +350,28 @@ def test_agent_exit_reports_gone_and_host_end_kills_the_agent(turns_env, tmp_pat
     while proc.alive(agent) and time.monotonic() < deadline:
         time.sleep(0.01)
     assert not proc.alive(agent)
+
+
+def test_host_end_stops_a_running_agent(turns_env, tmp_path):
+    from moxi import proc
+
+    host, endpoint = launch_test_host(cwd=tmp_path)
+    agent = proc.ProcId(host.agent_pid, host.agent_started)
+    assert proc.alive(agent)
+    endpoint.stop("the test ended")
+    assert endpoint.wait_closed(10)
+    deadline = time.monotonic() + 5
+    while proc.alive(agent) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not proc.alive(agent)
+
+
+def test_clean_stop_removes_the_acp_endpoint_dir(turns_env, tmp_path):
+    _host, endpoint = launch_test_host(cwd=tmp_path)
+    endpoint_dir = endpoint.dir
+    endpoint.stop("the test ended")
+    assert endpoint.wait_closed(10)
+    assert not endpoint_dir.exists()
 
 
 def test_a_profile_that_cannot_self_start_counts_late_agent_work(turns_env, tmp_path):
