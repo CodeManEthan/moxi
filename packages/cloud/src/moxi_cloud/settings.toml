@@ -61,3 +61,19 @@ read = "use"
 label = "Longest start --cli run"
 line = "How long claude --cloud may run on cloud's private terminal."
 unit = "seconds"
+
+[triggers_guard.round]
+type = "bool"
+default = false
+doc = "The trigger gate's round half, which turns enforces through the guard cloud.triggers: a cloud task that attaches a repository other than a data repo (the loadout repo, a project's memory_repo) starts only when its brief's commission line names an open build of a round whose repo it attaches, or its brief says 'Not a build:'. It judges Claude Code's RemoteTrigger calls, a shell command that runs claude --cloud, and moxi cloud start --task run by an agent. It needs rounds: with rounds missing, every build is refused."
+read = "use"
+label = "Trigger gate: round half"
+line = "A cloud build starts only from a commissioned build of a round, or a brief that says Not a build:."
+
+[triggers_guard.setup]
+type = "bool"
+default = false
+doc = "The trigger gate's setup half, which turns enforces through the guard cloud.triggers: a RemoteTrigger create, and an update or run that sets sources or an environment, is refused when its environment is not one cloud's settings name (environment or a repos row's, as an env_ id) or its sources lack the loadout repo. Each check is off while its setting is empty, and the environment check while environment holds no env_ id."
+read = "use"
+label = "Trigger gate: setup half"
+line = "Every trigger runs in a named environment with the loadout repo attached."

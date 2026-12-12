@@ -93,6 +93,10 @@ def test_cli_needs_claude_on_path(tmp_path, monkeypatch):
 
 def test_cli_refuses_where_no_private_terminal_opens(tmp_path, monkeypatch):
     record = stand_in(tmp_path, monkeypatch, "say('never')\n")
+    if os.name == "nt":
+        # Windows finds a command only by an extension PATHEXT names. This one writes the
+        # record too, should it run.
+        (record.parent / "claude.cmd").write_text(f'@echo ran> "{record}"\n')
     monkeypatch.setattr(proc, "terminal_here", lambda: "this Windows has no pseudo-console")
     found = api.start(root=project(tmp_path), task="go", how="cli")
     assert found.refused == (

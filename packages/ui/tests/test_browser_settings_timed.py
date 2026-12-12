@@ -1,7 +1,7 @@
 """The Settings page's time on the full install: opened at its own address, the module it
-shows (the core) draws within 2 s, and every listed module's section is read within 4 s.
-Both are measured in the browser from the moment the page was opened (the navigation's
-start), checked at each animation frame.
+shows (the core) draws within 2 s, and every listed module's section is read within 4 s
+(5 s on Windows). Both are measured in the browser from the moment the page was opened
+(the navigation's start), checked at each animation frame.
 
 A `browser` and `slow` test: a plain pytest run leaves it out; `pytest -m slow -s` runs
 it and prints both times with the machine's load. It is also `timed`, so `moxi-dev check`
@@ -10,6 +10,7 @@ holds it back and `moxi-dev timed` runs it."""
 from __future__ import annotations
 
 import os
+import sys
 
 import pytest
 from moxi import modules
@@ -22,11 +23,14 @@ pytestmark = [pytest.mark.browser, pytest.mark.slow, pytest.mark.timed,
 FULL = ("cache", "comms", "connector", "launcher", "loadout", "notes", "projects", "publishing",
         "repo", "rounds", "secrets", "services", "sessions", "slots", "tunnel", "turns", "ui", "usage")
 DRAWN_S = 2.0
-#: Set from eight runs on a lightly loaded machine, the full read at 0.70 to 0.86 s over
-#: 19 listed modules (each section one `moxi config <module> show --json`, two at a time):
-#: about five times the slowest, so a loaded machine passes, and a section that waits out
-#: its run's 10 s limit, or reads grown several times slower, fails.
-READ_S = 4.0
+#: 27 listed modules, each section one `moxi config <module> show --json`, four at a time.
+#: On Linux the full read took 1.3 to 1.6 s on a 16-core machine at load 7: about three
+#: times the slowest, so a loaded machine passes, and a section that waits out its run's
+#: 10 s limit, or reads grown several times slower, fails. On Windows each child starts
+#: about six times slower (Python's own start and the core's CLI), and an idle 8-core
+#: machine read in 7.7 to 8.0 s: 5 s times CI's timed slack of 2 still fails a section
+#: that waits out its 10 s limit there.
+READ_S = 5.0 if sys.platform == "win32" else 4.0
 WAIT_MS = 60_000
 
 # Run at each animation frame: notes the time the shown module's pane draws its rows and

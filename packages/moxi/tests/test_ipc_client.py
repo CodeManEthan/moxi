@@ -27,9 +27,9 @@ from moxi.ipc import _client, _pipe, _users
 WINDOWS = sys.platform == "win32"
 posix = pytest.mark.skipif(WINDOWS, reason="Unix sockets")
 windows = pytest.mark.skipif(not WINDOWS, reason="Windows named pipes")
-#: How early a wait may seem to end by the clock: Windows' monotonic clock moves in
-#: steps of about 15.6 ms.
-EARLY = 0.032 if WINDOWS else 0.0
+#: How early a wait timed on the monotonic clock may seem to end: one tick of that clock
+#: (about 15.6 ms on Windows, where it moves in steps; a nanosecond elsewhere).
+EARLY = time.get_clock_info("monotonic").resolution
 
 
 async def handler(conn, method, params):
@@ -369,10 +369,11 @@ def test_on_windows_a_busy_pipe_is_tried_every_50_ms_until_the_timeout(opens):
 def test_on_windows_a_busy_pipe_is_tried_again_until_it_opens(opens):
     end = Opened()
     opens.answers = [win_error(231), win_error(231), win_error(231), end]
-    start = time.monotonic()
+    start = time.perf_counter()
     with ipc.connect(PIPE, timeout_s=5.0) as client:
         assert client._sock is end and client.address == PIPE
-    assert 0.15 - EARLY <= time.monotonic() - start < 3
+    # three tries of 50 ms each, slept with time.sleep, which waits the full time
+    assert 0.15 <= time.perf_counter() - start < 3
     assert len(opens.tried) == 4
 
 
@@ -587,11 +588,12 @@ def test_a_busy_pipe_is_tried_again_until_an_instance_is_free():
         made.append(pipe_instance(name, first=False, most=2))
 
     thread = threading.Thread(target=free_one_later, daemon=True)
+    start = time.perf_counter()
     thread.start()
     try:
-        start = time.monotonic()
         client = bounded(lambda: ipc.connect(name, timeout_s=5.0))
-        assert time.monotonic() - start >= 0.3 - EARLY
+        # the instance is made after a time.sleep, which waits the full time
+        assert time.perf_counter() - start >= 0.3
         client.close()
         thread.join(10)
     finally:

@@ -20,6 +20,7 @@ from conftest import wait_for_queue, wait_until
 from moxi import ipc
 from moxi_comms import cli, wire
 from moxi_comms.local_record import LocalRecord
+from moxi_dev.testing import timed_slack
 
 
 @pytest.fixture
@@ -69,9 +70,11 @@ def a_pair(rig):
 
 # ------------------------------------------------------------------- fanout at once
 
+@pytest.mark.timed
 @pytest.mark.parametrize("backend", ["local"], indirect=True)
 def test_an_agent_post_delivers_within_50ms(rig, cli_record, notified):
     """The daemon writes and fans out an agent post on the same call."""
+    bound_s = 0.05 * timed_slack()
     planner, reviewer = a_pair(rig)
     quiet_pump(rig.record)
 
@@ -83,9 +86,9 @@ def test_an_agent_post_delivers_within_50ms(rig, cli_record, notified):
     assert code == 0 and "sent" in out
     assert "nudge" not in notified
 
-    assert wait_until(lambda: len(reviewer.queue) >= 1, timeout=0.05), \
+    assert wait_until(lambda: len(reviewer.queue) >= 1, timeout=bound_s), \
         "the daemon's own record committed and fanned out the row"
-    assert time.monotonic() - t0 < 0.05
+    assert time.monotonic() - t0 < bound_s
     assert reviewer.queue[0]["text"] == "the daemon carries this"
 
 

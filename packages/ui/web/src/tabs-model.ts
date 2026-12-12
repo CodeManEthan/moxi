@@ -1,8 +1,8 @@
 // The parts of `<moxi-ui-tabs>` that need no document: the attributes a tab reads, the
 // events the strip sends, where an arrow key or Home or End moves the focus, which tab
 // holds the strip's tab stop, where the focus goes once a closed tab is gone, which tabs
-// draw the gap before them, a close button's name, and how far the strip scrolls to show
-// a tab.
+// draw the gap before them, a close button's name, how far the strip scrolls to show a
+// tab, and which of its edges fade.
 
 /** The attributes of `<moxi-ui-tab>` that carry text. One that is unset or blank draws nothing. */
 export const TAB_TEXT_ATTRIBUTES = ["key", "label"] as const;
@@ -97,10 +97,33 @@ export function closeName(name: string): string {
  * little as it can: `scroll` as it is when the tab already shows, else so that the tab's
  * near edge meets the view's edge. A tab wider than the view shows from its start. Every
  * length is in the same units, the tab's `start` measured from the scrolled content's start.
+ *
+ * A new position is a whole pixel, rounded away from the tab: down to show its start, up to
+ * show its end. WebKit keeps a scroll position in whole pixels and drops a fraction it is
+ * given, so `end - view` of 791.64 would scroll to 791 and leave the tab's last 0.64 px out
+ * of sight.
  */
 export function scrollToShow(scroll: number, view: number, start: number, width: number): number {
   const end = start + width;
-  if (start < scroll || width > view) return Math.max(0, start);
-  if (end > scroll + view) return Math.max(0, end - view);
+  if (start < scroll || width > view) return Math.max(0, Math.floor(start));
+  if (end > scroll + view) return Math.max(0, Math.ceil(end - view));
   return scroll;
+}
+
+/**
+ * How much of the strip's content, in CSS pixels, may lie out of sight past an edge before
+ * that edge fades. An edge fades for more than one pixel hidden; the second pixel allows
+ * for the scroll position and the view's and content's widths, which an engine may give
+ * in whole pixels (WebKit rounds all three).
+ */
+export const EDGE_SLACK_PX = 2;
+
+/**
+ * Which edges of the strip's scrolling part fade: an edge fades while more than
+ * `EDGE_SLACK_PX` of the content lies out of sight past it. `scroll` is the view's scroll
+ * position, `view` its width and `content` the scrolled content's width, as the list
+ * gives them (`scrollLeft`, `clientWidth`, `scrollWidth`).
+ */
+export function fadedEdges(scroll: number, view: number, content: number): { before: boolean; after: boolean } {
+  return { before: scroll > EDGE_SLACK_PX, after: content - scroll - view > EDGE_SLACK_PX };
 }

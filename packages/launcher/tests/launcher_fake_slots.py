@@ -249,7 +249,8 @@ CLAUDE_EXIT_DIALOG = Screen(
     name="CLAUDE_EXIT_DIALOG",
     phrases=("Background work is running", "will stop when you exit"),
     option="Exit and stop tasks", move=False, then="ended",
-    items=Items(after="will stop when you exit", kinds=("shell", "monitor")))
+    items=Items(after="will stop when you exit",
+                kinds=("shell", "monitor", "scheduled task")))
 CLAUDE_TRUST_DIR = Screen(
     name="CLAUDE_TRUST_DIR",
     phrases=("Accessing workspace:", "Enter to confirm"),
@@ -277,7 +278,14 @@ CLAUDE_CHROME_DIALOG = Screen(
     name="CLAUDE_CHROME_DIALOG",
     phrases=("Claude in Chrome extension detected", "Enter to confirm"),
     option="No, keep browser tools off", move=True, then="gone", answerable=False)
-SCREENS = {"CLAUDE_TRUST_DIR": CLAUDE_TRUST_DIR,
+AGY_TRUST_DIR = Screen(
+    name="AGY_TRUST_DIR",
+    phrases=("Accessing workspace:", "Do you trust the contents of this project?",
+             "Antigravity CLI requires permission to read, edit, and execute files here."),
+    option="Yes, I trust this folder", move=True, then="gone", marker=">", ruled=False,
+    answerable=False)
+SCREENS = {"AGY_TRUST_DIR": AGY_TRUST_DIR,
+           "CLAUDE_TRUST_DIR": CLAUDE_TRUST_DIR,
            "CLAUDE_DEV_CHANNELS": CLAUDE_DEV_CHANNELS,
            "CLAUDE_BYPASS_WARNING": CLAUDE_BYPASS_WARNING,
            "CLAUDE_THEME_PICKER": CLAUDE_THEME_PICKER,

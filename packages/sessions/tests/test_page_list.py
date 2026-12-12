@@ -218,6 +218,7 @@ def test_every_string_leaf_is_plain_only_for_an_id_a_key_or_a_word():
         "/api/list harness_names.claude", "/api/list harness_names.codex",
         "/api/list harness_names.opencode", "/api/list harness_names.muse",
         "/api/list harness_names.grok", "/api/list harness_names.antigravity",
+        "/api/list harness_names.pi",
         "/api/list groups[].key", "/api/list groups[].before",
         "/api/more group", "/api/more kind", "/api/more before",
         "/api/more groups[].key", "/api/more groups[].before",

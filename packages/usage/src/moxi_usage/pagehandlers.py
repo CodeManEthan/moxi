@@ -855,6 +855,7 @@ def _lane(row: Mapping[str, Any]) -> dict[str, Any]:
            "state": _str(row.get("state")), "reason": _str(row.get("reason")),
            "root": _str(row.get("root")), "listed": _int(row.get("listed")),
            "compressed": _int(row.get("compressed")),
+           "other_root": _int(row.get("other_root")),
            "checked_at": _num(row.get("checked_at")), "unreadable": unreadable,
            "imports_path": _str(row.get("imports_path")),
            "imports_reason": _str(row.get("imports_reason")),
@@ -898,9 +899,8 @@ def status(call: Any) -> dict[str, Any]:
     """`GET /api/status`: the index's lanes, held rows, last pass and note."""
     from moxi.harnesses import display_name
 
-    names = ("claude", "codex", "opencode", "grok", "muse", "antigravity")
     return {**_status(_status_now()),
-            "harness_names": {name: display_name(name) for name in names}}
+            "harness_names": {name: display_name(name) for name in HARNESSES}}
 
 
 # --- skill loads ---------------------------------------------------------------------------

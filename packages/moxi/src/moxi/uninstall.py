@@ -28,7 +28,8 @@
    running `moxi`'s executables moved aside on Windows, as install does. Modules it
    pulled in stay installed (in a uv tool environment they are written into the receipt
    for that), and the report names each that nothing else requires, with its own
-   uninstall line.
+   uninstall line. The re-run ignores a checkout's uv sources for Moxi's distributions
+   as install's does (`moxi._sources`).
 
 7. With `--purge`, its stores: each store its announcement declares (`STORES`, read at
    step 1, before the package went), with its path and size. A store marked rebuildable
@@ -330,6 +331,7 @@ class Uninstaller:
                 try:
                     argv, extra_env, _ = install.tool_command(
                         env.receipt, env.prefix, keep, uv, Path(scratch), without=module)
+                    install._check_uv(argv)
                 except InstallError as exc:
                     say(f"moxi uninstall: {exc}", err=True)
                     self.failed.append("package")

@@ -1654,3 +1654,40 @@ def test_an_after_tool_events_cwd_is_the_launch_dir_not_the_calls(claude):
         "rows": ["listener_targets:after"]})
     (after,) = [c for c in listener_targets.CALLS if c[0] == "after"]
     assert after[6] == ep.harness.cwd
+
+
+def test_a_named_tools_input_and_response_come_whole_through_the_leg(claude):
+    import listener_targets
+
+    listener_targets.CALLS.clear()
+    registry = Registry((
+        Listener("cloud", frozenset({"after-tool"}), "listener_targets:io",
+                 tools=frozenset({"RemoteTrigger"})),
+        Listener("usage", frozenset({"after-tool"}), "listener_targets:io")))
+    ep, runner = claude(registry=registry)
+    assert runner.first["after_tool_io"] == ["RemoteTrigger"]
+    response = {"status": 200, "json": "t" * 150_000, "summary": "12 triggers"}
+    runner.post(leg.PATH_AFTER_TOOL, {"call": {
+        "tool": "RemoteTrigger", "tool_use_id": "u1", "tool_input": {"action": "list"},
+        "tool_response": response}})
+    runner.post(leg.PATH_AFTER_TOOL, {"call": {
+        "tool": "RemoteTrigger", "tool_use_id": "u2", "tool_io_dropped": True}})
+    runner.post(leg.PATH_AFTER_TOOL, {"call": {
+        "tool": "Bash", "tool_use_id": "u3", "tool_input": {"command": "ls"},
+        "tool_response": {"stdout": ""}}})
+    calls = [c for c in listener_targets.CALLS if c[0] == "io"]
+    assert sorted(calls, key=repr) == sorted([
+        ("io", "RemoteTrigger", {"action": "list"}, response, None),
+        ("io", "RemoteTrigger", None, None, None),
+        ("io", "RemoteTrigger", None, None, True),
+        ("io", "RemoteTrigger", None, None, None),
+        ("io", "Bash", None, None, None),
+        ("io", "Bash", None, None, None)], key=repr)
+    assert ep.session()["after_tool_dropped"] == {"listener_targets:io": 1}
+
+
+def test_a_hello_with_no_named_tool_names_none(claude):
+    registry = Registry((Listener("usage", frozenset({"after-tool"}),
+                                  "listener_targets:io"),))
+    _, runner = claude(registry=registry)
+    assert runner.first["after_tool_io"] == []

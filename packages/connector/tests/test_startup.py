@@ -1,6 +1,7 @@
 """The connector's own tool `startup`: the sections providers declare (interface 2), read
-at once, one read per section joined by every call, framed, ordered and cut to size; and
-the session id it hands to providers and the notes it shows (interface 3)."""
+at once, one read per section joined by every call, framed, ordered and cut to size; the
+session id it hands to providers and the notes it shows (interface 3); and keyed sections
+of any kind and the identified session hand-off (interface 6)."""
 
 from __future__ import annotations
 
@@ -111,7 +112,7 @@ def test_a_section_out_of_bounds_is_refused_at_load_and_the_tools_still_serve():
                           section=Section("mail", "t" * (TITLE_MAX_CHARS + 1), reading("x")))
     bad_kind = Provider(section=Section("Mail!", "Mail", reading("x")))
     reg = registry({"comms": long_title, "other": bad_kind})
-    assert list(reg.tools()) == ["echo"]
+    assert list(reg.tools()) == ["facilitate", "echo"]
     assert reg.sections() == []
     rows = {r.name: r for r in reg.status_rows()}
     assert rows["comms section"].level == "warn"
@@ -119,7 +120,8 @@ def test_a_section_out_of_bounds_is_refused_at_load_and_the_tools_still_serve():
     assert "kind" in rows["other section"].text
     assert section_problem(Section("mail", "t" * TITLE_MAX_CHARS, reading())) is None
     assert section_problem(Section("mail", "two\nlines", reading())) is not None
-    assert section_problem(Section("work", "Work", reading(), keyed=True)) is not None
+    assert section_problem(Section("work", "Work", lambda _id: None, keyed=True)) is None
+    assert section_problem(Section("work", "Work", reading(), keyed="yes")) is not None
     assert section_problem(Section("last-handoff", "Last", lambda _id: None,
                                    keyed=True)) is None
 
@@ -127,7 +129,7 @@ def test_a_section_out_of_bounds_is_refused_at_load_and_the_tools_still_serve():
 def test_a_provider_built_for_interface_one_is_served_unchanged():
     fake = Fake()
     reg = registry({"demo": provider(fake, echo_tool(fake))})
-    assert list(reg.tools()) == ["echo"]
+    assert list(reg.tools()) == ["facilitate", "echo"]
     assert not reg.serves_startup()
     rows = {r.name: r for r in reg.status_rows()}
     assert rows["startup"] == StatusRow("startup", "warn",
@@ -141,7 +143,7 @@ def test_startup_is_served_first_with_the_connector_as_provider():
     reg = registry({"demo": Provider(tools=(echo_tool(fake),),
                                      section=Section("work", "Work", reading("a")))})
     table = reg.tools()
-    assert list(table) == ["startup", "echo"]
+    assert list(table) == ["startup", "facilitate", "echo"]
     owner, tool = table["startup"]
     assert owner == "connector"
     assert tool.annotations == {"readOnlyHint": True, "destructiveHint": False,
@@ -447,7 +449,8 @@ def test_the_live_switch_changes_the_mounted_apps_listing_and_call_lookup(monkey
         return before, after, called, gone
 
     before, after, called, gone = asyncio.run(main())
-    assert before == [] and [tool["name"] for tool in after] == ["startup"]
+    assert [tool["name"] for tool in before] == ["facilitate"]
+    assert [tool["name"] for tool in after] == ["startup", "facilitate"]
     assert not called["isError"] and "operator words" in called["content"][0]["text"]
     assert gone["isError"] and gone["structuredContent"]["refusal"] == "unknown-tool"
 
@@ -696,7 +699,7 @@ def test_a_call_through_the_door_logs_counts_with_provider_connector():
         return tools, got, host.calllog.rows
 
     tools, got, rows = asyncio.run(main())
-    assert [t["name"] for t in tools] == ["startup"]
+    assert [t["name"] for t in tools] == ["startup", "facilitate"]
     assert not got["isError"]
     assert context(got["content"][0]["text"]).startswith("From Moxi at ")
     row = [r for r in rows if r.get("tool") == "startup"][-1]
@@ -939,7 +942,7 @@ def test_an_uncallable_taker_is_refused_with_a_warn_row_and_the_rest_serves():
                                       section=Section("mail", "Mail", reading("m")),
                                       on_chat_session="not a function")})
     assert reg.takers() == []
-    assert list(reg.tools()) == ["startup", "echo"]
+    assert list(reg.tools()) == ["startup", "facilitate", "echo"]
     rows = {r.name: r for r in reg.status_rows()}
     assert rows["comms session"].level == "warn"
     ctx = Log()
@@ -978,6 +981,168 @@ def test_a_session_call_through_the_door_logs_the_state_and_never_the_id():
     assert GOOD not in str(rows) and "a1B2" not in str(rows)
 
 
+# -- keyed sections of any kind and the identified session (interface 6) --------------------
+
+def test_a_keyed_section_of_another_kind_gets_the_identifier_and_shows_in_context():
+    seen = []
+
+    def read(identifier):
+        seen.append(identifier)
+        return Reading([f"mail for {identifier}"])
+
+    reg = registry({"comms": Provider(section=Section("mail", "Mail for you", read,
+                                                      keyed=True)),
+                    "rounds": section("questions", "Questions", reading("q"))})
+    assert [module for module, _ in reg.sections()] == ["rounds", "comms"]
+    ctx = Log()
+    result = ask(reg, ctx, identifier="claude-call")
+    assert seen == ["claude-call"]
+    assert context_blocks(result.text) == ["Questions\nq", "Mail for you\nmail for claude-call"]
+    handoff = result.text.partition("Handoff for claude-call\n")[2].partition("\n\n")[0]
+    assert handoff == f"{startup.HANDOFF_SOURCE}\n{startup.NO_HANDOFF}"
+    assert ctx.fields["handoff"] == "none" and ctx.fields["sections"] == 2
+
+
+def test_a_keyed_section_of_another_kind_late_or_failing_shows_in_context():
+    gate = Gate()
+    reg = registry({"comms": Provider(section=Section("mail", "Mail for you",
+                                                      lambda _id: gate.read(), keyed=True)),
+                    "rounds": Provider(section=Section("questions", "Questions",
+                                                       lambda _id: 1 / 0, keyed=True))})
+    ctx = Log()
+    result = ask(reg, ctx)
+    gate.release()
+    assert context_blocks(result.text) == ["Questions: couldn't be read",
+                                           "Mail for you: not read in time"]
+    assert startup.HANDOFF_UNAVAILABLE not in result.text
+    assert (ctx.fields["late"], ctx.fields["failed"], ctx.fields["handoff"]) == (1, 1, "none")
+
+
+def test_keyed_reads_of_another_kind_join_only_the_same_identifier():
+    release = threading.Event()
+    seen = []
+
+    def read(identifier):
+        seen.append(identifier)
+        release.wait(5)
+        return Reading([f"mail {identifier}"])
+
+    reg = registry({"comms": Provider(
+        section=Section("mail", "Mail for you", read, keyed=True))}, wait_s=2.0)
+    reg.startup.limit = Limit(at_once=4)
+
+    async def main():
+        app_one = asyncio.create_task(reg.startup.call({"identifier": "claude-app"}, Log()))
+        app_two = asyncio.create_task(reg.startup.call({"identifier": "claude-app"}, Log()))
+        call_chat = asyncio.create_task(reg.startup.call({"identifier": "claude-call"}, Log()))
+        await asyncio.sleep(0.1)
+        release.set()
+        return await app_one, await app_two, await call_chat
+
+    app_one, app_two, call_chat = asyncio.run(main())
+    assert sorted(seen) == ["claude-app", "claude-call"]
+    assert "mail claude-app" in app_one.text and "mail claude-app" in app_two.text
+    assert "mail claude-call" in call_chat.text and "mail claude-app" not in call_chat.text
+
+
+class Identified:
+    """An `on_identified_session` that keeps every pair it was handed and answers
+    `answer`."""
+
+    def __init__(self, *, answer=True):
+        self.pairs: list[tuple[str, str]] = []
+        self.answer = answer
+
+    def __call__(self, identifier, session):
+        self.pairs.append((identifier, session))
+        return self.answer
+
+
+def identified(take, **kw):
+    return Provider(section=Section("mail", "Mail for you", reading("m")),
+                    on_identified_session=take, **kw)
+
+
+def test_on_identified_session_gets_the_identifier_and_id_in_place_of_on_chat_session():
+    old, new = Taker(), Identified()
+    reg = registry({"comms": identified(new, on_chat_session=old)})
+    ctx = Log()
+    result = ask(reg, ctx, identifier="claude-call", session=f"https://claude.ai/code/{GOOD}")
+    assert new.pairs == [("claude-call", GOOD)]
+    assert old.ids == []
+    assert not session_lines(result.text)
+    assert ctx.fields["session"] == "recorded" and ctx.fields["session_failed"] == 0
+    assert GOOD not in str(ctx.fields)
+
+
+def test_on_identified_session_answering_false_is_not_taken_and_not_failed(caplog):
+    refused = Identified(answer=False)
+    reg = registry({"comms": identified(refused)})
+    ctx = Log()
+    with caplog.at_level("DEBUG", logger="moxi.connector.startup"):
+        result = ask(reg, ctx, identifier="stranger", session=GOOD)
+    assert refused.pairs == [("stranger", GOOD)]
+    assert session_lines(result.text) == [startup.SESSION_NOT_TAKEN]
+    assert ctx.fields["session"] == "not-taken" and ctx.fields["session_failed"] == 0
+    assert caplog.records == []
+    assert "Mail for you\nm" in result.text
+
+
+def test_one_identified_taker_answering_false_leaves_another_taker_recording():
+    refused, take = Identified(answer=False), Taker()
+    reg = registry({"comms": identified(refused), "other": taking(take)})
+    ctx = Log()
+    assert not session_lines(ask(reg, ctx, session=CSE).text)
+    assert refused.pairs == [("alpha", CSE)] and take.ids == [CSE]
+    assert ctx.fields["session"] == "recorded" and ctx.fields["session_failed"] == 0
+
+
+def test_an_identified_taker_that_raises_or_runs_long_is_counted_as_failed():
+    gate = threading.Event()
+
+    def boom(identifier, session):
+        raise RuntimeError("detail-only-for-the-log " + identifier)
+
+    def slow(identifier, session):
+        gate.wait(10)
+        return True
+
+    reg = registry({"a": identified(boom), "b": identified(slow)}, session_wait_s=0.2,
+                   wait_s=0.3)
+    ctx = Log()
+    result = ask(reg, ctx, session=GOOD)
+    gate.set()
+    assert not result.is_error
+    assert session_lines(result.text) == [startup.SESSION_NOT_TAKEN]
+    assert "detail-only" not in result.text
+    assert ctx.fields["session"] == "not-taken" and ctx.fields["session_failed"] == 2
+
+
+def test_a_refused_identified_taker_hands_no_id_to_on_chat_session_and_has_a_warn_row():
+    old = Taker()
+    reg = registry({"comms": identified("not a function", on_chat_session=old)})
+    assert reg.takers() == []
+    rows = {r.name: r for r in reg.status_rows()}
+    assert rows["comms session"].level == "warn"
+    assert "on_identified_session" in rows["comms session"].text
+    ctx = Log()
+    assert session_lines(ask(reg, ctx, session=GOOD).text) == [startup.SESSION_NOT_TAKEN]
+    assert old.ids == [] and ctx.fields["session"] == "not-taken"
+
+
+def test_an_interface_three_taker_counts_as_taken_whatever_it_answers():
+    answers = []
+
+    def take(session):
+        answers.append(session)
+        return False
+
+    reg = registry({"comms": taking(take)})
+    ctx = Log()
+    assert not session_lines(ask(reg, ctx, identifier="beta", session=GOOD).text)
+    assert answers == [GOOD] and ctx.fields["session"] == "recorded"
+
+
 # -- notes (interface 3) -----------------------------------------------------------------------
 
 def test_a_note_past_160_characters_or_not_one_line_is_refused_at_load():
@@ -989,7 +1154,7 @@ def test_a_note_past_160_characters_or_not_one_line_is_refused_at_load():
         "third": Provider(note="a\u2028b"),
         "fine": Provider(note="n" * NOTE_MAX_CHARS)})
     assert reg.notes() == [("fine", "n" * NOTE_MAX_CHARS)]
-    assert list(reg.tools()) == ["startup", "echo"]
+    assert list(reg.tools()) == ["startup", "facilitate", "echo"]
     rows = {r.name: r for r in reg.status_rows()}
     for module in ("comms", "other", "third"):
         assert rows[f"{module} note"].level == "warn"

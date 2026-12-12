@@ -33,9 +33,6 @@ from moxi_comms import codex_threads, paths
 from moxi_comms.adapters.codex import CodexAdapter
 from moxi_comms.adapters.codex_roster import CodexAgent
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="the test endpoint serves on moxi.ipc, whose named "
-                                       "pipe server comes later")
 
 IDENTITY = "planner@proj-a"
 THREAD = "thread-1"

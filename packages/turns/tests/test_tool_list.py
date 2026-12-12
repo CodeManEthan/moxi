@@ -236,7 +236,7 @@ GUARD = {g.name: g for g in GUARDS}["tool-list"]
 
 def test_the_guard_covers_every_call_fails_closed_and_runs_by_the_stamp():
     assert GUARD.problems() == []
-    assert GUARD.calls == {"claude": ("*",)} and GUARD.who == guards.WHO[0]
+    assert GUARD.calls == {"claude": ("*",), "pi": ("*",)} and GUARD.who == guards.WHO[0]
     assert (GUARD.judge, GUARD.on_error, GUARD.sessions, GUARD.switch) == (
         "moxi_turns.tool_list:judge", "deny", "moxi_turns.tool_list:stamped", None)
 
@@ -300,3 +300,240 @@ def test_the_column_answers_problems_stamp_and_read_only_on_the_api():
     assert moxi_turns.tool_map("codex").problems(["read"])[0][0] == tl.NOT_YET
     assert tuple(col.read_only) == ("read", "search")
     assert tl.read_stamp(col.stamp(["read"], "/w")) == tl.Stamp(("read",), "/w")
+
+
+# -- Pi's column -------------------------------------------------------------------------
+
+REPORT = "command:moxi turns report"
+
+
+def pi(tool, tool_input=None, *, entries=tl.READ_ONLY, start_dir=None, cwd=None,
+       tool_use_id="call_1", env=None):
+    """A Pi call as the extension sends it: the model's, or one a `codemode` script
+    makes, which comes under the tool's own name."""
+    stamped = {tl.TOOLS_ENV: tl.stamp(list(entries), start_dir), **(env or {})}
+    return ToolCall(harness="pi", session_id="s1", agent_id=None, tool=tool,
+                    tool_use_id=tool_use_id, input=tool_input or {}, cwd=cwd, env=stamped)
+
+
+def test_pi_maps_every_entry_and_its_column_is_live():
+    column = tl.tool_map("pi")
+    assert column.live and column.shell == "bash" and not column.shell_reads
+    assert column.named("read") == ("read",)
+    assert column.named("search") == ("grep", "find", "ls")
+    assert column.named("edit") == ("write", "edit")
+    assert column.named("codemode") == ("codemode",)
+    assert column.named("always") == ("tool_search",)
+    assert tl.list_problems(LISTED + ["edit", REPORT, "codemode"], "pi") == []
+
+
+def test_a_list_that_names_codemode_is_refused_where_no_codemode_tool_is_mapped():
+    assert tl.entry_problem("codemode") is None
+    assert tl.list_problems(["read", "codemode"], "claude") == [
+        (tl.UNMAPPED, "claude has no codemode tool turns maps")]
+    assert tl.tool_map("claude").named("codemode") == ()
+
+
+def test_pis_flags_name_its_own_tools_and_bash_only_for_a_command():
+    column = tl.tool_map("pi")
+    assert column.allowed_tools(tl.READ_ONLY) == ("tool_search", "read", "grep", "find", "ls")
+    assert column.allowed_tools([*tl.READ_ONLY, REPORT]) == (
+        "tool_search", "read", "grep", "find", "ls", "bash")
+    assert column.allowed_tools(["edit"]) == ("tool_search", "write", "edit")
+    assert column.allowed_tools(["read", "codemode"]) == ("tool_search", "read", "codemode")
+
+
+def test_a_stamped_pi_session_admits_its_readers_under_read_only():
+    for tool in ("read", "grep", "find", "ls", "tool_search"):
+        assert denied(pi(tool, {"path": "a"})) is None, tool
+    for tool in ("write", "edit", "codemode", "powershell", "mcp__srv__tool"):
+        assert denied(pi(tool, {"path": "a"})) == f"not in this session's tool list: {tool}"
+    # read and search reach no shell on Pi: its own tools do their work.
+    refused = denied(pi("bash", {"command": "cat notes.md"}))
+    assert refused is not None and refused.endswith("): none")
+
+
+def test_pis_shell_is_reached_by_a_command_entry_only():
+    entries = [*tl.READ_ONLY, REPORT]
+    assert denied(pi("bash", {"command": "moxi turns report 'done'"},
+                     entries=entries)) is None
+    refused = denied(pi("bash", {"command": "cat notes.md"}, entries=entries))
+    assert refused is not None and refused.endswith("): moxi turns report")
+    assert denied(pi("bash", {"command": "moxi turns report done; rm x"},
+                     entries=entries)) == tl.REPORT_REFUSAL
+    assert denied(pi("powershell", {"command": "moxi turns report 'done'"},
+                     entries=entries)) == "not in this session's tool list: powershell"
+
+
+def test_only_a_list_that_names_codemode_admits_it_and_its_nested_calls_keep_to_it():
+    script = {"code": "await write({path: '/x', content: 'y'})"}
+    # A script can make model calls no guard sees, so codemode is never admitted unasked.
+    for entries in (tl.READ_ONLY, ["edit"], [REPORT]):
+        assert denied(pi("codemode", script, entries=entries)) == \
+            "not in this session's tool list: codemode", entries
+        assert denied(pi("codemode", script, entries=[*entries, "codemode"])) is None, entries
+    # Each call the script makes is judged as the model's own would be.
+    nested = {"tool_use_id": "call_1/1"}
+    assert denied(pi("write", {"path": "a", "content": "x"}, **nested)) is not None
+    assert denied(pi("read", {"path": "a"}, **nested)) is None
+    assert denied(pi("bash", {"command": "ls"}, **nested)) is not None
+    assert denied(pi("bash", {"command": "moxi turns report 'done'"},
+                     entries=[*tl.READ_ONLY, REPORT], **nested)) is None
+
+
+def test_the_guard_runner_judges_a_stamped_pi_sessions_calls(tmp_path):
+    found = Found(tl.GUARD_ID, GUARD, "module", module="turns")
+    env = {tl.TOOLS_ENV: tl.stamp(list(tl.READ_ONLY), str(tmp_path))}
+    runner = _runner("pi", env, Loaded(on=(On(found, ("sessions",)),)))
+    runner.seen_path = tmp_path / "seen.json"
+    try:
+        [entry] = runner.reload()
+        assert entry["id"] == tl.GUARD_ID and entry["calls"] == ["*"]
+        for tool, admitted in (("read", True), ("grep", True), ("find", True),
+                               ("ls", True), ("codemode", False), ("write", False)):
+            the_call = ToolCall(harness="pi", session_id="s1", agent_id=None, tool=tool,
+                                input={"path": "a", "content": "x"}, env=env)
+            got = runner.ask(the_call, [tl.GUARD_ID])
+            assert (got.deny is None) is admitted, tool
+    finally:
+        runner.close()
+
+
+# The file-URL case table this file held moved to the core's tests (test_paths.py), where
+# every case of every copy is held for the one reader the guard calls, `moxi.paths.pi_path`,
+# and that reader is held to Pi's own rule under Node. The cases below are turns' own,
+# read through the guard. One answer changed: a bare `~` reads as the home itself
+# (`/home/you`), where this file's copy joined an empty rest and had `/home/you/`, because
+# Pi's `normalizePath` returns the home as it is. The paths the guard admits are the same.
+
+
+def pi_edit_path(path, env):
+    """The path the guard judges for a Pi `write` of `path` in `env`, None where the core's
+    reader can't place it."""
+    found = tl._edit_paths(pi("write", {"path": path, "content": "x"}, env=env))
+    return None if found is None else found[0]
+
+
+def test_pis_edit_paths_are_read_as_pi_reads_them(tmp_path):
+    inside = tmp_path / "work"
+    (inside / "sub").mkdir(parents=True)
+    outside = tmp_path / "out"
+    ok = dict(entries=["edit"], start_dir=str(inside), cwd=str(inside),
+              env={"HOME": str(inside), "USERPROFILE": str(inside)})
+
+    def refused(path, **kw):
+        write = denied(pi("write", {"path": path, "content": "x"}, **{**ok, **kw}))
+        edit = denied(pi("edit", {"path": path, "edits": [{"oldText": "a", "newText": "b"}]},
+                         **{**ok, **kw}))
+        assert (write is None) == (edit is None), path
+        return write is not None
+
+    url = (inside / "c").as_uri()
+    for path in ("sub/a.py", "@sub/a.py", str(inside / "b"), "@" + str(inside / "b"),
+                 url, "file://localhost" + url[len("file://"):], "@" + url,
+                 "file://" + str(inside / "c"), "~/sub/a.py", "@~/sub/a.py",
+                 "sub\u00a0x.py",
+                 # Pi expands only `~` and `~/`: `~user` is a relative name.
+                 "~user/x"):
+        assert not refused(path), path
+    for path in ("@" + str(outside / "x"), outside.as_uri() + "/x",
+                 "@" + outside.as_uri() + "/x", "../x", "@../x",
+                 # Node refuses a file URL with a host, or with an escaped separator.
+                 "file://server" + str(inside / "x"), inside.as_uri() + "/a%2Fb",
+                 # Node's URL parser drops a tab, LF or CR and reads a backslash as a
+                 # separator before it takes `..` away, on every system.
+                 inside.as_uri() + "/..\\out\\x", inside.as_uri() + "/.\t./out/x",
+                 inside.as_uri() + "/.\n./out/x", inside.as_uri() + "/.\r./out/x",
+                 inside.as_uri() + "/%2e%2E/out/x"):
+        assert refused(path), path
+    # The `~` is the session's home, as Pi finds it in the session's environment.
+    assert refused("~/x", env={"HOME": str(outside), "USERPROFILE": str(outside)})
+
+
+def test_pis_edit_path_takes_its_dots_before_a_link_as_pi_does(tmp_path):
+    inside = tmp_path / "work"
+    (inside / "a" / "b").mkdir(parents=True)
+    try:
+        (inside / "link").symlink_to(inside / "a" / "b", target_is_directory=True)
+    except OSError:
+        pytest.skip("this account can't make a symlink")
+    ok = dict(entries=["edit"], start_dir=str(inside), cwd=str(inside))
+    # Pi takes `..` from the path it joins before any link is followed, as Node's
+    # `path.resolve` does: `link/../../x` is a file beside the folder, not in it.
+    assert denied(pi("write", {"path": "link/../../x", "content": "x"}, **ok)) is not None
+    assert denied(pi("write", {"path": "link/../a/x", "content": "x"}, **ok)) is None
+
+
+def test_pi_reads_windows_drive_paths_and_its_profile_home(monkeypatch):
+    monkeypatch.setattr("moxi.paths._WINDOWS", True)
+    env = {"USERPROFILE": "C:\\Users\\Some One", "HOME": "C:\\elsewhere"}
+    assert pi_edit_path("/c/work/a.py", env) == "C:\\work\\a.py"
+    assert pi_edit_path("@/mnt/d/work", env) == "D:\\work"
+    assert pi_edit_path("/cygdrive/c", env) == "C:\\"
+    assert pi_edit_path("file:///C:/work/a%20b.py", env) == "C:\\work\\a b.py"
+    assert pi_edit_path("file://server/share/a", env) == "\\\\server\\share\\a"
+    assert pi_edit_path("file:///work/a", env) is None
+    assert pi_edit_path("~\\a.py", env) == "C:\\Users\\Some One\\a.py"
+    assert pi_edit_path("//c/work", env) == "//c/work"
+
+
+def test_pi_reads_file_urls_and_the_home_as_node_does_off_windows(monkeypatch):
+    monkeypatch.setattr("moxi.paths._WINDOWS", False)
+    env = {"HOME": "/home/you", "USERPROFILE": "/elsewhere"}
+    assert pi_edit_path("~/a", env) == "/home/you/a"
+    assert pi_edit_path("~", env) == "/home/you"
+    assert pi_edit_path("~\\a", env) == "~\\a"
+    assert pi_edit_path("/c/work", env) == "/c/work"
+    assert pi_edit_path("file:///w/a%20b", env) == "/w/a b"
+    assert pi_edit_path("file://localhost/w", env) == "/w"
+    assert pi_edit_path("file://\uff4cocalhost/w", env) == "/w"
+    assert pi_edit_path("file://host/w", env) is None
+    assert pi_edit_path("file:///w/%zz", env) is None
+    assert pi_edit_path("@\u2003a", env) == " a"
+
+
+def test_a_pi_path_the_core_reader_can_t_place_is_refused(tmp_path, monkeypatch):
+    inside = tmp_path / "work"
+    inside.mkdir()
+    ok = dict(entries=["edit"], start_dir=str(inside), cwd=str(inside))
+    assert denied(pi("write", {"path": "a.py", "content": "x"}, **ok)) is None
+    # No home Pi finds: `~/a.py` names no place, so the write is refused.
+    monkeypatch.setattr("moxi.paths._WINDOWS", False)
+    monkeypatch.setattr("moxi.paths._account_home", lambda: None)
+    assert pi_edit_path("~/a.py", {}) is None
+    assert denied(pi("write", {"path": "~/a.py", "content": "x"}, **ok)) is not None
+    assert denied(pi("edit", {"path": "@~/a.py", "edits": []}, **ok)) is not None
+    # On Windows a host Node rewrites is one the reader doesn't spell: refused too.
+    monkeypatch.setattr("moxi.paths._WINDOWS", True)
+    for url in ("file://[::1]/w/a.py", "file://0x7f.1/w/a.py"):
+        assert denied(pi("write", {"path": url, "content": "x"}, **ok)) is not None, url
+
+
+def test_a_pi_file_url_nodes_read_differently_is_refused(tmp_path, monkeypatch):
+    # Node 22 never takes away with `..` a first URL segment led by a drive letter that
+    # runs on (`C:a`), Node 26 does: the path Pi writes turns on its Node, so the guard
+    # refuses the call rather than judge a path Pi may not write.
+    inside = tmp_path / "work"
+    inside.mkdir()
+    ok = dict(entries=["edit"], start_dir=str(inside), cwd=str(inside))
+    # Node 26 reads it as a file inside the start folder, Node 22 as one under `C:a`.
+    url = "file:///C:a/.." + inside.as_uri()[len("file://"):] + "/a.py"
+    assert denied(pi("write", {"path": url, "content": "x"}, **ok)) is not None
+    assert denied(pi("edit", {"path": "@" + url, "edits": []}, **ok)) is not None
+    for windows in (False, True):
+        monkeypatch.setattr("moxi.paths._WINDOWS", windows)
+        assert pi_edit_path("file:///C:a/../w/x", {}) is None
+        assert pi_edit_path("file:///C:a/./w/x", {}) == ("C:a\\w\\x" if windows
+                                                       else "/C:a/w/x")
+    assert pi_edit_path("file://h/C:a/../b", {}) is None
+    # `C|a` is no drive to any Node: its `..` takes it away.
+    monkeypatch.setattr("moxi.paths._WINDOWS", False)
+    assert pi_edit_path("file:///C|a/../w/x", {}) == "/w/x"
+
+
+def test_the_api_column_answers_for_pi():
+    import moxi_turns
+
+    col = moxi_turns.tool_map("pi")
+    assert col.problems(list(col.read_only)) == []
+    assert col.problems(["read", "command:git log", "edit"]) == []

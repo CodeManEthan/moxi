@@ -6,10 +6,10 @@ screen, the development-channels screen, and the bypass-permissions warning. Not
 inside the session can answer them. The launcher's startup list (`SCREENS`) holds each,
 by harness, with the setting that lets the launcher answer it: `startup.trust_dialog`,
 `startup.dev_channels_dialog` and `startup.bypass_warning`, all off by default. Three
-more are on the list with no setting, since the launcher never answers them: Claude
-Code's first-run theme picker and welcome screen, drawn in a config folder it has never
-run in, and its Claude-in-Chrome dialog, drawn once onboarding is done until a person
-answers it. In a slot
+more are on the list with no setting, since the launcher never answers them: Antigravity
+CLI's folder-trust screen, Claude Code's first-run theme picker and welcome screen, drawn
+in a config folder it has never run in, and its Claude-in-Chrome dialog, drawn once
+onboarding is done until a person answers it. In a slot
 launch the watch reads every screen on the list, whatever the settings say, through
 slots' screen calls, which recognise each screen by its content and press only the keys
 it declares. In this terminal the person answers them; headless runs do not show them.
@@ -108,6 +108,7 @@ NOT_ANSWERED = "not-answered"
 #: starts, with the setting that lets the launcher answer it (None: the launcher never
 #: answers it), by the name slots declares the screen under.
 SCREENS = {
+    "antigravity": ((None, "AGY_TRUST_DIR"),),
     "claude": (("startup.trust_dialog", "CLAUDE_TRUST_DIR"),
                ("startup.dev_channels_dialog", "CLAUDE_DEV_CHANNELS"),
                ("startup.bypass_warning", "CLAUDE_BYPASS_WARNING"),
@@ -123,6 +124,11 @@ FIRST_RUN_HINT = ("Claude Code's first-run setup is not done for this config fol
 
 #: What gets a slot launch past each screen, for the line of a launch held on it.
 HINTS = {
+    "AGY_TRUST_DIR":
+        "agy's folder-trust screen showed although the launch trusted this folder for "
+        "agy, so the installed agy did not take the launcher's --settings word: run "
+        "moxi doctor to check catalog.antigravity against agy --help, then attach to "
+        "the slot and answer it, or end the launch with moxi launcher exit-session",
     "CLAUDE_TRUST_DIR":
         "to let slot launches past it, run: moxi config set launcher startup.trust_dialog "
         "true",
@@ -189,9 +195,17 @@ def listed(harness: str, api: Any, current: Mapping[str, Any] | None = None
     screen, by name, with whether its setting is on (never, for a screen with none).
     Empty for Codex, which has no screen declared yet. Raises `moxi.config.ConfigError`
     when the settings can't be read."""
-    return [Listed(name, getattr(api, name), key,
-                   answer=key is not None and _setting(current, key))
-            for key, name in SCREENS.get(harness, ())]
+    found = []
+    for key, name in SCREENS.get(harness, ()):
+        try:
+            screen = getattr(api, name)
+        except AttributeError:
+            if key is None:
+                continue
+            raise
+        found.append(Listed(name, screen, key,
+                            answer=key is not None and _setting(current, key)))
+    return found
 
 
 def watch(conn: sqlite3.Connection, request_id: str, slot: Any,
