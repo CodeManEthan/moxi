@@ -16,13 +16,13 @@ moxi install services
 - **A module's** daemons and timers, as each installed Moxi module declares them:
   `notes/snapshot`. They come and go with their module. Enable and disable flip the
   switch the module declares for them (`moxi config set`); one that declares none can be
-  stopped, not turned off.
+  stopped, not turned off. services' own timer is one of these too: `services/alerts`.
 - **A command you add**, which Moxi writes as a unit for your system's supervisor
   (systemd, launchd or the Windows Task Scheduler): `services/web`, or just `web`.
 - **A unit already on your system** that you adopt: a systemd user unit, a launchd agent
   in `~/Library/LaunchAgents`, or a scheduled task. Its own file is never written.
 
-Names are unique across projects.
+Names are unique across projects, and `alerts` is taken: it is services' own timer.
 
 ## Commands
 
@@ -99,6 +99,15 @@ while the switch is off; `warn` without comms or a queue owner, or when a ring i
 last day answered `off` or `failed`; `ok` with the last day's alerts counted by who
 read them. The pass keeps its record in `alerts.json` in services' state directory;
 losing it only starts the counts again.
+
+The timer is a row like any other: `moxi services list` shows it as `services/alerts`,
+`moxi services enable services/alerts` and `disable` set `alerts.enabled`, and its
+silence is counted like any timer's. A pass that crashed is told once, as `alerts pass`,
+never also as the row's last run. Its name is taken, so `moxi services add alerts` is
+refused. A row you added under that name before it was taken is hidden: `list`, `show`,
+the page and the pass read the timer in its place, `moxi doctor services` warns of it,
+and `moxi services remove alerts` removes it, leaving the timer and its switch as they
+are.
 
 ## One verdict per row
 

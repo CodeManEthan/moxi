@@ -64,6 +64,20 @@ def test_each_user_row_is_its_verdict(fake):
     assert all(row.module == "services" for row in found.values())
 
 
+def test_a_stored_row_named_as_services_own_timer_warns_in_place_of_its_verdict(fake):
+    add(**written("alerts", kind="timer", every="1h", enabled=True))
+    add(**written("web", enabled=True))
+    fake.written["web"] = Unit("daemon", enabled=True, active=True)
+    found = list(doctor.rows())
+    named = [row.name for row in found]
+    assert named.count("services/alerts") == 1 and "services/web" in named
+    hidden = by_name(found)["services/alerts"]
+    assert (hidden.state, hidden.detail, hidden.fix) == (
+        "warn", "a stored row named alerts is hidden by services' own timer services/alerts",
+        "moxi services remove alerts")
+    assert "2 rows" in by_name(found)["store"].detail
+
+
 def test_a_failing_health_check_fails_the_row(fake):
     add(**written("web", enabled=True, health=[PY, "-c", "print('503'); exit(1)"]))
     fake.written["web"] = Unit("daemon", enabled=True, active=True)
