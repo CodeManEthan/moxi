@@ -6,7 +6,7 @@ import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
 import {
   footLinks, KNOWN, lengthWords, needsIt, NOT_KNOWN, openedLines, runWords, TASK_JUDGED, TASK_KNOWN, TASK_NOT_KNOWN,
 } from "../src/opened-model.ts";
-import { moduleRow, row, timer } from "./fixtures.mjs";
+import { moduleRow, row, timer, triggered } from "./fixtures.mjs";
 
 const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const WHEN = { now: Date.parse("2026-11-03T12:00:00Z") / 1000, times: UTC };
@@ -34,6 +34,12 @@ test("his running daemon's lines, in the drawing's order", () => {
                                              dim: "keeps running · on at login", more: ["Folder /home/me/docs"] });
   assert.equal(line(lines, "Unit").dim, "a command you added; Moxi wrote the unit");
   assert.deepEqual(line(lines, "Details").more, ["r", "services/web", "moxi-web.service"]);
+});
+
+test("a triggered row's Unit line says another unit's run starts it", () => {
+  const lines = openedLines(triggered(), one({ unit: "note@tick.service", units: ["note@tick.service"] }), null, WHEN, DESK);
+  assert.equal(line(lines, "Unit").mono, "note@tick.service");
+  assert.equal(line(lines, "Unit").dim, "triggered; it runs when another unit's run ends");
 });
 
 test("a down row's State is its sentence, and a fix that isn't a foot act shows as a command", () => {

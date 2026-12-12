@@ -1160,15 +1160,15 @@ def test_a_synced_tick_runs_on_the_verified_copy_and_files_its_tick_in_the_resul
     assert data["commit"] == main and data["exit"] == 0
 
 
-def test_a_synced_tick_whose_tree_hasnt_settled_exits_3_with_its_cause(synced_run, capsys):
+def test_a_synced_tick_whose_tree_hasnt_settled_exits_0_with_its_cause(synced_run, capsys):
     (synced_run.source / "a.txt").write_text("half synced\n")
-    assert synced_run.tick() == 3
+    assert synced_run.tick() == 0
     assert ("moxi-dev timed tick: host-a: not measured: tree not settled: differs a.txt"
             in capsys.readouterr().out)
     assert synced_run.uv.calls() == []
     _, data = synced_run.only_tick()
     assert data["not_settled"] == "differs a.txt" and data["failure"] is None
-    assert data["steps"]["tree"] == "not settled" and data["exit"] == 3
+    assert data["steps"]["tree"] == "not settled" and data["exit"] == 0
     assert data["commit"] is None
 
 
@@ -1273,7 +1273,7 @@ def test_the_win_py_rule_lets_private_dir_import_from_moxi():
 
 #: `tick.py`'s digest at this `TICK_VERSION`. A change to `tick.py` raises `TICK_VERSION`
 #: and pins its new digest here, since every machine's copy is as old as its schedule.
-TICK_DIGEST = (5, "dc26b67b846265175d80bef784d9c1ae03197869117624c516d8422c663a2c28")
+TICK_DIGEST = (6, "c4874c5a68201f27b1272452d78d024909df4117b1d0a8c4976f05c51ca91cae")
 
 
 def test_tick_py_is_pinned_beside_its_version():
@@ -1288,6 +1288,7 @@ def test_tick_py_is_pinned_beside_its_version():
 SHIPPED_TICK_DIGESTS = {
     3: "51dbe4129b55f396b9648583c8dc2df4e8f7b1756886669d17d3e07228b097bf",
     4: "921a731ae9d98b9fbecd817cbdc1efe6360a76ad567566fa1e07804a48155287",
+    5: "dc26b67b846265175d80bef784d9c1ae03197869117624c516d8422c663a2c28",
 }
 
 
