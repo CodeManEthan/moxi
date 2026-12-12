@@ -67,9 +67,11 @@ pass is recorded with `model_tiers.BELOW_TIER`.
 rows or `switches = "none"` (`report_block`), and a row with a new id becomes a switch
 of the stage once the verdict is recorded (`switches`). The verdict refuses the report,
 whatever its word, when a switch on record for the stage is not restated by its id; a
-row's id is another stage's switch, or one with another key; a row says `needs =
-"lead"` for a key the core keeps for the operator (`switches.is_fenced`); or the scan of
-the build's settings (`switch_scan`) finds a key left off by default that no row names.
+row's id is another stage's switch, or one with another key; a row with a new id names
+the key of another stage's open switch; a row says `needs = "lead"` for a key the core
+keeps for the operator (`switches.is_fenced`); or the scan of the build's settings
+(`switch_scan`) finds a key left off by default that no row names and no other stage's
+open switch names.
 The scan compares `head` with its merge-base, or with the target's head when git gives
 none or several; a module's `settings.toml` the core's reader refuses at `head` is
 named in the refusal with the reader's words.
@@ -395,7 +397,8 @@ def _of_build(state: states.State, block: report_block.ReportBlock, *, name: str
                 merge_base = bases[0] if len(bases) == 1 else None
                 if block.kind == report_block.BUILD:
                     unmet += _scan_unmet(switch_scan.scan(
-                        git, block.head, merge_base or now.status.target_before), block)
+                        git, block.head, merge_base or now.status.target_before), block,
+                        others=_others_open(state, stage))
     except RoundsError as exc:
         unmet.append(Unmet(exc.reason, exc.fix or shown))
     if unmet:
@@ -420,10 +423,11 @@ def _switches_unmet(state: states.State, block: report_block.ReportBlock, *,
                     fenced: Mapping[str, list[str]]) -> list[Unmet]:
     """What refuses a build report's switches against the record: a switch of its stage
     it does not restate by its id, a row whose id is another stage's switch or one with
-    another key, and a row that says `needs = "lead"` for a key the core keeps for the
-    operator."""
+    another key, a row with a new id and the key of another stage's open switch, and a
+    row that says `needs = "lead"` for a key the core keeps for the operator."""
     stage = block.stage
     held = {one.id: one for one in switches.of_round(state)}
+    others = _others_open(state, stage)
     listed = {one.id for one in block.switch_rows}
     unmet = []
     for one in held.values():
@@ -445,6 +449,13 @@ def _switches_unmet(state: states.State, block: report_block.ReportBlock, *,
                 f"the switch row {row.id} names {row.key or 'no key'}, and the switch "
                 f"{row.id} on record is {was.line()}",
                 "give the row the switch's key, or an id no switch of the round has"))
+        elif was is None and row.key in others:
+            other = others[row.key]
+            unmet.append(Unmet(
+                f"the switch row {row.id} names {row.key}, which the open switch "
+                f"{other.id} of {other.stage} names: a key has one open switch, and a "
+                "report restates only its own stage's",
+                f"leave the row out; {other.stage}'s report restates {other.id}"))
         timers = fenced.get(row.key or "")
         if row.needs == switches.LEAD and timers:
             unmet.append(Unmet(
@@ -454,12 +465,21 @@ def _switches_unmet(state: states.State, block: report_block.ReportBlock, *,
     return unmet
 
 
-def _scan_unmet(scanned: switch_scan.Scanned,
-                block: report_block.ReportBlock) -> list[Unmet]:
+def _others_open(state: states.State, stage: str | None) -> dict[str, switches.Switch]:
+    """The open switches of stages other than `stage`, by key: a report of `stage` may
+    neither name one by its id nor by its key."""
+    return {one.key: one for one in switches.of_round(state)
+            if one.key is not None and one.is_open and one.stage is not None
+            and one.stage != stage}
+
+
+def _scan_unmet(scanned: switch_scan.Scanned, block: report_block.ReportBlock, *,
+                others: Mapping[str, switches.Switch] | None = None) -> list[Unmet]:
     """What refuses a build report the scan of its settings finds wanting: a key left
-    off by default that no row names, and a module's settings the core's reader refuses
-    at the head the report read."""
+    off by default that no row names and no other stage's open switch names, and a
+    module's settings the core's reader refuses at the head the report read."""
     named = {one.key for one in block.switch_rows if one.key is not None}
+    named |= set(others or {})
     unmet = []
     for off in scanned.off:
         if off.key in named:

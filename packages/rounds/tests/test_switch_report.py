@@ -137,6 +137,21 @@ def test_a_row_of_another_stage_s_switch_or_another_key_is_refused(tmp_path):
     assert unmet(tmp_path, view, row("N2", key="rounds:b.key")) == []
 
 
+def test_a_new_row_with_the_key_of_another_stage_s_open_switch_is_refused(tmp_path):
+    view = folded(recorded(key="rounds:a.key", stage="B2"),
+                  recorded("N2", key="rounds:b.key"),
+                  recorded("N3", key="rounds:c.key", stage="B2"),
+                  {"type": switches.MARKED, "id": "N3", "turn": switches.ON})
+    said = unmet(tmp_path, view, row("N7", key="rounds:a.key", needs="none",
+                                         what="not a switch"))
+    assert said == ["the switch row N7 names rounds:a.key, which the open switch N1 of "
+                    "B2 names: a key has one open switch, and a report restates only "
+                    "its own stage's"]
+    # A switch with no stage is the report's to take up, and a closed one's key is free.
+    assert unmet(tmp_path, view, row("N7", key="rounds:b.key"),
+                 row("N8", key="rounds:c.key")) == []
+
+
 def test_a_row_that_gives_the_lead_a_key_the_core_keeps_for_the_operator_is_refused(
         tmp_path):
     fenced = {"rounds:notices.timer": ["notices"]}
@@ -237,6 +252,20 @@ def test_the_verdict_refuses_a_key_the_scan_finds_and_no_row_names(tmp_path):
                                         what="0 means no limit")))
     assert [one.reason for one in verdicts._scan_unmet(scanned, block)] == [
         f"the build adds thing:added off by default (False, in {SETTINGS}), and no "
+        "[[switch]] row names it"]
+
+
+def test_the_scan_takes_a_key_another_stage_s_open_switch_names_as_named(tmp_path):
+    view = folded(recorded(key="thing:added", stage="B2"),
+                  recorded("N2", key="thing:mine", stage="B1"))
+    scanned = switch_scan.Scanned(off=tuple(
+        switch_scan.Off(key=key, file=SETTINGS, default=False, new=True)
+        for key in ("thing:added", "thing:mine")))
+    block = report_block.read(write(tmp_path, TOP + 'switches = "none"\n'))
+    said = verdicts._scan_unmet(scanned, block,
+                                others=verdicts._others_open(view, "B1"))
+    assert [one.reason for one in said] == [
+        f"the build adds thing:mine off by default (False, in {SETTINGS}), and no "
         "[[switch]] row names it"]
 
 

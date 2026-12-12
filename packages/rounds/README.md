@@ -1069,10 +1069,11 @@ or, keyless, `what`, `how`, `needs`), or `switches = "none"`; blank is refused. 
 a new id becomes a switch of the stage when the verdict is recorded, and a row with
 `needs = "none"` and its reason in `what` finds that a switch is none. `moxi rounds
 verdict` refuses a build report, whatever its verdict, that leaves a switch of its stage
-unrestated, gives a row another stage's switch or another key, gives the lead a key the
-core keeps for the operator, or leaves unnamed a key the build's `settings.toml` adds
-with an off default (`false`, `0`, `""`, `[]`, `{}`, or the enum value `"off"` or
-`"none"`) or turns off. That scan reads only the settings of a package that declares a
+unrestated, gives a row another stage's switch or another key, gives a row with a new
+id the key of another stage's open switch, gives the lead a key the core keeps for the
+operator, or leaves unnamed a key the build's `settings.toml` adds with an off default
+(`false`, `0`, `""`, `[]`, `{}`, or the enum value `"off"` or `"none"`) or turns off,
+unless another stage's open switch names it. That scan reads only the settings of a package that declares a
 `moxi.modules` entry point, with the core's own reader. The commission block and `next`
 at the design step name `moxi rounds switch`, and `next` gives a group, `switch N<n>`,
 for each due step the lead owes, with its mark command.
