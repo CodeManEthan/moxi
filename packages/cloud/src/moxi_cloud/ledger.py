@@ -109,7 +109,8 @@ def record(action: str, response: object, *, session: str | None = None,
     """Write the lines `response`, the result of a `RemoteTrigger` call of `action`,
     makes, and give them."""
     try:
-        found = found_triggers(answer(response))
+        answered = answer(response)
+        found = found_triggers(answered)
     except Unreadable as exc:
         return _write([_unread(session, action, f"its result doesn't read: {exc}")], env)
     at = _stamp()
@@ -122,7 +123,7 @@ def record(action: str, response: object, *, session: str | None = None,
             lines.append({"at": at, "kind": TRIGGER, "session": session, "action": action,
                           **line})
             known[line["id"]] = line
-    if action == LIST:
+    if action == LIST and _object(answered).get("has_more") is not True:
         lines.append({"at": at, "kind": LIST, "session": session, "action": action,
                       "triggers": len(found)})
     return _write(lines, env)

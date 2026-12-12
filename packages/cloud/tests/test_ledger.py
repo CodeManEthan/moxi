@@ -157,6 +157,14 @@ def test_a_list_with_no_triggers_still_says_a_full_list_was_read():
     assert ledger.read().last_list == line["at"]
 
 
+def test_a_list_with_more_pages_does_not_say_a_full_list_was_read():
+    one = trigger_of(1, "Fix the bug.", ["https://github.com/acme/api"])
+    ledger.record("list", result({"data": [one], "has_more": True}))
+    [line] = lines()
+    assert line["kind"] == "trigger" and line["id"] == "trig_0001"
+    assert ledger.read().last_list is None
+
+
 # -- create, get and update ------------------------------------------------------------
 
 def test_a_create_writes_its_trigger_and_no_list_line():
