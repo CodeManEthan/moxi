@@ -25,6 +25,8 @@ from moxi.config import ConfigError, Schema
 
 MODULE = "notes"
 SCHEMA_RESOURCE = "settings.toml"
+#: The config key that names the secrets sets every notes judge scans with.
+SETS = "sets"
 
 #: The folder names under the base that hold topics, inbox one-offs and the handoffs the
 #: Claude apps file (`moxi_notes.connector.handoff`).
@@ -85,6 +87,33 @@ def check_text(text: str) -> None:
     prefix_parts(settings["prefix"], None)
     exclude_paths(settings["exclude"], None)
     types_file(settings["types"], None)
+    sets_names(settings[SETS], None, known=_secrets_sets())
+
+
+def sets_names(value, file, *, known) -> tuple[str, ...]:
+    """`value`, the `sets` key, as a tuple, or `ConfigError`: at least one set, each
+    named once, and, when `known` is not None, only a set secrets has."""
+    if not value:
+        raise ConfigError(file, SETS, "names no set",
+                          'name at least one secrets set, such as ["credentials"]')
+    for name in value:
+        if not name or value.count(name) > 1:
+            raise ConfigError(file, SETS, f"names {name!r} " + (
+                "more than once" if name else "as a set"), "name each set once")
+    unknown = [name for name in value if known is not None and name not in known]
+    if unknown:
+        raise ConfigError(file, SETS, f"names {', '.join(map(repr, unknown))}, which "
+                          "secrets doesn't have", f"name sets of {', '.join(known)}")
+    return tuple(value)
+
+
+def _secrets_sets() -> tuple[str, ...] | None:
+    """secrets' set names, or None when secrets can't be loaded."""
+    try:
+        import moxi_secrets
+    except Exception:  # noqa: BLE001 - the scan itself refuses when secrets can't run
+        return None
+    return tuple(moxi_secrets.SETS)
 
 
 def prefix_parts(prefix: str, file) -> tuple[str, ...]:
@@ -126,5 +155,5 @@ def exclude_paths(entries, file) -> tuple[str, ...]:
     return tuple(out)
 
 
-__all__ = ["MODULE", "TOPICS", "INBOX", "CHAT_HANDOFFS", "Places", "schema", "read",
-           "check_text"]
+__all__ = ["MODULE", "SETS", "TOPICS", "INBOX", "CHAT_HANDOFFS", "Places", "schema",
+           "read", "check_text", "sets_names"]
