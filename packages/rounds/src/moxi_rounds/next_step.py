@@ -49,10 +49,10 @@ What is read is one dict (`read`), printed as lines (`as_text`) or as JSON
 - `stepped`: in the design group of a round its opening stepped up for its checklist
   marks, the flow it was opened with (`was`) and the marks (`marked`).
 - `switch`: in the design group, the command that records a switch the design finds
-  (`moxi rounds switch`). After the groups of the steps, one group for each switch-on
-  step that is due and that the lead owes (`switches.owner`), its step `switch N<n>`,
-  with the switch's `id`, `line`, `how` and which way it `turns`, and the mark command
-  in `then`; the stall-notice clock reads it as any other group.
+  (`moxi rounds switch`). After the groups of the steps, one group for each due
+  obligation the lead owes and each mark of an install question answered off, its
+  step `switch N<n>`, its switch details and the mark command in `then`; the
+  stall-notice clock reads it as any other group.
 - `numbers`: in the `retro` group, the round's numbers as they stand now, counted from
   its log as its ending will count them, for the retrospective to read.
 - `close`: for an open round, `waits`, what its close waits for (`closing.waits`). It
@@ -565,30 +565,46 @@ def groups(found: showing.Shown, every: Sequence[steps.Step], models, seen=None,
     return found_groups
 
 
-def switch_group(name: str, one: switches.Switch) -> dict:
-    """The group of the switch-on step of `one`, a step the lead owes."""
+def switch_group(name: str, one: switches.Switch,
+                 owed: switches.Obligation | None = None) -> dict:
+    """The group of `one`'s due obligation (`owed`; the lead's step, read from the log
+    alone, when not given). An answered-off install question says to mark it and
+    carries no `how`; a step carries the `how` of the way it turns, or none."""
+    owed = (switches.Obligation(switches.LEAD, switches.STEP_OWED,
+                                switches.step_how(one))
+            if owed is None else owed)
+    detail = ({"id": one.id, "line": one.line(), "mark": switches.OFF}
+              if owed.what == switches.MARK_OWED else
+              {"id": one.id, "line": one.line(), "how": owed.how, "turns": one.step})
     return {"step": f"switch {one.id}", "stage": one.stage, "state": steps.READY,
-            "built": True, "by": switches.LEAD, "tier": None, "model": None,
+            "built": True, "by": owed.by, "tier": None, "model": None,
             "reads": [], "write": None, "then": [switches.mark_line(name, one.id)],
             "questions": [], "waits": [], "causes": [],
-            "switch": {"id": one.id, "line": one.line(), "how": one.how,
-                       "turns": one.step}}
+            "switch": detail}
+
+
+def switch_steps(state: states.State, *,
+                 core: switches.Core | None = None) -> tuple[tuple[switches.Switch,
+                                                                  switches.Obligation], ...]:
+    """The due switch obligations `next` names, the lead's, each with what the lead
+    owes (`switches.obligation`). A step the operator owes whatever its key reads
+    (`switches.operator_owned`) is passed over before its key is read; the lists and
+    the Landed line carry it. The others' keys are read once per module."""
+    found = []
+    with switches.one_show_per_module():
+        for one in switches.steps_of(state):
+            if switches.operator_owned(one, core):
+                continue
+            owed = switches.obligation(one, core)
+            if owed is not None and owed.by == switches.LEAD:
+                found.append((one, owed))
+    return tuple(found)
 
 
 def lead_steps(state: states.State, *,
                core: switches.Core | None = None) -> tuple[switches.Switch, ...]:
-    """The round's switch-on steps that are due and that the lead owes, reading the
-    core for each keyed one whose owner can depend on that read (`switches.owner`)."""
-    owed = []
-    for one in switches.steps_of(state):
-        if one.needs == switches.OPERATOR:
-            continue
-        reading = (None if one.key is None
-                   else (core or switches.CORE).read(one.module, one.name))
-        fenced = switches.is_fenced(one, core)
-        if switches.owner(one, fenced=fenced, reading=reading) == switches.LEAD:
-            owed.append(one)
-    return tuple(owed)
+    """The switches of `switch_steps`: the due steps the lead owes."""
+    return tuple(one for one, _owed in switch_steps(state, core=core))
 
 
 def _groups(found: showing.Shown, models, seen) -> list[dict]:
@@ -596,7 +612,8 @@ def _groups(found: showing.Shown, models, seen) -> list[dict]:
                      register=found.register, seen=seen)
     found_groups = groups(found, every, models, seen)
     if found.state.status == states.OPEN:
-        found_groups += [switch_group(found.name, one) for one in lead_steps(found.state)]
+        found_groups += [switch_group(found.name, one, owed)
+                         for one, owed in switch_steps(found.state)]
     return found_groups
 
 
@@ -776,10 +793,14 @@ def _group_lines(said: dict, group: dict) -> list[str]:
             if isinstance(one, str):
                 lines.append("switch: a setting the work adds that is off by default, "
                              f"or a step it needs after landing: {one}")
+            elif "mark" in one:
+                lines.append(f"switch: {one['id']} {one['line']}, answered "
+                             f"{one['mark']}; mark it")
             else:
                 lines.append(f"switch: {one['id']} {one['line']}, a step that turns it "
                              f"{one['turns']}")
-                lines.append(f"how:   {one['how']}")
+                if one["how"]:
+                    lines.append(f"how:   {one['how']}")
         if group["write"] is not None or group["reads"]:
             lines.append(f"reads: {'; '.join(group['reads']) or 'nothing named'}")
         if group["write"] is not None:
@@ -873,6 +894,7 @@ def as_json(said: dict) -> str:
 
 
 __all__ = ["ANSWER", "SCHEMAS", "LINES", "OPERATOR", "schema", "model_of", "group",
-           "groups", "lead_steps", "read", "stage_lines", "switch_command", "switch_group",
+           "groups", "lead_steps", "read", "stage_lines", "switch_command",
+           "switch_group", "switch_steps",
            "as_text", "as_json", "DESIGN_MOVED", "BELOW_TIER", "STALE_ROW",
            "HOLDS_STAGE", "PROJECT_LOG_UNREADABLE"]
