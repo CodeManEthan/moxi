@@ -303,6 +303,15 @@ def test_someone_elses_staging_survives_every_kind_of_pass(demo, monkeypatch):
 PAIRED = "the same text, long enough to pair as a rename\n" * 3
 
 
+def test_after_a_commit_git_sees_no_changed_file(demo):
+    repo = demo.repo()
+    write(repo, "notes/a.md")
+    result = moxi_repo.commit(spec(repo))
+    assert result.status == "committed", result
+    assert git(repo, "diff-files", "--name-only").stdout == ""
+    assert git(repo, "diff", "--name-only").stdout == ""
+
+
 def test_renames_and_deletions_commit_and_leave_the_index_in_step(demo):
     repo = demo.repo()
     write(repo, "notes/old.md", PAIRED)
