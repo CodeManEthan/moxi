@@ -28,12 +28,14 @@ def test_start_prompt_outcome_and_close_share_the_turns_endpoint(turns_env, tmp_
         assert host.agent_info["name"] == "moxi-test-acp"
         assert endpoint.session()["pid"] == host.pid
         assert endpoint.session()["session_id"] == host.session_id
+        assert endpoint.session()["transport"] == "acp"
         assert (endpoint.dir / "agent.json").read_text().startswith('{"pid": ')
 
         delivery = endpoint.deliver("hello", by="test")
         ended = endpoint.wait(delivery.id, "ended", 5)
         assert ended.outcome == "answer"
         assert ended.answer == "answer:hello"
+        assert endpoint._last_closed.stop_reason == "end_turn"  # noqa: SLF001 -- seam test
     finally:
         endpoint.stop("the test ended")
         assert endpoint.wait_closed(10)

@@ -76,7 +76,9 @@ happened comes back through the endpoint's adapter-side calls:
     endpoint.lost(delivery_id, reason)    the adapter cannot say which turn, if any,
                                           took a delivery (reason `untied: …`)
     endpoint.learn_session(session_id)    the adapter learned the session's id
-    endpoint.turn_ended(turn_id, outcome) the open main-loop turn ended
+    endpoint.turn_ended(turn_id, outcome, stop_reason=None)
+                                          the open main-loop turn ended; an ACP adapter
+                                          gives its protocol stop reason
     endpoint.entering(delivery_id) -> str | None
                                           a delivery is about to take effect: an
                                           only-if-idle one is re-checked against the

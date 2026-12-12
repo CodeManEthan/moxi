@@ -90,7 +90,7 @@ NOTIFICATIONS = {
     "turn.started": ("turn_id", "session_id", "turn_number", "deliveries", "command"),
     "turn.steered": ("turn_id", "session_id", "delivery"),
     "turn.ended": ("turn_id", "session_id", "turn_number", "outcome", "deliveries",
-                   "command", "error"),
+                   "command", "error", "stop_reason"),
     "session.gone": ("reason",),
 }
 
@@ -128,6 +128,12 @@ CAPABILITIES = {
     "fork": (True, False, False),
     "keep": (True, True, True),
     "stale-agents": (True, False, False),
+    "interactions": (False, False, False),
+    "chat": (False, False, False),
+    "options": (False, False, False),
+    "cancel": (False, False, False),
+    "turn-end": (False, False, False),
+    "interaction-guards": (False, False, False),
 }
 
 #: Each method, the capability it needs (None: always there), and its result's keys
@@ -160,7 +166,7 @@ METHODS = {
 }
 
 #: The fields of the `session` answer that may be absent.
-SESSION_OPTIONAL = {"trouble"}
+SESSION_OPTIONAL = {"transport", "trouble"}
 
 #: One sample of every value, nested values filled in.
 SAMPLES = [
@@ -197,7 +203,8 @@ NOTE_SAMPLES = [
     results.TurnSteered("t", "s", results.DeliveryRef("d2", "r2")),
     results.TurnEnded("t", "s", 1, "answer", (results.DeliveryRef("d1", "r1", "opened"),
                                         results.DeliveryRef("d2", None, "steered"))),
-    results.TurnEnded("t", "s", 2, "error", error="429 Too Many Requests"),
+    results.TurnEnded("t", "s", 2, "error", error="429 Too Many Requests",
+                      stop_reason="max_tokens"),
     results.Gone("the session ended"),
 ]
 
@@ -274,7 +281,8 @@ def test_the_table_and_the_document_agree():
     assert errors == ERRORS
     caps = {row[0].strip("`"): tuple(cell == "yes" for cell in row[1:4])
             for row in _doc_table("capability", "Claude Code", "Codex", "OpenCode",
-                                  "what it offers")}
+                                  "ACP Claude", "ACP Codex", "ACP OpenCode", "Copilot",
+                                  "Muse", "Antigravity", "Grok", "what it offers")}
     assert caps == CAPABILITIES
     methods = [row[0].strip("`") for row in _doc_table("method", "params", "result")]
     assert methods == list(METHODS)

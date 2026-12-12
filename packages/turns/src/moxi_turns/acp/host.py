@@ -43,6 +43,7 @@ class AcpHost(Harness):
     """A turns harness backed by one ACP v1 agent process."""
 
     mod_version = None
+    transport = "acp"
 
     def __init__(self, profile: Profile, *, cwd: str | os.PathLike,
                  env: Mapping[str, str] | None = None, resume: str | None = None,
@@ -74,7 +75,8 @@ class AcpHost(Harness):
         self._first_prompt_context: str | None = None
         self._start_context: str | None = None
         self._closed = False
-        self.can = frozenset({"deliver", "only-if-idle", "stop-handler", "exit"})
+        self.can = frozenset({"agents", "deliver", "environ", "exit", "keep",
+                              "only-if-idle", "stop-handler"})
 
     @classmethod
     def of(cls, profile: Profile):
@@ -187,14 +189,14 @@ class AcpHost(Harness):
         offered = set(self.can)
         if self.profile.sessions.clear:
             offered.add("clear")
-        if self.profile.idle_signal is None and self.profile.self_start:
-            offered.add("turn-end")
         self.can = frozenset(offered)
 
     def _write_agent_record(self) -> None:
+        from moxi.files import atomic_write
+
         path = self.endpoint.dir / "agent.json"
         data = json.dumps({"pid": self.agent_pid}) + "\n"
-        path.write_text(data, encoding="utf-8")
+        atomic_write(path, data)
 
     def live(self) -> Live:
         return Live.of(self.agents())
@@ -248,16 +250,19 @@ class AcpHost(Harness):
                 self._send_prompt(reason, None)
                 return
         self._end_prompt(outcome, error=None if stop_reason in OUTCOMES
-                         else f"unknown ACP stopReason {stop_reason!r}")
+                         else f"unknown ACP stopReason {stop_reason!r}",
+                         stop_reason=stop_reason if isinstance(stop_reason, str) else None)
 
-    def _end_prompt(self, outcome: str, *, error: str | None = None) -> None:
+    def _end_prompt(self, outcome: str, *, error: str | None = None,
+                    stop_reason: str | None = None) -> None:
         with self._lock:
             turn_id = self._turn_id
             answer = "".join(self._answer) or None
             self._pending = None
             self._turn_id = None
             self._last_closed_at = time.monotonic()
-        self.endpoint.turn_ended(turn_id, outcome, answer=answer, error=error)
+        self.endpoint.turn_ended(turn_id, outcome, answer=answer, error=error,
+                                 stop_reason=stop_reason)
 
     def append(self, delivery: Delivery) -> None:
         self.endpoint.on_refused(delivery.id, "unsupported")
