@@ -5,7 +5,8 @@
     moxi services add NAME [--timer (--every N | --at TIME[,TIME...] [--days mon,...])]
                            [--cwd DIR] [--health "CMD ARGS"] [--project KEY]
                            [--launches-session] [--doc TEXT] [--enable] -- ARGV...
-    moxi services add NAME --unit REF (--enable | --disable) [--timer]
+    moxi services add NAME --unit REF (--enable | --disable)
+                           [--timer [--every N | --at TIME[,TIME...] [--days mon,...]]]
                            [--health "CMD ARGS"] [--project KEY] [--launches-session]
                            [--doc TEXT]
     moxi services remove ID
@@ -217,10 +218,13 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     on.add_argument("--disable", action="store_true", help="turn it off")
     p.add_argument("--timer", action="store_true", help="a timer, not a daemon")
     schedule = p.add_mutually_exclusive_group()
-    schedule.add_argument("--every", metavar="N", help="run every N minutes (5m) or hours (2h)")
+    schedule.add_argument("--every", metavar="N",
+                          help="run every N minutes (5m) or hours (2h); with --unit, the "
+                               "schedule the unit already runs on, recorded for the "
+                               "silence count and not written into the unit")
     schedule.add_argument("--at", metavar="TIME[,TIME...]",
                           help="run at these times of day, in the machine's zone (5:30 PM "
-                               "or 17:30)")
+                               "or 17:30); with --unit, recorded as --every is")
     p.add_argument("--days", metavar="mon,...", help="only on these days (with --at)")
     p.add_argument("--cwd", metavar="DIR", help="the directory the command runs in")
     p.add_argument("--health", metavar='"CMD ARGS"',
@@ -343,9 +347,7 @@ def _add(args, out) -> int:
         _refuse_in_agent()
     health = split_command(args.health) if args.health is not None else None
     if args.unit is not None:
-        given = [flag for flag, value in (("--every", args.every), ("--at", args.at),  # noqa: MX7 -- flags given, by name
-                                          ("--days", args.days), ("--cwd", args.cwd))
-                 if value is not None]
+        given = ["--cwd"] if args.cwd is not None else []
         if args.command is not None:
             given.append("-- ARGV")
         if given:
@@ -354,7 +356,9 @@ def _add(args, out) -> int:
                         None)
         enable = True if args.enable else False if args.disable else None
         outcome = acts.add_adopted(args.name, args.unit, enable=enable, is_timer=args.timer,
-                                   health=health, project=args.project,
+                                   every=args.every, at=_commas(args.at),
+                                   days=_commas(args.days), health=health,
+                                   project=args.project,
                                    launches_session=args.launches_session, doc=args.doc)
     else:
         if not args.command:
@@ -383,11 +387,13 @@ def _add(args, out) -> int:
 
 def _all_rows(project: str | None = None, kind: str | None = None, *,
               noted: dict[str, str] | None = None) -> list:
-    """Every row: the user's rows, then every installed module's daemons and timers.
+    """Every row: the user's rows (but one hidden by a services unit's name), then every
+    installed module's daemons and timers.
     A module whose run-time declarations failed is said on stderr. With `noted` (the
     problems said before, by module, kept up to date here), a problem is said only when
     it is new or has changed."""
-    user = store.read_rows()
+    own = rows.own_units()
+    user = [r for r in store.read_rows() if r.name not in own]
     found: list = list(user)
     if project is None:
         modules, problems = rows.module_rows()

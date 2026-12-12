@@ -30,7 +30,11 @@ and macOS, else the user database's entry for this account; on Windows `USERPROF
 unset here too.
 
 `claude_home(env)` is Claude Code's own folder, `$CLAUDE_CONFIG_DIR` else `~/.claude`,
-with a leading `~` in the variable read as that same home folder.
+with a leading `~` in the variable read as that same home folder. `pi_path(value, env)`
+is a path as Pi reads it (its tool form with `tool=True`), the one reader every guard
+and module that judges a path Pi opens calls; it raises `LookupError` for a path it
+can't place. `pi_agent_dir(env)` is Pi's agent folder, `$PI_CODING_AGENT_DIR` else
+`~/.pi/agent`, read by `pi_path`.
 
 The anchor (`anchor_dir()`) is the one directory no variable a user sets moves: the core's
 data directory as the account itself places it, `~/.local/share/moxi/moxi` under the
@@ -93,7 +97,8 @@ resolver here returns its path as it would outside a test. A read is never refus
   that nothing was written, and the fix.
 - What counts as real: what Moxi's resolvers (the five roots of the core and of each
   module a locator names, the anchor, `claude_home` and `.claude.json`, Codex's home,
-  OpenCode's config folders, systemd's user unit folder and launchd's agents folder)
+  OpenCode's config folders, Pi's agent folder (`pi_agent_dir`), systemd's user unit
+  folder and launchd's agents folder)
   give from the operator's own inputs. The account's inputs every process reads itself:
   the account's home in the user database (never `HOME`) and, on Linux, logind's
   `/run/user/<uid>`; on Windows the folders the shell gives. The operator's environment
@@ -170,7 +175,10 @@ This module is imported on hook paths, so it imports nothing heavy at module lev
 
 from __future__ import annotations
 
+import ntpath
 import os
+import posixpath
+import re
 import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -691,8 +699,260 @@ def _own_dir(variable: str, default: str, env: Mapping[str, str] | None = None
     return Path(os.path.expanduser(given))
 
 
-def _home(env: Mapping[str, str]) -> str | None:
-    if _WINDOWS:
+def pi_agent_dir(env: Mapping[str, str] | None = None) -> Path:
+    """Pi's agent folder in `env` (`os.environ` without one), as Pi finds it: the
+    variable the core's `pi` row names, `PI_CODING_AGENT_DIR`, when it is set and not
+    empty, else the row's default, `~/.pi/agent`, each read by `pi_path`'s plain form.
+
+    Raises `LookupError` when `pi_path` can't place the folder: a `file://` URL Pi can't
+    make a path of (Pi doesn't start with one), or no home where one is needed. The
+    message names the variable when it was set.
+    """
+    from ._harness_rows import ROWS
+
+    row = next(row for row in ROWS if row["name"] == "pi")
+    effective_env = _env(env)
+    named = effective_env.get(row["own_dir_env"])
+    try:
+        return Path(pi_path(named or row["own_dir"], effective_env))
+    except LookupError as exc:
+        if not named:
+            raise
+        raise LookupError(f"Pi can't read {row['own_dir_env']}={named}: {exc}") from None
+
+
+def pi_path(value: str, env: Mapping[str, str] | None = None, *, tool: bool = False,
+            windows: bool | None = None) -> str:
+    """`value` as Pi 1.9.0 reads a path before it joins it to its working directory
+    (`normalizePath`), in `env` (`os.environ` without one), on Windows when `windows`
+    (this system's rule when None). Each guard and reader that judges a path Pi opens
+    reads it here.
+
+    The plain form, which Pi's agent folder takes (`pi_agent_dir`), reads in this order:
+
+    1. On Windows a Git Bash, MSYS, Cygwin or WSL drive path (`/c/x`, `/mnt/c/x`,
+       `/cygdrive/c/x`: one `/` first and no `\\` in it) is that drive's (`C:\\x`).
+    2. A bare `~` is the home Pi finds (Node's `os.homedir`): on Windows `USERPROFILE`,
+       else the shell's profile folder, never `HOMEDRIVE` and `HOMEPATH`; elsewhere
+       the home `home(env)` finds. `~/x` (also `~\\x` on Windows) is `x` joined
+       under it and normalized as Node's `path.join` does: `.` and `..` taken, repeated
+       separators made one, a trailing one kept.
+    3. A `file://` URL is the path Node's URL parser and `fileURLToPath` make of it
+       (`_file_url_path`).
+    4. Any other value is taken as given: `~user/x` and a relative path too, which Pi
+       reads under its working directory.
+
+    The tool form (`tool`), which Pi's `read`, `write`, `edit`, `grep`, `find` and `ls`
+    take, first makes each odd space (U+00A0, U+2000 to U+200A, U+202F, U+205F, U+3000) a
+    plain one and drops one leading `@`.
+
+    Raises `LookupError` for a path it can't place: no home where one is needed, a
+    `file://` URL Node refuses (so Pi opens nothing), a `file://` URL whose path Nodes
+    read differently (`C:a/..`, where Pi's path turns on its Node), and on Windows a URL
+    whose host Node rewrites in a way not repeated here (an international, IPv6 or
+    numeric host other than a plain dotted IPv4 address). A guard that judges a Pi path
+    refuses a call whose path this raises for.
+    """
+    effective_env = _env(env)
+    on_windows = _WINDOWS if windows is None else windows
+    if tool:
+        value = value.translate(_PI_SPACES)
+        if value.startswith("@"):
+            value = value[1:]
+    if on_windows and value.startswith("/") and not value.startswith("//") \
+            and "\\" not in value:
+        found = re.fullmatch(_PI_SHELL_DRIVE, value)
+        if found:
+            value = found[1].upper() + ":\\" + (found[2] or "").replace("/", "\\")
+    if value == "~":
+        return _pi_home(effective_env, windows=on_windows)
+    if value.startswith("~/") or (on_windows and value.startswith("~\\")):
+        home_dir = _pi_home(effective_env, windows=on_windows)
+        rest = value[2:]
+        sep = "\\" if on_windows else "/"
+        return _node_normalize(home_dir + sep + rest if rest else home_dir,
+                               windows=on_windows)
+    if value.startswith("file://"):
+        try:
+            return _file_url_path(value, windows=on_windows)
+        except ValueError as exc:
+            raise LookupError(f"Pi can't read {value!r}: {exc}") from None
+    return value
+
+
+def _pi_home(env: Mapping[str, str], *, windows: bool) -> str:
+    """The home Pi finds (Node's `os.homedir`) in `env`: on Windows `USERPROFILE`, else
+    the shell's profile folder (on a Windows system); elsewhere the home `home(env)` finds
+    there. Raises `LookupError` when nothing places one."""
+    found: str | None
+    if windows:
+        found = env.get("USERPROFILE")
+        if not found and _WINDOWS:
+            try:
+                from . import _win
+
+                found = _win.known_folder("profile")
+            except OSError:
+                found = None
+    else:
+        found = _home(env, windows=False)
+    if not found:
+        raise LookupError("nothing places the home folder Pi reads")
+    return found
+
+
+def _node_normalize(text: str, *, windows: bool) -> str:
+    """`text` as Node's `path.normalize` makes it: `.` and `..` taken, repeated
+    separators made one (on Windows `/` read as `\\`), a trailing separator kept."""
+    if windows:
+        normalized = ntpath.normpath(text)
+        trailing = text.endswith(("/", "\\"))
+        sep = "\\"
+    else:
+        normalized = re.sub(r"^//+", "/", posixpath.normpath(text))
+        trailing = text.endswith("/")
+        sep = "/"
+    if trailing and not normalized.endswith(sep):
+        normalized += sep
+    return normalized
+
+
+#: The spaces Pi's tools read in a path as a plain space.
+_PI_SPACES = dict.fromkeys((0xA0, *range(0x2000, 0x200B), 0x202F, 0x205F, 0x3000), " ")
+#: A Git Bash, MSYS, Cygwin or WSL drive path, which Pi reads on Windows as the drive's: Pi's
+#: own pattern, whose `.` matches no line end, as JavaScript's doesn't.
+_PI_SHELL_DRIVE = r"/(?:mnt/|cygdrive/)?([a-zA-Z])(?:/([^\n\r\u2028\u2029]*))?"
+
+
+#: What a URL parser strips from a URL's ends: C0 controls and the space.
+_URL_ENDS = "".join(map(chr, range(0x21)))
+#: What a URL parser refuses in a host once it is percent-decoded.
+_URL_HOST_REFUSED = frozenset("".join(map(chr, range(0x21))) + "#%/:<>?@[\\]^|\x7f")
+#: A Windows drive letter as a URL writes it, `C:` or `C|`.
+_URL_DRIVE = r"[a-zA-Z][:|]"
+#: A first path segment led by a drive letter and `:` that runs on (`C:a`, which isn't a
+#: drive): Node 22 never takes it away with `..`, Node 26 does, so which path Pi opens
+#: turns on the Node it runs under, and the reader raises.
+_URL_DRIVE_LED = r"[a-zA-Z]:"
+_URL_DRIVE_LED_UP = ("a file URL's `..` after a first segment led by a drive letter"
+                     " (`C:a/..`) reads differently under different Nodes")
+#: A path segment a URL parser reads as `..`, and one it reads as `.`.
+_URL_UP = frozenset(("..", ".%2e", "%2e.", "%2e%2e"))
+_URL_HERE = frozenset((".", "%2e"))
+#: A plain dotted IPv4 address, which a URL parser keeps as it is written.
+_URL_IPV4 = r"(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}" \
+    r"(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])"
+
+
+def _file_url_path(url: str, *, windows: bool) -> str:
+    """The path Node's `fileURLToPath` gives for the `file://` URL `url`, on Windows when
+    `windows`.
+
+    The URL is read as a URL parser reads it: its ends stripped of controls and spaces,
+    tabs and newlines dropped, `\\` read as `/`, the query and fragment dropped, the host
+    read by `_url_host` (a drive letter where the host goes taken as the path's first
+    segment instead), and `.` and `..` segments, escaped ones too, resolved (never above
+    a drive letter). Then, as Node does: percent escapes decoded as UTF-8; on Windows a
+    host makes a share (`\\\\host\\path`) and no host needs a drive letter (`/C:/x` is
+    `C:\\x`); elsewhere the path as it is. Raises `ValueError` where Node refuses: a host
+    elsewhere than Windows, an escaped `/` (on Windows also `\\`), a bad escape or one
+    that isn't UTF-8, a host a URL can't hold, and on Windows a path with no drive; where
+    `_url_host` can't spell the host as Node does; and where Nodes differ: a `..` after a
+    first segment led by a drive letter that runs on (`C:a/..`: Node 22 keeps `C:a`,
+    Node 26 takes it away).
+    """
+    from urllib.parse import unquote
+
+    text = url.strip(_URL_ENDS).replace("\t", "").replace("\n", "").replace("\r", "")
+    rest = text[len("file://"):].replace("\\", "/")
+    for mark in "?#":
+        rest = rest.split(mark, 1)[0]
+    host, slash, rest = rest.partition("/")
+    if re.fullmatch(_URL_DRIVE, host):
+        host, rest = "", host + slash + rest
+    else:
+        host = _url_host(host, windows=windows)
+    segments: list[str] = []
+    parts = rest.split("/")
+    for position, part in enumerate(parts):
+        at_end = position == len(parts) - 1
+        if part.lower() in _URL_UP:
+            if len(segments) == 1 and re.match(_URL_DRIVE_LED, segments[0]) \
+                    and segments[0][2:]:
+                raise ValueError(_URL_DRIVE_LED_UP)
+            if segments and not (len(segments) == 1 and segments[0][1:] == ":"
+                                 and re.fullmatch(_URL_DRIVE, segments[0])):
+                segments.pop()
+            if at_end:
+                segments.append("")
+        elif part.lower() in _URL_HERE:
+            if at_end:
+                segments.append("")
+        else:
+            if not segments and re.fullmatch(_URL_DRIVE, part):
+                part = part[0] + ":"
+            segments.append(part)
+    path = "/" + "/".join(segments)
+    escaped = ("%2f", "%5c") if windows else ("%2f",)
+    if any(mark in path.lower() for mark in escaped):
+        raise ValueError("a file URL's path must not hold an escaped separator")
+    if windows:
+        path = path.replace("/", "\\")
+    if re.search(r"%(?![0-9a-fA-F]{2})", path):
+        raise ValueError("a file URL's path holds a bad percent escape")
+    try:
+        path = unquote(path, errors="strict")
+    except UnicodeDecodeError:
+        raise ValueError("a file URL's path holds an escape that isn't UTF-8") from None
+    if not windows:
+        return path
+    if host:
+        return "\\\\" + host + path
+    if not (len(path) > 2 and path[1].isascii() and path[1].isalpha() and path[2] == ":"):
+        raise ValueError("a file URL's path must be absolute, with a drive")
+    return path[1:]
+
+
+def _url_host(given: str, *, windows: bool) -> str:
+    """A `file:` URL's host as Node reads it, `""` for none: percent escapes decoded as
+    UTF-8, an international name mapped as IDNA maps it (so `localhost` in fullwidth letters,
+    or with a soft hyphen in it, is `localhost`), lower case, and `localhost` read as none.
+
+    Raises `ValueError` where Node refuses the URL (a bad escape, a character a host
+    can't hold, a name IDNA can't map, any host but `localhost` elsewhere than Windows),
+    and on Windows where Node's spelling of the share's host isn't repeated here: an
+    IPv6 address, an international name (`xn--` too) and a numeric host other than a
+    plain dotted IPv4 address, which Node rewrites."""
+    from urllib.parse import unquote_to_bytes
+
+    if not given:
+        return ""
+    if given.startswith("["):
+        raise ValueError("a file URL's IPv6 host isn't read here")
+    try:
+        decoded = unquote_to_bytes(given).decode("utf-8")
+        international = not decoded.isascii()
+        host = (decoded.encode("idna").decode("ascii") if international
+                else decoded).lower()
+    except UnicodeError:
+        raise ValueError("a file URL's host isn't a name a URL can hold") from None
+    if not host or not _URL_HOST_REFUSED.isdisjoint(host):
+        raise ValueError("a file URL's host holds a character a URL can't")
+    if host == "localhost":
+        return ""
+    if not windows:
+        raise ValueError("a file URL's host must be localhost or empty here")
+    labels = host.split(".")
+    last = labels[-2] if len(labels) > 1 and not labels[-1] else labels[-1]
+    numeric = last.isdigit() or bool(re.fullmatch(r"0x[0-9a-f]*", last))
+    if international or any(label.startswith("xn--") for label in labels) \
+            or (numeric and not re.fullmatch(_URL_IPV4, host)):
+        raise ValueError("a file URL's host is one Node rewrites, which isn't read here")
+    return host
+
+
+def _home(env: Mapping[str, str], *, windows: bool | None = None) -> str | None:
+    if _WINDOWS if windows is None else windows:
         if profile := env.get("USERPROFILE"):
             return profile
         if home_dir := env.get("HOMEPATH"):
@@ -705,7 +965,7 @@ def _home(env: Mapping[str, str]) -> str | None:
             return None
     if given := env.get("HOME"):
         return given
-    return _account_home()
+    return None if _WINDOWS else _account_home()
 
 
 def _account_home() -> str | None:
@@ -990,6 +1250,8 @@ __all__ = [
     "device_label",
     "home",
     "link_target",
+    "pi_agent_dir",
+    "pi_path",
     "publish_real_places",
     "python",
     "register_fence",

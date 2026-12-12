@@ -18,7 +18,7 @@ def test_the_types_are_the_ones_a_log_holds():
         "ruling.recorded", "ruling.shown", "ruling.tagged", "build.commissioned",
         "build.claimed",
         "step.claimed", "step.worker",
-        "act.agent", "check.ran", "ci.read",
+        "act.agent", "check.ran", "check.requested", "ci.read",
         "precheck.ran",
         "precheck.started",
         "finding.marked", "wait.marked", "wait.misfiled", "brief.sized", "finish.action",
@@ -28,7 +28,11 @@ def test_the_types_are_the_ones_a_log_holds():
         "queue.requeued", "queue.held", "queue.released",
         "lock.cleared", "build.dropped", "round.dropped", "thread.decided", "render.ran",
         "repair",
-        "round.closed", "decision.settled", "decision.raised"])
+        "round.closed", "decision.settled", "decision.raised",
+        "switch.answered",
+        "switch.changed",
+        "switch.marked",
+        "switch.recorded"])
 
 
 @pytest.mark.parametrize("name", sorted(events.TYPES))
@@ -99,3 +103,7 @@ def test_a_commission_records_its_render_settings_and_a_stage_its_pages():
               "pages": [], "max_pages": 6, "command_set": False}
     events.check("build.commissioned", {"stage": "B1", "render": render})
     events.check("stage.declared", {"id": "B1", "render_pages": ["rounds"]})
+
+
+def test_a_stage_declared_may_name_the_systems_its_fix_targets():
+    events.check("stage.declared", {"id": "B1", "systems": ["macos", "windows"]})

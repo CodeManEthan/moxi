@@ -85,7 +85,9 @@ def merge(found) -> Declarations:
                 problem = (modules.start_schema_problem(f"{key}[{name!r}]", entry,
                                                         found.announces)
                            or modules.daemon_slice_schema_problem(f"{key}[{name!r}]",
-                                                                  entry, found.announces))
+                                                                  entry, found.announces)
+                           or modules.daemon_stop_command_schema_problem(
+                               f"{key}[{name!r}]", entry, found.announces))
                 if kind == "timer":
                     problem = modules.timer_stop_schema_problem(f"{key}[{name!r}]", entry,
                                                                 found.announces)

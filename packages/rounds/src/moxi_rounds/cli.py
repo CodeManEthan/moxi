@@ -549,6 +549,8 @@ def _declare_rule(verbs) -> None:
             "needs. "
             "B<n>.M<k>=accept or B<n>.M<k>=reject rules a decision a build's report "
             "declared; a rejected one is a waiting item until its fix is marked done. "
+            "N<n>=on or N<n>=off answers a switch: on approves turning it on at "
+            "landing, off keeps it off. "
             "The ruling is printed as it was recorded, to show the operator. With "
             "--answered-by, a question is closed by an earlier ruling that answers it. "
             "A question's asker is told when it is ruled by someone else.")
@@ -578,7 +580,8 @@ def _declare_rule(verbs) -> None:
                              "that leaves the plan for good; unafter:B<n>=B<m>, a "
                              "stage B<n> that waits for B<m> no longer, or "
                              "unafter:B<n>=<project>/<slug>:B<m>, one that needs "
-                             "that build no longer")
+                             "that build no longer; N<n>=on or N<n>=off, the "
+                             "operator's answer for a switch")
     parser.add_argument("--record", metavar="PTR",
                         help="a pointer to where the operator said it, one token: "
                              "comms:<digits>, <session>@<UTC time>, an https:// URL, "
@@ -944,6 +947,96 @@ def _carry(args, out) -> int:
     return codes.OK
 
 
+# -- switch ------------------------------------------------------------------------------
+
+def _declare_switch(verbs) -> None:
+    said = ("Record a switch of a round: something that must be done after landing "
+            "before the work runs as built, such as a config key set away from its "
+            "default, a unit installed, a table row filled in or a command run on a "
+            "machine. It is a config key, --key MODULE:KEY, or, with no key, a line "
+            "saying what it is, --what TEXT; --how says the step that turns it on and "
+            "--needs who can do it. With N<n> it says a switch again: attaches a stage "
+            "with --stage, or restates --how or --needs. Anyone may record one, at any "
+            "time while the round is open; the round's close waits for every open "
+            "switch. The operator answers one with the ruling N<n>=on or N<n>=off.")
+    parser = verbs.add_parser("switch", help=said, description=said)
+    parser.add_argument("target", metavar="ROUND", help="the round, <project>/<slug>")
+    parser.add_argument("id", metavar="N<n>", nargs="?",
+                        help="a switch of the round, to say again; left out to record "
+                             "a new one")
+    parser.add_argument("--key", metavar="MODULE:KEY",
+                        help="the config key the switch sets, as moxi config MODULE "
+                             "show --json names it, such as rounds:notices.timer; a "
+                             "row of a table that show --json lists as one key is not "
+                             "a key: give --what")
+    parser.add_argument("--what", metavar="TEXT",
+                        help="with no key, what the switch is, in one line; one per "
+                             "machine for a step owed on more than one")
+    parser.add_argument("--how", metavar="TEXT",
+                        help="the command or step that turns it on, in one line")
+    parser.add_argument("--needs", metavar="lead|operator",
+                        help="lead when an agent can do it, operator when only the "
+                             "operator can; a key whose timer the core keeps for the "
+                             "operator takes operator")
+    parser.add_argument("--stage", metavar="B<n>",
+                        help="the stage of the round's plan it lands with (default: "
+                             "none, so it is due once every stage of the plan is "
+                             "finished)")
+    _writes(parser)
+
+
+def _switch_lines(written) -> list[str]:
+    """What is printed for a switch after a verb: what it is, who can do it, the stage
+    it lands with and its state; how it is turned on; and, while it is open, the
+    operator's answer when none stands and its step when it is due."""
+    from . import switches
+
+    name, one = written.name, written.switch
+    lines = [f"{one.id} of {name}: {one.line()}   needs: {one.needs}   "
+             f"stage: {one.stage or 'none'}   {one.state}"]
+    if one.how is not None:
+        lines.append(f"  how: {one.how}")
+    if not one.is_open:
+        return lines
+    if one.answer is None:
+        lines.append(f"  the operator's answer, on or off: "
+                     f"{switches.rule_line(name, one.id)}")
+    if written.due:
+        lines.append(f"  due now, a step that turns it {one.step}: "
+                     f"{switches.mark_line(name, one.id)}")
+    return lines
+
+
+def _switch(args, out) -> int:
+    from . import switches
+
+    if args.id is not None:
+        if args.key is not None or args.what is not None:
+            raise BadArgument("a switch's key, or what it is, is given when it is "
+                              "recorded and not again",
+                              f"{args.prog} switch {args.target} {args.id} "
+                              "(--stage B<n> | --how TEXT | --needs lead|operator)")
+        written = switches.restate(args.target, args.id, by=_actor(args), how=args.how,
+                                   needs=args.needs, stage=args.stage)
+        said = "said again"
+    else:
+        if args.how is None or args.needs is None:
+            raise BadArgument("a switch is recorded with the step that turns it on and "
+                              "who can do it",
+                              f"{args.prog} switch {args.target} (--key MODULE:KEY | "
+                              "--what TEXT) --how TEXT --needs lead|operator "
+                              "[--stage B<n>]")
+        written = switches.record(args.target, how=args.how, needs=args.needs,
+                                  by=_actor(args), key=args.key, what=args.what,
+                                  stage=args.stage)
+        said = "recorded"
+    print(f"{said}: {written.switch.id}", file=out)
+    for line in _switch_lines(written):
+        print(line, file=out)
+    _warn_of(written.failed, args.prog, args.verb)
+    return codes.OK
+
+
 # -- mark --------------------------------------------------------------------------------
 
 def _declare_mark(verbs) -> None:
@@ -951,7 +1044,7 @@ def _declare_mark(verbs) -> None:
             "question of a round hold up more stages, reopen a parked one or one "
             "marked answered, make a "
             "stage wait for more stages, mark a minor finding of a build fixed, mark "
-            "a waiting item done or misfiled, settle a minor decision that is not the "
+            "a waiting item done or misfiled, mark a switch's step done, settle a minor decision that is not the "
             "operator's or make a decision major, move a round up to a heavier flow, decide a "
             "thread of the design's "
             "verification, size a worker's brief, record that a message put a question, "
@@ -965,8 +1058,8 @@ def _declare_mark(verbs) -> None:
                         help="what is marked: a question, Q<n>; with --after, a "
                              "stage, B<n>; with --fixed, a build's finding, "
                              "B<n>.L<k>; with --done, a waiting item, "
-                             "B<n>.W<k>, or a rejected decision's fix, "
-                             "B<n>.M<k>; with --misfiled, a waiting item, "
+                             "B<n>.W<k>, a rejected decision's fix, "
+                             "B<n>.M<k>, or a switch, N<n>; with --misfiled, a waiting item, "
                              "B<n>.W<k>; with --put, a question, Q<n> or P<n>; "
                              "with --accept, --reject or --major, a "
                              "decision, B<n>.M<k>; with --close or --accept-risk, a "
@@ -1016,7 +1109,11 @@ def _declare_mark(verbs) -> None:
     form.add_argument("--done", action="store_true",
                       help="a waiting item is done: the work a build's report said "
                            "waits on the operator; needs --record, a pointer or "
-                           "the id of a commit the build's repo holds")
+                           "the id of a commit the build's repo holds; or a "
+                           "switch's step is done: a keyed switch is read on this "
+                           "machine with moxi config MODULE show --json and needs "
+                           "--record only when the read can't show it, a keyless "
+                           "one needs --record")
     form.add_argument("--misfiled", action="store_true",
                       help="the lead's repair of a waiting item, B<n>.W<k>, that is "
                            "agents' work filed as the operator's: it stays open and "
@@ -1109,7 +1206,8 @@ def _declare_mark(verbs) -> None:
                              "gets a re-check of its diff")
     parser.add_argument("--record", metavar="PTR",
                         help="with --done, a pointer to the report, commit or "
-                             "message that shows the waiting item done; "
+                             "message that shows the waiting item done, or to "
+                             "where a switch was turned on or off; "
                              "with --misfiled, a pointer to where the lead wrote why; "
                              "with --close or --accept-risk, a pointer to where the "
                              "lead wrote why, one token: comms:<digits>, "
@@ -1159,7 +1257,7 @@ def _mark(args, out) -> int:
         raise BadArgument("nothing says what is marked",
                           "name the question, Q<n>, with --after the stage, B<n>, "
                           "with --fixed the finding, B<n>.L<k>, with --done the "
-                          "waiting item, B<n>.W<k>")
+                          "waiting item, B<n>.W<k>, or the switch, N<n>")
     if not args.fixed and (args.commit or args.no_behaviour_change):
         raise BadArgument("--commit and --no-behaviour-change go with --fixed, the "
                           "lead's mark of a finding", "leave them out, or mark the "
@@ -1323,14 +1421,38 @@ def _mark_fixed(args, out) -> int:
 
 def _mark_done(args, out) -> int:
     """`mark B<n>.W<k> --done`: a waiting item is done."""
-    from . import waits
+    from . import switches, waits
 
+    if switches.ID.fullmatch(args.id) is not None:
+        return _mark_switch(args, out)
     done = waits.done(args.target, args.id, record=args.record, by=_actor(args))
     one = done.wait
     already = (f"   (done already, {times.moment(one.done_at)} by {one.done_by}: nothing was written)"
                if done.found else "")
     print(f"{done.name} {one.key}: {one.state}   record: {one.record}{already}",
           file=out)
+    _warn_of(done.failed, args.prog, args.verb)
+    return codes.OK
+
+
+def _mark_switch(args, out) -> int:
+    """`mark N<n> --done`: a switch's step is done, read on this machine or shown by
+    the pointer."""
+    from . import switches
+
+    done = switches.mark(args.target, args.id, record=args.record, by=_actor(args))
+    one, event = done.switch, done.event
+    if done.found:
+        print(f"{done.name} {one.id}: {one.state}   (closed already: nothing was "
+              "written)", file=out)
+    elif event["type"] == switches.ANSWERED:
+        print(f"{done.name} {one.id}: {one.state}   the core reads {one.key} answered "
+              f"{event['chose']} on {event['host']}, the operator's later word", file=out)
+    else:
+        shown = (f"read {one.key} = {event['value']!r} on {event['host']}"
+                 if event.get("read") else f"record: {event['record']}")
+        print(f"{done.name} {one.id}: {one.state}   turned {event['turn']}   {shown}",
+              file=out)
     _warn_of(done.failed, args.prog, args.verb)
     return codes.OK
 
@@ -1736,6 +1858,10 @@ def _declare_commission(verbs) -> None:
                         dest="render_pages",
                         help="with no stage: a page the build's shots always take in, "
                              "<module> or <module>:<route>; repeat it for each page")
+    parser.add_argument("--system", metavar="SYSTEM", action="append", default=[],
+                        dest="systems",
+                        help="with no stage: a system other than Linux the fix targets, "
+                             "macos or windows; repeat it for each system")
     parser.add_argument("--builder", metavar="NAME", required=True,
                         help="who builds it")
     parser.add_argument("--record", metavar="PTR",
@@ -1766,6 +1892,7 @@ def _commission(args, out) -> int:
                                     by=_actor(args), repo=args.repo,
                                     branch=args.branch, slices=slices,
                                     render_pages=args.render_pages,
+                                    systems=args.systems,
                                     record=args.record, existing=args.existing)
     for line in made.block.lines:
         print(line, file=out)
@@ -1916,7 +2043,11 @@ def _declare_check(verbs) -> None:
             "declares ci, it pushes the tip to ci.remote when set (forced, to the "
             "branch name ci.ref gives, where it names one, never to ci.full_ref's), runs "
             "the local part unless it passed at the tip, and reads CI; --full runs the "
-            "full check instead.")
+            "full check instead. In a queue project checked in a cloud session "
+            "(check_by = \"cloud\"), it runs nothing here: it asks for the check, "
+            "recording the request and the branch its code and result go to, and exits "
+            "1 while it is pending; once the result is on that branch it reads it and "
+            "records it, exiting 0 when it is green and 1 otherwise.")
     parser = verbs.add_parser("check", help=said, description=said)
     parser.add_argument("round", metavar="ROUND", nargs="?",
                         help="the round, <project>/<slug>; left out in a build's "
@@ -1950,6 +2081,18 @@ def _declare_check(verbs) -> None:
                             "[projects.<key>.lanes.NAME] names, waiting in that "
                             "machine's line; refused when it can't be reached or isn't "
                             "ready")
+    parser.add_argument("--again", action="store_true",
+                        help="for a check in a cloud session: ask for a fresh run at the "
+                             "same tip, on a branch of its own (-r<n>), after a result "
+                             "that was not green or a run that left none")
+    parser.add_argument("--wait", action="store_true",
+                        help="for a check in a cloud session: read a pending result again "
+                             "every 60 s until it is there or the project's "
+                             "cloud_check.wait_s pass")
+    parser.add_argument("--local", action="store_true",
+                        help="for a build checked in a cloud session: run its scoped "
+                             "check here, as a project checked here would, in place of "
+                             "the cloud's; its pass meets the check")
     parser.add_argument("--if-due", action="store_true", dest="if_due",
                         help="run nothing and record nothing when a run is already "
                              "recorded at the tip, of any result, or the build is "
@@ -1961,7 +2104,7 @@ def _declare_check(verbs) -> None:
 
 
 def _check(args, out) -> int:
-    from . import checking
+    from . import checking, cloud_check
 
     name, stage = args.round, args.stage
     if name is None:
@@ -1976,9 +2119,13 @@ def _check(args, out) -> int:
     ran = checking.check(name, stage, by=_actor(args), step=args.step,
                          full=args.full, timeout_s=args.timeout_s, wait=not args.no_wait,
                          say=lambda line: print(line, file=sys.stderr, flush=True),
-                         urgent=args.urgent, lane=args.lane, if_due=args.if_due)
+                         urgent=args.urgent, lane=args.lane, if_due=args.if_due,
+                         ask_again=args.again, wait_for_result=args.wait,
+                         local=args.local)
     if isinstance(ran, checking.CiChecked):
         return _ci_checked(ran, args, out)
+    if isinstance(ran, cloud_check.CloudChecked):
+        return _cloud_checked(ran, args, out)
     if isinstance(ran, checking.NotRun):
         print(ran.line, file=out)
         code = ran.exit_code
@@ -2054,6 +2201,9 @@ def _precheck_words(done) -> str:
     owed and the command to run next."""
     from . import prechecking
 
+    if done.not_needed is not None:
+        return (f"{done.stage} of {done.name}: no pre-check is needed, {done.not_needed}; "
+                f"moxi rounds check {done.name} {done.stage} is its check")
     where = f"{done.stage} of {done.name} at {done.commit[:12]}"
     wait = f"{done.again} --wait"
     if done.exit_code == prechecking.NOT_RUN:
@@ -2318,6 +2468,9 @@ def _ci_checked(ran, args, out) -> int:
                else f"failed: exit {code}")
         print(f"{ci.LOCAL}: {how}, in {local['duration_s']:g} s; ran: "
               f"{shlex.join(local['argv'])}; output: {local['output']}", file=out)
+    elif ran.is_build:
+        print(f"read: the runs of ci.build_workflows at {ran.commit[:12]}; nothing runs "
+              "here for a build checked by CI", file=out)
     else:
         print(f"{ci.LOCAL}: not run; it passed at this tip before, or none is declared",
               file=out)
@@ -2337,6 +2490,57 @@ def _ci_checked(ran, args, out) -> int:
                     print(f"    {job['name']}: {job['reading']}{url}", file=out)
         for line in _ci_way_on(ran.name, ran.stage, reading["reading"]):
             print(f"  fix: {line}", file=out)
+    _warn_of(ran.failed, args.prog, args.verb)
+    return codes.OK if ran.passed else codes.ERROR
+
+
+def _cloud_checked(ran, args, out) -> int:
+    from . import cloud_check
+
+    again = f"moxi rounds check {ran.name} {ran.stage}"
+    print(f"check {ran.name} {ran.stage} at {ran.commit[:12]} (base "
+          f"{ran.merge_base[:12]}), in a cloud session: {ran.state}", file=out)
+    print(f"branch: {ran.branch}", file=out)
+    if ran.state == cloud_check.ASKED:
+        print(f"asked: request {ran.request['n']}, for a cloud-check lane to push the tip "
+              f"to {ran.branch} and run it; nothing runs here", file=out)
+        print(f"  next: {again} reads its result, or {again} --wait waits for it",
+              file=out)
+    elif ran.state in (cloud_check.PENDING, cloud_check.UNUSABLE):
+        read = f" at {ran.read.head[:12]}" if ran.read and ran.read.head else ""
+        print(f"read{read}: {ran.state}, nothing recorded", file=out)
+        for line in ran.why:
+            print(f"  {line}", file=out)
+        if ran.state == cloud_check.UNUSABLE:
+            print(f"  next: {again} --again asks for a fresh run", file=out)
+        else:
+            print(f"  next: {again} reads again, or {again} --wait waits for it",
+                  file=out)
+    else:
+        recorded = ran.ran
+        how = "recorded before" if ran.already else "recorded"
+        print(f"read: {cloud_check.RESULT_FILE} at {str(recorded.get('result_commit'))[:12]}, "
+              f"exit {recorded.get('result_exit')}; {how} as exit "
+              f"{recorded.get('exit_code')}", file=out)
+        for one in recorded.get("environment_failures") or ():
+            if isinstance(one, dict):
+                print(f"  environment failure {one.get('id')}: {one.get('kind')}, rerun "
+                      f"{one.get('rerun')}: {one.get('why')}", file=out)
+        flaky = recorded.get("flaky") or ()
+        if flaky:
+            print(f"  flaky: {', '.join(str(one) for one in flaky)}", file=out)
+        for line in ran.why:
+            print(f"  not green: {line}", file=out)
+        not_run = cloud_check.not_run_there(recorded.get("environment_failures") or [])
+        if ran.state == cloud_check.RED and not_run:
+            print(f"  not run in the cloud: {', '.join(not_run)}", file=out)
+            print(f"  fix: {again} --local runs the build's scoped check here, and its "
+                  "pass meets the check", file=out)
+        if ran.state == cloud_check.RED and (recorded.get("failed_ids") or not not_run):
+            print(f"  fix: fix and commit, then {again}; or {again} --again for a fresh "
+                  "run at this tip", file=out)
+    if ran.waited_s:
+        print(f"waited: {ran.waited_s:.0f} s", file=out)
     _warn_of(ran.failed, args.prog, args.verb)
     return codes.OK if ran.passed else codes.ERROR
 
@@ -2791,7 +2995,6 @@ def _declare_throughput(verbs) -> None:
 
 def _throughput(args, out) -> int:
     import json
-    from datetime import datetime, timezone
 
     from . import lander, throughput
     from . import settings as own
@@ -2806,7 +3009,7 @@ def _throughput(args, out) -> int:
         raise BadArgument(f"--days {args.days} is not a number of days",
                           "give --days 1 or more")
     days = throughput.DAYS if args.days is None else args.days
-    now = datetime.now(timezone.utc)
+    now = throughput.utc_now()
     err = sys.stderr if args.as_json else out
 
     def reading(count: int) -> None:
@@ -3113,6 +3316,7 @@ _DECLARE: tuple[Callable, ...] = (_declare_open, _declare_fold, _declare_verdict
                                   _declare_precheck,
                                   _declare_finish, _declare_merge_target, _declare_ask,
                                   _declare_rule,
+                                  _declare_switch,
                                   _declare_mark, _declare_drop, _declare_next,
                                   _declare_queue, _declare_line, _declare_land,
                                   _declare_throughput,
@@ -3128,7 +3332,7 @@ _VERBS: dict[str, Callable] = {"open": _open, "fold": _fold, "verdict": _verdict
                                "check": _check,
                                "precheck": _precheck,
                                "finish": _finish, "merge-target": _merge_target,
-                               "ask": _ask, "rule": _rule,
+                               "ask": _ask, "rule": _rule, "switch": _switch,
                                "mark": _mark, "drop": _drop, "next": _next,
                                "queue": _queue, "land": _land,
                                "line": _line,

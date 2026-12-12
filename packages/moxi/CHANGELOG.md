@@ -9,6 +9,96 @@
   folded. `fold(text)` gives the text with each word folded and each separator a space,
   `cut(text)` its words, folded, each once, in order, and `separates(ch)` whether one
   character separates words. rounds' ruling search uses it.
+- `proc.identity`'s docstring now says that on Windows an ended process can still be
+  named while a handle on it is open, and `alive` says whether it runs.
+
+- Announcement schema 5 adds a daemon's optional `stop_command`. On Windows, the Task
+  Scheduler backend resolves that console script inside Moxi's tool environment and runs
+  it before the scheduler's hard `/end`, so a daemon with a private control channel can
+  finish a bounded graceful stop without trusting the working directory or `PATH`.
+- New `moxi.paths.pi_path(value, env, *, tool=False, windows=None)`: a path as Pi reads it
+  before it joins it to its working directory, the one reader for every guard and module
+  that judges a path Pi opens. On Windows a Git Bash, MSYS, Cygwin or WSL drive path is
+  that drive's; `~` and `~/x` are placed under the home Pi finds, joined as Node joins
+  them (a bare `~` is the home itself, and a trailing separator stays); a `file://` URL
+  is the path Node's URL parser and `fileURLToPath` make of it, a host spelled in
+  fullwidth letters or holding a soft hyphen that maps to `localhost` included. The tool
+  form (`tool=True`) first makes odd spaces plain and drops one leading `@`, as Pi's
+  tools do. It raises `LookupError` for a path it can't place: no home, a URL Node
+  refuses, and on Windows a URL whose host Node rewrites (an IPv6, international or
+  numeric one other than a plain dotted IPv4 address). `pi_agent_dir` reads through it,
+  and its `LookupError` names the variable only when the variable was set.
+- On Windows, `proc.run` with `end_leftovers` waits, after it terminates the run's job,
+  up to `grace_s` (`KILL_GRACE` when None) for the job to hold no running process, so it
+  returns only once the job's processes have exited; a job already empty costs one look,
+  and one still holding processes at the grace is logged as a warning with their count.
+  `_win.Job.running()` reads that count.
+- `moxi install <module> --from <checkout>` no longer lets the checkout's uv sources pull
+  in Moxi's own distributions. Before, a `--from` of a module in a clone of Moxi's repo
+  reinstalled `moxi` (and any sibling module) editable from the clone under the running
+  command, which then stopped with `ModuleNotFoundError`. Now the install's uv call
+  ignores the sources of every Moxi distribution it can't vouch for
+  (`--no-sources-package`): the installed `moxi` satisfies the module, or uv takes a
+  released version from the index, or uv fails and the install says which `--from` to
+  add. A third-party module's own sources still apply, apart from one case below. In a
+  uv tool environment the names join the receipt's `no-sources-package` list, so a later
+  install or `moxi uninstall` that re-runs the receipt keeps them. A `--from` by git or
+  other URL of a workspace whose module needs siblings Moxi doesn't list fails with uv's
+  "not a workspace member"; the install then says to clone the repository and give the
+  module's folder to `--from`. Once a uv tool environment's receipt holds the list, uv
+  drops every workspace's membership in that environment, so a third-party module given
+  as a folder whose workspace siblings come from its workspace can't be installed there
+  (and one already there stops a later install that adds names to the list); uv refuses,
+  nothing is swapped, and the install says to put that module in a separate uv tool
+  environment. This needs uv 0.9.26 or later; an older uv is named before the call.
+- `moxi install` and `moxi uninstall` import no more of moxi once their uv call has run,
+  so an install whose uv call upgrades moxi still runs each module's settle step, in a
+  fresh process, and finishes. When run from a terminal, this includes the terminal and
+  agent modules the final report can reach on every system.
+- Recovering a moxi that an earlier `--from` swapped for an editable copy of a checkout:
+  reinstall it from the index. In a plain environment, `uv pip install --reinstall moxi`.
+  For the uv tool, `uv tool upgrade moxi --reinstall-package moxi --no-sources-package moxi`
+  keeps the tool's modules. If uv refuses it with "not a workspace member" (a module from
+  the checkout needs a sibling from it), `uv tool install --reinstall moxi` works but
+  removes every module from the tool; install them again with `moxi install`.
+- New `moxi.paths.pi_agent_dir(env)`: Pi's agent folder, `PI_CODING_AGENT_DIR` else
+  `~/.pi/agent`, read by Pi's own path rule: `~` and `~/x` under the home Pi finds
+  (`USERPROFILE`, else the profile folder, on Windows), a `file://` URL as the path it
+  names, and on Windows a Git Bash, MSYS, Cygwin or WSL drive path (`/c/x`, `/mnt/c/x`,
+  `/cygdrive/c/x`) as that drive's; `~user` is taken as given, as Pi takes it. It raises
+  `LookupError` for a `file://` URL Pi can't read.
+- The write guard counts Pi's agent folder as a harness home: a write there from Moxi
+  code while a pytest run is active is refused, at `pi_agent_dir`'s folder from the
+  account's home and, in a process no test could have chosen, from its
+  `PI_CODING_AGENT_DIR` or `HOME`. The refusal's fix names `PI_CODING_AGENT_DIR` beside
+  `CLAUDE_CONFIG_DIR` and `CODEX_HOME` as a harness home's own variable.
+- The harness table ships a row for Pi (`pi`, display name Pi): program `pi`, its own
+  folder `~/.pi/agent` moved by `PI_CODING_AGENT_DIR`, and tool marks `PI_CODING_AGENT`,
+  `PI_SESSION_ID` and `PI_SESSION_FILE`. The agent test names a run under Pi, the
+  terminal record keeps `PI_CODING_AGENT_DIR` as it keeps the other harness homes, and a
+  person's `harnesses` row may widen Pi's as it does any shipped row's.
+- `moxi.modules` compiles the patterns that check an announcement's names on their first
+  use instead of at import, so a hook that loads an absent module no longer pays for
+  them: about half a millisecond off the hook path.
+- `moxi doctor --costs` no longer measures a daemon process that has ended but is still
+  listed (on Windows while a handle on it is open, elsewhere a zombie): its cost rows read
+  `process <pid>: has ended`.
+- The POSIX IPC client keeps its socket non-blocking after it connects. A timed call
+  whose request fills the socket's write buffer now times out on macOS instead of
+  hanging; untimed reads and writes wait for the socket to become ready.
+- New core setting `dependents`: Python environments outside this install that hold Moxi
+  packages and read the same config files, one row each (`name`, `env`, optional `sync`),
+  empty by default. `moxi doctor` gives one `dependent <name>` row on module `moxi` for
+  each: it compares each Moxi distribution there with this install's (version, then the
+  `RECORD` files' paths and hashes; an editable copy by its source files), runs that
+  environment's own `moxi config <module> check` only for what differs, and is `fail`
+  when a reader there refuses this install's config, `warn` when code differs, a key is
+  left out, a module doesn't load there or the check can't run, else `ok`. Its fix is the
+  row's `sync`, then a restart. A bad row is one `warn` row `dependents` and is skipped.
+  New module `moxi.dependents` (`rows`, `roots`, `check`, `compare`, `probe`).
+- A module installed in an environment the `dependents` setting registers is no longer a
+  stray: `moxi` doesn't tell it and `moxi doctor` has no stray row for it. A core config
+  that can't be read leaves every stray in.
 - `moxi.proc.run(..., terminal=True)` runs a command on a private 120x40 pseudo-terminal
   (a ConPTY pseudo-console on Windows) and returns a `TerminalRun`: exit code, plain-text
   output and how it ended (by itself, a `watch` callback, or the deadline). New with it:
@@ -16,6 +106,17 @@
 - The catalogue lists cloud (`moxi-cloud`), which sets up a Claude Code cloud session
   with your chosen Moxi modules and the project's data, marked `unreleased`. Its version
   is 12.
+- Windows: `moxi.proc.alive` no longer reads a process that has exited as alive. psutil
+  can still list such a process while some handle on it is open, so `alive` also opens
+  one of its own and takes the end the system signals on it.
+- macOS: the agent test takes a framework build's `Python.app/Contents/MacOS/Python`
+  for a Python interpreter. That build's `bin/python3.x` starts it with its first
+  argument replaced, so a pytest run, or a Moxi program run by that Python, read as
+  neither, and a test kit's named run never stopped the climb.
+- Windows: `moxi.proc.spawn(..., cap=)` starts the child suspended and lets it run only
+  once it is in the cap's job, as `run` does, for every lifeline and `detached=True`. A
+  child that ran first could start a process outside the job, so a venv's `python.exe`
+  could leave the real interpreter neither limited by the cap nor ended with the job.
 - New `moxi.units.is_listener(sock)`: whether a socket the supervisor passed (systemd,
   launchd) is listening. On macOS, which refuses `SO_ACCEPTCONN`, it reads the TCP state
   from `TCP_CONNECTION_INFO`; elsewhere `SO_ACCEPTCONN`. A read the system refuses, or an

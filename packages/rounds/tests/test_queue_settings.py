@@ -247,6 +247,68 @@ def test_retest_keeps_every_key_and_fills_its_memory_placeholder(write_config):
         12.5, 512, ("scoped", "browser *"))
 
 
+def ci_with_move(move: str) -> str:
+    return ('check = { command = "make" }\n'
+            'ci = { workflows = ["ci.yml"], local = "none", '
+            f'move = {move} }}')
+
+
+@pytest.mark.parametrize("move, key, words", [
+    ('"jobs"', "projects.proj-a.ci.move", "not a table"),
+    ('{ label = "hosted", slots = 5, after_s = 1200, to = "other", '
+     'route = ["route"], unroute = ["unroute"] }',
+     "projects.proj-a.ci.move.jobs", "not a list"),
+    ('{ jobs = [], label = "hosted", slots = 5, after_s = 1200, to = "other", '
+     'route = ["route"], unroute = ["unroute"] }',
+     "projects.proj-a.ci.move.jobs", "not a list"),
+    ('{ jobs = ["mac"], slots = 5, after_s = 1200, to = "other", '
+     'route = ["route"], unroute = ["unroute"] }',
+     "projects.proj-a.ci.move.label", "missing"),
+    ('{ jobs = ["mac"], label = "hosted", slots = 5, after_s = 1200, '
+     'route = ["route"], unroute = ["unroute"] }',
+     "projects.proj-a.ci.move.to", "missing"),
+    ('{ jobs = ["mac"], label = "hosted", slots = 0, after_s = 1200, to = "other", '
+     'route = ["route"], unroute = ["unroute"] }',
+     "projects.proj-a.ci.move.slots", "at least 1"),
+    ('{ jobs = ["mac"], label = "hosted", slots = 5, after_s = 0, to = "other", '
+     'route = ["route"], unroute = ["unroute"] }',
+     "projects.proj-a.ci.move.after_s", "above 0"),
+    ('{ jobs = ["mac"], label = "hosted", slots = 5, after_s = 1200, to = "other", '
+     'route = ["route"] }', "projects.proj-a.ci.move.unroute", "missing"),
+    ('{ jobs = ["mac"], label = "hosted", slots = 5, after_s = 1200, to = "other", '
+     'unroute = ["unroute"] }', "projects.proj-a.ci.move.route", "missing"),
+    ('{ jobs = ["mac"], label = "hosted", slots = 5, after_s = 1200, to = "other", '
+     'route = [], unroute = ["unroute"] }',
+     "projects.proj-a.ci.move.route", "not an argument list"),
+    ('{ jobs = ["mac"], label = "hosted", slots = 5, after_s = 1200, to = "other", '
+     'route = ["route"], unroute = ["unroute"], extra = 1 }',
+     "projects.proj-a.ci.move.extra", "not a key"),
+])
+def test_a_move_refusal_names_its_key_and_fix(move, key, words):
+    error = refusal(project(ci_with_move(move)))
+    assert error.key == key and words in error.problem
+
+
+def test_move_left_out_declares_none(write_config):
+    write_config(project('check = { command = "make" }\n'
+                         'ci = { workflows = ["ci.yml"], local = "none" }'))
+    found = ci.declared(settings.load(), "proj-a")
+    assert found is not None and found.move is None
+
+
+def test_move_keeps_its_jobs_labels_count_wait_and_commands(write_config):
+    table = ('{ jobs = ["browser *", "unit"], label = "hosted", slots = 5, '
+             'after_s = 1200.5, to = "other", route = ["tool", "route"], '
+             'unroute = ["tool", "unroute"] }')
+    write_config(project(ci_with_move(table)))
+
+    found = ci.declared(settings.load(), "proj-a")
+
+    assert found is not None
+    assert found.move == ci.Move(("browser *", "unit"), "hosted", 5, 1200.5,
+                                 "other", ("tool", "route"), ("tool", "unroute"))
+
+
 def test_the_module_names_no_director(write_config):
     assert settings.build_setting(settings.load(), "proj-a", "director") == ""
 

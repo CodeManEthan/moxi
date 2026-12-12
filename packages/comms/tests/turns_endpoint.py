@@ -54,6 +54,25 @@ from moxi_dev.testing import PROC_WAIT_S
 
 VERSION = 2
 
+#: How long a removal of the endpoint's files waits out a reader that has one open.
+UNLINK_RETRY_S = 5.0
+
+
+def _unlink(path: Path) -> None:
+    """Remove `path` if it is there. On Windows a file another handle has open without
+    delete sharing can't be removed (WinError 32): the adapter's look reading
+    `hello.json` at that moment, or the system's scanner opening a file just written. The
+    removal is tried again until that reader lets go, within `UNLINK_RETRY_S`."""
+    give_up = time.monotonic() + UNLINK_RETRY_S
+    while True:
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            if os.name != "nt" or time.monotonic() >= give_up:
+                raise
+            time.sleep(0.05)
+
 #: The capabilities each harness offers, as the contract's table lists them.
 CLAUDE = frozenset({"deliver", "only-if-idle", "steer", "stop-handler", "clear", "exit",
                     "compact", "agents", "stop-shells"})
@@ -217,7 +236,7 @@ class FakeEndpoint:
         if self._thread is not None:
             self._thread.join(5)
         for name in ("hello.json", ".hello.json.tmp"):
-            (self.dir / name).unlink(missing_ok=True)
+            _unlink(self.dir / name)
         with contextlib.suppress(OSError):
             self.dir.rmdir()
 
@@ -228,7 +247,7 @@ class FakeEndpoint:
         here, as it finds nothing at turns' own endpoint once its `stop` begins. Every
         connection and request keeps working (a delivery's wait reads its value as
         before), and `go_away` finishes the end."""
-        (self.dir / "hello.json").unlink(missing_ok=True)
+        _unlink(self.dir / "hello.json")
 
     # ------------------------------------------------------------------ the harness
     def start_turn(self, delivery: str | None = None) -> str:

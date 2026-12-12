@@ -12,8 +12,8 @@ run's process tree and returns the first thing it finds:
     Python launchers `py` and `pyw` count as interpreters);
   - `"E2"`, an agent: its program, the base name of its first argument (which a harness
     may set as its process title), is one of a harness's programs in the harness table
-    (`moxi.harnesses`: `claude`, `codex`, `opencode`, `grok`, `muse`, `agy` and any a
-    person's row adds), alone or followed by `-` and more, since a harness names its own
+    (`moxi.harnesses`: `claude`, `codex`, `opencode`, `grok`, `muse`, `agy`, `pi` and any
+    a person's row adds), alone or followed by `-` and more, since a harness names its own
     helpers after itself (Codex's Linux tool sandbox runs under `codex-linux-sandbox`); on
     Windows the name is matched after dropping a trailing `.exe` and without case. Two
     more signs name a harness whose sandbox's first process carries no such name: that
@@ -86,7 +86,10 @@ only these:
 
 A pytest run is a process whose program, read as the walk reads any program (the script
 an interpreter runs, else the base name of its first argument), is `pytest` or
-`py.test`, or an interpreter run with `-m pytest`. Of an ancestor the stop reads only its
+`py.test`, or an interpreter run with `-m pytest`. An interpreter is a program whose base
+name is a Python's (`python3.12`, `pypy3`), the Python launcher on Windows, or a macOS
+framework build's `Python.app/Contents/MacOS/Python`, which that build's `bin/python3.x`
+starts with this path as its first argument. Of an ancestor the stop reads only its
 pid and command line, which every system shows alike. A value that isn't a pid, a pid the
 walk never meets, or a process at that pid that is no pytest run changes nothing, and a
 process named `pytest` that no value names passes nothing.
@@ -115,6 +118,9 @@ ENDED, UNREAD, DEEP, LOOP, TMUX = "ended", "unread", "deep", "loop", "tmux"
 _SCRIPT = re.compile(r"moxi|moxi-([a-z0-9]+)-[a-z0-9]+(-[a-z0-9]+)*")
 _MODULE = re.compile(r"moxi(\.\w+)*|moxi_([a-z0-9]+)(\.\w+)*")
 _INTERPRETER = re.compile(r"python[0-9.]*[tw]?|pypy[0-9.]*")
+#: The interpreter a macOS framework build's `bin/python3.x` starts, giving it this path
+#: as its first argument in place of its own.
+FRAMEWORK_PYTHON = re.compile(r"(.*/)?Python\.app/Contents/MacOS/Python")
 #: The Python launcher's programs on Windows, and its version options: `-3`, `-3.12`,
 #: `-V:<tag>`.
 _PY_LAUNCHERS = ("py", "pyw")
@@ -488,7 +494,7 @@ class _Walk:
         if len(words) > 1 and not any(sep in words[0] for sep in "/\\"):
             return self.base(words[0].rstrip(":"))
         name = self.base(first)
-        if self.interpreter(name):
+        if self.interpreter(first):
             kind, target = self.runs(proc.argv)
             if kind == "script":
                 return self.base(target)
@@ -499,7 +505,7 @@ class _Walk:
         name = self.base(argv[0])
         if (script := _SCRIPT.fullmatch(name)) is not None:
             return name, script.group(1)
-        if not self.interpreter(name):
+        if not self.interpreter(argv[0]):
             return None, None
         kind, target = self.runs(argv)
         if kind == "module" and (module := _MODULE.fullmatch(target)) is not None:
@@ -510,10 +516,14 @@ class _Walk:
                 return script_name, script.group(1)
         return None, None
 
-    def interpreter(self, name: str) -> bool:
-        """Whether a program's base name is a Python interpreter's, or on Windows the
-        Python launcher's (`py`, `pyw`), which hands its command line to one."""
+    def interpreter(self, first: str) -> bool:
+        """Whether a program, its first argument `first`, is a Python interpreter: its base
+        name is one (`python3.12`, `pypy3`), it is a macOS framework build's
+        `Python.app/Contents/MacOS/Python`, or on Windows it is the Python launcher (`py`,
+        `pyw`), which hands its command line to one."""
+        name = self.base(first)
         return (_INTERPRETER.fullmatch(name) is not None
+                or FRAMEWORK_PYTHON.fullmatch(first) is not None
                 or (self.windows and name in _PY_LAUNCHERS))
 
     def runs(self, argv) -> tuple[str | None, str]:
@@ -579,7 +589,7 @@ class _Walk:
         if not argv:
             return False
         name = self.base(argv[0])
-        if not self.interpreter(name):
+        if not self.interpreter(argv[0]):
             return name in PYTEST_PROGRAMS
         kind, target = self.runs(argv)
         if kind == "module":

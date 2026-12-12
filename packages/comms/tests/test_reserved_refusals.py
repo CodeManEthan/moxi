@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import builtins
 import os
+import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -16,8 +17,8 @@ from moxi.ipc import Peer
 from moxi_comms import api, claimfile, machine_line, reserved, secrets, wire
 from moxi_comms.client import DaemonClient, DaemonError
 from moxi_comms.daemon import Refusal
-from moxi_comms.membership import (DEFAULT_PROC, SELF, TREE, ProcView, PsutilView, Root,
-                                   Unplaceable, root_of, sessions_of)
+from moxi_comms.membership import (DEFAULT_PROC, SELF, TREE, CoreView, ProcView, PsutilView,
+                                   Root, Unplaceable, root_of, sessions_of)
 from moxi_comms.paths import daemon_socket
 from moxi_comms.store import open_write
 from moxi_comms.tokens import TokenStore
@@ -414,6 +415,19 @@ def test_the_psutil_reader_gives_the_proc_readers_ancestry():
     pids = [p for p, _ in ProcView().ancestry(os.getpid())]
     assert [p for p, _ in PsutilView().ancestry(os.getpid())] == pids
     assert pids[0] == os.getpid() and len(pids) > 1
+
+
+def test_the_default_reader_is_the_cores_and_keeps_each_systems_start_spelling():
+    assert isinstance(DEFAULT_PROC, CoreView)
+    seam = ProcView() if sys.platform.startswith("linux") else PsutilView()
+    assert list(CoreView().ancestry(os.getpid())) == list(seam.ancestry(os.getpid()))
+
+
+def test_the_default_reader_reads_an_ended_process_as_gone():
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()
+    read = CoreView().read_stat(child.pid)
+    assert (read.value, read.gone) == (None, True)
 
 
 # --------------------------------------------------------------------------- a program's name

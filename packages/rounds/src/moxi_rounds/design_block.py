@@ -23,6 +23,7 @@ after = []
 files = 6                  # optional: the files it adds or changes, as the design counts them
 packages = ["search"]      # optional: the packages it changes, as the design names them
 render_pages = ["search"]  # optional: pages its build's shots always take in
+systems = ["macos"]        # optional: the systems the fix targets, macos and windows
 
   [[stage.slice]]
   id = "1a"
@@ -71,6 +72,11 @@ warn of a stage over the project's `stage_files` or `stage_packages`.
 A build stage may name `render_pages`: one or more pages, each `<module>` or
 `<module>:<route>`, that the shots of its build always take in. An empty list, a name of
 another form and a page named twice are refused.
+
+A build stage may name `systems`: the systems other than Linux its fix targets, `macos`,
+`windows` or both, the machines record's words for them. Its commission block then names
+each system's test machine and the lead's push of `ci-full/<branch>`. An empty list,
+another word and a system named twice are refused.
 
 A question may also carry `[question.prepared]`, an answer prepared for it, with one
 `[[question.prepared.option]]` for each of its options.
@@ -219,6 +225,8 @@ class Stage(Entry):
     packages: tuple[str, ...] | None = None
     #: The pages its build's shots always take in; empty when it names none.
     render_pages: tuple[str, ...] = ()
+    #: The systems its fix targets, of `settings.SYSTEMS`; empty when it names none.
+    systems: tuple[str, ...] = ()
     #: The builds of other rounds finished before it starts, `<project>/<slug>:B<n>`.
     needs: tuple[str, ...] = ()
 
@@ -393,6 +401,19 @@ def _render_pages(value: object) -> str | None:
     return f"names {twice[0]} twice" if twice else None
 
 
+def _systems(value: object) -> str | None:
+    if not isinstance(value, list):
+        return f"is {datablock.shown(value)}, not a list"
+    if not value:
+        return "is empty; a stage that targets no system leaves the key out"
+    for one in value:
+        problem = own.system_problem(one)
+        if problem is not None:
+            return f"holds a system that {problem}"
+    twice = [one for one in dict.fromkeys(value) if value.count(one) > 1]
+    return f"names {twice[0]} twice" if twice else None
+
+
 PREPARED_OPTION = Table("option", "one for each option of the question", (
     ident("key", options.KEY, "a short key, as a", "the option's key"),
     line("text", "the option's line, only where the question has no options yet",
@@ -453,6 +474,9 @@ STAGE = Table("stage", "one for each planned build, or round in place of a build
                   f'a list of pages, each {own.PAGE_FORM}, as ["search"]',
                   "the pages its build's shots always take in", blank="[]",
                   required=False),
+    datablock.Key("systems", _systems,
+                  f'a list of systems, each {" or ".join(own.SYSTEMS)}, as ["macos"]',
+                  "the systems its fix targets", blank="[]", required=False),
 ), (SLICE,))
 
 TRACE = Table("trace", "one for each ruling or commitment the design follows", (
@@ -508,7 +532,7 @@ SCHEMA = Table("", keys=(CHECKLIST,),
 
 #: A stage's keys in each of its two forms: a build, and a round in place of one.
 _BUILD = ("id", "repo", "branch", "after", "needs", "why", "files", "packages",
-          "render_pages", "slice")
+          "render_pages", "systems", "slice")
 _CHILD = ("id", "round", "after")
 
 
@@ -628,15 +652,15 @@ def _form(found: Found, at: tuple, stage: dict) -> list[Problem]:
     line_of = found.line_of
     if "round" in stage:
         extra = [name for name in ("repo", "branch", "why", "files", "packages",
-                                   "render_pages", "slice")
+                                   "render_pages", "systems", "slice")
                  if name in stage]
         if not extra:
             return []
         return [Problem(
             line_of(*at, extra[0]),
             f"the stage {stage['id']} names a round and has `{'`, `'.join(extra)}` "
-            "too: a round in place of a build has no repo, branch, size, pages or slices "
-            "of its own",
+            "too: a round in place of a build has no repo, branch, size, pages, systems "
+            "or slices of its own",
             f"keep id, round and after for a round in place of a build, or take "
             "`round` out for a build")]
     missing = [name for name in ("repo", "branch") if name not in stage]
@@ -708,6 +732,7 @@ def _stage(found: Found, number: int, one: dict) -> Stage:
         why=one.get("why", ""), files=one.get("files"),
         packages=None if "packages" not in one else tuple(one["packages"]),
         render_pages=tuple(one.get("render_pages", ())),
+        systems=tuple(one.get("systems", ())),
         slices=tuple(Slice(id=part["id"], what=part["what"], minutes=part["minutes"],
                            **_placed(found, at + ("slice", index), part))
                      for index, part in enumerate(one.get("slice", ()))),

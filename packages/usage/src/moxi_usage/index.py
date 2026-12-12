@@ -7,8 +7,9 @@
    names the holder. `wait=0` tries once.
 2. **The listings.** Each lane lists its sources through sessions' `sources(...)`:
    `claude` (live transcripts, subagent and workflow agent files, rank 0), `codex`
-   (rollouts, rank 1), `opencode` (the database, one row per session, rank 2) and one
-   `archive:<id>` lane per `claude.archive_roots` row (ranks 3 on, in config order).
+   (rollouts, rank 1), `opencode` (the database, one row per session, rank 2), `muse`,
+   `grok`, `antigravity` and `pi` (session files, ranks 3 to 6) and one `archive:<id>`
+   lane per `claude.archive_roots` row (ranks 7 on, in config order).
    **A pass never deletes rows on a listing that came back empty or unreadable.** A lane
    whose listing failed, or listed nothing while the index holds rows for it, keeps them
    all, each `held` with the reason. Within a listing, a row is held the same way when
@@ -17,12 +18,26 @@
    appeared (a rollout compressed after a week idle comes back under a new path). A held
    row's requests stay counted, and its `held` clears the next time its source is listed
    and readable, whether it is read again or reused unchanged.
+   **A pass never deletes, holds or rewrites a row read from another root.** A lane's
+   root can move between passes (an implicit lane follows `CLAUDE_CONFIG_DIR`,
+   `CODEX_HOME` or `XDG_DATA_HOME`), so each lane's rows split into its own (a file under
+   the root listed now, or one whose `source_root` is that root; for OpenCode, a session
+   of the database listed now) and the rest, which the pass leaves as they are and counts
+   in the lane's state as `other_root`. An archive lane's root comes from its config
+   row, so all its rows are its own: rows left under a path its id no longer names go
+   as gone files do.
 3. **Reuse.** A file whose reuse keys match its row is not read: live files on `(dev, ino,
    size, mtime_ns)`, archive files on `(size, mtime_ns)`, since `dev` and `ino` don't
    survive a remount or a copy. A reused row still takes its lane's rank now and, for a
    Codex rollout, its import marks now, so a mark that flips later moves the claim for
    its keys. The OpenCode database has no reuse key: the pass always reads it from its
    stored cursor, which costs little when nothing changed.
+   **Archive ranks.** Before any lane runs, every row of every archive lane in the config
+   takes that lane's rank now, in one transaction with the claim of its keys, whether
+   the lane runs in this pass or not and whether it is online, offline or held. So when
+   the ranks move (the config reorders its archive roots, or a new live lane moves every
+   archive rank one on) no archive row keeps its old rank between passes, and two
+   archives holding the same session keep the order their config gives.
 4. **The read.** Otherwise `records_since(source, cursor)` until the batch is complete, in
    one `moxi.store.transaction` per source: on `reset` the source's requests go first,
    each request is upserted on `(file_id, key)` so one that comes again replaces its
@@ -59,10 +74,13 @@ the markers: a prompt that drew no request (`/exit`, a local command) is kept to
 that two reads both meet is stored once. Codex and OpenCode reads give none.
 
 **Carried requests follow requests.** A Claude request's `forkedFrom` object becomes the
-indexed row's `carried` fact. `carried_read` stands at 0 after the schema gains that fact,
-so the file is read once from no cursor and every older row is classified. A held archive
-stays unsettled until it can be read; other harnesses settle at migration because they do
-not write Claude's marker.
+indexed row's `carried` fact, and so does the carried fact sessions' Pi reader sets on each
+request a Pi fork copied from its parent (`store.request_row`). Pi's fact is on every
+record, so a read from the cursor that starts past the fork's copy, and meets no fork
+marker, still marks each copied request. `carried_read` stands at 0 after the schema gains
+that fact, so the file is read once from no cursor and every older row is classified. A
+held archive stays unsettled until it can be read; the harnesses the index read when the
+schema gained the fact settled at migration because they do not write Claude's marker.
 
 **Loads follow requests.** The pass asks sessions for `skill_load` records beside the
 requests and keeps them in `loads`: every path that writes, replaces, deletes or holds a
@@ -114,11 +132,14 @@ OPENCODE = "opencode"
 MUSE = "muse"
 GROK = "grok"
 ANTIGRAVITY = "antigravity"
+PI = "pi"
 ARCHIVE_PREFIX = "archive:"
 
 #: The rank of each live lane; archive lanes take `ARCHIVE_RANK` on, in config order.
-RANKS = {CLAUDE: 0, CODEX: 1, OPENCODE: 2, MUSE: 3, GROK: 4, ANTIGRAVITY: 5}
-ARCHIVE_RANK = 6
+#: A rank is an order only: every archive lane ranks after every live lane, and a pass
+#: gives each archive lane's rows the rank its config place gives now (`_rank_archives`).
+RANKS = {CLAUDE: 0, CODEX: 1, OPENCODE: 2, MUSE: 3, GROK: 4, ANTIGRAVITY: 5, PI: 6}
+ARCHIVE_RANK = 7
 
 #: The record kinds a read asks sessions for.
 KINDS = frozenset({"request", "limits", "marker", "skill_load"})
@@ -142,8 +163,9 @@ COMPRESSED_KEPT_DAYS = 31
 
 #: `meta` name for what the last pass learnt about each lane, as JSON (`store.META_LANES`).
 #: Each lane's entry: `harness`, `rank`, `root`, `state` (`online`, `offline`, `held`
-#: or `absent`), `reason`, `listed`, `held`, `compressed`, `unreadable` (up to
-#: `UNREADABLE_SHOWN` `[path, why]` pairs), `checked_at`; Codex adds `imports_path`,
+#: or `absent`), `reason`, `listed`, `held`, `compressed`, `other_root` (the lane's rows
+#: read from another root, left as they are), `unreadable` (up to `UNREADABLE_SHOWN`
+#: `[path, why]` pairs), `checked_at`; Codex adds `imports_path`,
 #: `imports_reason` (None, "imports file not found" or "imports file unreadable: ..."),
 #: `imported`, `originator_only` (rollouts whose only import mark is the desktop app's
 #: `originator`, counted) and `compressed_unread` (the change times, in epoch seconds, of
@@ -512,6 +534,7 @@ def pass_(*, lanes: Iterable[str] | None = None, rebuild: bool = False,
                     cancel=cancel, result=result)
         if wanted is None:
             _drop_unconfigured(run, {lane.id for lane in every})
+        _rank_archives(run, every)
         for lane in chosen:
             if run.cancelled():
                 break
@@ -609,6 +632,25 @@ def _drop_unconfigured(run: _Pass, configured: set[str]) -> None:
     run.result.dropped_lanes.extend(sorted(lanes_gone))
 
 
+def _rank_archives(run: _Pass, lanes: Iterable[Lane]) -> None:
+    """Step 3's archive ranks: every row of each archive lane in `lanes` whose rank is
+    not its lane's now takes it, listed or not, and the claim of its keys is worked out
+    again, all in one transaction."""
+    import moxi.store
+
+    archives = [lane for lane in lanes if lane.archive]
+    if not archives:
+        return
+    touched: set[int] = set()
+    with moxi.store.transaction(run.conn):
+        for lane in archives:
+            moved = [row[0] for row in run.conn.execute(
+                "SELECT id FROM files WHERE lane = ? AND rank != ?", (lane.id, lane.rank))]
+            for file_id in moved:
+                store.update_file(run.conn, file_id, touched=touched, rank=lane.rank)
+        store.claim(run.conn, touched)
+
+
 def _live_mains(run: _Pass, listing: Any) -> set[str]:
     """The sessions with a live main transcript: listed now, or kept in the index. It is
     asked after the live lane ran, so a live transcript this pass saw gone has lost its
@@ -630,7 +672,7 @@ def _lane_state(lane: Lane, listing: Any, now: float) -> dict[str, Any]:
         "source_root": lane.source_root, "usage_account_id": lane.usage_account_id,
         "state": ONLINE if listing.ok else OFFLINE,
         "reason": None if listing.ok else listing.reason, "listed": len(listing),
-        "held": 0, "compressed": 0, "checked_at": now,
+        "held": 0, "compressed": 0, "other_root": 0, "checked_at": now,
         "unreadable": [list(pair) for pair in listing.unreadable[:UNREADABLE_SHOWN]],
     }
     if lane.harness == CODEX:
@@ -647,8 +689,9 @@ def _hold_all(run: _Pass, lane: Lane, rows: Iterable[dict], reason: str,
               state: dict[str, Any]) -> None:
     import moxi.store
 
+    rows = list(rows)
+    state["held"] += len(rows)
     rows = [row for row in rows if row["held"] != reason]
-    state["held"] += _count_rows(run.conn, lane.id)
     if not state["held"] and state["state"] == OFFLINE and not lane.archive:
         state["state"] = ABSENT
     run.result.held += state["held"]
@@ -660,25 +703,49 @@ def _hold_all(run: _Pass, lane: Lane, rows: Iterable[dict], reason: str,
             store.update_file(run.conn, row["id"], touched=touched, held=reason)
 
 
-def _count_rows(conn: sqlite3.Connection, lane: str) -> int:
-    return int(conn.execute("SELECT count(*) FROM files WHERE lane = ?",
-                            (lane,)).fetchone()[0])
+def _inside(path: str, root: str) -> bool:
+    """`path` is `root` or lies under it."""
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def _own_rows(lane: Lane, listing: Any, rows: Iterable[dict]) -> tuple[list[dict], int]:
+    """The rows of `lane` this pass may change, and how many it leaves as they are: every
+    row of an archive lane is its own; a live file lane's row is its own when its path
+    lies under the root listed now or its `source_root` is the lane's root; an OpenCode
+    row when its path is the database listed now."""
+    if lane.archive:
+        return list(rows), 0
+    own, other = [], 0
+    for row in rows:
+        if lane.harness == OPENCODE:
+            mine = row["path"] == listing.root
+        else:
+            mine = (_inside(row["path"], listing.root)
+                    or (row["source_root"] is not None
+                        and row["source_root"] == lane.source_root))
+        if mine:
+            own.append(row)
+        else:
+            other += 1
+    return own, other
 
 
 def _under(path: str, unreadable_dirs: list[tuple[str, str]]) -> str | None:
     for unreadable_dir, why in unreadable_dirs:
-        if path == unreadable_dir or path.startswith(unreadable_dir.rstrip(os.sep) + os.sep):
+        if _inside(path, unreadable_dir):
             return f"under an unreadable directory: {unreadable_dir}: {why}"
     return None
 
 
 def _file_lane(run: _Pass, lane: Lane, listing: Any) -> None:
-    """Steps 2, 3, 5 and 6 for a lane of files: hold, reuse, mark, delete; queue reads."""
+    """Steps 2, 3, 5 and 6 for a lane of files: hold, reuse, mark, delete; queue reads.
+    Only the lane's own rows (`_own_rows`) take part."""
     import moxi.store
 
     conn, result = run.conn, run.result
     state = result.lanes[lane.id] = _lane_state(lane, listing, run.now)
-    rows = {row["path"]: row for row in store.files(conn, lane=lane.id)}
+    own, state["other_root"] = _own_rows(lane, listing, store.files(conn, lane=lane.id))
+    rows = {row["path"]: row for row in own}
     if not listing.ok:
         _hold_all(run, lane, rows.values(), f"{lane.id} could not be listed: "
                   f"{listing.reason}", state)
@@ -1003,12 +1070,14 @@ def _opencode_lane(run: _Pass, lane: Lane, listing: Any, sessions: Any) -> None:
     messages are gone is followed by one read from no cursor, which replaces every
     request, mark and load of the lane. So does a lane with a row whose `marks_read` is 0
     or whose `loads_read` is below the version sessions serves; that read ends with every
-    row of the lane settled."""
+    row of the lane settled. Only the sessions of the database listed now take part
+    (`_own_rows`)."""
     import moxi.store
 
     conn, result = run.conn, run.result
     state = result.lanes[lane.id] = _lane_state(lane, listing, run.now)
-    rows = {row["part"]: row for row in store.files(conn, lane=lane.id)}
+    own, state["other_root"] = _own_rows(lane, listing, store.files(conn, lane=lane.id))
+    rows = {row["part"]: row for row in own}
     if not listing.ok:
         _hold_all(run, lane, rows.values(), f"{lane.id} could not be listed: "
                   f"{listing.reason}", state)
@@ -1094,8 +1163,8 @@ def _opencode_lane(run: _Pass, lane: Lane, listing: Any, sessions: Any) -> None:
         if by_session:
             result.read += len(by_session)
         if whole:
-            store.settle_marks(conn, lane=lane.id)
-            store.settle_loads(conn, lane=lane.id, version=run.loads_version)
+            store.settle_marks(conn, lane=lane.id, path=db)
+            store.settle_loads(conn, lane=lane.id, version=run.loads_version, path=db)
         store.set_meta(conn, meta_key, batch.cursor)
         store.claim(conn, touched)
 

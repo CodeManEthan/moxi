@@ -22,6 +22,13 @@
   is missing or not signed in; `warn` that `start --cli` runs only from your own
   terminal when only the private terminal is missing.
 - install_from: empty, or a git URL uv installs from (`fail`).
+- trigger gate: `off` with both `triggers_guard` switches off; `fail` when either is on
+  and turns is not installed (no guard runs), and when `triggers_guard.round` is on and
+  rounds is not installed or doesn't load at the interface the gate reads (every cloud
+  build is refused).
+- trigger setup checks: `off` with `triggers_guard.setup` off; `warn` for each of its
+  checks that is off: the loadout check while `loadout_repo` is empty, the environment
+  check while `environment` is empty or a name rather than an `env_` id.
 
 Nothing here writes a file or reaches a remote.
 """
@@ -243,12 +250,91 @@ def install_from_row() -> Row:
     return Row(MODULE, name, "ok", f"a session installs Moxi from {value}")
 
 
+def _gate_settings():
+    """cloud's settings, or None and why they don't read."""
+    from moxi.config import ConfigError
+
+    from . import settings
+
+    try:
+        return settings.read(), ""
+    except ConfigError as exc:
+        return None, f"not checked: cloud's settings don't read: {exc}"
+
+
+def trigger_gate_row() -> Row:
+    """The trigger gate's switches and the modules each needs."""
+    from moxi import modules
+
+    from . import gate
+
+    name = "trigger gate"
+    cloud, why = _gate_settings()
+    if cloud is None:
+        return Row(MODULE, name, "warn", why, _CONFIG)
+    if not (cloud.triggers_round or cloud.triggers_setup):
+        return Row(MODULE, name, "off", "triggers_guard.round and triggers_guard.setup are "
+                   "off, so no cloud task is judged",
+                   "moxi config set cloud triggers_guard.round true")
+    halves = [half for half, on in (("round", cloud.triggers_round),
+                                    ("setup", cloud.triggers_setup)) if on]
+    problems, fixes = [], []
+    if not modules.available("turns"):
+        problems.append("turns is not installed, so the guard doesn't run")
+        fixes.append("moxi install turns")
+    if cloud.triggers_round:
+        reader, why = gate.stage_reader()
+        if reader is None:
+            problems.append(f"{why}, so every cloud build is refused")
+            fixes.append("moxi install rounds, or moxi config set cloud "
+                         "triggers_guard.round false")
+    on = " and ".join(f"triggers_guard.{half}" for half in halves)
+    if problems:
+        return Row(MODULE, name, "fail", f"{on} on; " + "; ".join(problems),
+                   "; ".join(fixes))
+    return Row(MODULE, name, "ok", f"{on} on" + (
+        "; a cloud build starts only from a commissioned stage of a round"
+        if cloud.triggers_round else ""))
+
+
+def trigger_setup_row() -> Row:
+    """The setup half's checks, each off while the setting it needs is unset."""
+    from . import triggers
+
+    name = "trigger setup checks"
+    cloud, why = _gate_settings()
+    if cloud is None:
+        return Row(MODULE, name, "warn", why, _CONFIG)
+    if not cloud.triggers_setup:
+        return Row(MODULE, name, "off", "triggers_guard.setup is off, so a trigger's "
+                   "environment and sources aren't checked",
+                   "moxi config set cloud triggers_guard.setup true")
+    problems, fixes = [], []
+    if not cloud.loadout_repo:
+        problems.append("the loadout check is off: loadout_repo is not set")
+        fixes.append("moxi config set cloud loadout_repo <owner>/<name>")
+    env_why = ("environment is not set" if not cloud.environment
+               else None if cloud.environment.startswith(triggers.ENV_ID_PREFIX)
+               else f"environment is {cloud.environment!r}, not an "
+                    f"{triggers.ENV_ID_PREFIX} id")
+    if env_why is not None:
+        problems.append(f"the environment check is off: {env_why}")
+        fixes.append(f"moxi config set cloud environment {triggers.ENV_ID_PREFIX}<id>")
+    if problems:
+        return Row(MODULE, name, "warn", "; ".join(problems), "; ".join(fixes))
+    return Row(MODULE, name, "ok", f"a trigger's sources must hold {cloud.loadout_repo}, "
+               f"and its environment is one cloud's settings name as an "
+               f"{triggers.ENV_ID_PREFIX} id")
+
+
 def rows() -> list[Row]:
     """Every row, in the order the module's docs give them."""
     return [settings_row(), loadout_dir_row(), loadout_push_row(), notes_row(),
-            memory_export_row(), terminal_start_row(), install_from_row()]
+            memory_export_row(), terminal_start_row(), install_from_row(),
+            trigger_gate_row(), trigger_setup_row()]
 
 
 __all__ = ["AUTH_TIMEOUT_S", "MODULE", "PUSH_STATE_TIMEOUT_S", "install_from_row",
            "loadout_dir_row", "loadout_push_row", "memory_export_row", "notes_row",
-           "rows", "settings_row", "terminal_start_row"]
+           "rows", "settings_row", "terminal_start_row", "trigger_gate_row",
+           "trigger_setup_row"]

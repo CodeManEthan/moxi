@@ -94,7 +94,7 @@ in_rotation = true
 max_running = 1
 wall_clock_s = 7200
 
-[rotation.bad-person]
+[rotation.c-anti]
 harness = "antigravity"
 max_running = 1
 """,
@@ -258,7 +258,7 @@ def test_full_install_queue_on_modules_view_at_desk_and_390px(
     entries = queue_card.locator('[data-section="entries"] li[data-entry]')
     expect(entries).to_have_count(4)
     assert entries.evaluate_all("els => els.map(el => el.dataset.entry)") == [
-        "z-codex", "a-grok", "b-claude", "bad-person",
+        "z-codex", "a-grok", "b-claude", "c-anti",
     ]
     expect(queue_card.locator('li[data-entry="z-codex"] [data-field="running"]')).to_have_text(
         "running 1 of 2")
@@ -272,8 +272,7 @@ def test_full_install_queue_on_modules_view_at_desk_and_390px(
         "wrap_marks can't reach its runs")
     expect(queue_card.locator('li[data-entry="b-claude"] [data-field="room"]')).to_have_text(
         "unread")
-    expect(queue_card.locator('li[data-entry="bad-person"] [data-field="refused"]')).to_contain_text(
-        "only a person may start antigravity")
+    expect(queue_card.locator('li[data-entry="c-anti"] [data-field="refused"]')).to_have_count(0)
 
     # Waiting jobs stay in exact queue list pick order, never sorted alphabetically.
     waiting = queue_card.locator('[data-section="waiting"] li[data-job]')

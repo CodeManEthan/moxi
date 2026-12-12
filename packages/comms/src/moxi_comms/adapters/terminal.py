@@ -1,15 +1,19 @@
-"""The terminal a wrapper's window borrows, the children a wrapper spawns, and the pidfd a
-wrapper takes on a process and signals it through, shared by the wrappers.
+"""The terminal a wrapper's window borrows and the children a wrapper spawns, shared by the
+wrappers.
 
 A window is a CLI's own full-screen interface, run as the wrapper's child in the
 wrapper's terminal. The wrapper gives the window the terminal's foreground, takes it
 back when the window ends, and puts the screen back the way a person expects it.
+
+On Windows a console has no process groups or foreground to hand over: the window is a
+plain child in the wrapper's console, its input and output the console's own
+(`CONIN$`, `CONOUT$`), and the console's modes are saved and restored with
+`GetConsoleMode` and `SetConsoleMode` in place of the terminal's.
 """
 
 from __future__ import annotations
 
 import contextlib
-import ctypes
 import logging
 import os
 import signal
@@ -36,73 +40,78 @@ JOB_CONTROL_SIGNALS = tuple(getattr(signal, name) for name in ("SIGTSTP", "SIGTT
 
 #: How long a child (a CLI server, a window) gets after SIGTERM before SIGKILL.
 TERM_GRACE = 5.0
-PR_SET_PDEATHSIG = 1                  # linux/prctl.h
+
+WINDOWS = sys.platform == "win32"
+#: The event a Windows console sends its processes when its window is closed
+#: (wincon.h). The system ends them five seconds later, or as soon as the handler
+#: returns.
+CTRL_CLOSE_EVENT = 2
+#: The output mode bit that makes a Windows console read escape sequences.
+ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
 
 
-def die_with_parent(parent_pid: int):
-    """preexec_fn: ask the kernel to SIGTERM the child when the spawning thread exits,
-    and close the race where it already did before we asked. Linux only, by name;
-    elsewhere it is None and the child outlives a wrapper that dies without stopping
-    it."""
-    if not sys.platform.startswith("linux"):
+def _kernel32():
+    import ctypes
+
+    return ctypes.WinDLL("kernel32", use_last_error=True)
+
+
+def console_mode(fd) -> int | None:
+    """A Windows console handle's mode (`GetConsoleMode`), or None when `fd` is not a
+    console."""
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    mode = wintypes.DWORD()
+    try:
+        handle = msvcrt.get_osfhandle(fd)
+    except OSError:
         return None
-
-    def _pre():
-        libc = ctypes.CDLL(None, use_errno=True)
-        libc.prctl(PR_SET_PDEATHSIG, int(signal.SIGTERM), 0, 0, 0)
-        if os.getppid() != parent_pid:
-            os._exit(0)
-    return _pre
+    if not _kernel32().GetConsoleMode(wintypes.HANDLE(handle), ctypes.byref(mode)):
+        return None
+    return mode.value
 
 
-#: The `pidfd_open` system call's number: the same on x86_64 and aarch64 (asm-generic).
-SYS_PIDFD_OPEN = 434
+def set_console_mode(fd, mode: int) -> None:
+    """`SetConsoleMode` on a Windows console handle; OSError when it fails."""
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    if not _kernel32().SetConsoleMode(wintypes.HANDLE(msvcrt.get_osfhandle(fd)),
+                                      wintypes.DWORD(mode)):
+        raise ctypes.WinError(ctypes.get_last_error())
 
 
-def pidfd_open(pid: int) -> int:
-    """A pidfd on `pid`, close-on-exec: `os.pidfd_open` where this Python has it, else on
-    Linux the system call itself (some Linux builds of Python lack the wrapper, such as
-    uv's managed 3.12). Elsewhere no pidfd exists, and this raises the AttributeError
-    `os.pidfd_open` would. A failed call raises OSError, as `os.pidfd_open` does."""
-    opener = getattr(os, "pidfd_open", None)
-    if opener is not None:
-        return opener(pid)
-    if not sys.platform.startswith("linux"):
-        raise AttributeError("module 'os' has no attribute 'pidfd_open'")
-    libc = ctypes.CDLL(None, use_errno=True)
-    syscall = libc.syscall
-    syscall.restype = ctypes.c_long
-    fd = syscall(ctypes.c_long(SYS_PIDFD_OPEN), ctypes.c_int(pid), ctypes.c_uint(0))
-    if fd == -1:
-        err = ctypes.get_errno()
-        raise OSError(err, os.strerror(err))
-    return fd
+def on_console_close(closed):
+    """Windows: call `closed()` when the console's window is closed, on the thread the
+    system starts for it; it must be done inside the system's five seconds, and the
+    process ends when it returns. The handler stays registered, and kept, for the
+    process's life: the system may call it on its own thread up to the process's last
+    instant. Every other console event goes on to the next handler (Ctrl-C to Python's
+    SIGINT). Returns the handler."""
+    import ctypes
+    from ctypes import wintypes
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)
+    def handler(event):
+        if event != CTRL_CLOSE_EVENT:
+            return False
+        try:
+            closed()
+        except BaseException:  # noqa: BLE001 - nothing may escape into the system's thread
+            log.exception("the console-close handler failed")
+        return True
+
+    if not _kernel32().SetConsoleCtrlHandler(handler, wintypes.BOOL(1)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    _CONSOLE_HANDLERS.append(handler)
+    return handler
 
 
-#: The `pidfd_send_signal` system call's number: the same on x86_64 and aarch64.
-SYS_PIDFD_SEND_SIGNAL = 424
-
-
-def pidfd_send_signal(fd: int, sig: int) -> None:
-    """Send `sig` to the process the pidfd `fd` refers to: `signal.pidfd_send_signal`
-    where this Python has it, else on Linux the system call itself (the Pythons that
-    lack `os.pidfd_open` lack this too). Elsewhere this raises the AttributeError
-    `signal.pidfd_send_signal` would. A failed call raises OSError, as that function
-    does: ProcessLookupError when the process has ended."""
-    sender = getattr(signal, "pidfd_send_signal", None)
-    if sender is not None:
-        sender(fd, sig)
-        return
-    if not sys.platform.startswith("linux"):
-        raise AttributeError("module 'signal' has no attribute 'pidfd_send_signal'")
-    libc = ctypes.CDLL(None, use_errno=True)
-    syscall = libc.syscall
-    syscall.restype = ctypes.c_long
-    done = syscall(ctypes.c_long(SYS_PIDFD_SEND_SIGNAL), ctypes.c_int(fd),
-                   ctypes.c_int(int(sig)), ctypes.c_void_p(None), ctypes.c_uint(0))
-    if done == -1:
-        err = ctypes.get_errno()
-        raise OSError(err, os.strerror(err))
+#: Every console handler registered, kept so none is freed while the system may call it.
+_CONSOLE_HANDLERS: list = []
 
 
 def terminal_fd():
@@ -112,14 +121,24 @@ def terminal_fd():
             if os.isatty(fd):
                 return fd
     with contextlib.suppress(OSError):
-        return os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
+        return _open_device("/dev/tty", os.O_NOCTTY)
     return None
 
 
+def _open_device(path: str, flags: int = 0) -> int:
+    """The terminal or console device `path` (`/dev/tty`, `CONIN$`, `CONOUT$`), opened to
+    read and write with `flags` added. A device is not a file `moxi.files` writes."""
+    return os.open(path, os.O_RDWR | flags)
+
+
 def in_terminal_foreground(fd) -> bool:
-    """True when the wrapper's process group is the terminal's foreground group."""
+    """True when the wrapper's process group is the terminal's foreground group. On
+    Windows, which has no process groups in a console, when `fd` is a console (a
+    character device such as NUL reads as a tty there too, and is not one)."""
     if fd is None:
         return False
+    if WINDOWS:
+        return console_mode(fd) is not None
     try:
         return os.tcgetpgrp(fd) == os.getpgrp()
     except OSError:
@@ -127,7 +146,8 @@ def in_terminal_foreground(fd) -> bool:
 
 
 class Terminal:
-    """The terminal the window borrows: its foreground group and its mode."""
+    """The terminal the window borrows: its foreground group and its mode. On Windows
+    the console's input and output, and their modes."""
 
     #: Where a failure to take the terminal back is said; a wrapper sets its own.
     log = log
@@ -136,8 +156,37 @@ class Terminal:
         self.fd = fd
         self.saved = None
         self.hung_up = False
+        self._console = None
+
+    def streams(self) -> tuple:
+        """The window's stdin, stdout and stderr: the terminal itself, or on Windows the
+        console's input and output, whatever the wrapper's own streams are."""
+        if not WINDOWS:
+            return self.fd, self.fd, self.fd
+        conin, conout = self.console()
+        return conin, conout, conout
+
+    def console(self) -> tuple:
+        """Windows: the console's input and output (`CONIN$`, `CONOUT$`), opened once."""
+        if self._console is None:
+            conin = _open_device("CONIN$")
+            try:
+                conout = _open_device("CONOUT$")
+            except OSError:
+                os.close(conin)
+                raise
+            self._console = (conin, conout)
+        return self._console
 
     def save(self) -> None:
+        if WINDOWS:
+            try:
+                conin, conout = self.console()
+            except OSError:
+                self.saved = None
+                return
+            self.saved = (console_mode(conin), console_mode(conout))
+            return
         import termios  # POSIX only; the module's other names import on any system
 
         try:
@@ -146,6 +195,8 @@ class Terminal:
             self.saved = None
 
     def give(self, pgid: int) -> None:
+        if WINDOWS:
+            return
         with contextlib.suppress(OSError):
             os.tcsetpgrp(self.fd, pgid)
 
@@ -153,6 +204,9 @@ class Terminal:
         """Foreground and mode back to the wrapper, then the main screen and a visible
         cursor. Skipped on a terminal that has hung up."""
         if self.hung_up:
+            return
+        if WINDOWS:
+            self._take_back_console()
             return
         import termios
 
@@ -164,8 +218,37 @@ class Terminal:
         except (OSError, termios.error) as exc:
             self.log.warning("could not take the terminal back: %s", exc)
 
+    def _take_back_console(self) -> None:
+        """The screen put back while the console reads escape sequences, whatever mode
+        the window left it in, then the modes saved before the window opened."""
+        try:
+            conin, conout = self.console()
+            in_mode, out_mode = self.saved or (None, None)
+            now = out_mode if out_mode is not None else console_mode(conout) or 0
+            set_console_mode(conout, now | ENABLE_VIRTUAL_TERMINAL_PROCESSING)
+            os.write(conout, RESTORE_SCREEN)
+            if out_mode is not None:
+                set_console_mode(conout, out_mode)
+            if in_mode is not None:
+                set_console_mode(conin, in_mode)
+        except OSError as exc:
+            self.log.warning("could not take the console back: %s", exc)
 
-__all__ = ["ENTER_ALT_SCREEN", "LEAVE_ALT_SCREEN", "SHOW_CURSOR", "RESTORE_SCREEN",
-           "JOB_CONTROL_SIGNALS", "PR_SET_PDEATHSIG", "SYS_PIDFD_OPEN",
-           "SYS_PIDFD_SEND_SIGNAL", "TERM_GRACE", "Terminal", "die_with_parent",
-           "in_terminal_foreground", "pidfd_open", "pidfd_send_signal", "terminal_fd"]
+
+__all__ = [
+    "CTRL_CLOSE_EVENT",
+    "ENABLE_VIRTUAL_TERMINAL_PROCESSING",
+    "ENTER_ALT_SCREEN",
+    "JOB_CONTROL_SIGNALS",
+    "LEAVE_ALT_SCREEN",
+    "RESTORE_SCREEN",
+    "SHOW_CURSOR",
+    "TERM_GRACE",
+    "Terminal",
+    "WINDOWS",
+    "console_mode",
+    "in_terminal_foreground",
+    "on_console_close",
+    "set_console_mode",
+    "terminal_fd",
+]

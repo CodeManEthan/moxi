@@ -44,6 +44,154 @@
   full id.
 - The shipped `moxi-rounds` skill tells the drafter how to search past rulings and tag
   new ones, and the verifier how to judge a design's searches.
+- A queue project's optional `ci.move` table can move named jobs that have waited on a
+  full runner label to an online, idle runner with another label. The lander cancels
+  the run, waits for it to end, runs the route command, reruns its cancelled jobs once,
+  checks that the moved jobs took the destination label, and always runs the unroute
+  command. It recovers an open route before other work after a restart, moves each run
+  at most once, and shows in-flight moves, route windows and under-full waits in
+  `moxi rounds queue`.
+- The merge-queue lander now decides candidate and target runs by their gating jobs
+  while the rest of a run continues. Once every gate has ended red, it records a cancel
+  of unfinished runs, waits for completion, and reruns failed and cancelled jobs on a
+  later pass; green and skipped gates stand without that wait. Pick logs are read by
+  job through GitHub's REST API as soon as the pick ends. This removes the wait that
+  held one batch about 34 minutes after its last gate ended, 66 minutes from its first
+  red, on jobs that gated nothing.
+- On Windows a read of a check lock place's holder record that lands while the record is
+  being replaced is made again for up to 0.2 s, so it gives the record instead of saying
+  there is none: a served check's stop at its client's end and the guard against a second
+  check of the same stage no longer pass over a live holder for that moment. A record not
+  there, one that can't be parsed, and one still refused after 0.2 s read as none, as
+  before; on Linux and macOS the read is unchanged.
+- A busy member round lock now makes the merge-queue lander wait and retry instead of
+  dropping the member. Owed mirrors and landed finishes survive in the queue log, a
+  ten-minute wait is told once and shown by `moxi rounds queue`, and the landing notice
+  follows the recovered finish once.
+- When a queue batch ends without landing, the lander now cancels each unfinished
+  GitHub Actions run of its candidate and retries failed reads or cancellations until
+  no run is going. Runs of a landed batch are left alone.
+- Round and project log locks are released before generated Markdown is rebuilt. A
+  render lock for each round and project orders those rebuilds across threads and
+  processes; a failed or timed-out render leaves the append in place, and the next
+  write rebuilds the files.
+- Closing a round keeps the decisions computed from one unchanged history and reuses
+  them across its finished builds, close conditions and nested retrospective read.
+- The watched-paths guard covers Pi's `write` and `edit`, the model's own and each call a
+  `codemode` script makes, which reaches it as its own call. Each path is read as Pi's
+  tools read it, through the core's reader `moxi.paths.pi_path`: a leading `@` dropped,
+  `~` in Pi's home, a `file://` URL made a path. A path the reader can't place is in no
+  project, with one debug line, and the call runs: the guard still never refuses.
+- The built-in read of a run's jobs asks GitHub for at most 50 jobs per page and joins
+  every page. A configured `ci.jobs` command still runs as written and prints one JSON
+  array.
+- The doctor treats a lander process that vanishes during its command-line read as no
+  lander running, including macOS's error for a process that ends during that read.
+- While the lander hunts a red batch's failing build and one batch runs beside the hunt,
+  urgent members that wait are built at once as one batch stacked on that beside batch
+  (or the newest batch stacked on it), while its tree runs fewer than `batches_at_once`
+  batches and that batch has been pushed with no red, cancelled or absent reading, no red
+  local run, and is no source group. The stacked batch lands after the beside batch, so
+  the landing order is unchanged; it costs one more CI run during a hunt. Members that are
+  not urgent still wait, and with `batches_at_once = 1` nothing stacks beside a hunt.
+  `moxi rounds queue`'s `beside:` line says, for a beside tree, its count against
+  `batches_at_once` and whether urgent members stack on it or wait at the cap.
+- A carry's check runs in the background, in a thread of the lander and a worktree of
+  its own (`.queue-carry`), started at the carry's step, so the lander no longer stops
+  for the whole check; the rest of that pass is short, so nothing it builds stands on the
+  head the carry moves. Each later pass reads the check's end
+  first: a passed carry lands at the start of that pass, a target that moved off the
+  carry's head or a member gone ends the check, and the batch is carried again with no
+  CI run, or ends. While the check runs a pass reads CI, tells, reads the target and takes
+  a red batch's path as far as it needs no local run, build, push or ranking, with a
+  rerun, a failure log and a ref's removal bounded by `ci.status_timeout_s` (a failure log
+  that runs out is read again at the next pass); it builds, merges, pushes, runs
+  `ci.local`, retests, ranks and lands nothing and takes no place of the check lock. A
+  new `carry check` run records the check's start (`onto`, `commit`, `base`,
+  `check_kind`, `argv`, `place`, `tag`). A lander that ends during the check leaves that
+  start with no end, and the next lander ends the processes carrying its tag, says so
+  once, records a `carry check ended` run and carries the batch again; one it can't end
+  holds the batch's carry. A check the lander ends (a moved target, a member gone) is a
+  `carry check ended` too. `moxi rounds queue` says `carry check at <merge> onto <head>
+  running for <time>` with the check's log for a batch whose check runs, `started <time>
+  ago by a lander that has ended` when no lander runs, and `carry held` while a process
+  of an ended check holds the carry.
+- Tests: the stage-build row that removes a build's `.git` clears each read-only bit
+  git leaves on its object files before the removal, so it runs on Windows.
+- The lander's throughput alert counts a message on the UTC day of the check that sent
+  it, which its `told` record now holds as `day`, not on the day the record was written:
+  a check that ran just before midnight UTC and wrote its message just after no longer
+  keeps the next day's alert of the same metric from being sent. A record without `day`
+  is still counted on the day of its `at`.
+- A queue project may set `check_by = "cloud"`, with an optional `cloud_check` table
+  (`branch`, `wait_s`, `remote`). `moxi rounds check` then runs nothing here: it records
+  a new `check.requested` (tip, merge-base, branch) and exits 1 while pending, and once a
+  cloud session has pushed `CLOUD-CHECK.json` to that branch it reads it, refusing a
+  result of the wrong shape, and records a `check.ran` with `by = "cloud"`, exit 0 for a
+  green result. The result is the build's check, so it is green only when every
+  environment failure passed its rerun, whatever its kind, an exit of 1 has a flaky test
+  or such a failure to account for it, and every package is `"passed"` (a package whose
+  only failures were flaky or passed their rerun reads `"passed"`). An environment
+  failure that didn't pass keeps it red, and the check prints the tests the cloud couldn't run and
+  the fix, `moxi rounds check --local`, which runs the build's scoped check here
+  (refused for a build not checked in the cloud) and whose pass meets the check step and
+  gate 3. `--wait` reads every 60 s up to `wait_s`, through a failed `ls-remote` or
+  `fetch`, which it says once; `--again` asks afresh on the next `-r<n>` branch. The check step and join's gate 3 read that record. `moxi rounds
+  show --json` gives each build's open `check_request`, and interface 6 of the read API
+  adds `check_requests()` across every round. `moxi rounds precheck` on a build checked by
+  CI or in the cloud says none is needed and exits 0, and `moxi rounds check` on a build
+  checked by CI says what it read in place of `ci.local: not run`.
+- A queue project may set `check_by = "ci"` (default `"local"`), with a `ci.ref` and the
+  new `ci.build_workflows` list, the workflows a build's check reads. `moxi rounds check`
+  then pushes the tip to CI's own ref and reads those workflows' runs there, recording
+  the `ci.read` with its run ids and, for a green or red reading, a `check.ran` with
+  `by = "ci"`, its workflows, run ids and exit code. That record meets the check step and
+  the join's gate 3 at the tip under the build workflows named now. Such a build runs no
+  pick, `ci.local`, pre-check gate or `skip_passed` hand-on, its commission block leaves
+  `moxi rounds precheck` out, and a branch named `main` or starting `queue-` is refused
+  before any push. The doctor's `ci` row names a project checked this way.
+- A stage may name the systems other than Linux its fix targets: `systems = ["macos"]`,
+  `["windows"]` or both in the design's `[[stage]]`, or `moxi rounds commission ...
+  --system SYSTEM`, once for each, for a stage declared at its commission. The stage records
+  them, and a later design that gives it other systems is refused. Its commission block
+  carries `target systems: <system>: prove the fix on <machine> with moxi remote run;
+  before finish your lead pushes <ref> at your tip`, the machine being the first test
+  machine of that system in the machines record, left out without one, and the ref the
+  repo's `ci.full_ref` with `{branch}` filled in; a repo with no `full_ref` gets the line
+  without its push clause.
+- A round keeps a record of its switches: what must be done after landing before the
+  work runs as built, a config key set away from its default or a step with no key.
+  `moxi rounds switch ROUND (--key MODULE:KEY | --what TEXT) --how TEXT --needs
+  lead|operator [--stage B<n>]` records one as `N<n>`, and `switch ROUND N<n>` attaches
+  a stage or says `how` or `needs` again. A build report's `[[switch]]` rows are read
+  from its verdict, and a row with `needs = "none"` records that a setting is not a
+  switch, with why. A key that switches a timer is the operator's to turn on.
+- The operator answers a switch with the ruling `N<n>=on` or `N<n>=off`, at any time;
+  `off` keeps it off. An `off` given at the keyboard install after an `on` ruling is the
+  later word. `moxi rounds mark ROUND N<n> --done` closes a switch's step: a keyed
+  switch is read on this machine and needs `--record PTR` only when the read can't show
+  it on. An `off` after a switch was turned on opens a step that turns it off. An `off`
+  for a key that is an install question, or may be one, stays open until the core reads
+  it answered `off`; its mark names the `moxi config answer` that writes it.
+- The round's close waits for every open switch, due or not. `show` and the round's
+  note list the switches, and read a finished stage with an open one as `landed, still
+  off: N1, N2`. The log gains the event types `switch.recorded`, `switch.changed`,
+  `switch.marked` and `switch.answered`, and `verdict.recorded` holds a report's switch
+  rows; `show --json` has `switches`, and each stage's `still_off`.
+- The read API offers interface 5, which adds `stage_build(name, stage)`: one stage's
+  build state (`building`, `empty`, `gone`, `merged`, `unclear`, `finished`, `dropped`,
+  `round closed`, `not commissioned`, `no such stage` or `unreadable`), the repo it
+  builds in, that repo's `origin` URL and the round's lead, reading git for that stage
+  only. It takes no lock and writes nothing.
+- The process table the sweep and the scratch gate of `finish` and `drop` read treats a
+  process that changes or ends while it is read as unreadable on macOS too: psutil's
+  `SystemError` there now costs only the field it fails on, or skips the process when
+  its user or name fails, as `AccessDenied` and `NoSuchProcess` do. Before, one process
+  ending mid-read crashed the gate.
+- A sample of a run's memory gives no reading when none of the run's processes yields
+  one (each gone, unreadable, or read as ended right after its read), as when its first
+  process is gone. Before, such a sample read 0 MiB, which happened on Windows when the
+  run's processes ended between the first process's check and their reads.
 - The read API offers interface 4, which adds `check_due(name, stage)`: whether a
   stage's check is due to be run now, or the first reason it isn't (`build-ended`,
   `check-passed-at-tip`, `check-failed-at-tip`, `check-not-ready`, `check-in-line`,

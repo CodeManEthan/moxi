@@ -97,6 +97,8 @@ builds: 0
 
 waiting items: none
 
+switches: none
+
 decisions: none
 
 questions: none
@@ -117,7 +119,8 @@ history: 1 event
                            "steps", "checklist", "step", "close", "skips",
                            "stages", "step_workers", "step_claims", "versions",
                            "standing", "trace", "threads",
-                           "register_unreadable", "builds", "waits", "decisions",
+                           "register_unreadable", "builds", "waits", "switches",
+                           "decisions",
                            "questions",
                            "rulings", "verdicts", "repairs", "history"]
     assert {key: found[key] for key in list(found)[:25]} == {

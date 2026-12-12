@@ -16,13 +16,13 @@ moxi install services
 - **A module's** daemons and timers, as each installed Moxi module declares them:
   `notes/snapshot`. They come and go with their module. Enable and disable flip the
   switch the module declares for them (`moxi config set`); one that declares none can be
-  stopped, not turned off.
+  stopped, not turned off. services' own timer is one of these too: `services/alerts`.
 - **A command you add**, which Moxi writes as a unit for your system's supervisor
   (systemd, launchd or the Windows Task Scheduler): `services/web`, or just `web`.
 - **A unit already on your system** that you adopt: a systemd user unit, a launchd agent
   in `~/Library/LaunchAgents`, or a scheduled task. Its own file is never written.
 
-Names are unique across projects.
+Names are unique across projects, and `alerts` is taken: it is services' own timer.
 
 ## Commands
 
@@ -32,8 +32,10 @@ moxi services show ID [--json]
 moxi services add NAME [--timer (--every N | --at TIME[,TIME...] [--days mon,...])]
                        [--cwd DIR] [--health "CMD ARGS"] [--project KEY]
                        [--launches-session] [--doc TEXT] [--enable] -- ARGV...
-moxi services add NAME --unit REF (--enable | --disable) [--timer] [--health "CMD ARGS"]
-                       [--project KEY] [--launches-session] [--doc TEXT]
+moxi services add NAME --unit REF (--enable | --disable)
+                       [--timer [--every N | --at TIME[,TIME...] [--days mon,...]]]
+                       [--health "CMD ARGS"] [--project KEY] [--launches-session]
+                       [--doc TEXT]
 moxi services remove ID
 moxi services start|stop|restart ID...
 moxi services enable|disable ID...
@@ -47,6 +49,14 @@ on. Adopting a unit takes `--enable` or `--disable`, so the row says what is tru
 neither, `add` tells you what the supervisor reads now. On Windows an adopted task is a
 daemon, judged by whether its process runs, unless you give `--timer`; give it for a
 scheduled task, or for a launcher whose action starts a program and exits.
+
+An adopted timer may take `--every`, or `--at` with `--days`: the schedule its unit
+already runs on. Moxi records it on the row and never writes it into the unit, whose own
+schedule still decides when it runs; `list`, `show` and the page print it as they print a
+written timer's. The alerts pass counts a timer's silence by that period, so an adopted
+timer the gate wraps is counted only when it has one, and a schedule that is wrong makes
+the count early or late for that row alone. No verb changes it later: `remove` the row
+and `add` it again.
 
 A timer's `--at` times are times of day in either clock (`--at "9:00 AM, 5:30 PM"` or
 `--at 09:00,17:30`), and a schedule runs in the machine's own time zone. Every time
@@ -89,6 +99,15 @@ while the switch is off; `warn` without comms or a queue owner, or when a ring i
 last day answered `off` or `failed`; `ok` with the last day's alerts counted by who
 read them. The pass keeps its record in `alerts.json` in services' state directory;
 losing it only starts the counts again.
+
+The timer is a row like any other: `moxi services list` shows it as `services/alerts`,
+`moxi services enable services/alerts` and `disable` set `alerts.enabled`, and its
+silence is counted like any timer's. A pass that crashed is told once, as `alerts pass`,
+never also as the row's last run. Its name is taken, so `moxi services add alerts` is
+refused. A row you added under that name before it was taken is hidden: `list`, `show`,
+the page and the pass read the timer in its place, `moxi doctor services` warns of it,
+and `moxi services remove alerts` removes it, leaving the timer and its switch as they
+are.
 
 ## One verdict per row
 
