@@ -348,7 +348,8 @@ def test_the_launcher_and_source_root_use_the_windows_profile(tmp_path, monkeypa
     selected = client.account_home("claude", env=env)
     account = core.by_id("spare", env)
     assert account is not None
-    assert (selected.variable, selected.value) == next(iter(core.env_for(account).items()))
+    ((variable, value),) = core.env_for(account).items()
+    assert (selected.variable, selected.value) == (variable, accounts.normalize(value, env))
     assert selected.source_root == accounts.normalize(Path(selected.value) / "projects", env)
 
 
