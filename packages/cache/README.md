@@ -71,8 +71,9 @@ each ask still running. One stopped without it, as the Windows task's stop and a
 stop it, logs nothing for an ask still running: that ask's own file is its record.
 
 On Windows two kinds of subscription are refused when they load, each with its reason in
-`moxi cache timers` and `moxi cache doctor`. One with `requires_env`, since a process's
-environment can't be read there; no subscription Moxi ships sets one. And one whose
+`moxi cache timers` and `moxi cache doctor`. One with `requires_env`, since it is checked
+against the environment a session's process started with and Windows shows only its
+current one; no subscription Moxi ships sets one. And one whose
 `run[0]` is a `.cmd` or `.bat` file, since cmd.exe would read its words; a subscriber that
 wants cmd.exe names it as `run[0]`, then `/c` and the batch file.
 
