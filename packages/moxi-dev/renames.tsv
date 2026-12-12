@@ -625,7 +625,7 @@ comms	packages/comms/src/moxi_comms/secrets.py	StoreResolver.put	name	e	exc
 comms	packages/comms/src/moxi_comms/sender.py	-	name	OPERATOR_VAR	OPERATOR_ENV
 comms	packages/comms/src/moxi_comms/sender.py	_bounded	name	e	exc
 comms	packages/comms/src/moxi_comms/grants.py	POSTED, REFUSED, UNKNOWN = "posted", "refused", "unknown"	keep	refused	refused
-comms	packages/comms/src/moxi_comms/grants.py	answer = client.send(row["name"], credential, content, report=invocation)	keep	fail	fail
+comms	packages/comms/src/moxi_comms/grants.py	answer = client.send(row["name"], credential, content, report=invocation,	keep	fail	fail
 comms	packages/comms/src/moxi_comms/sending.py	"sent", "would-send", "refused", "cache-unread")	keep	refused	refused
 comms	packages/comms/src/moxi_comms/sending.py	"withdrawn": list(self.withdrawn), "delivered": list(self.delivered),	keep	delivered	delivered
 comms	packages/comms/src/moxi_comms/sending.py	#: Each outcome's exit code. A `refused` send exits `REFUSED`, or `USAGE` when what was	keep	refused	refused
