@@ -38,7 +38,7 @@ def _parts():
             or not callable(make):
         raise ParentRefuseRefused(
             "child-needs",
-            "parent_refuse needs turns' parent-refusal guard",
+            "turns' parent-refusal guard is not installed",
             "install or upgrade moxi-turns, or drop parent_refuse",
         )
     return env_name, problem, make

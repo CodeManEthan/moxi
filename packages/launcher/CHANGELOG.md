@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A child preset takes `parent_refuse`, a list of `command:<words>` and `tool:<name>`
+  entries (default `[]`). The launch that turns the child on stamps the list on the
+  parent session through turns' tool-list guard, which refuses those calls there and
+  names `moxi launcher child NAME` instead; the child's own launch never carries the
+  stamp. An entry outside the form is refused `child-key`, and the key needs turns
+  (`child-needs`).
 - A queued Antigravity slot run held at agy's file-access card is told to its notify
   name and the chains behind it once per showing, and `queue list` marks it held. The
   waiter presses nothing and ends nothing.

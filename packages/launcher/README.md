@@ -671,6 +671,16 @@ a value this version can't run yet (`not-yet`; every value runs now). Each refus
 `--leave-out child.NAME`. A child the launch leaves off is never checked. The launch row
 records each child on, with every key resolved, under `children` in its values.
 
+`parent_refuse` lists calls the parent session is refused while the child is on, so the
+parent asks the child instead: each entry is `command:<words>` (a shell command starting
+with those words, wherever it sits in the call) or `tool:<name>` (a harness tool of
+exactly that name), and an entry outside the form is refused `child-key`. The launch that
+turns the child on stamps the list on the parent's own session, and turns' tool-list
+guard refuses a matching call there with a line naming the child and `moxi launcher child
+NAME "<what>"`. The stamp is the parent's only: the child's launch, and any other
+child's, never carries it, so a child given `parent_refuse = ["command:moxi memory
+search"]` still runs `moxi memory search` itself. It needs turns (`child-needs`).
+
 A child's brief is `brief` (text), `brief_file` (read at launch), or `brief_from =
 "<module>.<name>"`: a brief builder a module registers in the `moxi.launcher.briefs`
 entry point group, as `<module>.<name> = "package.module:function"`. The builder is

@@ -308,7 +308,7 @@ def test_the_parent_refusal_runs_before_an_admit_list():
 
 def test_a_parent_refusal_stamp_that_does_not_read_fails_closed():
     for value in ("not json", "[]", '{"children":[]}',
-                  '{"children":[{"name":"recall","list":[]}]}' ):
+                  '{"children":[{"name":"recall","list":[]}]}'):
         assert denied(parent_call("Read", refuse_stamp=value)) == tl.BAD_REFUSE_STAMP
 
 
@@ -359,6 +359,49 @@ def test_a_stamped_session_with_the_guard_and_an_unstamped_one_get_no_stand_in(t
             assert not any(e["id"].startswith("stand-in:tool") for e in table)
         finally:
             runner.close()
+
+
+def test_a_fork_agent_keeps_the_calls_its_parent_reserves_for_it(tmp_path):
+    from moxi_turns.guards.run import decide
+
+    found = Found(tl.GUARD_ID, GUARD, "module", module="turns")
+    env = {tl.REFUSE_ENV: tl.refuse_stamp([("recall", ["command:moxi memory search"])])}
+    runner = _runner("claude", env, Loaded(on=(On(found, ("sessions",)),)))
+    runner.seen_path = tmp_path / "seen.json"
+    runner.set_fork_list("fork-1", tl.stamp(["command:moxi memory search"], None))
+
+    def ask(agent_id):
+        the_call = ToolCall(harness="claude", session_id="s1", agent_id=agent_id,
+                            tool="Bash", input={"command": "moxi memory search notes"},
+                            cwd=None, env=env)
+        decision = decide(runner.entries, the_call.tool, the_call.agent_id, the_call.input)
+        return runner.ask(the_call, decision.ask).deny
+
+    try:
+        runner.reload()
+        assert ask(None).startswith("command:moxi memory search is refused while child "
+                                    "recall is on")
+        assert ask("agent-2").startswith("command:moxi memory search is refused")
+        assert ask("fork-1") is None
+    finally:
+        runner.close()
+
+
+def test_a_session_stamped_only_with_refusals_gets_the_stand_in(tmp_path):
+    env = {tl.REFUSE_ENV: tl.refuse_stamp([("recall", ["tool:mcp__memory__search"])])}
+    runner = _runner("claude", env, Loaded())
+    runner.seen_path = tmp_path / "seen.json"
+    try:
+        assert runner.reload() == [] and tl.STAND_IN in runner.stand_in
+    finally:
+        runner.close()
+
+
+def test_a_powershell_call_is_read_in_its_own_dialect():
+    for tool in ("PowerShell", "powershell"):
+        reason = denied(parent_call(tool, {"command": "Get-Date; moxi memory search x"}))
+        assert reason is not None and reason.startswith("command:moxi memory search")
+    assert denied(parent_call("Read", {"file_path": "moxi memory search"})) is None
 
 
 def test_the_runners_copy_of_the_stand_in_refusal_is_the_guards():

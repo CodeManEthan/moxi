@@ -2760,7 +2760,7 @@ def fork_note(fork: str | None, env: Mapping[str, str],
     brackets."""
     parent = (env.get(FORK_OF_ENV) or "").strip()
     head = f"fork of session {parent}. " if parent else ""
-    if not turns_tool_list.stamped(env):
+    if not (env.get(turns_tool_list.TOOLS_ENV) or "").strip():
         forms = "not narrowed by a Moxi tool list"
     else:
         the_stamp = turns_tool_list.read_stamp(env.get(turns_tool_list.TOOLS_ENV))

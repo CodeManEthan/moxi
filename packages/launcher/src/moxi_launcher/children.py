@@ -82,8 +82,8 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 
 # keep-sorted start
-from .catalog import Refused
 from . import parent_refuse
+from .catalog import Refused
 # keep-sorted end
 
 #: The entry point group a module ships its child presets in.
@@ -171,13 +171,9 @@ KEYS: Mapping[str, KeySpec] = MappingProxyType({
     "name": KeySpec(_STR, "", doc="The name used for the child session."),
     "lifetime": KeySpec(_ENUM, "with-parent", ("until-report", "with-parent"),
                         doc="How long the child session may live."),
-    parent_refuse.KEY: KeySpec(
-        _LIST,
-        [],
-        doc="Calls refused in the parent while this child is on.",
-        label="Parent refusals",
-        group="Parent",
-    ),
+    parent_refuse.KEY: KeySpec(_LIST, [], doc="Calls refused in the parent session while "
+                               "this child is on, each command:<words> or tool:<name>.",
+                               label="Parent refusals"),
     "requires": KeySpec(_LIST, [], doc="Modules this child needs.", items="module"),
 })
 REPORT_KEYS: Mapping[str, KeySpec] = MappingProxyType({
@@ -709,7 +705,7 @@ def check_child_problems(name: str, values: Mapping[str, object], harness: str, 
     if not reads_refused(parent_refuse.KEY) and settings[parent_refuse.KEY]:
         try:
             parent_refuse.check(settings[parent_refuse.KEY])
-        except ParentRefuseRefused as exc:
+        except parent_refuse.ParentRefuseRefused as exc:
             refuse(exc.code, f"{parent_refuse.KEY}: {exc.problem}", exc.hint)
     if not reads_refused("route") and settings["route"] == "subagent" \
             and harness != "claude":

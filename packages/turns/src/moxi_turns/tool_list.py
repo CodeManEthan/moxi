@@ -554,12 +554,17 @@ def _shell_starts_with(text: object, words: tuple[str, ...], *, dialect: str = "
                for script in shell_scripts(shell_text, dialect=dialect))
 
 
+#: The shell tool names a `command:` refusal reads, lowercased: Claude Code's `Bash` and
+#: `PowerShell`, Pi's `bash` and `powershell`, and a harness's plain `shell`.
+_SHELL_TOOLS = frozenset({"bash", "powershell", "shell"})
+
+
 def _refused_entry(call, the_stamp: RefuseStamp) -> tuple[str, str] | None:
     """The `(child, entry)` that refuses `call`, or None."""
     tool = str(getattr(call, "tool", "") or "")
     command = (call.input or {}).get("command")
-    dialect = "powershell" if tool == "powershell" else "sh"
-    shell_tool = tool in {"Bash", "bash", "powershell", "shell"}
+    dialect = "powershell" if tool.lower() == "powershell" else "sh"
+    shell_tool = tool.lower() in _SHELL_TOOLS
     for child in the_stamp.children:
         for entry in child.entries:
             if entry.startswith(TOOL_PREFIX) and tool == entry[len(TOOL_PREFIX):]:

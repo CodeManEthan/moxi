@@ -650,8 +650,10 @@ class GuardRunner:
         if fork_stamp is not None:
             from .. import tool_list as turns_tool_list
 
-            effective = replace(call, env={**dict(call.env or {}),
-                                           turns_tool_list.TOOLS_ENV: fork_stamp})
+            # A fork agent is a child: the calls its parent reserves for it stay its own.
+            env = {name: value for name, value in dict(call.env or {}).items()
+                   if name != turns_tool_list.REFUSE_ENV}
+            effective = replace(call, env={**env, turns_tool_list.TOOLS_ENV: fork_stamp})
             call = effective
             verdict = turns_tool_list.judge(effective)
             if verdict is not None:
