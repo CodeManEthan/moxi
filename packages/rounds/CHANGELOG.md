@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A queue project's optional `ci.move` table can move named jobs that have waited on a
+  full runner label to an online, idle runner with another label. The lander cancels
+  the run, waits for it to end, runs the route command, reruns its cancelled jobs once,
+  checks that the moved jobs took the destination label, and always runs the unroute
+  command. It recovers an open route before other work after a restart, moves each run
+  at most once, and shows in-flight moves, route windows and under-full waits in
+  `moxi rounds queue`.
 - The merge-queue lander now decides candidate and target runs by their gating jobs
   while the rest of a run continues. Once every gate has ended red, it records a cancel
   of unfinished runs, waits for completion, and reruns failed and cancelled jobs on a

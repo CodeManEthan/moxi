@@ -364,7 +364,11 @@ def _preview(args: argparse.Namespace, prog: str) -> int:
         print("not applied in this mode: " + ", ".join(composition.not_applied))
     trust = composition.values.get("trust")
     if isinstance(trust, dict) and trust.get("line"):
-        print(f"folder trust: {trust['line']}")
+        line = str(trust["line"])
+        git = trust.get("git")
+        if isinstance(git, dict) and git.get("line"):
+            line += f"; {git['line']}"
+        print(f"folder trust: {line}")
     if composition.skills_hash is not None:
         print(f"skills kept: {composition.skills_hash}")
     if composition.first:

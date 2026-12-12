@@ -88,7 +88,7 @@ modes = ["interactive"]
 
 [catalog]
 harness = "antigravity"
-checked = "1.5.28"
+checked = "1.5.29"
 composer = "plain"
 command = "agy"
 links = ["slots"]
@@ -98,6 +98,13 @@ passthrough = false
 flag = "--settings"
 key = "trustedWorkspaces"
 saved = "~/.gemini/antigravity-cli/settings.json"
+
+[catalog.trust.git]
+key = "permissions"
+allow = ["read_file({dotgit})", "read_file({common})"]
+
+[catalog.trust.quiet]
+showFeedbackSurvey = false
 
 [catalog.modes.interactive]
 words = "agy"

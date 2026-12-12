@@ -95,8 +95,9 @@ and `COMMANDS` are read from them. Its other fields, each optional:
                  keychain item that holds the sign-in there
     trust        `[catalog.trust]`: how a plain harness settles a slot launch's folder
                  trust: `flag`, the session-only settings flag; `key`, the saved settings
-                 list holding trusted folders; and `saved`, the saved settings file read
-                 but never written
+                 list holding trusted folders; `saved`, the saved settings file read but
+                 never written; optional `git`, read rules for a linked worktree's git
+                 folders; and optional `quiet`, session-only values for unattended slots
 
 A plain harness's mode tables also take `args` (the words after the command), `targets`
 (the launch targets that compose in the mode, each in one mode), `target_values` (row
@@ -954,13 +955,24 @@ class Signin:
 
 
 @dataclass(frozen=True)
+class TrustGit:
+    """A plain harness's read rules for a linked worktree's git folders."""
+
+    key: str
+    allow: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class Trust:
     """A plain harness's folder-trust metadata: its session settings `flag`, the `key`
-    holding trusted folders and the `saved` settings file read for the record."""
+    holding trusted folders, the `saved` settings file read for the record, optional
+    linked-worktree read rules and optional unattended-slot settings."""
 
     flag: str
     key: str
     saved: str
+    git: TrustGit | None = None
+    quiet: Mapping[str, object] = field(default_factory=lambda: MappingProxyType({}))
 
 
 @dataclass(frozen=True)
@@ -1174,8 +1186,27 @@ META_FIELDS = ("harness", "checked", "help", "composer", "command", "links",
 SYSTEMS = ("linux", "macos", "windows")
 #: The fields of `[catalog.signin]`.
 SIGNIN_FIELDS = ("status", "login", "env", "keychain")
-#: The fields of `[catalog.trust]`.
-TRUST_FIELDS = ("flag", "key", "saved")
+#: Required and optional fields of `[catalog.trust]`.
+TRUST_FIELDS = (
+    "flag",
+    "git",
+    "key",
+    "quiet",
+    "saved",
+)
+TRUST_REQUIRED_FIELDS = (
+    "flag",
+    "key",
+    "saved",
+)
+#: Fields of `[catalog.trust.git]` and `[catalog.trust.quiet]`.
+TRUST_GIT_FIELDS = (
+    "allow",
+    "key",
+)
+TRUST_QUIET_FIELDS = ("showFeedbackSurvey",)
+#: A linked-worktree rule is one read of one folder supplied by the launcher.
+TRUST_GIT_ALLOW = re.compile(r"read_file\(\{(dotgit|common)\}\)")
 #: The fields of one `[catalog.modes.<mode>]` table; a harness with its own composer
 #: takes `words` alone.
 MODE_FIELDS = (
@@ -1407,12 +1438,13 @@ def _trust(raw, helps: Sequence[Help], modes: Mapping[str, Mode], rows: Mapping[
     if not isinstance(raw, dict):
         raise bad("[catalog.trust] is not a table")
     unknown = sorted(set(raw) - set(TRUST_FIELDS))
-    missing = sorted(set(TRUST_FIELDS) - set(raw))
+    missing = sorted(set(TRUST_REQUIRED_FIELDS) - set(raw))
     if unknown:
         raise bad(f"[catalog.trust] has unknown field(s) {', '.join(unknown)}")
     if missing:
         raise bad(f"[catalog.trust] lacks field(s) {', '.join(missing)}")
-    if not all(isinstance(raw[name], str) and raw[name] for name in TRUST_FIELDS):
+    if not all(isinstance(raw[name], str) and raw[name]
+               for name in TRUST_REQUIRED_FIELDS):
         raise bad("[catalog.trust] flag, key and saved are not nonempty strings")
     flag = raw["flag"]
     if not _FLAG.fullmatch(flag):
@@ -1442,7 +1474,50 @@ def _trust(raw, helps: Sequence[Help], modes: Mapping[str, Mode], rows: Mapping[
         if not carries_flag:
             raise bad(f"[catalog.trust] flag {flag!r} has no row in slot mode "
                       f"{mode.name!r}")
-    return Trust(flag=flag, key=raw["key"], saved=saved)
+    git = _trust_git(raw.get("git"), bad)
+    quiet = _trust_quiet(raw.get("quiet"), bad)
+    return Trust(flag=flag, key=raw["key"], saved=saved, git=git, quiet=quiet)
+
+
+def _trust_git(raw, bad) -> TrustGit | None:
+    """`[catalog.trust.git]`, limited to reads of launcher-supplied folders."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise bad("[catalog.trust.git] is not a table")
+    unknown = sorted(set(raw) - set(TRUST_GIT_FIELDS))
+    missing = sorted(set(TRUST_GIT_FIELDS) - set(raw))
+    if unknown:
+        raise bad(f"[catalog.trust.git] has unknown field(s) {', '.join(unknown)}")
+    if missing:
+        raise bad(f"[catalog.trust.git] lacks field(s) {', '.join(missing)}")
+    key, allow = raw["key"], raw["allow"]
+    if not isinstance(key, str) or not key:
+        raise bad("[catalog.trust.git] key is not a nonempty string")
+    if not _str_list(allow) or not allow:
+        raise bad("[catalog.trust.git] allow is not a nonempty list of strings")
+    for template in allow:
+        if TRUST_GIT_ALLOW.fullmatch(template) is None:
+            raise bad(f"[catalog.trust.git] allow template {template!r} is not one "
+                      "read_file of dotgit or common")
+    return TrustGit(key=key, allow=tuple(allow))
+
+
+def _trust_quiet(raw, bad) -> Mapping[str, object]:
+    """`[catalog.trust.quiet]`, the unattended slot values the launcher supplies."""
+    if raw is None:
+        return MappingProxyType({})
+    if not isinstance(raw, dict):
+        raise bad("[catalog.trust.quiet] is not a table")
+    unknown = sorted(set(raw) - set(TRUST_QUIET_FIELDS))
+    missing = sorted(set(TRUST_QUIET_FIELDS) - set(raw))
+    if unknown:
+        raise bad(f"[catalog.trust.quiet] has unknown field(s) {', '.join(unknown)}")
+    if missing:
+        raise bad(f"[catalog.trust.quiet] lacks field(s) {', '.join(missing)}")
+    if not isinstance(raw["showFeedbackSurvey"], bool):
+        raise bad("[catalog.trust.quiet] showFeedbackSurvey is not a bool")
+    return MappingProxyType(dict(raw))
 
 
 def _search(raw, bad) -> Mapping[str, tuple[str, ...]]:

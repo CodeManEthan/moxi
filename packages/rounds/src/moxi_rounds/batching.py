@@ -313,8 +313,10 @@ from __future__ import annotations
 import dataclasses
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
+
+from moxi import times
 
 from . import (bookkeeping, builds, check_line, check_wait, checking, ci, claiming, drift,
                finish_gates, finish_lock, finishing, folders, landed, leads, log, places,
@@ -358,6 +360,12 @@ REST, SUSPECT, HALF, EACH_ALONE, CONFIRMATION, SURVIVORS = (
 #: with no member named, a read that failed, a red candidate's failures, and the
 #: failures it lands with as the target's own.
 PUSHED, LOCAL, READ, RERUN = "pushed", "local", queue_file.READ_KIND, "rerun"
+#: A queued-job move, its route window and its rerun. These are `run` records of their
+#: own so none spends or clears the ordinary failed-job rerun.
+MOVE, MOVE_RERUN, MOVE_ROUTE, MOVE_UNROUTE, MOVE_WAIT = (
+    "move", "move rerun", "move route", "move unroute", "move wait")
+#: How many refused reruns a move may record before its ordinary CI read continues.
+MOVE_RERUN_REFUSALS_MAX = 2
 #: A check of whether a failed-jobs rerun left a cancelled job carried from its old
 #: attempt, or one job-specific fallback rerun it owed.
 RERUN_CANCELLED = "rerun cancelled"
@@ -579,6 +587,8 @@ class _Pass:
     # -- the pass ------------------------------------------------------------------------
 
     def run(self) -> None:
+        if self.ci is not None and not self.recover_move_route():
+            return
         self.retry_owed_finishes()
         self.retry_owed_round_writes()
         if self.ci is not None:
@@ -615,12 +625,279 @@ class _Pass:
             return None
         return self.declared.status_timeout_s
 
+    @staticmethod
+    def move_id(*, batch: str | None = None, head: str | None = None) -> str:
+        """The stable identity of the one move allowed for a candidate or target head."""
+        return f"batch:{batch}" if batch is not None else f"head:{head}"
+
+    @staticmethod
+    def move_fields(*, batch: str | None = None,
+                    head: str | None = None) -> dict:
+        """The queue fields that place a move record on a candidate or target head."""
+        return ({"batch": batch} if batch is not None else {"head": head})
+
+    def append_move_run(self, kind: str, *, batch: str | None = None,
+                        head: str | None = None, **fields) -> dict:
+        """Append one `run` record of a queued-job move."""
+        return queue_file.append(self.repo, {
+            "event": queue_file.RUN, **self.move_fields(batch=batch, head=head),
+            "kind": kind, "move": self.move_id(batch=batch, head=head), **fields}, self.env)
+
+    def move_events(self, *, batch: str | None = None,
+                    head: str | None = None) -> list[dict]:
+        """The move and move-cancel records for one candidate or target head."""
+        move_id = self.move_id(batch=batch, head=head)
+        return [one for one in queue_file.read(self.repo, self.env).events
+                if one.get("move") == move_id]
+
+    def recover_move_route(self) -> bool:
+        """Unroute one recorded route left on; whether ordinary pass work may begin."""
+        if self.declared is None or self.declared.move is None:
+            return True
+        open_routes: dict[str, dict] = {}
+        for event in queue_file.read(self.repo, self.env).events:
+            move_id = event.get("move")
+            if event.get("event") != queue_file.RUN or not move_id:
+                continue
+            if event.get("kind") == MOVE_ROUTE and event.get("code") == 0:
+                open_routes[str(move_id)] = event
+            elif event.get("kind") == MOVE_UNROUTE and event.get("code") == 0:
+                open_routes.pop(str(move_id), None)
+        if not open_routes:
+            return True
+        route = next(iter(open_routes.values()))
+        fields = self.move_fields(batch=route.get("batch"), head=route.get("head"))
+        said = self.ci.route(self.place, undo=True)
+        ended_s = self.clock()
+        self.append_move_run(MOVE_UNROUTE, **fields, code=said.code, said=said.said,
+                             at_s=ended_s, recovered=True)
+        what = (f"batch {route.get('batch')}" if route.get("batch") is not None
+                else f"the target at {str(route.get('head'))[:12]}")
+        if said.code != 0:
+            self.say(f"lander of {self.repo}: {what}: a queued-job route has been on "
+                     f"since {times.moment(route.get('at'))}; unroute failed: "
+                     f"{said.said}")
+            return False
+        self.append_move_run(
+            MOVE, **fields, state="recovered", jobs=list(route.get("jobs") or ()),
+            runs=list(route.get("runs") or ()), label_count=route.get("label_count"),
+            window_start_s=route.get("at_s"), window_end_s=ended_s)
+        self.say(f"lander of {self.repo}: {what}: removed a queued-job route left on "
+                 f"since {times.moment(route.get('at'))}")
+        return True
+
+    def move_read(self, read: queue_ci.Read, commit: str, *,
+                  batch: str | None = None, head: str | None = None) -> bool:
+        """Advance the configured queued-job move; whether this read stops here."""
+        if self.declared is None or self.declared.move is None:
+            return False
+        events = self.move_events(batch=batch, head=head)
+        completed = next((one for one in reversed(events)
+                          if one.get("event") == queue_file.RUN
+                          and one.get("kind") == MOVE), None)
+        if completed is not None:
+            rerun = next((one for one in reversed(events)
+                          if one.get("event") == queue_file.RUN
+                          and one.get("kind") == MOVE_RERUN), None)
+            if rerun is not None and rerun.get("code") == 0:
+                return False
+            runs = tuple(str(one) for one in completed.get("runs") or ())
+            jobs = tuple(queue_ci.MoveJob(
+                str(one["run"]), str(one["name"]), float(one.get("wait_s") or 0))
+                for one in completed.get("jobs") or ())
+            try:
+                latest = self.ci.latest_jobs(self.place, commit, runs)
+            except ci.ReadFailed as exc:
+                self.record_move_wait(
+                    "restoration read refused", jobs,
+                    int(completed.get("label_count") or 0), str(exc),
+                    batch=batch, head=head)
+                return True
+            job_keys = {(one.run, one.name) for one in jobs}
+            cancelled_keys = {
+                (str(one.get("run")), str(one.get("name"))) for one in latest
+                if one.get("conclusion") == ci.CANCELLED
+            }
+            if not job_keys & cancelled_keys:
+                self.append_move_run(
+                    MOVE_RERUN, batch=batch, head=head, runs=list(runs), code=0,
+                    said="", restoring=True, observed=True)
+                return False
+            refusals = [one for one in events
+                        if one.get("event") == queue_file.RUN
+                        and one.get("kind") == MOVE_RERUN
+                        and one.get("code") not in (None, 0)]
+            if any(one.get("stopped") for one in refusals):
+                return False
+            what = (f"batch {batch}" if batch is not None
+                    else f"the target at {str(head)[:12]}")
+            if len(refusals) >= MOVE_RERUN_REFUSALS_MAX:
+                self.append_move_run(
+                    MOVE_RERUN, batch=batch, head=head, runs=list(runs),
+                    code=rerun.get("code"), said=rerun.get("said"), restoring=True,
+                    stopped=True)
+                self.say(f"lander of {self.repo}: {what}: stopped restoring the run "
+                         f"after {MOVE_RERUN_REFUSALS_MAX} refusals: "
+                         f"{rerun.get('said')}")
+                return False
+            if any(one in read.going for one in runs):
+                return True
+            said = self.ci.rerun(self.place, runs, failed=True,
+                                 timeout_s=self.remote_bound())
+            stopped = (said.code != 0
+                       and len(refusals) + 1 >= MOVE_RERUN_REFUSALS_MAX)
+            self.append_move_run(MOVE_RERUN, batch=batch, head=head,
+                                 runs=list(runs), code=said.code, said=said.said,
+                                 restoring=True, **({"stopped": True} if stopped else {}))
+            if stopped:
+                self.say(f"lander of {self.repo}: {what}: stopped restoring the run "
+                         f"after {MOVE_RERUN_REFUSALS_MAX} refusals: {said.said}")
+            return not stopped
+        cancels = [one for one in events if one.get("event") == queue_file.CANCEL
+                   and one.get("purpose") == MOVE]
+        if cancels:
+            return self.advance_move_cancel(read, commit, cancels, batch=batch, head=head)
+        try:
+            checked = self.ci.move_check(self.place, commit, read, self.clock())
+        except ci.ReadFailed as exc:
+            self.record_move_wait("read refused", (), 0, str(exc), batch=batch, head=head)
+            return False
+        if checked.blocked or (not checked.jobs and not checked.missed):
+            return False
+        if checked.missed:
+            self.record_move_wait("label under full", checked.missed,
+                                  checked.label_count, None, batch=batch, head=head)
+            return False
+        if not checked.to_free:
+            self.record_move_wait("destination unavailable", checked.jobs,
+                                  checked.label_count, None, batch=batch, head=head)
+            return False
+        jobs = checked.jobs
+        runs = sorted({one.run for one in jobs})
+        said = self.ci.cancel(self.place, runs, timeout_s=self.remote_bound())
+        state = "asked" if said.code == 0 else "refused"
+        queue_file.append(self.repo, {
+            "event": queue_file.CANCEL, **self.move_fields(batch=batch, head=head),
+            "purpose": MOVE, "move": self.move_id(batch=batch, head=head),
+            "state": state, "runs": runs, "jobs": [dataclasses.asdict(one) for one in jobs],
+            "label_count": checked.label_count, "asked_s": self.clock(),
+            "bound_s": self.remote_bound() or queue_ci.PUSH_TIMEOUT_S,
+            "code": said.code, "said": said.said}, self.env)
+        what = f"batch {batch}" if batch is not None else f"the target at {str(head)[:12]}"
+        if said.code == 0:
+            self.say(f"lander of {self.repo}: {what}: cancelling run "
+                     f"{', '.join(runs)} to move {', '.join(one.name for one in jobs)}")
+        else:
+            self.say(f"lander of {self.repo}: {what}: cancellation for a queued-job "
+                     f"move failed: {said.said}")
+        return True
+
+    def record_move_wait(self, state: str, jobs: Sequence[queue_ci.MoveJob],
+                         label_count: int, said: str | None, *,
+                         batch: str | None = None, head: str | None = None) -> None:
+        """Record one distinct old queued-job wait and say it once."""
+        events = self.move_events(batch=batch, head=head)
+        keys = sorted([one.run, one.name] for one in jobs)
+        if any(one.get("event") == queue_file.RUN and one.get("kind") == MOVE_WAIT
+               and one.get("state") == state and one.get("job_keys") == keys
+               for one in events):
+            return
+        self.append_move_run(
+            MOVE_WAIT, batch=batch, head=head, state=state, job_keys=keys,
+            jobs=[dataclasses.asdict(one) for one in jobs], label_count=label_count,
+            **({} if said is None else {"said": said}))
+        what = f"batch {batch}" if batch is not None else f"the target at {str(head)[:12]}"
+        names = ", ".join(one.name for one in jobs) or "its queued jobs"
+        detail = f": {said}" if said else ""
+        self.say(f"lander of {self.repo}: {what}: {names}: queued-job move waits: "
+                 f"{state}{detail}")
+
+    def advance_move_cancel(self, read: queue_ci.Read, commit: str,
+                            cancels: list[dict], *, batch: str | None = None,
+                            head: str | None = None) -> bool:
+        """Wait out a move's cancel, then execute its bounded route window."""
+        first, latest = cancels[0], cancels[-1]
+        runs = tuple(str(one) for one in first.get("runs") or ())
+        going = [one for one in runs if one in read.going]
+        if going:
+            if latest.get("state") == "asked":
+                asked_s = float(latest.get("asked_s") or 0)
+                bound_s = float(latest.get("bound_s") or queue_ci.PUSH_TIMEOUT_S)
+                if self.clock() - asked_s < bound_s:
+                    return True
+            said = self.ci.cancel(self.place, going, timeout_s=self.remote_bound())
+            queue_file.append(self.repo, {
+                "event": queue_file.CANCEL, **self.move_fields(batch=batch, head=head),
+                "purpose": MOVE, "move": self.move_id(batch=batch, head=head),
+                "state": "asked" if said.code == 0 else "refused", "runs": list(runs),
+                "jobs": list(first.get("jobs") or ()),
+                "label_count": first.get("label_count"), "asked_s": self.clock(),
+                "bound_s": self.remote_bound() or queue_ci.PUSH_TIMEOUT_S,
+                "code": said.code, "said": said.said}, self.env)
+            return True
+        if latest.get("state") != "done":
+            queue_file.append(self.repo, {
+                "event": queue_file.CANCEL, **self.move_fields(batch=batch, head=head),
+                "purpose": MOVE, "move": self.move_id(batch=batch, head=head),
+                "state": "done", "runs": list(runs),
+                "jobs": list(first.get("jobs") or ()),
+                "label_count": first.get("label_count")}, self.env)
+            return True
+        jobs = tuple(queue_ci.MoveJob(str(one["run"]), str(one["name"]),
+                                      float(one["wait_s"]))
+                     for one in first.get("jobs") or ())
+        self.execute_move(commit, runs, jobs, int(first.get("label_count") or 0),
+                          batch=batch, head=head)
+        return True
+
+    def execute_move(self, commit: str, runs: Sequence[str], jobs: Sequence[queue_ci.MoveJob],
+                     label_count: int, *, batch: str | None = None,
+                     head: str | None = None) -> None:
+        """Route, rerun once, read the destination, and unroute in one bounded window."""
+        fields = self.move_fields(batch=batch, head=head)
+        started_s = self.clock()
+        route = self.ci.route(self.place)
+        self.append_move_run(
+            MOVE_ROUTE, **fields, code=route.code, said=route.said, at_s=started_s,
+            runs=list(runs), jobs=[dataclasses.asdict(one) for one in jobs],
+            label_count=label_count)
+        rerun = self.ci.rerun(self.place, runs, failed=True,
+                              timeout_s=self.remote_bound())
+        self.append_move_run(MOVE_RERUN, **fields, runs=list(runs),
+                             code=rerun.code, said=rerun.said)
+        state = "route refused" if route.code != 0 else "rerun refused"
+        latest: list[dict] = []
+        try:
+            if route.code == 0 and rerun.code == 0:
+                try:
+                    moved, latest = self.ci.wait_moved(self.place, commit, runs, jobs)
+                except ci.ReadFailed as exc:
+                    state = "read refused"
+                    latest = [{"said": str(exc)}]
+                else:
+                    state = "moved" if moved else "did not take"
+        finally:
+            unroute = self.ci.route(self.place, undo=True)
+            ended_s = self.clock()
+            self.append_move_run(MOVE_UNROUTE, **fields, code=unroute.code,
+                                 said=unroute.said, at_s=ended_s)
+        self.append_move_run(
+            MOVE, **fields, state=state, runs=list(runs),
+            jobs=[dataclasses.asdict(one) for one in jobs], label_count=label_count,
+            window_start_s=started_s, window_end_s=ended_s,
+            unroute_code=unroute.code, result=latest)
+        what = f"batch {batch}" if batch is not None else f"the target at {str(head)[:12]}"
+        self.say(f"lander of {self.repo}: {what}: queued-job move {state}; route was on "
+                 f"for {max(0.0, ended_s - started_s):g} s"
+                 + ("" if unroute.code == 0 else f"; unroute failed: {unroute.said}"))
+
     def read_cancel_records(self, *, batch: str | None = None,
                             head: str | None = None) -> list[dict]:
         """The recorded cancels of one running batch or target read since its rerun."""
         found: list[dict] = []
         for event in queue_file.read(self.repo, self.env).events:
             same = (event.get("event") == queue_file.CANCEL
+                    and event.get("purpose") == READ
                     and event.get("batch") == batch and event.get("head") == head)
             if same:
                 found.append(event)
@@ -1181,7 +1458,7 @@ class _Pass:
         newest: dict[str, dict] = {}
         for event in queue.events:
             if (event.get("event") == queue_file.CANCEL and event.get("batch")
-                    and event.get("purpose") != READ):
+                    and event.get("purpose") is None):
                 newest[str(event["batch"])] = event
         for batch_id, record in newest.items():
             batch = queue.batch(batch_id)
@@ -1197,7 +1474,7 @@ class _Pass:
         latest = next((one for one in reversed(queue.events)
                        if one.get("event") == queue_file.CANCEL
                        and one.get("batch") == batch.id
-                       and one.get("purpose") != READ), None)
+                       and one.get("purpose") is None), None)
         if latest is not None and latest.get("state") == "done":
             return
         if latest is None:
@@ -1504,6 +1781,8 @@ class _Pass:
             read = self.ci.read(self.place, batch.candidate)
         except ci.ReadFailed as exc:
             self.read_failed(batch, exc)
+            return
+        if self.move_read(read, str(batch.candidate), batch=batch.id):
             return
         read = self.guard_read_cancel(read, batch=batch.id)
         last = next((one for one in reversed(batch.runs) if one.get("kind") == READ), None)
@@ -2467,6 +2746,8 @@ class _Pass:
             return known, False
         runs = [one for one in queue.head_runs if one.get("head") == head]
         read = self.ci.read_full(self.place, head)
+        if self.move_read(read, head, head=head):
+            return None, True
         read = self.guard_read_cancel(read, head=head)
         last = _newest(runs, READ)
         if _read_differs(last, read):
