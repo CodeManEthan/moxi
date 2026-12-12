@@ -148,12 +148,14 @@ def off_from(listed: Iterable[switches.Switch], *,
             owed = switches.obligation(one, core)
             if owed is not None and owed.what == switches.MARK_OWED:
                 field = "your_marks" if owed.by == switches.OPERATOR else "lead_marks"
+                item = f"{one.id} {one.line()}"
             else:
                 by = None if owed is None else owed.by
                 what = None if owed is None else owed.what
                 field = ("answer" if what == switches.ANSWER_OWED else
                          "yours" if by == switches.OPERATOR else "leads")
-            found[field].append(_item(one, with_how=field == "yours"))
+                item = _item(one, with_how=field == "yours")
+            found[field].append(item)
     return Off(**{field: tuple(items) for field, items in found.items()})
 
 

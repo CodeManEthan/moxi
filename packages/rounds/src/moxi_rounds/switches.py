@@ -199,6 +199,34 @@ class Switch:
                 "mark": None if self.mark is None else dict(self.mark)}
 
 
+def from_body(switch_id: str, body: Mapping) -> Switch:
+    """The switch an index `body` describes, with every field that determines its
+    open state carried through. Older bodies that lack those fields keep their log
+    defaults."""
+    key = body.get("key")
+    what = body.get("what")
+    how = body.get("how")
+    answer = body.get("answer")
+    turned = body.get("turned")
+    install = body.get("install")
+    return Switch(
+        id=switch_id,
+        key=key if isinstance(key, str) else None,
+        what=what if isinstance(what, str) else None,
+        how=how if isinstance(how, str) else None,
+        needs=body.get("needs") if body.get("needs") in NEEDS else LEAD,
+        stage=body.get("stage") if isinstance(body.get("stage"), str) else None,
+        by=body.get("by") if isinstance(body.get("by"), str) else None,
+        at=body.get("at") if isinstance(body.get("at"), str) else None,
+        raised=0,
+        install=install if isinstance(install, bool) else None,
+        answer=answer if answer in ANSWERS else None,
+        answered_by=(body.get("answered_by")
+                     if isinstance(body.get("answered_by"), str) else None),
+        turned=turned if turned in ANSWERS else None,
+    )
+
+
 # -- the fold ----------------------------------------------------------------------------
 
 def _rows(event: Mapping) -> list[dict]:
@@ -535,13 +563,11 @@ def is_fenced(one: Switch, core: Core | None = None) -> bool:
 
 
 def answer_of(one: Switch, reading: Reading | None) -> str | None:
-    """The operator's answer for `one`: the one on record, or, for a key the core reads
-    answered as an install question, that answer."""
-    if one.answer is not None:
-        return one.answer
+    """The operator's answer for `one`: an answer the core reads for its install
+    question, else the one on record."""
     if reading is not None and reading.answered:
         return ON if reading.reads_on else OFF
-    return None
+    return one.answer
 
 
 def owner(one: Switch, *, fenced: bool, reading: Reading | None = None) -> str | None:
@@ -570,18 +596,23 @@ def asks(one: Switch, reading: Reading | None = None) -> bool:
 _UNREAD = object()
 
 
-def obligation(one: Switch, core: Core | None = None, *,
+def obligation(one: Switch, core: Core | None = None, *, due: bool = True,
                reading: Reading | None | object = _UNREAD) -> Obligation | None:
-    """Who owes `one` and what they owe. A keyed turn-on whose install question the
-    core reads answered off needs only its mark; it never becomes a turn-on step
-    again. Reads a keyed turn-on's answer and, where it can change ownership, fence."""
+    """Who owes `one` and what they owe. This is the one actionable-state derivation
+    every surface uses: a keyed switch reads the core first, whose answered install
+    question wins over an answer on record; otherwise the log's answer, `turned` and
+    `install` fields decide its step. Before it is due only an unanswered switch asks
+    for the operator's answer. A due switch the core reads answered off needs only its
+    mark and carries no turn-on instructions."""
     if one.step is None:
         return None
-    if (reading is _UNREAD and one.step == ON and one.answer is None
-            and one.key is not None):
+    if reading is _UNREAD and one.key is not None:
         reading = _core(core).read(one.module, one.name)
     elif reading is _UNREAD:
         reading = None
+    if not due:
+        return (Obligation(OPERATOR, ANSWER_OWED)
+                if asks(one, reading) else None)
     fenced = (one.step == ON and one.needs != OPERATOR and is_fenced(one, core))
     who = owner(one, fenced=fenced, reading=reading)
     if who is None:

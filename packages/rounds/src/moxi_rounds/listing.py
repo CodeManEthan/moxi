@@ -414,36 +414,17 @@ ASKS_STEP = "step"
 
 def switch_asks(body: Mapping, core: switches.Core | None = None) -> str | None:
     """What the open switch whose index body is `body` waits on of the operator, or None
-    when it is not the operator's: `ASKS_STEP` for a due step that is the operator's to
-    do (`needs = "operator"`, or a turn-on step of a key the core keeps for the operator,
-    `switches.is_fenced`), else `ASKS_ANSWER` while no answer is on record, due or not.
-    A step the lead owes (an `on` answer on a `needs = "lead"` switch, a turn-off step)
-    is not the operator's.
-
-    When the log has no answer for a key, reads the key from the core and lists nothing
-    when its install question is answered. For an unanswered due turn-on step of a
-    `needs = "lead"` key, also reads the core's fence in process."""
-    step = body.get("step")
-    if step not in switches.ANSWERS:
+    when it is not the operator's: `ASKS_ANSWER`, `ASKS_STEP` or `ASKS_MARK` from
+    `switches.obligation`, the shared actionable state. The body carries the log's
+    `turned` and `install` fields, so a keyless turn-off step stays a step and a keyed
+    switch the core reads answered off becomes a mark even when an off answer is on
+    record."""
+    one = switches.from_body("", body)
+    owed = switches.obligation(one, core, due=bool(body.get("due")))
+    if owed is None or owed.by != switches.OPERATOR:
         return None
-    key = body.get("key")
-    reading = None
-    if body.get("answer") is None and isinstance(key, str):
-        module, _colon, name = key.partition(":")
-        reading = (switches.CORE if core is None else core).read(module, name)
-    if body.get("due"):
-        keyed = switches.Switch(id="", key=key if isinstance(key, str) else None,
-                                what=body.get("what"), how=body.get("how"),
-                                needs=body.get("needs") or switches.LEAD,
-                                stage=body.get("stage"), answer=body.get("answer"),
-                                by=body.get("by"), at=body.get("at"), raised=0)
-        owed = switches.obligation(keyed, core, reading=reading)
-        if owed is not None and owed.by == switches.OPERATOR:
-            return {switches.ANSWER_OWED: ASKS_ANSWER,
-                    switches.MARK_OWED: ASKS_MARK}.get(owed.what, ASKS_STEP)
-    if reading is not None and reading.answered:
-        return None
-    return ASKS_ANSWER if body.get("answer") is None else None
+    return {switches.ANSWER_OWED: ASKS_ANSWER,
+            switches.MARK_OWED: ASKS_MARK}.get(owed.what, ASKS_STEP)
 
 
 @dataclass(frozen=True)
@@ -465,6 +446,8 @@ class SwitchRow:
 
     def data(self) -> dict:
         body = dict(self.body)
+        for field in ("answered_by", "install", "turned"):
+            body.pop(field, None)
         if self.asks == ASKS_MARK:
             body.update(answer=switches.OFF, how=None, step=None)
         return {flows.ROUND: self.round, "id": self.id, **body, "asks": self.asks,

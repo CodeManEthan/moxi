@@ -14,7 +14,7 @@ When neither loads, importing this module raises `ImportError` with the reason.
 
 The section reads `moxi_rounds.api.operator_items()` and nothing else, so it runs no
 git. That read runs `moxi config <module> show --json` once for each module that has an
-unanswered keyed switch. It shows the open questions, the decisions put to the operator and
+open keyed switch. It shows the open questions, the decisions put to the operator and
 the switches that are the operator's, titled
 `Questions and decisions for you`, in the shape the connector's interface gives the
 `questions` kind: the counts, switches among them when there are any; one line
@@ -28,7 +28,8 @@ list by its project.
 
 `open_questions` lists questions, decisions, jobs and switches (kind `switch`, with
 `asks`: `answer` for one that waits on the operator's on or off, `step` for a due step
-only the operator does). `answer` takes `on` and `off` for a switch, recorded as the
+only the operator does, and `mark` for an answered-off install question whose mark is
+the operator's). `answer` takes `on` and `off` for a switch, recorded as the
 ruling `N<n>=on|off` through the page's act engine, as `accept` and `reject` are for a
 decision. `open_questions` gives each question its references (`see`), each a
 `pointer` with a
@@ -498,8 +499,11 @@ def _open_questions_text(value: Mapping[str, Any]) -> str:
         if item["replied"]:
             lines.append(f"  you replied ({item['replied']}); not yet paired")
         if item["kind"] == "switch":
-            lines.append("  your answer: on or off" if item.get("asks") == "answer"
-                         else "  yours to do; marked done once it is on")
+            lines.append({
+                "answer": "  your answer: on or off",
+                "mark": "  yours to mark off",
+                "step": "  yours to do; mark it once done",
+            }.get(item.get("asks"), "  yours to do; mark it once done"))
         if item["since"]:
             ruled = "  ruled since it was asked: " + ", ".join(item["since"])
             if item["since_more"]:

@@ -471,3 +471,86 @@ def test_a_key_the_core_reads_answered_off_is_a_mark_on_every_surface(
     expected_state = "yours" if by == "operator" else "owed"
     assert (close["state"], close["word"], close["by"]) == \
         (expected_state, "mark", by), case
+
+
+@pytest.mark.parametrize(
+    ("case", "key", "needs", "answer_on_record", "turned", "core_answered",
+     "by", "what"), [
+        ("lead-key-core-off", "rounds:a.b", "lead", None, None, "off", "lead",
+         switches.MARK_OWED),
+        ("operator-key-core-off", "rounds:a.b", "operator", None, None, "off",
+         "operator", switches.MARK_OWED),
+        ("operator-key-ruled-off-core-off", "rounds:a.b", "operator", "off", None,
+         "off", "operator", switches.MARK_OWED),
+        ("operator-keyless-turned-on-ruled-off", None, "operator", "off", "on",
+         None, "operator", switches.STEP_OWED),
+    ])
+def test_switch_state_is_rendered_consistently_on_every_surface(
+        rounds, monkeypatch, case, key, needs, answer_on_record, turned,
+        core_answered, by, what):
+    record(key=key, what="a thing" if key is None else None, how="set it",
+           needs=needs, stage="B1")
+    if turned is not None:
+        switches.mark(A, "N1", by="lead", record=PTR, core=core())
+    if answer_on_record is not None:
+        ruling.rule(A, item=f"N1={answer_on_record}", record=PTR, by="lead")
+    made = finished_part(rounds)
+    reading = switches.Reading(
+        declared=key is not None, value=False, default=False,
+        install=(None if core_answered is None else
+                 {"question": "Turn it on?", "answered": True}))
+    given = core(reading)
+    monkeypatch.setattr(switches, "CORE", given)
+    one = switches.find(made.state, "N1")
+
+    owed = switches.obligation(one, given)
+    assert (owed.by, owed.what) == (by, what), case
+
+    off = landed.off_of(made.state, "B1", core=given)
+    if what == switches.MARK_OWED:
+        expected = (f"N1 {one.line()}",)
+        assert off.your_marks == (expected if by == "operator" else ()), case
+        assert off.lead_marks == (expected if by == "lead" else ()), case
+        assert not (off.yours or off.leads or off.answer), case
+    else:
+        assert off.yours == ("N1 turn off a thing: set it",), case
+        assert not (off.your_marks or off.lead_marks or off.leads or off.answer), case
+
+    groups = [group for group in next_step._groups(made.found, {}, {})
+              if group["step"] == "switch N1"]
+    if what == switches.MARK_OWED or by == "lead":
+        assert len(groups) == 1 and groups[0]["by"] == by, case
+        lines = next_step._group_lines({board.ROUND_PART: A, "flow": "full"}, groups[0])
+        if what == switches.MARK_OWED:
+            assert any("answered off; mark it" in line for line in lines), case
+            assert not any(line.startswith("how:") or "turns it on" in line
+                           for line in lines), case
+    else:
+        assert groups == [], case
+
+    waiting = api.waiting()
+    rows = waiting["switches"]
+    if by == "operator":
+        assert len(rows) == 1, case
+        expected_asks = (listing.ASKS_MARK if what == switches.MARK_OWED
+                         else listing.ASKS_STEP)
+        assert rows[0]["asks"] == expected_asks, case
+        if what == switches.MARK_OWED:
+            assert (rows[0]["answer"], rows[0]["how"], rows[0]["step"]) == \
+                ("off", None, None), case
+        else:
+            assert (rows[0]["answer"], rows[0]["how"], rows[0]["step"]) == \
+                ("off", "set it", "off"), case
+        rendered = answer(api.operator_items()).text
+        expected_line = ("yours to mark off" if what == switches.MARK_OWED
+                         else "yours to do; mark it once done")
+        assert expected_line in rendered and "once it is on" not in rendered, case
+    else:
+        assert rows == [], case
+
+    items = board.items_of(waiting, A)
+    close = board.close_cell(made, items)
+    expected_state = "yours" if by == "operator" else "owed"
+    expected_word = "mark" if what == switches.MARK_OWED else None
+    assert (close["state"], close["word"], close["by"]) == \
+        (expected_state, expected_word, by), case

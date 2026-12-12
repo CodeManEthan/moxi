@@ -111,7 +111,7 @@ STEPS = ("""
 
 #: Counts the changes to what a row is made from. A row made under another count is
 #: stale, so it is not trusted after an upgrade that derives more from a log.
-DERIVED = 35
+DERIVED = 36
 
 #: What a log holds open, by kind: each function is given the log's `State` and lists
 #: `(id, body)` pairs, the body a JSON-ready mapping. A question is here while it is
@@ -142,8 +142,9 @@ DECISION = "decision"
 #: question shows as made since it was asked (`since`).
 STANDING = "standing"
 #: And each open switch, due or not: what it is, how it is turned on, who it needs,
-#: its stage, the operator's answer that stands, which way its step turns it and
-#: whether it is due, read from the log alone (`switches.of_round`).
+#: its stage, the operator's answer that stands, the log fields that determine its
+#: open state, which way its step turns it and whether it is due, read from the log
+#: alone (`switches.of_round`).
 SWITCH = "switch"
 
 
@@ -175,6 +176,8 @@ def _switches(folded: state.State):
     for one in switches.open_of(folded):
         yield one.id, {"key": one.key, "what": one.what, "how": one.how,
                        "needs": one.needs, "stage": one.stage, "answer": one.answer,
+                       "answered_by": one.answered_by, "install": one.install,
+                       "turned": one.turned,
                        "step": one.step, "due": switches.is_due(folded, one),
                        "by": one.by, "at": one.at}
 
