@@ -826,6 +826,10 @@ def add(call: Any) -> Any:
             raise lb.Refused("a triggered row stays on and takes no on or off")
         if any(body.get(key) is not None for key in ("every", "at", "days")):
             raise lb.Refused("a triggered row stays on and takes no schedule")
+        if body.get("health") is not None:
+            raise lb.Refused("a triggered row takes no health check: a health check runs only on a running daemon")
+        if body.get("launches_session"):
+            raise lb.Refused("a triggered row takes no spends-usage mark: only a timer's run asks before it spends usage")
     elif (command is None) == (unit is None):
         raise lb.Refused("give a command line to run, or the unit to adopt, not both")
     health = None if body.get("health") is None else _split(body["health"],

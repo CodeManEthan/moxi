@@ -3,8 +3,9 @@
 ## Unreleased
 
 - `moxi services add NAME --unit REF.service --triggered` adopts a systemd service that
-  runs when another unit's run ends. The row is stored on. `enable` and `disable` are
-  refused; `start` runs it once and `stop` stops a run. While it waits, its verdict is
+  runs when another unit's run ends. The row is stored on, and the add takes no
+  `--health` or `--launches-session`. `enable` and `disable` are refused; `start` runs
+  it once and `stop` stops a run. While it waits, its verdict is
   `ok` with cause `idle`. A failed run is `warn` with cause `last-run`, which the alerts
   pass tells and then clears once the unit is inactive again. The store's schema step 4
   makes the services table again so its kind check includes `triggered`; every row is

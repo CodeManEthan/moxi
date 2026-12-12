@@ -354,8 +354,14 @@ def test_adopting_a_triggered_service_stores_it_on(fake, no_modules, capsys):
      "--triggered takes no schedule"),
     (["add", "note", "--unit", "x.timer", "--triggered", "--at", "09:00"],
      "--triggered takes no schedule"),
+    (["add", "note", "--unit", "x@failure.service", "--triggered", "--health", PY],
+     "--triggered takes no --health: a health check runs only on a running daemon"),
+    (["add", "note", "--unit", "x@failure.service", "--triggered", "--launches-session"],
+     "--triggered takes no --launches-session: only a timer's run asks before it spends "
+     "usage"),
 ])
-def test_triggered_with_a_switch_a_timer_or_a_schedule_exits_2(fake, capsys, argv, said):
+def test_triggered_with_a_switch_a_timer_a_schedule_or_a_health_check_exits_2(
+        fake, capsys, argv, said):
     fake.foreign["x@failure.service"] = Unit("daemon", enabled=None, detail="static")
     code, _, err = run(capsys, *argv)
     assert code == 2 and said in err

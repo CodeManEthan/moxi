@@ -9,8 +9,7 @@
                            [--timer [--every N | --at TIME[,TIME...] [--days mon,...]]]
                            [--health "CMD ARGS"] [--project KEY] [--launches-session]
                            [--doc TEXT]
-    moxi services add NAME --unit REF.service --triggered
-                           [--health "CMD ARGS"] [--project KEY] [--doc TEXT]
+    moxi services add NAME --unit REF.service --triggered [--project KEY] [--doc TEXT]
     moxi services remove ID
     moxi services start|stop|restart ID...
     moxi services enable|disable ID...
@@ -34,7 +33,8 @@ code: 0 done; 1 an act or a write failed, or the state read after it does not ma
 failure prints its lines and the command that fixes it to stderr.
 
 `--triggered` adopts a systemd `.service` that another unit's run starts. It takes no
-`--enable`, `--disable`, `--timer` or schedule, and the row is stored on. `enable` and
+`--enable`, `--disable`, `--timer`, schedule, `--health` or `--launches-session`, and the
+row is stored on. `enable` and
 `disable` of that row are refused: turn off the unit whose run starts it. Off systemd it
 is refused.
 
@@ -227,7 +227,8 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     p.add_argument("--timer", action="store_true", help="a timer, not a daemon")
     p.add_argument("--triggered", action="store_true",
                    help="adopt a systemd service that runs when another unit's run ends; "
-                        "stored on, with no --enable, --disable, --timer or schedule")
+                        "stored on, with no --enable, --disable, --timer, schedule, "
+                        "--health or --launches-session")
     schedule = p.add_mutually_exclusive_group()
     schedule.add_argument("--every", metavar="N",
                           help="run every N minutes (5m) or hours (2h); with --unit, the "
@@ -354,7 +355,8 @@ def _remove(args, out) -> int:
 
 
 def _refuse_triggered(args) -> None:
-    """`--triggered` adopts a unit and takes no switch, timer or schedule."""
+    """`--triggered` adopts a unit and takes no switch, timer, schedule, health check or
+    `--launches-session`."""
     if args.unit is None:
         raise Usage("--triggered adopts a unit; give --unit REF.service", None)
     if args.timer:
@@ -363,6 +365,10 @@ def _refuse_triggered(args) -> None:
         raise Usage("--triggered takes neither --enable nor --disable", None)
     if args.every or args.at or args.days:
         raise Usage("--triggered takes no schedule", None)
+    if args.health is not None:
+        raise Usage("--triggered takes no --health: a health check runs only on a running daemon", None)
+    if args.launches_session:
+        raise Usage("--triggered takes no --launches-session: only a timer's run asks before it spends usage", None)
 
 
 def _add(args, out) -> int:
@@ -382,9 +388,7 @@ def _add(args, out) -> int:
         enable = True if args.enable else False if args.disable else None
         if args.triggered:
             outcome = acts.add_adopted(args.name, args.unit, enable=None, triggered=True,
-                                       health=health, project=args.project,
-                                       launches_session=args.launches_session,
-                                       doc=args.doc)
+                                       project=args.project, doc=args.doc)
         else:
             outcome = acts.add_adopted(args.name, args.unit, enable=enable,
                                        is_timer=args.timer, every=args.every,

@@ -521,9 +521,11 @@ def test_adopt_triggered_off_systemd_is_refused(fake, supervisor, store_path):
     ({"enable": False}, "--triggered takes neither --enable nor --disable"),
     ({"every": "15m"}, "--triggered takes no schedule"),
     ({"at": ["09:00"]}, "--triggered takes no schedule"),
+    ({"health": ["/bin/true"]}, "--triggered takes no --health"),
+    ({"launches_session": True}, "--triggered takes no --launches-session"),
 ])
-def test_adopt_triggered_refuses_a_switch_a_timer_or_a_schedule(fake, store_path, kwargs,
-                                                               said):
+def test_adopt_triggered_refuses_a_switch_a_timer_a_schedule_or_a_health_check(
+        fake, store_path, kwargs, said):
     fake.foreign["x@failure.service"] = Unit("daemon", enabled=None, detail="static")
     out = acts.add_adopted("note", "x@failure.service", triggered=True,
                            **{"enable": None, **kwargs})

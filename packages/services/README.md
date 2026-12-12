@@ -36,8 +36,7 @@ moxi services add NAME --unit REF (--enable | --disable)
                        [--timer [--every N | --at TIME[,TIME...] [--days mon,...]]]
                        [--health "CMD ARGS"] [--project KEY] [--launches-session]
                        [--doc TEXT]
-moxi services add NAME --unit REF.service --triggered
-                       [--health "CMD ARGS"] [--project KEY] [--doc TEXT]
+moxi services add NAME --unit REF.service --triggered [--project KEY] [--doc TEXT]
 moxi services remove ID
 moxi services start|stop|restart ID...
 moxi services enable|disable ID...
@@ -51,8 +50,10 @@ on. Adopting a unit takes `--enable` or `--disable`, so the row says what is tru
 neither, `add` tells you what the supervisor reads now. The exception is `--triggered`:
 a systemd service that runs when another unit's run ends (an `OnSuccess` or `OnFailure`
 unit). It takes no `--enable`, `--disable`, `--timer` or schedule, and the row is stored
-on. `enable` and `disable` of that row are refused; turn off the unit whose run starts
-it. `start` runs it once and `stop` stops a run. Off systemd, `--triggered` is refused.
+on. It takes no `--health` either, since a health check runs only on a running daemon,
+nor `--launches-session`, since only a timer's run asks before it spends usage. `enable`
+and `disable` of that row are refused; turn off the unit whose run starts it. `start`
+runs it once and `stop` stops a run. Off systemd, `--triggered` is refused.
 On Windows an adopted task is a daemon, judged by whether its process runs, unless you
 give `--timer`; give it for a
 scheduled task, or for a launcher whose action starts a program and exits.

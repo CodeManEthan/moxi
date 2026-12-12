@@ -686,7 +686,7 @@ def add_adopted(name: str, ref: str, *, enable: bool | None, is_timer: bool = Fa
 
     `triggered` adopts a systemd service another unit's run starts. The row is stored on,
     and the unit's own on/off is left as it is: `enable` is None, and there is no
-    `--timer` or schedule. Elsewhere it is refused.
+    `--timer`, schedule, `health` or `launches_session`. Elsewhere it is refused.
 
     `enable` None is asked wrongly (exit 2), with what the supervisor reads now, except
     for a triggered row. A unit that is missing, whose on/off can't be read (unless it is
@@ -710,6 +710,10 @@ def _add_adopted(name, ref, *, enable, is_timer, triggered, every, at, days, hea
             raise Usage("--triggered takes neither --enable nor --disable", None)
         if every is not None or at is not None or days is not None:
             raise Usage("--triggered takes no schedule", None)
+        if health:
+            raise Usage("--triggered takes no --health: a health check runs only on a running daemon", None)
+        if launches_session:
+            raise Usage("--triggered takes no --launches-session: only a timer's run asks before it spends usage", None)
     backend = units.backend()
     if triggered and backend != "systemd":
         raise Refused("only systemd starts a unit when another unit's run ends", None)
