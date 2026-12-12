@@ -19,8 +19,8 @@ def result(request_id, value) -> None:
 for line in sys.stdin:
     frame = json.loads(line)
     if log_path := os.environ.get("FAKE_ACP_LOG"):
-        with open(log_path, "a", encoding="utf-8") as log:
-            log.write(json.dumps(frame, sort_keys=True) + "\n")
+        with open(log_path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(frame, sort_keys=True) + "\n")
     method = frame.get("method")
     params = frame.get("params") or {}
     request_id = frame.get("id")
