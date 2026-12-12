@@ -42,6 +42,7 @@ import moxi_turns
 from moxi_comms import api, owed, paths
 from moxi_comms.adapters import claude_adapter
 from moxi_comms.adapters.claude_adapter import ClaudeAdapter
+from moxi_comms.client import DaemonOffline
 from moxi_dev.testing import PROC_WAIT_S
 from fake_turns import FakeSession
 
@@ -334,6 +335,7 @@ def test_a_refused_delivery_is_unhandled_at_once_and_the_endpoint_stays(
     send(rig, "refused")
     assert wait_until(lambda: len(ep.texts) == 1)
     assert wait_until(lambda: any(f.get("unhandled") for f in frame_kinds(frames, "turn")))
+    assert frame_kinds(frames, "turn")[-1]["hand_in_failed"] is True
     assert a.session is not None, "a refusal the endpoint made keeps the endpoint"
     assert a.looks == 1 and len(ep.texts) == 1, "nothing replays it at once"
 
@@ -347,6 +349,7 @@ def test_an_untied_loss_settles_one_digest_and_keeps_the_endpoint(
     send(rig, "untied")
     assert wait_until(lambda: len(ep.texts) == 1)
     assert wait_until(lambda: any(f.get("unhandled") for f in frame_kinds(frames, "turn")))
+    assert frame_kinds(frames, "turn")[-1]["hand_in_failed"] is True
     assert a.session is not None and binding(rig).endpoint is True
     assert a.looks == 1
 
@@ -376,6 +379,7 @@ def test_the_endpoint_going_away_settles_a_digest_not_started_and_the_adapter_lo
     assert wait_until(lambda: a.session is None)
     assert wait_until(lambda: binding(rig).endpoint is False)
     assert wait_until(lambda: mid in turn_frames(frames, "unhandled_ids"))
+    assert frame_kinds(frames, "turn")[-1]["hand_in_failed"] is True
     again = endpoints()
     assert wait_until(lambda: a.session is not None and a.looks == 2)
     assert wait_until(lambda: again.stop_handler is not None), \
@@ -511,6 +515,7 @@ def test_a_carried_digest_settles_unhandled_at_a_look_that_reads_its_turn_gone(
     again = endpoints(open_turn=next_turn)
     assert wait_until(lambda: a.session is not None and a.looks == 2)
     assert wait_until(lambda: mid in turn_frames(frames, "unhandled_ids"))
+    assert frame_kinds(frames, "turn")[-1]["hand_in_failed"] is True
     assert not a.hands
     if next_turn is None:
         assert wait_until(lambda: frame_kinds(frames, "relook"))
@@ -548,6 +553,76 @@ def test_a_relook_follows_a_loss_with_nothing_started_and_only_an_idle_look(
     time.sleep(0.3)
     assert len(frame_kinds(frames, "relook")) == 1, "no relook while a turn runs"
     assert len(frame_kinds(frames, "look")) == 1
+
+
+def test_two_failed_hand_ins_wait_for_a_real_boundary_instead_of_releasing_each_other(
+        rig, adapter, endpoints, frames):
+    reason = "untied: the submit resolved with no turn started in its window"
+    ep = endpoints()
+    a = adapter()
+    assert found(a, ep)
+    ep.script.extend([late(0.5, lose(reason)), lose(reason), *([lose(reason)] * 20)])
+    send(rig, "first")
+    assert wait_until(lambda: len(ep.texts) == 1)
+    send(rig, "second")
+    assert wait_until(lambda: len(frame_kinds(frames, "turn")) == 1
+                      and bool(a.shim.queue))
+    a.shim.on_turn_boundary(idle=True)
+    assert wait_until(lambda: len(ep.texts) == 2)
+    assert wait_until(lambda: len(frame_kinds(frames, "turn")) >= 2)
+    time.sleep(1.5)
+    assert len(ep.texts) == 2, "the failed hand-ins release no waiting row"
+    assert all(f.get("hand_in_failed") is True
+               for f in frame_kinds(frames, "turn")[-2:])
+    assert wait_until(lambda: len(rig.daemon.queue.get(REVIEWER, {})) == 2)
+    before = len(frame_kinds(frames, "turn"))
+    ep.start_turn()
+    ep.end_turn("answer")
+    assert wait_until(lambda: len(frame_kinds(frames, "turn")) > before)
+    assert "hand_in_failed" not in frame_kinds(frames, "turn")[before]
+    assert wait_until(lambda: len(ep.texts) == 3)
+    assert "first" in ep.texts[-1] and "second" in ep.texts[-1]
+
+
+def test_an_owed_real_boundary_keeps_the_next_failed_hand_in_unmarked_and_releases(
+        rig, adapter, endpoints, frames, monkeypatch):
+    ep = endpoints()
+    a = adapter()
+    assert found(a, ep)
+    client = a.shim._client
+    real_call = client.call
+    failed = [False]
+
+    def call(method, params=None, **kw):
+        if method == "turn_ended" and not failed[0]:
+            failed[0] = True
+            raise DaemonOffline("the test dropped the real boundary")
+        return real_call(method, params, **kw)
+
+    monkeypatch.setattr(client, "call", call)
+    ep.start_turn()
+    ep.end_turn("answer")
+    assert wait_until(lambda: a.shim.boundary_owed)
+    reason = "untied: the submit resolved with no turn started in its window"
+    ep.script.append(late(0.2, lose(reason)))
+    send(rig, "fails after the boundary")
+    send(rig, "released by the owed boundary", "--held")
+    assert wait_until(lambda: len(frame_kinds(frames, "turn")) == 1)
+    assert "hand_in_failed" not in frame_kinds(frames, "turn")[0]
+    assert wait_until(lambda: len(ep.texts) == 2)
+    assert "released by the owed boundary" in ep.texts[-1]
+    assert a.shim.boundary_owed is False
+
+
+def test_stop_boundaries_never_report_a_failed_hand_in(
+        rig, adapter, endpoints, frames):
+    ep = endpoints()
+    a = adapter()
+    assert found(a, ep)
+    a.shim.on_turn_boundary()
+    a.shim.on_turn_failed()
+    assert wait_until(lambda: len(frame_kinds(frames, "turn")) == 2)
+    assert all("hand_in_failed" not in frame for frame in frame_kinds(frames, "turn"))
 
 
 def test_a_look_after_a_reload_releases_no_held_mail(rig, adapter, endpoints, frames):

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Claude and Codex adapters mark a `turn_ended` that only settles a refused or lost
+  hand-in with `hand_in_failed: true`. The daemon settles that report without treating
+  it as a turn or releasing waiting mail, so two failed hand-ins cannot keep handing
+  each other back without a real release point.
 - A claim holder's file is removed once: the first close that asks for removal does
   it, a close that comes while it runs waits for it to finish and removes nothing,
   and a later close removes nothing. Two closes of one holder no longer race to

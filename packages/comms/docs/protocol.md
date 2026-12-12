@@ -344,6 +344,7 @@ already handed, oldest first, with `held: true` on the payload:
 | `ready` with `source` `startup`, `clear` or `compact` | no | every row |
 | `ready` with `source` `resume`, or any other value | yes | every row if it passes |
 | `ready` with no `source` | - | nothing |
+| `turn_ended` with `hand_in_failed: true` | no | nothing; the report settles |
 | `turn_ended` with `answered: true` | no at the frame; its settle window reads | every row at once; then the report settles |
 | any other `turn_ended` | yes, and again for a settle window if it does not pass | every row at the first read that passes; then the report settles |
 | `look` | yes | every row if it passes; settles nothing |
@@ -496,7 +497,7 @@ line that isn't JSON-RPC 2.0 gets the JSON-RPC error and the connection closes.
 ->  {"jsonrpc": "2.0", "method": "injected", "params": {"digest": 17, "text": "...", "seq": 7}}
 ->  {"jsonrpc": "2.0", "method": "activity", "params": {"ref": 17, "seq": 8}}
 ->  {"jsonrpc": "2.0", "id": 4, "method": "turn_ended",
-     "params": {"turn_id": "...", "handled": [17], "unhandled": []}}
+     "params": {"handled": [17], "unhandled": []}}
 <-  {"jsonrpc": "2.0", "id": 4, "result": {"cursor": "<id>"}}
 ->  {"jsonrpc": "2.0", "method": "ready", "params": {"source": "clear", "seq": 9}}
 ```
@@ -565,11 +566,13 @@ later.
 
 `turn_ended` is sent at every turn end of the agent's session: `handled` lists the
 digests whose turn ended with an answer, and `unhandled` those whose turn ended any other
-way (interrupted, errored, refused, or a hand-in turns could not tie to a turn); empty
+way (interrupted, errored or refused); empty
 lists are the person's own turn ending. `answered: true`, when the adapter sets it, says
 the turn itself ended with the model's answer (see "Held mail"); a daemon that predates
-it ignores it. A `turn_ended` with no `turn_id` settles a hand-in
-that failed before any turn. When a turn takes a digest, at its start or by a steer, the
+it ignores it. `hand_in_failed: true` says the frame only settles a hand-in that failed
+before any turn. It opens or closes no settle window, records no turn and releases no
+mail. Its unhandled rows wait for the next release point. When a turn takes a digest, at
+its start or by a steer, the
 adapter sends `activity` with that digest's id as `ref`; `explain` reads it for
 `delivered-but-the-turn-never-completed`, and `readable` for an open thread's hour. It is
 not an ack. `ready` is sent at every session start, clear, compaction and resume, with
