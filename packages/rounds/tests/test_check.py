@@ -292,7 +292,7 @@ def test_the_check_s_own_time_limit_applies_without_the_flag(build, declare):
     assert ran(path)[0]["exit_code"] is None
 
 
-POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals and /proc")
+POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals and descriptors")
 
 
 @POSIX
@@ -328,8 +328,17 @@ def test_the_check_lock_is_held_while_the_command_runs_and_not_inherited(
     declare(f"""
         import fcntl, os, sys
         lock = {str(lock)!r}
-        mine = [one for one in os.listdir("/proc/self/fd")
-                if os.path.realpath(f"/proc/self/fd/{{one}}") == lock]
+        def named(one):
+            # Linux names a descriptor by its /proc link, macOS by F_GETPATH.
+            if sys.platform != "darwin":
+                return os.path.realpath(f"/proc/self/fd/{{one}}")
+            try:
+                got = fcntl.fcntl(one, fcntl.F_GETPATH, bytes(1024))
+            except OSError:
+                return None
+            return os.fsdecode(got.split(b"\\0", 1)[0])
+        mine = [one for one in map(int, os.listdir("/dev/fd"))
+                if named(one) == os.path.realpath(lock)]
         fd = os.open(lock, os.O_RDWR)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)

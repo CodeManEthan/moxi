@@ -1,0 +1,494 @@
+"""The Loadout shelf, reading pane and desk acts in a real browser.
+
+Each check starts the real shell and page servers against a seeded, fenced home
+(`page_kit`): what needs you and the folder's lines, the shelf's notes, lens and filters,
+the reading pane and its pop-out, Add with the folder's unlisted files, the confirm sheets
+and Esc's order, a kept line and Dismiss, Copy your edit in the needs row and the lane,
+Move in, every address the page writes and the retired ones, and every control off while a
+job runs.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import page_kit as kit
+from moxi_loadout import copyback
+import pytest
+from playwright.sync_api import expect
+
+pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
+              pytest.mark.skipif(not sys.platform.startswith("linux"),
+                                 reason="loadout's page is checked in a browser on Linux; "
+                                        "Windows and macOS runs are owed")]
+
+
+@pytest.fixture(scope="module")
+def ui_shell_options(tmp_path_factory) -> dict:
+    return kit.shell_options(tmp_path_factory)
+
+
+@pytest.fixture
+def world(ui_shells, ui_shell_options, ui_contexts):
+    shell = ui_shells(**ui_shell_options)
+    loadout_dir = kit.seed(shell, projects=True)
+    page = ui_contexts(shell).pages[0]
+    yield SimpleNamespace(shell=shell, page=page, dir=loadout_dir,
+                          home=Path(shell.env["HOME"]))
+    shell.stop()
+
+
+def shelf_row(panel, name: str):
+    return panel.get_by_role("button", name=re.compile(rf"^{re.escape(name)}(?:agent|hook|permission|MCP|\s)"))
+
+
+def written_under_home(shell) -> None:
+    """Every harness file loadout names, its placements and the global files, lies under
+    the shell's home."""
+    home = Path(shell.env["HOME"]).resolve()
+    paths = [Path(row["target"]) for row in kit.status(shell)["rows"] if row["target"]]
+    shown = json.loads(kit.moxi(shell, "loadout", "global", "show", "--json").stdout)
+    paths += [Path(f["file"]) for f in shown["files"]]
+    assert paths
+    for path in paths:
+        assert path.is_relative_to(home) or path.resolve().is_relative_to(home), path
+
+
+def test_shelf_leads_with_needs_and_groups_every_source(world):
+    panel = kit.open_page(world.page)
+    needs = panel.locator('[data-group="placed"]')
+    expect(needs).to_contain_text("What needs you")
+    expect(needs.locator('[data-line="verdict"]')).to_have_text(re.compile(r"^\d+ placements need you$"))
+    expect(needs.locator('[data-line="others"]')).to_have_text(
+        re.compile(r"^The other \d+ are placed as you chose$"))
+    expect(needs.locator('[data-line="counts"]')).to_have_count(0)
+    expect(needs.locator(".prob")).to_have_count(2)
+    expect(panel.get_by_role("heading", name="Yours")).to_be_visible()
+    expect(panel.get_by_role("heading", name=re.compile("Held by projects"))).to_be_visible()
+    expect(shelf_row(panel, "tidy-notes")).to_contain_text("A skill.")
+    expect(shelf_row(panel, "tidy-notes")).to_contain_text("Not committed yet")
+    expect(panel.get_by_role("button", name=re.compile("Global instructions"))).to_be_visible()
+    # A note only where a harness doesn't get the item, by why.
+    expect(shelf_row(panel, "write-changelog")).to_contain_text("Off for Codex")
+    expect(shelf_row(panel, "review-diff")).to_contain_text("Claude Code and Codex only")
+    expect(shelf_row(panel, "write-changelog")).not_to_contain_text("Not read by")
+
+
+def test_lens_find_and_claude_only_shape_the_shelf(world):
+    panel = kit.open_page(world.page)
+    panel.get_by_label("Show").select_option("codex")
+    expect(panel.locator(".legend")).to_have_text(
+        re.compile(r"Codex gets \d+ of your \d+ skills\. Dimmed items are not given to it\."))
+    expect(shelf_row(panel, "write-changelog")).to_have_class(re.compile("dimmed"))
+    panel.get_by_label("Find").fill("tidy")
+    expect(panel.locator("button[data-shelf-row]")).to_have_count(2)  # Global, then tidy-notes.
+    panel.get_by_label("Find").fill("")
+    panel.get_by_role("button", name=re.compile("Claude only")).click()
+    expect(panel.locator("button[data-shelf-row]")).to_have_count(1)  # Global stays first.
+    expect(panel.locator(".empty-shelf")).to_have_text("No items match.")
+
+
+def test_item_opens_in_the_reading_pane_with_lanes_tabs_and_document(world):
+    panel = kit.open_page(world.page)
+    shelf_row(panel, "code-reviewer").click()
+    frame = panel.locator("moxi-ui-frame")
+    expect(frame).to_have_attribute("open", "")
+    pane = panel.locator('[slot="pane"]')
+    expect(pane.get_by_role("heading", name="code-reviewer")).to_be_visible()
+    expect(pane).to_contain_text("When agents load it")
+    expect(pane.locator(".lane")).to_have_count(3)
+    expect(pane.get_by_role("tab", name="Codex")).to_be_visible()
+    pane.get_by_role("tab", name="Codex").click()
+    expect(world.page).to_have_url(re.compile(r"/m/loadout/item/user/agent/code-reviewer/as/codex$"))
+    # Codex's form is TOML, shown as it is.
+    expect(pane.locator('.reader pre[data-syntax="toml"]')).to_contain_text("# generated by moxi loadout from ")
+    expect(pane.locator(".reader moxi-ui-markdown")).to_have_count(0)
+    pane.get_by_role("tab", name="Claude Code").click()
+    expect(pane.locator(".reader moxi-ui-markdown")).to_be_visible()
+    pane.get_by_role("button", name="Close").click()
+    expect(frame).not_to_have_attribute("open", "")
+
+
+def test_global_and_project_routes_survive_a_reload(world):
+    panel = kit.open_page(world.page, "global/as/codex")
+    pane = panel.locator('[slot="pane"]')
+    expect(pane.get_by_role("heading", name="global", exact=True)).to_be_visible()
+    expect(pane.get_by_role("tab", name="Codex")).to_be_visible()
+    world.page.reload()
+    expect(panel.locator("moxi-ui-frame")).to_have_attribute("open", "")
+
+    panel = kit.open_page(world.page, "project/atlas-api")
+    expect(panel.locator('[data-part="filter"]')).to_contain_text(
+        "what sessions in ~/code/atlas-api load")
+    expect(panel.get_by_role("heading", name=re.compile("Held by projects"))).to_be_visible()
+    expect(panel.locator('[data-group="folder"]')).to_have_count(0)
+
+
+def test_pop_out_route_is_the_reading_pane_without_acts(world):
+    world.page.goto("/w/loadout/item/user/skill/tidy-notes")
+    panel = world.page.locator("#moxi-panel > moxi-loadout-page")
+    pane = panel.locator('[slot="pane"]')
+    expect(pane.get_by_role("heading", name="tidy-notes")).to_be_visible()
+    expect(panel.locator("moxi-ui-frame")).to_have_attribute("windowed", "")
+    expect(pane.get_by_role("button", name="Pop out")).to_have_count(0)
+    expect(pane.locator('[data-action="turn-off"], [data-action="remove"]')).to_have_count(0)
+
+
+def test_add_opens_in_the_pane_and_lists_unlisted_files_first(world):
+    panel = kit.open_page(world.page)
+    panel.get_by_role("button", name="Add…").click()
+    pane = panel.locator('[slot="pane"]')
+    expect(pane.get_by_role("heading", name="Add to loadout")).to_be_visible()
+    chips = pane.locator('[data-part="unlisted"]')
+    expect(pane.get_by_role("heading", name="In your folder, not listed")).to_be_visible()
+    expect(chips.locator("button")).to_have_count(1)
+    expect(chips.locator('[data-unlisted="skill/bump-version"]')).to_contain_text("bump-version")
+    # The name field is one step down, under the files.
+    chips_box = chips.bounding_box()
+    name_box = pane.get_by_label("Name").bounding_box()
+    assert chips_box is not None and name_box is not None
+    assert name_box["y"] > chips_box["y"] + chips_box["height"]
+    expect(pane.get_by_label("Kind")).to_be_visible()
+    # A chip opens Add on that file, with the section picker.
+    chips.locator('[data-unlisted="skill/bump-version"]').click()
+    expect(world.page).to_have_url(re.compile(r"/m/loadout/add/skill/bump-version$"))
+    expect(pane.get_by_role("heading", name="List bump-version")).to_be_visible()
+    expect(pane.get_by_label("Add to")).to_be_visible()
+    expect(pane.get_by_label("For")).to_have_value("")
+
+
+def test_list_it_on_an_unlisted_file_opens_add_prefilled_and_lists_it(world):
+    panel = kit.open_page(world.page)
+    line = panel.locator('[data-group="folder"] [data-unlisted="skill/bump-version"]')
+    expect(line).to_contain_text("in your folder, in no section")
+    line.get_by_role("button", name="List it…").click()
+    pane = panel.locator('[slot="pane"]')
+    expect(pane.get_by_role("heading", name="List bump-version")).to_be_visible()
+    expect(pane.get_by_label("Add to")).to_have_value("")
+    pane.get_by_role("button", name="Add and place").click()
+    expect(panel.locator('[data-group="folder"] [data-unlisted]')).to_have_count(0, timeout=70_000)
+    assert '"bump-version"' in (world.dir / "loadout.toml").read_text(encoding="utf-8")
+
+
+def test_replace_remove_and_global_off_use_the_shared_confirm_sheet(world):
+    panel = kit.open_page(world.page)
+    panel.locator('[data-group="placed"] [data-action="replace"]').click()
+    sheet = world.page.locator("body > moxi-ui-confirm")
+    expect(sheet).to_contain_text("Put loadout's version of code-reviewer back for Codex?")
+    expect(world.page).to_have_url(re.compile(r"/m/loadout/?$"))
+    sheet.get_by_role("button", name="Cancel").click()
+
+    shelf_row(panel, "tidy-notes").click()
+    panel.locator('[slot="pane"]').get_by_role("button", name=re.compile(r"^Remove")).click()
+    expect(world.page.locator("body > moxi-ui-confirm")).to_contain_text("Remove")
+    world.page.locator("body > moxi-ui-confirm").get_by_role("button", name="Cancel").click()
+
+    panel = kit.open_page(world.page, "global")
+    panel.locator('[slot="pane"]').get_by_role("button", name="Turn off", exact=True).click()
+    expect(world.page.locator("body > moxi-ui-confirm")).to_contain_text("Turn off")
+    world.page.locator("body > moxi-ui-confirm").get_by_role("button", name="Cancel").click()
+
+
+@pytest.mark.parametrize(("width", "colour"), [
+    (1280, "light"), (760, "dark"), (390, "light"), (390, "dark"),
+])
+def test_wide_small_desk_and_phone_width_have_no_horizontal_spill(world, width, colour):
+    world.page.set_viewport_size({"width": width, "height": 860})
+    world.page.emulate_media(color_scheme=colour)
+    panel = kit.open_page(world.page)
+    shelf_row(panel, "tidy-notes").click()
+    expect(panel.locator('[slot="pane"]')).to_be_visible()
+    assert world.page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    if width <= 720:
+        expect(panel.locator(".shelf-list")).not_to_be_visible()
+        expect(panel.locator("moxi-ui-frame").get_by_role("button", name="‹ Loadout")).to_be_visible()
+        expect(panel.locator(".sort")).not_to_be_visible()
+    else:
+        expect(panel.locator(".shelf-list")).to_be_visible()
+
+
+def test_turn_off_runs_as_a_page_job_and_refreshes_the_lane(world):
+    panel = kit.open_page(world.page)
+    shelf_row(panel, "tidy-notes").click()
+    pane = panel.locator('[slot="pane"]')
+    lane = pane.locator('[data-part="opened"] .r[data-harness="codex"]')
+    lane.get_by_role("button", name="Turn off").click()
+    toast = world.page.locator("moxi-ui-toasts")
+    expect(toast.get_by_role("button", name="Undo")).to_be_visible()
+    expect(toast.locator(".said")).to_have_text(
+        "moxi loadout disable skill:tidy-notes@codex --user: done")
+    expect(lane.get_by_role("button", name="Turn on")).to_be_visible(timeout=70_000)
+    manifest = (world.dir / "loadout.toml").read_text(encoding="utf-8")
+    assert "skill:tidy-notes@codex" in manifest
+
+
+JOB = "**/m/loadout/api/job?*"
+
+
+def test_the_facts_line_says_when_the_item_changed_and_a_hook_shows_what_it_writes(world):
+    panel = kit.open_page(world.page, "item/user/skill/tidy-notes")
+    pane = panel.locator('[slot="pane"]')
+    expect(pane.locator('[data-line="facts"]')).to_have_text(re.compile(r"^Yours\. Changed .+\. \d+ description"))
+    panel = kit.open_page(world.page, "item/user/hook/guard-rm")
+    pane = panel.locator('[slot="pane"]')
+    what = pane.locator('[data-part="what"]')
+    expect(what).to_contain_text("PreToolUse")
+    expect(what).to_contain_text("python3 ~/my-loadout/hooks/guard_rm.py")
+    # Its source is an entry in loadout.toml, not the file: no document, no manifest commits.
+    expect(pane.locator("moxi-ui-markdown")).to_have_count(0)
+    expect(pane.locator(".changes")).to_have_count(0)
+    expect(pane).not_to_contain_text("[user]")
+    expect(shelf_row(panel, "guard-rm")).not_to_contain_text("Not committed yet")
+
+
+def test_the_pop_out_shows_an_agents_and_the_globals_forms_side_by_side(world):
+    world.page.goto("/w/loadout/item/user/agent/code-reviewer")
+    panel = world.page.locator("#moxi-panel > moxi-loadout-page")
+    side = panel.locator('[slot="pane"] [data-part="side-by-side"]')
+    expect(side.locator("[data-form]")).to_have_count(3)
+    expect(side.locator('[data-form="codex"]')).to_contain_text("Codex")
+    expect(panel.locator('[slot="pane"] moxi-ui-tabs')).to_have_count(0)
+    boxes = [side.locator(f'[data-form="{harness}"]').bounding_box() for harness in ("claude", "codex")]
+    assert boxes[0] is not None and boxes[1] is not None
+    assert boxes[1]["x"] > boxes[0]["x"] and abs(boxes[1]["y"] - boxes[0]["y"]) < 2
+    # Codex's TOML form is shown as it is, its header comment no heading; the others render.
+    codex = side.locator('[data-form="codex"]')
+    expect(codex.locator('pre[data-syntax="toml"]')).to_contain_text("# generated by moxi loadout from ")
+    expect(codex.locator("moxi-ui-markdown")).to_have_count(0)
+    expect(side.locator('[data-form="claude"] moxi-ui-markdown')).to_be_visible()
+    expect(side.locator("h1")).to_have_count(0)
+
+    world.page.goto("/w/loadout/global")
+    side = panel.locator('[slot="pane"] [data-part="side-by-side"]')
+    expect(side.locator("[data-form]")).to_have_count(3)
+    # A skill keeps Read it as in the window.
+    world.page.goto("/w/loadout/item/user/skill/tidy-notes")
+    expect(panel.locator('[slot="pane"] moxi-ui-tabs')).to_be_visible()
+    expect(panel.locator('[slot="pane"] [data-part="side-by-side"]')).to_have_count(0)
+
+
+def test_settings_on_the_yours_heading_opens_settings(world):
+    panel = kit.open_page(world.page, "item/user/skill/tidy-notes")
+    link = panel.locator('[data-shelf-section="yours"] [data-action="settings"]')
+    expect(link).to_have_attribute("href", "/m/ui/settings/loadout")
+    link.click()
+    expect(world.page).to_have_url(re.compile(r"/m/ui/settings/loadout$"))
+
+
+def test_a_kept_line_stays_until_dismissed_and_never_takes_the_copy(world):
+    panel = kit.open_page(world.page)
+    panel.locator('[data-group="placed"] [data-action="replace"]').click()
+    sheet = world.page.locator("body > moxi-ui-confirm")
+    sheet.get_by_role("button", name="Replace").click()
+    kept = panel.locator('[data-part="kept"] .kept-line')
+    expect(kept).to_have_count(1, timeout=70_000)
+    expect(kept.locator('[data-line="kept"]')).to_have_text(re.compile(
+        r"^Your edit to ~/.+/codex/code-reviewer\.toml is kept at ~/.+/displaced/.+/code-reviewer\.toml\s*$"))
+    back = kept.locator('[data-line="back"]').inner_text()
+    assert "displaced" in back
+    expect(kept.get_by_role("button", name="Copy")).to_be_visible()
+    # The line under the act no longer lists what was kept.
+    expect(panel.locator('[data-part="job"] [data-line="kept"]')).to_have_count(0)
+    # The item's lane for that harness shows the same line.
+    panel = kit.open_page(world.page, "item/user/agent/code-reviewer")
+    lane = panel.locator('[slot="pane"] .lane[data-lane="codex"]')
+    expect(lane.locator(".kept-line")).to_have_count(1)
+    expect(panel.locator('[slot="pane"] .lane[data-lane="claude"] .kept-line')).to_have_count(0)
+    copy = Path(lane.locator(".kept-line").get_attribute("data-kept"))
+    assert copy.exists() and str(copy) in back
+    # Another act leaves it; a reload leaves it; Dismiss takes the line and leaves the copy.
+    world.page.reload()
+    kept = panel.locator('.shelf-list [data-part="kept"] .kept-line')
+    expect(kept).to_have_count(1)
+    kept.get_by_role("button", name="Dismiss").click()
+    expect(kept).to_have_count(0)
+    world.page.reload()
+    expect(panel.locator(".shelf-list")).to_be_visible()
+    expect(panel.locator('[data-part="kept"]')).to_have_count(0)
+    assert copy.exists()
+
+
+def test_move_in_lists_a_stray_for_every_harness(world):
+    stray = world.home / ".claude" / "skills" / "loose-end"
+    stray.mkdir(parents=True)
+    (stray / "SKILL.md").write_text("---\nname: loose-end\ndescription: Loose.\n---\nBody.\n",
+                                    encoding="utf-8")
+    panel = kit.open_page(world.page)
+    section = panel.locator('[data-shelf-section="strays"]')
+    expect(section).to_contain_text("Loaded, but not in your loadout")
+    shelf_row(section, "loose-end").click()
+    expect(world.page).to_have_url(re.compile(r"/m/loadout/stray/claude/loose-end$"))
+    pane = panel.locator('[slot="pane"]')
+    pane.get_by_role("button", name="Move into your loadout…").click()
+    sheet = world.page.locator("body > moxi-ui-confirm")
+    expect(sheet).to_contain_text("It will be listed for every harness.")
+    sheet.get_by_role("button", name="Move in").click()
+    expect(panel.locator('[data-shelf-section="strays"]')).to_have_count(0, timeout=70_000)
+    expect(shelf_row(panel.locator('[data-shelf-section="yours"]'), "loose-end")).to_be_visible()
+    manifest = (world.dir / "loadout.toml").read_text(encoding="utf-8")
+    assert '"loose-end"' in manifest
+    assert "loose-end@" not in manifest
+
+
+def test_esc_closes_the_dialog_first_then_the_pane(world):
+    panel = kit.open_page(world.page)
+    shelf_row(panel, "tidy-notes").click()
+    frame = panel.locator("moxi-ui-frame")
+    expect(frame).to_have_attribute("open", "")
+    panel.locator('[slot="pane"]').get_by_role("button", name=re.compile(r"^Remove")).click()
+    sheet = world.page.locator("body > moxi-ui-confirm")
+    expect(sheet.get_by_role("button", name="Cancel")).to_be_visible()
+    world.page.keyboard.press("Escape")
+    expect(sheet).to_have_count(0)
+    expect(frame).to_have_attribute("open", "")
+    world.page.keyboard.press("Escape")
+    expect(frame).not_to_have_attribute("open", "")
+
+
+def test_every_address_the_page_writes_loads_again_and_the_retired_ones_still_open(world):
+    page = world.page
+
+    def written() -> str:
+        return page.evaluate("location.pathname")
+
+    for route, shown in (("item/user/agent/code-reviewer/as/codex", '[slot="pane"] h2'),
+                         ("show/codex/only/claude", ".legend"),
+                         ("global", '[slot="pane"] h2'),
+                         ("add", '[slot="pane"] [data-part="unlisted"]'),
+                         ("add/skill/bump-version", '[slot="pane"] [data-line="add-to"]'),
+                         ("project/atlas-api", '[data-part="filter"]')):
+        panel = kit.open_page(page, route)
+        expect(panel.locator(shown).first).to_be_visible()
+        assert written() == f"/m/loadout/{route}"
+        page.reload()
+        expect(panel.locator(shown).first).to_be_visible()
+        assert written() == f"/m/loadout/{route}"
+    # `replace/<section>/<id>` opens the item that id names, and no dialog.
+    panel = kit.open_page(page, "replace/user/agent:code-reviewer@codex")
+    expect(panel.locator('[slot="pane"]').get_by_role("heading", name="code-reviewer")).to_be_visible()
+    expect(page.locator("body > moxi-ui-confirm")).to_have_count(0)
+    expect(page).to_have_url(re.compile(r"/m/loadout/item/user/agent/code-reviewer$"))
+    # `kind/<section>/<kind>` opens the shelf at that section's heading, with nothing open.
+    page.set_viewport_size({"width": 1280, "height": 400})
+    panel = kit.open_page(page, "kind/atlas-api/skill")
+    heading = panel.locator('[data-shelf-section="project:atlas-api"] h2')
+    expect(heading).to_be_in_viewport()
+    expect(panel.locator("moxi-ui-frame")).not_to_have_attribute("open", "")
+    expect(page).to_have_url(re.compile(r"/m/loadout/?$"))
+
+
+def test_every_control_is_off_while_a_job_runs_and_after_a_reload(world):
+    page = world.page
+    held = {"job": "held", "argv": ["install"], "state": "running", "exit": None,
+            "outcome": None, "lines": []}
+    page.route(JOB, lambda route: route.fulfill(json=held))
+    panel = kit.open_page(page, "item/user/skill/tidy-notes")
+    panel.locator('[data-group="placed"] [data-action="install"]').first.click()
+    expect(panel.locator('[data-part="job"] [data-line="job"]').first).to_contain_text(": running")
+    controls = panel.locator('[data-action="install"], [data-action="turn-off"], [data-action="turn-on"], '
+                             '[data-action="remove"]')
+    assert controls.count() >= 3
+    for at in range(controls.count()):
+        expect(controls.nth(at)).to_be_disabled()
+    page.reload()
+    panel = kit.open_page(page, "item/user/skill/tidy-notes")
+    expect(panel.locator('[data-part="job"] [data-line="job"]').first).to_contain_text(": running")
+    for at in range(controls.count()):
+        expect(controls.nth(at)).to_be_disabled()
+    page.unroute(JOB)
+    expect(panel.locator('[data-part="job"] [data-line="job"]').first).not_to_contain_text(
+        ": running", timeout=60_000)
+    for at in range(controls.count()):
+        expect(controls.nth(at)).to_be_enabled()
+
+
+def needs_problem(panel, sentence: str):
+    return panel.locator('[data-group="placed"] .prob').filter(has_text=sentence)
+
+
+def test_copy_your_edit_copies_an_edited_copy_back_and_keeps_what_it_wrote_over(world):
+    # Skills are copied on this machine; Codex's copy of review-diff is edited there.
+    kit.moxi(world.shell, "config", "set", "moxi", "skills.form", "copy")
+    kit.moxi(world.shell, "loadout", "install", check=False)
+    target = kit.target_of(world.shell, "skill", "review-diff", "codex")
+    assert target.is_dir() and not target.is_symlink()
+    source = world.dir / "skills" / "review-diff" / "SKILL.md"
+    was = source.read_bytes()
+    with (target / "SKILL.md").open("a", encoding="utf-8") as fh:
+        fh.write("Read the whole diff first.\n")
+    edited = (target / "SKILL.md").read_bytes()
+    panel = kit.open_page(world.page)
+    changed = needs_problem(panel, "The skill review-diff was changed by hand")
+    expect(changed.locator('[data-line="where"]')).to_have_text(
+        "Your items · Codex · skills are copied on this machine, and Codex's copy was edited")
+    expect(changed.locator('[data-line="fix"]')).to_have_text(
+        "Copy your edit into the folder to keep it, or put the folder's version back")
+    expect(changed.locator('[data-action="replace"]')).to_be_visible()
+    # The act is on that problem alone, beside its Replace.
+    expect(panel.locator('[data-group="placed"] [data-action="copy-back"]')).to_have_count(1)
+    act = changed.locator('[data-action="copy-back"]')
+    expect(act).to_have_text("Copy your edit into the folder")
+    act.click()
+    expect(world.page.locator("moxi-ui-toasts .said")).to_have_text(
+        "moxi loadout copy-back skill:review-diff@codex --user: done", timeout=70_000)
+    assert source.read_bytes() == edited
+    [copy] = [p for p in kit.displaced(world.home, "SKILL.md") if p.parent.name == copyback.KEPT_UNDER]
+    assert copy.read_bytes() == was
+    kept = panel.locator('[data-part="kept"] .kept-line')
+    expect(kept.locator('[data-line="kept"]')).to_have_text(
+        "~/my-loadout/skills/review-diff/SKILL.md as it was is kept at "
+        f"~/{copy.relative_to(world.home).as_posix()}", timeout=70_000)
+    expect(kept.locator('[data-line="back"]')).to_contain_text("cp ")
+    # The row is no longer changed: out of date, and Install places it again.
+    expect(needs_problem(panel, "The skill review-diff is out of date")).to_be_visible()
+    expect(panel.locator('[data-action="copy-back"]')).to_have_count(0)
+    assert (target / "SKILL.md").read_bytes() == edited
+    written_under_home(world.shell)
+
+
+def save_over_the_link(world) -> None:
+    target = kit.target_of(world.shell, "agent", "code-reviewer", "claude")
+    text = target.read_text(encoding="utf-8")
+    target.unlink()
+    target.write_text(text + "Answer briefly.\n", encoding="utf-8")
+
+
+def test_copy_your_edit_is_on_an_edited_copys_problem_and_no_other(world):
+    panel = kit.open_page(world.page)
+    expect(needs_problem(panel, "The agent code-reviewer was changed by hand")).to_be_visible()
+    expect(panel.locator('[data-action="copy-back"]')).to_have_count(0)
+    # A file saved over loadout's link offers it, on its problem alone.
+    save_over_the_link(world)
+    panel = kit.open_page(world.page)
+    saved = needs_problem(panel, "The agent code-reviewer was changed by hand").filter(
+        has_text="a file now stands where loadout's link was")
+    expect(saved.locator('[data-action="copy-back"]')).to_have_count(1)
+    expect(panel.locator('[data-group="placed"] [data-action="copy-back"]')).to_have_count(1)
+
+
+def test_copy_your_edit_sits_in_the_edited_lane_beside_replace_and_runs_there(world):
+    save_over_the_link(world)
+    panel = kit.open_page(world.page, "item/user/agent/code-reviewer")
+    opened = panel.locator('[slot="pane"] [data-part="opened"]')
+    lane = opened.locator('.r[data-harness="claude"]')
+    expect(lane.locator('[data-action="copy-back"]')).to_have_text("Copy your edit into the folder")
+    expect(lane.locator('[data-action="replace"]')).to_be_visible()
+    expect(opened.locator('[data-action="copy-back"]')).to_have_count(1)
+    lane.locator('[data-action="copy-back"]').click()
+    expect(world.page.locator("moxi-ui-toasts .said")).to_have_text(
+        "moxi loadout copy-back agent:code-reviewer@claude --user: done", timeout=70_000)
+    assert (world.dir / "agents" / "code-reviewer.md").read_text(encoding="utf-8").endswith(
+        "Answer briefly.\n")
+
+
+def test_the_pop_out_offers_no_copy_your_edit(world):
+    save_over_the_link(world)
+    world.page.goto("/w/loadout/item/user/agent/code-reviewer")
+    windowed = world.page.locator("#moxi-panel > moxi-loadout-page")
+    expect(windowed.locator('[slot="pane"]').get_by_role("heading", name="code-reviewer", exact=True)).to_be_visible()
+    expect(windowed.locator('[slot="pane"] [data-action="copy-back"]')).to_have_count(0)

@@ -9,7 +9,6 @@ every setting before it writes anything:
 
 - the brief: given and not empty (`no-brief`);
 - the harnesses: an ordered list of names the catalog has, none twice, or `any` alone;
-  never one only a person may start (`person-only`);
 - each typed row (`model`, `effort`, `add_dir`, `max_budget_usd`, `run_limit_s`,
   `run_limit_calls`) by the catalog's own check of that row, on every harness the job may
   run on: each of its list, or for `any` each harness with an entry in rotation that
@@ -472,8 +471,7 @@ def _brief(path: str | None, here: str, base: queue_store.Job | None) -> str:
 def harness_list(value: str | Sequence[str] | None) -> list[str] | None:
     """The harnesses a job may run on, in its order, from `--harness`'s text (`a,b`, or
     `any`) or a stored list; None for `any`. Refuses a name the catalog lacks, a name
-    twice and `any` beside a name (`bad-value`), and a harness only a person may start
-    (`person-only`)."""
+    twice and `any` beside a name (`bad-value`)."""
     if value is None:
         return None
     names = ([n.strip() for n in value.split(",")] if isinstance(value, str)
@@ -494,9 +492,6 @@ def harness_list(value: str | Sequence[str] | None) -> list[str] | None:
             raise QueueRefused("bad-value", f"the harness {name} is named twice",
                                "name each harness once, in the order you prefer them",
                                row="harness", exit_code=codes.USAGE)
-    for name in names:
-        if rotation.person_only(name):
-            raise rotation.PersonOnly(name)
     return names
 
 

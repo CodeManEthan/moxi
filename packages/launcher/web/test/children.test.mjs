@@ -52,9 +52,9 @@ const CHILD = {
 const CATALOG = parseCatalog({
   state: "up", detail: null, harness_names: {},
   harnesses: [
-    { name: "claude", person_only: false, fields: [], child: CHILD },
-    { name: "antigravity", person_only: true, fields: [], child: CHILD },
-    { name: "plain", person_only: false, fields: [] },
+    { name: "claude", fields: [], child: CHILD },
+    { name: "antigravity", fields: [], child: CHILD },
+    { name: "plain", fields: [] },
   ],
 });
 const child = CATALOG.harnesses[0].child;
@@ -121,10 +121,10 @@ test("a child's problem keeps the child it names; another problem has none", () 
   assert.equal("child" in read.problems[1], false);
 });
 
-test("a harness only the person may start offers no child form, by its catalog's mark", () => {
+test("a harness offers the child form its catalog sends", () => {
   assert.equal(childOffered(CATALOG, "claude"), true);
-  assert.equal(childOffered(CATALOG, "antigravity"), false);
-  assert.equal(childFieldsFor(CATALOG, "antigravity"), null);
+  assert.equal(childOffered(CATALOG, "antigravity"), true);
+  assert.deepEqual(childFieldsFor(CATALOG, "antigravity"), child);
   assert.equal(childOffered(CATALOG, "plain"), false);
   assert.equal(childOffered(CATALOG, "nobody"), false);
 });
@@ -222,7 +222,7 @@ test("the user's own table sends its edits, its clears and its rows as read", ()
 test("removing a child types its table by the catalog's child keys, with no harness's child form", () => {
   const catalog = parseCatalog({
     state: "up", detail: null, harness_names: {},
-    harnesses: [{ name: "codex", person_only: false, fields: [], child: null }],
+    harnesses: [{ name: "codex", fields: [], child: null }],
     child_keys: { definition_fields: DEFINITION, report_fields: REPORT },
   });
   assert.equal(childFieldsFor(catalog, "codex"), null);
@@ -317,7 +317,7 @@ test("an inherited row overridden here shows both, each marked", () => {
 });
 
 test("the sheet's harness is the one set here, else the preset's own, not a refused form's stand-in", () => {
-  // A form for a harness only the person may start is refused and read for another one.
+  // The held harness remains distinct from the form's stand-in harness.
   const sheet = { ...seatSheet(), held: { ...PRESETS.presets[0], harness: "antigravity" }, form: { harness: "claude", rows: [] } };
   assert.equal(sheetHarness(sheet), "antigravity");
   assert.equal(sheetHarness({ ...sheet, edited: { harness: "codex" } }), "codex");

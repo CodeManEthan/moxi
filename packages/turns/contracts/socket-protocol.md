@@ -446,7 +446,7 @@ bound, `command`, `usage.codex_limits` (one app-server request, unless `cached`)
 ### `session`
 
 Result: `{harness, pid, endpoint_pid, session_id, earlier, cwd, nonce, started,
-endpoint_version, mod_version, trouble?}`.
+endpoint_version, mod_version, trouble?, after_tool_dropped?}`.
 
 - `harness` is `claude`, `codex` or `opencode`.
 - `pid` is the harness process, the root of the session's process tree.
@@ -464,6 +464,9 @@ endpoint_version, mod_version, trouble?}`.
   harness-side code where there is one, else null.
 - `trouble` is absent when the endpoint is healthy, and otherwise gives the host's current
   load warning or failure.
+- `after_tool_dropped` is absent until an after-tool row that names a tool got a call of
+  it without the call's input and result, because they would not fit a message; then it
+  maps each such row's id to how many calls came so.
 
 `moxi_turns` calls `session` right after `rpc.hello` on every connection it opens.
 

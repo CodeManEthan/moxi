@@ -74,6 +74,11 @@ second ruling of it replaces the first and names it, and one taken back leaves t
 decision open. A ruling of a decision the lead settled replaces the settlement and
 names its line (`settlement`).
 
+**Switches.** `N3=on` or `N3=off` is the operator's answer for a switch (`switches`):
+`on` pre-approves it, `off` keeps it off. It is of substance, applies to no stage, and
+takes a sentence or none. A second ruling of it replaces the first and names it, and
+one taken back leaves the switch with no answer.
+
 **The operator's words.** `said` holds what the operator said, and the ask it answered,
 as whoever heard the operator wrote them down, copied unchanged: rounds never writes it
 itself. Any ruling takes it, up to `SAID_MAX_CHARS` characters, and it is stored in the
@@ -95,7 +100,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 
 from . import (answering, builds, corrections, decisions, ending, folders, open_builds,
-               pointers, questions, skips, stages, stepping, write)
+               pointers, questions, skips, stages, stepping, switches, write)
 from . import options as choices
 from . import settings as own
 from . import state as states
@@ -826,6 +831,42 @@ def _decide(item: str, asked: Asked) -> Form | None:
                 gates=(is_on_record,), found=replaced)
 
 
+# -- a switch ---------------------------------------------------------------------------
+
+def _switch(item: str, asked: Asked) -> Form | None:
+    """The operator's answer for a switch: `on` or `off`, of substance, applying to no
+    stage, since a switch holds none up. Its sentence is optional."""
+    matched = switches.ITEM.fullmatch(item)
+    if matched is None:
+        return None
+    switch_id, chose = matched.groups()
+    if chose not in switches.ANSWERS:
+        raise BadArgument(f"{chose!r} is not what is ruled of a switch",
+                          f"rule {switch_id}={switches.ON} or {switch_id}={switches.OFF}")
+    _of_the_round(asked, "a ruling of a switch")
+    if asked.scoped:
+        raise BadArgument("--scope is for a standing ruling; a ruling of a switch is "
+                          "the round's and applies to no stage", "leave --scope out")
+
+    def is_on_record(view):
+        held = switches.find(view.state, switch_id)
+        if held is None:
+            return Unmet(f"{asked.name} has no switch {switch_id}",
+                         f"moxi rounds show {asked.name}")
+        ruling = held.answered_by
+        if ruling is None or not corrections.ID.fullmatch(ruling) \
+                or ruling == asked.supersedes:
+            return None
+        return Unmet(f"{switch_id} is already answered, {held.answer}, by {ruling}; a "
+                     "second ruling replaces the first and names it",
+                     f"moxi rounds rule {asked.name} {item} --record PTR --supersedes "
+                     f"{ruling}")
+
+    return Form(kind=SUBSTANCE, rules=item,
+                fields={**_sentence(asked), "chose": chose, "stages": switches.BLOCKS},
+                gates=(is_on_record,))
+
+
 # -- skips, and the flow -----------------------------------------------------------------
 
 def _of_the_round(asked: Asked, what: str) -> None:
@@ -1003,7 +1044,7 @@ def _unafter(item: str, asked: Asked) -> Form | None:
 #: None when the item is not its own. The first that knows the item builds the form.
 _ITEM_FORMS: tuple[Callable[[str, Asked], Form | None], ...] = (
     _answer, _park, _narrow, _withdraw, _revoke, _skip, _skip_action, _skip_precheck,
-    _flow, _credit, _unstage, _unafter, _decide)
+    _flow, _credit, _unstage, _unafter, _switch, _decide)
 
 
 def _form(item: str | None, asked: Asked) -> Form:

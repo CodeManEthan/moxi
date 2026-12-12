@@ -39,11 +39,11 @@ from collections.abc import Iterable
 from moxi import archives as _core
 from moxi.archives import KEEP_S, NO_ANSWER, ArchiveAnswer, forget
 
-from .shape import ANTIGRAVITY, CLAUDE, CODEX, GROK, MUSE, OPENCODE
+from .shape import ANTIGRAVITY, CLAUDE, CODEX, GROK, MUSE, OPENCODE, PI
 
 #: Each harness's archive key in sessions' config. OpenCode has none.
 ARCHIVE_KEYS = {CLAUDE: "claude.archives", CODEX: "codex.archives", OPENCODE: None,
-                MUSE: None, GROK: None, ANTIGRAVITY: None}
+                MUSE: None, GROK: None, ANTIGRAVITY: None, PI: None}
 #: The key holding how long a call waits for its folders' answers, in seconds.
 WAIT_KEY = "archives.answer_wait_s"
 
