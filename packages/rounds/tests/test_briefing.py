@@ -47,7 +47,7 @@ def slices_file(tmp_path, *lines, name="slices.txt"):
 def report(round_dir, *findings, stage="B1", name="check-b1.md"):
     """A build report of `stage` in the round folder with the findings
     `(id, severity, state)`."""
-    lines = ["# A check", "", "```toml rounds", 'kind = "build"', 'verdict = "fold-first"',
+    lines = ["# A check", "", "```toml rounds", 'kind = "build"', 'switches = "none"', 'verdict = "fold-first"',
              'pass = "full"', 'by = "critic"', 'model = "opus"', f'stage = "{stage}"',
              f'head = "{HEAD}"']
     for id_, severity, state in findings:

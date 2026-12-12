@@ -35,6 +35,25 @@ fork asked with `keep` has its end kept in turns' state folder until the caller 
 turns removes none by age. Each kept delivery needs a `ref` of its own: turns refuses a
 `keep` under a `ref` whose kept end is not acked yet.
 
+On Claude Code, the endpoint keeps a record of the session commands it takes:
+`commands/<session id>.jsonl` under turns' state folder, one file per session (the
+session the command was taken in). It writes one JSON line when it takes a command
+(`clear`, `exit`, `compact`) and one when the command settles, with the result:
+
+    {"at": 1765250000.123, "line": "taken", "request": "<request id>",
+     "command": "clear", "stop_shells": false, "session": "<session id>"}
+    {"at": 1765250001.456, "line": "settled", "request": "<request id>",
+     "command": "clear", "stop_shells": false, "session": "<session id>",
+     "result": {"kind": "ran", "new_session_id": "<new id>", "shells": null}}
+
+`at` is epoch seconds and `result` the result's wire form (`ran`, `passed`, `failed` or
+`refused`, with its `reason`). A command with a `taken` line and no `settled` line was
+received and never settled. A command that settled before the endpoint handed it to
+Claude Code (it expired in turns' queue, or the endpoint ended first) has a `settled`
+line alone, marked `"taken": false`, in the file of the session current then. Each file keeps its newest 500 lines, and each write first
+removes the files not written for 14 days. A record that can't be written costs a log
+line, never the command. turns reads nothing from it.
+
 For a Codex session, `Session.shells()` reads the live endpoint's running terminal tails.
 Each entry is a process id, its newest output (at most 4096 bytes, beginning at a line),
 whether older output was cut, and the time of its newest output. The host keeps at most
