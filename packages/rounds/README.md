@@ -665,7 +665,9 @@ what each waits for, the questions that hold the stage among them.
 
 `brief` writes the briefs a worker of a stage's open build is handed, so every worker
 of every build reads the same process, whether a queue job or a lead's subagent starts
-it. A worker gets one slice, in a session of its own, and commits it once.
+it. A build or merge worker gets one slice, in a session of its own, and commits it
+once. A fix worker gets every open finding in order, and a split into groups is the
+lead's choice.
 
 ```text
 $ moxi rounds brief alpha/search B1 --role build --slices slices.txt --base-read extract-b1.md
@@ -676,10 +678,11 @@ base: /home/you/notes/rounds/search/base-b1-1.md
 
 - `--role build` writes one brief per line of `--slices FILE`, the slices in the order
   they run, after the stage's base brief.
-- `--role fix --report FILE` writes one brief per slice of the report's open findings:
-  `--slices FILE` groups them, each line starting with the ids of the findings in it
-  (`<id> <id>: what they share`), every open finding in one line; without it each
-  open finding is a slice of its own.
+- `--role fix --report FILE` writes one brief, `brief-<b>-fix-<n>.md`, holding every
+  open finding of the report in the report's order. `--slices FILE` is a split the
+  lead asks for: one brief per line, each line starting with the ids of the findings
+  in it (`<id> <id>: what they share`), every open finding in one line. The number
+  `<n>` is shared by that one brief and the split briefs.
 - `--role merge` and `--role check` write one brief, in the round folder as
   `brief-<b>-<role>-<n>.md` or the file `--out` names there. A check's `--report` is the
   earlier report a re-check restates.
@@ -689,8 +692,11 @@ Each worker's brief holds, in order: the data block `stage = "B<n>"` (a check's 
 <lead>; round folder <path>.`; the commission block, then each ruling recorded since
 that reaches the stage; the role's paragraph; the numbered slice list with its own
 slice marked, and past the first slice the base commit the slices before it are
-committed on; for a check, in place of the list, what `next` prints for the stage's
-verification step; the stop line, for every role but check; the foreground line, with
+committed on; for a fix with no `--slices`, a Findings list of every open finding in
+order, with no slice marked, and a stop line that hands off between findings once the
+session says the context passed its mark; for a check, in place of the list, what
+`next` prints for the stage's verification step; the stop line, for every role but
+check; the foreground line, with
 the ask to commit before the report for every role but check; the repo's `role_brief`
 lines for the role; and the `--note`. The stop line names no figure: a run's mark lives
 in its own settings, and its session says when it is passed. The foreground line tells
@@ -3710,6 +3716,31 @@ until a lead records it. Listing `answer` in the connector's `tools.withheld` tu
 off; `open_questions`' description names that condition, so its sentence on `answer`
 holds either way.
 
+
+`list_rounds` lists the rounds of every project, or of `project`: the open ones by name,
+or with `status` `closed` the ended ones, newest first; rounds whose log can't be read come
+last. `match` keeps the rounds each of whose words matches a word of the name
+`<project>/<slug>`: two words match when one begins with the other and the shorter has at
+least 3 letters, case ignored. Each row is one line: its step, its design's standing, its
+lead and its open and parked question counts. It reads no git: a round whose step git
+decides names only the stage whose build is open, `B3 under way, step not read`; a step
+the project's settings decide (`ratify`, `retro`) is read with them. `skip` and `limit`
+(1 to 40, 15 by default) page through the rows, and `next_skip` names the next page.
+
+`show_round` shows one round, named `<project>/<slug>` or by its slug alone (spaces read
+as `-`, case ignored). With no `part` it gives a summary: its step and what the step waits
+for, its first 6 stages with each open build's state as git reads it, its counts, its 3
+newest rulings and up to 5 open questions, and how many rows each part holds. With `part`
+`stages`, `rulings`, `questions`, `waits` or `decisions` it pages through that record in
+full (`limit` 1 to 20, 8 by default). A question row carries the same `from`, lean,
+options and references as `open_questions` gives the question.
+
+Both answers open with a source line and then one sentence a voice answer can say alone,
+stay under 6,000 characters, and drop rows from a page's end into `more` rather than cut
+one. Neither sends a round's folder, a build's worktree or scratch folder, a report file,
+a commit id, a login or a command, nor its history, verdicts or check runs; every other
+string goes through the same redaction as `open_questions`, and when that can't run both
+refuse and show nothing. `tools.withheld` turns either off.
 ## Doctor
 
 `moxi doctor rounds` checks, besides the module, its settings and the index file:

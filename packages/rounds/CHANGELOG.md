@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The connector provider serves two read-only tools beside `open_questions`:
+  `list_rounds`, the rounds of every project or of one, open or closed, a page at a time,
+  found by the starts of words in their names, reading no git; and `show_round`, one
+  round's summary or one of its parts (`stages`, `rulings`, `questions`, `waits`,
+  `decisions`) a page at a time. Each answer opens with a source line and a one-sentence
+  summary, stays under 6,000 characters, and sends no path, commit id, login or command.
+  `listing.rounds` and `checking.seen_of` take `read_git=False`, which starts no process.
 - A build report carries a fourth list, its switches: `switches = "listed"` with
   `[[switch]]` rows, or `"none"`; blank is refused. `moxi rounds verdict` refuses a build
   report that leaves a switch of its stage unrestated, misnames a switch, gives the lead a
@@ -10,6 +17,10 @@
   switches too, and still reads a build report written before the field. The commission
   block and `next` at the design step name `moxi rounds switch`, and `next` gives a
   `switch N<n>` group for each due step the lead owes.
+- `moxi rounds brief --role fix` with no `--slices` writes one brief holding every open
+  finding of the report, in order, and a stop line that hands off between findings once
+  the session says the context passed its mark. `--slices` still writes one brief per
+  group.
 - A queue project's optional `ci.move` table can move named jobs that have waited on a
   full runner label to an online, idle runner with another label. The lander cancels
   the run, waits for it to end, runs the route command, reruns its cancelled jobs once,

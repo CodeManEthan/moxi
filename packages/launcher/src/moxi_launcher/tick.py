@@ -131,7 +131,12 @@ rate-limit error, `waiting` for another launch under the same job id and a fresh
 through five retries after the first attempt; non-zero
 while usage reads a window of its harness at its limit, `continuing` as a cut-off; other
 non-zero, `failed` `exit <n>` (or `signal <n>`). A base job never continues: an
-outcome that would continue it fails it `base-not-done`. A continuation starts fresh
+outcome that would continue it fails it `base-not-done`. A fix job, one whose brief
+carries rounds' fixed line with role fix, spends `queue.context_handoffs` only when
+that run's commit list is known and empty or cannot be read, including a run outside
+git. A run with one or more known commits records `spent` false on `context_handoff`
+and spends nothing. Every other job spends on each such end. A record with no `spent`
+key counts as spent. A continuation starts fresh
 with the brief and the last run's hand-off when it wrote one (forking its fork base
 again where one serves it), never resuming the run it follows. A run is ended only by its one
 `ended` event, written by a live process that saw it end; one gone with no such event and
@@ -2174,10 +2179,9 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         outcome = "left"
         state, reason = "continuing", "left"
         if fired:
-            run["wrap_asked"] = True
-            run["context_handoff"] = fired.as_json()
-            looped, tell = _spend_context_handoff(
-                runs, f"handed off after its context {fired.words()}")
+            looped, tell = _settle_context_handoff(
+                job, runs, fired, commits,
+                f"handed off after its context {fired.words()}")
             if looped:
                 state, reason, outcome = ("failed", "context-handoff-loop",
                                           "context-handoff-loop")
@@ -2197,10 +2201,9 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         # The 1.5x queue stop ended the run before it wrote a hand-off: it continues.
         outcome = "context-stop"
         state, reason = "continuing", "context-stop"
-        run["wrap_asked"] = True
-        run["context_handoff"] = fired.as_json()
-        looped, tell = _spend_context_handoff(
-            runs, "was stopped at its 1.5x context mark with no hand-off; it continues")
+        looped, tell = _settle_context_handoff(
+            job, runs, fired, commits,
+            "was stopped at its 1.5x context mark with no hand-off; it continues")
         if looped:
             state, reason, outcome = ("failed", "context-handoff-loop",
                                       "context-handoff-loop")
@@ -2367,7 +2370,11 @@ def wall_clock_cutoffs() -> int:
 
 
 def context_handoffs() -> int:
-    """`queue.context_handoffs`: verified context hand-offs that end one job."""
+    """`queue.context_handoffs`: verified context hand-offs that end one job.
+
+    A fix job spends one only for a run with no known commit. The count stays a total
+    across the job.
+    """
     return _clamp(_get(_settings(), "queue.context_handoffs", CONTEXT_HANDOFFS_DEFAULT),
                   CONTEXT_HANDOFFS, CONTEXT_HANDOFFS_DEFAULT)
 
@@ -2420,6 +2427,52 @@ def marks_fired(row: store.LaunchRow | None, end: Mapping[str, Any]) -> MarksFir
     inside = [float(at) if isinstance(at, (int, float)) and not isinstance(at, bool)
               and started_at <= float(at) <= ended_at else None for at in times_at]
     return MarksFired(inside[0], inside[1])
+
+
+def _is_fix_job(job: queue_store.Job) -> bool:
+    """Whether `job`'s brief carries rounds' fixed line with role fix."""
+    if job.is_command:
+        return False
+    found = round_step.brief_round(job.brief)
+    return found is not None and found.role == "fix"
+
+
+def _spends_context_handoff(job: queue_store.Job, commits: Mapping[str, Any]) -> bool:
+    """Whether this context end spends one of `queue.context_handoffs`.
+
+    A fix job spends only when its commit list is known and empty, or unknown. Every
+    other job spends. `commits` is what `run_commits` returned for the run.
+    """
+    if not _is_fix_job(job):
+        return True
+    known = commits.get("commits")
+    return not isinstance(known, list) or len(known) == 0
+
+
+def _settle_context_handoff(job: queue_store.Job, runs: list[dict[str, Any]],
+                            fired: MarksFired, commits: Mapping[str, Any],
+                            words: str) -> tuple[bool, str]:
+    """Record the marks on the last of `runs` and say whether the cap is reached.
+
+    The record is the marks as today. A run that spends nothing adds `spent` false.
+    A fix job with known commits continues and spends nothing; the job is told
+    `words` with that count and `context_handoffs not spent`.
+    """
+    run = runs[-1]
+    run["wrap_asked"] = True
+    record = dict(fired.as_json())
+    if _spends_context_handoff(job, commits):
+        run["context_handoff"] = record
+        return _spend_context_handoff(runs, words)
+    record["spent"] = False
+    run["context_handoff"] = record
+    used = _context_handoffs(runs[:-1])
+    cap = context_handoffs()
+    known = commits.get("commits")
+    count = len(known) if isinstance(known, list) else 0
+    unit = "commit" if count == 1 else "commits"
+    return False, (f"{words} with {count} {unit}; context_handoffs not spent, "
+                   f"{used} used, {cap - used} left.")
 
 
 def _spend_context_handoff(runs: Sequence[Mapping[str, Any]], words: str
@@ -2485,8 +2538,20 @@ def _self_handoffs(runs: Sequence[Mapping[str, Any]]) -> int:
 
 
 def _context_handoffs(runs: Sequence[Mapping[str, Any]]) -> int:
-    """How many earlier runs spent the verified context-hand-off counter."""
-    return sum(1 for run in runs if run.get("context_handoff"))
+    """How many runs spent the verified context-hand-off counter.
+
+    A record with `spent` false did not. A record with no `spent` key did, so a run
+    from before that mark counts.
+    """
+    count = 0
+    for run in runs:
+        record = run.get("context_handoff")
+        if not record:
+            continue
+        if isinstance(record, Mapping) and record.get("spent") is False:
+            continue
+        count += 1
+    return count
 
 
 def handoff_path(job: queue_store.Job, run: Mapping[str, Any],
