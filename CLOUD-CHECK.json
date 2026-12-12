@@ -1,0 +1,14 @@
+{"tip": "84e09800bc213c1702b270b8180ca2f1f677a474",
+ "base": "7a0fa5a3bf6b962d9cc2719e17f5559546b1e416",
+ "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 runuser -u checker -- env PATH=/usr/local/bin:/usr/bin:/bin:/home/checker/.local/bin SSL_CERT_FILE=/usr/local/share/ca-bundle.crt HOME=/home/checker UV_PYTHON=3.12 MOXI_TEST_WORKERS=4 tini -s -- uv run --locked moxi-dev check --base 7a0fa5a3bf6b962d9cc2719e17f5559546b1e416",
+ "exit": 1,
+ "packages": {"moxi": "failed", "comms": "passed", "moxi-dev": "passed"},
+ "failed_ids": [],
+ "flaky": [],
+ "environment_failures": [
+  {"id": "packages/moxi/tests/test_units_systemd.py::test_systemd_analyze_verifies_every_generated_file", "kind": "no-ipv6", "why": "systemd-analyze: 'Binding to IPv6 address not available since kernel does not support IPv6' then '.socket: Unit has no Listen setting' (plus 'Failed to connect to system bus')", "rerun": "failed"},
+  {"id": "packages/moxi/tests/test_units_systemd.py::test_systemd_analyze_reads_the_path_line", "kind": "no-system-bus", "why": "systemd-analyze exits 0 but prints 'Failed to connect to system bus: No such file or directory' on stderr", "rerun": "failed"},
+  {"id": "packages/comms/tests/test_page_messages.py::test_no_connection_stays_open_after_the_read_answers", "kind": "root-only", "why": "psutil open_files() got PermissionError on '/root/check.log', the runner's root-owned stdout log inherited by the checker-user test process", "rerun": "passed"}
+ ],
+ "duration_s": 959,
+ "notes": "All static steps passed; browser tests ran (Playwright wants chromium-1248, download blocked, symlinked to preinstalled /opt/pw-browsers chromium-1243). git 2.43.0 (git-core PPA blocked); repo package not in scope and no old-git failures seen. Only failures are sandbox ones; moxi reads failed because its two systemd-analyze env failures failed their rerun."}
