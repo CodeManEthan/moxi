@@ -622,6 +622,22 @@ def ended_interrupted(job: Job, box: Box, starts: list[str]) -> None:
     assert box.events(key="raised") == []
 
 
+def ended_teardown_interrupted(job: Job, box: Box) -> None:
+    assert job.ended() == 1, job.screen
+    assert box.value("child", "exit") == _settle.INTERRUPTED
+    assert box.value("child", "ignored") == [int(s) for s in _settle.signals()]
+    assert box.events("teardown", "ran_finally") != []
+    assert box.events("sup") == []
+    assert [e["sent"] for e in box.events("parent", "sent")] == [signal.SIGINT]
+    assert b"teardown demo: interrupted" in job.screen
+    assert (b"interrupted in demo's teardown; the uninstall stopped there and demo stays "
+            b"installed") in job.screen
+    assert b"nothing was removed" not in job.screen and b"--skip-teardown" not in job.screen
+    assert box.events("parent", "ran") == []                # no package step
+    assert (box.root / SERVICE).exists()                    # nor the units
+    assert box.events(key="raised") == []
+
+
 @pytest.mark.parametrize("how", ["ctrl-c", "sigterm to the parent", "sigterm to the child",
                                  "sigquit to the group"])
 def test_an_interrupt_during_setup_starts_the_old_unmarked_unit_again(box, job, how):
@@ -793,19 +809,7 @@ def test_ctrl_c_during_teardown_abandons_it_and_its_finally_runs(box, job):
     j = job("demo", "--teardown")
     j.wait("teardown", "begin")
     j.type(b"\x03")
-    assert j.ended() == 1, j.screen
-    assert box.value("child", "exit") == _settle.INTERRUPTED
-    assert box.value("child", "ignored") == [int(s) for s in _settle.signals()]
-    assert box.events("teardown", "ran_finally") != []
-    assert box.events("sup") == []
-    assert [e["sent"] for e in box.events("parent", "sent")] == [signal.SIGINT]
-    assert b"teardown demo: interrupted" in j.screen
-    assert (b"interrupted in demo's teardown; the uninstall stopped there and demo stays "
-            b"installed") in j.screen
-    assert b"nothing was removed" not in j.screen and b"--skip-teardown" not in j.screen
-    assert box.events("parent", "ran") == []                # no package step
-    assert (box.root / SERVICE).exists()                    # nor the units
-    assert box.events(key="raised") == []
+    ended_teardown_interrupted(j, box)
 
 
 def test_ctrl_c_in_the_pause_after_teardown_begin_still_runs_its_finally(box, job):
@@ -815,19 +819,7 @@ def test_ctrl_c_in_the_pause_after_teardown_begin_still_runs_its_finally(box, jo
     j = job("demo", "--teardown")
     j.wait("teardown", "begin")
     j.type(b"\x03")
-    assert j.ended() == 1, j.screen
-    assert box.value("child", "exit") == _settle.INTERRUPTED
-    assert box.value("child", "ignored") == [int(s) for s in _settle.signals()]
-    assert box.events("teardown", "ran_finally") != []
-    assert box.events("sup") == []
-    assert [e["sent"] for e in box.events("parent", "sent")] == [signal.SIGINT]
-    assert b"teardown demo: interrupted" in j.screen
-    assert (b"interrupted in demo's teardown; the uninstall stopped there and demo stays "
-            b"installed") in j.screen
-    assert b"nothing was removed" not in j.screen and b"--skip-teardown" not in j.screen
-    assert box.events("parent", "ran") == []                # no package step
-    assert (box.root / SERVICE).exists()                    # nor the units
-    assert box.events(key="raised") == []
+    ended_teardown_interrupted(j, box)
 
 
 # -- the placer under the lock -----------------------------------------------------------------
