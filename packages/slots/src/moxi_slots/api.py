@@ -29,12 +29,15 @@ placement is a run: the slot's `last` records its token (`run`), the tmux server
 placed under (`server`), the caller's `status_trusted`, and, once its pane dies, how it
 ended (`ended`, a `RunEnd`).
 
-`read_screen` says which of the given screens (`AGY_TRUST_DIR`, `CLAUDE_TRUST_DIR`,
-`CLAUDE_DEV_CHANNELS`, `CLAUDE_BYPASS_WARNING`, `CLAUDE_EXIT_DIALOG`,
-`CLAUDE_THEME_PICKER`, `CLAUDE_WELCOME`, `CLAUDE_CHROME_DIALOG`) a slot's run pane shows;
+`read_screen` says which of the given screens (`AGY_FILE_ACCESS`, `AGY_TRUST_DIR`,
+`CLAUDE_TRUST_DIR`, `CLAUDE_DEV_CHANNELS`, `CLAUDE_BYPASS_WARNING`,
+`CLAUDE_EXIT_DIALOG`, `CLAUDE_THEME_PICKER`, `CLAUDE_WELCOME`,
+`CLAUDE_CHROME_DIALOG`) a slot's run pane shows;
 `answer_screen` answers one by its keys after a full match, and is the only call that
-sends a key. `AGY_TRUST_DIR` and the last three Claude screens are read only:
-`answer_screen` refuses them.
+sends a key. `AGY_FILE_ACCESS`, `AGY_TRUST_DIR` and the last three Claude screens are
+read only: `answer_screen` refuses them.
+`capture` gives the run pane's visible rows as plain text, through the same read;
+a slot with no run pane is answered in its `why`, not raised.
 `pane_use` is the read behind a check for a person at the pane.
 
 Each slot reads `crashed` when its last run was going when its tmux server went down;
@@ -48,12 +51,12 @@ from __future__ import annotations
 
 from .errors import (REASONS, PaneCapError, Refused, RegistryError, SlotsError, TmuxError,
                      TryAgain, UsageError)
-from .answer import answer_screen, pane_use, read_screen
+from .answer import answer_screen, capture, pane_use, read_screen
 from .jobs import job, jobs, run_job
 from .launch import respawn, start, wait_ended
-from .model import (Answer, Drift, Ended, Hold, Job, Last, Listing, PaneUse, Placed, Removed,
-                    RunEnd, Seen, Slot)
-from .screens import (AGY_TRUST_DIR, CLAUDE_BYPASS_WARNING, CLAUDE_CHROME_DIALOG,
+from .model import (Answer, Capture, Drift, Ended, Hold, Job, Last, Listing, PaneUse,
+                    Placed, Removed, RunEnd, Seen, Slot)
+from .screens import (AGY_FILE_ACCESS, AGY_TRUST_DIR, CLAUDE_BYPASS_WARNING, CLAUDE_CHROME_DIALOG,
                       CLAUDE_DEV_CHANNELS,
                       CLAUDE_EXIT_DIALOG, CLAUDE_THEME_PICKER, CLAUDE_TRUST_DIR,
                       CLAUDE_WELCOME, Screen)
@@ -61,13 +64,13 @@ from .slots import (attach_argv, create, hold, list_slots, release, remove, rena
                     show)
 from .support import Support, supported
 
-__all__ = ["AGY_TRUST_DIR", "REASONS", "Refused", "TmuxError", "TryAgain", "RegistryError", "SlotsError",
+__all__ = ["AGY_FILE_ACCESS", "AGY_TRUST_DIR", "REASONS", "Refused", "TmuxError", "TryAgain", "RegistryError", "SlotsError",
            "PaneCapError", "UsageError", "Support", "supported", "Slot", "Hold", "RunEnd", "Last", "Listing",
            "Drift", "Removed", "Placed", "Job", "Ended", "list_slots", "show", "create",
            "remove", "rename", "hold", "release", "settle", "attach_argv", "start",
            "respawn", "wait_ended",
-           "run_job", "job", "jobs", "Screen", "Seen", "Answer", "PaneUse",
+           "run_job", "job", "jobs", "Screen", "Seen", "Answer", "PaneUse", "Capture",
            "CLAUDE_TRUST_DIR", "CLAUDE_DEV_CHANNELS", "CLAUDE_BYPASS_WARNING",
            "CLAUDE_EXIT_DIALOG", "CLAUDE_THEME_PICKER", "CLAUDE_WELCOME",
            "CLAUDE_CHROME_DIALOG", "read_screen",
-           "answer_screen", "pane_use"]
+           "answer_screen", "capture", "pane_use"]
