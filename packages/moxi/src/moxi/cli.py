@@ -1766,7 +1766,38 @@ def _version(argv: list[str]) -> int:
     print(f"moxi {_version_of('moxi') or 'unknown'}")
     for entry in modules.installed():
         print(f"{entry.name} {entry.version} ({entry.distribution})")
+    for line in _source_lines():
+        print(line)
     return 0
+
+
+def _source_lines() -> list[str]:
+    """`moxi version`'s lines for this environment's source record (`moxi.source`), one
+    per source: `source <branch> <commit> (level)` or `(behind by N)`; none with no
+    record."""
+    from . import source
+
+    try:
+        record = source.read()
+    except source.SourceError as exc:
+        return [f"source: {exc}"]
+    if record is None:
+        return []
+    lines = []
+    for held in record["sources"]:
+        head = f"source {held['branch']} {held['commit'][:9]}"
+        if record["state"] != source.DONE:
+            state = ("an update is running" if record["state"] == source.UPDATING
+                     else "an update didn't finish")
+            lines.append(f"{head} ({state})")
+            continue
+        try:
+            far = source.behind_of(held)
+        except source.GitError as exc:
+            lines.append(f"{head} (can't read {held['repo']}: {exc})")
+            continue
+        lines.append(f"{head} (behind by {far.count})" if far.count else f"{head} (level)")
+    return lines
 
 
 _VERBS = {
