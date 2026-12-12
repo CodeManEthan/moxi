@@ -461,6 +461,14 @@ def invocation_of(payload) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def report_kind_of(payload) -> str | None:
+    """The kind on a granted send's payload, or None for ordinary mail."""
+    if invocation_of(payload) is None:
+        return None
+    value = payload.get("report_kind") if isinstance(payload, dict) else None
+    return value if value == "finding" else "report"
+
+
 def first_hand(batch: list) -> tuple[list, list]:
     """One hand-in from `batch`, and what stays queued.
 
@@ -471,9 +479,11 @@ def first_hand(batch: list) -> tuple[list, list]:
     reports = [payload for payload in batch if invocation_of(payload)]
     if not reports:
         return list(batch), []
-    key = invocation_of(reports[0])
-    take = [payload for payload in batch if invocation_of(payload) == key]
-    rest = [payload for payload in batch if invocation_of(payload) != key]
+    key = (invocation_of(reports[0]), report_kind_of(reports[0]))
+    take = [payload for payload in batch
+            if (invocation_of(payload), report_kind_of(payload)) == key]
+    rest = [payload for payload in batch
+            if (invocation_of(payload), report_kind_of(payload)) != key]
     return take, rest
 
 
@@ -487,6 +497,20 @@ def takes_report(fn) -> bool:
                for p in params)
 
 
+def _takes(fn, name: str) -> bool:
+    """Whether `fn` accepts keyword `name`, directly or through `**kwargs`."""
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(p.name == name or p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
+
+
+def takes_report_kind(fn) -> bool:
+    """Whether `fn` accepts `report_kind`, by that name or by `**kwargs`."""
+    return _takes(fn, "report_kind")
+
+
 def report_kw(fn, batch: list) -> dict:
     """`{"report": invocation}` when `batch` is one invocation and `fn` accepts it.
 
@@ -496,7 +520,11 @@ def report_kw(fn, batch: list) -> dict:
     report = invocation_of(batch[0]) if batch else None
     if report is None or not takes_report(fn):
         return {}
-    return {"report": report}
+    out = {"report": report}
+    kind = report_kind_of(batch[0])
+    if kind is not None and takes_report_kind(fn):
+        out["report_kind"] = kind
+    return out
 
 
 def render_digest(payloads: list, notice: str | None = None, directors=(), *,

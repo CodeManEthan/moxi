@@ -309,8 +309,8 @@ class LocalRecord:
         return self._post(AUTHOR_RESERVED, str(name), channel_id, content)
 
     def post_as_granted(self, name: str, channel_id: str, content: str, *,
-                        grant_id: str, invocation: str) -> Message:
-        """Write a granted sender's post, and the invocation id with it, in one
+                        grant_id: str, invocation: str, kind: str = "report") -> Message:
+        """Write a granted sender's post, and its invocation id and kind, in one
         transaction. The daemon has already checked the credential and the recipient."""
         self._writable()
         if not isinstance(invocation, str) or not invocation:
@@ -323,8 +323,9 @@ class LocalRecord:
             msg = self._insert(conn, channel_id=str(channel_id), author_id=str(name),
                                author_kind=AUTHOR_RESERVED, author_display=str(name),
                                content=content)
-            conn.execute("INSERT INTO grant_posts(message_id, grant_id, invocation) "
-                         "VALUES (?,?,?)", (int(msg.id), str(grant_id), invocation))
+            conn.execute("INSERT INTO grant_posts(message_id, grant_id, invocation, kind) "
+                         "VALUES (?,?,?,?)", (int(msg.id), str(grant_id), invocation,
+                                              str(kind)))
         self._announce()
         return msg
 
@@ -333,6 +334,18 @@ class LocalRecord:
         try:
             row = self._conn().execute(
                 "SELECT invocation FROM grant_posts WHERE message_id = ?",
+                (int(message_id),)).fetchone()
+        except sqlite3.OperationalError as exc:
+            if "no such table" in str(exc):
+                return None
+            raise
+        return None if row is None else row[0]
+
+    def report_kind_of(self, message_id) -> str | None:
+        """The granted post kind stored with `message_id`, or None when it has none."""
+        try:
+            row = self._conn().execute(
+                "SELECT kind FROM grant_posts WHERE message_id = ?",
                 (int(message_id),)).fetchone()
         except sqlite3.OperationalError as exc:
             if "no such table" in str(exc):

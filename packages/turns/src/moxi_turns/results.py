@@ -695,6 +695,8 @@ class Fired:
     hold: str = "until-report"
     wait_s: float = 0.0
     launch_s: float | None = None
+    #: Once `launched` arrives, how long the invocation may stay open; None for no bound.
+    life_s: float | None = None
     lifetime: str = "until-report"
     delivery: str = "while-running"
     late_report: str = "at-once"

@@ -58,6 +58,13 @@ def _report(ep, invocation, text):
     s.close()
 
 
+def _wait_submitted(harness, count=1):
+    deadline = time.monotonic() + 5
+    while len(harness.submitted) < count and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert len(harness.submitted) >= count
+
+
 def test_recent_turns_are_on_the_prompt_event(parent):
     assert parent.prompt("hi", "composer") == "row text"
     assert RECENT == [(("new q", "new a"), ("x", "y"))]
@@ -96,6 +103,58 @@ def test_hold_none_with_a_while_running_report_is_handed_in(parent):
     assert parent.prompt("hi", "composer") == "row text"
     _report(parent, "t4", "while running findings")
     assert parent.invocations.state("t4")["end"] == "passed"
+
+
+def test_a_wake_finding_rides_one_main_loop_tool_result_and_changes_no_state(parent):
+    parent.register_child("w1", "sub", delivery="with-prompt", late_report="wake")
+    parent.turn_started("turn-1")
+    parent.place_report("w1", "the hidden finding", kind="deliver",
+                        report_kind="finding")
+    assert parent.invocations.state("w1") == {"state": "open", "end": None}
+    assert parent.after_tool("Read", agent_id="agent-1") is None
+    assert parent.after_tool("Read") == "Finding from sub:\nthe hidden finding"
+    assert parent.after_tool("Read") is None
+    parent.turn_ended("turn-1", "answer")
+    assert not parent.harness.submitted
+
+
+def test_idle_wake_shows_one_line_and_builds_hidden_context_at_its_prompt(parent):
+    parent.harness.auto = False
+    parent.register_child("w2", "sub", delivery="with-prompt", late_report="wake")
+    parent.place_report("w2", "first", kind="deliver", report_kind="finding")
+    parent.place_report("w2", "second", kind="deliver", report_kind="finding")
+    _wait_submitted(parent.harness)
+    wake = parent.harness.submitted[0]
+    assert wake.text == "Message from sub"
+    assert "first" not in wake.text and "second" not in wake.text
+    context = parent.prompt(wake.text, None, delivery_id=wake.id)
+    assert context == ("row text\n\nFinding from sub:\nfirst\n\n"
+                       "Finding from sub:\nsecond")
+    assert parent.invocations.state("w2") == {"state": "open", "end": None}
+
+
+def test_a_wake_is_withdrawn_when_a_tool_result_drained_its_context(parent):
+    parent.harness.auto = False
+    parent.register_child("w3", "sub", delivery="with-prompt", late_report="wake")
+    parent.place_report("w3", "drained", kind="deliver", report_kind="finding")
+    _wait_submitted(parent.harness)
+    wake = parent.harness.submitted[0]
+    parent.turn_started("person-turn")
+    assert parent.after_tool("Read") == "Finding from sub:\ndrained"
+    parent.turn_ended("person-turn", "answer")
+    assert parent.entering(wake.id) == "dropped"
+
+
+def test_a_final_report_uses_the_same_wake_without_leaving_it_in_flight(parent):
+    parent.harness.auto = False
+    parent.register_child("w4", "sub", delivery="with-prompt", late_report="wake")
+    parent.invocations.accepted("w4")
+    parent.place_report("w4", "the final report", kind="deliver")
+    _wait_submitted(parent.harness)
+    wake = parent.harness.submitted[0]
+    assert parent.invocations.state("w4") == {"state": ENDED, "end": "passed"}
+    assert parent.prompt(wake.text, None, delivery_id=wake.id) == \
+        "row text\n\nReport from sub:\nthe final report"
 
 
 def test_register_invocation_registers_without_a_prompt(parent):

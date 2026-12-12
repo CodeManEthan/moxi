@@ -47,7 +47,7 @@ COLUMNS = {
     "grants": ["id", "name", "recipient", "word", "launch", "claimed", "revoked",
                "credential_hash", "claim_pid", "claim_started", "granted_at", "claimed_at",
                "revoked_at", "unclaimed_s"],
-    "grant_posts": ["message_id", "grant_id", "invocation"],
+    "grant_posts": ["message_id", "grant_id", "invocation", "kind"],
     "expiry_notices": ["message_id", "expired_recipient", "source_author",
                        "source_sent_at", "expired_at", "state", "owner", "attempted_at",
                        "delivery", "reason", "resolved_at", "resolved_by"],

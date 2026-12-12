@@ -445,6 +445,10 @@ class Endpoint:
         self._fired_meta: dict[str, Fired] = {}
         #: Late reports kept for the session's next prompt, in arrival order.
         self._late_reports: list[str] = []
+        #: Findings and reports waiting for a main-loop tool result or one wake turn.
+        self._wake_items: list[tuple[str, str, str]] = []
+        #: The one queued `Message from <child>` delivery, while one exists.
+        self._wake_delivery: str | None = None
         #: A child fork's report refusals by agent, and each retry round's round before it.
         self._fork_tries: dict[str, int] = {}
         self._fork_chain: dict[str, str] = {}
@@ -861,7 +865,11 @@ class Endpoint:
         with self._lock:
             late, self._late_reports = self._late_reports, []
             duty, self._note_at_prompt = self._note_at_prompt, None
-        parts = [t for t in (duty, context, *late) if t]
+            is_wake = delivery_id is not None and delivery_id == self._wake_delivery
+            wake = self._take_wake_items() if is_wake else None
+            if is_wake:
+                self._wake_delivery = None
+        parts = [t for t in (duty, context, *late, wake) if t]
         if hold_later:
             holding, fired_at = self._hold_register(fired) if fired else ([], 0.0)
             later = self._keep_later(holding, fired_at) if holding else None
@@ -919,7 +927,7 @@ class Endpoint:
                 continue
             launch_s = f.launch_s if f.launch_s is not None else f.wait_s
             if not self.invocations.register(f.invocation, f.child, launch_s=launch_s,
-                                             lifetime=f.lifetime):
+                                             life_s=f.life_s, lifetime=f.lifetime):
                 continue
             with self._lock:
                 self._fired_meta[f.invocation] = f
@@ -1053,6 +1061,7 @@ class Endpoint:
 
     def register_child(self, invocation: str, child: str, *, hold: str = "none",
                        wait_s: float = 0.0, launch_s: float | None = None,
+                       life_s: float | None = None,
                        lifetime: str = "until-report", delivery: str = "while-running",
                        late_report: str = "at-once") -> dict:
         """Register one invocation a caller fired outside a prompt (an agent firing a
@@ -1061,17 +1070,19 @@ class Endpoint:
         if hold not in HOLDS:
             raise ValueError(f"hold {hold!r} is not one of {', '.join(HOLDS)}")
         fired = Fired(invocation, child, hold=hold, wait_s=wait_s, launch_s=launch_s,
-                      lifetime=lifetime, delivery=delivery, late_report=late_report)
+                      life_s=life_s, lifetime=lifetime, delivery=delivery,
+                      late_report=late_report)
         taken = self.invocations.register(
             invocation, child,
             launch_s=launch_s if launch_s is not None else max(wait_s, 30.0),
-            lifetime=lifetime)
+            life_s=life_s, lifetime=lifetime)
         if taken:
             with self._lock:
                 self._fired_meta[invocation] = fired
         return self.invocations.state(invocation)
 
     def place_report(self, invocation: str, text: str, *, kind: str,
+                     report_kind: str = "report",
                      ref: str | None = None, by: str | None = None,
                      senders: tuple[str, ...] = ()) -> Handed | None:
         """A hand-in carrying a child's report for `invocation` (`deliver` or `steer`
@@ -1086,12 +1097,36 @@ class Endpoint:
         endpoint's lock, which a hold takes to end: a hold that runs out meanwhile sees
         the report placed and the invocation `passed`, or neither. An end that came
         first (the flight bound) leaves the report going nowhere."""
+        if report_kind not in ("report", "finding"):
+            raise ValueError("report_kind is report or finding")
         with self._lock:
             if self._gone is not None:
                 return None
             state = self.invocations.state(invocation)["state"]
             hold = self._holds.get(invocation)
             meta = self._fired_meta.get(invocation)
+            if report_kind == "finding":
+                valid = state in (turns_invocations.OPEN, turns_invocations.IN_FLIGHT)
+                if valid and meta is not None and meta.delivery == "with-prompt":
+                    if meta.late_report == "wake":
+                        self._keep_wake_item(meta.child, report_kind, text)
+                    elif meta.late_report == "next-prompt":
+                        self._late_reports.append(f"Finding from {meta.child}:\n{text}")
+                    elif meta.late_report == "log":
+                        log.info("finding.late-logged session=%s invocation=%s child=%s "
+                                 "(%d characters)", self.ledger.session_id, invocation,
+                                 meta.child, len(text))
+                    else:
+                        return None
+                elif valid:
+                    return None
+                d = self._new(kind, text, ref, by=by, senders=tuple(senders))
+                self._settle(d, started=Started(None), ended=Ended(None, "answer"))
+                if not valid:
+                    log.info("finding.nowhere session=%s invocation=%s: it is %s; its "
+                             "text goes nowhere (%d characters)", self.ledger.session_id,
+                             invocation, state, len(text))
+                return d
             passed = False
             if state == turns_invocations.IN_FLIGHT:
                 passed = self.invocations.ended(
@@ -1103,7 +1138,7 @@ class Endpoint:
             into_hold = (passed and hold is not None and hold.open)
             late = (passed and not into_hold
                     and meta is not None and meta.delivery == "with-prompt"
-                    and meta.late_report in ("next-prompt", "log"))
+                    and meta.late_report in ("next-prompt", "log", "wake"))
             d = None
             if into_hold or not passed or late:
                 if into_hold:
@@ -1112,6 +1147,8 @@ class Endpoint:
                     self._late_reports.append(f"Report from {meta.child}:\n{text}")
                     log.info("report.late-kept session=%s invocation=%s child=%s",
                              self.ledger.session_id, invocation, meta.child)
+                elif late and meta is not None and meta.late_report == "wake":
+                    self._keep_wake_item(meta.child, report_kind, text)
                 elif late:
                     log.info("report.late-logged session=%s invocation=%s child=%s "
                              "(%d characters)", self.ledger.session_id, invocation,
@@ -1125,6 +1162,31 @@ class Endpoint:
                      "nowhere (%d characters)", self.ledger.session_id, invocation, state,
                      len(text))
         return d
+
+    def _keep_wake_item(self, child: str, kind: str, text: str) -> None:
+        """Under the endpoint lock, keep one hidden item and queue its wake when idle."""
+        self._wake_items.append((child, kind, text))
+        turn = self.ledger.open
+        if turn is None:
+            self._queue_wake()
+
+    def _take_wake_items(self) -> str | None:
+        """Under the endpoint lock, take every hidden wake item as added context."""
+        items, self._wake_items = self._wake_items, []
+        if not items:
+            return None
+        return turns_listeners.JOIN.join(
+            f"{'Finding' if kind == 'finding' else 'Report'} from {child}:\n{text}"
+            for child, kind, text in items)
+
+    def _queue_wake(self) -> None:
+        """Under the endpoint lock, queue the one visible wake line when needed."""
+        if not self._wake_items or self._wake_delivery is not None:
+            return
+        child = self._wake_items[0][0]
+        d = self._new("deliver", f"Message from {child}", by=turns_config.MODULE)
+        self._wake_delivery = d.id
+        self._admit(d)
 
     def _own(self, origin: str | None) -> bool:
         """Whether a prompt of `origin` is the person's own: the origin is on
@@ -1152,8 +1214,12 @@ class Endpoint:
         `tool_input` and `tool_response` are the call's input and the tool's result, for
         a tool in `after_tool_io`, or `tool_io_dropped` when they would not fit a
         message; they reach only the rows naming the tool."""
-        if self._gone is not None or not self._after_tool.rows:
+        if self._gone is not None:
             return None
+        with self._lock:
+            wake = self._take_wake_items() if agent_id is None else None
+        if not self._after_tool.rows:
+            return wake
         if record_path is None:
             record_path = getattr(self.harness, "record_path", None)
         named = tool in self.after_tool_io
@@ -1165,7 +1231,8 @@ class Endpoint:
                             tool_response=tool_response if named and not tool_io_dropped
                             else None,
                             tool_io_dropped=True if named and tool_io_dropped else None)
-        return self._after_tool.ask(event, rows)
+        heard = self._after_tool.ask(event, rows)
+        return turns_listeners.JOIN.join(t for t in (wake, heard) if t) or None
 
     def load(self) -> None:
         """The adapter learned the session's id for the first time in this process: the
@@ -1381,11 +1448,16 @@ class Endpoint:
                 return EXPIRED
             if d is None or d.state != _INFLIGHT:
                 return "gone" if self._gone is not None else None
-            if not d.spec.only_if_idle:
+            if d.id == self._wake_delivery and not self._wake_items:
+                self._wake_delivery = None
+                self._refuse(d, "dropped")
+                reason = "dropped"
+            elif not d.spec.only_if_idle:
                 return None
-            reason = _moved(self.ledger.read(), d.version_seen)
-            if reason is not None:
-                self._refuse(d, reason)
+            else:
+                reason = _moved(self.ledger.read(), d.version_seen)
+                if reason is not None:
+                    self._refuse(d, reason)
         if reason is not None:
             self._pump()
         return reason
@@ -2737,6 +2809,7 @@ class Endpoint:
         self._emit(TurnEnded(turn.turn_id, turn.session_id, turn.turn_number, outcome,
                              self._turn_deliveries(turn), turn.command, turn.error))
         self._ask(self._event("turn", turn_id=turn.turn_id, outcome=outcome))
+        self._queue_wake()
 
     def _turn_started(self, turn: Turn) -> TurnStarted:
         return TurnStarted(turn.turn_id, turn.session_id, turn.turn_number,

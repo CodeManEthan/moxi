@@ -225,8 +225,8 @@ class MockRecord:
         return self._post(AUTHOR_RESERVED, name, channel_id, content)
 
     def post_as_granted(self, name: str, channel_id: str, content: str, *,
-                        grant_id: str, invocation: str) -> Message:
-        """Write a granted sender's post and keep its invocation id with the message."""
+                        grant_id: str, invocation: str, kind: str = "report") -> Message:
+        """Write a granted sender's post and keep its invocation id and kind."""
         if not isinstance(invocation, str) or not invocation:
             raise RecordError("a granted post names its invocation")
         if len(content) > self.max_content_length:
@@ -240,14 +240,23 @@ class MockRecord:
                 content=content, timestamp=self._now(),
             )
             st.messages.append(msg.to_dict())
-            st.grant_posts[str(msg.id)] = invocation
+            st.grant_posts[str(msg.id)] = (invocation, kind)
         self._fanout()
         return msg
 
     def report_of(self, message_id) -> str | None:
         """The invocation id stored with `message_id`, or None when it has none."""
         with self._txn() as st:
-            return st.grant_posts.get(str(message_id))
+            value = st.grant_posts.get(str(message_id))
+            return value[0] if isinstance(value, (list, tuple)) else value
+
+    def report_kind_of(self, message_id) -> str | None:
+        """The granted post kind stored with `message_id`, or None when it has none."""
+        with self._txn() as st:
+            value = st.grant_posts.get(str(message_id))
+            if isinstance(value, (list, tuple)) and len(value) == 2:
+                return value[1]
+            return "report" if isinstance(value, str) else None
 
     def _post(self, kind: str, author: str, channel_id: str, content: str) -> Message:
         if len(content) > self.max_content_length:
