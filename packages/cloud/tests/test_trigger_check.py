@@ -221,12 +221,19 @@ def test_builds_made_before_the_gate_get_one_counting_line_once(teller):
     assert again.shown == []
 
 
-def test_while_the_round_half_never_was_on_every_build_is_counted(teller):
+def test_while_the_round_half_never_was_on_a_growing_count_is_told(teller):
     listed(trigger(1, "a", ["acme/api"]), trigger(2, "b", ["acme/api"], made="soon"))
     done, _ = run()
     assert kinds(done) == ["before-gate"]
-    assert done.shown[0].key == ("triggers", "before-gate", "never-on")
+    assert done.shown[0].key == ("triggers", "before-gate", "never-on", "2")
     assert "has never judged a call" in done.shown[0].text
+
+    listed(trigger(1, "a", ["acme/api"]), trigger(2, "b", ["acme/api"], made="soon"),
+           trigger(3, "c", ["acme/api"]))
+    again, _ = run()
+    assert kinds(again) == ["before-gate"]
+    assert again.shown[0].key == ("triggers", "before-gate", "never-on", "3")
+    assert "3 cloud builds" in again.shown[0].text
 
 
 def test_a_build_made_at_a_time_that_doesnt_read_is_told_alone(teller):

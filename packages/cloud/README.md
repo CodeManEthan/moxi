@@ -209,7 +209,8 @@ rounds included, and a fault in it never stops the call.
 - **skipped round**: a build no admission covers, with its name, repos and when it was
   made. A trigger is a build when it attaches a repo other than a data repo and its brief
   has no `Not a build:` line standing alone. Builds made before the round half was first
-  on (`round_on.json`) get one line counting them, not one each;
+  on (`round_on.json`) get one line counting them, not one each. While that file is
+  missing, a larger count is shown again so later builds do not go quiet;
 - **not a build**: each trigger whose brief says `Not a build:`, with that line, so a
   false declaration is seen;
 - **admitted**: each build an admission covers, with its stage and the session that sent

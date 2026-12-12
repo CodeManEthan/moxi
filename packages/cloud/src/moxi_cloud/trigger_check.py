@@ -13,8 +13,9 @@ repos and its own two keys. It reads no rounds: an admission holds the round's l
   when and how it was made. A trigger is a build when it attaches a repo other than a
   data repo and its brief has no `Not a build:` line standing alone;
 - `before-gate`: one line counting the builds with no admission made before the round
-  half was first on (`round_on.json`), or every such build while it never was, so
-  triggers already known before the gate don't each get a line;
+  half was first on (`round_on.json`), or the current count while it never was; a
+  larger never-on count is a new line, so triggers already known before the gate don't
+  each get a line;
 - `not-a-build`: a trigger whose brief has a `Not a build:` line and no commission line,
   with that line;
 - `admitted`: a trigger whose brief hash an admission holds, with its name, the stage
@@ -29,14 +30,14 @@ and someone to tell, a line goes through comms' teller under cloud's reserved na
 
 **Once each.** A line's key starts with `KEY_HEAD` and its kind: then the trigger's id and
 the first `HASH_CHARS` of its brief hash for a trigger's line, so a trigger given a new
-brief is a new line; round_on.json's time (or `never-on`) for `before-gate`; the session
-and where its first counted refusal stands in `refusals.jsonl` (`<at>#<n>`, its time and
-its place among the refusals of that time) for `refusals`; and the last full list's time (or
-`never`) for `not-fed`. The check's record, `check.json` in the gate's records folder,
-holds each key shown (told or printed) and how far `refusals.jsonl` has been counted. A
-line whose key is there is not shown again; `--all` prints every line found, shown
-before or not. A tell that raises leaves its line unshown, so the next check tries it
-again. One check runs at a time (`check.lock`).
+brief is a new line; round_on.json's time, or `never-on` and the current count, for
+`before-gate`; the session and where its first counted refusal stands in
+`refusals.jsonl` (`<at>#<n>`, its time and its place among the refusals of that time) for
+`refusals`; and the last full list's time (or `never`) for `not-fed`. The check's record,
+`check.json` in the gate's records folder, holds each key shown (told or printed) and how
+far `refusals.jsonl` has been counted. A line whose key is there is not shown again;
+`--all` prints every line found, shown before or not. A tell that raises leaves its line
+unshown, so the next check tries it again. One check runs at a time (`check.lock`).
 """
 
 from __future__ import annotations
@@ -258,7 +259,9 @@ def _before_gate(n: int, since: str | None, tell: tuple[str, ...]) -> Line:
         text = (f"skipped round: {builds} with no admission were made before the "
                 f"trigger gate's round half was first on, {_moment(since)}; they are "
                 "counted here, not told one by one.")
-    return Line(BEFORE_GATE, (KEY_HEAD, BEFORE_GATE, since or "never-on"), text, tell)
+    key = (KEY_HEAD, BEFORE_GATE, since) if since is not None \
+        else (KEY_HEAD, BEFORE_GATE, "never-on", str(n))
+    return Line(BEFORE_GATE, key, text, tell)
 
 
 def _refusal_line(session: str, ones: list[dict], first: str,
