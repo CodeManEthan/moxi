@@ -47,6 +47,10 @@ and the end cells; then a line for each other stage with an open build; then the
 other stages, folded. Each line carries its stage's current build's workers and
 where that build was started (`staffed`), and each round where its newest build was;
 the records of the workers end as every round's logs read together say (`workers`).
+Each line carries its stage's facts too (`stage_facts`): its repo, child round, `after`,
+`needs` each as that round's log reads it, and its commission's waits, each with its
+`kind` and `subject` as `steps` gives them. Each round carries when it opened and its
+frozen versions.
 **Groups**, first that fits: `yours`, `stuck` (a failed cell; a
 stage whose first step not settled is `finish` and waiting; a design changed since
 its version was frozen while it still holds a commission to come), `wrapping` (`retro` ready, or every stage of the plan
@@ -75,9 +79,9 @@ from pathlib import Path
 from typing import Any
 
 from . import (answering, builds, checking, ci, closing, corrections, decisions, drift,
-               findings, finish_actions, flows, holds, leads, next_step, pointers, questions,
-               report_block, showing, skips, stages, step_workers, steps, timing, versions,
-               waits, workers)
+               findings, finish_actions, flows, holds, leads, needs, next_step, pointers,
+               questions, report_block, showing, skips, stages, step_workers, steps, timing,
+               versions, waits, workers)
 from . import state as states
 
 # -- the columns -------------------------------------------------------------------------
@@ -470,6 +474,29 @@ def lead_stage(part_: Part) -> str | None:
     return plan[-1].id
 
 
+def wait_of(one) -> dict:
+    """A commission wait as the board serves it: its kind, subject, reason and fix."""
+    return {"kind": one.kind, "subject": one.subject, "reason": one.reason,
+            "fix": one.fix}
+
+
+def stage_facts(part_: Part, stage: str | None,
+                reader: needs.Reader | None = None) -> dict:
+    """What a line says of its stage beside its cells: its `repo`, the child round it
+    stands for, its `after`, its `needs` each with how it reads (`reader`, else
+    `needs.read`, from that round's log), and its commission's `waits` as `next` gives
+    them. A line with no stage, or a stage the plan no longer holds, has none."""
+    planned = None if stage is None else stages.find(part_.state, stage)
+    if planned is None:
+        return {"repo": None, "round": None, "after": [], "needs": [], "waits": []}
+    reader = needs.read if reader is None else reader
+    commission = part_.step(steps.COMMISSION, stage)
+    return {"repo": planned.repo, "round": planned.round, "after": list(planned.after),
+            "needs": [{"need": one, "state": reader(one)} for one in planned.needs],
+            "waits": [] if commission is None else [wait_of(one)
+                                                   for one in commission.waits]}
+
+
 def _row(columns_: Sequence[Mapping], found: Mapping, *, parts: Sequence[str],
          stage: str | None, here: Iterable[tuple[str, str | None]]) -> list[dict | None]:
     here = set(here)
@@ -492,9 +519,11 @@ def _key(step: steps.Step | None) -> tuple[str, str | None] | None:
 
 def lines(part_: Part, columns_: Sequence[Mapping], items: Items,
           found: Mapping | None = None,
-          known: workers.Workers | None = None) -> tuple[list[dict], dict]:
+          known: workers.Workers | None = None,
+          reader: needs.Reader | None = None) -> tuple[list[dict], dict]:
     """The round's lines, each `{kind, stage, branch, fold, phrase, cells, workers,
-    started_in}`, and its `folds`: the round line, a line for each other stage with an
+    started_in}` and its stage's facts (`stage_facts`, reading needs with `reader`),
+    and its `folds`: the round line, a line for each other stage with an
     open build, then the rest of the stages folded (`more` with `FOLD_MORE` or fewer of
     them, else the finished ones `landed` and the others `not-started`). A line's
     `workers` and `started_in` are its stage's current build's (`staffed`), with
@@ -504,7 +533,8 @@ def lines(part_: Part, columns_: Sequence[Mapping], items: Items,
 
     def staff(stage: str | None) -> dict:
         listed, started = staffed(part_, stage, known)
-        return {"workers": listed, "started_in": started}
+        return {"workers": listed, "started_in": started,
+                **stage_facts(part_, stage, reader)}
 
     state = part_.state
     plan = stages.in_plan(state)
@@ -740,16 +770,24 @@ def rev(value: Mapping) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
 
 
+def opened_at(state: states.State) -> str | None:
+    """When the round opened: the time of its `round.opened` event, in every flow."""
+    return next((event.get("at") for event in state.history
+                 if event.get("type") == "round.opened"), None)
+
+
 def round_value(part_: Part, columns_: Sequence[Mapping], items: Items, *,
                 step: Mapping | None, counts: Mapping, stalls: Sequence[Mapping] = (),
-                known: workers.Workers | None = None) -> dict:
+                known: workers.Workers | None = None,
+                reader: needs.Reader | None = None) -> dict:
     """The round as the board shows it: what its show says of it, its lead, `step` and
-    `counts` as the rounds listing gives them, its group, phrase, lines and folds, and
-    where its newest build was started (`started_in`). `known` is as `staffed` takes
-    it."""
+    `counts` as the rounds listing gives them, its group, phrase, lines and folds,
+    where its newest build was started (`started_in`), when it opened (`opened_at`)
+    and its frozen versions, each `{n, at}`, oldest first. `known` is as `staffed`
+    takes it, and `reader` as `stage_facts` does."""
     state = part_.state
     found = cells(part_, items)
-    made_lines, folds = lines(part_, columns_, items, found, known)
+    made_lines, folds = lines(part_, columns_, items, found, known, reader)
     version = versions.current(state)
     value = {"name": part_.name, "project": part_.found.project, "slug": part_.found.slug,
              "description": state.description, "flow": state.flow,
@@ -760,7 +798,9 @@ def round_value(part_: Part, columns_: Sequence[Mapping], items: Items, *,
              "lead": part_.lead, "group": group(part_, found, items),
              "phrase": phrase(part_, found, items), "mine": items.count,
              "last_at": last_at(part_), "lines": made_lines, "folds": folds,
-             "started_in": workers.round_started_in(state.history)}
+             "started_in": workers.round_started_in(state.history),
+             "opened_at": opened_at(state),
+             "versions": [{"n": one.n, "at": one.at} for one in state.versions]}
     value["rev"] = rev(value)
     return value
 

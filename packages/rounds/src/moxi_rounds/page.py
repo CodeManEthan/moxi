@@ -182,11 +182,26 @@ RECENT = lb.Out("table", items={
     "steps": WORDS, "cells": _list(CELL),
 })
 
+#: A wait of a stage's commission, as `moxi rounds next` gives it: where it comes from
+#: (`kind`, null for one rounds gives none), what it waits on (`subject`: a stage, a
+#: question, a need or a ruling id, null where it names none), and rounds' own words.
+COMMISSION_WAIT = lb.Out("table", items={
+    "kind": _s(), "subject": _s(), "reason": lb.Out("string", mark="scrub"),
+    "fix": _s("scrub"),
+})
+
 #: A line: its kind, stage, branch and fold, its phrase and cells, and its stage's
-#: current build's workers, newest first, and where that build was started.
+#: current build's workers, newest first, and where that build was started; and of its
+#: stage the repo, the stages it waits for (`after`), the builds of other rounds it
+#: needs, each with how it reads (`finished`, `waiting` or `gone`), the child round it
+#: stands for and what its commission waits for (`waits`, empty once it has
+#: a build). A line with no stage has no repo, round, after, needs or waits.
 LINE = lb.Out("table", items={
     "kind": TEXT, "stage": _s(), "branch": _s(), "fold": _s(), "phrase": PHRASE,
     "cells": _list(CELL), "workers": _list(WORKER), "started_in": STARTED_IN,
+    "repo": _s(), "round": _s(), "after": WORDS,
+    "needs": _list(lb.Out("table", items={"need": TEXT, "state": TEXT})),
+    "waits": _list(COMMISSION_WAIT),
 })
 
 FOLDS = lb.Out("table", items={
@@ -197,8 +212,9 @@ FOLDS = lb.Out("table", items={
 
 #: One open round: what its show says of it, its lead, the step `next` reads for it and the
 #: rounds listing's counts, its group, phrase, how many of the operator's items it holds,
-#: its newest event, a short hash of the whole (`rev`), its lines and its folds, and
-#: where its newest build was started.
+#: its newest event, a short hash of the whole (`rev`), its lines and its folds,
+#: where its newest build was started, when it opened (`opened_at`) and its frozen
+#: versions, oldest first, each with its number and when it was frozen.
 ROUND = lb.Out("table", items={
     "name": TEXT, "project": TEXT, "slug": TEXT, "description": _s("scrub"),
     "flow": _s(), "standing": _s(), "version": lb.Out("int", nullable=True),
@@ -214,6 +230,7 @@ ROUND = lb.Out("table", items={
                                                      "message_id": _s()}))})),
     "lead": LEAD, "group": TEXT, "phrase": PHRASE, "mine": INT, "last_at": _s(), "rev": TEXT,
     "lines": _list(LINE), "folds": FOLDS, "started_in": STARTED_IN,
+    "opened_at": _s(), "versions": _list(lb.Out("table", items={"n": INT, "at": _s()})),
 })
 
 CLOSED = lb.Out("table", items={"name": TEXT, "project": TEXT, "flow": _s(),

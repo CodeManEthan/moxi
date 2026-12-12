@@ -56,7 +56,8 @@ other, so its row says when the stage reads as skipped.
   design for the design to declare one; in any other flow it is the form that
   declares the stage as it commissions it, and waits for a frozen design where the
   flow has a design step and for no question that would hold the stage
-  (`held_unbuilt`).
+  (`held_unbuilt`). Each wait says where it comes from in its `kind`, one of
+  `WAIT_KINDS`, and what it waits on in its `subject`, so no reader parses its words.
 
 - `build` of a stage: not due until the stage has a build that is open or finished;
   then ready until the build has work, which is when git reads it `building` or
@@ -369,6 +370,19 @@ def _docket(state: states.State, about: Asked) -> Step:
 
 COMMISSION = "commission"
 
+#: Where a wait of a stage's `commission` comes from, its `Unmet.kind`: another build in
+#: the repo of a flow that does not verify its design (`REPO`, the other stage its
+#: subject), no version frozen (`FROZEN`), the design changed since its freeze
+#: (`MOVED`), the design not verified (`VERIFIED`), a question that holds the stage
+#: (`QUESTION`, the question its subject), a stage of its `after` not finished
+#: (`AFTER`, that stage its subject), a need not finished or never to be finished
+#: (`needs.WAIT_KIND`, `needs.GONE_KIND`, the need its subject), and a ruling that holds
+#: it until the design has a row for it (`TRACE`, the ruling its subject).
+REPO, FROZEN, MOVED, VERIFIED = "repo", "frozen", "moved", "verified"
+QUESTION, AFTER, TRACE = "question", "after", "trace"
+WAIT_KINDS = (REPO, FROZEN, MOVED, VERIFIED, QUESTION, AFTER, needs.WAIT_KIND,
+              needs.GONE_KIND, TRACE)
+
 
 def _commission(state: states.State, about: Asked) -> Step:
     if about.stage is None:
@@ -391,24 +405,25 @@ def _commission(state: states.State, about: Asked) -> Step:
                 f"the flow {state.flow} does not verify its design: such a round builds "
                 "one stage in a repo",
                 f"move the round up to a flow that has a {VERIFIES} step: moxi rounds "
-                f"mark {name} --flow NAME"))
+                f"mark {name} --flow NAME", kind=REPO, subject=other.id))
     if not is_settled(state, DESIGN, on_closed=about.on_closed):
         waits.append(Unmet("no version of the design is frozen",
-                           f"moxi rounds fold {name}"))
+                           f"moxi rounds fold {name}", kind=FROZEN))
     waits += _design_moved(about)
     if not is_settled(state, VERIFIES, on_closed=about.on_closed):
         word = versions.standing(state).word
         waits.append(Unmet(f"the design is not verified: it stands at {word}",
-                           f"moxi rounds next {name}"))
+                           f"moxi rounds next {name}", kind=VERIFIED))
     waits += held_by(state, stage.id, name=name, on_closed=about.on_closed)
     waits += [Unmet(f"{stage.id} waits for {other}, which is not finished",
-                    f"moxi rounds next {name}")
+                    f"moxi rounds next {name}", kind=AFTER, subject=other)
               for other in stages.waits_for(state, stage.id)]
     waits += needs.waits(state, stage.id, name=name)
     fold = f"moxi rounds fold {name}"
     waits += [Unmet(f"{one.id} holds {stage.id} until a version of the design has a "
                     f"row for it: {one.text}",
-                    f"give {versions.DESIGN_FILE} a row for {one.id}, then {fold}")
+                    f"give {versions.DESIGN_FILE} a row for {one.id}, then {fold}",
+                    kind=TRACE, subject=one.id)
               for one in tracing.holding(state, stage.id, about.register)]
     return Step(COMMISSION, WAITING if waits else READY, stage=stage.id,
                 waits=tuple(waits))
@@ -416,9 +431,12 @@ def _commission(state: states.State, about: Asked) -> Step:
 
 def _design_moved(about: Asked) -> tuple[Unmet, ...]:
     """What `commission` refuses on while the design file changed since its freeze, as
-    the reader read it under no stage; nothing where that was not read."""
+    the reader read it under no stage, of kind `MOVED`; nothing where that was not
+    read."""
     seen = (about.seen or {}).get(None)
-    return () if seen is None or seen.design is None else (seen.design,)
+    if seen is None or seen.design is None:
+        return ()
+    return (dataclasses.replace(seen.design, kind=MOVED),)
 
 
 def _declaring(state: states.State, about: Asked) -> Step:
@@ -437,7 +455,7 @@ def _declaring(state: states.State, about: Asked) -> Step:
                   f"give {versions.DESIGN_FILE} a [[stage]], then {fold}"),))
     waits: list[Unmet] = []
     if not is_settled(state, DESIGN, on_closed=about.on_closed):
-        waits.append(Unmet("no version of the design is frozen", fold))
+        waits.append(Unmet("no version of the design is frozen", fold, kind=FROZEN))
     waits += _design_moved(about)
     waits += held_unbuilt(state, stages.next_id(state), name=name, on_closed=about.on_closed)
     return Step(COMMISSION, WAITING if waits else READY, waits=tuple(waits))
@@ -826,9 +844,11 @@ def held_by(state: states.State, stage: str, *, name: str = "ROUND",
             on_closed: Callable[[str], bool] | None = None) -> tuple[Unmet, ...]:
     """What the questions that hold the stage `stage` make it wait for, in the order
     they were asked: each names the question and the command that records the
-    operator's answer. Empty when nothing holds the stage."""
+    operator's answer, of kind `QUESTION` with the question its subject. Empty when
+    nothing holds the stage."""
     return tuple(
-        Unmet(f"{one.id} holds {stage}: {one.text}", answer(name, one))
+        Unmet(f"{one.id} holds {stage}: {one.text}", answer(name, one), kind=QUESTION,
+              subject=one.id)
         for one in holds.on_stage(state, stage, on_closed=on_closed))
 
 
@@ -837,7 +857,8 @@ def held_unbuilt(state: states.State, stage: str, *, name: str = "ROUND",
     """What the questions that would hold the stage `stage`, not declared yet, make a
     `commission` that declares it wait for: a question whose `blocks` is every stage
     holds a stage the moment it is declared, so nothing is declared while one is
-    open. Each names the operator's ways past it."""
+    open. Each names the operator's ways past it, of kind `QUESTION` with the question
+    its subject."""
     found = []
     for one in holds.on_stage(state, stage, on_closed=on_closed):
         said = ("holds every stage" if one.blocks == questions.ALL
@@ -848,7 +869,7 @@ def held_unbuilt(state: states.State, stage: str, *, name: str = "ROUND",
             f"the operator rules it ({answer(name, one)}), withdraws or parks it "
             f"(moxi rounds rule {name} withdraw:{one.id} --record PTR, or "
             f"park:{one.id} --until WHAT), or narrows it (moxi rounds rule {name} "
-            f"narrow:{one.id}=LIST|none --record PTR)"))
+            f"narrow:{one.id}=LIST|none --record PTR)", kind=QUESTION, subject=one.id))
     return tuple(found)
 
 
@@ -1000,7 +1021,8 @@ def said(step: Mapping | None) -> str:
 
 
 __all__ = ["NOT_DUE", "WAITING", "READY", "DONE", "SKIPPED", "STATES", "NOT_BUILT",
-           "SETTLED", "HELD", "COMMISSION", "BUILD", "CHECK", "RENDER", "FINISH",
+           "SETTLED", "HELD", "COMMISSION", "REPO", "FROZEN", "MOVED", "VERIFIED",
+           "QUESTION", "AFTER", "TRACE", "WAIT_KINDS", "BUILD", "CHECK", "RENDER", "FINISH",
            "RATIFY",
            "RATIFY_OFF", "RETRO", "Seen", "Asked",
            "Step", "Row",

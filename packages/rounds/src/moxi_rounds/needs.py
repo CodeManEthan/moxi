@@ -37,6 +37,10 @@ FINISHED = "finished"
 WAITING = "waiting"
 GONE = "gone"
 
+#: The kind of a `commission` wait on a need not met yet, and on one never to be met.
+WAIT_KIND = "need"
+GONE_KIND = "need-gone"
+
 #: Answers how the need `<project>/<slug>:B<n>` reads, one of the three above.
 Reader = Callable[[str], str]
 
@@ -107,7 +111,8 @@ def unmet(state: states.State, stage_id: str, *,
 def waits(state: states.State, stage_id: str, *, name: str,
           reader: Reader | None = None) -> tuple[Unmet, ...]:
     """What the stage's unmet needs make its `commission` wait for, each named with the
-    command that shows the build it needs."""
+    command that shows the build it needs, of kind `GONE_KIND` for a need that reads
+    `GONE` and `WAIT_KIND` for the rest, the need its subject."""
     found = []
     for need, now in unmet(state, stage_id, reader=reader):
         other, stage = split(need)
@@ -117,7 +122,8 @@ def waits(state: states.State, stage_id: str, *, name: str,
         fix = (f"moxi rounds rule {name} {questions.UNAFTER}{stage_id}={need} "
                "--record PTR" if now == GONE else f"moxi rounds show {other}")
         found.append(Unmet(f"{UNFINISHED}: {stage_id} needs {other} {stage}, {said}",
-                           fix))
+                           fix, kind=GONE_KIND if now == GONE else WAIT_KIND,
+                           subject=need))
     return tuple(found)
 
 
@@ -198,5 +204,6 @@ def add(target: str, stage_id: str, text: str, *, by: str, settings=None,
                    failed=written.failed)
 
 
-__all__ = ["NEED", "UNFINISHED", "FINISHED", "WAITING", "GONE", "Reader", "Needing",
+__all__ = ["NEED", "UNFINISHED", "FINISHED", "WAITING", "GONE", "WAIT_KIND", "GONE_KIND",
+           "Reader", "Needing",
            "is_need", "parse", "split", "read", "unmet", "waits", "add"]

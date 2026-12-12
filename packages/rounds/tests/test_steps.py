@@ -8,8 +8,9 @@ import shutil
 
 import pytest
 
-from moxi_rounds import (api, asking, brake, dropping, freezing, index, listing, log,
-                         opening, ruling, state, steps, verdicts, versions)
+from moxi_rounds import (api, asking, brake, checking, dropping, freezing, index, listing,
+                         log, needs, opening, ruling, state, steps, verdicts, versions)
+from moxi_rounds import settings as own
 from moxi_rounds.cli import main
 
 ROUND = "proj-a/a-round"
@@ -674,3 +675,90 @@ def test_the_commission_that_declares_waits_for_a_frozen_design_and_an_open_ques
     assert [one.reason for one in found.waits] == [
         "no version of the design is frozen",
         f"Q1 holds every stage, so it holds B1 the moment commission declares it: {ASKED}"]
+
+
+# -- the kind of each commission wait ----------------------------------------------------
+
+def declared(round_dir, stage_id, *, after=(), needs=()) -> None:
+    log.append(log.round_log(round_dir), "stage.declared",
+               {"id": stage_id, "repo": "proj-a", "branch": f"branch-{stage_id.lower()}",
+                "after": list(after), "needs": list(needs)}, by="planner")
+
+
+def kinds(found) -> list[tuple[str | None, str | None]]:
+    return [(one.kind, one.subject) for one in found.waits]
+
+
+def test_a_light_flow_s_wait_on_the_one_build_in_a_repo_names_that_stage(opened):
+    round_dir = opened("fix")
+    declared(round_dir, "B1")
+    declared(round_dir, "B2")
+    commissioned(round_dir)
+    assert kinds(step(round_dir, "commission", "B2")) == [(steps.REPO, "B1")]
+
+
+def test_a_design_never_frozen_or_verified_is_waited_on_by_kind(round_dir):
+    declared(round_dir, "B1")
+    assert kinds(step(round_dir, "commission", "B1")) == [(steps.FROZEN, None),
+                                                          (steps.VERIFIED, None)]
+
+
+def test_a_design_sent_back_is_a_verified_wait(round_dir):
+    fold(round_dir, stage("B1"))
+    verdict(round_dir, "fold-first")
+    assert kinds(step(round_dir, "commission", "B1")) == [(steps.VERIFIED, None)]
+
+
+def test_a_design_changed_since_its_freeze_is_a_moved_wait(round_dir):
+    fold(round_dir, stage("B1"))
+    verdict(round_dir, "publishable")
+    (round_dir / "design.md").write_text("# changed\n", encoding="utf-8")
+    seen = checking.seen_of(folded(round_dir), ROUND, settings=own.load())
+    found = step(round_dir, "commission", "B1", seen=seen)
+    assert kinds(found) == [(steps.MOVED, None)]
+    assert "changed since v1 was frozen" in found.waits[0].reason
+
+
+def test_a_question_holding_the_stage_is_a_question_wait_naming_it(round_dir):
+    fold(round_dir, question("Q1", blocks='["B1"]'), stage("B1"))
+    verdict(round_dir, "publishable")
+    assert kinds(step(round_dir, "commission", "B1")) == [(steps.QUESTION, "Q1")]
+
+
+def test_a_stage_of_its_after_not_finished_is_an_after_wait_naming_it(opened):
+    round_dir = opened("fix")
+    declared(round_dir, "B1")
+    declared(round_dir, "B2", after=("B1",))
+    assert kinds(step(round_dir, "commission", "B2")) == [(steps.AFTER, "B1")]
+
+
+def test_a_need_not_finished_is_a_need_wait_naming_it(opened):
+    round_dir = opened("fix")
+    declared(round_dir, "B1", needs=("proj-b/other:B3",))
+    assert kinds(step(round_dir, "commission", "B1")) == [("need", "proj-b/other:B3")]
+
+
+def test_a_need_never_to_be_finished_is_a_need_gone_wait(opened):
+    round_dir = opened("fix")
+    declared(round_dir, "B1", needs=("proj-b/other:B3",))
+    found = folded(round_dir)
+    made = needs.waits(found, "B1", name=ROUND, reader=lambda _need: needs.GONE)
+    assert [(one.kind, one.subject) for one in made] == [("need-gone", "proj-b/other:B3")]
+    made = needs.waits(found, "B1", name=ROUND, reader=lambda _need: needs.WAITING)
+    assert [one.kind for one in made] == ["need"]
+
+
+def test_a_ruling_with_no_trace_row_is_a_trace_wait_naming_it(opened):
+    round_dir = opened(config=TRACED)
+    fold(round_dir, stage("B1"))
+    verdict(round_dir, "publishable")
+    rule(text="Agent-read times follow the settings.", stages="B1")
+    found = step(round_dir, "commission", "B1")
+    [(kind, subject)] = kinds(found)
+    assert kind == steps.TRACE
+    assert found.waits[0].reason.startswith(f"{subject} holds B1 until")
+
+
+def test_every_kind_a_commission_wait_takes_is_listed():
+    assert set(steps.WAIT_KINDS) == {"repo", "frozen", "moved", "verified", "question",
+                                     "after", "need", "need-gone", "trace"}
