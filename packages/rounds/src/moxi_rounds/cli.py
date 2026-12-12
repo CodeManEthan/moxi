@@ -193,14 +193,14 @@ row. `next` prints, with a stage whose
 build is open, each ruling recorded since its block that reaches the stage.
 `brief` writes, for a stage's open build, the briefs its workers are handed
 (`briefing`): one per slice of a build, in the order of the `--slices` file, after the
-stage's base brief; one per slice of a fix, the `--slices` file's groups of the
-`--report`'s open findings or one per open finding; one for a merge or a check. Each
+stage's base brief; one for a fix, holding every open finding of the `--report` in
+order, or one per group when `--slices` splits them; one for a merge or a check. Each
 holds the data block, a fixed line naming the round, stage, role, lead and round
 folder, the commission block and the rulings changed since, the role's paragraph, the
-slice list with the brief's own marked (for a check, what `next` prints for the
-verification step), the stop line (not for a check), the repo's `role_brief` lines and
-the `--note`. Each worker's brief is sized as `mark --brief` sizes one, and no file is
-written over.
+slice list with the brief's own marked, or for a fix with no `--slices` the findings
+in order (for a check, what `next` prints for the verification step), the stop line
+(not for a check), the repo's `role_brief` lines and the `--note`. Each worker's brief
+is sized as `mark --brief` sizes one, and no file is written over.
 `check` runs the repo's declared check for a build at its tip and records the run: in
 the build's worktree, which must be clean with the build's branch checked out, on a
 build that has work, with no shell, stdin closed, no `GIT_` variable, its output in
@@ -1822,10 +1822,11 @@ def _declare_brief(verbs) -> None:
     from .settings import BRIEF_ROLES
 
     said = ("Write the briefs a worker of an open build is handed: one per slice of a "
-            "build or a fix, in order, or one for a merge or a check; for a build, "
-            "the stage's base brief first. Each worker's brief is sized as mark --brief "
-            "sizes one. Prints the paths one a line, in order, the base brief first, "
-            "after 'base: '.")
+            "build, in order; one for a fix, holding every open finding in order, or "
+            "one per group when --slices splits them; one for a merge or a check; for "
+            "a build, the stage's base brief first. Each worker's brief is sized as "
+            "mark --brief sizes one. Prints the paths one a line, in order, the base "
+            "brief first, after 'base: '.")
     parser = verbs.add_parser("brief", help=said, description=said)
     parser.add_argument("round", metavar="ROUND",
                         help="the round's name, <project>/<slug>")
@@ -1834,9 +1835,10 @@ def _declare_brief(verbs) -> None:
                         help="whom the brief is for")
     parser.add_argument("--slices", metavar="FILE",
                         help="a build's slices, one a line, in the order they run; for a "
-                             "fix, the groups of the report's open findings, each line "
-                             "starting with their ids, then what they share; without "
-                             "it a fix has one slice per open finding")
+                             "fix, the groups of the report's open findings a lead splits "
+                             "on purpose, each line starting with their ids, then what "
+                             "they share; without it a fix is one brief holding every "
+                             "open finding, in order")
     parser.add_argument("--report", metavar="FILE",
                         help="for a fix, the check or verification report whose open "
                              "findings it fixes; for a check, the earlier report a "
