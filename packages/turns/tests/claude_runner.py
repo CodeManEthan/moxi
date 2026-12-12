@@ -153,8 +153,10 @@ class FakeRunner:
         return self.report(leg.R_SESSION, session_id=session_id, mod_version=mod_version,
                            **kept)
 
-    def turn_start(self, turn_id: str) -> dict:
-        return self.report(leg.R_TURN_START, turn_id=turn_id)
+    def turn_start(self, turn_id: str, *, prompted: bool | None = None) -> dict:
+        """The turn.start report; `prompted` as a runner from 0.3.16 sends it."""
+        kept = {} if prompted is None else {"prompted": prompted}
+        return self.report(leg.R_TURN_START, turn_id=turn_id, **kept)
 
     def turn_complete(self, turn_id: str, reason: str = "answer",
                       *, is_aborted: bool = False, answer: str | None = None) -> dict:

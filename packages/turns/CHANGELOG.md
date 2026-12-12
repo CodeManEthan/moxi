@@ -2,8 +2,10 @@
 
 ## Unreleased
 
-- Main-loop `after-tool` and `turn` listener events carry `own` (true when the operator's
-  own prompt opened or joined the turn, false otherwise; None for a subagent's `after-tool`)
+- Main-loop `after-tool` and `turn` listener events carry `own` (true when the person's
+  own prompt opened or joined the turn, false otherwise; None for a subagent's `after-tool`;
+  never for a turn that Claude Code's runner or Pi's extension says no asked prompt opened,
+  through the new `prompted` on `turn.start`)
   and, for a row whose `reply_text` option asks for it, `reply_text` (the main loop's
   visible assistant text in the current turn so far, read live from the harness). Claude
   Code's runner (0.3.16, on leg 6 with the new `reply` line and `/reply` path) and headless

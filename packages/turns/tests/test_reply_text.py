@@ -399,6 +399,49 @@ def test_claude_endpoint_reads_reply_text_over_the_leg_without_deadlock(turns_en
         writer.close()
 
 
+def test_claude_turn_no_asked_prompt_opened_is_never_own_after_a_blocked_own_prompt(
+        turns_env, tmp_path):
+    from claude_runner import FakeRunner, pipe_pair
+    from conftest import end_endpoint
+
+    _clear()
+    reg = Registry(listeners=(
+        Listener("plain", frozenset({"turn"}), f"{__name__}:record_plain"),
+    ))
+    reader, writer = pipe_pair()
+    harness = claude_endpoint.ClaudeHarness(writer, pid=os.getpid(), cwd=str(tmp_path))
+    ep = Endpoint(harness, registry=reg)
+    ep.prepare()
+    harness.serve(str(ep.dir / "mod.sock"))
+    runner = FakeRunner(reader)
+    runner.answer_live = False
+    assert harness.first_line()
+    runner.wait_first()
+    try:
+        runner.session("S-blocked")
+        ep.open()
+        # The person's prompt is asked about, then another plugin's hook blocks it: no
+        # turn starts. A background task's notice then opens a turn no asked prompt took.
+        runner.post(leg.PATH_CONTEXT, {
+            "event": "prompt", "source": None, "session_id": "S-blocked",
+            "text": "blocked", "origin": "composer", "opens": True,
+        })
+        runner.turn_start("T1", prompted=False)
+        runner.turn_complete("T1", answer="notice handled")
+        # The person's next prompt opens its own turn.
+        runner.post(leg.PATH_CONTEXT, {
+            "event": "prompt", "source": None, "session_id": "S-blocked",
+            "text": "typed", "origin": "composer", "opens": True,
+        })
+        runner.turn_start("T2", prompted=True)
+        runner.turn_complete("T2", answer="answered")
+        got = _wait_seen(2)
+        assert [(ev.turn_id, ev.own) for _, ev in got] == [("T1", False), ("T2", True)]
+    finally:
+        end_endpoint(ep)
+        writer.close()
+
+
 def test_claude_endpoint_sends_no_reply_line_when_no_row_asks(turns_env, tmp_path):
     from claude_runner import FakeRunner, pipe_pair
     from conftest import end_endpoint

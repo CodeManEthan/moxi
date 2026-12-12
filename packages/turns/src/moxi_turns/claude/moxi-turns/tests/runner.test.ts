@@ -490,7 +490,7 @@ describe('main-loop turns only', () => {
     await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 'a-t1', reason: 'answer', agentId: 'a1' })
     expect(w.kinds()).toEqual(['session', 'turn.start', 'turn.complete'])
     expect(w.reports().slice(1)).toEqual([
-      { seq: 2, kind: 'turn.start', turn_id: 't1' },
+      { seq: 2, kind: 'turn.start', turn_id: 't1', prompted: false },
       { seq: 3, kind: 'turn.complete', turn_id: 't1', reason: 'answer', is_aborted: false, answer: '' },
     ])
   })

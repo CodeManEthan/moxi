@@ -59,13 +59,15 @@ happened comes back through the endpoint's adapter-side calls:
                                           children's holds stay open for
                                           `endpoint.hold_wait(id)` or
                                           `endpoint.hold_release(id, reason)`
-    endpoint.turn_started(turn_id, delivery_id=None)
+    endpoint.turn_started(turn_id, delivery_id=None, prompted=None)
                                           a main-loop turn started; the adapter's tie
-                                          names the delivery that took it
+                                          names the delivery that took it; `prompted`
+                                          says whether an asked prompt opened it
+                                          (False: never own; None: can't tell)
     endpoint.turn_started(turn_id, command="compact")
                                           a main-loop turn the harness ran for a turns
                                           compaction (Codex runs one as a turn)
-    endpoint.turn_started(turn_id, held=True)
+    endpoint.turn_started(turn_id, held=True, prompted=None)
                                           a main-loop turn started whose delivery, if
                                           any, is decided later (Claude Code's tie):
                                           the ledger opens it now, its events wait

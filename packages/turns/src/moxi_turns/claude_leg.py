@@ -202,7 +202,10 @@ own count from 1 for this load, and `kind`:
                                                     its last ready, kept in its session
                                                     record, when that ready's session id is
                                                     this one
-    turn.start     {turn_id}                        a main-loop `turn.start`
+    turn.start     {turn_id, prompted}              a main-loop `turn.start`; `prompted`
+                                                    is true when the prompt that opened it
+                                                    is one whose `prompt` ask the runner
+                                                    made (an older runner sends none)
     turn.complete  {turn_id, reason, is_aborted, answer}
                                                     a main-loop `turn.complete`; `answer`
                                                     is its final visible text
@@ -399,7 +402,8 @@ whose `hello` names another `leg`.
 - `turn.start` carries `delivery`, the open window's delivery when the run is the one its
   submit started (the first `input` with source `extension` and the submit's text), and
   that ties the delivery and closes the window. The extension sends no `resolve`; one
-  with no run tied to the window reads `Lost` (`untied: …`).
+  with no run tied to the window reads `Lost` (`untied: …`). Its `prompted` is true when
+  a `before_agent_start` asked the run's `prompt`.
   A `prompt` ask carries the same `delivery`, and `api`, the model's request API.
 - A `submit.close` `drop` names a delivery refusal (`busy-turn`, `draft`, ...) as its
   `reason`, which the delivery reads `Refused` with.

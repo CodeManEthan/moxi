@@ -1250,7 +1250,8 @@ class Endpoint:
             tell(values)
 
     def turn_started(self, turn_id: str | None, delivery_id: str | None = None, *,
-                     held: bool = False, command: str | None = None) -> None:
+                     held: bool = False, command: str | None = None,
+                     prompted: bool | None = None) -> None:
         """A main-loop turn started. `delivery_id` is the adapter's tie: the
         delivery that took this turn, or None for the person's own turn.
 
@@ -1260,12 +1261,18 @@ class Endpoint:
         first) wait for `turn_tied` or `turn_released`.
 
         `command`: the turns command the harness runs this turn for (`compact`, on a
-        harness that runs a compaction as a turn); such a turn opens with no delivery."""
+        harness that runs a compaction as a turn); such a turn opens with no delivery.
+
+        `prompted`: whether the prompt that opened this turn is one whose `prompt` the
+        harness asked, where the harness can tell (None where it can't). A pending own
+        mark belongs to the prompt that set it and is spent here: a turn the harness says
+        no asked prompt opened (`prompted=False`, as after a prompt another hook blocked,
+        then a turn a background task's notice opened) is never own."""
         if held:
             with self._lock:
                 if self._gone is not None:
                     return
-                own = self._pending_own
+                own = self._pending_own and prompted is not False
                 self._pending_own = False
                 previous, turn = self.ledger.started(turn_id, None, held=True, own=own)
                 if previous is not None:
@@ -1285,7 +1292,8 @@ class Endpoint:
                 delivery_id, d = None, None
             if command is not None:
                 delivery_id, d = None, None
-            own = self._pending_own if delivery_id is None and command is None else False
+            own = (self._pending_own and prompted is not False and delivery_id is None
+                   and command is None)
             self._pending_own = False
             previous, turn = self.ledger.started(turn_id, delivery_id, command=command,
                                                  own=own)

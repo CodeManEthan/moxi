@@ -581,15 +581,18 @@ row. Codex and OpenCode forward neither for any call, so there a row naming tool
 their calls as any other row does. On a row that does not name `after-tool`, `tools` is
 ignored and the doctor names it.
 
-Main-loop `after-tool` events and `turn` events carry `own`, true when the operator's own
+Main-loop `after-tool` events and `turn` events carry `own`, true when the person's own
 prompt opened or joined the turn and false otherwise (a subagent's `after-tool` event
-leaves it None). An `after-tool` or `turn` listener row may also ask for `reply_text`
-through its `reply_text` option (a function called with the session's environment): turns
-reads the main loop's visible assistant text in the current turn so far live from the
-harness and puts it on the event as `reply_text` for the rows that asked. On Claude Code
-(interactive runner and headless host) both events carry it; Codex and Pi give it on
-`turn` from the turn's answer; OpenCode gives none. On a row naming neither `after-tool`
-nor `turn`, `reply_text` is ignored and the doctor names it.
+leaves it None). On Claude Code and Pi the prompt comes before its turn starts, and the
+runner and the extension say at the turn's start whether a prompt that asked the prompt
+listeners opened it: a turn none opened (a background task's notice after a prompt another
+hook blocked) is never own. An `after-tool` or `turn` listener row may also ask for
+`reply_text` through its `reply_text` option (a function called with the session's
+environment): turns reads the main loop's visible assistant text in the current turn so
+far live from the harness and puts it on the event as `reply_text` for the rows that
+asked. On Claude Code (interactive runner and headless host) both events carry it; Codex
+and Pi give it on `turn` from the turn's answer; OpenCode gives none. On a row naming
+neither `after-tool` nor `turn`, `reply_text` is ignored and the doctor names it.
 
 ## Settings
 
