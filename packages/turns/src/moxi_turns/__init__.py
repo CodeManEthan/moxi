@@ -135,6 +135,10 @@ out of the harness. This package is turns' whole public API, the announcement's
     col.allowed_tools(entries)   # the tool names the list admits a call of there
     col.stamp(entries, start_dir)   # the TOOLS_ENV value; col.read_only is read-only's
                               # list
+    turns.refuse_entry_problem(entry)   # None for command:<words> or tool:<name>, else
+                              # why it is outside the parent-refusal form
+    turns.refuse_stamp(children)  # the REFUSE_ENV value; children is an iterable of
+                              # (child preset name, refusal entries) pairs
     turns.run_limit_stamp(seconds, calls, handoff_to=None)  # the RUN_LIMIT_ENV value;
                               # zero means no limit of that kind; handoff_to, the launch's
                               # hand-off file, which the run limit's warning names
@@ -200,7 +204,8 @@ _WHERE = {
                      "shell_scripts", "command_word_index", "ShellText", "ShellCommand",
                      "ShellWord", "ShellRedirect", "ShellScript", "ShellMark"),
                     "guards.shell"),
-    **dict.fromkeys(("tool_map", "Column", "TOOLS_ENV"), "tool_list"),
+    **dict.fromkeys(("tool_map", "Column", "TOOLS_ENV", "REFUSE_ENV",
+                     "refuse_entry_problem", "refuse_stamp"), "tool_list"),
     **dict.fromkeys(("RUN_LIMIT_ENV", "run_limit_stamp", "run_limit_reached",
                      "run_limit_covers"), "run_limit"),
     **dict.fromkeys(("REPORT_ENV", "Duty"), "report"),
@@ -230,7 +235,8 @@ __all__ = [
     "Deny", "TouchedFile", "touched_files", "DIALECTS", "MARK_KINDS", "SCRIPT_SOURCES",
     "read_shell", "shell_scripts", "command_word_index", "ShellText", "ShellCommand",
     "ShellWord", "ShellRedirect", "ShellScript", "ShellMark", "tool_map", "Column",
-    "TOOLS_ENV", "RUN_LIMIT_ENV", "run_limit_stamp", "run_limit_reached",
+    "TOOLS_ENV", "REFUSE_ENV", "refuse_entry_problem", "refuse_stamp",
+    "RUN_LIMIT_ENV", "run_limit_stamp", "run_limit_reached",
     "run_limit_covers", "report_flight_s",
     "CODEX_HOOK_LIMIT_S",
 ]

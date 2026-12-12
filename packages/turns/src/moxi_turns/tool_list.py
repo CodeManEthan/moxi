@@ -67,12 +67,19 @@ not admitted, so the call is refused. Its `..` is taken before any link is follo
 Node's `path.resolve` takes it before Pi writes.
 
 **The guard.** `turns.tool-list` covers every call of every harness whose column is live
-(Claude Code and Pi), main loop and agents alike. It runs in a session whose launch stamped `TOOLS_ENV`
-(`MOXI_TURNS_TOOLS`) with a JSON object, `{"list": [entries], "dir": "<starting
-folder>"}` (`stamp`), and refuses every call the list does not admit with
-`not in this session's tool list: <tool>`. A refused shell call also names the shell
-forms the list admits (`admitted_forms`, which a Claude Code fork's start note shares). A
-stamp that does not read refuses every call. It fails closed:
+(Claude Code and Pi), main loop and agents alike. It runs in a session whose launch stamped
+an admit list, a parent refusal list, or both. `TOOLS_ENV` (`MOXI_TURNS_TOOLS`) holds the
+admit list as `{"list": [entries], "dir": "<starting folder>"}` (`stamp`). `REFUSE_ENV`
+(`MOXI_TURNS_REFUSE`) holds children and the calls each one reserves for itself. A
+`command:<words>` refusal matches any shell command the reader finds, including chained,
+piped and nested commands; an unreadable shell call falls back to the words in its text. A
+`tool:<name>` refusal matches that exact harness tool name. The refusal names the child and
+the command that asks it instead.
+
+After the refusal check, the admit list refuses every call it does not admit with `not in
+this session's tool list: <tool>`. A refused shell call also names the shell forms the list
+admits (`admitted_forms`, which a Claude Code fork's start note shares). A stamp of either
+kind that does not read refuses every call. The guard fails closed:
 `on_error = "deny"`, and a stamped session whose table lacks the guard refuses every
 call by its stand-in (`guards.run.GuardRunner`, and the Claude runner's own copy).
 
@@ -92,6 +99,8 @@ from pathlib import Path
 
 #: The variable a launch stamps a session's tool list in.
 TOOLS_ENV = "MOXI_TURNS_TOOLS"
+#: The variable a launch stamps calls reserved for its children in.
+REFUSE_ENV = "MOXI_TURNS_REFUSE"
 #: The tool-list guard's table id.
 GUARD_ID = "turns.tool-list"
 #: The stand-in's name on the leg (`stand_in`) for a stamped session whose table lacks the
@@ -101,6 +110,8 @@ STAND_IN = "tool_list"
 KINDS = ("read", "search", "edit", "codemode")
 #: The prefix of a command entry.
 COMMAND_PREFIX = "command:"
+#: The prefix of an exact tool-name refusal.
+TOOL_PREFIX = "tool:"
 #: `read-only`, as a list.
 READ_ONLY = ("read", "search")
 #: The shell commands `read` and `search` admit, each as a command's first word.
@@ -114,6 +125,7 @@ REPORT_REFUSAL = ("a report's text goes in one quoted argument: single quotes, o
                   "quotes with each backslash, dollar sign, backtick and double quote "
                   "backslash-escaped")
 BAD_STAMP = "this session's tool list does not read, so every call is refused"
+BAD_REFUSE_STAMP = "this session's parent refusal list does not read, so every call is refused"
 NO_GUARD = ("turns' tool-list guard didn't load, so this session's tool list can't be "
             "checked; nothing ran")
 #: The refusal codes `list_problems` gives.
@@ -264,6 +276,18 @@ def entry_problem(entry: object) -> str | None:
             "or command:<words>")
 
 
+def refuse_entry_problem(entry: object) -> str | None:
+    """Why `entry` is outside the parent-refusal form, or None: a nonempty
+    `command:<words>` entry or an exact, nonblank `tool:<name>` entry."""
+    if isinstance(entry, str) and entry.startswith(COMMAND_PREFIX) and command_words(entry):
+        return None
+    if isinstance(entry, str) and entry.startswith(TOOL_PREFIX):
+        name = entry[len(TOOL_PREFIX):]
+        if name and not any(char.isspace() for char in name):
+            return None
+    return f"{entry!r} is not a parent refusal: use command:<words> or tool:<name>"
+
+
 def list_problems(entries: Iterable[object], harness: str, *,
                   env: Mapping[str, str] | None = None) -> list[tuple[str, str]]:
     """What refuses the list `entries` on `harness`, as `(code, text)` pairs: `ENTRY` for
@@ -288,6 +312,21 @@ class Stamp:
 
     entries: tuple[str, ...]
     dir: str | None = None
+
+
+@dataclass(frozen=True)
+class ChildRefusals:
+    """One child's preset name and the calls its parent reserves for it."""
+
+    name: str
+    entries: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class RefuseStamp:
+    """The children whose calls are refused in their parent session."""
+
+    children: tuple[ChildRefusals, ...]
 
 
 def stamp(entries: Iterable[str], start_dir: str | os.PathLike | None) -> str:
@@ -319,10 +358,41 @@ def read_stamp(value: object) -> Stamp | None:
     return Stamp(tuple(entries), start_dir)
 
 
+def refuse_stamp(children: Iterable[tuple[str, Iterable[str]]]) -> str:
+    """The value of `REFUSE_ENV` for `(child name, entries)` pairs."""
+    data = {"children": [
+        {"name": str(name), "list": list(entries)} for name, entries in children
+    ]}
+    return json.dumps(data, separators=(",", ":"))
+
+
+def read_refuse_stamp(value: object) -> RefuseStamp | None:
+    """The parent-refusal stamp in `value`, or None when it does not read."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        data = json.loads(value)
+    except ValueError:
+        return None
+    children = data.get("children") if isinstance(data, dict) else None
+    if not isinstance(children, list):
+        return None
+    out: list[ChildRefusals] = []
+    for child in children:
+        if not isinstance(child, dict):
+            return None
+        name, entries = child.get("name"), child.get("list")
+        if not isinstance(name, str) or not name or not isinstance(entries, list) \
+                or not entries or any(refuse_entry_problem(entry) for entry in entries):
+            return None
+        out.append(ChildRefusals(name, tuple(entries)))
+    return RefuseStamp(tuple(out)) if out else None
+
+
 def stamped(env: Mapping[str, str]) -> bool:
-    """Whether a session runs the tool-list guard: its launch stamped `TOOLS_ENV`. `env` is
-    the session's environment, read once at its start."""
-    return bool((env or {}).get(TOOLS_ENV, "").strip())
+    """Whether a session runs the tool-list guard: its launch stamped `TOOLS_ENV` or
+    `REFUSE_ENV`. `env` is the session's environment, read once at its start."""
+    return any((env or {}).get(name, "").strip() for name in (TOOLS_ENV, REFUSE_ENV))
 
 
 # -- the shell part ----------------------------------------------------------------------
@@ -434,6 +504,79 @@ def _shell_refusal(tool: str, entries: Iterable[str]) -> str:
             + admitted_forms(entries))
 
 
+# -- the parent refusal -----------------------------------------------------------------
+
+def _starts_with(command, words: tuple[str, ...], *, dialect: str) -> bool:
+    """Whether the command the shell reader found starts with `words`, past assignments,
+    reserved words and wrappers."""
+    from .guards.shell import command_word_index
+
+    position = command_word_index(command, dialect=dialect)
+    if position is None:
+        return False
+    found = tuple(word.text for word in command.words[position:position + len(words)])
+    return found == words
+
+
+def _text_holds_words(text: str, words: tuple[str, ...]) -> bool:
+    """Whether unreadable shell `text` holds `words` as whitespace-separated words."""
+    phrase = r"[ \t\r\n]+".join(re.escape(word) for word in words)
+    return re.search(r"(?<![A-Za-z0-9_])" + phrase + r"(?![A-Za-z0-9_])", text) is not None
+
+
+def _shell_starts_with(text: object, words: tuple[str, ...], *, dialect: str = "sh",
+                       depth: int = 0) -> bool:
+    """Whether shell `text` runs a command starting with `words`, including commands in
+    substitutions and shell scripts. An unclosed read falls back to its text."""
+    if not isinstance(text, str) or not text.strip():
+        return False
+    if depth >= 32:
+        return _text_holds_words(text, words)
+    from .guards.shell import read_shell, shell_scripts
+
+    shell_text = read_shell(text, dialect=dialect)
+    unreadable = any(mark.kind == "unclosed" for mark in shell_text.marks)
+    if unreadable and _text_holds_words(text, words):
+        return True
+    for command in shell_text.commands:
+        if _starts_with(command, words, dialect=dialect):
+            return True
+        nested = [sub for word in command.words for sub in word.subs]
+        for redirect in command.redirects:
+            if redirect.target is not None:
+                nested.extend(redirect.target.subs)
+            nested.extend(redirect.subs)
+        if any(_shell_starts_with(sub, words, dialect=dialect, depth=depth + 1)
+               for sub in nested):
+            return True
+    return any(_shell_starts_with(script.text, words, dialect=script.dialect,
+                                  depth=depth + 1)
+               for script in shell_scripts(shell_text, dialect=dialect))
+
+
+def _refused_entry(call, the_stamp: RefuseStamp) -> tuple[str, str] | None:
+    """The `(child, entry)` that refuses `call`, or None."""
+    tool = str(getattr(call, "tool", "") or "")
+    command = (call.input or {}).get("command")
+    dialect = "powershell" if tool == "powershell" else "sh"
+    shell_tool = tool in {"Bash", "bash", "powershell", "shell"}
+    for child in the_stamp.children:
+        for entry in child.entries:
+            if entry.startswith(TOOL_PREFIX) and tool == entry[len(TOOL_PREFIX):]:
+                return child.name, entry
+            if shell_tool and entry.startswith(COMMAND_PREFIX):
+                words = tuple(command_words(entry))
+                if _shell_starts_with(command, words, dialect=dialect):
+                    return child.name, entry
+    return None
+
+
+def _parent_refusal(child: str, entry: str) -> str:
+    """The refusal line for an act reserved for `child`."""
+    return (f"{entry} is refused while child {child} is on: ask it with "
+            f"`moxi launcher child {child} \"<what>\"`")
+
+
 # -- the judge ---------------------------------------------------------------------------
 
 def _inside(path: str, base: str, start_dir: str, *, pi: bool = False) -> bool:
@@ -496,11 +639,23 @@ def admits(call, the_stamp: Stamp, column: Column) -> bool:
 
 
 def judge(call):
-    """The judge of `turns.tool-list`: refuse every call the session's list does not
-    admit."""
+    """The judge of `turns.tool-list`: refuse a call reserved for a child, then refuse
+    every call the session's admit list does not admit."""
     from .guards import Deny
 
-    the_stamp = read_stamp((call.env or {}).get(TOOLS_ENV))
+    env = call.env or {}
+    refuse_value = env.get(REFUSE_ENV)
+    if isinstance(refuse_value, str) and refuse_value.strip():
+        refuse_rules = read_refuse_stamp(refuse_value)
+        if refuse_rules is None:
+            return Deny(BAD_REFUSE_STAMP)
+        found = _refused_entry(call, refuse_rules)
+        if found is not None:
+            return Deny(_parent_refusal(*found))
+    tool_value = env.get(TOOLS_ENV)
+    if not isinstance(tool_value, str) or not tool_value.strip():
+        return None
+    the_stamp = read_stamp(tool_value)
     if the_stamp is None:
         return Deny(BAD_STAMP)
     column = tool_map(call.harness, env=call.env)
@@ -514,10 +669,12 @@ def judge(call):
     return None
 
 
-__all__ = ["TOOLS_ENV", "GUARD_ID", "STAND_IN", "KINDS", "COMMAND_PREFIX", "READ_ONLY",
+__all__ = ["TOOLS_ENV", "REFUSE_ENV", "GUARD_ID", "STAND_IN", "KINDS", "COMMAND_PREFIX",
+           "TOOL_PREFIX", "READ_ONLY",
            "READ_COMMANDS", "SEARCH_COMMANDS", "REFUSED_CHARS", "REFUSAL",
-           "REPORT_REFUSAL", "BAD_STAMP",
+           "REPORT_REFUSAL", "BAD_STAMP", "BAD_REFUSE_STAMP",
            "NO_GUARD", "ENTRY", "UNMAPPED", "NOT_YET", "Column", "tool_map", "entry_kind",
-           "command_words", "entry_problem", "list_problems", "Stamp", "stamp",
-           "read_stamp", "stamped", "plain_pipeline", "report_admitted", "report_attempt",
+           "command_words", "entry_problem", "refuse_entry_problem", "list_problems",
+           "Stamp", "ChildRefusals", "RefuseStamp", "stamp", "read_stamp", "refuse_stamp",
+           "read_refuse_stamp", "stamped", "plain_pipeline", "report_admitted", "report_attempt",
            "shell_admits", "admitted_forms", "admits", "judge"]

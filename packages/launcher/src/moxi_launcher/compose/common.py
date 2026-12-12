@@ -843,6 +843,9 @@ def option_stamps(values: Mapping[str, object], *,
     folder. The lead_fleet row, on, stamps 1 under fleet's variable, which makes the
     session the fleet lead."""
     env: dict[str, str] = {}
+    from .. import parent_refuse
+
+    env.update(parent_refuse.stamps(values))
     if values.get("keep_warm") == "on":
         env[KEEP_WARM_ENV] = "on"
     if values.get("recycle_on_expiry") in ("clear", "compact"):

@@ -83,6 +83,7 @@ from types import MappingProxyType
 
 # keep-sorted start
 from .catalog import Refused
+from . import parent_refuse
 # keep-sorted end
 
 #: The entry point group a module ships its child presets in.
@@ -170,6 +171,13 @@ KEYS: Mapping[str, KeySpec] = MappingProxyType({
     "name": KeySpec(_STR, "", doc="The name used for the child session."),
     "lifetime": KeySpec(_ENUM, "with-parent", ("until-report", "with-parent"),
                         doc="How long the child session may live."),
+    parent_refuse.KEY: KeySpec(
+        _LIST,
+        [],
+        doc="Calls refused in the parent while this child is on.",
+        label="Parent refusals",
+        group="Parent",
+    ),
     "requires": KeySpec(_LIST, [], doc="Modules this child needs.", items="module"),
 })
 REPORT_KEYS: Mapping[str, KeySpec] = MappingProxyType({
@@ -698,6 +706,11 @@ def check_child_problems(name: str, values: Mapping[str, object], harness: str, 
         refuse("not-yet", "lifetime = 'with-parent' is not built yet on the subagent "
                "route, whose child ends with its round",
                "set lifetime = \"until-report\", or route = \"session\"")
+    if not reads_refused(parent_refuse.KEY) and settings[parent_refuse.KEY]:
+        try:
+            parent_refuse.check(settings[parent_refuse.KEY])
+        except ParentRefuseRefused as exc:
+            refuse(exc.code, f"{parent_refuse.KEY}: {exc.problem}", exc.hint)
     if not reads_refused("route") and settings["route"] == "subagent" \
             and harness != "claude":
         refuse("child-needs", f"child.{name} runs as a subagent, and {harness} offers "
@@ -867,6 +880,8 @@ def needs(settings: Mapping[str, object]) -> list[tuple[str, str]]:
     if any((settings.get("rows") or {}).get(name) for name in
            ("run_limit_s", "run_limit_calls")):
         out.append(("turns", "turns' guard enforces its run limit"))
+    if settings.get(parent_refuse.KEY):
+        out.append(("turns", "turns' guard enforces its parent refusals"))
     if settings.get("route") == "subagent":
         out.append(("turns", "turns' runner runs it as a subagent"))
     targets = list(settings.get("target") or ())
