@@ -43,10 +43,22 @@ def test_load_finds_the_module_and_its_api():
 
 def test_interface_1_holds_its_names():
     assert {"read", "KINDS", "CODES", "MISSING", "open_store", "projects_root",
-            "clock_records", "asking"} <= set(
-        api.__all__)
+            "clock_records", "asking", "last_requests", "Requests", "SubagentRequest",
+            "REQUESTS_KINDS"} <= set(api.__all__)
+    assert api.REQUESTS_KINDS == ("read", "unknown")
+    assert "subagents-unreadable" in api.CODES
     assert api.KINDS == ("warm", "cold", "fresh", "no-cache", "unknown")
     assert repr(api.MISSING) == "MISSING"
+
+
+def test_the_last_requests_signature_is_fixed():
+    sig = inspect.signature(api.last_requests)
+    assert list(sig.parameters) == ["harness", "session_id", "projects_root", "now"]
+    assert all(sig.parameters[n].kind is inspect.Parameter.KEYWORD_ONLY
+               and sig.parameters[n].default is None for n in ("projects_root", "now"))
+    assert list(api.Requests.__dataclass_fields__) == [
+        "kind", "main_at", "subagents", "reason", "code"]
+    assert list(api.SubagentRequest.__dataclass_fields__) == ["agent_id", "at"]
 
 
 def test_the_read_signature_is_fixed():
@@ -84,7 +96,7 @@ def test_read_never_raises(monkeypatch):
     def boom(*a, **k):
         raise RuntimeError("inside")
 
-    for name in ("claude", "codex", "opencode"):
+    for name in ("claude", "codex", "opencode", "pi"):
         target = getattr(api, name)
         monkeypatch.setattr(target, "read", boom)
         got = api.read(name, "x")

@@ -192,13 +192,17 @@ def test_a_page_server_that_fails_to_start_or_dies_and_a_shell_that_is_gone(
     shell = ui_shells(site=[fixture_site], failed_for=0.5, leave_out=["tunnel"])
     page = ui_contexts(shell).pages[0]
     assert _confirmed(page, {"by": 1})["outcome"] == "accepted"
+    died = shell.wait_server("fixture", fixture_kit.Settled())
     # Sent, and the server ended before it answered: the module may have acted.
     assert _confirmed(page, {"mode": "die"}) == {"outcome": "unknown", "text": MAY_HAVE_ACTED}
-    # A server that can't start: nothing reached the module.
+    # A server that can't start: nothing reached the module. The flag is set once the
+    # shell's own row shows no start in flight, and a server started since the death is
+    # killed by the pid that row names, so the next start is the one that reads the flag.
+    settled = shell.wait_server("fixture", fixture_kit.Settled(died, idle=True))
     fixture_kit.fail_start(shell)
     try:
-        if shell.server("fixture") and shell.server("fixture")["state"] == "running":
-            shell.kill("fixture")
+        if settled["state"] == "running":
+            fixture_kit.end(settled)
         assert _confirmed(page, {"by": 1}) == {"outcome": "refused", "code": 502, "text": NOT_SENT}
     finally:
         fixture_kit.fail_start(shell, enabled=False)

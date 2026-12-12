@@ -15,7 +15,6 @@ import gc
 import json
 import logging
 import sqlite3
-import sys
 import threading
 import warnings
 
@@ -29,8 +28,6 @@ from moxi_comms.paths import comms_db
 from test_page import PORT, TOKEN, run, served
 from test_page_messages import MAIN, backend, set_row  # noqa: F401 -- a fixture, found by name
 
-pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                reason="comms runs on Linux only")
 
 KEYS = ["outcome", "message_id", "recipients", "refusal"]
 RECIPIENT = ["qualified", "delivery", "cold_at"]

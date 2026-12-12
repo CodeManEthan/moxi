@@ -15,7 +15,7 @@ from conftest import write_config
 from moxi import doctor as moxi_doctor
 from moxi import modules
 from moxi_turns import (claude_leg, client, codex, codex_hooks, codex_user, doctor, hooktimes,
-                        listeners, module, opencode, opencode_plugin)
+                        listeners, module, opencode, opencode_plugin, pi_setup)
 
 
 class Entry:
@@ -39,15 +39,18 @@ def rows_by_name():
 
 @pytest.fixture
 def harnesses_here(monkeypatch):
-    """Codex and OpenCode both found here; nothing runs either."""
+    """Codex, OpenCode and Pi all found here; nothing runs any of them."""
     monkeypatch.setattr(codex_user, "find_program", lambda env=None: "/x/codex")
     monkeypatch.setattr(opencode, "resolve_binary", lambda path=None: "/x/opencode")
+    monkeypatch.setattr(pi_setup, "installed", lambda env=None: True)
 
 
 @pytest.fixture
 def no_harnesses(monkeypatch):
-    """Neither Codex nor OpenCode found here (Codex is already absent by the conftest)."""
+    """Neither Codex, OpenCode nor Pi found here (Codex is already absent by the
+    conftest)."""
     monkeypatch.setattr(opencode, "resolve_binary", lambda path=None: None)
+    monkeypatch.setattr(pi_setup, "installed", lambda env=None: False)
 
 
 @pytest.fixture
@@ -81,6 +84,10 @@ def test_the_announcement_declares_the_doctor_budget_and_store():
 
     assert COMMANDS_ENV in found.session_env and COMMANDS_ENV in module.INTERNAL_ENV
     assert FORK_OF_ENV in fork_found.session_env and FORK_OF_ENV in module.INTERNAL_ENV
+    # A Pi launch's servers: stamped per launch and read by turns' Pi extension.
+    from moxi_turns.additions import PI_MCP_ENV
+
+    assert PI_MCP_ENV in found.session_env and PI_MCP_ENV in module.INTERNAL_ENV
     import moxi_turns
 
     assert callable(shell_found.api.codex_command_lookup)
@@ -103,6 +110,19 @@ def test_the_config_row(make_endpoint, turns_env, registry):
     write_config(turns_env, "[commands]\nallow = ['clear', 'clera']\n")
     row = rows_by_name()["config"]
     assert row.state == "warn" and "clera" in row.detail and row.fix
+
+
+def test_an_endpoint_that_dropped_a_tools_input_and_result_gets_a_warn_row(
+        make_endpoint, turns_env, registry, monkeypatch):
+    ep, _ = make_endpoint()
+    rows = rows_by_name()
+    assert not any(name.endswith(": after-tool drops") for name in rows)
+    monkeypatch.setattr(ep._after_tool, "dropped",
+                        lambda: {"cloud.rows:after": 2, "a.rows:after": 1})
+    row = next(r for name, r in rows_by_name().items() if name.endswith(": after-tool drops"))
+    assert row.name.startswith("endpoint fake pid")
+    assert row.state == "warn" and row.fix
+    assert "a.rows:after 1, cloud.rows:after 2" in row.detail and "4 MiB" in row.detail
 
 
 def test_the_start_list_rows(turns_env, registry, tmp_path, monkeypatch):
@@ -418,6 +438,10 @@ def test_a_guard_on_runs_nowhere_on_a_harness_not_installed_here(
     assert command.detail == f"{codex_user.NOT_INSTALLED}, so turns places no hook for it"
     assert not any(r.state in ("fail", "warn") for name, r in rows.items()
                    if name.startswith(("guard", "Codex hook", "OpenCode plugin")))
+    pi_row = rows[pi_setup.ROW]
+    assert (pi_row.state, pi_row.fix) == ("off", None)
+    assert pi_row.detail.startswith(pi_setup.NOT_INSTALLED)
+    assert not any(r.state == "fail" for name, r in rows.items() if name.startswith("Pi"))
 
 
 @pytest.mark.parametrize("left", [False, True], ids=["nothing placed", "left from before"])
@@ -573,3 +597,20 @@ def test_hook_time_rows_name_the_guard_and_after_tool_events():
     names = {r.name: r.state for r in rows}
     assert names == {"hook time: claude after-tool": "ok", "hook time: claude guard": "ok",
                      "hook time: codex after-tool": "ok"}
+
+
+def test_the_pi_placement_row_is_among_turns_rows_after_pi_endpoints(harnesses_here):
+    names = [row.name for row in doctor.check()]
+    assert names.index(pi_setup.ROW) > names.index("Pi")
+    assert doctor.GUARD_SETUPS["pi"] == "moxi_turns.pi_setup"
+    assert doctor._absent().get("pi") is None
+
+
+def test_with_pi_not_installed_its_rows_say_so_and_none_fails(no_harnesses):
+    rows = rows_by_name()
+    row = rows[pi_setup.ROW]
+    assert (row.state, row.fix) == ("off", None)
+    assert row.detail == (f"{pi_setup.NOT_INSTALLED}, so turns places no extension for it; "
+                          "moxi install turns places it once Pi is installed")
+    assert doctor._absent()["pi"] == pi_setup.NOT_INSTALLED
+    assert not any(r.state == "fail" for name, r in rows.items() if name.startswith("Pi"))

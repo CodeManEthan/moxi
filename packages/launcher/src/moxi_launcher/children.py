@@ -48,7 +48,26 @@ yet).
 (`target_here`): `slot` where slots run, `headless` everywhere, so `["slot",
 "headless"]` falls back to headless where slots don't run. A list none of whose places
 can run here is refused `child-needs`. A key this launcher does not know is refused like any other: the child never runs
-with a key left out.
+with a key left out. `slot` may be a list of slot numbers (`slot = [18, 19]`): the child
+runs in the first of them that is free when it fires (`firing.free_slot`).
+
+**A status line** (`status = "parent-tools"`): while the child's invocation is open, each
+of its parent's tool results carries one line for it and one for each of its own children
+fired since (`listen_status`). `status_label` names a child on the line (its name when
+unset) and `status_tags` lists the words of its fire text's head the line may show.
+
+**A child's own children.** A child preset may turn on children for its own launch, as a
+seat preset does: `[child.A.child.B]` turns B on for each launch of A, B's saved preset
+under the nested table's keys. They are resolved and checked with the launch that turns
+A on (`resolve_on`), recorded under A's `children`, and so on A's own launch row, where
+`moxi launcher child B` inside A finds them. Two levels at most: a child of a child that
+names children of its own is refused (`child-key`).
+
+**Every fired child's first turn holds its fire text** (`build_brief`): the text goes
+below the brief under `FIRE_HEADING`, unless it is empty or the first turn already holds
+it: a fresh child whose context copies it, or a builder's brief that quotes it word for
+word on lines of its own (`quotes_fire_text`). A `brief` or `brief_file` brief always
+gets it.
 
 `resolve_on` is what a launch calls: the children on, each `Child` with its settings
 resolved and checked. The launch row records them under `children`.
@@ -76,6 +95,24 @@ REFERENCE_KINDS_GROUP = "moxi.turns.reference_kinds"
 TABLE = "child"
 #: Where a child preset came from when the user saved it.
 USER = "user"
+#: The catalog row a child may set to a list of slot numbers, the first free one taken.
+SLOT = "slot"
+#: The key that puts a status line for the child on its parent's tool results
+#: (`listen_status`), and the one value it takes.
+STATUS = "status"
+STATUS_PARENT_TOOLS = "parent-tools"
+#: The status line's label for the child (its name when unset) and the words its fire
+#: text's head may hold that the line shows.
+STATUS_LABEL = "status_label"
+STATUS_TAGS = "status_tags"
+#: A status label: words of letters, digits, `-` and `_`, one space between them.
+_STATUS_LABEL = re.compile(r"[A-Za-z0-9_-]+(?: [A-Za-z0-9_-]+){0,5}")
+#: A status tag: one word of letters, digits, `-` and `_`.
+_STATUS_TAG = re.compile(r"[A-Za-z0-9_-]{1,40}")
+#: The heading line the fire text goes under, below a brief that does not hold it.
+FIRE_HEADING = "The text that fired you:"
+#: The contexts that put the fire text in a fresh child's first turn ahead of its brief.
+_CONTEXT_HOLDS_TEXT = frozenset({"prompt", "recent-turns"})
 #: The prefix `--leave-out` takes a child out by.
 LEAVE_OUT_PREFIX = "child."
 #: The value types a key spec names.
@@ -414,6 +451,32 @@ def _check_keys_all(name: str, values: Mapping[str, object], harness: str
                     continue
                 report[rkey] = _copy(rvalue)
             continue
+        if key == TABLE:
+            if _nested_problem(value):
+                problems.append(ChildRefused(
+                    "child-key", name, "child must be a table of child tables",
+                    f"write each as [child.{name}.child.NAME]"))
+                refused.add(TABLE)
+            continue
+        if key in (STATUS, STATUS_LABEL, STATUS_TAGS):
+            why = _status_problem(key, value)
+            if why is not None:
+                problems.append(ChildRefused("child-key", name, f"{key} {why}",
+                                             f"fix {key} in child.{name}"))
+                refused.add(key)
+            else:
+                settings[key] = _copy(value)
+            continue
+        if key == SLOT and isinstance(value, list):
+            numbers = _slot_list(value)
+            if numbers is None:
+                problems.append(ChildRefused(
+                    "child-key", name, "slot as a list must hold slot numbers (1-999)",
+                    f"write it as slot = [18, 19] in child.{name}"))
+                refused.add(key)
+            else:
+                rows[key] = numbers
+            continue
         spec = KEYS.get(key)
         if spec is not None:
             why = _type_problem(spec, value)
@@ -441,6 +504,43 @@ def _check_keys_all(name: str, values: Mapping[str, object], harness: str
     settings["report"] = report
     settings["rows"] = rows
     return settings, problems, refused
+
+
+def _nested_problem(value: object) -> bool:
+    """Whether a `child` key is not a table of child tables, each named as a preset is."""
+    return not isinstance(value, Mapping) or not all(
+        isinstance(k, str) and _PRESET_NAME.fullmatch(k) and isinstance(v, Mapping)
+        for k, v in value.items())
+
+
+def _status_problem(key: str, value: object) -> str | None:
+    """Why a status key's value is refused, or None: `status` takes `parent-tools`,
+    `status_label` a few plain words, `status_tags` a list of plain words."""
+    if key == STATUS:
+        return None if value == STATUS_PARENT_TOOLS else \
+            f"must be {STATUS_PARENT_TOOLS!r}"
+    if key == STATUS_LABEL:
+        return None if isinstance(value, str) and _STATUS_LABEL.fullmatch(value) else \
+            "must be at most six words of letters, digits, - and _"
+    if isinstance(value, list) and all(isinstance(v, str) and _STATUS_TAG.fullmatch(v)
+                                       for v in value):
+        return None
+    return "must be a list of single words of letters, digits, - and _"
+
+
+def _slot_list(value: list) -> list[str] | None:
+    """A `slot` list's numbers as text, in order; None unless it is a list, not empty, of
+    whole slot numbers (1-999), given as numbers or digits."""
+    out: list[str] = []
+    for item in value:
+        if isinstance(item, bool):
+            return None
+        if isinstance(item, str) and item.isascii() and item.isdigit():
+            item = int(item)
+        if not isinstance(item, int) or not 1 <= item <= 999:
+            return None
+        out.append(str(item))
+    return out or None
 
 
 def _check_keys(name: str, values: Mapping[str, object], harness: str) -> dict:
@@ -861,8 +961,42 @@ def build_brief(child: Child, facts: BriefFacts, *, entries: Iterable | None = N
                 bound_s: float | None = None) -> Brief:
     """The child's brief for one firing: its `brief`, its `brief_file` read, or its
     `brief_from` builder called with `facts` and bounded by `bound_s`
-    (`brief_bound_s`). A builder that returns None declines; one that raises, overruns
+    (`brief_bound_s`), with the fire text (`facts.prompt`) below it
+    (`with_fire_text`). A builder that returns None declines; one that raises, overruns
     or returns no text fails the launch, and is logged. Never raises."""
+    got = _brief(child, facts, entries=entries, bound_s=bound_s)
+    if got.outcome != BUILT:
+        return got
+    return Brief(BUILT, with_fire_text(got.text or "", facts.prompt, child.settings))
+
+
+def with_fire_text(brief: str, text: str, settings: Mapping[str, object]) -> str:
+    """`brief` with the fire text `text` below it, after a blank line and `FIRE_HEADING`;
+    `brief` as it is when `text` is empty, when the child is a fresh one whose context
+    puts it ahead of the brief (`first_turn`), or when the brief is a `brief_from`
+    builder's that quotes it (`quotes_fire_text`). A `brief` or `brief_file` brief that
+    happens to contain the text still gets it below."""
+    if not text:
+        return brief
+    if settings.get("start") == "fresh" and settings.get("context") in _CONTEXT_HOLDS_TEXT:
+        return brief
+    from_builder = not settings.get("brief") and not settings.get("brief_file")
+    if from_builder and quotes_fire_text(brief, text):
+        return brief
+    return f"{brief.rstrip()}\n\n{FIRE_HEADING}\n{text}"
+
+
+def quotes_fire_text(brief: str, text: str) -> bool:
+    """Whether `brief` quotes the fire text `text` word for word on lines of its own: it
+    starts a line of the brief and ends one, with only spaces or tabs beside it there.
+    Met inside a line (a short text that is a word of the brief), or with its spacing
+    changed, it is not quoted."""
+    return re.search(rf"(?:\A|\n)[ \t]*{re.escape(text)}[ \t]*(?:\r?\n|\Z)",
+                     brief) is not None
+
+
+def _brief(child: Child, facts: BriefFacts, *, entries: Iterable | None,
+           bound_s: float | None) -> Brief:
     import logging
     from pathlib import Path
 
@@ -974,10 +1108,19 @@ def resolve_on(cat: Catalogue, *, harness: str,
         values = merge(merge(saved.values, defaults.get(name, {})), preset.get(name, {}))
         if name not in preset and name not in typed and reports_to_caller(values):
             continue
-        out.append(check_child(name, values, harness, available=available,
-                               conditions=conditions, parent=parent,
-                               has_parent_name=has_parent_name,
-                               origin=saved.origin, briefs=briefs))
+        child = check_child(name, values, harness, available=available,
+                            conditions=conditions, parent=parent,
+                            has_parent_name=has_parent_name,
+                            origin=saved.origin, briefs=briefs)
+        out.append(with_own_children(
+            cat, child, nested(values), harness=harness, available=available,
+            conditions=conditions,
+            has_parent_name=has_parent_name, briefs=briefs) if nested(values) else child)
+    _refuse_one_name(out)
+    return out
+
+
+def _refuse_one_name(out: Sequence[Child]) -> None:
     seen: dict[str, str] = {}
     for child in out:
         if child.name in seen:
@@ -985,7 +1128,37 @@ def resolve_on(cat: Catalogue, *, harness: str,
                                f"child.{seen[child.name]} both run as {child.name!r}",
                                "give one of them another name")
         seen[child.name] = child.preset
-    return out
+
+
+def with_own_children(cat: Catalogue, child: Child,
+                       tables: Mapping[str, Mapping[str, object]], *, harness: str,
+                       available: Callable[[str], bool],
+                       conditions: Callable[[str], bool],
+                       has_parent_name: bool | None,
+                       briefs: Callable[[str], bool] | None) -> Child:
+    """`child` with the children its own preset turns on (`tables`, its nested `child`
+    tables) resolved, checked as children of a session on the child's harness (its
+    `harness` row, else the launch's `harness`), and
+    recorded under its `children`. A child's name comes from its parent launch's
+    (`api`'s child fork name), so `has_parent_name` is the parent launch's. Raises
+    `ChildRefused`, `child-key` for one that names children of its own."""
+    harness = str(dict(child.settings.get("rows") or {}).get("harness") or harness)
+    kids: list[Child] = []
+    for name in sorted(tables):
+        saved = cat.resolved(name)
+        values = merge(saved.values, tables[name])
+        if nested(values):
+            raise ChildRefused("child-key", name, f"child.{name} names children of its "
+                               f"own, and it is a child of child.{child.preset}; "
+                               "children go two levels deep at most",
+                               f"drop the child tables under child.{name}")
+        kids.append(check_child(name, values, harness, available=available,
+                                conditions=conditions, parent=True,
+                                has_parent_name=has_parent_name,
+                                origin=saved.origin, briefs=briefs))
+    _refuse_one_name(kids)
+    return Child(child.preset, MappingProxyType(
+        {**child.settings, "children": [kid.as_json() for kid in kids]}), child.origin)
 
 
 def show(cat: Catalogue, name: str) -> dict[str, object]:
@@ -1032,6 +1205,7 @@ __all__ = [
     "Child",
     "ChildRefused",
     "DECLINED",
+    "FIRE_HEADING",
     "FORK_ROWS",
     "FORK_UNUSED",
     "GROUP",
@@ -1043,6 +1217,11 @@ __all__ = [
     "NOT_YET",
     "NO_CHILDREN",
     "REPORT_KEYS",
+    "SLOT",
+    "STATUS",
+    "STATUS_LABEL",
+    "STATUS_PARENT_TOOLS",
+    "STATUS_TAGS",
     "Saved",
     "TABLE",
     "USER",
@@ -1057,6 +1236,7 @@ __all__ = [
     "merge",
     "needs",
     "nested",
+    "quotes_fire_text",
     "registered",
     "reports_to_caller",
     "resolve_on",
@@ -1066,5 +1246,7 @@ __all__ = [
     "show",
     "target_here",
     "tool_rows",
+    "with_fire_text",
+    "with_own_children",
     # keep-sorted end
 ]

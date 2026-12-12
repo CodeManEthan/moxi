@@ -582,7 +582,8 @@ def test_status_without_unit_files(w, monkeypatch):
     w.script("moxi-demo-relay")
     w.module(DAEMONS="{'relay': {'command': 'moxi-demo-relay'}, "
                      "'gated': {'command': 'moxi-demo-relay', 'switch': 'relay.enabled'}, "
-                     "'mac': {'command': 'moxi-demo-relay', 'platforms': ['darwin']}}")
+                     f"'elsewhere': {{'command': 'moxi-demo-relay', "
+                     f"'platforms': ['{OTHER_PLATFORM}']}}}}")
     (w.root / "moxi-demo-gone.service").write_text("# moxi unit: demo/gone\n")
     w.sup.reload()
     states = {s.name: s for s in units.status(["demo"])}
@@ -591,14 +592,16 @@ def test_status_without_unit_files(w, monkeypatch):
         "demo/relay is not installed; `moxi install demo --units-only` writes it")
     assert states["gated"].state == "off"
     assert states["gated"].detail.endswith("moxi config set demo relay.enabled true")
-    assert states["mac"].state == "off" and "not on this system" in states["mac"].detail
+    assert (states["elsewhere"].state == "off"
+            and "not on this system" in states["elsewhere"].detail)
     assert states["gone"].state == "inactive"
-    assert list(states) == ["relay", "gated", "mac", "gone"]
+    assert list(states) == ["relay", "gated", "elsewhere", "gone"]
     monkeypatch.setattr(_backend, "implementation", lambda: None)
     nothing = units.status("demo", foreign=["backup.timer"])
     assert {(s.name, s.state, s.enabled, s.backend) for s in nothing} == {
         ("relay", "nobackend", None, None), ("gated", "nobackend", None, None),
-        ("mac", "nobackend", None, None), ("backup.timer", "nobackend", None, None)}
+        ("elsewhere", "nobackend", None, None),
+        ("backup.timer", "nobackend", None, None)}
 
 
 def test_status_of_every_module_by_default(w):

@@ -13,7 +13,8 @@ from types import SimpleNamespace
 import pytest
 from moxi import modules
 
-from moxi_launcher import catalog, presets, queue, queue_store, rotation, store, tick
+from moxi_launcher import (catalog, presets, queue, queue_store, rotation, round_step,
+                           store, tick)
 from moxi_launcher.compose import common
 from test_tick import (HARNESS_A, Comms, Launcher, Usage, add, end_row, find,
                        write_brief_result, write_rotation)
@@ -262,10 +263,174 @@ def test_a_usage_without_the_queue_stop_gets_no_queue_stamps(monkeypatch):
     assert common.option_stamps(QUEUED, queue_stop="/state/queue/j/1.md") == {}
 
 
+def test_a_relative_state_home_gives_the_queue_an_absolute_hand_off(
+        tmp_path, monkeypatch):
+    stop = pytest.importorskip("moxi_usage.stop", reason="usage is not installed")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MOXI_LAUNCHER_STATE_HOME", "state")
+    path = tick.clear_handoff(SimpleNamespace(job_id="j"), {"n": 1})
+    stamps = common.option_stamps(QUEUED, queue_stop=str(path))
+    assert path == tmp_path / "state" / "launcher" / "queue" / "j" / "1.md"
+    assert path.is_absolute() and path.parent.is_dir()
+    assert stop.handoff_roots(stamps) == (str(path.parent),)
+
+
+def test_a_marked_round_brief_stamps_its_confirmed_existing_dir(
+        brief, tmp_path, monkeypatch):
+    write_rotation(("a1", HARNESS_A, 1))
+    round_name = "p/from-brief"
+    round_dir = tmp_path / "rounds" / "p" / "from-brief"
+    round_dir.mkdir(parents=True)
+    brief.write_text(
+        '```toml rounds\nstage = "B3"\n```\n\n'
+        f"Brief for round {round_name}, stage B3, role build; lead lead-a; "
+        f"round folder {round_dir}.\n")
+    asked = []
+
+    def round_data(name):
+        asked.append(name)
+        return {tick._ROUND_DIR_FIELD: str(round_dir)}
+
+    monkeypatch.setattr(round_step, "rounds_api",
+                        lambda: SimpleNamespace(round_data=round_data))
+    job = add(brief, tmp_path, "--id", "j")
+    request = tick.launch_request(job, entry(HARNESS_A), "r", first=True)
+    assert request.stamps["MOXI_USAGE_STOP_ROOT"] == str(round_dir)
+    assert asked == ["p/from-brief"]
+
+
+def test_an_explicit_round_decides_over_the_brief_line(brief, tmp_path, monkeypatch):
+    write_rotation(("a1", HARNESS_A, 1))
+    round_name = "p/brief"
+    brief_dir = tmp_path / "rounds" / "brief"
+    explicit_dir = tmp_path / "rounds" / "explicit"
+    brief_dir.mkdir(parents=True)
+    explicit_dir.mkdir()
+    brief.write_text(
+        f"Brief for round {round_name}, stage B3, role build; lead lead-a; "
+        f"round folder {brief_dir}.\n")
+    asked = []
+
+    def round_data(name):
+        asked.append(name)
+        return {tick._ROUND_DIR_FIELD: str(explicit_dir)}
+
+    monkeypatch.setattr(round_step, "rounds_api",
+                        lambda: SimpleNamespace(round_data=round_data))
+    job = add(brief, tmp_path, "--id", "j")
+    job = dataclasses.replace(job, settings={
+        **job.settings,
+        round_step.ROUND_STEP: {"round": "p/explicit", "stage": "B3",
+                                "step": "build", "role": "builder"},
+    })
+    request = tick.launch_request(job, entry(HARNESS_A), "r", first=True)
+    assert request.stamps["MOXI_USAGE_STOP_ROOT"] == str(explicit_dir)
+    assert asked == ["p/explicit"]
+
+
+@pytest.mark.parametrize("case", ["gone", "relative", "file"])
+def test_an_explicit_round_is_not_stamped_when_its_confirmed_dir_is_not_a_dir(
+        case, brief, tmp_path, monkeypatch):
+    write_rotation(("a1", HARNESS_A, 1))
+    if case == "gone":
+        confirmed = tmp_path / "rounds" / "gone"
+    elif case == "relative":
+        confirmed = Path("rounds") / "relative-confirmed"
+    else:
+        confirmed = tmp_path / "rounds" / "confirmed-file"
+        confirmed.parent.mkdir(parents=True)
+        confirmed.write_text("not a dir\n")
+    asked = []
+
+    def round_data(name):
+        asked.append(name)
+        return {tick._ROUND_DIR_FIELD: str(confirmed)}
+
+    monkeypatch.setattr(round_step, "rounds_api",
+                        lambda: SimpleNamespace(round_data=round_data))
+    job = add(brief, tmp_path, "--id", "j")
+    job = dataclasses.replace(job, settings={
+        **job.settings,
+        round_step.ROUND_STEP: {"round": "p/explicit", "stage": "B3",
+                                "step": "build", "role": "builder"},
+    })
+    request = tick.launch_request(job, entry(HARNESS_A), "r", first=True)
+    assert "MOXI_USAGE_STOP_ROOT" not in request.stamps, case
+    assert asked == ["p/explicit"]
+
+
+@pytest.mark.parametrize("case", ["gone", "relative", "file"])
+def test_a_brief_round_is_not_stamped_when_its_matching_confirmed_dir_is_not_a_dir(
+        case, brief, tmp_path, monkeypatch):
+    write_rotation(("a1", HARNESS_A, 1))
+    round_name = "p/r"
+    if case == "gone":
+        confirmed = tmp_path / "rounds" / "gone"
+    elif case == "relative":
+        confirmed = Path("rounds") / "relative-confirmed"
+    else:
+        confirmed = tmp_path / "rounds" / "confirmed-file"
+        confirmed.parent.mkdir(parents=True)
+        confirmed.write_text("not a dir\n")
+    brief.write_text(
+        f"Brief for round {round_name}, stage B3, role build; lead lead-a; "
+        f"round folder {confirmed}.\n")
+    asked = []
+
+    def round_data(name):
+        asked.append(name)
+        return {tick._ROUND_DIR_FIELD: str(confirmed)}
+
+    monkeypatch.setattr(round_step, "rounds_api",
+                        lambda: SimpleNamespace(round_data=round_data))
+    job = add(brief, tmp_path, "--id", "j")
+    request = tick.launch_request(job, entry(HARNESS_A), "r", first=True)
+    assert "MOXI_USAGE_STOP_ROOT" not in request.stamps, case
+    assert asked == [round_name]
+
+
+@pytest.mark.parametrize("case", ["unmarked", "old-usage", "missing", "mismatch"])
+def test_a_round_dir_is_not_stamped_without_every_condition(
+        case, brief, tmp_path, monkeypatch):
+    write_rotation(("a1", HARNESS_A, 1), ("x1", "codex", 1))
+    round_name = "p/r"
+    round_dir = tmp_path / "rounds" / "confirmed"
+    round_dir.mkdir(parents=True)
+    named_dir = round_dir if case != "mismatch" else tmp_path / "rounds" / "other"
+    if case == "mismatch":
+        named_dir.mkdir()
+    brief.write_text(
+        f"Brief for round {round_name}, stage B3, role build; lead lead-a; "
+        f"round folder {named_dir}.\n")
+    monkeypatch.setattr(round_step, "rounds_api", lambda: SimpleNamespace(
+        round_data=lambda name: {tick._ROUND_DIR_FIELD: str(
+            tmp_path / "rounds" / "gone" if case == "missing" else round_dir)}))
+    if case == "old-usage":
+        real = modules.load
+
+        def load(name, *, interface=None):
+            if name == "usage" and interface == tick.STOP_ROOT_USAGE_INTERFACE:
+                return SimpleNamespace(ok=False, state=modules.BROKEN, api=None)
+            return real(name, interface=interface)
+
+        monkeypatch.setattr(modules, "load", load)
+    if case == "unmarked":
+        job = add(brief, tmp_path, "--id", "j", "--harness", "codex", "--work", "check")
+        item = entry("codex")
+    else:
+        job = add(brief, tmp_path, "--id", "j")
+        item = entry(HARNESS_A)
+    request = tick.launch_request(job, item, "r", first=True)
+    assert "MOXI_USAGE_STOP_ROOT" not in request.stamps
+
+
 def test_the_slice_words_ask_for_the_whole_slice_or_nothing():
     words = tick.CONTEXT_HANDOFF
     assert "the current unit is the whole slice" in words
     assert "if the slice cannot be finished before the 1.5x stop, commit nothing" in words
+    assert "Commit once means once in this run" in words
+    assert "make a new commit on top of it" in words
+    assert "never amend or rebase a commit an earlier run made" in words
     assert "If the job's work is finished, write `state: done` and return." in words
     assert "with work left, write `state: left`" in words
     assert "only for work that remains" in words

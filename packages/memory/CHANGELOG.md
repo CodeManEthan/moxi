@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- memory indexes Pi sessions, read through sessions as the other harnesses' are: config
+  `harnesses` may name `pi` and names it by default, `moxi memory search --harness`, the
+  search API and `search_memory`'s `harness` take `pi`, and the tool's description names
+  Pi. Each Pi session is a main session; a Pi fork's copy of its parent's entries gives no
+  rows, so the copied part is found once, under the parent. memory adds no launch rule for
+  Pi, which asks nothing.
 - The `__all__` of `links` and `table` is kept one per line in sorted order, between
   `keep-sorted` marks; `tests/test_keep_sorted.py` checks it. Nothing it does changes.
 - `moxi memory export` writes one project's past sessions to a folder you keep as a clone

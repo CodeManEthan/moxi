@@ -44,7 +44,7 @@ import { showToast } from "./toast.ts";
 import { isActionLabel } from "./toast-model.ts";
 import { bandText, endingReach, gatewayConfirm, gatewayInfo, reachOf } from "./gateway-model.ts";
 import type { Reach } from "./gateway-model.ts";
-import { fetchOpener, TabPush } from "./push.ts";
+import { fetchOpener, isOldKey, TabPush } from "./push.ts";
 import type { Opener } from "./push.ts";
 import { Gate } from "./hold-model.ts";
 import { waitedMs } from "./wait-model.ts";
@@ -60,6 +60,7 @@ import { defineSwitch } from "./switch.ts";
 import { apiTarget, checkAttributes, checkName, panelTarget, scriptUrl } from "./rules.ts";
 import { boot, where } from "./shell.ts";
 import { reviewOf } from "./review-model.ts";
+import { hold, holds } from "./takeover.ts";
 import { duration as durationOf, times as timesOf, timesFor as timesForOf } from "./times.ts";
 import { POP_OUT_HEIGHT_PX, POP_OUT_WIDTH_PX, readBackInto, windowName, windowPath } from "./window-model.ts";
 
@@ -635,6 +636,8 @@ interface ModulesValue {
 const here = gatewayInfo(document.documentElement.dataset);
 
 let view: ModulesValue = { contracts: [CONTRACT], modules: [] };
+// The modules value last taken, as `same` spells it.
+let taken: string | null = null;
 let signedOut = false;
 const watchers = new Set<() => void>();
 const sessionWatchers = new Set<(signedIn: boolean) => void>();
@@ -661,10 +664,26 @@ function row(module: string): ModuleRow | undefined {
   return view.modules.find((item) => item.name === module);
 }
 
+/** A JSON value's text with each object's keys in order, so two answers that hold one
+ * value spell it alike. */
+function same(value: unknown): string {
+  return JSON.stringify(value, (_key, item: unknown) => (
+    typeof item === "object" && item !== null && !Array.isArray(item)
+      ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      : item));
+}
+
+/** Takes a modules value, from `/m/ui/api/modules` or the push stream's `ui.modules`, and
+ * tells each watcher. A value the same as the one last taken, `at` and all, as the stream
+ * sends on opening after the first read, tells none: nothing in it is new, so the shell
+ * starts no second review read for it. */
 function take(value: unknown): void {
   if (typeof value !== "object" || value === null) return;
   const { contracts, modules } = value as Partial<ModulesValue>;
   if (!Array.isArray(modules)) return;
+  const text = same(value);
+  if (text === taken) return;
+  taken = text;
   view = {
     contracts: Array.isArray(contracts) && contracts.length ? contracts : [CONTRACT],
     modules: modules.filter((item) => typeof item?.name === "string"),
@@ -795,8 +814,10 @@ async function fetched(target: string, init: RequestInit): Promise<ApiResult> {
     return { status: 0, data: null };
   }
   heard(reachOf(answer.status, (answer.headers.get("Content-Type") ?? "").includes("json")));
-  // The shell's refusal of the cookie or the key is an empty 403.
-  if (answer.status === 403 && text === "") markSignedOut();
+  // The shell's refusal of the cookie or the key is an empty 403. One that answers a key
+  // another sign-in has replaced since it was sent says nothing of the session now.
+  const sent = new Headers(init.headers).get("X-Moxi-Key");
+  if (answer.status === 403 && text === "" && (sent === null || !isOldKey(sent, key()))) markSignedOut();
   let data: any = null;
   if (text !== "" && (answer.headers.get("Content-Type") ?? "").includes("json")) {
     try {
@@ -1212,27 +1233,49 @@ interface ScriptUrlPolicies {
   createPolicy(name: string, rules: { createScriptURL(url: string): string }): { createScriptURL(url: string): unknown };
 }
 
-/** Registers the gateway's worker, on every load, so a sign-in that cleared the origin's
- * storage gets it back. The gateway's policy requires Trusted Types for scripts, so the
- * URL goes through `moxi-worker`, a policy of this file's own that passes `/sw.js` and
- * throws for any other URL; a browser without Trusted Types takes the string. No
- * component sees the policy. */
+/** The gateway's worker's URL through `moxi-worker`, a policy of this file's own that
+ * passes `/sw.js` and throws for any other URL: the gateway's policy requires Trusted
+ * Types for scripts. A browser without Trusted Types takes the string. No component sees
+ * the policy. */
+function workerUrl(): string {
+  const types = (globalThis as { trustedTypes?: ScriptUrlPolicies }).trustedTypes;
+  return types === undefined ? WORKER_URL : types.createPolicy("moxi-worker", {
+    createScriptURL(given: string): string {
+      if (given !== WORKER_URL) throw new TypeError(`moxi-worker passes only ${WORKER_URL}, not ${given}`);
+      return given;
+    },
+  }).createScriptURL(WORKER_URL) as string;
+}
+
+/** Registers the gateway's worker without waiting for it, on every load the start doesn't
+ * hold (a held load registers it through the hold), so a sign-in that cleared the
+ * origin's storage gets it back. */
 function registerWorker(): void {
   if (!("serviceWorker" in navigator)) return;
   try {
-    const types = (globalThis as { trustedTypes?: ScriptUrlPolicies }).trustedTypes;
-    const url = types === undefined ? WORKER_URL : types.createPolicy("moxi-worker", {
-      createScriptURL(given: string): string {
-        if (given !== WORKER_URL) throw new TypeError(`moxi-worker passes only ${WORKER_URL}, not ${given}`);
-        return given;
-      },
-    }).createScriptURL(WORKER_URL);
-    navigator.serviceWorker.register(url as string, { scope: "/" }).catch((err: unknown) => {
+    navigator.serviceWorker.register(workerUrl(), { scope: "/" }).catch((err: unknown) => {
       console.warn("moxi: the gateway's worker didn't register", err);
     });
   } catch (err) {
     console.warn("moxi: the gateway's worker didn't register", err);
   }
+}
+
+/** On the gateway, the start of a tab whose controller is a worker at a script URL other
+ * than `/sw.js` holds (`takeover.ts`): it registers `/sw.js` and waits for one of the
+ * hold's ends before the shell sends any fetch of its own. A tab with no controller, or
+ * under `/sw.js`, registers it as it starts, without waiting. */
+async function startWorker(): Promise<void> {
+  if (!("serviceWorker" in navigator)) return;
+  const container = navigator.serviceWorker;
+  const first = container.controller;
+  const own = new URL(WORKER_URL, location.origin).href;
+  if (first === null || !holds(first, own)) {
+    registerWorker();
+    return;
+  }
+  const why = await hold(container, first, own, () => container.register(workerUrl(), { scope: "/" }));
+  if (why === "refused" || why === "redundant") console.warn("moxi: the gateway's worker didn't take this tab:", why);
 }
 
 // --- start ------------------------------------------------------------------------------
@@ -1249,8 +1292,8 @@ defineHarness();
 defineSpark();
 definePopover();
 defineSwitch();
+if (here.gateway) await startWorker();
 push.start();
-if (here.gateway) registerWorker();
 // `Back into the page` in a pop-out this window opened shows that route here.
 addEventListener("message", (event) => {
   if (event.origin !== location.origin) return;

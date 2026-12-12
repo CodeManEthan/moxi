@@ -31,7 +31,8 @@ posix_only = pytest.mark.skipif(WINDOWS, reason="POSIX modes and ttys")
     "MOXI_CACHE_DEVICE", "MOXI_LOADOUT_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
     "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "HOME", "USERPROFILE",
     "HOMEDRIVE", "HOMEPATH", "WIN_PD_OVERRIDE_APPDATA", "WIN_PD_OVERRIDE_LOCAL_APPDATA",
-    "CLAUDE_CONFIG_DIR", "CODEX_HOME", "OPENCODE_CONFIG_DIR", "GROK_HOME", "PATH", "PATHEXT"])
+    "CLAUDE_CONFIG_DIR", "CODEX_HOME", "OPENCODE_CONFIG_DIR", "GROK_HOME", "PI_CODING_AGENT_DIR",
+    "PATH", "PATHEXT"])
 def test_the_set_holds_each_name_the_resolvers_read(name):
     assert in_set(name, fold=False)
 
@@ -41,7 +42,8 @@ def test_the_set_s_harness_names_are_every_shipped_row_s_home_variable():
     from moxi.terminal import _record
 
     homes = {row.own_dir_env for row in harnesses.built_in().values() if row.own_dir_env}
-    assert homes == {"CLAUDE_CONFIG_DIR", "CODEX_HOME", "OPENCODE_CONFIG_DIR", "GROK_HOME"}
+    assert homes == {"CLAUDE_CONFIG_DIR", "CODEX_HOME", "OPENCODE_CONFIG_DIR", "GROK_HOME",
+                     "PI_CODING_AGENT_DIR"}
     assert homes <= _record.FIXED
 
 

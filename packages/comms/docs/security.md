@@ -31,8 +31,16 @@ keep an honest agent on its own lane and make a forged claim take deliberate wor
 ## What other users on the machine can see
 
 - The daemon socket and every control socket are mode 0600 in a 0700 directory.
-- Token store files are 0600 in a 0700 directory. comms refuses to read a token file or
-  store directory with any group or other permission bit set.
+- Token store files are made inside private folders, made by the core's
+  `moxi.files.private_dir`: 0700 on Linux and macOS, and on Windows an access list that
+  grants only you. comms reads a token file only when the file and the store's folder
+  are yours and grant access to no one else (the core's `moxi.files.is_private`): on
+  Linux and macOS you own them and no group or other permission bit is set; on Windows
+  you own them (or, from an elevated shell, the Administrators group does) and every
+  access entry, inherited ones included, names only you. Where the store sits doesn't
+  matter, so a store on another drive is read and a widened folder in your profile is
+  refused. A store written from an elevated shell is refused from a plain one; rewrite it
+  from a plain shell. The machine's administrator can read it on every system.
 - `comms.db`, which holds message bodies, is created 0600, and so are its WAL and
   shared-memory files.
 - comms' tools listen on TCP `127.0.0.1:8450` (`[mcp] port`) by default (see Network).
@@ -45,9 +53,18 @@ keep an honest agent on its own lane and make a forged claim take deliberate wor
   isn't holding it (with systemd, comms' socket unit holds it from your login to your
   last logout, unless lingering is on; a daemon you run by hand holds it only while it
   runs), and a session sends its token there. A daemon that starts and finds another
-  account's listener on its port revokes every token. On a machine other people log in
-  to, enable lingering (`loginctl enable-linger $USER`) so the port stays held, or turn
-  the tools off.
+  account's listener on its port revokes every token. Who holds the port while the
+  daemon is down depends on the system:
+  - Linux: systemd's socket unit holds it. On a machine other people log in to, enable
+    lingering (`loginctl enable-linger $USER`) so it stays held past your last logout,
+    or turn the tools off.
+  - macOS: launchd holds it from your login, through the listener in comms' job.
+  - Windows: nothing holds it. Task Scheduler passes no socket, so the port is free
+    whenever the daemon is down, and `moxi doctor`'s `mcp endpoint` row says so. On a
+    machine others log on to, set `[mcp] enabled = false` or keep the daemon running.
+  Where the daemon can't bind the port, Linux names the other listener's uid from the
+  kernel's table; macOS and Windows name its pid where the system shows it, and its user
+  as not known.
 - The OpenCode adapter's server (experimental) listens on a loopback port of its own
   while an OpenCode identity runs. Another account can connect to it, but every request
   needs that launch's password.

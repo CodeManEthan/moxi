@@ -6,6 +6,8 @@ carries."""
 from __future__ import annotations
 
 import json
+from copy import deepcopy
+from dataclasses import replace
 
 import pytest
 
@@ -82,6 +84,19 @@ def raw(round_dir) -> bytes:
     return log.round_log(round_dir).read_bytes()
 
 
+def finished_decision_events(built):
+    round_dir, tree = built
+    verify(round_dir, tree.rev(), decision())
+    log.append(log.round_log(round_dir), "finish.done",
+               {"stage": "B1", "tip": tree.rev()}, by="coder")
+    return log.read(log.round_log(round_dir))
+
+
+def decision_readings(found):
+    return (decisions.of_round(found), decisions.reached(found),
+            decisions.why_not(found, "majors"))
+
+
 def rule(item, **more):
     return ruling.rule(ROUND, item=item, record=SAID, by="planner", **more)
 
@@ -112,6 +127,38 @@ def test_a_build_report_s_decision_is_a_record_in_the_basic_form(built):
         "stage": "B1", "weight": "major", "forecloses": True, "ruling": None,
         "chose": None, "record": None}
     assert [one.key for one in recorded.decisions] == ["B1.M1"]
+
+
+def test_decision_reads_follow_a_state_folded_in_place(built):
+    events = finished_decision_events(built)
+
+    for length, changed in enumerate(state.folding(events), start=1):
+        assert decision_readings(changed) == decision_readings(state.fold(events[:length]))
+
+
+def test_same_length_histories_keep_their_own_decisions(built):
+    first_events = finished_decision_events(built)
+    second_events = deepcopy(first_events)
+    verdict = next(one for one in second_events if one["type"] == "verdict.recorded")
+    verdict["decisions"][0]["text"] = "a different choice"
+    first = state.fold(first_events)
+    second = state.fold(second_events)
+
+    assert decisions.of_round(first)[0].text == RETRIED
+    assert decisions.of_round(second)[0].text == "a different choice"
+    assert decisions.reached(first)[0].text == RETRIED
+
+
+def test_a_state_with_another_stages_list_gets_its_own_reached_answer(built):
+    now = state.fold(finished_decision_events(built))
+    without_stages = replace(now, stages=[])
+
+    assert decisions.of_round(now) == decisions.of_round(without_stages)
+    assert [one.key for one in decisions.reached(now)] == ["B1.M1"]
+    assert decisions.reached(without_stages) == ()
+    assert decisions.why_not(now, "majors")["B1.M1"] is None
+    assert decisions.why_not(without_stages, "majors")["B1.M1"] == (
+        "stage B1 is not finished")
 
 
 def test_verdict_prints_each_decision_with_the_ruling_that_settles_it(built, capsys):

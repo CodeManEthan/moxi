@@ -7,7 +7,10 @@ names (`Workflow`): by name, and by name pattern (`matrix`, each `*` standing fo
 text), so a matrix's jobs need not be listed one by one. An entry may name its run's
 `pick` job, the job that picks which of the others run; an entry marked
 `reads_candidates` reads a merge queue's candidate (`candidate_workflows`), where the
-others read a full run (`full_workflows`), a build's or the target's; and an entry's
+others read a full run (`full_workflows`), a build's or the target's; the entries of
+`build_workflows`, a list of its own that takes the same entries less
+`reads_candidates`, are what a queue project's check by CI reads at a build's tip
+(`check_by = "ci"`, `Declared.build_workflows`); and an entry's
 `stands_for` names, for a job of its run, the job of the target's full run its failures
 are compared with (`failures.is_own`), each key a job's name or a matrix pattern
 (`stood_for`); `local`, the short local run of what CI can't do, or the word `none`
@@ -17,8 +20,9 @@ then `{branch}` (`ref_problem`), where the ref is CI's own; `full_ref`, a second
 template under the same rules, whose prefix and `ref`'s are not one the start of the
 other, of a ref someone else pushes for a build's branch (`check` never pushes it),
 which removal and the sweep read beside `ref`'s; and the three commands that read CI,
-`status` (a commit's runs), `ids` (each workflow file's id) and `jobs` (one run's jobs),
-each bounded by `status_timeout_s`.
+`status` (a commit's runs), `ids` (each workflow file's id) and an optional configured
+`jobs` (one run's jobs), each bounded by `status_timeout_s`. With no `jobs` command,
+the built-in read asks GitHub for pages of at most 50 jobs and joins every page.
 
 **The read** (`read`). The commands run with no shell in the build's worktree, stdin
 closed, with the caller's environment less every `GIT_` variable, and only their
@@ -27,9 +31,9 @@ standard output is read, as JSON. From `ids`: a list of objects, each with `id` 
 `status`, `conclusion` and `createdAt`, and `url` when there is one. From `jobs`, run
 once for each workflow read by its jobs that has a run at the tip, `{run}` filled with
 that run's `databaseId`: a list of objects, each with `name`, `status` and
-`conclusion`, and `url` when there is one. From `PICK_LOG`, run with the `--repo` the
-setting's commands give (`gh_repo`) for the pick job of a completed run, `{job}` filled
-with the job's `databaseId`: the job's log, whose last line holding `picked: ` and then
+`conclusion`, and `url` when there is one. From `PICK_LOG`, run through GitHub's
+jobs-log API once the pick job is completed, `{job}` filled with its `databaseId`: the
+job's log, whose last line holding `picked: ` and then
 a JSON list of names gives the picked packages, and whose last line holding
 `picked for <pattern>: ` and a JSON list gives what the pick picked for that `matrix`
 pattern (`picks_in`); a pattern with no such line takes the picked packages. Any command failing to start, exiting other
@@ -52,13 +56,14 @@ pattern matches; a name no job has, or a pattern none matches, reads `pending` w
 run is not completed and `absent` once it is, and with no run at the tip each job it
 names reads `absent`, unasked. Where the entry names a `pick` job and it reads `green`,
 a job of a `matrix` pattern the pick did not run reads `skipped`: one concluded
-`skipped`, and, once the run is completed, a pattern no job matches that the pick
-picked nothing for (an empty list); a pattern no job matches that the pick picked
+`skipped`, and a pattern no job matches that the completed pick picked nothing for
+(an empty list), while the rest of the run may still go; a pattern no job matches that the pick picked
 something for reads `absent`, as does every unmatched pattern where the pick is not
 green. A job the entry names
 as itself never reads `skipped`: concluded `skipped`, it reads `red`, and missing, it
 reads `absent`. Such a workflow reads `green` only when every job it names reads `green`
-or `skipped`, else the first of `red`, `absent` and `pending` that one reads; so does the
+or `skipped`, else the first of `cancelled`, `red`, `absent` and `pending` that one
+reads; so does the
 whole reading of every workflow. The picked packages are recorded as the workflow's
 `picked`.
 
@@ -84,6 +89,12 @@ the build at the tip reads `green` and named the workflows the setting names now
 with the jobs it names now; and,
 unless `local` is `none`, the newest run of `check.local` passed at the tip with the
 argv `local` gives now. Whether the tip holds the target is the finish's to read.
+
+**A queue project's check by CI** (`build_why_not`): the newest `check.ran` of the build
+recorded `by = "ci"` (`checking.BY_CI`) is at the tip, exited 0 (its run read green), and
+names the workflows `build_workflows` names now, each with the jobs it names now. The
+`ci.read` written beside it is not read for the gate, and no `check.local` is: a build
+checked this way runs no `local` of its own (`now_of` with `is_build`).
 """
 
 from __future__ import annotations
@@ -116,8 +127,12 @@ STATUS = ("gh", "run", "list", "--commit", "{tip}", "--json",
           "databaseId,workflowDatabaseId,headSha,status,conclusion,createdAt,url",
           "--limit", "100")
 IDS = ("gh", "workflow", "list", "--all", "--json", "id,path")
-#: The default command that lists one run's jobs, `{run}` its id.
-JOBS = ("gh", "run", "view", "{run}", "--json", "jobs", "--jq", ".jobs")
+#: The built-in command that lists one run's latest-attempt jobs in pages of at most 50;
+#: `{run}` is its id and `{slug}` the owner and repository gh reads.
+JOBS = ("gh", "api", "--paginate",
+        "repos/{slug}/actions/runs/{run}/jobs?filter=latest&per_page=50")
+#: The slug gh fills from the remote of the folder it runs in.
+OWN_SLUG = "{owner}/{repo}"
 #: The placeholder of `ref` that the build's branch fills.
 BRANCH = "{branch}"
 #: How long each of the two commands may run, unless the setting says.
@@ -129,9 +144,11 @@ SKIPPED = "skipped"
 PENDING = "pending"
 RED = "red"
 ABSENT = "absent"
+#: A completed run or job whose conclusion is cancelled.
+CANCELLED = "cancelled"
 #: Which reading the whole is, where not every workflow reads green: the first of
 #: these that one does.
-_FIRST = (RED, ABSENT, PENDING)
+_FIRST = (CANCELLED, RED, ABSENT, PENDING)
 
 _STATUS_FIELDS = ("headSha", "workflowDatabaseId", "status", "conclusion", "createdAt")
 _JOB_FIELDS = ("name", "status", "conclusion")
@@ -140,7 +157,8 @@ RUN = "{run}"
 #: The placeholder of `PICK_LOG` that a job's id fills.
 JOB = "{job}"
 #: The command that prints a job's log, read for the pick job's `picked:` line.
-PICK_LOG = ("gh", "run", "view", "--job", JOB, "--log")
+PICK_LOG = ("gh", "api", "--allow-escape-sequences",
+            "repos/{slug}/actions/jobs/{job}/logs")
 #: A line of a pick job's log that names what it picked, as a JSON list: `picked: ` the
 #: packages, or `picked for <pattern>: ` what it picked for a `matrix` pattern's jobs.
 _PICKED = re.compile(r"picked(?: for (.+?))?: (\[.*\])\s*$")
@@ -179,6 +197,21 @@ class Retest:
 
 
 @dataclass(frozen=True)
+class Move:
+    """A queued-job move: job-name ``patterns``, the runner ``label`` whose
+    ``slots`` must be full, the minimum ``after_s`` wait, the destination runner
+    label ``to``, and the ``route`` and ``unroute`` command words."""
+
+    patterns: tuple[str, ...]
+    label: str
+    slots: int
+    after_s: float
+    to: str
+    route: tuple[str, ...]
+    unroute: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class Declared:
     """A repo's `ci` setting: the `workflows`, the words of the `local` command as
     written with `{memory_mib}` and `{workers}` filled from its table (None for `none`),
@@ -186,10 +219,13 @@ class Declared:
     declares none), whether it must run alone (`local_alone`), the
     `remote` to push to, the
     `ref` template (None where the tip goes to the build's own branch name), the
-    `full_ref` template (None for none), the `status`, `ids` and `jobs` commands,
+    `full_ref` template (None for none), the `status` and `ids` commands, the configured
+    `jobs` command (None for the built-in paged read),
     `status_timeout_s`, the words of the `reach` command with `{base}` still unfilled
-    (None when the project declares none), `reach_timeout_s` (None then too), and the
-    focused red-batch `retest` (None when absent)."""
+    (None when the project declares none), `reach_timeout_s` (None then too), the
+    focused red-batch `retest` (None when absent), the `build_workflows` a queue
+    project's check by CI reads (empty when it names none), and its queued-job `move`
+    (None when absent)."""
 
     workflows: tuple[Workflow, ...]
     local: tuple[str, ...] | None
@@ -199,7 +235,7 @@ class Declared:
     ids: tuple[str, ...]
     status_timeout_s: float
     ref: str | None = None
-    jobs: tuple[str, ...] = JOBS
+    jobs: tuple[str, ...] | None = None
     full_ref: str | None = None
     local_memory_mib: int | None = None
     local_workers: int | None = None
@@ -207,6 +243,8 @@ class Declared:
     reach: tuple[str, ...] | None = None
     reach_timeout_s: float | None = None
     retest: Retest | None = None
+    build_workflows: tuple[Workflow, ...] = ()
+    move: Move | None = None
 
     @property
     def templates(self) -> tuple[str, ...]:
@@ -216,7 +254,8 @@ class Declared:
     @property
     def reads_jobs(self) -> bool:
         """Whether a workflow is read by its jobs, so the `jobs` command runs."""
-        return any(one.jobs is not None for one in self.workflows)
+        return any(one.jobs is not None
+                   for one in (*self.workflows, *self.build_workflows))
 
     @property
     def full_workflows(self) -> tuple[Workflow, ...]:
@@ -264,11 +303,29 @@ def declared(settings, repo: str) -> Declared | None:
         ids=tuple(found.get("ids") or IDS),
         status_timeout_s=found.get("status_timeout_s") or STATUS_TIMEOUT_S,
         ref=found.get("ref"),
-        jobs=tuple(found.get("jobs") or JOBS),
+        jobs=(tuple(found["jobs"]) if "jobs" in found else None),
         full_ref=found.get("full_ref"),
         reach=reach,
         reach_timeout_s=reach_timeout_s,
-        retest=retest)
+        retest=retest,
+        build_workflows=tuple(_workflow(one) for one in found.get("build_workflows") or ()),
+        move=_move_of(found))
+
+
+def _move_of(found: Mapping) -> Move | None:
+    """The checked ``ci.move`` table as a :class:`Move`, or None when absent."""
+    table = found.get("move")
+    if not isinstance(table, Mapping):
+        return None
+    return Move(
+        patterns=tuple(str(one) for one in table.get("jobs") or ()),
+        label=str(table.get("label")),
+        slots=int(table.get("slots")),
+        after_s=float(table.get("after_s")),
+        to=str(table.get("to")),
+        route=tuple(str(one) for one in table.get("route") or ()),
+        unroute=tuple(str(one) for one in table.get("unroute") or ()),
+    )
 
 
 def _retest_of(found: Mapping) -> Retest | None:
@@ -455,8 +512,12 @@ class Now:
     local: tuple[str, ...] | None
 
 
-def now_of(found: Declared, values: Mapping[str, str]) -> Now:
-    """What the setting `found` gives now for a build whose placeholders read `values`."""
+def now_of(found: Declared, values: Mapping[str, str], *, is_build: bool = False) -> Now:
+    """What the setting `found` gives now for a build whose placeholders read `values`;
+    with `is_build`, for a queue project's check by CI: its `build_workflows`, and no
+    local run."""
+    if is_build:
+        return Now(found.build_workflows, None)
     local = None if found.local is None else tuple(checking.fill(found.local, values))
     return Now(found.full_workflows, local)
 
@@ -524,6 +585,23 @@ def _json(argv: Sequence[str], *, cwd, timeout_s: float):
     return found
 
 
+def parse_job_pages(text: str) -> list[dict]:
+    """The jobs of every page `gh api --paginate` printed: one JSON object per page,
+    one after another, each with its `jobs`."""
+    decoder = json.JSONDecoder()
+    jobs: list[dict] = []
+    position = 0
+    text = text.strip()
+    while position < len(text):
+        page, position = decoder.raw_decode(text, position)
+        while position < len(text) and text[position].isspace():
+            position += 1
+        if not isinstance(page, dict) or not isinstance(page.get("jobs"), list):
+            raise ValueError("a page with no list of jobs")
+        jobs += [one for one in page["jobs"] if isinstance(one, dict)]
+    return jobs
+
+
 def _ids(argv: Sequence[str], found: list[dict]) -> dict[str, object]:
     ids: dict[str, object] = {}
     for one in found:
@@ -546,6 +624,8 @@ def _runs(argv: Sequence[str], found: list[dict]) -> list[dict]:
 def _word(run: Mapping) -> str:
     if run.get("status") != "completed":
         return PENDING
+    if run.get("conclusion") == CANCELLED:
+        return CANCELLED
     return GREEN if run.get("conclusion") == "success" else RED
 
 
@@ -599,7 +679,7 @@ def _job_words(flow: Workflow, run: Mapping, jobs: Sequence[Mapping],
                  and "matrix" not in one and one["reading"] == GREEN), None)
     if pick is None:
         return [one for one, _job in each], None
-    picks = picked_of(pick) if ended and picked_of is not None else None
+    picks = picked_of(pick) if picked_of is not None else None
     for one, job in each:
         # A job the entry names as itself never reads skipped: a skip of one is a lost
         # check, not one the pick left out.
@@ -607,7 +687,7 @@ def _job_words(flow: Workflow, run: Mapping, jobs: Sequence[Mapping],
             continue
         if job is None:
             # A pattern no job matches: skipped only where the pick picked nothing for it.
-            if (one["reading"] == ABSENT and picks is not None
+            if (one["reading"] in (ABSENT, PENDING) and picks is not None
                     and not picks.get(one["matrix"], picks[None])):
                 one["reading"] = SKIPPED
         elif job.get("status") == "completed" and job.get("conclusion") == "skipped":
@@ -690,9 +770,11 @@ def read(found: Declared, *, values: Mapping[str, str], cwd) -> Reading:
 
 
 def read_runs(found: Declared, *, values: Mapping[str, str], cwd,
-              is_candidate: bool = False) -> tuple[Reading, tuple[dict, ...]]:
+              is_candidate: bool = False,
+              is_build: bool = False) -> tuple[Reading, tuple[dict, ...]]:
     """`read`'s reading, by the candidate's workflows with `is_candidate`
-    (`Declared.candidate_workflows`), and the runs at the tip that each workflow read
+    (`Declared.candidate_workflows`), or by a build's checked by CI with `is_build`
+    (`Declared.build_workflows`), and the runs at the tip that each workflow read
     (`run_of`: the newest of its file's runs there), as the `status` command printed
     them."""
     status = tuple(checking.fill(found.status, values))
@@ -710,14 +792,16 @@ def read_runs(found: Declared, *, values: Mapping[str, str], cwd,
 
     def picked_of(job: Mapping) -> dict[str | None, list[str]]:
         if job.get("databaseId") is None:
-            raise ReadFailed(found.jobs, f"printed a pick job with no databaseId: "
+            raise ReadFailed(found.jobs or JOBS, f"printed a pick job with no databaseId: "
                                          f"{dict(job)!r}")
-        argv = (*(word.replace(JOB, str(job["databaseId"])) for word in PICK_LOG),
-                *gh_repo(found))
+        named = gh_repo(found)
+        argv = tuple(word.replace(JOB, str(job["databaseId"]))
+                     for word in gh_api_argv(PICK_LOG, named[1] if named else None))
         return picks_in(argv, _output(argv, cwd=cwd, timeout_s=found.status_timeout_s)
                         .decode(errors="replace"))
 
-    flows = found.candidate_workflows if is_candidate else found.full_workflows
+    flows = (found.candidate_workflows if is_candidate
+             else found.build_workflows if is_build else found.full_workflows)
     each, whole = reading(flows, by_path, runs, values["tip"], jobs_of=jobs_of,
                           picked_of=picked_of)
     read_by: list[dict] = []
@@ -751,11 +835,27 @@ def picks_in(argv: Sequence[str], log: str) -> dict[str | None, list[str]]:
     return found
 
 
+def gh_api_argv(argv: Sequence[str], slug: str | None = None) -> tuple[str, ...]:
+    """The `gh api` `argv` with its repository filled from `[HOST/]OWNER/REPO`.
+    With a host, pass it as `--hostname` and put only `OWNER/REPO` in the API path;
+    with no `slug`, leave gh's own repository placeholders for its worktree remote."""
+    repo = slug or OWN_SLUG
+    hostname = None
+    if slug is not None:
+        parts = slug.split("/")
+        if len(parts) == 3 and all(parts):
+            hostname, owner, name = parts
+            repo = f"{owner}/{name}"
+    filled = tuple(word.replace("{slug}", repo) for word in argv)
+    if hostname is None:
+        return filled
+    return (*filled[:2], "--hostname", hostname, *filled[2:])
+
 
 def gh_repo(found: Declared) -> tuple[str, ...]:
     """The `--repo` argument the setting's `status`, `ids` or `jobs` command gives gh,
     the first found, as `("--repo", NAME)`; empty when none gives one."""
-    for argv in (found.status, found.ids, found.jobs):
+    for argv in (found.status, found.ids, *((found.jobs,) if found.jobs is not None else ())):
         for index, word in enumerate(argv):
             if word in ("--repo", "-R") and index + 1 < len(argv):
                 return ("--repo", argv[index + 1])
@@ -766,11 +866,31 @@ def gh_repo(found: Declared) -> tuple[str, ...]:
 
 def run_jobs(found: Declared, run: str, *, values: Mapping[str, str],
              cwd) -> tuple[tuple[str, ...], list[dict]]:
-    """The jobs of the run `run` by the setting's `jobs` command, each with `name`,
-    `status` and `conclusion`, and the argv that ran. Raises `ReadFailed` for a failed
+    """The jobs of the run `run` by its configured command, or by the built-in paged
+    read, each with `name`, `status`, `conclusion`, `databaseId`, `url` and, when the
+    host gives it, `startedAt`; and the argv that ran. Raises `ReadFailed` for a failed
     read."""
-    argv = tuple(word.replace(RUN, run) for word in checking.fill(found.jobs, values))
-    return argv, _jobs(argv, _json(argv, cwd=cwd, timeout_s=found.status_timeout_s))
+    if found.jobs is not None:
+        argv = tuple(word.replace(RUN, run) for word in checking.fill(found.jobs, values))
+        return argv, _jobs(argv, _json(argv, cwd=cwd, timeout_s=found.status_timeout_s))
+
+    named = gh_repo(found)
+    argv = tuple(word.replace(RUN, run)
+                 for word in gh_api_argv(JOBS, named[1] if named else None))
+    try:
+        pages = parse_job_pages(
+            _output(argv, cwd=cwd, timeout_s=found.status_timeout_s).decode(errors="replace"))
+    except ValueError:
+        raise ReadFailed(argv, "printed something that is not pages of jobs") from None
+    jobs = [{**{field: one[field] for field in _JOB_FIELDS if field in one},
+             "createdAt": one.get("created_at"),
+             "databaseId": one.get("id"),
+             "labels": one.get("labels"),
+             "runner": one.get("runner_name"),
+             "startedAt": one.get("started_at"),
+             "url": one.get("html_url")}
+            for one in pages]
+    return argv, _jobs(argv, jobs)
 
 
 # -- what the gate reads -----------------------------------------------------------------
@@ -836,6 +956,26 @@ def candidate_why_not(state: states.State, stage: str, *, tip: str,
     return None
 
 
+def build_why_not(state: states.State, stage: str, *, tip: str, now: Now) -> str | None:
+    """Why a queue project's check by CI is not met for the stage at `tip`, in words;
+    None when it is: the newest `check.ran` of the build by CI is at `tip`, exited 0,
+    and names the workflows `now` names."""
+    found = checking.newest_by_ci(state, stage)
+    if found is None:
+        return f"{stage} has no check by CI on record"
+    if found.get("commit") != tip:
+        return (f"the newest check by CI of {stage} was at "
+                f"{str(found.get('commit'))[:12]}, not at the tip {tip[:12]}")
+    named = [_named(one) for one in found.get("workflows") or ()]
+    if named != [one.named for one in now.workflows]:
+        return (f"the check by CI at {tip[:12]} read {_names(named)}, and the workflows "
+                f"named now are {_names(one.named for one in now.workflows)}")
+    if found.get("exit_code") != 0:
+        return (f"the check by CI at {tip[:12]} exited {found.get('exit_code')}: CI "
+                "read red there")
+    return None
+
+
 def _named(recorded: Mapping) -> tuple:
     """A workflow of a `ci.read` record as the setting names one (`Workflow.named`): its
     path, the names of the jobs read by name (None where the whole run was read), its
@@ -866,6 +1006,7 @@ def met(state: states.State, stage: str, *, tip: str, now: Now) -> bool:
 __all__ = [
     "ABSENT",
     "BRANCH",
+    "CANCELLED",
     "Declared",
     "GREEN",
     "IDS",
@@ -874,8 +1015,10 @@ __all__ = [
     "JOBS",
     "LOCAL",
     "LOCAL_JOB",
+    "Move",
     "NONE",
     "Now",
+    "OWN_SLUG",
     "PENDING",
     "PICK_LOG",
     "READ",
@@ -890,8 +1033,10 @@ __all__ = [
     "STATUS",
     "STATUS_TIMEOUT_S",
     "Workflow",
+    "build_why_not",
     "candidate_why_not",
     "declared",
+    "gh_api_argv",
     "gh_repo",
     "ignore_words",
     "matches",
@@ -900,6 +1045,7 @@ __all__ = [
     "now_of",
     "overlap_problem",
     "packages_command",
+    "parse_job_pages",
     "picks_in",
     "prefix_of",
     "reach_ignores",

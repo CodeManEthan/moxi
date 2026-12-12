@@ -563,7 +563,8 @@ def test_the_cores_schema_and_its_defaults(tmp_path, monkeypatch):
     monkeypatch.setenv("MOXI_HOME", str(tmp_path))
     schema = config._core_schema()
     assert list(schema.keys) == ["skills.form", "skills.harnesses", "harnesses",
-                                 "accounts", "memory_cap.checks", "memory_cap.dev_scopes",
+                                 "accounts", "dependents",
+                                 "memory_cap.checks", "memory_cap.dev_scopes",
                                  "memory_cap.required", "memory_cap.static_max_mib",
                                  "memory_cap.tests", "memory_cap.tests_max_mib",
                                  "memory_gate.job_need_mib",
