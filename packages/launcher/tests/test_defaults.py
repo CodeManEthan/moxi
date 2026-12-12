@@ -180,11 +180,12 @@ def test_a_name_both_harnesses_have_is_one_row_with_each_doc():
         "directory the session's tools may reach; may be given more than once. "
         "Antigravity: Another directory the session's tools may reach; may be given more "
         "than once.")
-    # Each harness is named as a person knows it, OpenCode included.
+    # Each harness is named as a person knows it, OpenCode and Pi included.
     assert listed["model"]["line"].startswith(
-        "Claude Code, Codex, Grok Build, Muse Code, Antigravity and OpenCode launches all "
-        "read it. Claude Code: The model: ")
+        "Claude Code, Codex, Grok Build, Muse Code, Antigravity, OpenCode and Pi launches "
+        "all read it. Claude Code: The model: ")
     assert " OpenCode: The model, as provider/model." in listed["model"]["line"]
+    assert listed["model"]["line"].endswith(" Pi: The model, as provider/id.")
     # A name only Claude and Codex have keeps the line both read.
     assert defaults.read_by(["claude", "codex"]) == (
         "Claude Code and Codex launches both read it.")
@@ -435,12 +436,13 @@ def test_relaunch_and_a_slot_target_save_in_either_order(order, conditions):
     assert presets.read().defaults == values
     row = rows(RECYCLES)["recycle_at_limit"]
     assert row["refused"] is None
-    # A Claude launch with no preset relaunches itself; a Codex or an OpenCode one can't.
+    # A Claude launch with no preset relaunches itself; Codex, OpenCode and Pi can't.
     assert row["warning"] == " ".join(
         f"recycle_at_limit relaunch does nothing on {who} launch with no preset: it is a "
         f"{harness} launch, and only a Claude session can be exited and relaunched; launch "
         "the seat on Claude." for who, harness in (("a Codex", "codex"),
-                                                  ("an OpenCode", "opencode")))
+                                                  ("an OpenCode", "opencode"),
+                                                  ("a Pi", "pi")))
 
 
 def test_clearing_a_slot_target_answers_the_relaunch_line_it_brings_back(conditions):

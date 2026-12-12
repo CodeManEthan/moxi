@@ -63,6 +63,7 @@ def test_its_doctor_target_answers_with_rows(found, monkeypatch):
                                                        ("catalog.muse", "off"),
                                                        ("catalog.antigravity", "off"),
                                                        ("catalog.opencode", "off"),
+                                                       ("catalog.pi", "off"),
                                                        ("queue", "off"),
                                                        ("queue.path", "off"),
                                                        ("usage.store", "off")]
