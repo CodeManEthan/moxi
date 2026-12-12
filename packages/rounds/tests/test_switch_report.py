@@ -200,6 +200,25 @@ def test_the_scan_reads_no_settings_file_outside_a_module_s_package(module_repo)
     assert switch_scan.scan(Git(repo.root), head, base) == switch_scan.Scanned()
 
 
+@pytest.mark.parametrize(("target", "package_files", "package_dir", "found"), [
+    ("moxi_thing", ["moxi_thing/__init__.py"], "moxi_thing", ["thing:added"]),
+    ("acme.moxi_thing", ["acme/__init__.py", "acme/moxi_thing/__init__.py"],
+     "acme/moxi_thing", ["thing:added"]),
+    ("moxi_thing.module", ["moxi_thing/module.py"], "moxi_thing", ["thing:added"]),
+    ("moxi_thing.module", ["moxi_thing/module/__init__.py"], "moxi_thing", []),
+])
+def test_the_scan_finds_a_module_s_package_by_the_core_s_rule(
+        git_repo, target, package_files, package_dir, found):
+    git_repo.commit("pkg/pyproject.toml", PYPROJECT.replace("moxi_thing.module", target))
+    for name in package_files:
+        git_repo.commit(f"pkg/src/{name}", "")
+    settings = f"pkg/src/{package_dir}/settings.toml"
+    base = git_repo.commit(settings, key("kept", "bool", "true"))
+    head = git_repo.commit(settings, key("kept", "bool", "true")
+                           + key("added", "bool", "false"))
+    assert [one.key for one in switch_scan.scan(Git(git_repo.root), head, base).off] == found
+
+
 def test_a_settings_file_the_reader_refuses_is_named_with_its_words(module_repo):
     repo, base = module_repo
     head = repo.commit(SETTINGS, "[broken\n")

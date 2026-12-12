@@ -5,7 +5,8 @@ default it turns off, which its build report's switches must name.
 and `head` and sits in a package whose `pyproject.toml` at `head` declares a
 `moxi.modules` entry point for it, so another project's look-alike file is never read.
 The nearest `pyproject.toml` above the file is the package's; the entry point whose
-package is the file's folder names the module. Each side is parsed with the core's own
+package is the file's folder names the module. An entry point's package is the core's:
+the announcement itself when it is a package, else the package it sits in. Each side is parsed with the core's own
 reader, `moxi.config.Schema.parse`, so a key is what the core calls a key, and a
 retired key is skipped.
 
@@ -76,7 +77,8 @@ def is_off(key) -> bool:
 
 def module_of(git: Git, head: str, path: str) -> str | None:
     """The module whose settings the file `path` holds at `head`: the `moxi.modules`
-    entry point of the nearest `pyproject.toml` above it whose package is the file's
+    entry point of the nearest `pyproject.toml` above it whose package (the
+    announcement when it is a package, else the package it sits in) is the file's
     folder. None when there is none."""
     parts = path.split("/")[:-1]
     for cut in range(len(parts), -1, -1):
@@ -91,12 +93,29 @@ def module_of(git: Git, head: str, path: str) -> str | None:
             ENTRY_POINTS) or {}
         inside = "/".join(parts[cut:])
         for name, target in points.items():
-            package = str(target).partition(":")[0].rpartition(".")[0]
-            if package and (inside == package.replace(".", "/")
-                            or inside.endswith("/" + package.replace(".", "/"))):
+            if _holds(git, head, "/".join(parts), inside, str(target).partition(":")[0]):
                 return str(name)
         return None
     return None
+
+
+def _under(inside: str, dotted: str) -> bool:
+    """Whether the folder `inside` (from its `pyproject.toml`) ends in the folders of
+    the dotted name `dotted`."""
+    tail = dotted.replace(".", "/")
+    return bool(dotted) and (inside == tail or inside.endswith("/" + tail))
+
+
+def _holds(git: Git, head: str, file_dir: str, inside: str, target: str) -> bool:
+    """Whether `file_dir` (from the repo's top; `inside` from its `pyproject.toml`) is
+    the package of the announcement `target` at `head`, by the core's rule: the
+    announcement itself when it is a package (its folder holds `__init__.py`), else the
+    package it sits in."""
+    parent, _dot, last = target.rpartition(".")
+    if _under(inside, target):
+        return git.text_at(head, f"{file_dir}/__init__.py") is not None
+    return _under(inside, parent) and git.text_at(
+        head, f"{file_dir}/{last}/__init__.py") is None
 
 
 def _schema(git: Git, commit: str, path: str, unreadable: list[Unreadable]):
