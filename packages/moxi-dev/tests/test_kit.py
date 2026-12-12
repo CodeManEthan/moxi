@@ -14,6 +14,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -674,6 +675,41 @@ def test_a_process_still_running_at_the_stacks_time_writes_every_threads_stack(t
     finally:
         child.kill()
         child.communicate()
+
+
+def test_the_stacks_thread_waits_on_its_own_clock_whatever_a_test_patches(
+        monkeypatch, tmp_path):
+    """A test's patch of `time.sleep` or `time.time` holds for every thread of its process;
+    the stacks thread waits on the kit's own (module doc, Stacks), so it never calls the
+    test's stand-in."""
+    real_sleep, real_time = time.sleep, time.time
+    path = tmp_path / "stacks.txt"
+    fh = open(path, "w", encoding="utf-8")
+    thread = threading.Thread(target=testing._write_stacks, args=(fh, real_time() + 0.05),
+                              daemon=True)
+    called: list[str] = []
+
+    # Only the stacks thread's calls are kept: other threads of this process (xdist's own)
+    # may sleep or read the clock meanwhile.
+    def sleep(seconds: float) -> None:
+        if threading.current_thread() is thread:
+            called.append("time.sleep")
+        real_sleep(seconds)
+
+    def clock() -> float:
+        if threading.current_thread() is thread:
+            called.append("time.time")
+        return real_time()
+
+    monkeypatch.setattr(time, "sleep", sleep)
+    monkeypatch.setattr(time, "time", clock)
+    try:
+        thread.start()
+        thread.join()
+    finally:
+        fh.close()
+    assert called == []
+    assert "most recent call first" in path.read_text(encoding="utf-8")
 
 
 #: A run whose first test fails and second errors in setup, so pytest's faulthandler

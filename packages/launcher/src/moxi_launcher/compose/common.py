@@ -34,6 +34,7 @@ from types import MappingProxyType
 from moxi import files, harnesses, modules, names, paths
 
 from .. import catalog, store
+from .. import identity as identity_mod
 from ..catalog import TAKES_POLICY
 from ..codex_trust import Trust
 from ..folder_trust import GitDirs
@@ -292,7 +293,9 @@ class Context:
     and so the new row's `values_json`, never carry; None keeps the values' posture.
     `resume` says the session id is one the launch resumes, not one minted for it.
     `fork_of` is the session id a fork launch forks: the harness starts the launch's
-    session from a copy of that session's conversation.
+    session from a copy of that session's conversation; `fork_of_name` is the comms name
+    that session's launch ran as (`identity.shown`'s form), None when its row names
+    none.
     `relaunched` marks a relaunch, whose handoff header says so. `extra_stamps` are
     stamps the replay adds to the option rows' own (`RELAUNCH_ENV`).
     """
@@ -335,6 +338,7 @@ class Context:
     posture: str | None = None
     resume: bool = False
     fork_of: str | None = None
+    fork_of_name: str | None = None
     relaunched: bool = False
     extra_stamps: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
     stable_prefix: bool = False
@@ -454,17 +458,35 @@ def identity_block(*, cwd: str, project_key: str | None = None,
     launch of one seat. A line appears only when it carries a value; `keep warm:` only on
     a keep-warm launch. The values new at each launch are the launch lines
     (`launch_lines`), which `seat_text` puts last."""
+    named = identity_mod.shown(identity, scope) if identity else None
     lines = [("project cwd:", cwd), ("project key:", project_key),
-             ("identity:", f"{identity}@{scope}"
-              if identity and scope and "@" not in identity else identity),
+             ("identity:", named),
              ("handoff dir:", handoff_dir), ("agent role:", agent_role),
              ("keep warm:", KEEP_WARM_LINE if keep_warm else None)]
     return "\n".join([HEADER, *_labelled(lines)])
 
 
-def launch_lines(*, cwd: str | None = None, session_id: str | None, posture: str) -> str:
-    """The first-turn lines that vary for each launch."""
+def forked_from(fork_of: str, base_name: str | None, identity: str | None) -> str:
+    """The `forked from:` line's text for a fork of session `fork_of`, which ran as
+    `base_name` (None when its row names none), the fork running as `identity` (both as
+    `identity.shown` gives them). It disowns what the fork inherits that was written for
+    that session: always its session id, and its name only when it differs from the
+    fork's own."""
+    if base_name and base_name != identity:
+        return (f"session {fork_of}, which ran as {base_name}; any THIS LAUNCH block, comms "
+                f"name, roster or recent-sessions list written for {fork_of} or "
+                f"{base_name} is that session's, not yours")
+    return (f"session {fork_of}; any THIS LAUNCH block or recent-sessions list written for "
+            f"{fork_of} is that session's, not yours")
+
+
+def launch_lines(*, cwd: str | None = None, session_id: str | None, posture: str,
+                 identity: str | None = None, fork: str | None = None) -> str:
+    """The first-turn lines that vary for each launch: the directory, the session id, the
+    comms name (`identity.shown`'s form), the `forked from:` line's text (`forked_from`)
+    and the start posture, each when given."""
     lines = _labelled([("project cwd:", cwd), ("session id:", session_id),
+                       ("identity:", identity), ("forked from:", fork),
                        ("start posture:", posture)])
     return "\n".join([LAUNCH_HEADER, *lines]) if lines else ""
 
@@ -1130,7 +1152,7 @@ __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "C
            "SKIP_BYPASS_WARNING", "SettingsFile", "TooLong", "TurnsAdditions",
            "Unreadable", "agent_role", "base_env", "check_sizes", "commands",
            "director_words", "encode",
-           "env_class", "child_env", "first_turn",
+           "env_class", "child_env", "first_turn", "forked_from",
            "given_settings",
            "headless_words", "identity_block",
            "LAUNCH_HEADER", "launch_lines",
