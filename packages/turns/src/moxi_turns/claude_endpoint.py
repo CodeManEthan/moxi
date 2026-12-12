@@ -392,8 +392,9 @@ class ClaudeHarness(Harness):
             **health})
 
     def handle(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
-        carry = self._carry                     # runner traffic moves a carried turn
-        if carry is not None:
+        carry = self._carry                     # a runner report or ask moves its turn
+        if carry is not None and path not in (
+                leg.PATH_LIVE, leg.PATH_AGENTS, leg.PATH_RECENT):
             carry.moved_at = self.clock()
         if path == leg.PATH_REPORT:
             return self.report(body)

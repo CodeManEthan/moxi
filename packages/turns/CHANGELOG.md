@@ -9,9 +9,9 @@
   with no delivery before the session id is known. The new `turn.uncarried` report drops
   it when the record no longer holds it 2 s on. The endpoint also ends a carried turn as
   `error` when the transcript's last record ends the turn and nothing has moved for 5 s,
-  or after 600 s with no runner traffic and no transcript write. A turn end with no turn
-  open now goes out as `turn.ended` with no deliveries, on every harness, in place of
-  being dropped. The runner is 0.3.15.
+  or after 600 s with no report or ask from the runner and no transcript write. A turn
+  end with no turn open now goes out as `turn.ended` with no deliveries, on every
+  harness, in place of being dropped. The runner is 0.3.17.
 - A reporting child's stamp takes a `checklist` (built-in items `assumptions` and
   `claims`, or `Heading: what to check`, each item marked true, false, no record or not
   applicable), `await_by` (the stop waits for a steer from that sender) and `at_limit`

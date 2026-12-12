@@ -513,7 +513,7 @@ def test_runner_traffic_or_a_transcript_write_keeps_a_carried_turn(
     _assistant_end(record, stop_reason="tool_use")
     ep, runner, clock, _, _ = _carrying(claude, monkeypatch, str(record))
     clock.now += claude_endpoint.CARRY_QUIET_S - 10
-    runner.post(leg.PATH_LIVE, {"ask": 999})              # any ask moves it
+    runner.post(leg.PATH_CONTEXT, {"event": "prompt"})    # a runner ask moves it
     clock.now += 20
     ep.harness.carry_tick()
     assert ep.ledger.open is not None
@@ -523,6 +523,17 @@ def test_runner_traffic_or_a_transcript_write_keeps_a_carried_turn(
     clock.now += 20
     ep.harness.carry_tick()
     assert ep.ledger.open is not None
+
+
+@pytest.mark.parametrize("path", [leg.PATH_LIVE, leg.PATH_AGENTS, leg.PATH_RECENT])
+def test_an_endpoint_answer_does_not_keep_a_carried_turn_open(
+        claude, monkeypatch, path):
+    ep, runner, clock, _, _ = _carrying(claude, monkeypatch)
+    clock.now += claude_endpoint.CARRY_QUIET_S - 1
+    runner.post(path, {"ask": 999})
+    clock.now += 1
+    ep.harness.carry_tick()
+    assert ep.ledger.open is None
 
 
 def test_a_transcript_whose_last_record_ends_the_turn_ends_the_carried_turn_once_still(
