@@ -80,10 +80,18 @@
   19045 with WezTerm `20240203-110809-5046fc22`. Live macOS verification against tmux,
   launchd and the GUI keychain is still pending, so package operating-system classifiers
   remain Linux-only until that verification passes.
+- Native Windows now reads a home tab idle by matching its `WEZTERM_PANE` to the home
+  shell and checking that shell's direct children. The read supports `cmd.exe`,
+  `powershell.exe` and `pwsh.exe`; Git Bash, WSL and other shells read busy and the doctor
+  warns. A changed title no longer changes the result. A shell-named program, a
+  background child and an exited home shell read busy.
+- The Windows child read cannot see work performed inside the shell process or an
+  orphaned child whose parent exited, so either can read idle while work still runs.
 - `Slot.home_runs_shell` is public and appears in `moxi slots list --json` and `show
-  --json`; it says whether the slot's one home pane runs its starting shell or has died.
-  An unnamed start now skips a free or ended slot whose home pane runs another program.
-  Named starts are unchanged.
+  --json`; it says whether the slot's one home pane is ready for an unnamed start. On
+  tmux, a dead home pane is ready; on native Windows, only a live supported shell with no
+  direct child is ready. An unnamed start skips a free or ended slot whose home pane is
+  not ready. Named starts are unchanged.
 - When a run ends, its slot switches to its shell window instead of leaving the dead
   run window selected.
 
