@@ -785,13 +785,16 @@ def launch_env(values: Mapping[str, object], env: Mapping[str, str], *,
     """
     out = dict(env)
 
-    def replace(name: str, value: object) -> None:
+    def replace(name: str, value: object | None) -> None:
         if is_windows:
             folded = name.upper()
             for old in tuple(out):
                 if old.upper() == folded:
                     out.pop(old)
-        out[name] = str(value)
+        elif value is None:
+            out.pop(name, None)
+        if value is not None:
+            out[name] = str(value)
 
     profile_dir = values.get("profile_dir")
     if profile_dir:
@@ -813,6 +816,13 @@ def launch_env(values: Mapping[str, object], env: Mapping[str, str], *,
                          f"upgrade {names.distribution('usage')}, or leave "
                          "usage_state_home out")
         replace(name, usage_state_home)
+    # Account resolution is last: a command account beats a preset profile_dir, and the
+    # list's default beats a profile variable inherited from the launcher's process.
+    account_env = values.get("account_env")
+    if isinstance(account_env, Mapping):
+        for name, value in account_env.items():
+            if isinstance(name, str) and (value is None or isinstance(value, str)):
+                replace(name, value)
     return out
 
 

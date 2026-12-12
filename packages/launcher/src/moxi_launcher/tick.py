@@ -219,7 +219,7 @@ from moxi import modules
 from moxi import store as core_store
 from moxi.config import ConfigError
 
-from . import (catalog, jobcap, live, presets, queue, queue_store, queued_check, room,
+from . import (accounts, catalog, jobcap, live, presets, queue, queue_store, queued_check, room,
                rotation, round_pull, round_step, store, targets, usage_client, waiter)
 from .tick_stamp import STAMP_NAME, read_stamp, stamp_path, state_dir
 
@@ -545,7 +545,7 @@ class _Tick:
             usage_client.record_state_home(self.usage_api, env=self.env)
         for item in self.entries:
             problems = rotation.check_entry(item, self.found, check_rule=checker,
-                                            check_account=account_checker)
+                                            check_account=account_checker, env=self.env)
             self.refused[item.name] = [p.problem for p in problems
                                        if p.level == presets.ERROR]
             for problem in problems:
@@ -947,7 +947,7 @@ class _Tick:
             if item is None or not (item.limit or {}).get("wrap_marks") \
                     or self.refused.get(item.name):
                 continue
-            answer = self._room(item)
+            answer = self._room(item, job)
             if not answer.wrap:
                 continue
             why = f"{item.name}'s wrap mark is over: {answer.why or answer.reason}"
@@ -963,7 +963,9 @@ class _Tick:
             running[item.name] = running.get(item.name, 0) + 1
             if started.place:
                 held_places[started.place] = started.job_id
-            self.answers.pop(item.name, None)
+            for key in tuple(self.answers):
+                if key == item.name or key.startswith(item.name + ":"):
+                    self.answers.pop(key, None)
 
     def _holds(self, job: queue_store.Job, held_places: Mapping[str, str]) -> list[str]:
         out: list[str] = []
@@ -1113,7 +1115,7 @@ class _Tick:
                 if running.get(item.name, 0) >= item.max_running:
                     reasons.append(f"full {item.name}")
                     continue
-                answer = self._room(item)
+                answer = self._room(item, job)
                 if not answer.has_room:
                     why = answer.why or answer.reason or "no room"
                     expected = (f" (room expected {room.expected(answer.room_at)})"
@@ -1146,13 +1148,40 @@ class _Tick:
                                                round_step.ROUND_TIER: tier})
         return changed or job
 
-    def _room(self, item: rotation.Entry) -> room.Answer:
-        if item.name not in self.answers:
-            self.answers[item.name] = room.ask(item.harness, item.limit,
-                                               usage_account=item.usage_account,
-                                               api=self.usage_api)
-            self.shown[item.name] = self.answers[item.name]
-        return self.answers[item.name]
+    def _room(self, item: rotation.Entry, job: queue_store.Job) -> room.Answer:
+        """Room for the account this job would launch on, not an accountless default."""
+        selected = None
+        if item.usage_account:
+            try:
+                selected = usage_client.select(item.harness, item.usage_account,
+                                               api=self.usage_api, env=self.env)
+            except (LookupError, ValueError):
+                if not accounts.configured(item.harness, self.env):
+                    answer = room.Answer(False, False, room.USAGE_ERROR,
+                                         f"account {item.usage_account} cannot be resolved")
+                    self.shown[item.name] = answer
+                    return answer
+        request = launch_request(job, item, "room-check", first=not job.runs,
+                                 selected=selected)
+        selected_env = usage_client.launch_env(selected, self.env)
+        try:
+            resolved = accounts.apply(
+                presets.resolve(request, env=selected_env), selected_env,
+                rotation_account=item.usage_account, selected=selected,
+                usage_api=self.usage_api)
+            account_id = str(resolved.values.get(accounts.ACCOUNT) or accounts.UNLISTED)
+        except (catalog.Refused, ConfigError, LookupError, ValueError) as exc:
+            answer = room.Answer(False, False, room.USAGE_ERROR, str(exc))
+            self.shown[item.name] = answer
+            return answer
+        key = f"{item.name}:{account_id}"
+        if key not in self.answers:
+            self.answers[key] = room.ask(
+                item.harness, item.limit,
+                usage_account=None if account_id == accounts.UNLISTED else account_id,
+                api=self.usage_api)
+            self.shown[item.name] = self.answers[key]
+        return self.answers[key]
 
     def _waits(self, job: queue_store.Job, reasons: list[str]) -> queue_store.Job:
         """Keep why `job` waits: its reason, one event when the reasons' cause changed,
@@ -1366,8 +1395,10 @@ class _Tick:
             selected = usage_client.select(item.harness, selected_id,
                                            api=self.usage_api, env=self.env)
         except (LookupError, ValueError) as exc:
-            self._fail(job, "usage-account", _words(exc), expect=(job.state,))
-            return None
+            if not accounts.configured(item.harness, self.env):
+                self._fail(job, "usage-account", _words(exc), expect=(job.state,))
+                return None
+            selected = None
         request = launch_request(job, item, request_id, first=first,
                                  run_n=len(runs) if again else len(runs) + 1,
                                  selected=selected)
@@ -1390,7 +1421,11 @@ class _Tick:
             else:
                 request, fresh_why = forked, []
         try:
-            resolved = presets.resolve(request, env=self.env)
+            selected_env = usage_client.launch_env(selected, self.env)
+            resolved = accounts.apply(
+                presets.resolve(request, env=selected_env), selected_env,
+                rotation_account=item.usage_account, selected=selected,
+                usage_api=self.usage_api)
             cwd = str(resolved.values.get("cwd") or job.cwd)
         except (catalog.Refused, ConfigError) as exc:
             self._fail(job, getattr(exc, "code", "refused"), _words(exc),
@@ -1415,8 +1450,8 @@ class _Tick:
             runs.append({"n": len(runs) + 1, "request_id": request_id, "entry": item.name,
                          "harness": item.harness, "cwd": cwd, "bound_s": bound_s,
                          "bound_from": bound_from,
-                         **({"usage_account": selected.id,
-                             "usage_started_at": time.time()} if selected else {}),
+                         "usage_account": resolved.values.get(accounts.ACCOUNT),
+                         **({"usage_started_at": time.time()} if selected else {}),
                          **git_at(cwd), **baseline, **_reuse_marks(planned, fresh_why),
                          **mark_choice(job, item).as_run()})
             stored = queue_store.update(
@@ -1616,7 +1651,8 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
         queue_stop=str(typed["handoff_to"]) if marked else None,
         queue_job=job.job_id if typed["target"] == "headless" else None,
         stamps=stamps,
-        round_step=found.get(round_step.ROUND_STEP))
+        round_step=found.get(round_step.ROUND_STEP),
+        rotation_account=item.usage_account, selected_account=selected)
 
 
 def _round_stop_stamp(job: queue_store.Job) -> dict[str, str]:

@@ -51,16 +51,20 @@ A record is fresh when its `seen_at` is no older than its own `stale_after`.
 from __future__ import annotations
 
 import os
+import shlex
 import sqlite3
+import subprocess
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
 from moxi import harnesses as harness_table
+from moxi import units
 from moxi.doctor import Row
 from moxi.store import StoreError
 
 # keep-sorted start
+from . import accounts
 from . import cachetimers
 from . import catalog
 from . import firing
@@ -92,6 +96,9 @@ def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
     yield queue_row()
     yield queue_path_row()
     yield usage_store_row()
+    yield from account_conflict_rows()
+    if (service_row := account_service_row()) is not None:
+        yield service_row
     cache = joiner.cache_api()
     if cache is not None:
         yield keep_warm_row(cache)
@@ -113,6 +120,80 @@ def usage_store_row() -> Row:
                    f"usage resolves {current}, but the queue last observed {recorded}",
                    "remove MOXI_USAGE_STATE_HOME from launcher service and relaunch env")
     return Row(MODULE, "usage.store", "ok", f"usage and the queue resolve {current}")
+
+
+def account_conflict_rows(*, env: Mapping[str, str] | None = None) -> Iterator[Row]:
+    """Pre-list pins that still load, especially pairs that resolve differently."""
+    try:
+        found = presets.read(env=env)
+    except Exception:  # noqa: BLE001 -- the presets doctor/check names the unreadable file
+        return
+    base = str(found.defaults.get("harness") or catalog.launcher()["harness"].default)
+    for preset in found.all():
+        harness = str(preset.harness or base)
+        if accounts.configured(harness, env):
+            continue
+        effective = {**found.defaults, **preset.values}
+        pair = accounts.raw_conflict(effective, harness, env)
+        pin = accounts.pin_id(effective, harness, env)
+        if pair is None and not effective.get(accounts.ACCOUNT):
+            continue
+        detail = (f"{preset.where}: {pair[0]}; it keeps today's resolution until the "
+                  "core accounts list is configured" if pair else
+                  f"{preset.where}: account {pin} still resolves through usage until "
+                  "the core accounts list is configured")
+        yield Row(MODULE, f"account.{preset.where}", "warn", detail,
+                  "add this harness's accounts to moxi.accounts, then make the pins agree")
+    for item in rotation.entries(found):
+        if not item.usage_account or accounts.configured(item.harness, env):
+            continue
+        held = None
+        if item.preset:
+            kind, _, name = item.preset.partition(".")
+            held = found.table(kind).get(name) if kind in presets.KINDS else None
+        pin = (accounts.pin_id({**found.defaults, **held.values}, item.harness, env)
+               if held is not None else None)
+        if pin is None:
+            continue
+        words = (f"rotation.{item.name} usage_account names {item.usage_account}, but "
+                 f"preset {item.preset} pins {pin}; the preset keeps today's launch "
+                 "resolution until the core accounts list is configured")
+        yield Row(MODULE, f"account.rotation.{item.name}", "warn", words,
+                  "add this harness's accounts to moxi.accounts, then make the pins agree")
+
+
+def _service_profile_dirs() -> list[tuple[str, str]]:
+    """Systemd launcher services whose effective environment pins Claude's folder."""
+    if units.backend() != "systemd":
+        return []
+    found: list[tuple[str, str]] = []
+    for unit in units.ids(MODULE, "queue", "timer"):
+        if not unit.endswith(".service"):
+            continue
+        try:
+            ran = subprocess.run(
+                ["systemctl", "--user", "show", unit, "--property=Environment", "--value"],
+                capture_output=True, text=True, timeout=5, check=False)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if ran.returncode != 0:
+            continue
+        for word in shlex.split(ran.stdout):
+            name, equal, value = word.partition("=")
+            if equal and name == "CLAUDE_CONFIG_DIR" and value:
+                found.append((unit, value))
+    return found
+
+
+def account_service_row() -> Row | None:
+    """Warn when a launcher service would hand every launch one inherited profile."""
+    found = _service_profile_dirs()
+    if not found:
+        return None
+    detail = "; ".join(f"{name} carries CLAUDE_CONFIG_DIR={value}" for name, value in found)
+    return Row(MODULE, "account.service-env", "warn", detail,
+               "remove CLAUDE_CONFIG_DIR from the launcher or queue service environment, "
+               "then reinstall or restart that service")
 
 
 def child_rows() -> Iterator[Row]:

@@ -14,7 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from moxi import exit as exits
+from moxi import config, exit as exits
 from moxi import modules, proc, terminal
 from moxi.config import ConfigError
 from moxi_dev.testing import toml_string, wait_for
@@ -24,6 +24,7 @@ import launcher_starts as starts
 from launcher_fake_harness import Harness, run_child
 from moxi_launcher import (api, catalog, children, first, presets, skills, slots, store,
                            targets)
+from moxi_launcher import accounts as launch_accounts
 from moxi_launcher.api import LaunchRequest, ReplayRequest
 from moxi_launcher.compose import Context, claude, codex, common
 
@@ -303,6 +304,42 @@ def test_the_profile_and_usage_roots_reach_the_launch_and_its_record(work, harne
     assert got.base_env["MOXI_USAGE_STATE_HOME"] == second_usage
     assert caller["CLAUDE_CONFIG_DIR"] == main_profile
     assert caller["MOXI_USAGE_STATE_HOME"] == main_usage
+
+
+def test_the_list_default_wins_and_the_losing_inherited_folder_is_recorded(
+        work, harness, no_exec, tmp_path):
+    main = tmp_path / "profiles" / "main"
+    backup = tmp_path / "profiles" / "backup"
+    inherited = tmp_path / "profiles" / "inherited"
+    config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": str(main)},
+        {"id": "backup", "harness": "claude", "name": "Backup",
+         "home": str(backup), "default": True},
+    ], by="test")
+    caller = {**os.environ, "CLAUDE_CONFIG_DIR": str(inherited)}
+    result = api.launch(request(work, brief=BRIEF), env=caller)
+    assert no_exec[-1]["env"]["CLAUDE_CONFIG_DIR"] == str(backup)
+    values = row().values
+    assert values[launch_accounts.ACCOUNT] == "backup"
+    assert values[launch_accounts.INHERITED_PROFILE_DIR] == str(inherited)
+    assert (f"inherited CLAUDE_CONFIG_DIR {inherited} not used; account backup from "
+            "the accounts list's default") in result.line
+
+
+def test_a_typed_account_wins_and_an_unknown_id_lists_the_accounts(
+        work, harness, no_exec, tmp_path):
+    main = tmp_path / "profiles" / "main"
+    backup = tmp_path / "profiles" / "backup"
+    config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": str(main)},
+        {"id": "backup", "harness": "claude", "name": "Backup",
+         "home": str(backup), "default": True},
+    ], by="test")
+    api.launch(request(work, brief=BRIEF, account="main"))
+    assert no_exec[-1]["env"]["CLAUDE_CONFIG_DIR"] == str(main)
+    with pytest.raises(launch_accounts.UnknownAccount) as caught:
+        api.launch(request(work, rid="unknown", brief=BRIEF, account="elsewhere"))
+    assert "main, backup" in caught.value.hint
 
 
 def test_a_launch_refuses_usage_state_home_without_usage_interface_7_and_keeps_inheritance(

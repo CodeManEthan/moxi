@@ -29,16 +29,22 @@ def schema() -> Schema:
     return _schema
 
 
-FORBIDDEN_RELAUNCH_ENV = "MOXI_USAGE_STATE_HOME"  # noqa: MX2 -- usage is optional here
+FORBIDDEN_RELAUNCH_ENV = frozenset({
+    "CLAUDE_CONFIG_DIR",
+    "MOXI_USAGE_STATE_HOME",  # noqa: MX2 -- usage is optional here
+})
 
 
 def _check_relaunch_env(found: Mapping[str, object], where: object) -> None:
     for key in ("relaunch.pass_env", "relaunch.director_pass_env"):
-        if FORBIDDEN_RELAUNCH_ENV in found[key]:
-            raise ConfigError(where, key,
-                              f"contains {FORBIDDEN_RELAUNCH_ENV}, which would split "
-                              "usage's canonical store",
-                              f"remove {FORBIDDEN_RELAUNCH_ENV} from {key}")
+        for name in FORBIDDEN_RELAUNCH_ENV:
+            if name not in found[key]:
+                continue
+            why = ("would override the launch row's recorded account"
+                   if name == "CLAUDE_CONFIG_DIR"
+                   else "would split usage's canonical store")
+            raise ConfigError(where, key, f"contains {name}, which {why}",
+                              f"remove {name} from {key}")
 
 
 def check(text: str) -> None:

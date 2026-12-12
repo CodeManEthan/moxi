@@ -65,6 +65,7 @@ from moxi.config import load as load_config
 from moxi.paths import Layout
 
 # keep-sorted start
+from . import accounts
 from . import catalog
 from . import slots
 from .catalog import BadValue
@@ -1143,7 +1144,7 @@ def _effective_roots(harness: str, values: Mapping[str, object],
     `defaults`, following the same layering and offered-row rules as `layered`."""
     rows = catalog.offered(harness, avail)
     effective: dict[str, object] = {"harness": harness}
-    for key in ("profile_dir", "usage_state_home"):
+    for key in ("account", "profile_dir", "usage_state_home"):
         if key not in rows:
             continue
         value = rows[key].default
@@ -1163,6 +1164,10 @@ def _check_deep(preset: Preset, values: Mapping[str, object],
     where = preset.where
     problems: list[Problem] = []
     harness = values.get("harness") or base_harness
+    roots = _effective_roots(str(harness), values, defaults, avail)
+    if refused := accounts.conflict(roots, str(harness), env):
+        problems.append(Problem(where, "account", refused[0], refused[1],
+                                "account-conflict"))
     root = None
     key = _project_key_of(values)
     if key is not None:
@@ -1192,8 +1197,7 @@ def _check_deep(preset: Preset, values: Mapping[str, object],
 
         caller_env = os.environ if env is None else env
         try:
-            role_env = common.launch_env(
-                _effective_roots(harness, values, defaults, avail), caller_env)
+            role_env = common.launch_env(roots, caller_env)
         except Refused as exc:
             problems.append(Problem.of(where, exc.row, exc))
             role_env = None
