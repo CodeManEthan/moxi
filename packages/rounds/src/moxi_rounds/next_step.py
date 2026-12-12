@@ -48,6 +48,11 @@ What is read is one dict (`read`), printed as lines (`as_text`) or as JSON
   the commission block is a builder's: the lead puts it first.
 - `stepped`: in the design group of a round its opening stepped up for its checklist
   marks, the flow it was opened with (`was`) and the marks (`marked`).
+- `switch`: in the design group, the command that records a switch the design finds
+  (`moxi rounds switch`). After the groups of the steps, one group for each switch-on
+  step that is due and that the lead owes (`switches.owner`), its step `switch N<n>`,
+  with the switch's `id`, `line`, `how` and which way it `turns`, and the mark command
+  in `then`; the stall-notice clock reads it as any other group.
 - `numbers`: in the `retro` group, the round's numbers as they stand now, counted from
   its log as its ending will count them, for the retrospective to read.
 - `close`: for an open round, `waits`, what its close waits for (`closing.waits`). It
@@ -83,7 +88,7 @@ from moxi import times
 from . import (answer_block, brake, builds, checking, checklist, ci, closing,
                commission_block, decisions, drift, finish_gates, flows, holds, leads, log,
                model_tiers, notices, places, questions, queue_file, queue_view, rendering,
-               report_block, showing, sizing, stages, steps, tracing, versions,
+               report_block, showing, sizing, stages, steps, switches, tracing, versions,
                waits as waiting_items)
 from . import numbers as counted
 from . import settings as own
@@ -197,10 +202,17 @@ def _step_claim(found: showing.Shown, step: steps.Step) -> dict:
     return {"claim": f"moxi rounds claim {found.name} --step {step.step}"}
 
 
+def switch_command(name: str) -> str:
+    """The command that records a switch of the round `name`."""
+    return (f"moxi rounds switch {name} (--key MODULE:KEY | --what TEXT) --how TEXT "
+            f"--needs {switches.LEAD}|{switches.OPERATOR} [--stage B<n>]")
+
+
 def _design(found: showing.Shown, step: steps.Step) -> dict:
     said = {"reads": _named(step),
             "write": f"{versions.DESIGN_FILE} in {found.round_dir}",
             "then": [f"moxi rounds fold {found.name}"],
+            "switch": switch_command(found.name),
             **_step_claim(found, step),
             **_checklist_of(found, step, checklist.DRAFTING)}
     stepped = _stepped(found.state)
@@ -553,10 +565,39 @@ def groups(found: showing.Shown, every: Sequence[steps.Step], models, seen=None,
     return found_groups
 
 
+def switch_group(name: str, one: switches.Switch) -> dict:
+    """The group of the switch-on step of `one`, a step the lead owes."""
+    return {"step": f"switch {one.id}", "stage": one.stage, "state": steps.READY,
+            "built": True, "by": switches.LEAD, "tier": None, "model": None,
+            "reads": [], "write": None, "then": [switches.mark_line(name, one.id)],
+            "questions": [], "waits": [], "causes": [],
+            "switch": {"id": one.id, "line": one.line(), "how": one.how,
+                       "turns": one.step}}
+
+
+def lead_steps(state: states.State, *,
+               core: switches.Core | None = None) -> tuple[switches.Switch, ...]:
+    """The round's switch-on steps that are due and that the lead owes, reading the
+    core for each keyed one whose owner can depend on that read (`switches.owner`)."""
+    owed = []
+    for one in switches.steps_of(state):
+        if one.needs == switches.OPERATOR:
+            continue
+        reading = (None if one.key is None
+                   else (core or switches.CORE).read(one.module, one.name))
+        fenced = switches.is_fenced(one, core)
+        if switches.owner(one, fenced=fenced, reading=reading) == switches.LEAD:
+            owed.append(one)
+    return tuple(owed)
+
+
 def _groups(found: showing.Shown, models, seen) -> list[dict]:
     every = steps.of(found.state, name=found.name, on_closed=found.on_closed,
                      register=found.register, seen=seen)
-    return groups(found, every, models, seen)
+    found_groups = groups(found, every, models, seen)
+    if found.state.status == states.OPEN:
+        found_groups += [switch_group(found.name, one) for one in lead_steps(found.state)]
+    return found_groups
 
 
 # -- the warnings ------------------------------------------------------------------------
@@ -730,6 +771,15 @@ def _group_lines(said: dict, group: dict) -> list[str]:
             lines.append(f"export: {group['export']}")
         if group.get("claim") is not None:
             lines.append(f"claim: {group['claim']}, first")
+        if group.get("switch") is not None:
+            one = group["switch"]
+            if isinstance(one, str):
+                lines.append("switch: a setting the work adds that is off by default, "
+                             f"or a step it needs after landing: {one}")
+            else:
+                lines.append(f"switch: {one['id']} {one['line']}, a step that turns it "
+                             f"{one['turns']}")
+                lines.append(f"how:   {one['how']}")
         if group["write"] is not None or group["reads"]:
             lines.append(f"reads: {'; '.join(group['reads']) or 'nothing named'}")
         if group["write"] is not None:
@@ -823,6 +873,6 @@ def as_json(said: dict) -> str:
 
 
 __all__ = ["ANSWER", "SCHEMAS", "LINES", "OPERATOR", "schema", "model_of", "group",
-           "groups", "read", "stage_lines",
+           "groups", "lead_steps", "read", "stage_lines", "switch_command", "switch_group",
            "as_text", "as_json", "DESIGN_MOVED", "BELOW_TIER", "STALE_ROW",
            "HOLDS_STAGE", "PROJECT_LOG_UNREADABLE"]
