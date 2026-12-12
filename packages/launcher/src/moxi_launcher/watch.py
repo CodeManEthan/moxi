@@ -941,10 +941,10 @@ def _cold(record: Record, current: Settings, *, now: float,
             if (not recipients and comms is not None
                     and comms.level >= OPERATOR_INTERFACE and not dry_run):
                 try:
+                    line = (f"Moxi launcher: {lead.lead} went cold with work out; "
+                            "details in your comms mail")
                     operator = comms.api.tell_operator(
-                        MODULE, SENDER, spell.key, body,
-                        f"Moxi launcher: {lead.lead} went cold with work out; "
-                        "details in your comms mail",
+                        MODULE, SENDER, spell.key, body, line[:120],
                         ring=current.relaunch_stuck != "off")
                 except Exception as exc:  # noqa: BLE001 -- the next pass retries the key
                     say(f"comms could not take the operator tell: {_words(exc)}")

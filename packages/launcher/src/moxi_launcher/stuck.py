@@ -216,10 +216,8 @@ def _tell(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, run_i
     key = (KIND, row.request_id, session_id)
     fallback = str((current if current is not None else _settings())["relaunch.fallback"] or "")
     notices.notify(conn, run, row, KIND, comms=api, fallback=fallback,
-                   body=body, ring=setting != "off", operator_fallback=False)
-    line = ring_line(row)
-    notices.tell_operator(conn, run, KIND, key, body, line, comms=api,
-                          ring=setting != "off")
+                   body=body, ring=True, operator_fallback=False)
+    notices.tell_operator(conn, run, KIND, key, body, ring_line(row), comms=api, ring=True)
 
 
 def text(row: store.LaunchRow, session_id: str, reading: Reading, setting: str) -> str:
@@ -242,9 +240,11 @@ def text(row: store.LaunchRow, session_id: str, reading: Reading, setting: str) 
 
 
 def ring_line(row: store.LaunchRow) -> str:
+    """The one line the operator's ring carries for a stuck session."""
     identity = row.identity or "an unnamed session"
     slot = f" in slot {row.slot}" if row.slot else ""
-    return f"Moxi launcher: {identity}{slot} stopped taking input; details in your comms mail"
+    line = f"Moxi launcher: {identity}{slot} stopped taking input; details in your comms mail"
+    return line[:120]
 
 
 def _clock(at: str) -> str:
@@ -293,6 +293,21 @@ def _words(exc: BaseException) -> str:
     return str(exc) or type(exc).__name__
 
 
-__all__ = ["Input", "KIND", "LOOK", "NOTE_UNANSWERED", "NO_DIALOG", "PANE_ROWS",
-           "Reading", "STUCK_AT", "after", "read", "ring_line", "run_has_input",
-           "text", "UNSCANNED"]
+__all__ = [
+    # keep-sorted start
+    "Input",
+    "KIND",
+    "LOOK",
+    "NOTE_UNANSWERED",
+    "NO_DIALOG",
+    "PANE_ROWS",
+    "Reading",
+    "STUCK_AT",
+    "UNSCANNED",
+    "after",
+    "read",
+    "ring_line",
+    "run_has_input",
+    "text",
+    # keep-sorted end
+]

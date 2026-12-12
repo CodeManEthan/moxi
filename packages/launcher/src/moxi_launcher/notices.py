@@ -472,9 +472,34 @@ def settings_of(current: Mapping[str, Any]) -> dict[str, Any]:
             "ring": stuck != "off"}
 
 
-__all__ = ["LEFT_IN_PLACE", "MODULE", "NAME_RESERVED", "NOTE", "NOTES", "NOTE_NOT_TAKEN",
-           "NOTE_OUTCOMES", "NOTICE_OUTCOMES", "OFFLINE_RETRY_S", "RELAUNCHED",
-           "RELAUNCH_LINE", "RESERVED_RETRY_S", "SENDER", "directors", "hold_line",
-           "awake_recipients", "is_flagged", "note",
-           "note_text", "notify", "owes_note", "policy_directors", "recipients",
-           "settings_of", "tell_operator", "text", "without_identity"]
+__all__ = [
+    # keep-sorted start
+    "LEFT_IN_PLACE",
+    "MODULE",
+    "NAME_RESERVED",
+    "NOTE",
+    "NOTES",
+    "NOTE_NOT_TAKEN",
+    "NOTE_OUTCOMES",
+    "NOTICE_OUTCOMES",
+    "OFFLINE_RETRY_S",
+    "RELAUNCHED",
+    "RELAUNCH_LINE",
+    "RESERVED_RETRY_S",
+    "SENDER",
+    "awake_recipients",
+    "directors",
+    "hold_line",
+    "is_flagged",
+    "note",
+    "note_text",
+    "notify",
+    "owes_note",
+    "policy_directors",
+    "recipients",
+    "settings_of",
+    "tell_operator",
+    "text",
+    "without_identity",
+    # keep-sorted end
+]
