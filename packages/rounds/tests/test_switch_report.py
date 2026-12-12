@@ -367,3 +367,15 @@ def test_next_gives_the_lead_each_due_step_it_owes_and_no_other():
         "switch: N1 rounds:a.key, a step that turns it on", "how:   turn it on"]
     fenced = Core(read=core.read, timers=lambda module, key: ["a-timer"])
     assert next_step.lead_steps(view, core=fenced) == ()
+
+
+def test_next_does_not_read_a_key_the_operator_owes():
+    view = folded(recorded(key="rounds:a.key", stage="B1", needs="operator"),
+                  {"type": "finish.done", "stage": "B1", "tip": "abc"})
+
+    def read(_module, _key):
+        raise AssertionError("the operator's step has no owner fact to read")
+
+    core = Core(read=read, timers=lambda module, key: [])
+
+    assert next_step.lead_steps(view, core=core) == ()

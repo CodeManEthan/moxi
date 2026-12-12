@@ -578,9 +578,11 @@ def switch_group(name: str, one: switches.Switch) -> dict:
 def lead_steps(state: states.State, *,
                core: switches.Core | None = None) -> tuple[switches.Switch, ...]:
     """The round's switch-on steps that are due and that the lead owes, reading the
-    core for each keyed one (`switches.owner`)."""
+    core for each keyed one whose owner can depend on that read (`switches.owner`)."""
     owed = []
     for one in switches.steps_of(state):
+        if one.needs == switches.OPERATOR:
+            continue
         reading = (None if one.key is None
                    else (core or switches.CORE).read(one.module, one.name))
         fenced = switches.is_fenced(one, core)
