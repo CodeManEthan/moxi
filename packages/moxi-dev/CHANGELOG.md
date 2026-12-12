@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The contract check counts `source` among the core modules another module may import,
+  and the names check reads its surface.
 - `moxi-dev timed schedule` puts the scheduled timed run on the `moxi services` registry,
   off. Its Linux units are `moxidev-timed.timer` and `.service`, and with `--stamp`
   `moxidev-timed-stamp.timer` and `.service`, outside Moxi's own unit namespace, so

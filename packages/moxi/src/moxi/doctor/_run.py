@@ -27,32 +27,36 @@
      9. setup versions: a module that declares a `SETUP` and whose installed version
         differs from the one its `SETUP` last ran at, with `moxi._settle.setup_command`
         as the fix;
-    10. records left by `moxi.doctor.record`;
-    11. placements: each placement `moxi.place` holds that is `stale`, `modified` or
+    10. install source, on module `moxi`: the environment's source record
+        (`moxi.source`), whether its sources are level with their branches, behind
+        them, built from uncommitted changes, or in an update that is running or
+        didn't finish; no record, no row;
+    11. records left by `moxi.doctor.record`;
+    12. placements: each placement `moxi.place` holds that is `stale`, `modified` or
         `missing` (a gone source reads "source missing: <path>"), and, on module `moxi`,
         each harness row and `skills.harnesses` name the placer skips, each row or key the
         harness table skips (`moxi.harnesses`), a row of the person's that gives no
         program and no tool mark or adds one this process's tree or start environment
         holds, and one `ok` row listing the harnesses the table knows;
-    12. the terminal record, on module `moxi`: whether a command typed here records the
+    13. the terminal record, on module `moxi`: whether a command typed here records the
         terminal's environment in the account's record, or what stops it, with the one
         step that fixes it (`terminal_row`);
-    13. the units' PATH, on module `moxi`: who gives this home's units their PATH, the
+    14. the units' PATH, on module `moxi`: who gives this home's units their PATH, the
         terminal record's PATH taken with what was left out, or why none is written
         (`units_path_row`);
-    14. the time row, on module `moxi`: the zone and clock times are shown in and where
+    15. the time row, on module `moxi`: the zone and clock times are shown in and where
         each came from, failing on a setting that can't be used and warning on a
         fallback, an ignored `TZ` or a macOS clock forced against its locale (`time_row`);
-    15. the memory cap rows, on module `moxi`: the backend this machine's caps get and
+    16. the memory cap rows, on module `moxi`: the backend this machine's caps get and
         what it measures, `memory_cap.required` and which caps are on, failing on a
         setting that can't be used; on the scope backend the `tests` group's figure and
         use, and each Moxi scope whose waiter is gone, ended with `fix=True`
         (`moxi._cap.doctor_rows`); then the memory gate's figures and last reading, and
         each present module's daemon that declares a `slice`, with it, or that this
         system's supervisor ignores it (`moxi.memgate.doctor_rows`);
-    16. each `moxi.doctor` extension entry's rows;
-    17. each module's `DOCTOR` rows;
-    18. with `costs=True`, each module's active daemons against its `BUDGETS`. On
+    17. each `moxi.doctor` extension entry's rows;
+    18. each module's `DOCTOR` rows;
+    19. with `costs=True`, each module's active daemons against its `BUDGETS`. On
         Windows their open handles are shown and never compared with the `fds` budget,
         a POSIX fd limit: a handle count also holds events, threads and registry keys.
 
@@ -62,10 +66,12 @@ each, a `HEALTH` target with `HEALTH_SECONDS`; one that overruns, raises or retu
 another type is a `fail` row naming it, and a thread that overran is left to finish on
 its own (a daemon thread, its result dropped).
 
-The checks only read (the placements too: the doctor never places or removes one), with two
-exceptions: `--costs` appends one sample per measured
-daemon to `STATE/moxi/costs.jsonl`, the history its idle CPU rate is taken against, and
-`--fix` ends each Moxi memory scope whose waiter is gone.
+The checks only read (the placements too: the doctor never places or removes one), with
+three exceptions: `--costs` appends one sample per measured
+daemon to `STATE/moxi/costs.jsonl`, the history its idle CPU rate is taken against,
+`--fix` ends each Moxi memory scope whose waiter is gone, and the settings check
+records each present module's declared keys in `STATE/moxi/keys.json`
+(`moxi._keys`), so an older copy elsewhere can leave out a key it does not know.
 """
 
 from __future__ import annotations
@@ -121,6 +127,7 @@ def run(modules: Iterable[str] | None = None, *, costs: bool = False,
     failed: list[Row] = []
     checks = [_check_modules, _check_settings, _check_extensions, _check_units,
               _check_stores, _check_home, _check_strays, _check_dependents, _check_setup,
+              _check_source,
               _check_records, _check_placements, _check_terminal, _check_units_path,
               _check_time, _check_memory_cap, _check_entries, _check_doctors]
     if costs:
@@ -203,7 +210,7 @@ def _install_line(module: str) -> str:
 # -- 2. settings -------------------------------------------------------------------------------
 
 def _check_settings(ctx: _Context) -> list[Row]:
-    from .. import config, names
+    from .. import _keys, config, names
 
     targets = []
     if ctx.wanted(names.HARNESS):
@@ -220,6 +227,7 @@ def _check_settings(ctx: _Context) -> list[Row]:
             continue
         if schema is None:
             continue
+        _keys.record_keys(module, schema)
         try:
             config._check_config(module, schema, check)
             settings = config.load(module, schema)
@@ -227,9 +235,19 @@ def _check_settings(ctx: _Context) -> list[Row]:
             rows.append(Row(module, "settings", "fail", _problem(exc), exc.fix))
             continue
         path = settings.file
-        rows.append(Row(module, "settings", "ok",
-                        f"{path} reads clean" if path is not None and Path(path).exists()
-                        else "no config file: every key at its default"))
+        declared = [name for name, words in settings.left_out.items()
+                    if words.startswith("declared by ")]
+        if declared:
+            rows.append(Row(module, "settings", "warn",
+                            f"{path}: {', '.join(declared)} "
+                            f"{'is' if len(declared) == 1 else 'are'} left out: "
+                            f"{settings.left_out[declared[0]]}",
+                            "compare the copies: moxi doctor moxi's dependent rows"))
+        else:
+            rows.append(Row(module, "settings", "ok",
+                            f"{path} reads clean" if path is not None
+                            and Path(path).exists()
+                            else "no config file: every key at its default"))
         for key in schema.live():
             needs = key.needs
             if (needs and not ctx.is_present(needs)
@@ -817,7 +835,7 @@ def _tree_size(path: Path) -> int:
     return size
 
 
-# -- 6. home, 7. strays, 8. dependents, 9. setup versions, 10. records ---------------------------
+# -- 6. home, 7. strays, 8. dependents, 9. setup, 10. install source, 11. records ---------------
 
 def _check_home(ctx: _Context) -> list[Row]:
     from .. import home, paths
@@ -883,6 +901,68 @@ def _check_setup(ctx: _Context) -> list[Row]:
     return rows
 
 
+def _check_source(ctx: _Context) -> list[Row]:
+    from .. import names
+
+    if not ctx.wanted(names.HARNESS):
+        return []
+    row = source_row()
+    return [] if row is None else [row]
+
+
+def source_row(now: float | None = None) -> Row | None:
+    """The doctor's install source row, or None when this environment has no source
+    record (`moxi.source`). It fails on a record that can't be read and on an update that
+    stopped partway (`failed`, or `updating` for `UPDATE_STALE_S` or more), and warns while
+    one runs; otherwise it is the worst source's: a warning for one git can't read, one
+    behind its branch (by the commits there that touch its paths, with the record's
+    `update` line as the fix) or one built from uncommitted changes, else `ok`, level."""
+    from .. import names, source, times
+
+    now = time.time() if now is None else now
+    try:
+        record = source.read()
+    except source.SourceError as exc:
+        return Row(names.HARNESS, "install source", "fail", str(exc))
+    if record is None:
+        return None
+    fix = record["update"]
+    if record["state"] != source.DONE:
+        since = record["since"]
+        started = _parse_stamp(since)
+        if record["state"] == source.FAILED or started is None \
+                or now - started >= source.UPDATE_STALE_S:
+            return Row(names.HARNESS, "install source", "fail",
+                       f"an update started at {times.moment(since)} and didn't finish; "
+                       "it may hold mixed code", fix)
+        return Row(names.HARNESS, "install source", "warn",
+                   f"an update has run since {times.moment(since)}")
+    worst = None
+    for held in record["sources"]:
+        try:
+            far = source.behind_of(held)
+        except source.GitError as exc:
+            found = (3, f"can't read {held['repo']}: {exc}", None)
+        else:
+            if far.count:
+                age = times.duration(now - far.oldest_at)
+                commits = "commit that changes" if far.count == 1 else "commits that change"
+                found = (2, f"behind {held['branch']} by {far.count} {commits} its "
+                            f"packages, the oldest {age} old", fix)
+            elif held["dirty"]:
+                found = (1, f"built from uncommitted changes in {held['root']}", None)
+            else:
+                continue
+        if worst is None or found[0] > worst[0]:
+            worst = found
+    if worst is not None:
+        return Row(names.HARNESS, "install source", "warn", worst[1], worst[2])
+    level = "; ".join(f"level with {held['branch']} at {held['commit'][:9]}"
+                      for held in record["sources"]) or "no sources"
+    return Row(names.HARNESS, "install source", "ok",
+               f"{level} (updated {times.moment(record['at'])})")
+
+
 def _command_word(text: str) -> str:
     """`text` as one word of a command line a person pastes on this system: on Windows
     as `subprocess.list2cmdline` quotes it (double quotes, which cmd.exe and PowerShell
@@ -932,7 +1012,7 @@ def _check_records(ctx: _Context) -> list[Row]:
     return rows
 
 
-# -- 11. placements -------------------------------------------------------------------------------
+# -- 12. placements -------------------------------------------------------------------------------
 
 def _check_placements(ctx: _Context) -> list[Row]:
     from .. import names
@@ -1095,7 +1175,7 @@ def _placement_row(placed, entry: Mapping, found, *, present: bool) -> Row:
                fix)
 
 
-# -- 16. moxi.doctor entries, 17. DOCTOR ----------------------------------------------------------
+# -- 17. moxi.doctor entries, 18. DOCTOR ----------------------------------------------------------
 
 def _check_entries(ctx: _Context) -> list[Row]:
     from .. import modules
@@ -1191,7 +1271,7 @@ def _describe(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {lines[0]}" if lines else type(exc).__name__
 
 
-# -- 18. costs ---------------------------------------------------------------------------------
+# -- 19. costs ---------------------------------------------------------------------------------
 
 _floor: list[float] = []
 
@@ -1459,7 +1539,7 @@ def _parse_stamp(text) -> float | None:
         return None
 
 
-# -- 12-14. the terminal record, units PATH and time -------------------------------------------
+# -- 13-15. the terminal record, units PATH and time -------------------------------------------
 
 def _check_time(ctx: _Context) -> list[Row]:
     from .. import names
