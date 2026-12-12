@@ -3,7 +3,8 @@
 Other Moxi modules' tests use them too, so they ship in the wheel. They use the standard
 library and the core's file writer, and import no test framework. Every builder takes the root it writes under
 as an argument and reads no environment variable, so a test decides where its files go.
-No line a builder writes is cut from a real record.
+No line a builder writes is cut from a real record; `research_pair` writes two real
+files' figures in lines of its own.
 
 * `ClaudeTranscript`: a Claude Code session's transcript, its subagent files with their
   sidecars, and workflow agent files.
@@ -12,6 +13,9 @@ No line a builder writes is cut from a real record.
   `spawn_meta` for a spawned thread's line 1.
 * `OpenCodeDb`: an OpenCode database with the columns OpenCode writes, written in one
   transaction.
+* `PiSession`: a Pi session file, with `fork` for a fork's file and `research_pair`, a
+  parent and its fork rebuilt with the figures of two real Pi files (their ids, times and
+  usage; the prompt shortened and the folder a made-up one).
 * `CoworkAudit`: a Cowork `audit.jsonl` stream-json log written under a `local_*` session
   folder.
 * `today_at`: a time for a record a test means to be today that stays on today's local
@@ -27,10 +31,12 @@ from .cowork import CoworkAudit
 from .grok import GrokSession, grok_usage
 from .archives import NEVER_ANSWERS, archive_tests, forget_archive_answers
 from .opencode import OpenCodeDb
+from .pi import PiSession, fork, pi_usage, research_pair
 from .today import today_at
 
 __all__ = ["ClaudeTranscript", "ClaudeRequest", "usage"]
 __all__ += ["CodexRollout", "token_usage", "rate_limits", "write_imports", "spawn_meta"]
 __all__ += ["GrokSession", "grok_usage"]
 __all__ += ["CoworkAudit", "OpenCodeDb", "today_at"]
+__all__ += ["PiSession", "fork", "pi_usage", "research_pair"]
 __all__ += ["archive_tests", "forget_archive_answers", "NEVER_ANSWERS"]

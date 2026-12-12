@@ -69,6 +69,9 @@ out of the harness. This package is turns' whole public API, the announcement's
                               # group moxi.turns.additions (a Contribution each;
                               # its mcp_servers McpServer(url, token_env) values);
                               # refuse(fragment) -> str | None skips one module's alone
+    names = turns.mcp_server_names(harness, *, cwd, env)
+                              # {server name: module}: each MCP server a launch of harness
+                              # registers through the additions; asks as the doctor does
     p = turns.start_plan(harness, env=None)   # StartPlan(harness, total, limit, ceiling,
                               # entries, skipped): the start list as a session would get
                               # it, each StartEntry(name, kind, share, size) with its
@@ -132,6 +135,10 @@ out of the harness. This package is turns' whole public API, the announcement's
     col.allowed_tools(entries)   # the tool names the list admits a call of there
     col.stamp(entries, start_dir)   # the TOOLS_ENV value; col.read_only is read-only's
                               # list
+    turns.refuse_entry_problem(entry)   # None for command:<words> or tool:<name>, else
+                              # why it is outside the parent-refusal form
+    turns.refuse_stamp(children)  # the REFUSE_ENV value; children is an iterable of
+                              # (child preset name, refusal entries) pairs
     turns.run_limit_stamp(seconds, calls, handoff_to=None)  # the RUN_LIMIT_ENV value;
                               # zero means no limit of that kind; handoff_to, the launch's
                               # hand-off file, which the run limit's warning names
@@ -173,8 +180,8 @@ _WHERE = {
                      "Session",
                      "Delivery", "Watch", "StopHandler", "TurnsError", "VersionError"),
                     "client"),
-    **dict.fromkeys(("launch_additions", "LaunchAdditions", "Contribution",
-                     "AdditionsRequest", "McpServer"), "additions"),
+    **dict.fromkeys(("launch_additions", "mcp_server_names", "LaunchAdditions",
+                     "Contribution", "AdditionsRequest", "McpServer"), "additions"),
     "codex_host_available": "codex_host",
     "codex_command_lookup": "codex_shell",
     "claude_host_refusal": "claude_host",
@@ -197,7 +204,8 @@ _WHERE = {
                      "shell_scripts", "command_word_index", "ShellText", "ShellCommand",
                      "ShellWord", "ShellRedirect", "ShellScript", "ShellMark"),
                     "guards.shell"),
-    **dict.fromkeys(("tool_map", "Column", "TOOLS_ENV"), "tool_list"),
+    **dict.fromkeys(("tool_map", "Column", "TOOLS_ENV", "REFUSE_ENV",
+                     "refuse_entry_problem", "refuse_stamp"), "tool_list"),
     **dict.fromkeys(("RUN_LIMIT_ENV", "run_limit_stamp", "run_limit_reached",
                      "run_limit_covers"), "run_limit"),
     **dict.fromkeys(("REPORT_ENV", "Duty"), "report"),
@@ -215,8 +223,8 @@ __all__ = [
     "opencode_host_available",
     "opencode_command_lookup",
     "codex_rate_limits", "CodexLimits", "start_plan", "StartPlan", "StartEntry",
-    "launch_additions", "LaunchAdditions", "Contribution", "AdditionsRequest",
-    "McpServer", "Session", "Delivery", "Watch", "StopHandler", "TurnsError", "VersionError",
+    "launch_additions", "mcp_server_names", "LaunchAdditions", "Contribution",
+    "AdditionsRequest", "McpServer", "Session", "Delivery", "Watch", "StopHandler", "TurnsError", "VersionError",
     "Facts", "Agents", "Agent", "OpenTurn", "Started", "Refused", "Lost", "Ended", "Ran",
     "Shells", "LeftShell", "Failed", "Ready", "TurnStarted", "TurnSteered", "TurnEnded",
     "DeliveryRef", "Gone", "StopFacts", "SessionEvent", "Fired", "HOLDS",
@@ -227,7 +235,8 @@ __all__ = [
     "Deny", "TouchedFile", "touched_files", "DIALECTS", "MARK_KINDS", "SCRIPT_SOURCES",
     "read_shell", "shell_scripts", "command_word_index", "ShellText", "ShellCommand",
     "ShellWord", "ShellRedirect", "ShellScript", "ShellMark", "tool_map", "Column",
-    "TOOLS_ENV", "RUN_LIMIT_ENV", "run_limit_stamp", "run_limit_reached",
+    "TOOLS_ENV", "REFUSE_ENV", "refuse_entry_problem", "refuse_stamp",
+    "RUN_LIMIT_ENV", "run_limit_stamp", "run_limit_reached",
     "run_limit_covers", "report_flight_s",
     "CODEX_HOOK_LIMIT_S",
 ]

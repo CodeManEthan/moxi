@@ -55,6 +55,7 @@ class Scripted(detect.Draw):
         self.queue = list(letters)
         self.numbers = {k: list(v) for k, v in (numbers or {}).items()}
         self.letter_calls = 0
+        self.number_calls = []
 
     def letters(self, n):
         self.letter_calls += 1
@@ -67,8 +68,12 @@ class Scripted(detect.Draw):
     def number(self, low, high):
         queued = self.numbers.get((low, high))
         if queued:
-            return queued.pop(0)
-        return super().number(low, high)
+            value = queued.pop(0)
+            self.number_calls.append((low, high, value))
+            return value
+        value = super().number(low, high)
+        self.number_calls.append((low, high, value))
+        return value
 
 
 @pytest.fixture
@@ -148,25 +153,63 @@ def test_a_line_that_shows_only_the_dir_finds_dir_alone(line, throwaway):
     assert offers.preset(found, SEGMENTS, DEFAULT)[0] == ["dir", "usage", "cache"]
 
 
+#: Prints every drawn number inside a longer token, slash-separated, so no part is a
+#: piece's whole marker: each two-digit number sits in a word, before digits, between
+#: underscores, after a digit and a dot, and before a dot; each lines number after a
+#: digit, before a zero, after a letter and before a dot; the cost after a digit and
+#: before a digit.
+TOKEN_DIGITS = """
+    import json, sys
+    d = json.load(sys.stdin)
+    r = d["rate_limits"]
+    c = d["cost"]
+    numbers = [d["context_window"]["used_percentage"],
+               r["five_hour"]["used_percentage"], r["seven_day"]["used_percentage"]]
+    parts = []
+    for n in numbers:
+        parts += [f"a{n}f", f"141{n}", f"_{n}_", f"1.{n}", f"{n}.5"]
+    for n in (c["total_lines_added"], c["total_lines_removed"]):
+        parts += [f"9{n}", f"{n}0", f"x{n}", f"{n}.0"]
+    parts += [f"1{c['total_cost_usd']}", f"{c['total_cost_usd']}5"]
+    print("/x/" + "/".join(parts))
+"""
+
+
 def test_digits_inside_a_longer_token_find_no_number(line, throwaway):
-    found = run(line("""
-        import json, sys
-        d = json.load(sys.stdin)
-        r = d["rate_limits"]
-        c = d["cost"]
-        numbers = [d["context_window"]["used_percentage"],
-                   r["five_hour"]["used_percentage"], r["seven_day"]["used_percentage"]]
-        parts = []
-        for n in numbers:
-            parts += [f"a{n}f", f"41{n}", f"_{n}_", f"8.{n}", f"{n}.5"]
-        for n in (c["total_lines_added"], c["total_lines_removed"]):
-            parts += [f"9{n}", f"{n}0", f"x{n}", f"{n}.0"]
-        parts += [f"1{c['total_cost_usd']}", f"{c['total_cost_usd']}5"]
-        print("/x/" + "/".join(parts))
-    """), throwaway)
+    found = run(line(TOKEN_DIGITS), throwaway)
     assert found.problem is None
     assert found.pieces() == []
     assert offers.preset(found, SEGMENTS, DEFAULT)[0] is None
+
+
+def test_digits_inside_a_longer_token_find_no_number_when_the_draws_collide(
+        line, throwaway):
+    # The held clock's own numbers are read from `clock_numbers`, so the forced values
+    # sit outside them in every zone: a two-digit value the clock never shows, whose
+    # cost text is no H.MM time and whose 41-prefixed form is no clock four-digit.
+    held = _held(2030, 3, 4, 9, 15, 0)
+    two, four, hm = detect.clock_numbers(held, held + 60)
+    forced = [value for value in range(11, 50)
+              if value not in two and value % 10
+              and f"8.{value:02d}" not in hm and 4100 + value not in four]
+    cost_two, lines_two, other_two = forced[0], forced[1], forced[2]
+    added = 4100 + lines_two
+    removed = next(value for value in range(1000, 10000)
+                   if value not in four and value != added)
+    draw = Scripted(numbers={(11, 49): [cost_two, lines_two, other_two],
+                             (1000, 9999): [added, removed],
+                             (2, 9): [8], (1, 99): [cost_two]})
+    found = run(line(TOKEN_DIGITS), throwaway, now=lambda: held, draw=draw)
+    assert found.problem is None
+    assert found.pieces() == []
+    # The forced draws were taken, not skipped as clock numbers: every queued value
+    # was drawn once, in plan order, so the cost is 8.<cost_two> and lines added is
+    # 41<lines_two>, and both collided parts stood in the line.
+    assert draw.number_calls == [(11, 49, cost_two), (11, 49, lines_two),
+                                 (11, 49, other_two), (1000, 9999, added),
+                                 (1000, 9999, removed), (2, 9, 8),
+                                 (1, 99, cost_two)]
+    assert all(not queued for queued in draw.numbers.values())
 
 
 def _held(year, month, day, hour, minute, second) -> float:

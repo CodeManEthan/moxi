@@ -15,6 +15,8 @@ UNKNOWN = sessions.UNKNOWN
 Request = sessions.Request
 ClaudeTranscript = sessions.testing.ClaudeTranscript
 usage = sessions.testing.usage
+PARENT_COST = sessions.testing.pi.PARENT_COST
+FORK_OWN_COST = sessions.testing.pi.FORK_OWN_COST
 
 
 @pytest.fixture
@@ -348,6 +350,69 @@ def test_a_claude_transcript_read_by_sessions_gives_rows_keyed_and_ordered(tmp_p
             rows[0].output) == (900, 50, 20, 40)
     assert rows[0].sidechain == 0 and rows[0].synthetic == 0
     assert [row.carried for row in rows] == [0, 1]
+
+
+def pi_rows(source, **read):
+    """The request rows of a Pi source, read whole or in batches of `max_bytes`."""
+    if "max_bytes" not in read:
+        found = list(sessions.records(source, kinds={"request"}))
+    else:
+        found, cursor = [], None
+        while True:
+            batch = sessions.records_since(source, cursor, kinds=("request",), **read)
+            found += batch.records
+            cursor = batch.cursor
+            if batch.complete:
+                break
+    return found, [store.request_row(r, lane="pi", path=source.path) for r in found]
+
+
+def test_a_pi_forks_copied_requests_are_carried_and_its_own_are_not(tmp_path):
+    parent, child = sessions.testing.research_pair(tmp_path)
+    _, parent_rows = pi_rows(sessions.Source("pi", str(parent.path), "parent1"))
+    found, rows = pi_rows(sessions.Source("pi", str(child.path), "fork1"))
+    assert [row.carried for row in parent_rows] == [0, 0]
+    assert [row.carried for row in rows] == [1, 1, 0]
+    assert [row.key for row in rows[:2]] == [row.key for row in parent_rows]
+    own = sum(row.harness_cost for row in rows if not row.carried)
+    assert own == pytest.approx(FORK_OWN_COST)
+    assert sum(row.harness_cost for row in rows if row.carried) == pytest.approx(PARENT_COST)
+    assert [(row.model, row.provider) for row in rows] == [("claude-haiku-5-5",
+                                                           "anthropic")] * 3
+    assert all(sessions.pi.is_carried(r) == bool(row.carried) for r, row in zip(found, rows))
+
+
+def test_a_pi_fork_read_in_small_batches_marks_every_copied_request(tmp_path):
+    _, child = sessions.testing.research_pair(tmp_path)
+    _, rows = pi_rows(sessions.Source("pi", str(child.path), "fork1"), max_bytes=1)
+    assert [row.carried for row in rows] == [1, 1, 0]
+
+
+def test_pi_cache_warming_is_carried_in_a_forks_copy_and_its_own_after(tmp_path):
+    parent = sessions.testing.PiSession(tmp_path, session_id="warm-parent")
+    parent.user("Read it.")
+    parent.assistant("Read.", response_id="msg_parent")
+    parent.usage_entry(sessions.testing.pi_usage(fresh=0, output=1, cache_read=900))
+    parent.write()
+    child = sessions.testing.fork(parent, session_id="warm-fork", at=parent.tick(60))
+    child.usage_entry(sessions.testing.pi_usage(fresh=0, output=1, cache_read=900))
+    child.user("Again.")
+    child.assistant("Again.", response_id="msg_fork")
+    child.write()
+    _, rows = pi_rows(sessions.Source("pi", str(child.path), "warm-fork"))
+    assert [row.carried for row in rows] == [1, 1, 0, 0]
+
+
+def test_only_claudes_and_pis_own_carried_facts_mark_a_row_carried():
+    pi_marked = {"carried": {"parentSession": "/p/parent.jsonl"}}
+    claude_marked = {"forkedFrom": {"sessionId": "parent", "messageUuid": "message"}}
+    cases = [("pi", pi_marked, 1), ("pi", claude_marked, 0), ("claude", pi_marked, 0),
+             ("claude", claude_marked, 1), ("codex", pi_marked, 0),
+             ("opencode", pi_marked, 0), ("pi", {"carried": "yes"}, 0)]
+    for harness, extra, carried in cases:
+        request = Request(harness=harness, request_id="r", extra=extra)
+        assert store.request_row(request, lane=harness, path="/r").carried == carried, (
+            harness, extra)
 
 
 def test_a_request_that_comes_again_replaces_its_copy(conn):

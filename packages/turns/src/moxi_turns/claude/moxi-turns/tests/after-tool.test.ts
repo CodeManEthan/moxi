@@ -4,7 +4,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import { world } from './world'
 import type { World } from './world'
-import { afterRows, originOf, parseFloors, usageOf } from '../hooks/register'
+import { afterRows, originOf, parseFloors, toolNames, usageOf, withToolIo } from '../hooks/register'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type E = any
@@ -157,6 +157,65 @@ describe('the after-tool ask', () => {
     const out = await Promise.all(calls)
     expect(out.map(r => r.context)).toEqual([['for u0'], ['for u1'], ['for u2'], ['for u3']])
     expect(afterAsks(w).map(b => (b.call as Json).agentId).sort()).toEqual(['a1', 'a2', 'a3', 'a4'])
+  })
+})
+
+describe('a named tool\'s input and result', () => {
+  /** A RemoteTrigger result over 100 KB, shaped as the tool returns it. */
+  const big = { status: 200, json: { runs: Array.from({ length: 2000 }, (_, i) => ({ id: `run-${i}`, state: 'queued', note: 'x'.repeat(40) })) }, summary: 'listed 2000 runs' }
+
+  test('a hello naming RemoteTrigger sends its call\'s input and its result whole', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w, { after_tool_io: ['RemoteTrigger'] })
+    w.results.RemoteTrigger = big
+    expect(JSON.stringify(big).length).toBeGreaterThan(100_000)
+    await $.tool.call({ tool: 'RemoteTrigger', tool_use_id: 'u1', action: 'list' })
+    expect(afterAsks(w)).toEqual([{ call: { tool: 'RemoteTrigger', tool_use_id: 'u1', agentId: null, is_error: false, tool_input: { action: 'list' }, tool_response: big }, rows: ['usage.rows:after'] }])
+  })
+
+  test('a call of a tool the hello does not name carries nothing new', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w, { after_tool_io: ['RemoteTrigger'] })
+    w.results.ls = { stdout: 'a' }
+    await $.tool.call({ tool: 'Bash', tool_use_id: 'u1', command: 'ls' })
+    expect(afterAsks(w)).toEqual([{ call: { tool: 'Bash', tool_use_id: 'u1', agentId: null, is_error: false }, rows: ['usage.rows:after'] }])
+  })
+
+  test('a hello naming no tool, or naming them wrongly, adds nothing to any call', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    w.results.RemoteTrigger = big
+    await $.tool.call({ tool: 'RemoteTrigger', tool_use_id: 'u1', action: 'list' })
+    await w.hello({ after_tool_wait_ms: 300, floors: { 'usage.rows:after': 0 }, after_tool_io: 'RemoteTrigger' })
+    await $.tool.call({ tool: 'RemoteTrigger', tool_use_id: 'u2', action: 'list' })
+    expect(afterAsks(w).map(b => Object.keys(b.call as Json).sort())).toEqual([
+      ['agentId', 'is_error', 'tool', 'tool_use_id'],
+      ['agentId', 'is_error', 'tool', 'tool_use_id'],
+    ])
+  })
+
+  test('a result past 4 MiB is left out, and the call is still asked about with the flag', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w, { after_tool_io: ['RemoteTrigger'] })
+    w.results.RemoteTrigger = { status: 200, json: { blob: 'y'.repeat(4 * 1024 * 1024) }, summary: 'large' }
+    w.answers['/ask/after-tool'] = { context: 'seen' }
+    const r = await $.tool.call({ tool: 'RemoteTrigger', tool_use_id: 'u1', action: 'get' })
+    expect(afterAsks(w)).toEqual([{ call: { tool: 'RemoteTrigger', tool_use_id: 'u1', agentId: null, is_error: false, tool_io_dropped: true }, rows: ['usage.rows:after'] }])
+    expect(r.context).toEqual(['seen'])
+  })
+
+  test('withToolIo measures the body in UTF-8 bytes; toolNames keeps the strings of a list', () => {
+    const call = { tool: 'T' }
+    const fits = withToolIo(call, ['r'], {}, 'é', 1000)
+    expect(fits).toEqual({ call: { tool: 'T', tool_input: {}, tool_response: 'é' }, rows: ['r'] })
+    const size = new TextEncoder().encode(JSON.stringify(fits)).length
+    expect(withToolIo(call, ['r'], {}, 'é', size)).toEqual(fits)
+    expect(withToolIo(call, ['r'], {}, 'é', size - 1)).toEqual({ call: { tool: 'T', tool_io_dropped: true }, rows: ['r'] })
+    const loop: Json = {}
+    loop.self = loop
+    expect(withToolIo(call, ['r'], {}, loop, 1000)).toEqual({ call: { tool: 'T', tool_io_dropped: true }, rows: ['r'] })
+    expect([...toolNames(['A', 3, 'B'])]).toEqual(['A', 'B'])
+    expect([...toolNames('A')]).toEqual([])
   })
 })
 

@@ -22,6 +22,8 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
                                  reason="usage's page is checked in a browser on Linux; the "
                                         "Windows and macOS runs are owed")]
 
+ZONE = pytest.importorskip("moxi_ui.testing.times", reason="ui is not installed").ZONE
+
 USAGE, COMMS, HEALTH = "usage.row", "comms.mail", "ui.health"
 SENTENCE = "Nothing needs you."
 TIME = r"\d{1,2}:\d\d(?: [AP]M)?"
@@ -36,9 +38,11 @@ import sys, time
 from pathlib import Path
 from moxi_sessions import api as sessions
 T = sessions.testing
+zone = sys.argv[2] if len(sys.argv) > 2 else None
 t = T.ClaudeTranscript(Path(sessions.root("claude")), session_id=sys.argv[1],
                        project="-work-proj-a", cwd="/work/proj-a",
-                       start=T.today_at(60, oldest_s=60, now=time.time()))
+                       start=T.today_at(60, oldest_s=60, now=time.time(),
+                                        **({"zone": zone} if zone is not None else {})))
 for m in range(3):
     t.user("Fix the failing test.")
     t.assistant("Done.", usage=T.usage(input_tokens=200, output=1000),
@@ -95,11 +99,14 @@ def run(shell, *argv: str) -> None:
         raise AssertionError(f"{argv} failed ({done.returncode}):\n{done.stdout}{done.stderr}")
 
 
-def seed(shell, plan: str, *, cost: bool) -> None:
+def seed(shell, plan: str, *, cost: bool, zone: str | None = None) -> None:
     """Store `plan`'s readings under the shell's home and, with `cost`, today's session and
     its index."""
     if cost:
-        run(shell, sys.executable, "-c", SEED, SESSION)
+        seed_args = [sys.executable, "-c", SEED, SESSION]
+        if zone is not None:
+            seed_args.append(zone)
+        run(shell, *seed_args)
         run(shell, sys.executable, "-m", "moxi", "usage", "index")
     run(shell, sys.executable, "-c", plan)
 
@@ -109,7 +116,7 @@ def filling(ui_shells):
     """A shell whose 5-hour window fills before it resets, with today's cost. The
     launcher is left out, so Home's spot holds the sentence and shows when it goes."""
     shell = ui_shells(leave_out=["launcher"])
-    seed(shell, FILLING, cost=True)
+    seed(shell, FILLING, cost=True, zone=ZONE)
     return shell
 
 

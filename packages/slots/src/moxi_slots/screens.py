@@ -3,20 +3,23 @@
 slots types only on screens no session has control of: Claude Code's startup warnings
 (folder trust, development channels, the bypass-permissions warning) and its exit
 dialog. Each is a `Screen` here, and `answer_screen` presses a key only after a full
-match against one of them (see `answer`). Three more screens are declared to be read and
+match against one of them (see `answer`). Five more screens are declared to be read and
 never answered (`answerable` False): Claude Code's first-run theme picker and welcome
-screen, and its Claude-in-Chrome dialog. A caller can name them, so it knows what holds a
-session, and `answer_screen` refuses them.
+screen, its Claude-in-Chrome dialog, Antigravity CLI's folder-trust screen and its
+file-access card. A caller
+can name them, so it knows what holds a session, and `answer_screen` refuses them.
 
 The matcher reads plain text: `capture-pane -p`, or an `-e` capture with its escape
 sequences removed (`plain`), since a capture with colour can put a colour change between
 the words of one phrase. Claude Code draws a no-break space after its marker; it reads
 as a space.
 
-The region of a screen is the rows below the last full-width rule: a row of `─` at
-least as wide as the pane at the read. A pane with no such row has no region for it, so
-it matches nothing. A screen Claude Code draws with no rule (`ruled` False: the
-first-run theme picker and welcome screen) has the whole pane as its region.
+The region of a screen is the rows below the last full-width rule: a row of `─`, or a
+row of `▔`, at least as wide as the pane at the read. Claude Code 2.1.340 draws its exit
+dialog below a row of `▔` and no `─` row at all. A pane with no such row has no region for it, so
+it matches nothing. A screen drawn with no rule (`ruled` False: the first-run theme
+picker and welcome screen, and Antigravity CLI's folder-trust screen) has the whole pane
+as its region.
 
 The rule: a screen fully matches when every phrase is in its region in order, its
 option row is there, exactly one row in the region is marked, its item rows are only of
@@ -41,6 +44,9 @@ from dataclasses import dataclass
 MARKER = "❯"
 #: The rule a dialog sits below.
 RULE = "─"
+#: The other rule a dialog may sit below: Claude Code 2.1.340 draws its exit dialog under
+#: a row of `▔`.
+TOP_RULE = "▔"
 #: What `then` may be: the pane must die, or the screen must leave.
 ENDED = "ended"
 GONE = "gone"
@@ -102,12 +108,13 @@ class Screen:
 
 
 #: Claude Code's exit dialog with background work running. Its one key is Enter, on
-#: "Exit and stop tasks", and only shells and monitors may be listed.
+#: "Exit and stop tasks", and only shells, monitors and scheduled tasks may be listed.
 CLAUDE_EXIT_DIALOG = Screen(
     name="CLAUDE_EXIT_DIALOG",
     phrases=("Background work is running", "will stop when you exit"),
     option="Exit and stop tasks", move=False, then=ENDED,
-    items=Items(after="will stop when you exit", kinds=("shell", "monitor")))
+    items=Items(after="will stop when you exit",
+                kinds=("shell", "monitor", "scheduled task")))
 
 #: The folder trust warning. It draws the marker on "No, exit" above the option, so
 #: answering it takes one Down, then Enter.
@@ -156,9 +163,28 @@ CLAUDE_CHROME_DIALOG = Screen(
     phrases=("Claude in Chrome extension detected", "Enter to confirm"),
     option="No, keep browser tools off", move=True, then=GONE, answerable=False)
 
+#: Antigravity CLI's folder-trust screen. It draws no full-width rule, and slots reads it
+#: only in panes 80 columns and wider, the captured widths. slots never answers it: the
+#: choice is the person's.
+AGY_TRUST_DIR = Screen(
+    name="AGY_TRUST_DIR",
+    phrases=("Accessing workspace:", "Do you trust the contents of this project?",
+             "Antigravity CLI requires permission to read, edit, and execute files here."),
+    option="Yes, I trust this folder", move=True, then=GONE, marker=">", ruled=False,
+    answerable=False)
+
+#: Antigravity CLI's file-access card, drawn mid-run below a full-width rule when its
+#: file tool reads a guarded file. slots never answers it: the choice is the person's.
+AGY_FILE_ACCESS = Screen(
+    name="AGY_FILE_ACCESS",
+    phrases=("Allow access to this file?", "No, deny access"),
+    option="Yes, allow access", move=True, then=GONE, marker=">", ruled=True,
+    answerable=False)
+
 #: Every screen slots ships.
-SCREENS = (CLAUDE_EXIT_DIALOG, CLAUDE_TRUST_DIR, CLAUDE_DEV_CHANNELS, CLAUDE_BYPASS_WARNING,
-           CLAUDE_THEME_PICKER, CLAUDE_WELCOME, CLAUDE_CHROME_DIALOG)
+SCREENS = (CLAUDE_EXIT_DIALOG, CLAUDE_TRUST_DIR, CLAUDE_DEV_CHANNELS,
+           CLAUDE_BYPASS_WARNING, CLAUDE_THEME_PICKER, CLAUDE_WELCOME,
+           CLAUDE_CHROME_DIALOG, AGY_FILE_ACCESS, AGY_TRUST_DIR)
 
 
 def plain(text: str) -> str:
@@ -175,9 +201,10 @@ def rows(text: str) -> list[str]:
 
 
 def is_rule(row: str, width: int) -> bool:
-    """Whether `row` is a full-width rule: only `─`, at least `width` of them."""
+    """Whether `row` is a full-width rule: only `─`, or only `▔`, at least `width` of
+    them."""
     row = row.rstrip()
-    return len(row) >= max(width, 1) and set(row) == {RULE}
+    return len(row) >= max(width, 1) and set(row) in ({RULE}, {TOP_RULE})
 
 
 def region(text: str, width: int, *, ruled: bool = True) -> tuple[str, ...] | None:
@@ -297,7 +324,7 @@ def find(screens: Sequence[Screen], text: str, width: int, *,
     return None
 
 
-__all__ = ["MARKER", "RULE", "ENDED", "GONE", "Items", "Screen", "CLAUDE_EXIT_DIALOG",
+__all__ = ["AGY_FILE_ACCESS", "AGY_TRUST_DIR", "MARKER", "RULE", "TOP_RULE", "ENDED", "GONE", "Items", "Screen", "CLAUDE_EXIT_DIALOG",
            "CLAUDE_TRUST_DIR", "CLAUDE_DEV_CHANNELS", "CLAUDE_BYPASS_WARNING",
            "CLAUDE_THEME_PICKER", "CLAUDE_WELCOME", "CLAUDE_CHROME_DIALOG", "SCREENS",
            "plain", "rows",

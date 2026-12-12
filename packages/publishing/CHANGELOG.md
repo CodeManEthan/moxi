@@ -107,6 +107,8 @@ The first version.
   missing or empty `full-jobs` refuses, naming it; a job still running refuses with "wait
   for it"; each such job's conclusion goes in the gate's notes. `moxi publishing tag`,
   the push piece and `ci gate` all read it.
+- The main-push and release-tag gates read GitHub's workflow runs and jobs in pages of
+  at most 50, and refuse when any page cannot be read.
 - `moxi publishing ci siblings` runs the suite with `MOXI_TEST_TIMED=hold`, over any value
   the job had, so a release's test run holds every timed test as the land check does;
   they run only in `moxi-dev timed`.

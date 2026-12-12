@@ -706,6 +706,27 @@ def test_a_stage_a_frozen_version_declares_keeps_its_pages():
     assert [one.render_pages for one in found.stages] == [("rounds",), ()]
 
 
+def test_a_declared_stage_keeps_the_systems_its_fix_targets():
+    named = event(2, "stage.declared", id="B1", repo="proj-a", branch="branch-b1",
+                  after=[], slices=[], systems=["macos", "windows"])
+    unnamed = event(3, "stage.declared", id="B2", repo="proj-b", branch="branch-b2",
+                    after=[], slices=[])
+
+    found = state.fold([opened(), named, unnamed])
+
+    assert [one.systems for one in found.stages] == [("macos", "windows"), ()]
+
+
+def test_a_stage_a_frozen_version_declares_keeps_its_systems():
+    declared = copy.deepcopy(DECLARED)
+    declared["stage"][0]["systems"] = ["windows"]
+
+    found = state.fold([opened(), frozen(2, 1, declared=declared,
+                                         added={"stages": ["B1", "B2"]})])
+
+    assert [one.systems for one in found.stages] == [("windows",), ()]
+
+
 def test_a_stage_declared_with_no_id_declares_none():
     assert state.fold([opened(), event(2, "stage.declared", repo="proj-a")]).stages == []
 

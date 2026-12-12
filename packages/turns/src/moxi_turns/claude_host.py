@@ -65,7 +65,10 @@ it reads refused `busy-turn`; too late, it runs as written.
 
 Events. The host's settings name SessionStart, UserPromptSubmit and Stop hooks, and
 PostToolUse for every tool only when an installed listener row names `after-tool`. Each
-is the ping on the `moxi.ipc` hook path (`codex_hooks.IpcHookServer`). The first run's
+is the ping on the `moxi.ipc` hook path (`codex_hooks.IpcHookServer`). The PostToolUse
+command names the tools some after-tool row names (`--io-tool`), and for a call of one
+the ping forwards Claude Code's `tool_input` and `tool_response`, which reach only the
+rows naming it (`Endpoint.after_tool`). The first run's
 SessionStart raises `load` and `ready` with its source, a later run's `resume` is
 answered empty, and a compaction's raises `ready("compact")`. The host raises `turn` at
 each turn's end, `usage` once per run (the stream's rate-limit windows as `rateLimits`,
@@ -627,7 +630,8 @@ class ClaudeHostHarness(Harness):
         table: dict[str, list] = {}
         for event, wait_s in events:
             command = codex_hooks.hook_command(
-                ping, codex_hooks.HookEvent(event, event, 0), hooks, wait_s)
+                ping, codex_hooks.HookEvent(event, event, 0), hooks, wait_s,
+                io_tools=endpoint.after_tool_io if event == "PostToolUse" else ())
             group = {"hooks": [{"type": "command", "command": command,
                                 "timeout": int(wait_s + 5 + 0.999)}]}
             if event == "PostToolUse":
@@ -816,7 +820,8 @@ class ClaudeHostHarness(Harness):
 
     def post_tool(self, frame: dict) -> dict:
         """A PostToolUse: the after-tool rows the floors let through, their text as
-        context."""
+        context. For a tool some row names, the frame carries the call's `tool_input` and
+        `tool_response` as Claude Code gave them, or `tool_io_dropped`."""
         tool = frame.get("tool_name")
         if not isinstance(tool, str) or not tool:
             return {}
@@ -829,9 +834,13 @@ class ClaudeHostHarness(Harness):
                         if context >= floor]
                 if not rows:
                     return {}
+        tool_input = frame.get("tool_input")
         text = self.endpoint.after_tool(
             tool, tool_use_id=frame.get("tool_use_id"), agent_id=agent_id, point="after",
-            rows=rows, record_path=frame.get("transcript_path"))
+            rows=rows, record_path=frame.get("transcript_path"),
+            tool_input=tool_input if isinstance(tool_input, dict) else None,
+            tool_response=frame.get("tool_response"),
+            tool_io_dropped=frame.get("tool_io_dropped") is True)
         return {"context": text} if text else {}
 
     # -- writing -----------------------------------------------------------------------

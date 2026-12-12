@@ -1,10 +1,12 @@
 """The shell's one more try at a component whose script did not load, in a browser: the
 module's panel and a home block, each when a fetch of the script then answers fine and
-when it names a failure.
+when it names a failure, and the panel when the shell's check of the script gets no
+answer at all.
 
 A script's first fetch is failed on purpose, by a route on the browser context that
 answers it 503 and lets every later fetch through, so the path runs in every engine and
-on every load, whatever the machine's timing. A named failure is a real one: the fixture's
+on every load, whatever the machine's timing. A fetch that gets no answer is one the
+route aborts on the way, as an update of the page's worker can drop it. A named failure is a real one: the fixture's
 page server set to exit at its start, so the shell's proxy answers each script fetch with
 what went wrong."""
 
@@ -50,6 +52,24 @@ def _fail_first(context, path: str) -> list[tuple[str, str]]:
     return seen
 
 
+def _abort(context, path: str, count: int | None) -> list[tuple[str, str]]:
+    """Aborts the next `count` fetches of `path` in `context` on the way (every one when
+    `count` is None) and lets every later one through. Gives what each fetch was and got,
+    `(import or check, aborted or passed)`, in order."""
+    seen: list[tuple[str, str]] = []
+
+    def answer(route):
+        if count is None or len(seen) < count:
+            seen.append((_kind(route.request), "aborted"))
+            route.abort()
+        else:
+            seen.append((_kind(route.request), "passed"))
+            route.continue_()
+
+    context.route(re.compile(r"^[^?#]*" + re.escape(path) + r"(\?.*)?$"), answer)
+    return seen
+
+
 def _fetches(page, path: str) -> list[str]:
     """What each request `page` sends for `path` from now on was: `import` or `check`."""
     seen: list[str] = []
@@ -86,6 +106,29 @@ def test_a_home_block_whose_first_script_fetch_fails_is_placed_on_one_more_try(u
     expect(block.locator(".warn")).to_have_count(0)
     assert fetched == [("import", "failed"), ("check", "passed"), ("import", "passed")]
     assert any("moxi: fixture's block could not load" in text for text in said), said
+
+
+def test_a_panel_whose_script_and_its_check_get_no_answer_is_placed_on_one_more_try(ui_page):
+    fetched = _abort(ui_page.context, "/m/fixture/page.js", 2)
+    ui_page.locator("#moxi-pages a[data-module=fixture]").click()
+    panel = ui_page.locator(PANEL)
+    expect(panel.get_by_test_id("route")).to_have_text("Route: ")
+    expect(ui_page.locator(MESSAGE)).to_have_count(0)
+    # The import and the check, both with no answer, and the one more import.
+    assert fetched == [("import", "aborted"), ("check", "aborted"), ("import", "passed")]
+
+
+def test_a_panel_whose_every_script_fetch_gets_no_answer_says_so_after_two_of_each(ui_page):
+    fetched = _abort(ui_page.context, "/m/fixture/page.js", None)
+    ui_page.locator("#moxi-pages a[data-module=fixture]").click()
+    message = ui_page.locator(MESSAGE)
+    expect(message.locator("h1")).to_have_text("No answer from the shell")
+    expect(message).to_contain_text("Run moxi ui open to start it again.")
+    expect(ui_page.locator(PANEL)).to_have_count(0)
+    ui_page.evaluate("1")
+    # Two tries and two checks, and nothing after them.
+    assert fetched == [("import", "aborted"), ("check", "aborted"),
+                       ("import", "aborted"), ("check", "aborted")]
 
 
 @pytest.fixture(scope="module")

@@ -59,9 +59,12 @@ MAX_FORM = 4096
 NAME_MAX = 64
 
 FORBIDDEN_POST = "This form can be sent only from the connector's own sign-in page."
-GONE = ("This sign-in has expired or was already finished. Start it again from Claude.")
-DROPPED = ("Too many wrong codes for this sign-in. Start it again from Claude, with a new "
+GONE = ("This sign-in has expired or was already finished. Start it again from the app.")
+DROPPED = ("Too many wrong codes for this sign-in. Start it again from the app, with a new "
            "code from moxi connector code.")
+#: The page's name for each callback list's app.
+APP_NAMES = {"claude": "Claude", "chatgpt": "ChatGPT", "gemini": "Gemini",
+             "grok": "Grok Bot", "other": "an app the connector has no list for"}
 WRONG = "That code is wrong or has expired. {left} left."
 GET_A_CODE = ("Run moxi connector code in your own terminal, outside every agent session, "
               "and type the code it prints.")
@@ -142,11 +145,12 @@ def page(under: Under):
         req = found.request
         name = shown_name(req.client_name)
         back = html.escape(urlsplit(req.redirect_uri).netloc)
+        app = html.escape(APP_NAMES.get(req.app or "other", APP_NAMES["other"]))
         who = (f'<p><span class="name">{name}</span> <span class="note">(the name the client '
                f"gave itself)</span> asks to sign in to this connector, and returns to "
-               f"<b>{back}</b>.</p>" if name else
+               f"<b>{back}</b>, a callback of {app}.</p>" if name else
                f"<p>A client that gave itself no name asks to sign in to this connector, "
-               f"and returns to <b>{back}</b>.</p>")
+               f"and returns to <b>{back}</b>, a callback of {app}.</p>")
         bad = f'<p class="bad" role="alert">{_text(said)}</p>' if said else ""
         body = (f"{who}{bad}<p>{_text(GET_A_CODE)}</p>"
                 f'<form method="post" action="/authorize">'
@@ -211,9 +215,9 @@ def page(under: Under):
         # The spend: the terminal code and the pending request, in one step on the loop.
         live = oauth.codes.take(typed) if typed else None
         if live is not None:
-            url = under.issue(pid, label=live.label)
+            url = under.issue(pid, label=live.label, identity=live.identity)
             await oauth.event("code-redeemed", label=live.label,
-                              client=found.request.client_id)
+                              client=found.request.client_id, app=found.request.app)
             await redirect(send, url)
             return
         left = under.miss(pid)
@@ -269,5 +273,5 @@ async def _read(receive, limit: int) -> bytes | None:
             return data
 
 
-__all__ = ["DROPPED", "FORBIDDEN_POST", "GET_A_CODE", "GONE", "MAX_FORM", "NAME_MAX",
+__all__ = ["APP_NAMES", "DROPPED", "FORBIDDEN_POST", "GET_A_CODE", "GONE", "MAX_FORM", "NAME_MAX",
            "SLOW_DOWN", "WRONG", "page", "shown_name", "slow_down"]

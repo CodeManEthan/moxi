@@ -19,7 +19,7 @@ from moxi_slots.errors import PaneCapError, Refused, TmuxError, TryAgain
 from moxi_slots.model import ENDED, FAILED, STARTED, UNCONFIRMED, Last, RunEnd
 from moxi_slots.panes import ServerNow
 from moxi_slots.registry import BackendRow, JobRecord, ProcRef, Registry, Row as SlotRow
-from slots_kit import record
+from slots_kit import record, wait_for
 
 
 def _start_async_thread(coro_factory):
@@ -309,10 +309,21 @@ def test_run_worker_auth_exact_argv_env_terminal_names_and_trusted_end(fence, tm
     sid = "b1:500@100000"
     endpoint = "run-1-test"
     watcher_events: list[tuple[str, dict]] = []
+    events_lock = threading.Lock()
 
     def fake_watcher(method: str, params: dict[str, object]) -> dict:
-        watcher_events.append((method, dict(params)))
+        with events_lock:
+            watcher_events.append((method, dict(params)))
         return {"ok": True}
+
+    def seen() -> list[tuple[str, dict]]:
+        """A copy of the watcher calls so far; the worker makes them from its own threads."""
+        with events_lock:
+            return list(watcher_events)
+
+    def forget() -> None:
+        with events_lock:
+            watcher_events.clear()
 
     pane_env = {"TERM": "xterm-pane", "WEZTERM_PANE": "77",
                 "WEZTERM_UNIX_SOCKET": "/pane/wez.sock", "PANE_ONLY": "must-not-leak"}
@@ -323,7 +334,11 @@ def test_run_worker_auth_exact_argv_env_terminal_names_and_trusted_end(fence, tm
     _t, stop_worker, errors = _start_async_thread(lambda ev: rw.serve(stop_event=ev))
     try:
         _wait_ipc(endpoint)
-        assert any(m == "register_worker" and p["slot"] == 1 for m, p in watcher_events)
+        # The worker registers on a thread of its own once its endpoint is up, so the
+        # endpoint can answer before the registration reaches the watcher.
+        wait_for(lambda: any(m == "register_worker" for m, _ in seen()),
+                 what="the worker to register with the watcher")
+        assert any(m == "register_worker" and p["slot"] == 1 for m, p in seen())
 
         # Write registry row with tok-good.
         reg = Registry(rows={
@@ -353,7 +368,7 @@ def test_run_worker_auth_exact_argv_env_terminal_names_and_trusted_end(fence, tm
         batch = tmp_path / "bad.cmd"
         batch.write_text("#!/bin/sh\n", encoding="utf-8")
         batch.chmod(0o755)
-        watcher_events.clear()
+        forget()
         with ipc.connect(addr, timeout_s=2.0) as client:
             ans = client.call("launch", {
                 "slot": 1, "server": sid, "token": "tok-good",
@@ -362,7 +377,7 @@ def test_run_worker_auth_exact_argv_env_terminal_names_and_trusted_end(fence, tm
                 "cwd": str(tmp_path),
             }, timeout_s=2.0)
         assert ans["status"] == "refused" and ans["reason"] == "batch-argv"
-        assert watcher_events == []
+        assert seen() == []
 
         # Missing command registers run, answers failed, writes end and reports end.
         with ipc.connect(addr, timeout_s=2.0) as client:
@@ -373,7 +388,7 @@ def test_run_worker_auth_exact_argv_env_terminal_names_and_trusted_end(fence, tm
                 "cwd": str(tmp_path),
             }, timeout_s=2.0)
         assert ans["status"] == "failed" and "no-such-binary-xyz" in ans["line"]
-        assert [m for m, _ in watcher_events] == ["register_run", "report_end"]
+        assert [m for m, _ in seen()] == ["register_run", "report_end"]
 
         # Exact argv (quotes, trailing backslash, %, &, spaces, non-ASCII), cwd & env.
         out_file = tmp_path / "captured.json"
@@ -389,7 +404,7 @@ def test_run_worker_auth_exact_argv_env_terminal_names_and_trusted_end(fence, tm
         reg.rows[1].last = Last(at=11.0, label="work2", run="tok-real",
                                 server=sid, status_trusted=True)
         registry.write(reg)
-        watcher_events.clear()
+        forget()
 
         with ipc.connect(addr, timeout_s=2.0) as client:
             ans = client.call("launch", {
@@ -408,12 +423,9 @@ def test_run_worker_auth_exact_argv_env_terminal_names_and_trusted_end(fence, tm
         assert ans["status"] == "started" and isinstance(ans["pid"], int)
 
         # Wait for the child to exit and report its trusted exit code 7.
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            if any(m == "report_end" for m, _ in watcher_events):
-                break
-            time.sleep(0.03)
-        assert any(m == "report_end" and p["status"] == 7 for m, p in watcher_events)
+        wait_for(lambda: any(m == "report_end" for m, _ in seen()),
+                 what="the worker to report the child's end")
+        assert any(m == "report_end" and p["status"] == 7 for m, p in seen())
 
         captured = json.loads(out_file.read_text(encoding="utf-8"))
         assert captured["argv"] == weird_args

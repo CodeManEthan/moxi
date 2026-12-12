@@ -823,7 +823,8 @@ ACT_WORDS: dict[str, str] = {
     "ruling.recorded": "ruling recorded", "ruling.shown": "rulings shown",
     "build.commissioned": "commissioned", "build.claimed": "claimed",
     "step.claimed": "step claimed", "step.worker": "step worker set",
-    "act.agent": "worker's agent settled", "check.ran": "check ran", "ci.read": "CI read",
+    "act.agent": "worker's agent settled", "check.ran": "check ran",
+    "check.requested": "check asked of a cloud session", "ci.read": "CI read",
     "precheck.ran": "pre-check part recorded",
     "precheck.started": "pre-check part started",
     "render.ran": "render command ran",
@@ -840,7 +841,11 @@ ACT_WORDS: dict[str, str] = {
     "queue.batch": "batched", "queue.landed": "landed by the queue",
     "queue.ejected": "ejected from the queue", "queue.requeued": "back in the queue",
     "queue.held": "held aside by the queue", "queue.released": "released by the queue",
-    "decision.settled": "decision settled", "decision.raised": "decision made major"}
+    "decision.settled": "decision settled", "decision.raised": "decision made major",
+    "switch.answered": "switch answered at the install",
+    "switch.changed": "switch changed",
+    "switch.marked": "switch marked",
+    "switch.recorded": "switch recorded"}
 
 
 def act_words(event: Mapping) -> str:
@@ -949,6 +954,7 @@ EVENT_STEPS: dict[str, str | None] = {
     "build.claimed": None, "step.claimed": None, "step.worker": None,
     "act.agent": None,
     "ci.read": steps.CHECK, "finding.marked": steps.VERIFY_BUILD,
+    "check.requested": steps.CHECK,
     "precheck.ran": steps.CHECK,
     "precheck.started": steps.CHECK,
     "render.ran": steps.RENDER,
@@ -962,7 +968,11 @@ EVENT_STEPS: dict[str, str | None] = {
     "queue.landed": steps.FINISH, "queue.ejected": steps.FINISH,
     "queue.requeued": steps.FINISH,
     "queue.held": steps.FINISH, "queue.released": steps.FINISH,
-    "decision.settled": steps.RATIFY, "decision.raised": steps.RATIFY}
+    "decision.settled": steps.RATIFY, "decision.raised": steps.RATIFY,
+    "switch.answered": CLOSE,
+    "switch.changed": None,
+    "switch.marked": CLOSE,
+    "switch.recorded": None}
 
 
 def event_step(event: Mapping) -> tuple[str | None, str | None]:

@@ -165,10 +165,10 @@ def test_the_report_exception_needs_the_listed_command(monkeypatch):
     assert denied(report) == "run limit reached (0 calls, 100 s): finish now"
 
 
-def test_the_shipped_guard_covers_claude_calls_and_runs_by_the_stamp():
+def test_the_shipped_guard_covers_claude_and_pi_calls_and_runs_by_the_stamp():
     guard = {item.name: item for item in GUARDS}["run-limit"]
     assert guard.problems() == []
-    assert guard.calls == {"claude": ("*",)}
+    assert guard.calls == {"claude": ("*",), "pi": ("*",)}
     assert (guard.judge, guard.on_error, guard.sessions, guard.switch) == (
         "moxi_turns.run_limit:judge", "deny", "moxi_turns.run_limit:stamped", None)
 
@@ -416,6 +416,30 @@ def test_the_api_names_the_reached_read_and_the_guards_harnesses():
     assert moxi_turns.run_limit_covers("claude") is True
     assert moxi_turns.run_limit_covers("codex") is False
     assert moxi_turns.run_limit_covers("opencode") is False
+    assert moxi_turns.run_limit_covers("pi") is True
+
+
+def test_a_pi_sessions_refusal_is_marked_and_read_back(monkeypatch):
+    monkeypatch.setattr(rl, "_clock", lambda: 100.75)
+    assert rl.run_limit_reached("pi", "pi-s1") is False
+    pi_call = call(calls=1, session_id="pi-s1")
+    pi_call = ToolCall(**{**pi_call.__dict__, "harness": "pi", "tool": "read"})
+    assert [denied(pi_call) for _ in range(2)][1] is not None
+    assert rl.run_limit_reached("pi", "pi-s1") is True
+    assert rl.run_limit_reached("claude", "pi-s1") is False
+    rl.mark_refused("pi", "pi-s2")
+    assert rl.run_limit_reached("pi", "pi-s2") is True
+
+
+def test_a_codemode_call_and_each_call_its_script_makes_count_on_pi():
+    def pi(tool, tool_use_id):
+        base = call(calls=2, session_id="pi-s3")
+        return ToolCall(**{**base.__dict__, "harness": "pi", "tool": tool,
+                           "tool_use_id": tool_use_id})
+
+    assert denied(pi("codemode", "c1")) is None
+    assert denied(pi("read", "c1/1")) is None
+    assert denied(pi("bash", "c1/2")).startswith("run limit reached (2 calls,")
 
 
 # -- every run-limit refusal marks the session -----------------------------------------

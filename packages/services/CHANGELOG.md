@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- services' own `alerts` timer is a module row, `services/alerts`: `list`, `show`, the
+  page and the alerts pass read it, `enable` and `disable` set `alerts.enabled`, and the
+  pass counts its silence. A crashed pass is still told once, as `alerts pass`, and not
+  again as the row's last run. `add` refuses the name `alerts` (exit 3) before storing
+  anything. A row stored under it by an older add is hidden from every verb and read but
+  `remove`, which removes it and leaves the timer's unit and switch alone; the doctor
+  warns of it with that fix.
+
+- An act's and a read's wait for the core lock (an act's 30 s, the page's and a
+  row read's `ROWS_WAIT_S`) lasts its whole time before it says the lock stayed held.
+  On Windows a timed lock wait ends on the system's clock tick and could give up as
+  much as a tick (about 15.6 ms) early; a wait that ends before its deadline now waits
+  again for the time left.
+
+- `moxi services add NAME --unit REF --timer` takes `--every`, or `--at` with `--days`:
+  the schedule the adopted unit already runs on, recorded on the row and never written
+  into the unit. `list`, `show` and the page print it, and the alerts pass counts an
+  adopted timer the gate wraps for silence by it; one adopted without a schedule is left
+  out of the count as before. An adopted daemon still takes no schedule. The store's
+  schema step 3 makes the services table again so its check lets an adopted timer hold a
+  schedule; every row is kept. An older services refuses a store at step 3 as too new.
+
 - An alert timer, `alerts`, behind `alerts.enabled` (off by default), with its console
   script `moxi-services-alerts` and the verb `moxi services alerts [--dry-run] [--json]`.
   Every 15 minutes it runs `moxi doctor --json` as a child, bounded at 300 s, and reads

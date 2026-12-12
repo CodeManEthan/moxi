@@ -1476,7 +1476,7 @@ def launch_request(request_id: str, data: Mapping[str, Any]):
     rows filled in from an earlier launch (none when the file names none) and
     `off_posture`, under `request_id`. It names no caller's directory: a page launch
     names its own place."""
-    from . import api, fence
+    from . import api
 
     def text(key: str) -> str | None:
         value = data.get(key)
@@ -1490,13 +1490,6 @@ def launch_request(request_id: str, data: Mapping[str, Any]):
             or not isinstance(left_out, list) or not isinstance(filled, list):
         raise NotHere(None, f"the page's request for launch {request_id} is not one the "
                             "launcher wrote", "preview the launch again and launch it")
-    if data.get("via") != "page":
-        fence.refuse_person_only(typed.get("harness"))
-    else:
-        fence.refuse_page_request(
-            str(typed.get("harness") or ""), seat=text("seat"),
-            project_preset=text("project_preset"), values=typed, extra=extra,
-            left_out=left_out, filled=filled)
     return api.LaunchRequest(seat=text("seat"), project_preset=text("project_preset"),
                              typed=typed, extra=tuple(str(word) for word in extra),
                              off_posture=bool(data.get("off_posture")),
@@ -1643,7 +1636,7 @@ def run_request(request_id: str, *, wait_s: float | None = None,
                 if resolved.target == "terminal":
                     raise NotHere("target", "a launch in a terminal is not run from the page",
                                   "run its command in a terminal of your own")
-                done["state"] = go(request, page=True).state
+                done["state"] = go(request).state
             except BaseException as exc:  # noqa: BLE001  (each end is recorded)
                 done["error"] = exc
 

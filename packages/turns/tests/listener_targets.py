@@ -128,3 +128,10 @@ INVOCATIONS = []
 
 def invocation(event):
     INVOCATIONS.append((event.invocation, event.child, event.end, event.reason))
+
+
+def io(event):
+    """An after-tool row that records the call's input, result and drop flag."""
+    CALLS.append(("io", event.tool, event.tool_input, event.tool_response,
+                  event.tool_io_dropped))
+    return None

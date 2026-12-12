@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 from moxi import times as moxi_times
-from moxi import files
+from moxi import files, owned
 
 from moxi_rounds import (batching, builds, checking, cli, commissioning, doctor, log, opening,
                          places, removal, sweeping)
@@ -307,9 +307,9 @@ def test_where_open_files_are_read_apart_a_child_reads_them_and_this_process_nev
     read_here = []
     monkeypatch.setattr(psutil.Process, "open_files",
                         lambda self: read_here.append(self.pid) or [])
-    monkeypatch.setattr(sweeping, "_OPEN_FILES_APART", True)
+    monkeypatch.setattr(owned, "_OPEN_FILES_APART", True)
 
-    users = sweeping._Processes(reads=(sweeping._open_files,)).using([place])
+    users = owned.Processes(reads=(owned.open_files,)).using([place])
 
     assert read_here == []
     assert [one.split(" (")[0] for one in users] == [f"pid {own_pid}"]
@@ -335,10 +335,10 @@ def test_in_these_tests_the_read_apart_reads_only_the_test_s_own_processes(
     said, own_pid = started.stdout.split()
     assert said == "up"
     try:
-        monkeypatch.setattr(sweeping, "_OPEN_FILES_APART", True)
-        own = sweeping._Processes(reads=(sweeping._open_files,)).using([place])
-        monkeypatch.setattr(sweeping, "_OPEN_FILES_READ", own_processes_only)
-        every = sweeping._Processes(reads=(sweeping._open_files,)).using([place])
+        monkeypatch.setattr(owned, "_OPEN_FILES_APART", True)
+        own = owned.Processes(reads=(owned.open_files,)).using([place])
+        monkeypatch.setattr(owned, "_OPEN_FILES_READ", own_processes_only)
+        every = owned.Processes(reads=(owned.open_files,)).using([place])
     finally:
         with contextlib.suppress(psutil.NoSuchProcess):
             psutil.Process(int(own_pid)).kill()
@@ -350,12 +350,12 @@ def test_in_these_tests_the_read_apart_reads_only_the_test_s_own_processes(
 def test_an_open_files_read_apart_that_outlasts_its_time_counts_as_nothing(
         file_holder, monkeypatch):
     place, _own_pid = file_holder
-    monkeypatch.setattr(sweeping, "_OPEN_FILES_APART", True)
-    monkeypatch.setattr(sweeping, "_OPEN_FILES_READ", "import time; time.sleep(120)")
-    monkeypatch.setattr(sweeping, "OPEN_FILES_TIMEOUT_S", 2.0)
+    monkeypatch.setattr(owned, "_OPEN_FILES_APART", True)
+    monkeypatch.setattr(owned, "_OPEN_FILES_READ", "import time; time.sleep(120)")
+    monkeypatch.setattr(owned, "OPEN_FILES_TIMEOUT_S", 2.0)
     began = time.monotonic()
 
-    users = sweeping._Processes(reads=(sweeping._open_files,)).using([place])
+    users = owned.Processes(reads=(owned.open_files,)).using([place])
 
     assert users == []
     assert time.monotonic() - began < 30
@@ -375,12 +375,12 @@ def test_a_process_whose_open_files_do_not_answer_costs_the_read_only_that_proce
                  "        threading.Event().wait()\n"
                  "    return real(self)\n"
                  "psutil.Process.open_files = open_files\n")
-        monkeypatch.setattr(sweeping, "_OPEN_FILES_APART", True)
-        monkeypatch.setattr(sweeping, "_OPEN_FILES_READ", never + sweeping._OPEN_FILES_READ)
-        monkeypatch.setattr(sweeping, "OPEN_FILES_TIMEOUT_S", 20.0)
+        monkeypatch.setattr(owned, "_OPEN_FILES_APART", True)
+        monkeypatch.setattr(owned, "_OPEN_FILES_READ", never + owned._OPEN_FILES_READ)
+        monkeypatch.setattr(owned, "OPEN_FILES_TIMEOUT_S", 20.0)
         began = time.monotonic()
 
-        users = sweeping._Processes(reads=(sweeping._open_files,)).using([place])
+        users = owned.Processes(reads=(owned.open_files,)).using([place])
 
         assert time.monotonic() - began < 20
         assert [one.split(" (")[0] for one in users] == [f"pid {own_pid}"]
@@ -426,13 +426,58 @@ def test_a_watched_place_s_handle_costs_the_read_only_that_handle(file_holder):
         assert said == "up"
         began = time.monotonic()
 
-        users = sweeping._Processes(reads=(sweeping._open_files,)).using([place])
+        users = owned.Processes(reads=(owned.open_files,)).using([place])
 
-        assert time.monotonic() - began < sweeping.OPEN_FILES_TIMEOUT_S / 3
+        assert time.monotonic() - began < owned.OPEN_FILES_TIMEOUT_S / 3
         assert f"pid {own_pid}" in [one.split(" (")[0] for one in users]
     finally:
         watcher.kill()
         watcher.communicate(timeout=30)
+
+
+def test_a_read_that_fails_as_a_process_changes_costs_only_that_read(tmp_path, monkeypatch):
+    import psutil
+
+    place = tmp_path / "place"
+    place.mkdir()
+    env = {**os.environ, "HELD_AT": str(place)}
+    sleeper = [sys.executable, "-c", "import time; time.sleep(60)"]
+    started = [subprocess.Popen(sleeper, cwd=place, env=env) for _ in range(3)]
+    unread_env, unread_name, read = (one.pid for one in started)
+    try:
+        real_env_read, real_name = psutil.Process.environ, psutil.Process.name
+
+        def env_read(self):
+            if self.pid == unread_env:
+                raise SystemError("<built-in function proc_environ> returned a result "
+                                  "with an exception set")
+            return real_env_read(self)
+
+        def name(self):
+            if self.pid == unread_name:
+                raise SystemError("<built-in function proc_name> returned a result "
+                                  "with an exception set")
+            return real_name(self)
+
+        monkeypatch.setattr(psutil.Process, "environ", env_read)
+        monkeypatch.setattr(psutil.Process, "name", name)
+
+        cwd = psutil.Process(unread_env).cwd()
+        table = {pid: used for pid, _name, used in owned.process_table(
+            reads=(owned.env_values, owned.cwd))}
+        users = owned.Processes(reads=(owned.env_values,)).using([place])
+    finally:
+        for one in started:
+            one.kill()
+            one.communicate(timeout=30)
+
+    assert unread_name not in table
+    assert table[unread_env] == (cwd,)
+    assert str(place) in table[read]
+    found = {int(one.split()[1]) for one in users}
+    assert unread_env not in found
+    assert unread_name not in found
+    assert read in found
 
 
 def test_a_file_changed_within_the_grace_keeps_the_dir(ended):

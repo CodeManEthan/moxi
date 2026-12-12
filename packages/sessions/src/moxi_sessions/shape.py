@@ -56,7 +56,8 @@ OPENCODE = "opencode"
 GROK = "grok"
 MUSE = "muse"
 ANTIGRAVITY = "antigravity"
-HARNESSES = (CLAUDE, CODEX, OPENCODE, MUSE, GROK, ANTIGRAVITY)
+PI = "pi"
+HARNESSES = (CLAUDE, CODEX, OPENCODE, MUSE, GROK, ANTIGRAVITY, PI)
 
 
 # --- unknown ----------------------------------------------------------------------------
@@ -246,6 +247,7 @@ MARKERS: Mapping[str, tuple[str, ...]] = {
                  "reasoning_output_tokens", "cost_usd", "model_calls", "stop_reason"),
     "turn_aborted": (),
     "rollback": (),
+    "fork": ("parent", "parent_session"),
     "settings": ("model", "provider", "service_tier"),
     "title": ("title", "source"),
     "session_meta": ("history_mode", "originator", "cli_version", "source",
@@ -651,7 +653,7 @@ def _document_value(value: Any) -> Any:
 
 __all__ = [
     "SHAPE", "OTEL_CONVENTIONS", "CLAUDE", "CODEX", "OPENCODE", "MUSE", "GROK",
-    "ANTIGRAVITY", "HARNESSES",
+    "ANTIGRAVITY", "PI", "HARNESSES",
     "UNKNOWN", "known",
     "Record", "Request", "Message", "ToolCall", "ToolResult", "Marker", "MARKERS",
     "LimitWindow", "Limits", "Hook", "ADDED", "REFUSED", "Malformed", "Other", "SkillLoad",

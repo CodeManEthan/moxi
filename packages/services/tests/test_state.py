@@ -44,7 +44,8 @@ def test_read_asks_the_supervisor_once_for_every_form(fake):
 
 def test_a_row_of_another_system_is_not_read(fake, monkeypatch):
     add(**written("web"))
-    monkeypatch.setattr(rows, "sys", SimpleNamespace(platform="darwin"))
+    other_platform = "linux" if sys.platform == "darwin" else "darwin"
+    monkeypatch.setattr(rows, "sys", SimpleNamespace(platform=other_platform))
     assert state.read([row("web")]) == {"services/web": None}
     assert fake.calls == []
 

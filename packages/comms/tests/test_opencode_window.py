@@ -181,6 +181,17 @@ def test_a_lost_server_closes_the_window_and_it_reopens_on_the_next_one(oc_rig):
     assert proc.wait(20.0) == 0
 
 
+def test_a_killed_wrapper_takes_its_window_and_server_with_it(oc_rig):
+    w = oc_rig
+    proc = w.launch(window="alt")
+    assert wait_until(lambda: w.events("window"), 20.0), proc.text()
+    pids = [w.events("serve")[-1]["pid"], w.events("window")[-1]["pid"]]
+    assert all(alive(pid) for pid in pids)
+    proc.signal(signal.SIGKILL)
+    assert wait_until(lambda: not any(alive(pid) for pid in pids), PROC_WAIT_S), \
+        f"still running after the wrapper was killed: {pids}"
+
+
 def test_a_stale_session_file_is_ignored_and_the_window_attaches_to_the_new_session(oc_rig):
     w = oc_rig
     stale = "ses_ef0000000000000000000000000"

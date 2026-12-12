@@ -222,13 +222,15 @@ class BatchPrompt(catalog.Refused):
     code = "batch-prompt"
 
     def __init__(self, harness: str, command: str):
-        files_at = [name for name, mode in catalog.load(harness).modes.items()
+        cat = catalog.load(harness)
+        files_at = [name for name, mode in cat.modes.items()
                     if mode.prompt == "file"]
         targets = sorted({t for name in files_at
-                          for t in catalog.load(harness).modes[name].targets})
+                          for t in cat.modes[name].targets})
         hint = (f"launch with --target {' or --target '.join(targets)}, which passes the "
                 "first turn in a file" if targets
-                else "launch it without a brief or a handoff")
+                else f"install a non-batch {cat.command or harness} command to pass the "
+                     "first turn safely")
         super().__init__("target", f"on this system {harness} is the batch file "
                                    f"{command}, which can't take free text on its command "
                                    "line safely", hint)

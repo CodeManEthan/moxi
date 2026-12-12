@@ -4,16 +4,20 @@ A row is a daemon or a timer. It comes in one of three forms:
 
 - module: a daemon or timer an installed module declares (`DAEMONS`, `TIMERS` or its
   run-time declarations). The core's installer writes its unit; services never stores
-  one. `module_rows()` reads them.
+  one. `module_rows()` reads them. services' own `DAEMONS` and `TIMERS` (its `alerts`
+  timer) are module rows of services too; its run-time declarations are the user's
+  written rows, never module rows.
 - written: a command the user added (`moxi services add NAME -- ARGV...`). services keeps
   the row in its store, and the core's writer makes its unit from the row
   (`moxi_services.units.declared`).
 - adopted: a unit already on the system that the user took into the list
   (`moxi services add NAME --unit REF`). Its own file is never written.
 
-Every row has one identifier, `<module>/<name>`. A user row, written or adopted, is
-`services/<name>`, and a bare `<name>` names one too. Any other `<module>/<name>` names a
-module row. A user row's name is lower-case letters and digits in words joined by single
+Every row has one identifier, `<module>/<name>`. `services/<name>`, and a bare `<name>`,
+names services' own module row when `<name>` is one of its declared units (`own_units()`),
+and a user row, written or adopted, otherwise; that name is never a user row's, and a
+user row stored under one before is hidden by the module row, reached only by `remove`.
+Any other `<module>/<name>` names a module row. A user row's name is lower-case letters and digits in words joined by single
 hyphens, the rule the core holds unit names to, and it is unique among user rows whatever
 their project, since it becomes the unit's name (`moxi-services-<name>`).
 
@@ -91,6 +95,20 @@ def is_user(module: str) -> bool:
     return module == MODULE
 
 
+def own_units() -> dict[str, str]:
+    """services' own declared units, its announcement's `DAEMONS` and `TIMERS`, as
+    `{name: kind}`. Its run-time declarations (the user's written rows) are not among
+    them. Empty when services' announcement does not load."""
+    import moxi.modules
+
+    found = moxi.modules.load(MODULE)
+    if found.state != moxi.modules.PRESENT:
+        return {}
+    return {**{name: "daemon" for name in found.daemons or {}},
+            **{name: "timer" for name in found.timers or {}}}
+
+
+
 # --- foreign units ----------------------------------------------------------------------
 
 def is_own_ref(ref: str) -> bool:
@@ -147,7 +165,7 @@ def _one_line(value: object) -> bool:
 
 
 def check_schedule(every: object = None, at: object = None, days: object = None) -> None:
-    """A written timer's schedule in the core's form, or `Usage` (exit 2): exactly one of
+    """A timer's schedule in the core's form, or `Usage` (exit 2): exactly one of
     `every` (`<n>m` or `<n>h`, from 1m to 24h) and `at` (a list of `HH:MM`), and `days`
     (a list drawn from mon to sun) only with `at`."""
     if (every is None) == (at is None):
@@ -193,7 +211,7 @@ def schedule_at(at: object) -> object:
 
 
 def schedule_text(row: UserRow) -> str | None:
-    """A written timer's schedule for a person: `every 5m`, or `at 9:00 AM, 5:30 PM on
+    """A timer's schedule for a person: `every 5m`, or `at 9:00 AM, 5:30 PM on
     mon, fri` with each time in the clock setting. A schedule runs in the machine's zone,
     so `machine time` follows its times when times are shown in another zone. None for a
     row with no schedule."""
@@ -215,8 +233,9 @@ def check_fields(fields: Mapping[str, object]) -> None:
     fault.
 
     A written row has `argv`, a non-empty list whose first item is an absolute path, an
-    optional absolute `cwd`, and for a timer its schedule. An adopted row has `unit` and
-    none of those. Either may have `health`, a non-empty list, `project`, `doc` (one
+    optional absolute `cwd`, and for a timer its schedule. An adopted row has `unit`, no
+    `argv` or `cwd`, and for a timer optionally the schedule its unit runs on. A daemon
+    has no schedule. Either may have `health`, a non-empty list, `project`, `doc` (one
     line) and `launches_session`; `platform` is one of `PLATFORMS`."""
     get = fields.get
     check_name(get("name"))
@@ -244,9 +263,17 @@ def check_fields(fields: Mapping[str, object]) -> None:
         unit = get("unit")
         if not isinstance(unit, str) or not unit or not _one_line(unit):
             raise Usage(f"unit {unit!r}: an adopted row names its unit", None)
-        for key in ("argv", "cwd", *schedule):
+        for key in ("argv", "cwd"):
             if get(key) is not None:
                 raise Usage(f"an adopted row has no {key}: the unit keeps its own", None)
+        if kind == "timer" and any(v is not None for v in schedule.values()):
+            check_schedule(**schedule)
+        elif kind == "daemon" and any(v is not None for v in schedule.values()):
+            # On systemd the kind comes from the unit's suffix, so --timer can't make a
+            # .service a timer: the schedule is its .timer's.
+            hint = (f"{unit} is a service; adopt the .timer that starts it to record its "
+                    "schedule" if get("platform") == "linux" else "add --timer for a timer")
+            raise Usage(f"a daemon takes no schedule; {hint}", None)
     health = get("health")
     if health is not None and (not _str_list(health) or not health or not health[0]):
         raise Usage(f"health {health!r}: a health command is a non-empty list", None)
@@ -398,8 +425,8 @@ def module_rows(modules: Iterable[str] | None = None
     """Every daemon and timer the installed modules declare (or those of `modules`), by
     id, and the problems met as `(module, reason)` pairs.
 
-    services' own declarations are the user's written rows, so they are never module
-    rows. A module that won't load is skipped (the core's doctor reports it). When a
+    services' own `DAEMONS` and `TIMERS` are module rows of services; its run-time
+    declarations are the user's written rows, so they never are. A module that won't load is skipped (the core's doctor reports it). When a
     module's `UNITS_FROM` fails, its `DAEMONS` and `TIMERS` are still listed and the
     failure is a problem; a run-time entry the core rejected is left out (the core's
     doctor shows why)."""
@@ -411,10 +438,11 @@ def module_rows(modules: Iterable[str] | None = None
     rows: list[ModuleRow] = []
     problems: list[tuple[str, str]] = []
     for module in names:
-        if module == MODULE:
-            continue
         found = moxi.modules.load(module)
         if found.state != moxi.modules.PRESENT:
+            continue
+        if module == MODULE:
+            rows += _entries(module, found.daemons or {}, found.timers or {})
             continue
         if not found.daemons and not found.timers and found.units_from is None:
             continue
@@ -433,5 +461,6 @@ def module_rows(modules: Iterable[str] | None = None
 
 __all__ = [
     "MODULE", "FORMS", "KINDS", "PLATFORMS", "DAYS", "COLUMNS", "UserRow", "ModuleRow",
-    "is_name", "check_name", "row_id", "parse_id", "is_user", "is_own_ref", "check_ref",
-    "check_schedule", "schedule_at", "schedule_text", "check_fields", "from_sql", "module_rows"]
+    "is_name", "check_name", "row_id", "parse_id", "is_user", "own_units", "is_own_ref",
+    "check_ref", "check_schedule", "schedule_at", "schedule_text", "check_fields",
+    "from_sql", "module_rows"]

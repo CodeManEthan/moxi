@@ -103,6 +103,18 @@ def test_list_shows_module_rows(fake, site, capsys):
     assert found["jotter/sync"]["verdict"]["cause"] == "not-running"
 
 
+def test_list_and_show_give_services_own_timer_not_a_stored_row_of_its_name(fake, site,
+                                                                          capsys):
+    add(**written("alerts", kind="timer", every="1h"))
+    add(**written("web"))
+    code, out, _ = run(capsys, "list", "--json")
+    assert code == 0
+    listed = [(r["id"], r["form"]) for r in json.loads(out)]
+    assert listed == [("services/web", "written"), ("services/alerts", "module")]
+    code, out, _ = run(capsys, "show", "alerts", "--json")
+    assert code == 0 and json.loads(out)["row"]["form"] == "module"
+
+
 def test_a_busy_store_exits_75(fake, no_modules, capsys, monkeypatch):
     def busy(*a, **k):
         raise Busy()
@@ -263,6 +275,51 @@ def test_adopting_with_enable(fake, capsys):
     code, out, err = run(capsys, "add", "site", "--unit", "site.service", "--enable")
     assert code == 0, err
     assert store.get("site").unit == "site.service"
+
+
+@pytest.mark.parametrize(("flags", "kept", "shown"), [
+    (["--at", "08:00,09:00"], (None, ("08:00", "09:00"), None), "at "),
+    (["--every", "5m"], ("5m", None, None), "every 5m"),
+])
+def test_adopting_a_timer_records_the_schedule_its_unit_runs_on(fake, no_modules, capsys,
+                                                                 flags, kept, shown):
+    fake.foreign["pulse.timer"] = Unit("timer", enabled=True)
+    code, _, err = run(capsys, "add", "pulse", "--unit", "pulse.timer", "--timer", *flags,
+                       "--disable")
+    assert code == 0, err
+    row = store.get("pulse")
+    assert (row.every, row.at, row.days) == kept
+    code, out, _ = run(capsys, "show", "pulse")
+    assert code == 0
+    [line] = [line for line in out.splitlines() if line.startswith("  schedule  ")]
+    assert line.split(None, 1)[1] == rows.schedule_text(row)
+    assert line.split(None, 1)[1].startswith(shown)
+    assert "  unit             pulse.timer" in out.splitlines()
+
+
+@pytest.mark.parametrize(("argv", "said"), [
+    (["add", "site", "--unit", "site.service", "--enable", "--every", "5m"],
+     "a daemon takes no schedule"),
+    (["add", "pulse", "--unit", "pulse.timer", "--timer", "--disable", "--days", "mon"],
+     "exactly one of --every and --at"),
+])
+def test_adopting_with_a_schedule_out_of_place_exits_2(fake, capsys, argv, said):
+    fake.foreign["site.service"] = Unit("daemon", enabled=True, active=True)
+    fake.foreign["pulse.timer"] = Unit("timer", enabled=True)
+    code, _, err = run(capsys, *argv)
+    assert code == 2 and said in err
+    assert store.read_rows() == []
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="systemd takes a unit's kind from its suffix")
+def test_adopting_a_systemd_service_with_a_schedule_does_not_send_the_user_to_timer(
+        fake, capsys):
+    fake.foreign["web.service"] = Unit("daemon", enabled=True, active=True)
+    code, _, err = run(capsys, "add", "web", "--unit", "web.service", "--enable",
+                       "--every", "5m")
+    assert code == 2 and "adopt the .timer that starts it" in err
+    assert "--timer" not in err
+    assert store.read_rows() == []
 
 
 # --- the acts ---------------------------------------------------------------------------

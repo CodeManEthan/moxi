@@ -187,8 +187,7 @@ CATALOG = {**STANDING,
            "harness_names": Out("table", items={name: _text() for name in (
                "claude", "codex", "grok", "muse", "antigravity", "opencode")}),
            "harnesses": Out("list", items=_table(
-               name=_text(), person_only=Out("bool"),
-               fields=Out("list", items=FIELD), child=CHILD_FIELDS)),
+               name=_text(), fields=Out("list", items=FIELD), child=CHILD_FIELDS)),
            "child_keys": _table(nullable=True, definition_fields=Out("list", items=FIELD),
                                 report_fields=Out("list", items=FIELD))}
 
