@@ -34,10 +34,11 @@ place it is accepted:
   A Stop let through marks the turn ending before the parent is told, and every later
   steer is refused `idle`, as is every steer from another session once the turn has run
   past its run limit's seconds (`run_limit`).
-- `await_by` names a steer sender: the check refuses, not counting, until the turn has
-  taken a steer from it (`AWAITING`); the endpoint first waits for one within the Stop's
-  own wait. The wait ends at the run limit's seconds, after which the check runs without
-  it.
+- `await_by` names a steer sender: the check refuses a held candidate, not counting,
+  until the turn has taken a steer from it (`AWAITING`); with no candidate `NOT_SENT`
+  answers first. The endpoint first waits for one within the Stop's own wait, only
+  while a candidate is held. The wait ends at the run limit's seconds, after which the
+  check runs without it.
 - `at_limit` `as-is`: refusals before the run limit's seconds don't count against
   `tries`. Once the turn passes them, the endpoint steers `LIMIT_LINE` into it once, and
   the next Stop accepts the candidate as it is, headed by a line saying what it left
@@ -333,7 +334,8 @@ def _heading_unmarked(lines: list[str], heading: str) -> str | None:
         return None
     for item in items:
         if not _MARKED.match(item):
-            return (f"checklist heading {heading}: unmarked line: {item} (mark it "
+            return (f"checklist heading {heading}: unmarked line: {item} (put the "
+                    "mark last on the line: `- <item>: <mark>`, the mark one of "
                     + ", ".join(MARKS) + ")")
     return None
 
@@ -627,10 +629,11 @@ class Reporter:
                 self._s.confirmed.add(delivery_id)
 
     def awaiting(self) -> bool:
-        """Whether the stop still waits for a steer from `await_by`."""
+        """Whether the stop still waits for a steer from `await_by`: only while a
+        candidate is held, so a stop with no candidate is not held up."""
         with self._s.lock:
-            return (self._s.state == "open" and self.duty.await_by is not None
-                    and not self._s.awaited)
+            return (self._s.state == "open" and self._s.candidate is not None
+                    and self.duty.await_by is not None and not self._s.awaited)
 
     def at_stop(self, *, past_limit: bool = False) -> str | None:
         """The check at a Stop of the main loop: a refusal's reason holds the stop, None
@@ -689,7 +692,7 @@ class Reporter:
                 body = text if line is None else f"{line}\n{text}"
                 self._s.state = "announced"
                 return None, lambda: self._accept(body)
-            if not awaited and not past_limit:
+            if not awaited and not past_limit and has_candidate:
                 if timed:
                     return AWAITING, None
                 verdict = Verdict("refused", AWAITING)
@@ -841,10 +844,43 @@ class Reporter:
                 "reason": reason}, self._env)
 
 
-__all__ = ["REPORT_ENV", "ROUTES_GROUP", "KINDS_GROUP", "SESSION_ROUTE", "TARGETS", "HELD",
-           "HELD_ONE_WORD", "NO_REPORT_OWED", "NOT_SENT", "OUTCOMES", "Duty", "DutyError",
-           "read_duty", "duty_line", "duty_text", "Kind", "PATH", "kinds", "route",
-           "Verdict", "check", "store_path", "record", "outcomes", "NoReportOwed",
-           "Reporter", "MARKS", "BUILT_IN_ITEMS", "AT_LIMIT", "AWAITING", "LIMIT_LINE",
-           "SEND_NOW", "NO_REPORT_BY_LIMIT", "checklist_item", "checklist_unmarked",
-           "cut_line"]
+__all__ = [
+    # keep-sorted start
+    "AT_LIMIT",
+    "AWAITING",
+    "BUILT_IN_ITEMS",
+    "Duty",
+    "DutyError",
+    "HELD",
+    "HELD_ONE_WORD",
+    "KINDS_GROUP",
+    "Kind",
+    "LIMIT_LINE",
+    "MARKS",
+    "NOT_SENT",
+    "NO_REPORT_BY_LIMIT",
+    "NO_REPORT_OWED",
+    "NoReportOwed",
+    "OUTCOMES",
+    "PATH",
+    "REPORT_ENV",
+    "ROUTES_GROUP",
+    "Reporter",
+    "SEND_NOW",
+    "SESSION_ROUTE",
+    "TARGETS",
+    "Verdict",
+    "check",
+    "checklist_item",
+    "checklist_unmarked",
+    "cut_line",
+    "duty_line",
+    "duty_text",
+    "kinds",
+    "outcomes",
+    "read_duty",
+    "record",
+    "route",
+    "store_path",
+    # keep-sorted end
+]

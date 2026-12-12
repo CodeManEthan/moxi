@@ -137,6 +137,22 @@ def test_the_stop_waits_for_the_awaited_sender_without_counting(tmp_path):
     assert parent.calls == [("accepted", "i1")]
 
 
+def test_with_no_candidate_the_await_does_not_gate_and_tries_still_ends_it(tmp_path):
+    r, parent, _ = child(tmp_path, duty(tries=1, await_by="reply"), limit_s=180)
+    assert not r.awaiting()
+    assert r.at_stop() == rp.NOT_SENT
+    assert r.at_stop() is None
+    assert parent.calls == [("ended", "i1", "failed", rp.NOT_SENT, "child")]
+
+
+def test_a_trailing_text_after_the_mark_refusal_says_to_put_the_mark_last(tmp_path):
+    d = duty(checklist=LIST)
+    got = rp.check("Assumptions:\n- the branch is merged: true because it said so\n"
+                   "Claims:\n- none\n", d, str(tmp_path), rp.kinds(entries=[]))
+    assert got.verdict == "refused"
+    assert "put the mark last on the line" in got.reason
+
+
 def test_with_no_time_limit_the_await_counts_against_tries(tmp_path):
     r, parent, _ = child(tmp_path, duty(tries=1, await_by="reply"))
     r.hold("Found: it")
