@@ -95,7 +95,7 @@ def test_operator_items_reads_the_waiting_list_with_git_off(monkeypatch):
                       {**question, "id": "B1.M2", "weight": "minor", "at": T2},
                       {**question, "id": "B1.M4", "weight": "major", "at": T4,
                        "not_put": "its build is not finished"}],
-        "builds": [{"round": A}],
+        "builds": [{"round": A}], "switches": [],
         "unreadable": ["one log", "another"], "no_folder": []}
 
     def waiting(*args, **kwargs):
@@ -108,7 +108,7 @@ def test_operator_items_reads_the_waiting_list_with_git_off(monkeypatch):
 
     assert asked == [((), {"refresh": False, "read_git": False})]
     assert set(got) == {"open", "decisions", "waits", "unreadable",
-                        "jobs", "answered", "owed"}
+                        "jobs", "answered", "owed", "switches"}
     assert got["open"] == [
         {"project": "proj-a", "round": A, "id": "Q1", "text": "Which way?", "at": T1,
          "kind": "question", "blocks": "all",

@@ -241,7 +241,7 @@ def test_adopt_and_move_carry_the_references(rounds):
 
 
 def test_the_index_body_lists_them_and_rows_are_derived_again():
-    assert index.DERIVED == 34
+    assert index.DERIVED == 35
     held = state.fold([
         {"v": 1, "n": 1, "type": "question.asked", "actor": "scout",
          "at": "2026-01-02T03:04:05Z", "id": "Q1", "text": SAID, "from": "comms:11",

@@ -13,18 +13,24 @@ only interface 1 is offered, the provider gives no section and its status row sa
 When neither loads, importing this module raises `ImportError` with the reason.
 
 The section reads `moxi_rounds.api.operator_items()` and nothing else, so it runs no git
-and no other process. It shows the open questions and the decisions put to the operator,
-titled
+and no other process. It shows the open questions, the decisions put to the operator and
+the switches that are the operator's, titled
 `Questions and decisions for you`, in the shape the connector's interface gives the
-`questions` kind: the counts; one line counting the open waiting items, which says how
+`questions` kind: the counts, switches among them when there are any; one line
+counting the open waiting items, which says how
 many are marked as agents' own work, when there are any; the questions by round, most
 first; the decisions the same way; a line when logs couldn't be read; then the newest
-items,
+items, switches among them,
 filling what is left of `SECTION_MAX_LINES` lines. A round is named by its slug, with
 its project only when more than one project has items; a question on a project's own
 list by its project.
 
-`open_questions` gives each question its references (`see`), each a `pointer` with a
+`open_questions` lists questions, decisions, jobs and switches (kind `switch`, with
+`asks`: `answer` for one that waits on the operator's on or off, `step` for a due step
+only the operator does). `answer` takes `on` and `off` for a switch, recorded as the
+ruling `N<n>=on|off` through the page's act engine, as `accept` and `reject` are for a
+decision. `open_questions` gives each question its references (`see`), each a
+`pointer` with a
 `note`, and the origin's `from_note`. A note is the path notes' `read_note` takes for a
 `file:` pointer of a round's question: the file in the round's folder, made relative to
 notes' root, links resolved on both sides, written with `/`. It is None for any other
@@ -91,7 +97,8 @@ TOOL_TEXT_MAX_CHARS = 6000
 QUESTION_MAX_CHARS = 300
 OPTION_MAX_CHARS = 160
 DESCRIPTION = (
-    "Lists what waits on the user in Moxi: questions, decisions and jobs, with ids. "
+    "Lists what waits on the user in Moxi: questions, decisions, jobs and switches "
+    "(settings and steps still off after work landed), with ids. "
     "Read it before you put any question to the user, and ask only what it lists. If "
     "an item's 'ruled since' line shows a ruling that answers it, tell the user so "
     "instead of asking it again. If mail asks the user something this list doesn't "
@@ -111,7 +118,8 @@ ANSWER_DESCRIPTION = (
     "Records the user's answers to items open_questions listed. Call it as soon as "
     "the user answers, one entry per item, each with the user's own words in said. "
     "Call it only with what the user said in this chat. Supported kinds are pick "
-    "with choice; accept, reject, park, unpark and done; answered-by with ruling; "
+    "with choice; accept, reject, park, unpark and done; on and off for a switch; "
+    "answered-by with ruling; "
     "and words, correct and explain with words. An answered-by is not recorded here: "
     "when a lead can be told, it is sent with the user's words to the item's lead, "
     "who records it, and the item stays listed until then. Each receipt says whether "
@@ -132,7 +140,8 @@ ANSWER_INPUT = {
                     "item": {"type": "string", "minLength": 1,
                              "description": "The holder and item id from open_questions."},
                     "kind": {"type": "string", "enum": [
-                        "pick", "accept", "reject", "park", "unpark", "done",
+                        "pick", "accept", "reject", "on", "off", "park", "unpark",
+                        "done",
                         "answered-by", "words", "correct", "explain"],
                         "description": "What to do with the item."},
                     "choice": {"type": "string",
@@ -193,7 +202,7 @@ _ITEM = {
     "type": "object",
     "properties": {
         "holder": _STR, "id": _STR,
-        "kind": {"type": "string", "enum": ["question", "decision", "job"]},
+        "kind": {"type": "string", "enum": ["question", "decision", "job", "switch"]},
         "text": _NULL_STR, "blocks": _BLOCKS,
         "options": {"type": "array", "items": _OPTION}, "lean": _NULL_STR,
         "age": _STR, "asked_at": _NULL_STR, "asked_at_shown": _NULL_STR,
@@ -201,6 +210,7 @@ _ITEM = {
         "see": {"type": "array", "items": _SEE},
         "since": {"type": "array", "items": _STR},
         "since_more": {"type": "integer", "minimum": 0}, "replied": _NULL_STR,
+        "asks": _NULL_STR,
     },
     "required": ["holder", "id", "kind", "text", "blocks", "options", "lean",
                  "age", "asked_at", "asked_at_shown", "asked_by", "from", "from_note",
@@ -214,7 +224,8 @@ TOOL_OUTPUT = {
             "questions": {"type": "integer", "minimum": 0},
             "decisions": {"type": "integer", "minimum": 0},
             "jobs": {"type": "integer", "minimum": 0},
-        }, "required": ["questions", "decisions", "jobs"]},
+            "switches": {"type": "integer", "minimum": 0},
+        }, "required": ["questions", "decisions", "jobs", "switches"]},
         "projects": {"type": "array", "items": {"type": "object", "properties": {
             "project": _STR, "count": {"type": "integer", "minimum": 1},
         }, "required": ["project", "count"]}},
@@ -339,10 +350,11 @@ def _operator_items() -> Mapping[str, Any]:
     return api.operator_items()
 
 
-def _counted(count: int, word: str) -> str:
+def _counted(count: int, word: str, many: str | None = None) -> str:
+    many = word + "s" if many is None else many
     if count == 0:
-        return f"no {word}s"
-    return f"{count} {word}" + ("" if count == 1 else "s")
+        return f"no {many}"
+    return f"{count} {word if count == 1 else many}"
 
 
 def _cut(line: str) -> str:
@@ -386,7 +398,8 @@ def section_lines(found: Mapping[str, Any], now: str,
     `now`, each line put through `redact`; and how many lines came back unscanned and
     were dropped."""
     questions, decisions = list(found["open"]), list(found["decisions"])
-    items = [*questions, *decisions]
+    switched = list(found.get("switches") or ())
+    items = [*questions, *decisions, *switched]
     several = len({one["project"] for one in items}) > 1
 
     def where(one: Mapping[str, Any]) -> str:
@@ -394,7 +407,11 @@ def section_lines(found: Mapping[str, Any], now: str,
             return one["project"]
         return one["round"] if several else one["round"].partition("/")[2]
 
-    if items:
+    if switched:
+        head = [f"{_counted(len(questions), 'question').capitalize()}, "
+                f"{_counted(len(decisions), 'decision')} and "
+                f"{_counted(len(switched), 'switch', 'switches')} wait on you."]
+    elif items:
         head = [f"{_counted(len(questions), 'question').capitalize()} and "
                 f"{_counted(len(decisions), 'decision')} wait on you."]
     else:
@@ -444,7 +461,8 @@ def _summary(value: Mapping[str, Any]) -> str:
     parts = [_kind_count(counts[key], one, many)
              for key, one, many in (("questions", "question", "questions"),
                                     ("decisions", "decision", "decisions"),
-                                    ("jobs", "job", "jobs"))
+                                    ("jobs", "job", "jobs"),
+                                    ("switches", "switch", "switches"))
              if counts[key]]
     if not parts:
         return "Nothing waits on you."
@@ -478,6 +496,9 @@ def _open_questions_text(value: Mapping[str, Any]) -> str:
             lines.append("  see: " + " ".join(one["pointer"] for one in item["see"]))
         if item["replied"]:
             lines.append(f"  you replied ({item['replied']}); not yet paired")
+        if item["kind"] == "switch":
+            lines.append("  your answer: on or off" if item.get("asks") == "answer"
+                         else "  yours to do; marked done once it is on")
         if item["since"]:
             ruled = "  ruled since it was asked: " + ", ".join(item["since"])
             if item["since_more"]:
@@ -540,7 +561,7 @@ def _sort_key(row: tuple[str, Mapping[str, Any]]) -> tuple[Any, ...]:
     held = _held_count(one)
     if kind == "question" and held:
         return (0, -held, one.get("at") or "")
-    rank = {"question": 1, "decision": 2, "job": 3}[kind]
+    rank = {"question": 1, "decision": 2, "job": 3, "switch": 4}[kind]
     return (rank, 0, one.get("at") or "")
 
 
@@ -641,6 +662,7 @@ def _value_item(kind: str, one: Mapping[str, Any], now: str,
         "see": see,
         "since": since_ids, "since_more": since_more,
         "replied": _redacted(replied.get("record"), redact),
+        "asks": _redacted(one.get("asks"), redact) if kind == "switch" else None,
     }
 
 
@@ -762,6 +784,7 @@ class Questions:
                 *(("question", one) for one in found["open"]),
                 *(("decision", one) for one in found["decisions"]),
                 *(("job", one) for one in found["jobs"]),
+                *(("switch", one) for one in found.get("switches") or ()),
             ]
             project = args.get("project")
             round_name = args.get("round")
@@ -776,8 +799,10 @@ class Questions:
                         if row[0] == "question" and _message_match(row[1], pointer)]
             rows.sort(key=_sort_key)
 
-            counts = {name + "s": sum(kind == name for kind, _one in rows)
-                      for name in ("question", "decision", "job")}
+            counts = {many: sum(kind == one for kind, _one in rows)
+                      for one, many in (("question", "questions"),
+                                        ("decision", "decisions"), ("job", "jobs"),
+                                        ("switch", "switches"))}
             by_project = Counter(_project(one, kind) for kind, one in rows)
             projects = [{"project": redact(name), "count": count}
                         for name, count in sorted(by_project.items(),
@@ -812,7 +837,7 @@ class Questions:
         counts = value.get("counts") or {}
         ctx.log(refusal=result.refusal, questions=counts.get("questions"),
                 decisions=counts.get("decisions"), jobs=counts.get("jobs"),
-                more=value.get("more"))
+                switches=counts.get("switches"), more=value.get("more"))
         return result
 
     # -- `answer` -------------------------------------------------------------

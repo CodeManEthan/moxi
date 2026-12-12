@@ -8969,3 +8969,22 @@ rounds	packages/rounds/tests/test_step_launch.py	assert found == {"round": ROUND
 rounds	packages/rounds/tests/test_step_launch.py	other = check_line.take(lock, {**check_line.me(), "round": ROUND, "stage": "B2",	keep	round	round
 rounds	packages/rounds/tests/test_step_launch.py	ticket = check_line.take(lock, {**check_line.me(), "round": ROUND, "stage": "B1",	keep	round	round
 rounds	packages/rounds/tests/test_step_launch.py	check_line.write_holder(lock, {**check_line.me(), "round": ROUND, "stage": "B1",	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/api.py	return {"project": entry["round"].partition("/")[0], "round": entry["round"],	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/board.py	if one.get("round") == name and waits.is_job(one["id"])),	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/board.py	if one.get("round") == name))	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/listing.py	the `round` that holds it, its id, its body and what it waits on (`asks`)."""	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/listing.py	return {"round": self.round, "id": self.id, **dict(self.body), "asks": self.asks,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/listing.py	lines += [f"  {row.round} {row.id}: {said}",	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/listing.py	holder = row.round if key in ("waits", "switches") else row.holder	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/page.py	"round": TEXT, "id": TEXT, "key": _s(), "what": _s("scrub"), "how": _s("scrub"),	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/pagehandlers.py	holder = "round" if what in (board.WAIT, board.SWITCH) else "holder"	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	"builds": [{"round": A}], "switches": [],	keep	round	round
+rounds	packages/rounds/tests/test_page.py	calls += [{"what": "switch", "round": one["round"], "id": one["id"]}	keep	round	round
+rounds	packages/rounds/tests/test_page.py	("/api/record", {"what": "switch", "round": BUSY, "id": "N1"}))	keep	round	round
+rounds	packages/rounds/tests/test_page.py	assert (item["round"], item["id"], item["asks"], item["due"]) == (	keep	round	round
+rounds	packages/rounds/tests/test_switch_surfaces.py	assert [(one["round"], one["id"], one["asks"], one["due"]) for one in waits] == [	keep	round	round
+rounds	packages/rounds/tests/test_switch_surfaces.py	"project": "proj-a", "round": A, "id": "N2",	keep	round	round
+rounds	packages/rounds/tests/test_switch_surfaces.py	return {"project": holder.partition("/")[0], "round": holder, "id": key,	keep	round	round
+rounds	packages/rounds/tests/test_switch_surfaces.py	by_round = answer(items, {"round": B}).structured	keep	round	round
+rounds	packages/rounds/tests/test_switch_surfaces.py	assert "yours to do" in answer(items, {"round": B}).text	keep	round	round
+rounds	packages/rounds/tests/test_switch_surfaces.py	waiting = {"switches": [{"round": A, "id": "N1"}, {"round": B, "id": "N2"}]}	keep	round	round

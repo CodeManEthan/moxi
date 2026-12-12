@@ -11,7 +11,7 @@ from moxi import modules
 from test_page_acts import ROUND, PROJECT, kit  # noqa: F401 -- fixture
 
 from moxi import cli, times as moxi_times
-from moxi_rounds import asking, connector, folders, log, opening, pageacts, ruling
+from moxi_rounds import asking, connector, folders, log, opening, pageacts, ruling, switches
 from connector_kit import call
 
 API = modules.load("connector", interface=2).api
@@ -73,7 +73,7 @@ def test_answer_is_served_by_default_and_is_a_write_tool(kit):  # noqa: F811
     assert "when a lead can be told" in tool.description
     answer = tool.input_schema["properties"]["answers"]["items"]["properties"]
     assert answer["kind"]["enum"] == [
-        "pick", "accept", "reject", "park", "unpark", "done", "answered-by",
+        "pick", "accept", "reject", "on", "off", "park", "unpark", "done", "answered-by",
         "words", "correct", "explain"]
     assert "Required for pick" in answer["choice"]["description"]
     assert "Required for answered-by" in answer["ruling"]["description"]
@@ -132,6 +132,52 @@ def test_accept_reject_done_park_and_unpark_are_recorded(kit):  # noqa: F811
         {"item": f"{ROUND} B1.M1", "kind": "reject", "said": "no, drop it"}])
     # B1.M1 was accepted above, so this reject is refused by the record.
     assert result3.structured["receipts"][0]["state"] == "refused"
+
+
+def switched(round_dir) -> None:
+    """The switch N1 of the kit's round, keyless and not answered."""
+    log.append(log.round_log(round_dir), switches.RECORDED,
+               {"id": "N1", "what": "a row in the export table", "how": "fill it in",
+                "needs": "lead"}, by="atlas-lead")
+
+
+@pytest.mark.parametrize("kind", ["on", "off"])
+def test_on_and_off_on_a_switch_are_recorded_through_the_connector_door(
+        kit, kind):  # noqa: F811
+    switched(kit)
+    comms = Comms()
+
+    result = answer(comms, [{"item": f"{ROUND} N1", "kind": kind,
+                             "said": f"turn it {kind}"}])
+
+    [receipt] = result.structured["receipts"]
+    event = events()[-1]
+    assert (event["type"], event["rules"]) == ("ruling.recorded", f"N1={kind}")
+    assert event["record"].startswith("page:connector/")
+    assert receipt["state"] == "recorded" and receipt["ruling"]["id"] == event["id"]
+    assert f"{ROUND} N1: recorded as {event['id']}: N1={kind}" in result.text
+    assert f"turn it {kind}" in comms.to("atlas-lead")[0]
+
+
+def test_on_off_and_accept_on_the_wrong_item_and_a_second_answer_are_refused(
+        kit):  # noqa: F811
+    switched(kit)
+    before = events()
+
+    wrong = answer(Comms(), [
+        {"item": f"{ROUND} B1.M1", "kind": "on", "said": "on"},
+        {"item": f"{ROUND} N1", "kind": "accept", "said": "yes"}])
+
+    assert [one["state"] for one in wrong.structured["receipts"]] == ["refused", "refused"]
+    assert (f"{ROUND} B1.M1: refused: on answers a switch (N<n>), and B1.M1 is none"
+            in wrong.text)
+    assert f"{ROUND} N1: refused: accept answers a decision, and N1 is a switch" in wrong.text
+    assert events() == before
+    first = answer(Comms(), [{"item": f"{ROUND} N1", "kind": "on", "said": "on"}])
+    assert first.structured["receipts"][0]["state"] == "recorded"
+    second = answer(Comms(), [{"item": f"{ROUND} N1", "kind": "off", "said": "off"}])
+    assert second.structured["receipts"][0]["state"] == "refused"
+    assert f"{ROUND} N1: refused: N1 is already answered, on, by " in second.text
 
 
 def test_a_read_back_entry_is_refused_as_a_kind_the_tool_does_not_take(kit):  # noqa: F811
