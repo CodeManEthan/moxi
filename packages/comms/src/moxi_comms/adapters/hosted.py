@@ -8,17 +8,14 @@ import time
 from pathlib import Path
 
 from . import headless as headless_mod
+from .headless import ANSWER
 from .claude_shim import (DELIVERY_BY, digest_senders, first_hand, invocation_of,
                           render_digest, takes_report)
-from .harness import (SOURCE_COMPACT, SOURCE_RESUME, SOURCE_STARTUP, HarnessAdapter,
-                      launch_stamp)
+from .harness import (FLUSH_RETRY, SOURCE_COMPACT, SOURCE_RESUME, SOURCE_STARTUP,
+                      HarnessAdapter, launch_stamp)
 
-log = logging.getLogger("comms.hosted")
-
-FLUSH_RETRY = 1.0
 WAIT_RETRY = 0.5
 STEER_FALLBACK = ("idle", "loading")
-ANSWER = "answer"
 FIND_STEP = 2.0
 MCP_TOKEN_CAPABILITY = "mcp-token"
 RELOAD_WAIT = 25.0
@@ -108,7 +105,7 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
     STATE_NOUN = "session record"
     QUIET_OFFLINE_ON_STOP = True   # a wrapper stopping closed it: nothing to say
     HOLDS_UNTIL_TURN_ENDS = True   # a digest's ids are held until its turn ends
-    log = log
+    log = logging.getLogger("comms.hosted")
 
     def __init__(self, agent, *, socket_path=None, find=None,
                  harness_pid: int | None = None, claim_socket=None, alive=None,
@@ -884,8 +881,8 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
     def on_delivered(self, text: str, high: int, identity, count: int, receipt) -> None:
         if self._daemon is not None:
             self.notify_injected(identity, high, text)
-        log.info("injected %d message(s) for %s through %s as digest %s",
-                 count, identity, high, receipt)
+        self.log.info("injected %d message(s) for %s through %s as digest %s",
+                      count, identity, high, receipt)
 
     def retry_delay(self) -> float:
         return FLUSH_RETRY

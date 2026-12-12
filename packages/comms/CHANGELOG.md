@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Wrappers that run a turns host now share one adapter body and one launch path. Codex
+  keeps its thread record, cache path, layer one and Windows host lookup in its own
+  adapter, while the Claude and Codex wrappers keep their existing commands and
+  behaviour.
 - A claim holder's file is removed once: the first close that asks for removal does
   it, a close that comes while it runs waits for it to finish and removes nothing,
   and a later close removes nothing. Two closes of one holder no longer race to
