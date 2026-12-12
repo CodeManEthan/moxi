@@ -52,7 +52,7 @@ def decision(id_="M1", weight="major", *, forecloses=False, text=RETRIED, stage=
 
 
 def report(round_dir, head, *listed, name="report.md"):
-    keys = ['kind = "build"', 'verdict = "publishable"', 'pass = "full"',
+    keys = ['kind = "build"', 'switches = "none"', 'verdict = "publishable"', 'pass = "full"',
             'by = "critic"', 'model = "a-model"', 'stage = "B1"', f'head = "{head}"']
     path = round_dir / name
     path.write_text(f"# {name}\n\n```toml rounds\n" + "\n".join(keys)

@@ -77,3 +77,21 @@ doc = "The trigger gate's setup half, which turns enforces through the guard clo
 read = "use"
 label = "Trigger gate: setup half"
 line = "Every trigger runs in a named environment with the loadout repo attached."
+
+[triggers_check.tell]
+type = "list"
+items = "str"
+default = []
+doc = "The comms names moxi cloud triggers check tells, once each through comms' teller, of each cloud build no admission covers, each trigger whose brief says Not a build:, the refusals per session and a ledger no full RemoteTrigger list has fed. Empty: the check only prints them. Each admitted build goes to its stage's lead whatever this holds."
+read = "use"
+label = "Trigger check: who is told"
+line = "Comms names told of skipped rounds, non-builds, refusals and a stale ledger; empty prints only."
+
+[triggers_check.fresh_s]
+type = "int"
+default = 3600
+doc = "How long, in seconds, the trigger ledger may go without a full RemoteTrigger list before moxi cloud triggers check says it isn't fed."
+read = "use"
+label = "Trigger check: ledger fresh for"
+line = "Seconds since the last full RemoteTrigger list before the check says the ledger isn't fed."
+unit = "seconds"
