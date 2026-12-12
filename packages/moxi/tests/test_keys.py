@@ -330,6 +330,27 @@ def test_a_second_read_during_a_drift_does_not_load_the_record_again(
     assert loads["n"] == 3
 
 
+def test_a_second_config_use_does_not_look_up_own_version_again(
+        schema, tmp_path, monkeypatch):
+    module = "versioncache"
+    other_record(tmp_path, module=module)
+    calls = {"n": 0}
+
+    def distribution(loaded_module):
+        assert loaded_module == module
+        calls["n"] += 1
+        return types.SimpleNamespace(version="1.2")
+
+    monkeypatch.setattr(_keys, "_distribution", distribution)
+    path = tmp_path / "demo.toml"
+    path.write_text("[archive]\nrecord = 1\n")
+    reader = config.Config(module, schema, env={}, path=path)
+    assert list(reader.start().left_out) == ["archive"]
+    assert reader.use("backend") == "local"
+    assert reader.use("backend") == "local"
+    assert calls["n"] == 1
+
+
 def test_config_set_unset_and_answer_record_on_both_branches(
         site, tmp_path, monkeypatch):
     from moxi import cli

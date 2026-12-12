@@ -17,7 +17,8 @@ keeps the file as it is and reads no entry from it.
                                   against the record file's stamp and the
                                   entry stamps it checked, and not read
                                   again while those hold
-    own_version(module)           this copy's version of `module`, or None
+    own_version(module)           this copy's version of `module`, or None,
+                                  kept for the process lifetime
 
 An entry counts only while the copy that wrote it is still installed as it
 was: the same dist-info folder, with its `RECORD` unchanged. An editable
@@ -40,6 +41,7 @@ from __future__ import annotations
 import os
 import sys
 import threading
+from functools import cache
 
 #: The record's file, in the core's state directory.
 FILE = "keys.json"
@@ -299,8 +301,10 @@ def declared_names(module: str) -> dict[str, tuple[str, str]]:
     return dict(names)
 
 
+@cache
 def own_version(module: str) -> str | None:
-    """This copy's version of `module`, or None when it is not installed."""
+    """This copy's process-lifetime version of `module`, or None when it is
+    not installed."""
     dist = _distribution(module)
     return None if dist is None else str(dist.version)
 
