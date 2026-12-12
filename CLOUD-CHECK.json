@@ -1,0 +1,19 @@
+{
+  "tip": "98ccb253dd8db961723729ccaf3c5a8737433dcc",
+  "base": "85885b20421dd1bcbea127771ec5c36342ae1ac5",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 85885b20421dd1bcbea127771ec5c36342ae1ac5",
+  "exit": 1,
+  "packages": {
+    "turns": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/turns/tests/test_claude_host.py::test_the_run_ends_an_hour_after_its_last_turn_whatever_it_holds"
+  ],
+  "environment_failures": [],
+  "duration_s": 507,
+  "notes": "Only package touched: turns (3736 passed, 1 failed, 14 skipped); the one failure passed on its rerun alone, so it is flaky. git is 2.43.0 (git-core PPA blocked by proxy), but no failure came from git; 'web' static step skipped (no node_modules); Chromium 1243 symlinked as 1248 (download blocked), launch verified, and turns has no browser tests.",
+  "failure_text": {
+    "packages/turns/tests/test_claude_host.py::test_the_run_ends_an_hour_after_its_last_turn_whatever_it_holds": "    @needs_endpoint\n    def test_the_run_ends_an_hour_after_its_last_turn_whatever_it_holds(host):\n        hosted = host(hold_s=1.0)\n        hosted.ended(hosted.deliver(\"[[bg subagent a1 0]]\"))\n        assert hosted.harness._run is not None\n        assert hosted.run_ended(1, timeout=10)\n>       assert hosted.harness.agents().entries == ()\nE       AssertionError: assert (Agent(id='a1...ite_at=None),) == ()\nE         \nE         Left contains one more item: Agent(id='a1', kind='subagent', state='running', final=False, description='subagent', parent_id=None, is_fork=False, last_write_at=None)\nE         Use -v to get more diff\n\ntests/test_claude_host.py:725: AssertionError"
+  }
+}
