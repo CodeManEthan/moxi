@@ -344,8 +344,9 @@ def test_moxis_own_rows_are_one_group_by_module(seeded, ui_shell, ui_page):
         drawn = moxi.locator(f'.item[data-id="{r["id"]}"] moxi-ui-row')
         expect(drawn).to_have_attribute("name", r["name"])
         expect(drawn).to_have_attribute("where", re.compile(rf"^{re.escape(r['module'])}\b"))
-    # No row of his is in it.
-    assert not [i for i in ids(moxi.locator(".item")) if i.startswith("services/")]
+    # No row of his is in it; services' own timer is a module row, not his.
+    his = {r["id"] for r in listed if r["form"] != "module"}
+    assert his and not his & set(ids(moxi.locator(".item")))
 
 
 def test_a_running_daemon_says_since_when(seeded, ui_page, ui_times):
