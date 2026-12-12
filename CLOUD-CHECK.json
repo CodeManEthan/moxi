@@ -1,0 +1,20 @@
+{
+  "tip": "8fa2dd84ae736f3b6c18e3a88d36f4fc8f85c4c8",
+  "base": "c20b5ff2978e473cb96a7d3ea588b512e4c61282",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base c20b5ff2978e473cb96a7d3ea588b512e4c61282",
+  "exit": 75,
+  "packages": {
+    "moxi-dev": "passed",
+    "rounds": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "rounds (package run ended at its 900 s bound)"
+  ],
+  "environment_failures": [],
+  "duration_s": 1313,
+  "notes": "No test failed; rounds hit its 900 s bound with all 7117 tests done, stuck in a ui_shells module teardown (TestShell.stop) on gw1. Rerun of rounds alone passed (7112 passed, 5 skipped, 851 s, exit 0), so slow but within bound. git 2.43.0 (PPA blocked); no repo/old-git failures. Chromium 1243 symlinked as 1248 for Playwright; browser tests ran.",
+  "failure_text": {
+    "rounds (package run ended at its 900 s bound)": "moxi-dev check: rounds: its tests ran past their 900 s bound, so the check ended the run and every process under it and fails the package; the 5 processes still running then wrote their stacks to /home/user/moxi/.moxi-dev/run/rounds.stacks"
+  }
+}
