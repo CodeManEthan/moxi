@@ -111,7 +111,7 @@ def link(rig):
 def ringing(rig, link, answer=None, *, hold=False, clock=None, tool_wait_s=5):
     """Real tools over the rig's link, with a ringer on a fake clock and a fake runner,
     and an address recorded an hour before the clock."""
-    tools = tools_mod.Tools(link, result=Result, on_refused=getattr(Result, "refused"),
+    tools = tools_mod.Tools(link, result=Result, on_refused=Result.refused,
                             wait_default_s=2, wait_max=tool_wait_s, record=rig.record)
     runner = Runner(answer, hold=hold)
     clock = clock or Clock()

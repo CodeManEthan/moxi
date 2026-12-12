@@ -52,6 +52,11 @@ def fast():
     return iter(lambda: 0.05, None)
 
 
+def refusal_result(code, text, **fields):
+    return Result(text, {"refusal": code, **fields, "message": text}, is_error=True,
+                  refusal=code)
+
+
 @pytest.fixture
 def link(rig):
     got = Link(ME, backoff=fast, held_retry=0.2)
@@ -63,7 +68,7 @@ def link(rig):
 
 @pytest.fixture
 def tools(rig, link):
-    return tools_mod.Tools(link, result=Result, on_refused=getattr(Result, "refused"),
+    return tools_mod.Tools(link, result=Result, on_refused=refusal_result,
                            wait_default_s=2, wait_max=5, record=rig.record)
 
 
