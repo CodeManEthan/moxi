@@ -125,7 +125,7 @@ from typing import Any
 from moxi import exit as codes
 from moxi import harnesses as harness_table, modules
 
-from . import catalog, listeners, quiet, selfrecycle, slots, store, target
+from . import catalog, listeners, quiet, selfrecycle, slots, store, stuck, target
 
 log = logging.getLogger("moxi.launcher.recycle")
 
@@ -352,6 +352,10 @@ def _expiry(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: An
         if kind != "cold":
             return Verdict(None, kind, f"the session's cache is {kind}")
         current_settings = settings if settings is not None else _settings()
+        counted = stuck.read(conn, row, sid, cache=cache)
+        if counted.stuck:
+            return Verdict(None, "stuck", f"session {sid} has {counted.count} unanswered "
+                           "inputs and no newer model request")
         reading = _quiet_read(found.session, row, api, current_settings)
         verdict = _held(conn, row, command, reading)
         if verdict is not None and verdict.outcome is None:
@@ -370,7 +374,11 @@ def _expiry(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: An
         if verdict is not None:
             return _blocked(conn, run, verdict)
         age = getattr(clock, "age_s", None)
-        return _act(conn, run, found.session, command, reading.turn_number, age)
+        acted = _act(conn, run, found.session, command, reading.turn_number, age)
+        if acted.outcome == "unconfirmed":
+            stuck.after(conn, row, sid, run.run_id, cache=cache, slots_api=api,
+                        current=current_settings)
+        return acted
     finally:
         found.close()
 
