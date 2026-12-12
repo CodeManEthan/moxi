@@ -31,7 +31,7 @@ function line(kind, stage, cells, more = {}) {
 
 function round(lines, more = {}) {
   return { name: "moxi/a-round", project: "moxi", slug: "a-round", description: null, flow: "full",
-           standing: "fold-first", version: 3, step: null, counts: { open: 0, parked: 0 }, stalls: [],
+           standing: "fold-first@v3", version: 3, step: null, counts: { open: 0, parked: 0 }, stalls: [],
            group: "moving", phrase: [], mine: 0, last_at: null, rev: "r", lines,
            folds: { more: 0, landed: 0, not_started: { n: 0, ready: 0, held: 0, child: 0 } }, started_in: null,
            opened_at: "2026-12-01T10:00:00Z",
@@ -118,6 +118,17 @@ const KINDS = [
   ["trace", "C12", "waits on the design: no row for C12", WAITS],
   ["repo", "B1", "waits on B1, this flow's one build in moxi", WAITS],
 ];
+
+test("a verified wait reads the standing as served: the verdict word, or none before any verdict", () => {
+  const verified = wait("verified", null);
+  for (const [standing, words] of [["fold-first@v3", "waits on the design: not verified, fold-first"],
+                                   ["publishable@v12", "waits on the design: not verified, publishable"],
+                                   ["none", "waits on the design: not verified"],
+                                   [null, "waits on the design: not verified"]]) {
+    const made = round([line("stage", "B2", { commission: cell("waiting") }, { waits: [verified] })], { standing });
+    assert.equal(waitWords(verified, made.lines[0], made), words);
+  }
+});
 
 for (const [kind, subject, words, status] of KINDS) {
   test(`a ${kind} wait is worded by its kind and makes the build ${status}`, () => {

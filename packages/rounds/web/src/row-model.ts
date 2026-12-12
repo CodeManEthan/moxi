@@ -106,6 +106,13 @@ export function needName(need: string): string {
   return need.replace(/:(B\d+)$/, " $1");
 }
 
+/** The verdict word of a round's standing as the board serves it (`fold-first@v4`, or
+ * `none` before any verdict): `fold-first`, or null when there is no verdict. */
+export function standingWord(standing: string | null | undefined): string | null {
+  const word = (standing ?? "").replace(/@v\d+$/, "");
+  return word && word !== "none" ? word : null;
+}
+
 /** One wait of a build's commission in the row's words, by its kind; a kind the row
  * doesn't know, or one that lacks what its words name, in rounds' own words. */
 export function waitWords(wait: CommissionWait, line: Line, round: Round): string {
@@ -117,9 +124,10 @@ export function waitWords(wait: CommissionWait, line: Line, round: Round): strin
     case "need": return about ? `waits on ${needName(about)}` : wait.reason;
     case "frozen": return "waits on the design: no version frozen";
     case "moved": return "waits on the design: changed since it was frozen";
-    case "verified":
-      return round.standing ? `waits on the design: not verified, ${round.standing}`
-        : "waits on the design: not verified";
+    case "verified": {
+      const word = standingWord(round.standing);
+      return word ? `waits on the design: not verified, ${word}` : "waits on the design: not verified";
+    }
     case "trace": return about ? `waits on the design: no row for ${about}` : wait.reason;
     case "repo":
       return about && line.repo ? `waits on ${about}, this flow's one build in ${line.repo}` : wait.reason;
