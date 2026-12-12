@@ -51,8 +51,9 @@ it derived again and the old and new value of each field it changed.
 Its switches are shown each with its state, who needs it, its stage, how it is turned
 on, the operator's answer or the command that records one, its newest mark, and, while
 it is open, when its step is due and the command that marks it. A finished stage with
-an open switch reads as landed, still off, with the open ids. Nothing here reads the
-config, so who owes a step is not shown.
+an open install step reads as landed, not installed yet, with that step's id and how.
+A finished stage with any other open switch reads as landed, still off, with those
+ids. Nothing here reads the config, so who owes a step is not shown.
 
 **A later kind of record** (a stage, a build, a waiting item) is a row of `SECTIONS`:
 its key, what it reads from a `Shown`, and how that reads as lines. What a round is
@@ -1146,21 +1147,54 @@ def _stages(state: states.State) -> list[dict]:
     """The stages the round declared: what each builds on or the round it stands for,
     what it waits for, its slices, the design version that first carried it, and
     whether it is finished or left the plan, with the ids of its open switches
-    (`still_off`)."""
+    (`still_off`) and each open install step (`install_steps`: its id and how)."""
     finished, left = questions.finished_stages(state), questions.left_stages(state)
     open_switches = switches.open_of(state)
-    return [{"id": stage.id, "repo": stage.repo, "branch": stage.branch,
-             "round": stage.round, "after": list(stage.after),
-             "slices": [dict(piece) for piece in stage.slices], "why": stage.why,
-             "version": stage.version, "by": stage.actor, "at": stage.at,
-             "finished": stage.id in finished, "left": stage.id in left,
-             "still_off": [one.id for one in open_switches if one.stage == stage.id]}
-            for stage in state.stages]
+    rows = []
+    for stage in state.stages:
+        of_stage = [one for one in open_switches if one.stage == stage.id]
+        rows.append({"id": stage.id, "repo": stage.repo, "branch": stage.branch,
+                     "round": stage.round, "after": list(stage.after),
+                     "slices": [dict(piece) for piece in stage.slices], "why": stage.why,
+                     "version": stage.version, "by": stage.actor, "at": stage.at,
+                     "finished": stage.id in finished, "left": stage.id in left,
+                     "still_off": [one.id for one in of_stage],
+                     "install_steps": [{"id": one.id, "how": one.how}
+                                       for one in of_stage
+                                       if one.kind == switches.INSTALL]})
+    return rows
+
+
+def _install_phrase(steps: list) -> str:
+    """The open install steps of a finished stage: `landed, not installed yet: N3
+    (how: ...)`."""
+    shown = ", ".join(f"{item['id']} (how: {item['how']})" if item.get("how")
+                      else item["id"] for item in steps)
+    return f"landed, not installed yet: {shown}"
+
+
+def _finished_tail(one: dict) -> str:
+    """What a finished stage adds: the install steps, then any other open switch,
+    or `finished` when nothing is open."""
+    steps = list(one.get("install_steps") or [])
+    install_ids = {step["id"] for step in steps}
+    parts = []
+    if steps:
+        parts.append(_install_phrase(steps))
+    others = [switch_id for switch_id in one.get("still_off") or []
+              if switch_id not in install_ids]
+    if others:
+        parts.append(f"landed, still off: {', '.join(others)}")
+    if not parts:
+        return "; finished"
+    return "; " + "; ".join(parts)
 
 
 def stage_line(one: dict) -> str:
     """A stage in a line: `B1: proj-a on rounds-core, after B2; 3 slices`. A finished
-    stage with an open switch reads `landed, still off: N1, N2` until each is closed."""
+    stage with an open install step reads `landed, not installed yet: N3 (how: ...)`,
+    with that step's id and how, until it closes. Any other open switch of a finished
+    stage reads `landed, still off: N1, N2` until each is closed."""
     what = (f"the round {one['round']}" if one["round"] is not None else
             f"{one['repo']} on {one['branch']}")
     line = f"{one['id']}: {what}"
@@ -1171,10 +1205,8 @@ def stage_line(one: dict) -> str:
         line += f"; {count} slice{'' if count == 1 else 's'}"
     if one["left"]:
         line += "; left the plan"
-    elif one["finished"] and one.get("still_off"):
-        line += f"; landed, still off: {', '.join(one['still_off'])}"
     elif one["finished"]:
-        line += "; finished"
+        line += _finished_tail(one)
     return line
 
 

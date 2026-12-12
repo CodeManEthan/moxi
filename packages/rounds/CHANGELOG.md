@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- `show` and a round's note read a finished stage with an open install step as
+  `landed, not installed yet: N3 (how: update this environment from /opt/app)`, with
+  the step's id and how, until the step closes. A finished stage with any other open
+  switch still reads `landed, still off`. `show --json` lists the open install steps
+  of a stage as `install_steps`, each with `id` and `how`, and `still_off` still lists
+  every open switch's id. The project's `director` owes an open install step, or the
+  round's lead when that name is empty.
+- A finish that lands a change under a path this environment's source record names
+  records an install step with the finish. The finish completes when the record or
+  the diff cannot be checked. `moxi rounds installed` marks done each open
+  install step of every open round that this environment carries once its source
+  record is `done`, and the notices timer does that on each pass. `mark N<n> --done`
+  on an install step refuses while the record does not carry the landing, and names
+  the record's commit. `--record PTR` marks a landing installed elsewhere.
 - A queue project's optional `ci.move` table can move named jobs that have waited on a
   full runner label to an online, idle runner with another label. The lander cancels
   the run, waits for it to end, runs the route command, reruns its cancelled jobs once,

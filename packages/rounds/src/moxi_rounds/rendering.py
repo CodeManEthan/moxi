@@ -36,7 +36,10 @@ with no writer at work is unreadable, and said so as any other.
 What a file lists is what `showing` gives for the same state: the questions each with
 who asked it and when, the rulings each with its pointer, the operator's words kept
 with it, the question or decision it answers with the option it chose, and what it
-replaces or takes back.
+replaces or takes back. A finished stage with an open install step is read in the
+flow as landed, not installed yet, with the step's id and how, the same line
+`showing.stage_line` gives `show`. A finished stage with any other open switch stays
+landed, still off.
 
 **The register.** `rulings.md` holds the rulings of substance: the ones that say what is
 built. An act on the process (a parking, a withdrawal, a move or a taking back)
