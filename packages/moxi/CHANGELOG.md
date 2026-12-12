@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- On Windows, `moxi.writes` no longer judges a write by NTFS's name for a deleted item.
+  When a path is resolved while its file or a folder on it is being removed, Windows can
+  give `\$Extend\$Deleted\<id>` as its real name, so the test fence and the core's
+  write guard refused a write inside an allowed folder as outside it. Such a resolution is
+  now read back from the path the call passed, its deleted part's parent resolved again.
+  A part that is a symlink or junction keeps the deleted name, so a link whose target is
+  being removed can't carry a write out of an allowed folder.
+
 - `proc.identity`'s docstring now says that on Windows an ended process can still be
   named while a handle on it is open, and `alive` says whether it runs.
 

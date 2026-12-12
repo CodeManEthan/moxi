@@ -34,6 +34,20 @@ against it; a `dir_fd` that can't be read names no path. `open`'s event carries 
 descriptor, so a relative open is judged against the working directory. On Windows a
 long-form path (`\\\\?\\C:\\...`) is given as the plain path it names (`plain`).
 
+On Windows a path resolves through the handle the system opens on it, and NTFS names an
+item deleted while that handle is open by a name under the volume's `\\$Extend\\$Deleted`
+folder, which no write can reach. Two removers of one directory at once can hand a
+resolution that name. A resolution under it (matched in any case) is read back from the
+name the call passed: the names after the deleted item's id are the passed path's last
+names, so their count gives the deleted part's place; that part's parent is resolved by
+the same rule (a parent also being deleted walks up again), and the deleted part's name
+and the names after it are joined on it, the deleted part itself not followed. The rule
+holds only for a part that is not itself a link: where the part is a symlink, a junction
+or any other reparse point, or can't be read, or the names after the id are not the
+passed path's, the deleted name stands, and a guard judges it as it is. What remains is
+the race every write guard has: the place a name resolves to can change between the
+judging and the write.
+
 Standard library only, and nothing heavy imported at module level, since a hook reads
 every event through it.
 """
@@ -42,6 +56,7 @@ from __future__ import annotations
 
 import ntpath
 import os
+import stat
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -145,17 +160,67 @@ def _resolve(path: object, dir_fd: object = None, *, follow: bool = True) -> str
         return None
     if not text:
         return None
-    if not os.path.isabs(text):
+    names = ntpath if WINDOWS else os.path
+    if not names.isabs(text):
         base = _fd_path(dir_fd)
         if base is None:
             return None
-        text = os.path.join(base, text)
+        text = names.join(base, text)
     if follow:
-        return plain(os.path.realpath(text))
+        return _real(text)
     # Split before resolving: `link/../name` follows link and then walks back from its
     # target. Lexically collapsing the `..` first would judge a different destination.
-    head, tail = os.path.split(text)
-    return plain(os.path.join(os.path.realpath(head), tail))
+    head, tail = names.split(text)
+    return plain(names.join(_real(head), tail))
+
+
+#: NTFS's folder of items deleted while a handle is open on them, after a volume's root,
+#: in lower case.
+_DELETED_DIR = "\\$extend\\$deleted\\"
+
+
+def _real(text: str) -> str:
+    """`text` after symlinks, as a plain path; on Windows a resolution under NTFS's
+    deleted-items folder is read back from `text` (module doc)."""
+    found = plain(os.path.realpath(text))
+    return _undeleted(text, found) if WINDOWS else found
+
+
+def _undeleted(text: str, found: str) -> str:
+    """`found`, the resolution of `text`; where it names an item NTFS has deleted, the
+    place `text` names: the deleted part's parent resolved, with the part's name and the
+    names after it joined on."""
+    drive, rest = ntpath.splitdrive(found)
+    if not drive or not rest.lower().startswith(_DELETED_DIR):
+        return found
+    # `rest` is `\$Extend\$Deleted\<id>` and then the names realpath could not resolve
+    # and joined as passed: their count places the deleted part among the passed names.
+    after = [name for name in rest[len(_DELETED_DIR):].split("\\") if name][1:]
+    passed_drive, passed_rest = ntpath.splitdrive(ntpath.normpath(text))
+    passed = [name for name in passed_rest.split("\\") if name]
+    kept = len(passed) - len(after)
+    if not passed_drive or kept < 1 or [ntpath.normcase(name) for name in after] \
+            != [ntpath.normcase(name) for name in passed[kept:]]:
+        return found
+    deleted = passed_drive + "\\" + "\\".join(passed[:kept])
+    if not _is_plain_name(deleted):
+        return found
+    parent = _real(passed_drive + "\\" + "\\".join(passed[:kept - 1]))
+    return ntpath.join(parent, *passed[kept - 1:])
+
+
+def _is_plain_name(path: str) -> bool:
+    """Whether `path` is gone or names neither a symlink nor any other reparse point (a
+    junction, say); False when it can't be read."""
+    try:
+        found = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except (OSError, ValueError):
+        return False
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    return not (stat.S_ISLNK(found.st_mode)
+                or getattr(found, "st_file_attributes", 0) & reparse)
 
 
 # -- the readers -----------------------------------------------------------------------
