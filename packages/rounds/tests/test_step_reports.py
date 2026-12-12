@@ -56,7 +56,7 @@ def report(round_dir, head, *listed, step=REVIEW, name="review.md", verdict="pub
     """Write a report read at `head` listing the findings `listed`, each `(id,
     severity, state)`: a report of the step `step`, or of the build with `step` None.
     Returns its path."""
-    kind = 'kind = "build"' if step is None else f'kind = "step"\nstep = "{step}"'
+    kind = 'kind = "build"\nswitches = "none"' if step is None else f'kind = "step"\nstep = "{step}"'
     keys = [kind, f'verdict = "{verdict}"', 'pass = "full"', f'by = "{by}"',
             'model = "a-model"', 'stage = "B1"', f'head = "{head}"']
     more = "".join(f'\n\n[[finding]]\nid = "{id_}"\nseverity = "{severity}"\n'

@@ -182,6 +182,9 @@ def test_the_design_step_names_who_writes_it_the_file_and_the_command(round_dir,
     assert printed == [
         f"round {ROUND}   flow full   step design   by lead, tier second",
         f"claim: moxi rounds claim {ROUND} --step design --role lead, first",
+        "switch: a setting the work adds that is off by default, or a step it needs "
+        f"after landing: moxi rounds switch {ROUND} (--key MODULE:KEY | --what TEXT) "
+        "--how TEXT --needs lead|operator [--stage B<n>]",
         "reads: nothing named",
         f"write: design.md in {round_dir}",
         f"then:  moxi rounds fold {ROUND}",
