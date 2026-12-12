@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import random
 import subprocess
 import sys
 import threading
@@ -22,6 +23,7 @@ from moxi import modules
 
 from moxi_comms import chat_address as address
 from moxi_comms import connector, ring
+from moxi_comms import machine_line
 from moxi_comms.client import DaemonOffline
 from moxi_comms.connector import tools as tools_mod
 from moxi_comms.connector.link import Link
@@ -189,6 +191,85 @@ def test_each_row_settles_on_the_daemon_as_its_class_says(rig, link, answer, rea
         assert wait_until(lambda: pending_ids(link) == ids)
         got = call(r.tools, "check_messages")
         assert [m["id"] for m in got.structured["messages"]] == list(reversed(ids))
+        assert all(m["may_repeat"] for m in got.structured["messages"])
+        assert "may repeat" in got.text
+
+
+def test_random_interleavings_leave_each_message_shown_or_owed(
+        rig, link):
+    planner(rig)
+    r = ringing(rig, link)
+    ids = []
+    for n in range(18):
+        body = machine_line.compose([ME], f"urgent {n}", interrupt=True)
+        ids.append(str(rig.record.post_as_identity(
+            "planner@proj-a", rig.names_channel, body).id))
+    assert wait_until(lambda: int(link.unread({"limit": 0})["total"]) == len(ids))
+
+    rng = random.Random(41)
+    actions = ["check_messages", "send", "send_and_wait", "ring"] * 3
+    actions.extend(rng.choice(actions) for _ in range(12))
+    rng.shuffle(actions)
+    new_carries = {mid: 0 for mid in ids}
+    confirmed = set()
+
+    def note(messages, *, written):
+        for message in messages:
+            mid = str(message["id"])
+            if mid not in new_carries:
+                continue
+            if not message["may_repeat"]:
+                new_carries[mid] += 1
+            if written:
+                confirmed.add(mid)
+
+    for action in actions:
+        if action == "ring":
+            before = {str(message["message_id"]): bool(message.get("may_repeat"))
+                      for message in link.unread(
+                          {"order": "newest", "front": "only"}).get("messages") or ()}
+            previous = len(r.run.calls)
+            r.clock.t += 600
+            once(r)
+            if len(r.run.calls) == previous:
+                continue
+            rung = ends(r.run.calls[-1][2])
+            for mid in rung:
+                if mid in new_carries and not before.get(mid, False):
+                    new_carries[mid] += 1
+                confirmed.add(mid)
+            continue
+
+        outcome = rng.choice(("written", "failed", "hung-up"))
+        args = {
+            "check_messages": {"limit": rng.randint(1, 5)},
+            "send": {"to": "planner@proj-a", "text": "property send"},
+            "send_and_wait": {
+                "to": "main@proj-b", "text": "property wait", "wait_s": 1},
+        }[action]
+
+        async def invoke():
+            ctx = Ctx()
+            got = await getattr(r.tools, action)(args, ctx)
+            check(r.tools, action, got)
+            if outcome != "hung-up":
+                await ctx.answered(written=outcome == "written")
+            return got
+
+        got = run(invoke())
+        carried_messages = [*(got.structured.get("front") or ()),
+                            *(got.structured.get("messages") or ())]
+        note(carried_messages, written=outcome == "written")
+        if outcome == "hung-up" and carried_messages:
+            link.stop()
+            link.start()
+            assert wait_until(lambda: link.bound)
+
+    owed = {str(message["message_id"]) for message in link.unread(
+        {"order": "newest", "limit": 100}).get("messages") or ()}
+    assert set(ids) <= confirmed | owed
+    assert not confirmed & owed
+    assert max(new_carries.values()) <= 1
 
 
 # --------------------------------------------------------------------------- check_messages

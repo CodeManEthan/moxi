@@ -150,11 +150,16 @@ class Ringer:
                 return None
             awaited = self.tools.awaited
             picked = []
-            if getattr(self.link, "has_unread", False):
-                front = await asyncio.to_thread(
-                    self.link.unread, {"order": "newest", "front": "only",
-                                       "skip_replies_to": sorted(awaited)})
-                picked = ringable(front.get("messages") or (), doc)
+            try:
+                has_unread = getattr(self.link, "has_unread", False)
+                if has_unread:
+                    front = await asyncio.to_thread(
+                        self.link.unread, {"order": "newest", "front": "only",
+                                           "skip_replies_to": sorted(awaited)})
+                    picked = ringable(front.get("messages") or (), doc)
+            except (DaemonError, DaemonOffline) as exc:
+                log.warning("the ring couldn't read front mail: %s", exc)
+                return None
             if not picked:
                 pending = [p for p in self.link.pending()
                            if str(p.get("reply_to") or "") not in awaited]

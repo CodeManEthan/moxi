@@ -433,7 +433,7 @@ def test_check_messages_newest_first_with_limit_and_read_means_written(rig, tool
     assert [m["id"] for m in got.structured["messages"]] == list(reversed(ids[1:]))
     assert got.structured["more_waiting"] == 1
     assert got.text.startswith("2 unread messages for you, newest first")
-    assert "1 more wait." in got.text
+    assert "; 1 more wait, the oldest " in got.text
     assert "From planner@proj-a, just now, msg" in got.text
     assert wait_until(lambda: ME not in rig.daemon.queue
                       or set(rig.daemon.queue[ME]) == {ids[0]})
@@ -573,7 +573,8 @@ def test_more_waiting_comes_from_the_daemons_count_past_its_window(rig, tools, l
     assert wait_until(lambda: len(rig.daemon.bindings[ME].delivered) == 70)
     got, _ = call(tools, "check_messages", {"limit": 50})
     assert len(got.structured["messages"]) == 50
-    assert got.structured["more_waiting"] == 20 and "20 more wait." in got.text
+    assert got.structured["more_waiting"] == 20
+    assert "; 20 more wait, the oldest " in got.text
 
 
 def test_bodies_are_scrubbed_and_the_description_says_whose_text_it_is(rig, tools, link):

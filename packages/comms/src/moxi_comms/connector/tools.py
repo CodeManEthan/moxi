@@ -167,9 +167,11 @@ OUTPUTS: dict[str, dict] = {
                                "front": {"type": "array", "items": _FRONT_MESSAGE},
                                "front_more": {"type": "integer"},
                                "more_waiting": {"type": "integer"},
+                               "count_is_lower_bound": {"type": "boolean"},
                                "order": {"type": "string", "enum": list(ORDERS)},
                                "newest_age_s": {"type": ["number", "null"]},
                                "oldest_age_s": {"type": ["number", "null"]},
+                               "oldest_waiting_age_s": {"type": ["number", "null"]},
                                "clear_upto": _NULL_STR,
                                "cleared": {"type": "integer"},
                                "cleared_by": {"type": "object"},
@@ -234,6 +236,11 @@ def render_agents(value: Mapping[str, Any]) -> str:
         if value.get("urgent"):
             count = value["urgent"]
             parts.append(f"{count} urgent message{'' if count == 1 else 's'}")
+        other = max(0, int(value["front"]) - int(value.get("late_replies") or 0)
+                    - int(value.get("urgent") or 0))
+        if other:
+            parts.append(f"{other} late repl{'y' if other == 1 else 'ies'} or urgent "
+                         f"message{'' if other == 1 else 's'}")
         lines.append(f"{' and '.join(parts)} wait for you; your next send or "
                      "check_messages returns them first.")
     return "\n".join(lines) if lines else NO_BINDINGS
@@ -262,16 +269,24 @@ def render_check_messages(value: Mapping[str, Any]) -> str:
     count = len(messages)
     order = value["order"]
     if count:
-        newest = sending.spoken_ago(value["newest_age_s"])
-        oldest = sending.spoken_ago(value["oldest_age_s"])
+        newest = _spoken_old(value["newest_age_s"])
+        oldest = _spoken_old(value["oldest_age_s"])
         ages = newest if newest == oldest else f"{newest} to {oldest}"
-        lines = [f"{count} unread message{'' if count == 1 else 's'} for you, "
-                 f"{order} first, from {ages}."]
+        line = (f"{count} unread message{'' if count == 1 else 's'} for you, "
+                f"{order} first, {ages} old")
+        if value["more_waiting"]:
+            qualifier = "at least " if value["count_is_lower_bound"] else ""
+            line += f"; {qualifier}{value['more_waiting']} more wait"
+            waiting_age = value.get("oldest_waiting_age_s")
+            if waiting_age is not None:
+                line += f", the oldest {_spoken_old(waiting_age)} old"
+        lines = [line + "."]
     else:
         lines = ["No unread messages."]
     lines.extend(_render_message(message) for message in messages)
-    if value["more_waiting"]:
-        lines.append(f"{value['more_waiting']} more wait.")
+    if value["more_waiting"] and not count:
+        qualifier = "at least " if value["count_is_lower_bound"] else ""
+        lines.append(f"{qualifier}{value['more_waiting']} more wait.")
     if value["clear_upto"]:
         lines.append(f"To clear the older mail, clear up to msg {value['clear_upto']}.")
     return _with_front("\n".join(lines), value)
@@ -387,7 +402,7 @@ class Tools:
                 recipients=[r.qualified for r in result.recipients])
         if result.outcome != sending.OUTCOME_SENT:
             return self._send_refused(result)
-        front, front_more = await self._front(ctx)
+        front, front_more = await self._best_effort_front(ctx)
         value = {**self._sent_fields(result), "front": front, "front_more": front_more}
         return self.result(render_send(value), value)
 
@@ -405,7 +420,10 @@ class Tools:
                 result = await job
             except Exception:
                 raise
-            self._did_send(ctx, result, tags, posture)
+            if result.outcome == sending.OUTCOME_SENT and result.message_id is not None:
+                self._did_send(ctx, result, tags, posture)
+            else:
+                _did(ctx, "The send was refused; nothing went out.", key="send")
             raise
         self._did_send(ctx, result, tags, posture)
         return result
@@ -483,9 +501,11 @@ class Tools:
         ctx.log(returned=len(shown), more_waiting=more)
         ages = [m["age_s"] for m in shown if m["age_s"] is not None]
         value = {"messages": shown, "front": [], "front_more": 0,
-                 "more_waiting": more, "order": "oldest",
+                 "more_waiting": more, "count_is_lower_bound": True,
+                 "order": "oldest",
                  "newest_age_s": min(ages) if ages else None,
-                 "oldest_age_s": max(ages) if ages else None, "clear_upto": None,
+                 "oldest_age_s": max(ages) if ages else None,
+                 "oldest_waiting_age_s": None, "clear_upto": None,
                  "cleared": 0, "cleared_by": {}, "kept": 0}
         return self.result(render_check_messages(value), value)
 
@@ -508,9 +528,11 @@ class Tools:
         self._remember_clear(ctx, clear_bound)
         ctx.log(returned=len(front) + len(messages), more_waiting=more)
         value = {"messages": messages, "front": front, "front_more": front_more,
-                 "more_waiting": more, "order": order,
+                 "more_waiting": more, "count_is_lower_bound": False,
+                 "order": order,
                  "newest_age_s": min(ages) if ages else None,
                  "oldest_age_s": max(ages) if ages else None,
+                 "oldest_waiting_age_s": self._age_at(backlog_read.get("oldest_at")),
                  "clear_upto": None if clear_bound is None else str(clear_bound),
                  "cleared": 0, "cleared_by": {}, "kept": 0}
         return self.result(render_check_messages(value), value)
@@ -542,18 +564,38 @@ class Tools:
         value = {"messages": [], "front": front, "front_more": front_more,
                  "more_waiting": max(0, int(clear_read.get("total") or 0)
                                      - len(front) - len(opened)),
-                 "order": "newest", "newest_age_s": None, "oldest_age_s": None,
+                 "count_is_lower_bound": False, "order": "newest",
+                 "newest_age_s": None, "oldest_age_s": None,
+                 "oldest_waiting_age_s": None,
                  "clear_upto": bound, "cleared": len(opened), "cleared_by": by,
                  "kept": kept}
         ctx.log(cleared=len(opened), clear_upto=bound)
         return self.result(render_check_messages(value), value)
 
     async def _peek_front(self) -> dict:
-        if not self.link.has_unread:
+        try:
+            has_unread = self.link.has_unread
+        except (DaemonError, DaemonOffline) as exc:
+            log.warning("front mail couldn't be counted for agents: %s", exc)
             return {"messages": [], "front_total": 0}
-        return await asyncio.to_thread(
-            self.link.unread, {"order": "newest", "limit": FRONT_MAX, "front": "only",
-                               "skip_replies_to": sorted(self.awaited), "brief": True})
+        if not has_unread:
+            return {"messages": [], "front_total": 0}
+        try:
+            return await asyncio.to_thread(
+                self.link.unread, {"order": "newest", "front": "only",
+                                   "skip_replies_to": sorted(self.awaited), "brief": True})
+        except (DaemonError, DaemonOffline) as exc:
+            log.warning("front mail couldn't be counted for agents: %s", exc)
+            return {"messages": [], "front_total": 0}
+
+    async def _best_effort_front(
+            self, ctx, *, exclude_count: int = 0) -> tuple[list[dict], int]:
+        """Read front mail after a send without turning that send into a failure."""
+        try:
+            return await self._front(ctx, exclude_count=exclude_count)
+        except (DaemonError, DaemonOffline) as exc:
+            log.warning("front mail couldn't be read after the send: %s", exc)
+            return [], 0
 
     async def _front(self, ctx, *, exclude_count: int = 0) -> tuple[list[dict], int]:
         if not self.link.has_unread:
@@ -743,9 +785,9 @@ class Tools:
         recipient = result.recipients[0] if result.recipients else None
         if recipient is None or recipient.delivery not in DELIVERED:
             fields["notes"].append(LATER)
-            front, front_more = await self._front(ctx)
+            front, front_more = await self._best_effort_front(ctx)
             value = {**fields, "outcome": "not-delivered", "reply": None,
-                     "other_unread": await self._other_unread(len(front)),
+                     "other_unread": await self._best_effort_other_unread(len(front)),
                      "wait_s": None, "front": front, "front_more": front_more}
             return self.result(render_send_and_wait(value), value)
         sent = str(result.message_id)
@@ -758,23 +800,28 @@ class Tools:
             else:
                 message = await self._wait_for_old_reply(
                     sent, recipient.qualified, deadline, ctx)
-            front, front_more = await self._front(
+            front, front_more = await self._best_effort_front(
                 ctx, exclude_count=1 if message is not None else 0)
             if message is None:
                 ctx.log(waited=wait, replied=False)
                 fields["notes"].append(LATER)
                 value = {**fields, "outcome": "no-reply", "reply": None,
-                         "other_unread": await self._other_unread(len(front)),
+                         "other_unread": await self._best_effort_other_unread(len(front)),
                          "wait_s": wait, "front": front, "front_more": front_more}
                 return self.result(render_send_and_wait(value), value)
-            others = await self._other_unread(len(front) + 1)
+            others = await self._best_effort_other_unread(len(front) + 1)
             ctx.log(waited=wait, replied=True, other_unread=others)
             value = {**fields, "outcome": "replied", "reply": message,
                      "other_unread": others, "wait_s": wait,
                      "front": front, "front_more": front_more}
             return self.result(render_send_and_wait(value), value)
         except (DaemonError, DaemonOffline) as exc:
-            return self._read_refused(exc)
+            log.warning("the reply couldn't be read after msg %s was sent: %s", sent, exc)
+            fields["notes"].append("comms couldn't check for the reply after the send; "
+                                   "use check_messages.")
+            value = {**fields, "outcome": "no-reply", "reply": None,
+                     "other_unread": 0, "wait_s": wait, "front": [], "front_more": 0}
+            return self.result(render_send_and_wait(value), value)
         finally:
             self.awaited.discard(sent)
 
@@ -783,6 +830,14 @@ class Tools:
             read = await asyncio.to_thread(self.link.unread, {"limit": 0})
             return max(0, int(read.get("total") or 0) - carried)
         return max(0, await self._waiting_old() - carried)
+
+    async def _best_effort_other_unread(self, carried: int) -> int:
+        """Count other mail after a send without hiding the send on a read failure."""
+        try:
+            return await self._other_unread(carried)
+        except (DaemonError, DaemonOffline) as exc:
+            log.warning("other mail couldn't be counted after the send: %s", exc)
+            return 0
 
     async def _wait_for_unread_reply(self, sent: str, author: str, deadline: float,
                                      ctx):
@@ -928,6 +983,10 @@ class Tools:
             message["reply_to_age_s"] = self._reply_to_age(p.get("reply_to"))
         return message
 
+    def _age_at(self, at) -> float | None:
+        epoch = parse_timestamp(at)
+        return None if epoch is None else max(0.0, self.clock() - epoch)
+
     def _reply_to_age(self, reply_to) -> float | None:
         if reply_to is None or self.record is None:
             return None
@@ -954,6 +1013,11 @@ _ASKS = {machine_line.POSTURE_ONCE: "asks for one reply",
 def _clean(text: str) -> str:
     """A body as returned: each line scrubbed of control and format characters."""
     return "\n".join(scrub(line.rstrip("\r")) for line in str(text).split("\n"))
+
+
+def _spoken_old(age_s) -> str:
+    """An age for a range ending in one shared `old`."""
+    return sending.spoken_ago(age_s).removesuffix(" ago")
 
 
 def _render_sent(value: Mapping[str, Any]) -> str:

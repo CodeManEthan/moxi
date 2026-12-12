@@ -221,6 +221,24 @@ def test_front_mail_rings_before_the_buffer_and_an_awaited_reply_does_not_ring(r
     assert set(r.link.buffer) == {"2"}
 
 
+def test_a_front_read_failure_logs_one_line_without_a_loop_traceback(r, caplog):
+    r.link.has_unread = True
+
+    def down(_params):
+        raise DaemonOffline("binding reconnecting")
+
+    r.link.unread = down
+    caplog.set_level("WARNING", logger="comms.connector.ringer")
+
+    assert once(r) is None
+
+    records = [record for record in caplog.records
+               if record.name == "comms.connector.ringer"]
+    assert [record.getMessage() for record in records] == [
+        "the ring couldn't read front mail: binding reconnecting"]
+    assert records[0].exc_info is None
+
+
 def test_a_message_check_messages_took_before_the_ring_is_not_covered(r):
     r.link.push(msg(1), msg(2))
     r.link.buffer.pop("1")                     # check_messages took it
