@@ -633,7 +633,7 @@ def _is_clean(git: Git, branch: str) -> bool:
 def seen_of(state: states.State, name: str, *, settings,
             read: Mapping[str, open_builds.OpenBuild] | None = None,
             tips: Mapping[str, str] | None = None, run_trial: bool = False,
-            heads: Snapshots | None = None) -> dict:
+            heads: Snapshots | None = None, read_git: bool = True) -> dict:
     """What git and the settings say now of each open build of the round `name`, by
     stage, as the step function reads it (`steps.Seen`). `read` is the round's open
     builds by stage as `open_builds` read them, read here when left out. `tips` holds,
@@ -648,7 +648,9 @@ def seen_of(state: states.State, name: str, *, settings,
     merge of each build whose drift asks for one, and keeps its answer
     (`drift.with_trial`); every other reader reads the kept answer. `heads` gives each
     repo's branch heads, as a render reads them once for the whole of a note; each is
-    read from git when asked when it is left out."""
+    read from git when asked when it is left out. With `read_git` false only what sits
+    under no stage is given, read from the settings and the files: no open build is
+    read, so no process starts, and each step git decides reads as unread."""
     from . import closing, skips, steps, versions
 
     found: dict = {}
@@ -665,6 +667,8 @@ def seen_of(state: states.State, name: str, *, settings,
             # What sits under no stage reads as the settings read, so ratify is too.
             found[None] = steps.Seen(ratify=closing.ratify_of(settings, name),
                                      design=moved)
+    if not read_git:
+        return found
     opened = [one for one in builds.builds(state) if one.ended is None
               and builds.current(state, one.stage) == one]
     if not opened or state.status != states.OPEN:

@@ -35,6 +35,18 @@ The connector's second tool of its own, `facilitate` (`moxi_connector.facilitate
 switch of facilitate mode, follows `startup` in the table, with `connector` as its
 provider. It is served unless `withheld` names it, and while it is served a provider's tool
 named `facilitate` is left out, with a `warn` row.
+
+**Identities (interface 8).** A grant is *bound* when it is a key or names an identity
+(`moxi_connector.signin.Grant.bound`). To a bound grant the registry serves only
+providers that declare `identity` (`moxi_connector.provider.declares_identity`): the
+tables `tools`, `sections` and `takers` take `bound=True` and leave the others out, and a
+`warn` row names each started provider whose declaration is refused, and, while a live
+grant is bound (the last set pushed names an identity), each that declares nothing.
+A provider that declares `identity` and `on_chat_session_as` is handed the session id
+through it alone, with the grant's identity.
+`push_identities(ids)` hands the identity of every live grant to each started
+"caller" provider's `on_identities`, each in a thread of its own; one that raises is
+logged and counted on its `identities` row.
 """
 
 from __future__ import annotations
@@ -43,6 +55,7 @@ import asyncio
 import importlib
 import logging
 import re
+import threading
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 
@@ -50,8 +63,8 @@ from moxi import modules, names
 
 from . import facilitate as facilitate_mod
 from . import startup as startup_mod
-from .provider import (GROUP, LEVELS, Provider, Section, StatusRow, Tool, note_problem,
-                       section_problem)
+from .provider import (GROUP, LEVELS, Provider, Section, StatusRow, Tool,
+                       declares_identity, identity_problem, note_problem, section_problem)
 
 log = logging.getLogger("moxi.connector.providers")
 
@@ -74,11 +87,16 @@ class Loaded:
     why: str | None = None
 
 
-def _taker(provider: Provider) -> Callable[[str, str], bool | None] | None:
+def _taker(provider: Provider, identity: str | None = None
+           ) -> Callable[[str, str], bool | None] | None:
     """`provider`'s session taker as a function of the identifier and the session id, or
-    None when it takes none: its `on_identified_session` when declared, else its
-    `on_chat_session`, whose answer is dropped so only `on_identified_session` can say
-    False."""
+    None when it takes none: its `on_chat_session_as` given the session id and
+    `identity` when it declares `identity` and one, else its `on_identified_session`
+    when declared, else its `on_chat_session`, whose answer is dropped so only
+    `on_identified_session` can say False."""
+    take_as = getattr(provider, "on_chat_session_as", None)
+    if callable(take_as) and declares_identity(provider):
+        return _taking_as(take_as, identity)
     identified = getattr(provider, "on_identified_session", None)
     if identified is not None:
         return identified if callable(identified) else None
@@ -152,6 +170,11 @@ class Registry:
         self.startup = startup_mod.Startup(self.sections, notes=self.notes,
                                            takers=self.takers)
         self.facilitate = facilitate_mod.Facilitate()
+        self._identity_lock = threading.Lock()
+        #: Per module: how many of its `on_identities` calls raised, and the last error.
+        self._identity_errors: dict[str, tuple[int, str]] = {}
+        #: Whether the last set `push_identities` was given names an identity.
+        self._bound_live = False
 
     @classmethod
     def from_group(cls, *, withheld: Iterable[str] = ()) -> Registry:
@@ -203,14 +226,17 @@ class Registry:
                 by_name.setdefault(name, []).append(entry.module)
         return {name: mods for name, mods in by_name.items() if len(mods) > 1}
 
-    def _started(self) -> list[Loaded]:
-        return [e for e in self.entries if e.state == "started" and e.provider is not None]
+    def _started(self, *, bound: bool = False) -> list[Loaded]:
+        """The started providers; with `bound`, only those that declare `identity`."""
+        return [e for e in self.entries if e.state == "started" and e.provider is not None
+                and (not bound or declares_identity(e.provider))]
 
-    def sections(self) -> list[tuple[str, Section]]:
+    def sections(self, *, bound: bool = False) -> list[tuple[str, Section]]:
         """Each started provider's section the connector takes, with its module, in the
-        order `startup` shows them."""
+        order `startup` shows them; with `bound`, only providers that declare
+        `identity`."""
         return startup_mod.ordered([
-            (e.module, e.provider.section) for e in self._started()
+            (e.module, e.provider.section) for e in self._started(bound=bound)
             if getattr(e.provider, "section", None) is not None
             and section_problem(e.provider.section) is None])
 
@@ -221,15 +247,18 @@ class Registry:
                       if getattr(e.provider, "note", None) is not None
                       and note_problem(e.provider.note) is None)
 
-    def takers(self) -> list[tuple[str, Callable[[str, str], bool | None]]]:
+    def takers(self, *, bound: bool = False, identity: str | None = None
+               ) -> list[tuple[str, Callable[[str, str], bool | None]]]:
         """Each started provider's session taker, with its module, in module-name order:
-        a function of the call's identifier and the chat's session id. It is the
-        provider's `on_identified_session` when it declares one that can be called, or its
-        `on_chat_session` given the session id alone when it declares no
-        `on_identified_session`."""
+        a function of the call's identifier and the chat's session id. It calls the
+        provider's `on_chat_session_as(session, identity)` when it declares `identity`
+        and one; else it is the provider's `on_identified_session` when it declares one
+        that can be called, or its `on_chat_session` given the session id alone when it
+        declares no `on_identified_session`. With `bound`, only providers that declare
+        `identity`."""
         out = []
-        for entry in self._started():
-            take = _taker(entry.provider)
+        for entry in self._started(bound=bound):
+            take = _taker(entry.provider, identity)
             if take is not None:
                 out.append((entry.module, take))
         return sorted(out, key=lambda pair: pair[0])
@@ -244,23 +273,55 @@ class Registry:
         """Whether the door serves `facilitate`: unless it is withheld."""
         return facilitate_mod.TOOL_NAME not in self.withheld
 
-    def tools(self) -> dict[str, tuple[str, Tool]]:
+    def tools(self, *, bound: bool = False) -> dict[str, tuple[str, Tool]]:
         """The tools served: name to (provider module, tool), `startup` first while it is
         served, `facilitate` next while it is served, then in provider and tool order,
-        every clashing name and every withheld name left out."""
+        every clashing name and every withheld name left out. With `bound`, the tools of
+        providers that don't declare `identity` are left out too."""
         left_out = set(self.clashes()) | self.withheld
         out: dict[str, tuple[str, Tool]] = {}
         if self.serves_startup():
             out[startup_mod.TOOL_NAME] = (startup_mod.OWNER, self.startup.tool)
         if self.serves_facilitate():
             out[facilitate_mod.TOOL_NAME] = (facilitate_mod.OWNER, self.facilitate.tool)
-        for entry in self.entries:
-            if entry.state != "started" or entry.provider is None:
-                continue
+        for entry in self._started(bound=bound):
             for tool in entry.provider.tools:
                 if tool.name not in left_out and tool.name not in out:
                     out[tool.name] = (entry.module, tool)
         return out
+
+    def callers(self) -> list[tuple[str, Provider]]:
+        """Each started provider that acts as the caller's identity, with its module."""
+        return [(e.module, e.provider) for e in self._started(bound=True)
+                if e.provider.identity == "caller"]
+
+    def push_identities(self, ids: frozenset[str | None]) -> list[threading.Thread]:
+        """Hand `ids` to each caller provider's `on_identities`, each in a thread of its
+        own. Returns the threads started. Never raises."""
+        self._bound_live = any(i is not None for i in ids)
+        started = []
+        for module, provider in self.callers():
+            thread = threading.Thread(target=self._push, args=(module, provider, ids),
+                                      daemon=True, name=f"moxi-connector-identities-{module}")
+            try:
+                thread.start()
+            except Exception:  # noqa: BLE001 - counted like a call that raised
+                self._count_error(module, "the thread couldn't start")
+                continue
+            started.append(thread)
+        return started
+
+    def _push(self, module: str, provider: Provider, ids: frozenset[str | None]) -> None:
+        try:
+            provider.on_identities(ids)  # type: ignore[misc]
+        except Exception as exc:  # noqa: BLE001 - a provider's fault stays its own
+            log.exception("the on_identities of %s failed", module)
+            self._count_error(module, type(exc).__name__)
+
+    def _count_error(self, module: str, why: str) -> None:
+        with self._identity_lock:
+            count, _ = self._identity_errors.get(module, (0, ""))
+            self._identity_errors[module] = (count + 1, why)
 
     def gates(self) -> list[tuple[str, object]]:
         """Each started provider's mint gate, with its module."""
@@ -290,7 +351,32 @@ class Registry:
             except Exception as exc:  # noqa: BLE001
                 rows.append(StatusRow(entry.module, "fail",
                                       f"its status failed: {type(exc).__name__}"))
+        rows.extend(self._identity_rows())
         rows.extend(self._startup_rows())
+        return rows
+
+    def _identity_rows(self) -> list[StatusRow]:
+        """A row per started provider whose identity declaration is refused, one per
+        provider that declares none while a bound grant is live, and one per caller
+        provider whose `on_identities` raised."""
+        rows: list[StatusRow] = []
+        for entry in self._started():
+            problem = identity_problem(entry.provider)
+            if problem is not None:
+                rows.append(StatusRow(f"{entry.module} identity kind", "warn",
+                                      f"its identity is read as unset: {problem}; keys "
+                                      "and sign-ins that name an identity don't reach it"))
+            elif self._bound_live and not declares_identity(entry.provider):
+                rows.append(StatusRow(f"{entry.module} identity kind", "warn",
+                                      "built before sign-ins had identities: keys and "
+                                      "sign-ins that name an identity don't reach its "
+                                      "tools, section or session hand-off; upgrade it"))
+        with self._identity_lock:
+            errors = sorted(self._identity_errors.items())
+        for module, (count, why) in errors:
+            rows.append(StatusRow(f"{module} identities", "warn",
+                                  f"its on_identities failed {count} "
+                                  f"{'time' if count == 1 else 'times'}, last: {why}"))
         return rows
 
     def _startup_rows(self) -> list[StatusRow]:
@@ -355,6 +441,13 @@ class Registry:
         else:
             rows.append(StatusRow(name, "ok", text))
         return rows
+
+
+def _taking_as(take_as: Callable[[str, str | None], None], identity: str | None
+               ) -> Callable[[str, str], None]:
+    def take(_identifier: str, session: str) -> None:
+        take_as(session, identity)
+    return take
 
 
 __all__ = ["Loaded", "Registry", "START_WAIT", "STOP_WAIT", "load"]
