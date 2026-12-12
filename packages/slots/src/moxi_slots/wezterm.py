@@ -158,11 +158,14 @@ class HomeRead:
     `idle` is true only when the matched home shell has no live direct child. `why`
     names a read that could not tell. `children` names the direct children that make a
     conclusive read busy, so doctor can expose a shell setup that stays busy forever.
+    `unmatched` is true when no mux child carries the pane: its shell exited and the
+    pane is held, or `WEZTERM_PANE` was changed in it.
     """
 
     idle: bool
     why: str | None = None
     children: tuple[str, ...] = ()
+    unmatched: bool = False
 
 
 def workspace_name(number: int) -> str:
@@ -747,6 +750,7 @@ def read_homes(server_now: ServerNow | None, pane_ids: Sequence[str], shell: str
             reads[pane_id] = HomeRead(
                 idle=False,
                 why=f"no process in the mux server carries pane {pane_id}",
+                unmatched=True,
             )
             continue
         if len(found) > 1:
@@ -1391,6 +1395,7 @@ def doctor_rows_wezterm() -> Iterator[Row]:
                     home_panes[num] = homes[0]
 
             read_problems: list[str] = []
+            unmatched_homes: list[tuple[int, str]] = []
             if resolved_shell is not None and home_panes:
                 raw_pid = info.get("pid")
                 raw_started = info.get("started")
@@ -1414,6 +1419,8 @@ def doctor_rows_wezterm() -> Iterator[Row]:
                     ))
                     if home_read.why is not None:
                         read_problems.append(f"slot {num}: {home_read.why}")
+                        if home_read.unmatched:
+                            unmatched_homes.append((num, pane.pane_id))
                     elif home_read.children:
                         noun = "process" if len(home_read.children) == 1 else "processes"
                         read_problems.append(
@@ -1428,15 +1435,21 @@ def doctor_rows_wezterm() -> Iterator[Row]:
                         f"home tab '{HOME_TITLE}' is gone in {', '.join(missing_homes)}"
                     )
                 details.extend(read_problems)
-                fix = None
+                fixes: list[str] = []
                 if missing_homes:
-                    fix = (
+                    fixes.append(
                         "recreate each slot whose home tab is gone with "
                         "`moxi slots remove N --force` then `moxi slots create N`"
                     )
+                for num, pane_id in unmatched_homes:
+                    fixes.append(
+                        f"if slot {num}'s home shell has exited, run "
+                        f"`moxi slots remove {num} --force` then `moxi slots create {num}`; "
+                        f"if `WEZTERM_PANE` was changed in it, set it back to {pane_id}"
+                    )
                 yield _row("home tabs", "warn",
                            "; ".join(details),
-                           fix)
+                           "; ".join(fixes) or None)
             else:
                 yield _row("home tabs", "ok", "all live slots have their home tab")
     else:

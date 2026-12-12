@@ -84,7 +84,9 @@
   shell and checking that shell's direct children. The read supports `cmd.exe`,
   `powershell.exe` and `pwsh.exe`; Git Bash, WSL and other shells read busy and the doctor
   warns. A changed title no longer changes the result. A shell-named program, a
-  background child and an exited home shell read busy.
+  background child and an exited home shell read busy. Where no process carries a home
+  pane, `moxi doctor slots` gives the fix for both causes it can't tell apart: an exited
+  shell (remove with `--force`, then create) and a changed `WEZTERM_PANE` (set it back).
 - The Windows child read cannot see work performed inside the shell process or an
   orphaned child whose parent exited, so either can read idle while work still runs.
 - `Slot.home_runs_shell` is public and appears in `moxi slots list --json` and `show

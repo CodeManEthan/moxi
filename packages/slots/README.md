@@ -98,7 +98,9 @@ All systems require Python 3.12 or later and [uv](https://docs.astral.sh/uv/).
   `cmd.exe` read busy, and a program named like the shell still reads busy. A background
   child also reads busy at the prompt. An exited shell, an unreadable process, a changed
   `WEZTERM_PANE`, or any other inconclusive read stays busy; `moxi doctor slots` names
-  the read problem.
+  the read problem. When no process carries the home pane, it can't tell an exited shell
+  from a changed `WEZTERM_PANE`, so its fix names both: remove the slot with `--force`
+  and create it again, or set `WEZTERM_PANE` back to the pane's id.
 - The child read cannot see work performed inside the shell process itself. It also
   cannot see a Windows child after its parent exits, because Windows does not reparent
   that process to the home shell. Either case can read idle while work still runs.

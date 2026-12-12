@@ -676,7 +676,9 @@ def test_read_homes_names_each_way_the_process_read_cannot_tell(monkeypatch):
     homes = wezterm.read_homes(ServerNow(100, 1000.0), ["1", "2", "3"], "cmd.exe")
     assert homes["1"].why == "two processes carry pane 1"
     assert homes["2"].why == "no process in the mux server carries pane 2"
+    assert homes["2"].unmatched
     assert homes["3"].why == "the home shell's children can't be read"
+    assert not homes["1"].unmatched and not homes["3"].unmatched
 
     monkeypatch.setattr(proc, "children", lambda found: None)
     assert wezterm.read_homes(ServerNow(100, 1000.0), ["1"], "cmd.exe")["1"].why == (
@@ -1037,19 +1039,34 @@ def _doctor_home_tabs_with_read(fence, monkeypatch, home_read):
     return _doctor()["home tabs"], calls
 
 
-def test_doctor_home_tabs_row_names_changed_pane_without_a_fix(fence, monkeypatch):
+def test_doctor_home_tabs_row_gives_an_unmatched_pane_both_ways_out(fence, monkeypatch):
     row, calls = _doctor_home_tabs_with_read(
         fence,
         monkeypatch,
         wezterm.HomeRead(
             idle=False,
             why="no process in the mux server carries pane 7",
+            unmatched=True,
         ),
     )
     assert row.state == "warn"
     assert "slot 1: no process in the mux server carries pane 7" in row.detail
     assert calls and calls[-1][0] == ServerNow(200, 10.0, "b1:200@10000")
     assert calls[-1][1:] == (("7",), "cmd.exe")
+    assert row.fix == (
+        "if slot 1's home shell has exited, run `moxi slots remove 1 --force` then "
+        "`moxi slots create 1`; if `WEZTERM_PANE` was changed in it, set it back to 7"
+    )
+
+
+def test_doctor_home_tabs_row_gives_an_unreadable_read_no_fix(fence, monkeypatch):
+    row, _ = _doctor_home_tabs_with_read(
+        fence,
+        monkeypatch,
+        wezterm.HomeRead(idle=False, why="two processes carry pane 7"),
+    )
+    assert row.state == "warn"
+    assert "slot 1: two processes carry pane 7" in row.detail
     assert row.fix is None
 
 
