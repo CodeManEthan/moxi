@@ -516,6 +516,22 @@ def _cap(text: str, chars: int) -> str:
     return text if len(text) <= chars else text[:chars - len(CUT)] + CUT
 
 
+def _failing_off(redact: Callable[[str], str]) -> Callable[[str], str]:
+    """`redact`, with any failure of the redaction or its path cut raised as `Off`, so
+    a call refuses it as redaction off, as the startup section does."""
+    def guarded(text: str) -> str:
+        try:
+            return redact(text)
+        except UnfencedTest:
+            raise
+        except Off:
+            raise
+        except Exception as exc:  # noqa: BLE001 - any failure means no redaction
+            raise Off(NO_SECRETS, f"the redaction failed: {type(exc).__name__}") from exc
+
+    return guarded
+
+
 def _message_pointer(value: str) -> str:
     return value if value.startswith("comms:") else f"comms:{value}"
 
@@ -1496,10 +1512,10 @@ class Questions:
     def _guarded(self, read: Callable[[Callable[[str], str]], Any], off: str,
                  failed: str):
         """`read` with one call's redaction, refused `redaction-off` with `off` when it
-        can't run, `tool-error` with the redacted reason for a rounds error, and
-        `tool-error` with `failed` for any other failure."""
+        can't run, before the read or during it, `tool-error` with the redacted reason
+        for a rounds error, and `tool-error` with `failed` for any other failure."""
         try:
-            redact = self.redaction()
+            redact = _failing_off(self.redaction())
         except Off:
             return self.api.Result.refused("redaction-off", off)
         try:

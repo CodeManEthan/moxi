@@ -472,6 +472,34 @@ def test_an_unexpected_read_failure_is_not_called_redaction_off(
     assert result.text == message
 
 
+def _set_unavailable():
+    return modules.load("secrets", interface=connector.SECRETS_INTERFACE).api.SetUnavailable
+
+
+@pytest.mark.parametrize(("name", "args", "off"), [
+    (connector.LIST_TOOL, {}, connector.LIST_REDACTION_OFF),
+    (connector.SHOW_TOOL, {connector.SHOW_INPUT["required"][0]: A},
+     connector.SHOW_REDACTION_OFF),
+])
+@pytest.mark.parametrize(("part", "error"), [
+    ("secrets", lambda: RuntimeError("the set crashed on /home/someone/x")),
+    ("secrets", lambda: _set_unavailable()("the set can't run on /home/someone/x")),
+    ("sessions", lambda: RuntimeError("the cut crashed on /home/someone/x")),
+], ids=["redact-crashes", "set-unavailable", "cut-crashes"])
+def test_a_redaction_that_fails_mid_read_is_refused_as_redaction_off(
+        rounds, name, args, off, part, error):
+    def failing(text, *_args, **_kwargs):
+        if text:
+            raise error()
+        return text
+
+    result, _fields = call(provider(**{part: lambda: failing}), name, args)
+
+    assert result.refusal == "redaction-off"
+    assert result.text == off
+    assert "/home/someone" not in result.text + repr(result.structured)
+
+
 def test_a_call_writes_nothing(rounds):
     built(rounds["proj-a"] / "a-round")
     before = {str(path): path.read_bytes() for root in rounds.values()
