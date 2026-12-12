@@ -4,7 +4,7 @@ import sys
 
 import pytest
 
-from moxi_memory import index, state, weigh
+from moxi_memory import index, settings, state, weigh
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32",
                                 reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
@@ -188,6 +188,26 @@ def test_the_packaged_glue_file_is_utf8_data_inside_the_package():
     assert {"the", "was", "yourself"} <= glue
 
 
+def test_weigh_reads_a_replacement_glue_file_at_use(tmp_path):
+    replacement = tmp_path / "glue.txt"
+    replacement.write_text("# local words\nalpha\n")
+    config = settings.layout().config_file()
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(f'[weigh]\nglue = "{replacement}"\n')
+    found = weigh.weigh("alpha")
+    assert found.parts == [] and found.new == [] and found.weighed_tokens == 1
+
+
+def test_an_unreadable_replacement_glue_file_is_an_error(tmp_path):
+    replacement = tmp_path / "glue.txt"
+    replacement.write_bytes(b"\xff")
+    config = settings.layout().config_file()
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(f'[weigh]\nglue = "{replacement}"\n')
+    with pytest.raises(OSError, match="glue.txt"):
+        weigh.weigh("alpha")
+
+
 def test_the_test_database_is_read_only_to_the_counter():
     make_index([("claude", "one", "p", 1.0, "heron")])
     before = index.db_path(index.current()).stat().st_mtime_ns
@@ -264,7 +284,7 @@ def test_weigh_names_parts_new_units_and_the_closest_sessions():
 
 
 def weighing(**fields):
-    values = {"parts": (), "new": (), "common": 0, "common_at_least": weigh.WORD_COMMON,
+    values = {"parts": [], "new": [], "common": 0, "common_at_least": weigh.WORD_COMMON,
               "uncounted": 0, "partial": False, "closest": (), "weighed_tokens": 3,
               "elapsed_ms": 1, "notes": ()}
     values.update(fields)
@@ -277,10 +297,10 @@ def test_the_note_has_the_heading_and_each_line_only_when_it_has_something():
 
     long_text = "x" * 60
     text = weigh.note(weighing(
-        parts=(weigh.Part(text="clip producer", sessions=12, last_at=1000.0),
-               weigh.Part(text=long_text, sessions=3, last_at=None)),
-        new=(weigh.NewUnit(text="160GB", sessions=0), weigh.NewUnit(text="300GB", sessions=0),
-             weigh.NewUnit(text="flimflam", sessions=1)),
+        parts=[weigh.Part(text="clip producer", sessions=12, last_at=1000.0),
+               weigh.Part(text=long_text, sessions=3, last_at=None)],
+        new=[weigh.NewUnit(text="160GB", sessions=0), weigh.NewUnit(text="300GB", sessions=0),
+             weigh.NewUnit(text="flimflam", sessions=1)],
         common=5, uncounted=3, partial=True,
         closest=(weigh.Closest(session_id="a", harness="claude", around=1.0,
                                read_command="moxi sessions read a"),
@@ -308,7 +328,7 @@ def test_only_common_parts_give_the_heading_and_the_common_line():
 
 
 def test_an_incomplete_index_calls_nothing_new():
-    text = weigh.note(weighing(new=(weigh.NewUnit(text="heron", sessions=0),),
+    text = weigh.note(weighing(new=[weigh.NewUnit(text="heron", sessions=0)],
                                notes=("index still filling: 1 of 3 sources read",)))
     assert "heron" not in text and "new:" not in text
     assert text.splitlines()[1] == "  index incomplete, so no part is called new"
@@ -316,7 +336,7 @@ def test_an_incomplete_index_calls_nothing_new():
 
 def test_nothing_to_weigh_gives_no_note_and_opens_no_index():
     found = weigh.weigh("the and, of it 42")
-    assert found.parts == () and found.new == () and found.common == 0
+    assert found.parts == [] and found.new == [] and found.common == 0
     assert weigh.note(found) is None
 
 
@@ -324,7 +344,7 @@ def test_a_weighing_with_no_time_left_is_partial_and_never_raises_late():
     make_index([("claude", "one", "p", 1.0, "heron egret")])
     found = weigh.weigh("heron egret", timeout_s=0)
     assert found.partial and found.uncounted == 3
-    assert found.parts == () and found.new == ()
+    assert found.parts == [] and found.new == []
     assert weigh.note(found).splitlines()[1] == "  not counted in time: 3"
 
 

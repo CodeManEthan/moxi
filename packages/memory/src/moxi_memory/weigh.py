@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 
-from . import index, search, state
+from . import index, search, settings, state
 from .index import StateUnreadable
 
 #: The most prompt tokens weighed.
@@ -188,8 +188,8 @@ class Weighing:
     one line for each state that leaves the index incomplete. `weighed_tokens` is how
     many of the prompt's tokens were weighed."""
 
-    parts: tuple[Part, ...]
-    new: tuple[NewUnit, ...]
+    parts: list[Part]
+    new: list[NewUnit]
     common: int
     common_at_least: int
     uncounted: int
@@ -573,14 +573,15 @@ def weigh(text: str, *, project: str | None = None, session_id: str | None = Non
     """
     from .cli import incomplete, read_line
 
-    counted = count(text, glue=load_glue(), project=project, session_id=session_id,
+    glue_path = settings.read(env)["weigh.glue"]
+    counted = count(text, glue=load_glue(glue_path), project=project, session_id=session_id,
                     scratch=scratch, forks=forks, subagents=subagents,
                     timeout_s=timeout_s, env=env)
-    parts = tuple(Part(text=item.candidate.text, sessions=len(item.count.sessions),
-                       last_at=_newest(item.count.sessions))
-                  for item in counted.parts)
-    new = tuple(NewUnit(text=item.candidate.text, sessions=item.sessions)
-                for item in counted.new)
+    parts = [Part(text=item.candidate.text, sessions=len(item.count.sessions),
+                  last_at=_newest(item.count.sessions))
+             for item in counted.parts]
+    new = [NewUnit(text=item.candidate.text, sessions=item.sessions)
+           for item in counted.new]
     closest = []
     for item in counted.closest:
         matched = item.session

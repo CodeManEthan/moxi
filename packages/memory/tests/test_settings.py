@@ -44,6 +44,7 @@ def test_every_key_has_its_default():
     assert read["export.dirs"] == {}
     assert read["export.sets"] == ["credentials", "broad", "private-names"]
     assert read["import.from"] is None
+    assert read["weigh.glue"] is None
     assert read["reminder.enabled"] is True
     assert read["ingest.timer.enabled"] is False
     assert read["recall.scope"] == "project-first"
@@ -62,11 +63,23 @@ def test_every_key_is_read_at_its_use_and_none_from_the_env():
     live = [key for key in keys if key.retired is None]
     retired = [key for key in keys if key.retired is not None]
     assert {key.name for key in live} == {
-        "harnesses", "index.include_subagents", "index.tail_chars", "redact.sets",
-        "export.dirs", "export.sets", "import.from", "reminder.enabled",
-        "ingest.timer.enabled", "recall.chat.enabled", "recall.chat.running_max",
-        "recall.chat.drop_after_s", "recall.scope", "recall.max_points",
-        "recall.prefetch_hits"}
+        "export.dirs",
+        "export.sets",
+        "harnesses",
+        "import.from",
+        "index.include_subagents",
+        "index.tail_chars",
+        "ingest.timer.enabled",
+        "recall.chat.drop_after_s",
+        "recall.chat.enabled",
+        "recall.chat.running_max",
+        "recall.max_points",
+        "recall.prefetch_hits",
+        "recall.scope",
+        "redact.sets",
+        "reminder.enabled",
+        "weigh.glue",
+    }
     assert {key.name for key in retired} == set(RETIRED)
     assert all(key.read == "use" and key.env is None for key in live)
     assert not hasattr(module, "INTERNAL_ENV") and not hasattr(module, "SESSION_ENV")

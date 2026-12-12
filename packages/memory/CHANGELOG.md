@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `moxi memory weigh` prints the short memory note for a prompt or UTF-8 standard input:
+  parts mentioned in past sessions, their session counts and last times, new and common
+  parts, and the closest sessions. It takes search's project, scratch, fork and subagent
+  scope plus `--session` to leave the prompting session out, and offers the same result
+  as JSON. The new public `weigh()` and `note()` library calls can share one deadline and
+  return a partial result without raising for lateness. `weigh.glue` can replace the
+  packaged English glue-word list. A word in 50 or more sessions is common rather than
+  named as history; phrases become common at 200 sessions.
 - memory indexes Pi sessions, read through sessions as the other harnesses' are: config
   `harnesses` may name `pi` and names it by default, `moxi memory search --harness`, the
   search API and `search_memory`'s `harness` take `pi`, and the tool's description names
