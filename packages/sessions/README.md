@@ -23,13 +23,14 @@ It starts from one root per harness:
   file (see Pi under [The records](#the-records) for how the root is chosen and the two
   layouts under it).
 
-For Claude Code and Codex it reads an ordered list of roots per harness (`roots()`), each
-with its kind (`held_in`). Claude starts with the reading process's account, then the
-other account folders in `claude.account_dirs`. Claude Desktop's local Cowork folders
-follow when `cowork.enabled` is on (see [Cowork](#cowork)), then archive folders, older
-transcripts kept outside the harness's root (see [Archive folders](#archive-folders)),
-only for a caller that asks for them. A session held by an earlier root is read from that
-root only.
+For every harness it reads an ordered list of roots (`roots()`), each with its kind
+(`held_in`). The reading process's root comes first, then the roots of every account of
+that harness in the core `accounts` list (`moxi config moxi`). Claude Desktop's local
+Cowork folders follow when `cowork.enabled` is on (see [Cowork](#cowork)), then archive
+folders, older transcripts kept outside the harness's root (see
+[Archive folders](#archive-folders)), only for a caller that asks for them. Roots that
+resolve to the same place are read once. A session held by an earlier root is read from
+that root only.
 
 It finds a session's records, asking each root in turn and saying for each whether it held
 the session, held none, could not be read, or was not asked because the id is not one; only

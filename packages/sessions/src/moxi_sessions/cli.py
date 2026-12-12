@@ -231,8 +231,7 @@ def _root_entries(harness: str, origin) -> list[dict]:
     entries: list[dict] = []
     for position, hr in enumerate(harness_roots(harness)):
         if hr.held_in == LIVE:
-            source = (origin.detail if position == 0 else
-                      "claude.account_dirs" if harness == CLAUDE else origin.detail)
+            source = origin.detail if position == 0 else "the core accounts list"
             entries.append({"root": str(hr.path), "held_in": LIVE, "from": source})
         elif hr.held_in == COWORK:
             summary = cowork.summarize_root(hr.path)

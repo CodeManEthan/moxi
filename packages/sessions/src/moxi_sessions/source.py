@@ -7,8 +7,8 @@ session facts a read found beside its records, taken from the same snapshot as t
 **The roots.** Each harness has one root a read starts from when its caller hands none in:
 Claude Code's projects root, Codex's sessions root and OpenCode's database. Each is the
 config key that names it when one does, else the harness's own default over the
-environment the caller hands in (this process's when it hands in none). Claude can then
-have more live projects roots, one for each account folder in `claude.account_dirs`.
+environment the caller hands in (this process's when it hands in none). Each account in
+the core `accounts` list adds the root the harness uses under that account's environment.
 No reader reaches a root its caller did not give or configure. Pi's root is read by
 `pi_root`, from config `pi.root` or Pi's own rule.
 """
@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO, NamedTuple
 
+from moxi import accounts as moxi_accounts
 from moxi import harnesses as harness_table
 from moxi import paths as moxi_paths
 
@@ -758,23 +759,26 @@ def _roots_of(harness: str, env: Mapping[str, str] | None = None, *,
 
     if harness not in HARNESSES:
         raise ValueError(f"{harness!r} is not a harness sessions reads")
+    roots_env = dict(os.environ if env is None else env)
     ordered: list[HarnessRoot] = [HarnessRoot(root(harness, env), LIVE)]
-    seen: set[str] = {_norm_path(ordered[0].path)}
+    seen: set[str] = {moxi_accounts.path_key(ordered[0].path, roots_env)}
+    for account in moxi_accounts.listed(harness, roots_env):
+        account_env = dict(roots_env)
+        for name, value in moxi_accounts.env_for(account).items():
+            if value is None:
+                account_env.pop(name, None)
+            else:
+                account_env[name] = value
+        account_root = root(harness, account_env)
+        key = moxi_accounts.path_key(account_root, roots_env)
+        if key not in seen:
+            seen.add(key)
+            ordered.append(HarnessRoot(account_root, LIVE))
     if harness == CLAUDE:
-        from .settings import claude_account_dirs
-
-        roots_env = os.environ if env is None else env
-        home = _home(roots_env)
-        for account_dir in claude_account_dirs():
-            account_root = _expand(account_dir, home) / "projects"
-            key = _norm_path(account_root)
-            if key not in seen:
-                seen.add(key)
-                ordered.append(HarnessRoot(account_root, LIVE))
         cowork_roots = (cowork.cowork_dirs(env) if existing_cowork_only
                         else cowork.cowork_candidate_dirs(env))
         for cowork_root in cowork_roots:
-            key = _norm_path(cowork_root)
+            key = moxi_accounts.path_key(cowork_root, roots_env)
             if key not in seen:
                 seen.add(key)
                 ordered.append(HarnessRoot(cowork_root, COWORK))
@@ -789,10 +793,10 @@ def _roots_of(harness: str, env: Mapping[str, str] | None = None, *,
 def roots(harness: str, env: Mapping[str, str] | None = None) -> tuple[HarnessRoot, ...]:
     """Every root sessions reads `harness` from, in shadowing order, testing nothing:
 
-    * `claude`: the reading process's live root; each other configured account's live
-      root; each existing Cowork root when `cowork.enabled` is true; each archive folder.
-    * `codex`: live root; each archive folder.
-    * `opencode`: live database.
+    * every harness: the reading process's live root, then each account in the core
+      `accounts` list, deduplicated by the core account path rule;
+    * `claude`: each existing Cowork root when `cowork.enabled` is true;
+    * every harness: each archive folder.
 
     Raises `ValueError` for an unknown harness, and `moxi.config.ConfigError` when
     sessions' config cannot be read.
