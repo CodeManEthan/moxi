@@ -142,7 +142,7 @@ def test_a_private_name_from_an_api_is_refused(repo):
 
 def test_the_core_modules_another_module_may_import(repo):
     shared = ("names", "paths", "config", "memgate", "modules", "cli", "files",
-              "source", "store", "proc", "log", "exit", "aio", "ipc", "units", "doctor",
+              "accounts", "source", "store", "proc", "log", "exit", "aio", "ipc", "units", "doctor",
               "place", "terminal", "render", "harnessfile", "harnesses", "catalogue", "times",
               "writes", "archives")
     assert contract.CORE_MODULES == frozenset(shared)

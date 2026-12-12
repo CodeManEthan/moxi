@@ -125,7 +125,7 @@ GROUP = "moxi.modules"
 #: core's other modules (install, uninstall, run, strays, home and the underscored ones)
 #: are its own.
 CORE_MODULES = frozenset({"names", "paths", "config", "memgate", "modules", "cli", "files",
-                          "source", "store", "proc", "log", "exit", "aio", "ipc", "units",
+                          "accounts", "source", "store", "proc", "log", "exit", "aio", "ipc", "units",
                           "doctor", "place", "terminal", "render", "harnessfile", "harnesses",
                           "catalogue", "times", "writes", "archives"})
 #: Where the core keeps its vendored copies of released libraries, which no check reads.
