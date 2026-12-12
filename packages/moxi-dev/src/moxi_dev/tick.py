@@ -75,7 +75,7 @@ try:
 except ImportError:
     msvcrt = None
 
-TICK_VERSION = 5
+TICK_VERSION = 6
 TICK_FORMAT = 1
 STAMP_FORMAT = 1
 SCHEDULE_FORMAT = 1
@@ -752,7 +752,7 @@ class Tick:
         if self.needs_person:
             code = 2
         elif self.not_settled is not None:
-            code = 3
+            code = 0
         elif self.cut:
             code = 1
         else:
@@ -908,8 +908,9 @@ def main(argv: list[str] | None = None, *, run_dir: Path | None = None) -> int:
        settled` for the tree), `failure` (the first failure line), `not_settled` (the
        cause), `summary` (the run's summary line), `exit`, `invocation` (systemd's
        `INVOCATION_ID`; null on Windows). Then the exit: 2 when the lock, the stamp, the
-       checkout, the copy or a take failed, or the run was below normal priority; 3 for
-       a tree not settled; 1 for a run cut at its bound; else the run's.
+       checkout, the copy or a take failed, or the run was below normal priority; 0 for
+       a tree not settled, which is no failed run (its tick file says it); 1 for a run
+       cut at its bound; else the run's.
 
     `--hand` runs steps 1, 3 and 4 with a run that isn't `--scheduled`, at `--slack` (the
     machine's factor by default), and writes no tick file. `--stamp-only` writes the

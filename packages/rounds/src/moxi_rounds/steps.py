@@ -67,7 +67,9 @@ other, so its row says when the stage reads as skipped.
   where the repo declares `ci`, once CI's form of the gate is met there apart from the
   target (`ci.why_not`), in a queue project checked by CI (`Seen.check_by`), once the
   newest check by CI passed at the tip under the build workflows named now
-  (`ci.build_why_not`), and once the build is finished. A report that leaves a finding
+  (`ci.build_why_not`), in a queue project checked in a cloud session, once the newest
+  check in the cloud read green at the tip (`cloud_check.why_not`), and once the build
+  is finished. A report that leaves a finding
   open after a run makes the check wait for its settlement. Where neither check form is
   met in a repo with `ci`, `Step.owes` says what each still owes. Until then it waits for
   the build to have work and for its worktree to be clean. It is read from what
@@ -199,7 +201,8 @@ class Seen:
     not read, as `numbers.logged` gives the newest run's own; `ci`, what CI's form of
     the check gate compares at `head` where the repo declares `ci` (`ci.Now`), in a queue
     project only where it is checked by CI, else None; `check_by`, `local`, or `ci` in a
-    queue project whose builds are checked by CI (`checking.by_ci`);
+    queue project whose builds are checked by CI (`checking.by_ci`), `cloud` in one
+    whose builds are checked in a cloud session (`checking.by_cloud`);
     `head`, the tip, or the build's head where its branch is gone; `since`, the commits
     from the head its newest build verdict read to `head`, None with no such verdict or
     when git does not hold that head; `drift`, the build's drift against that verdict
@@ -503,7 +506,14 @@ def _check(state: states.State, about: Asked) -> Step:
                 has_local=seen.ci is not None and seen.ci.local is not None) is None):
         return Step(CHECK, DONE, stage=stage)
     owes: tuple[str, ...] = ()
-    if seen.check_by == own.CHECK_BY_CI and seen.ci is not None and seen.head is not None:
+    if seen.check_by == own.CHECK_BY_CLOUD and seen.head is not None:
+        from . import cloud_check
+
+        in_cloud = cloud_check.why_not(state, stage, tip=seen.head)
+        if in_cloud is None:
+            return Step(CHECK, DONE, stage=stage)
+        owes = (f"in the cloud: {in_cloud}",)
+    elif seen.check_by == own.CHECK_BY_CI and seen.ci is not None and seen.head is not None:
         by_ci = ci_reads.build_why_not(state, stage, tip=seen.head, now=seen.ci)
         if by_ci is None:
             return Step(CHECK, DONE, stage=stage)
@@ -662,7 +672,8 @@ RATIFY_OFF = "off"
 
 def _ratify(state: states.State, about: Asked) -> Step:
     # The decisions that may be the operator's: open, of a finished build. Which are is
-    # read under the project's setting (`decisions.to_rule`).
+    # read under the project's setting (`decisions.to_rule`). Both readings share the
+    # decisions kept for this history.
     candidates = tuple(one for one in decisions.reached(state)
                        if one.state == decisions.OPEN)
     seen = (about.seen or {}).get(None)
@@ -690,7 +701,8 @@ RETRO = "retro"
 def _retro(state: states.State, about: Asked) -> Step:
     if any(one.kind == RETRO for one in state.verdicts):
         return Step(RETRO, DONE)
-    # Imported here: the close reads every step, this one among them.
+    # Imported here: the close reads every step, this one among them. This row reads the
+    # close with retro left out; its decision reads share the outer close's kept result.
     from . import closing
 
     seen = (about.seen or {}).get(None)

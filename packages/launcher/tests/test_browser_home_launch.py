@@ -1075,6 +1075,14 @@ def test_on_a_narrow_page_the_line_sits_over_the_box_and_nothing_scrolls_sideway
     expect(said(piece, "started")).to_be_visible()
     ui_width_check(ui_page, width=400)
     ui_width_check(ui_page, width=360)
-    rows = ui_page.locator("#moxi-panel > moxi-ui-page moxi-ui-home .rows").bounding_box()
-    held = piece.bounding_box()
-    assert rows["y"] >= held["y"] + held["height"], (rows, held)
+    # The piece grows as the line wraps, and Home lays its rows out after it: the boxes
+    # are read again until the layout shows the rows under the piece.
+    rows_of = ui_page.locator("#moxi-panel > moxi-ui-page moxi-ui-home .rows")
+    seen: list[dict] = []
+
+    def rows_under() -> bool:
+        seen[:] = [rows_of.bounding_box(), piece.bounding_box()]
+        rows, held = seen
+        return rows["y"] >= held["y"] + held["height"]
+
+    wait_for(rows_under, PROC_WAIT_S, what=lambda: f"Home's rows under the piece {seen}")

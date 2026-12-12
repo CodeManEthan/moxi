@@ -36,7 +36,8 @@ its workers, each with its role, its agent or that it is not known and, when its
 ended, why (`workers`; another open round's claim can move a worker, so those rounds'
 logs are read when one of this round's claims has a known agent), the newest run of its
 repo's check, of each command step of the user's own and of the local part of a check by
-CI, its newest read of CI, and, while it is open, its state as read from git now (`open_builds`):
+CI, its newest read of CI, its open request for a check in a cloud session
+(`check_request`), and, while it is open, its state as read from git now (`open_builds`):
 whether it is idle, the builds it shares commits with, or what kept it from being read;
 and, once a report of it is recorded, how far the target moved under it since and
 whether that owes a re-check (`drift`). Each build lists what its finish left behind
@@ -528,6 +529,7 @@ def _builds(found: Shown) -> list:
                    for step in [*command_steps(found.state), ci.LOCAL])
                    if run is not None],
                "ci": ci_read(found.state, one),
+               "check_request": None,
                "verdict": build_verdict(found.state, one),
                "findings": [finding.data()
                             for finding in findings.of_build(found.state, one)],
@@ -539,6 +541,7 @@ def _builds(found: Shown) -> list:
             standing = queue_log.standing(found.state, one.stage)
             row["queue"] = None if standing is None else standing.line()
             row["urgent_by"] = queue_log.urgent_by(found.state, one.stage)
+            row["check_request"] = check_request(found.state, one.stage)
         build_id = workers.build_id(found.state, one)
         row["started_in"] = known.started_in(found.name, build_id)
         row["workers"] = known.of(found.name, build_id)
@@ -668,6 +671,25 @@ def ci_read(state: states.State, build: builds.Build) -> dict | None:
     return {key: found.get(key) for key in ("commit", "reading", "workflows", "at")}
 
 
+def check_request(state: states.State, stage: str) -> dict | None:
+    """The stage's open request for a check in a cloud session
+    (`cloud_check.open_request`), as data: its line in the log, the tip (`commit`), its
+    merge-base, the branch and when it was asked; None with none open."""
+    from . import cloud_check
+
+    found = cloud_check.open_request(state, stage)
+    if found is None:
+        return None
+    return {key: found.get(key) for key in ("n", "commit", "merge_base", "branch", "at")}
+
+
+def check_request_line(asked: dict) -> str:
+    """An open request in words: `check asked of a cloud session at 81c7f5b on
+    claude/cloud-check-a-b1-81c7f5b2, its result not read yet`."""
+    return (f"check asked of a cloud session at {str(asked['commit'])[:7]} on "
+            f"{asked['branch']}, its result not read yet")
+
+
 def ci_line(read: dict) -> str:
     """The newest read of CI for a build in words: `ci green at 81c7f5b`."""
     return f"ci {read['reading']} at {str(read['commit'])[:7]}"
@@ -683,7 +705,9 @@ def check_run(state: states.State, build: builds.Build,
                step: str = checking.CHECK) -> dict | None:
     """The newest run of `step` (the repo's check unless named) recorded for `build`, as
     data: the step, its commit, exit code, duration, output file, when it was recorded
-    and the lane it ran on (None for a run on this machine); None with no run."""
+    and the lane it ran on (None for a run on this machine); for a run read elsewhere,
+    `by` (`ci` or `cloud`), and for one in a cloud session its `branch` and
+    `result_commit`; None with no run."""
     found = None
     for event in state.history:
         if (event["n"] > build.n and event["type"] == checking.RAN
@@ -696,7 +720,9 @@ def check_run(state: states.State, build: builds.Build,
     if found is None:
         return None
     run = {key: found.get(key) for key in ("step", "commit", "exit_code", "duration_s",
-                                           "output", "at", "lane")}
+                                           "output", "at", "lane", "by")}
+    if found.get("by") == checking.BY_CLOUD:
+        run.update(branch=found.get("branch"), result_commit=found.get("result_commit"))
     if isinstance(run["output"], str):
         run["output"] = places.expand_home(run["output"])
     return run
@@ -711,6 +737,18 @@ def check_line(run: dict) -> str:
            else f"failed (exit {code})")
     on = f" on lane {run['lane']}" if run.get("lane") else ""
     return f"{run.get('step') or checking.CHECK} {how} at {str(run['commit'])[:7]}{on}"
+
+
+def _run_source(run: dict) -> str:
+    """Where a run's account is, after its `check_line`: `output FILE` for a run here or
+    on a lane, `read from CI` for one by CI, and `result 1a2b3c4d5e6f on BRANCH` for one
+    in a cloud session."""
+    if run.get("by") == checking.BY_CLOUD:
+        return (f"result {str(run.get('result_commit'))[:12]} on {run.get('branch')} in a "
+                "cloud session")
+    if run.get("by") == checking.BY_CI and run.get("output") is None:
+        return "read from CI"
+    return f"output {run['output']}"
 
 
 def build_line(one: dict) -> str:
@@ -760,7 +798,9 @@ def _build_lines(listed: list) -> list[str]:
                   if one[key] is not None]
         for run in [one.get("check"), *one.get("step_runs", ())]:
             if run is not None:
-                lines.append(f"    {check_line(run)}, output {run['output']}")
+                lines.append(f"    {check_line(run)}, {_run_source(run)}")
+        if one.get("check_request") is not None:
+            lines.append(f"    {check_request_line(one['check_request'])}")
         if one.get("ci") is not None:
             lines.append(f"    {ci_line(one['ci'])}")
             lines += [f"      {flow['path']}: {flow['reading']}"
@@ -1355,5 +1395,6 @@ __all__ = ["ci_line", "Shown", "Section", "SECTIONS", "show", "data", "as_json",
            "ended_line", "lead_line", "agent_words", "worker_lines", "step_claim_line", "skip_line", "marks_line", "stage_line", "build_line", "queued_line", "step_worker_line", "build_verdict_line",
            "finding_line", "drift_line", "step_lines", "version_lines", "thread_line",
            "verdict_lines", "history_of", "repair_of", "repair_line", "check_run",
+           "check_request", "check_request_line",
            "ci_read", "build_verdict", "command_steps", "finish_actions_of", "kept_of",
            "kept_line"]

@@ -78,12 +78,10 @@ class PtyWrapper:
 
 
 def alive(pid) -> bool:
+    """True while `pid` runs and is no zombie, on every system (macOS has no /proc)."""
+    import psutil
+
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    try:
-        with open(f"/proc/{pid}/stat") as fh:
-            return fh.read().split(") ")[1][0] != "Z"
-    except OSError:
+        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
         return False

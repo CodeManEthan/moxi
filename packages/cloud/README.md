@@ -157,8 +157,13 @@ sources it sets. An action or a body field the gate doesn't know is refused unti
 names it.
 
 In a shell command, the gate reads Claude Code's `Bash` and `PowerShell` calls and each
-other harness's shell call. A `PowerShell` call, and Codex's shell call on Windows, where
-Codex runs PowerShell, are read as PowerShell; the rest as a POSIX shell. A
+other harness's shell call, Pi's `bash` and `powershell` among them. A `PowerShell` call,
+Pi's `powershell` call, and Codex's shell call on Windows, where Codex runs PowerShell,
+are read as PowerShell; the rest as a POSIX shell, Pi's `bash` included (on Windows it
+runs Git Bash or another `bash.exe`). A call a Pi `codemode` script makes is judged as the
+model's own. On Pi the gate runs only where turns serves Pi's endpoint, which is not on
+Windows, and only once turns' guard table lists Pi: until then cloud declares Pi's calls
+to turns not at all. A
 `claude --cloud` start's task is `--cloud`'s own argument, the word right after it (or
 `--cloud=<task>`), as Claude Code reads it; a start that gives `--cloud` none and has
 more than one other word that is no option is refused, asking for the task right after

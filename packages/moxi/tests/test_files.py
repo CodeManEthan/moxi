@@ -9,6 +9,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import textwrap
 import threading
 import time
@@ -154,11 +155,25 @@ HOLDER = textwrap.dedent("""
 
 def hold(path: Path, seconds: float = 30.0) -> subprocess.Popen:
     """A real process that holds the lock on `path` until killed or `seconds` pass, with
-    `own_pid` the pid it reports itself."""
+    `own_pid` the pid it reports itself. A holder that never says so is waited for, and
+    its exit code and stderr go in the failure."""
+    err = tempfile.TemporaryFile()
     proc = subprocess.Popen([sys.executable, "-c", HOLDER, str(path), str(seconds)],
-                            stdout=subprocess.PIPE, text=True)
-    said, _, pid = proc.stdout.readline().strip().partition(" ")
-    assert said == "held"
+                            stdout=subprocess.PIPE, stderr=err, text=True)
+    line = proc.stdout.readline()
+    said, _, pid = line.strip().partition(" ")
+    if said != "held":
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=PROC_WAIT_S)
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        err.seek(0)
+        stderr = err.read().decode(errors="replace")
+        err.close()
+        pytest.fail(f"the holder of {path} said {line!r} and exited {proc.returncode};"
+                    f" its stderr:\n{stderr}")
+    err.close()
     proc.own_pid = int(pid)
     return proc
 
@@ -465,9 +480,10 @@ def test_another_thread_of_a_standalone_caller_waits_its_turn(core):
     one = threading.Thread(target=first)
     one.start()
     inside.wait(10)
-    started = time.monotonic()
+    started = time.perf_counter()
     second(0.2)
-    assert time.monotonic() - started >= 0.2
+    # the second thread's wait is a timed Lock.acquire, which waits the full time
+    assert time.perf_counter() - started >= 0.2
     two = threading.Thread(target=second, args=(None,))
     two.start()
     time.sleep(0.3)

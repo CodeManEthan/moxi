@@ -19,7 +19,7 @@ from moxi_slots import answer, places
 from moxi_slots.answer import Frame, drive, prune, save_mismatch
 from moxi_slots.model import NOT_SETTLED
 from moxi_slots.errors import UsageError
-from moxi_slots.screens import (CLAUDE_BYPASS_WARNING, CLAUDE_CHROME_DIALOG,
+from moxi_slots.screens import (AGY_FILE_ACCESS, AGY_TRUST_DIR, CLAUDE_BYPASS_WARNING, CLAUDE_CHROME_DIALOG,
                                 CLAUDE_DEV_CHANNELS, CLAUDE_EXIT_DIALOG, CLAUDE_THEME_PICKER,
                                 CLAUDE_TRUST_DIR, CLAUDE_WELCOME)
 
@@ -359,7 +359,7 @@ def test_a_gone_pane_is_no_pane():
     assert drive(Gone(), CLAUDE_TRUST_DIR, 5).outcome == "no-pane"
 
 
-@pytest.mark.parametrize("screen", [CLAUDE_THEME_PICKER, CLAUDE_WELCOME,
+@pytest.mark.parametrize("screen", [AGY_FILE_ACCESS, AGY_TRUST_DIR, CLAUDE_THEME_PICKER, CLAUDE_WELCOME,
                                     CLAUDE_CHROME_DIALOG], ids=lambda s: s.name)
 def test_a_read_only_screen_is_refused_before_any_read(screen, monkeypatch):
     def no_read(slot):

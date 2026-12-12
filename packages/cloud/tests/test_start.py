@@ -3,7 +3,7 @@ check against a real remote, memory's export, the notes line and the link."""
 
 from __future__ import annotations
 
-import shutil
+import os
 import subprocess
 import types
 from urllib.parse import parse_qs, urlsplit
@@ -127,7 +127,11 @@ def test_the_link_with_a_current_loadout(tmp_path, loadout):
     [check] = by_piece(found, "loadout")
     assert check.state == "done" and check.text.startswith("loadout: current (")
     memory = by_piece(found, "memory export")
-    assert memory and memory[-1].state in ("done", "warning")
+    if os.name == "nt":
+        assert [line.text for line in memory] == [
+            "memory export: skipped (memory runs on Linux and macOS only)"]
+    else:
+        assert memory and memory[-1].state in ("done", "warning")
     [notes] = by_piece(found, "notes")
     assert notes.state == "skipped" and notes.text.startswith("notes: none (")
     parts = urlsplit(found.link)
@@ -157,7 +161,9 @@ def test_an_unpushed_and_dirty_loadout_gets_the_fix(tmp_path, loadout):
 
 
 def test_a_failed_read_of_the_remote_is_not_checked(tmp_path, loadout):
-    shutil.rmtree(loadout.bare)
+    # Moved, not removed: git writes its objects read-only, and Windows refuses to delete a
+    # read-only file.
+    loadout.bare.rename(tmp_path / "moved.git")
     found = api.start(root=project(tmp_path))
     assert found.ok
     [line] = by_piece(found, "loadout")
@@ -208,7 +214,10 @@ def test_a_failed_export_goes_on(tmp_path, monkeypatch):
     monkeypatch.setattr(modules, "load", lambda name, **kw: stub)
     found = start_mod.Found(repo="acme/api", root=str(tmp_path), cloud=None,
                             row=types.SimpleNamespace(memory_repo="acme/api-memory"))
-    lines = start_mod.export_memory(found)
+    with monkeypatch.context() as patch:
+        # Windows skips the export before memory is asked; this test is of what follows.
+        patch.setattr(start_mod.os, "name", "posix")
+        lines = start_mod.export_memory(found)
     assert [line.state for line in lines] == ["warning", "warning"]
     assert lines[0].text == "memory export: refused: no folder"
 

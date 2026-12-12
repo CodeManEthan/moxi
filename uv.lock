@@ -931,8 +931,10 @@ ui = [
 dev = [
     { name = "httpx2" },
     { name = "moxi-cache" },
+    { name = "moxi-comms", extra = ["connector", "launcher"] },
     { name = "moxi-dev" },
     { name = "moxi-projects" },
+    { name = "moxi-secrets", extra = ["re2"] },
     { name = "moxi-ui", extra = ["testing"] },
     { name = "playwright" },
     { name = "pytest" },
@@ -963,8 +965,11 @@ provides-extras = ["codex", "launcher", "cache", "ui", "connector", "secrets", "
 dev = [
     { name = "httpx2", specifier = ">=2.16,<3" },
     { name = "moxi-cache", editable = "packages/cache" },
+    { name = "moxi-comms", extras = ["connector"], editable = "packages/comms" },
+    { name = "moxi-comms", extras = ["launcher"], editable = "packages/comms" },
     { name = "moxi-dev", editable = "packages/moxi-dev" },
     { name = "moxi-projects", editable = "packages/projects" },
+    { name = "moxi-secrets", extras = ["re2"], editable = "packages/secrets" },
     { name = "moxi-ui", extras = ["testing"], editable = "packages/ui" },
     { name = "playwright", specifier = ">=1.56,<2" },
     { name = "pytest" },
@@ -1055,6 +1060,7 @@ dev = [
     { name = "moxi-launcher" },
     { name = "moxi-memory" },
     { name = "pytest" },
+    { name = "pyyaml" },
 ]
 
 [package.metadata]
@@ -1079,6 +1085,7 @@ dev = [
     { name = "moxi-launcher", editable = "packages/launcher" },
     { name = "moxi-memory", editable = "packages/memory" },
     { name = "pytest" },
+    { name = "pyyaml", specifier = ">=6.0,<7" },
 ]
 
 [[package]]
@@ -1180,9 +1187,6 @@ connector = [
 fleet = [
     { name = "moxi-fleet" },
 ]
-loadout = [
-    { name = "moxi-loadout" },
-]
 machines = [
     { name = "moxi-machines" },
 ]
@@ -1231,7 +1235,6 @@ requires-dist = [
     { name = "moxi-connector", marker = "extra == 'connector'", editable = "packages/connector" },
     { name = "moxi-fleet", marker = "extra == 'fleet'", editable = "packages/fleet" },
     { name = "moxi-launcher", extras = ["secrets"], marker = "extra == 'connector'", editable = "packages/launcher" },
-    { name = "moxi-loadout", marker = "extra == 'loadout'", editable = "packages/loadout" },
     { name = "moxi-machines", marker = "extra == 'machines'", editable = "packages/machines" },
     { name = "moxi-notes", marker = "extra == 'notes'", editable = "packages/notes" },
     { name = "moxi-projects", marker = "extra == 'projects'", editable = "packages/projects" },
@@ -1245,7 +1248,7 @@ requires-dist = [
     { name = "psutil", specifier = ">=5.9" },
     { name = "python-stdnum", marker = "extra == 'connector'", specifier = ">=2.2" },
 ]
-provides-extras = ["turns", "comms", "projects", "slots", "ui", "notes", "cache", "usage", "sessions", "connector", "secrets", "fleet", "loadout", "rounds", "machines"]
+provides-extras = ["turns", "comms", "projects", "slots", "ui", "notes", "cache", "usage", "sessions", "connector", "secrets", "fleet", "rounds", "machines"]
 
 [package.metadata.requires-dev]
 dev = [

@@ -54,6 +54,11 @@ inside a tool call's time bound:
   build), the repo it builds in, that repo's `origin` URL and the round's lead, reading
   git for that one stage only.
 
+Interface 6 adds one call for whoever runs a project's cloud-check lanes:
+
+- `check_requests(project=None)`: each open request for a check in a cloud session
+  (`check_by = "cloud"`) across every open round, or those of one project.
+
 A read never writes: no log, no generated file, and not the index either. Where the
 index is behind a log, or there is none, the read works the answer out from the log
 itself and leaves the index as it found it.
@@ -341,6 +346,22 @@ def stage_build(name: str, stage: str) -> dict:
     return launch_reads.stage_build(name, stage)
 
 
+def check_requests(project: str | None = None) -> dict:
+    """Each open request for a check in a cloud session (interface 6), across every
+    open round or those of `project`: `{"requests", "unreadable"}`. Each request is
+    `{"round", "stage", "repo", "tip", "merge_base", "branch", "n", "at", "worktree"}`:
+    the newest request of an open build with no result recorded for its branch yet, `n`
+    its line in the round's log and `worktree` the build's. A request stays here until
+    `moxi rounds check` reads its result. `unreadable` names each round whose log can't
+    be read. Takes no lock, reads no git and writes nothing.
+
+    Raises `UnknownProject` or `NoFolder` for a `project` with no rounds folder.
+    """
+    from . import cloud_check
+
+    return cloud_check.every_open_request(project)
+
+
 def check_runs() -> list[dict]:
     """Each run that holds a place of this machine's check lock and still lives (interface
     3): a place whose holder record names a live rounds process (`check_line.holder`), or
@@ -385,6 +406,7 @@ def check_runs() -> list[dict]:
 __all__ = [
     "builds",
     "check_due",
+    "check_requests",
     "check_runs",
     "operator_items",
     "questions",

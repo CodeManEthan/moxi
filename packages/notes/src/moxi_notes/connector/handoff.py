@@ -551,6 +551,8 @@ class Handoffs:
         except Refused as exc:
             if exc.code == "no-root":
                 return self.refused("no-root")
+            if isinstance(exc, chathandoffs.Misplaced):
+                fields.update(place_refused=exc.code, place_compared=list(exc.compared))
             return self.refused("write-failed", TEXTS["write-failed"].format(
                 why="the chat-handoffs folder is outside the notes folder or kept out of "
                     "the chat"))

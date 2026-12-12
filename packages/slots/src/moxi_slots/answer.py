@@ -1,4 +1,5 @@
-"""Reading a slot's run pane for a known screen, answering one, and the pane-use read.
+"""Reading a slot's run pane for a known screen, answering one, capturing its screen,
+and the pane-use read.
 
 `read_screen(slot, screens)` makes one read of the run pane (its text, `pane_dead`,
 `pane_in_mode` and width, in one tmux call) and says which of `screens` is there and
@@ -32,7 +33,8 @@ its own channel.
    (`ended`, else `not-ended`); one whose `then` is `gone` needs the screen to leave
    within 5 s with the pane still live (`gone`, else `mismatch`).
 
-A screen declared `answerable` False (the first-run theme picker and welcome screen, the
+A screen declared `answerable` False (Antigravity CLI's folder-trust screen and
+file-access card, Claude Code's first-run theme picker and welcome screen, and the
 Claude-in-Chrome dialog) is refused with a `UsageError` before anything is read or sent.
 
 `wait_s` bounds steps 1 and 2, the Enter included, so a caller's bound holds; step 3 has
@@ -43,6 +45,11 @@ dialog), the call is one read and at most Enter, back to back.
 A `mismatch` saves the screen's region, plain and with its escape sequences, as one
 file in the `mismatches` store, which keeps the last 20; `Answer.capture` is its path.
 A new layout can then be read and added as a fixture.
+
+`capture(slot)` reads the run pane's visible rows as plain text, through the same read
+as `read_screen` (tmux `capture-pane -p`, or WezTerm `get-text`). It keeps nothing and
+redacts nothing: the caller decides what to keep. A slot with no run pane, or a pane
+gone before the read, is answered in the result's `why`, never raised.
 
 `pane_use(slot)` reads copy mode, the attached clients' latest activity, and the run
 window's last output or input. A launcher's check for a person at the pane takes the
@@ -62,7 +69,7 @@ from moxi import files
 
 from . import backend, places, tmux
 from .errors import Refused, TmuxError, UsageError
-from .model import NOT_SETTLED, Answer, PaneUse, Seen
+from .model import NOT_SETTLED, Answer, Capture, PaneUse, Seen
 from .screens import ENDED, GONE, Match, Screen, find, is_rule, match, rows
 
 #: Seconds between reads while waiting for the screen to settle.
@@ -321,7 +328,8 @@ def _screens(screens) -> tuple[Screen, ...]:
         return (screens,)
     if isinstance(screens, (str, bytes)) or not isinstance(screens, Sequence) \
             or not screens or not all(isinstance(s, Screen) for s in screens):
-        raise UsageError("screens is a Screen or a list of them (CLAUDE_TRUST_DIR, "
+        raise UsageError("screens is a Screen or a list of them (AGY_FILE_ACCESS, "
+                         "AGY_TRUST_DIR, CLAUDE_TRUST_DIR, "
                          "CLAUDE_DEV_CHANNELS, CLAUDE_BYPASS_WARNING, CLAUDE_EXIT_DIALOG, "
                          "CLAUDE_THEME_PICKER, CLAUDE_WELCOME, CLAUDE_CHROME_DIALOG)")
     return tuple(screens)
@@ -359,12 +367,26 @@ def read_screen(slot: int | str, screens) -> Seen:
     return _seen(held, frame, pane_id, screens)
 
 
+def capture(slot: int | str) -> Capture:
+    """The slot's run pane's visible rows as plain text, from one read. Sends nothing,
+    keeps nothing. A slot with no run pane, or one whose pane is gone, gives a `Capture`
+    with no text and `why` saying so; an unknown slot is refused `no-slot`."""
+    number, pane_id = _run_pane(slot)
+    if pane_id is None:
+        return Capture(number, None, why=f"slot {number} has no run pane")
+    frame = backend.current().open_pane(number, pane_id).read()
+    if frame is None:
+        return Capture(number, pane_id, dead=True, why="the run pane is gone")
+    return Capture(number, pane_id, text=frame.text, dead=frame.dead)
+
+
 def answer_screen(slot: int | str, screen: Screen, wait_s: float = 5) -> Answer:
     """Answer `screen` on the slot's run pane by its keys, after a full match; see the
     module's text for the steps. Returns an `Answer` and never raises for what it found
     on the pane."""
     if not isinstance(screen, Screen):
-        raise UsageError("screen is one Screen (CLAUDE_TRUST_DIR, CLAUDE_DEV_CHANNELS, "
+        raise UsageError("screen is one answerable Screen (CLAUDE_TRUST_DIR, "
+                         "CLAUDE_DEV_CHANNELS, "
                          "CLAUDE_BYPASS_WARNING, CLAUDE_EXIT_DIALOG)")
     if not screen.answerable:
         raise UsageError(f"the {screen.name} screen is read, never answered: a person "
@@ -457,4 +479,4 @@ def pane_use(slot: int | str) -> PaneUse:
 
 __all__ = ["POLL", "STABLE", "KEY_POLL", "SETTLE_GAP", "SETTLE_BOUND", "ENDED_WAIT",
            "GONE_WAIT", "KEEP", "KEYS", "Frame", "TmuxPane", "Driven", "drive",
-           "read_screen", "answer_screen", "save_mismatch", "prune", "pane_use"]
+           "read_screen", "capture", "answer_screen", "save_mismatch", "prune", "pane_use"]

@@ -194,7 +194,8 @@ STAGE_CAPS = (
     "stage_packages",
 )
 #: The keys read for a build, from the build's repo.
-BUILD_KEYS = ("into", "land", "check", "check_by", "ci", "finish", "check_on", "shared_paths",
+BUILD_KEYS = ("into", "land", "check", "check_by", "cloud_check", "ci", "finish", "check_on",
+              "shared_paths",
               "drift_ignore", "drift_merge", "keep_branch", "lock_ref", "brief", "disposable",
               "landed_to",
               "director", "private_files", "generated_files", "batches_at_once",
@@ -238,9 +239,21 @@ GUARD_SWITCH = "watched_paths_guard.enabled"
 LAND_FINISH = "finish"
 LAND_QUEUE = "queue"
 #: Where a queue project's build is checked (`check_by`): by the scoped check on this
-#: machine, or by CI, its tip pushed to CI's own ref and read under `ci.build_workflows`.
+#: machine; by CI, its tip pushed to CI's own ref and read under `ci.build_workflows`; or
+#: in a cloud session, asked for here and read back from the branch the session pushes
+#: its result to (`cloud_check`).
 CHECK_BY_LOCAL = "local"
 CHECK_BY_CI = "ci"
+CHECK_BY_CLOUD = "cloud"
+#: The keys of a queue project's `cloud_check` table, each with what it reads when left
+#: out: the template of the branch a check's code and result are pushed to, how long
+#: `moxi rounds check --wait` reads it for, in seconds, and the remote it is fetched from.
+CLOUD_CHECK_KEYS = {"branch": "claude/cloud-check-{slug}-{stage}-{tip8}", "wait_s": 4500,
+                    "remote": "origin"}
+#: What the `cloud_check.branch` template may hold, each filled in for the request: the
+#: round's project and slug, the stage in lower case, and the first 8 characters of the
+#: tip. `{tip8}` is required.
+CLOUD_CHECK_FIELDS = ("project", "slug", "stage", "tip8")
 #: When a queue project's finish merges the target for a drift re-check
 #: (`drift_merge`): every time one is owed, or only when a trial merge of the tip and
 #: the target conflicts on a path that is not generated.
@@ -276,7 +289,8 @@ DEFAULT_FINISH = ({"do": MERGE},)
 #: project's table leaves it out. No `into` means the branch checked out at the repo's
 #: root, and no `lock_ref` rounds' own name for the lock.
 _PROJECT_ONLY = {"into": None, "land": LAND_FINISH, "check": None,
-                 "check_by": CHECK_BY_LOCAL, "ci": None, "finish": DEFAULT_FINISH,
+                 "check_by": CHECK_BY_LOCAL, "cloud_check": None, "ci": None,
+                 "finish": DEFAULT_FINISH,
                  "shared_paths": (), "drift_ignore": (), "drift_merge": DRIFT_MERGE_ALWAYS,
                  "keep_branch": False, "lock_ref": None,
                  "private_files": (), "generated_files": None, "bookkeeping": None}
@@ -618,6 +632,13 @@ def _check_project(file, name, table) -> None:
             f'scoped = "... --base {BASE_FIELD}", timeout_s = N }} in [{key}]')
     if table.get("check_by") == CHECK_BY_CI:
         _check_by_ci(file, key, table)
+    if table.get("check_by") == CHECK_BY_CLOUD:
+        _check_by_cloud(file, key, table)
+    if "cloud_check" in table and table.get("check_by") != CHECK_BY_CLOUD:
+        raise ConfigError(
+            file, f"{key}.cloud_check", f'is set in a project whose check_by is not '
+            f'"{CHECK_BY_CLOUD}", so nothing reads it',
+            f'set check_by = "{CHECK_BY_CLOUD}" in [{key}], or remove cloud_check')
     if (table.get("drift_merge") == DRIFT_MERGE_ON_CONFLICT
             and table.get("land") != LAND_QUEUE):
         raise ConfigError(
@@ -774,11 +795,79 @@ def _check_land(file, where, value) -> None:
 
 
 def _check_check_by(file, where, value) -> None:
-    if value not in (CHECK_BY_LOCAL, CHECK_BY_CI):
+    if value not in (CHECK_BY_LOCAL, CHECK_BY_CI, CHECK_BY_CLOUD):
         raise ConfigError(file, where, f"is {value!r}, which it cannot be",
-                          f'use "{CHECK_BY_LOCAL}" (the scoped check runs on this machine) '
-                          f'or "{CHECK_BY_CI}" (the tip is pushed to ci.ref and CI\'s run '
-                          "of ci.build_workflows is read)")
+                          f'use "{CHECK_BY_LOCAL}" (the scoped check runs on this machine), '
+                          f'"{CHECK_BY_CI}" (the tip is pushed to ci.ref and CI\'s run '
+                          f'of ci.build_workflows is read) or "{CHECK_BY_CLOUD}" (a check '
+                          "is asked of a cloud session and its result read from the branch "
+                          "cloud_check names)")
+
+
+def _check_by_cloud(file, key, table) -> None:
+    """`check_by = "cloud"` is read only in a queue project. It needs no `ci` table: the
+    check's code and result travel on the branch `cloud_check.branch` names."""
+    if table.get("land") != LAND_QUEUE:
+        raise ConfigError(
+            file, f"{key}.check_by", f'is "{CHECK_BY_CLOUD}" in a project whose land is '
+            'not "queue", and only a queue project\'s build is checked in the cloud',
+            f'set land = "queue" in [{key}], or remove check_by')
+
+
+def _check_cloud_check(file, where, value) -> None:
+    if not isinstance(value, dict):
+        raise ConfigError(file, where, "is not a table",
+                          'give it as a table: cloud_check = { branch = "claude/cloud-check-'
+                          '{slug}-{stage}-{tip8}", wait_s = 4500 }')
+    for other in value:
+        if other not in CLOUD_CHECK_KEYS:
+            raise ConfigError(file, f"{where}.{other}", "is not a key of cloud_check",
+                              "remove it; cloud_check takes "
+                              + ", ".join(CLOUD_CHECK_KEYS))
+    if "branch" in value:
+        _check_cloud_branch(file, f"{where}.branch", value["branch"])
+    if "wait_s" in value:
+        found = value["wait_s"]
+        if isinstance(found, bool) or not isinstance(found, int | float) or found <= 0:
+            raise ConfigError(file, f"{where}.wait_s", f"is {found!r}, not a number of "
+                              "seconds above 0",
+                              "give how long moxi rounds check --wait reads for a result, "
+                              "in seconds: 4500 by default")
+    if "remote" in value:
+        _check_string(file, f"{where}.remote", value["remote"], "a git remote's name")
+
+
+def _check_cloud_branch(file, where, value) -> None:
+    """A `cloud_check.branch` template: text whose placeholders are `CLOUD_CHECK_FIELDS`,
+    `{tip8}` among them, and that names no ref another workflow pushes or runs on: no
+    `main`, nothing under `ci/` or `ci-full/`, and no queue candidate's shape."""
+    from . import queue_file
+
+    if not isinstance(value, str) or not value.strip():
+        raise ConfigError(file, where, "is not a branch name's template",
+                          'give one such as "claude/cloud-check-{slug}-{stage}-{tip8}"')
+    named = re.findall(r"\{([^{}]*)\}", value)
+    unknown = sorted(set(named) - set(CLOUD_CHECK_FIELDS))
+    if unknown:
+        raise ConfigError(file, where, f"names {', '.join(unknown)}, which no request "
+                          "fills in", "use only " + ", ".join(
+                              f"{{{one}}}" for one in CLOUD_CHECK_FIELDS))
+    if "tip8" not in named:
+        raise ConfigError(file, where, "has no {tip8}, so two tips would share a branch",
+                          'put {tip8} in it: "claude/cloud-check-{slug}-{stage}-{tip8}"')
+    fixed = value.split("{", 1)[0]
+    if (value == "main" or fixed.startswith(("ci/", "ci-full/"))
+            or fixed.startswith(queue_file.BRANCH_PREFIX)):
+        raise ConfigError(file, where, "names a branch another workflow pushes or runs "
+                          "on: main, ci/, ci-full/ or a queue candidate's",
+                          'start it elsewhere, as "claude/cloud-check-" does')
+
+
+def cloud_check(settings, repo: str) -> dict:
+    """The repo's `cloud_check` table with each key of `CLOUD_CHECK_KEYS` it leaves out
+    read as its default."""
+    found = build_setting(settings, repo, "cloud_check")
+    return {**CLOUD_CHECK_KEYS, **(found if isinstance(found, Mapping) else {})}
 
 
 def _check_by_ci(file, key, table) -> None:
@@ -1631,6 +1720,7 @@ _CI_KEYS = (
     "ids",
     "jobs",
     "local",
+    "move",
     "reach",
     "ref",
     "remote",
@@ -1639,6 +1729,8 @@ _CI_KEYS = (
     "status_timeout_s",
     "workflows",
 )
+#: The keys of ``ci.move``.
+_MOVE_KEYS = ("after_s", "jobs", "label", "route", "slots", "to", "unroute")
 #: The keys of `ci.reach`.
 _REACH_KEYS = ("command", "timeout_s")
 #: The keys of `ci.retest`.
@@ -1712,6 +1804,52 @@ def _check_ci(file, where, value) -> None:
         _check_reach(file, f"{where}.reach", value["reach"], ignore=True)
     if "retest" in value:
         _check_retest(file, f"{where}.retest", value["retest"])
+    if "move" in value:
+        _check_move(file, f"{where}.move", value["move"])
+
+
+def _check_move(file, where, value) -> None:
+    """``ci.move``: the jobs and labels of a bounded, reversible runner move."""
+    if not isinstance(value, dict):
+        raise ConfigError(file, where, f"is {flows.kind_of(value)}, not a table",
+                          'write it as { jobs = ["browser *"], label = "hosted", '
+                          'slots = 5, after_s = 1200, to = "other", '
+                          'route = ["route"], unroute = ["unroute"] }')
+    for other in value:
+        if other not in _MOVE_KEYS:
+            raise ConfigError(file, f"{where}.{other}", "is not a key of move",
+                              "remove it; move takes " + ", ".join(_MOVE_KEYS))
+    jobs = value.get("jobs")
+    why = _names_problem(jobs)
+    if why is not None:
+        raise ConfigError(file, f"{where}.jobs", why,
+                          'name each movable job or pattern once: jobs = ["browser *"]')
+    for key in ("label", "to"):
+        found = value.get(key)
+        if not isinstance(found, str) or not found.strip():
+            raise ConfigError(file, f"{where}.{key}",
+                              "is missing" if found is None else "is not a non-empty string",
+                              f'name the runner label as {key} = "label"')
+    slots = value.get("slots")
+    if isinstance(slots, bool) or not isinstance(slots, int) or slots < 1:
+        raise ConfigError(file, f"{where}.slots",
+                          f"is {slots!r}, not a whole number of at least 1",
+                          "give the count that means the label is full, as slots = 5")
+    after_s = value.get("after_s")
+    if (isinstance(after_s, bool) or not isinstance(after_s, (int, float))
+            or after_s <= 0):
+        raise ConfigError(file, f"{where}.after_s",
+                          f"is {after_s!r}, not a number of seconds above 0",
+                          "give the wait before a move, as after_s = 1200")
+    for key in ("route", "unroute"):
+        command = value.get(key)
+        if (not isinstance(command, list) or not command
+                or not all(isinstance(word, str) and word for word in command)):
+            other = "unroute" if key == "route" else "route"
+            raise ConfigError(file, f"{where}.{key}",
+                              "is missing" if command is None else "is not an argument list",
+                              f"give both commands as argument lists: {key} = [\"tool\", "
+                              f'"{key}\"], {other} = [\"tool\", \"{other}\"]')
 
 
 def _check_retest(file, where, value) -> None:
@@ -2012,6 +2150,7 @@ _ACTION_KEYS = {MERGE: ("do", "id"), PUSH: ("do", "id", "remote"),
 _PROJECT_CHECKS = {
     "into": lambda file, where, value: _check_string(file, where, value, "a branch's name"),
     "land": _check_land, "check": _check_project_check, "check_by": _check_check_by,
+    "cloud_check": _check_cloud_check,
     "ci": _check_ci, "finish": _check_finish,
     "shared_paths": _check_strings, "drift_ignore": _check_globs,
     "drift_merge": _check_drift_merge,
@@ -2047,7 +2186,10 @@ __all__ = [
     "BRIEF_ROLES",
     "BUILD_KEYS",
     "CHECK_BY_CI",
+    "CHECK_BY_CLOUD",
     "CHECK_BY_LOCAL",
+    "CLOUD_CHECK_FIELDS",
+    "CLOUD_CHECK_KEYS",
     "COMMAND",
     "DEFAULT_FINISH",
     "DRIFT_MERGE_ALWAYS",
@@ -2087,6 +2229,7 @@ __all__ = [
     "check",
     "check_cap_policy",
     "check_text",
+    "cloud_check",
     "core_pressure_max",
     "fill_figures",
     "fill_memory",

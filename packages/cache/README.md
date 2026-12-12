@@ -4,8 +4,9 @@ Moxi's cache module tells you when an agent session's prompt cache goes cold. A 
 a session's cache one of five kinds, `warm`, `cold`, `fresh`, `no-cache` or `unknown`,
 with its age and the lifetime it counts, and a reason code whenever it gives `no-cache` or
 `unknown`. It reads Claude Code sessions through the sessions module's transcript reader,
-Codex threads from their rollout files, and OpenCode sessions from OpenCode's database,
-opened read-only. Codex and OpenCode lifetimes come from a lifetime table shipped with the
+Codex threads from their rollout files, OpenCode sessions from OpenCode's database,
+opened read-only, and Pi sessions from their session files through sessions' Pi reader.
+Codex and OpenCode lifetimes come from a lifetime table shipped with the
 module, keyed on harness, provider and model, which you can extend in cache's config. A
 watcher keeps a clock record for every live Claude Code session, a status line segment
 shows a session's cache age from that record, and a timer runs the commands that modules
@@ -14,19 +15,34 @@ says what a session's cache is and leaves what to do about it to the caller. Oth
 modules import it through `moxi_cache.api` (comms, with its `cache` extra, holds a send
 while the recipient's cache is cold), and it adds these commands:
 
-- `moxi cache read SESSION... [--harness claude|codex|opencode] [--source PATH] [--json]`
+- `moxi cache read SESSION... [--harness claude|codex|opencode|pi] [--source PATH] [--json]`
   prints each session's kind, age and lifetime, or why it reads `no-cache` or `unknown`.
   It writes nothing.
 - `moxi cache segment SESSION [--color|--json]` prints a Claude Code session's status
   line segment from the watcher's record, such as `cache:12m3s`, and nothing when there
   is no record.
 - `moxi cache watch` runs the watcher in the foreground. `moxi install cache` writes it
-  as a unit of your system's supervisor (a systemd user unit on Linux) and starts it;
-  `moxi cache doctor` shows the unit and its state.
+  as a unit of your system's supervisor (a systemd user unit on Linux, a launch agent on
+  macOS, a Task Scheduler task on Windows) and starts it; `moxi cache doctor` shows the
+  unit, the id the supervisor knows it by, and its state.
 - `moxi cache timers [--json]` lists the timer's subscriptions, the refused ones and why,
   and when each subscription next asks about each live session.
 - `moxi cache doctor` checks the config, the lifetime table, the drift record and the
   watcher, and exits 1 when something there stops reads.
+
+A Pi session's clock is its newest request that renewed the session's cache: an
+assistant message that did not end in error, stamped when Pi started it, or a usage entry
+Pi's own cache warming writes when it refreshes the cache. Compaction and branch summaries,
+other usage entries and errored messages are passed over. A
+fork's requests copied from its parent count, so a new fork reads by its parent's last
+request. Only a request on Anthropic's own Messages API (`anthropic-messages` on the
+`anthropic` provider) has a lifetime, read from the cache tier the requests wrote as for
+Claude Code: an hour only where a request wrote the hour tier (`PI_CACHE_RETENTION=long`),
+else five minutes. A request on any other API or provider reads `no-cache`, code
+`no-row`. A model change, a compaction or a thinking level change after the last request
+reads `cold`, code `changed`. For Pi,
+`--source` is the Pi sessions root; with none, every Pi root sessions knows is asked. Pi
+keeps its own cache warm while idle, so the watcher and the timer don't time Pi sessions.
 
 The watcher also writes its reading, `watch.json` beside the clock records, after every
 tick: when it last ticked and when it last listed Claude Code's live sessions. Its page
@@ -40,6 +56,25 @@ Code's sessions, and when two or more live sessions whose process started 30 min
 or more all have no clock, so the timer asks nothing about any of them; one such session
 alone warns. It warns too when the watcher has been active over 10 minutes and has
 written no reading. It reads only the reading, the clock records and the unit's state.
+
+The timer starts each ask detached, through the core, so it outlives the watcher: a stop
+or restart of the watcher's unit leaves the asks it started running. Each ask writes its
+output to a file of its own under cache's state folder, `asks/` in it, made before it
+runs; an ask that wrote nothing leaves no file, a file keeps its last 256 KiB, and the
+newest 32 are kept. When the watcher sees an ask end, it writes the ask's exit status to
+`timer.jsonl` in the same state folder and copies the file's last 4 KiB into its own log,
+each line prefixed with the subscriber and the session: the systemd journal on Linux, the
+launch agent's log file on macOS, the core gate's `watch.log` on Windows. A subscriber
+writes for an act, the start of a block and a fault, and nothing when it has nothing to
+do, so that log carries what a person should read. A watcher stopped with its cleanup writes a `timer.jsonl` line for
+each ask still running. One stopped without it, as the Windows task's stop and a crash
+stop it, logs nothing for an ask still running: that ask's own file is its record.
+
+On Windows two kinds of subscription are refused when they load, each with its reason in
+`moxi cache timers` and `moxi cache doctor`. One with `requires_env`, since a process's
+environment can't be read there; no subscription Moxi ships sets one. And one whose
+`run[0]` is a `.cmd` or `.bat` file, since cmd.exe would read its words; a subscriber that
+wants cmd.exe names it as `run[0]`, then `/c` and the batch file.
 
 With the `ui` extra, cache's page in Moxi's browser shell lists each session that has a
 clock record. A row is named as the Sessions page names it, by its typed name, else its
@@ -109,14 +144,21 @@ say `ruling` for `basis`; it is read the same.
 
 ## Install
 
-Linux, Python 3.12 or later, and [uv](https://docs.astral.sh/uv/).
+Windows, macOS or Linux, Python 3.12 or later, and [uv](https://docs.astral.sh/uv/).
 
 ```sh
 uv tool install moxi
 moxi install cache
+moxi cache doctor
 ```
 
-`moxi install cache` brings sessions with it. The core's README, at
+`moxi install cache` brings sessions with it, and `moxi install cache --with ui` adds the
+browser page. `moxi cache doctor` then shows the watcher's unit and its state. `moxi
+uninstall cache` stops and removes the unit and takes cache out of the `moxi` tool. It
+keeps cache's config and state under the core's uninstall rules, as for any module: cache
+declares no store, so `--purge` removes only the core's own stores for it (the gate's
+logs and the doctor's `doctor.json`) and cache's `setup.json` entry. The core's README,
+at
 [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi/tree/main/packages/moxi), covers
 the `moxi` command and how `moxi install` works; the repository's README lists the other
 modules.
@@ -132,8 +174,8 @@ at Claude Code's install place under your home, `~/.local/bin/claude` (`claude.e
 Windows). With turns installed, each tick that reads that list also calls
 `turns.sessions()`, which probes every live turns endpoint and sweeps dead ones in turns'
 runtime folder, and adds each Claude session it lists that `claude agents` did not. Its
-unit is written by the core, so it needs a supervisor the
-core writes units for: a systemd user manager, launchd or Task Scheduler.
+unit is written by the core, so it needs a supervisor the core writes units for: a
+systemd user manager on Linux, launchd on macOS or Task Scheduler on Windows.
 
 ## License
 

@@ -5,13 +5,16 @@ tested in."""
 from __future__ import annotations
 
 import base64
+import importlib
 import os
 import re
 import subprocess
 import sys
 import textwrap
+import threading
 import warnings
 from pathlib import Path
+from typing import Any
 
 import pytest
 from moxi_dev.testing import short_dir, wait_for
@@ -690,6 +693,10 @@ def test_a_failed_browser_test_keeps_its_trace_where_ui_traces_says(tmp_path, ui
 _INNER_CALL_S = 5
 #: Seconds the inner run may take in all; past it the run is taken to hang.
 _INNER_RUN_S = 90
+#: Seconds an inner run that launches its engine first may take: past Playwright's own
+#: 180 s launch timeout, so an engine whose launch times out skips rather than ending the
+#: subprocess early.
+_INNER_LAUNCH_RUN_S = 210
 
 
 @pytest.mark.browser
@@ -750,6 +757,230 @@ def test_a_teardown_whose_browser_stops_answering_ends_at_the_bound(tmp_path, ui
     took = re.search(r"1 failed, 1 error in ([\d.]+)s", done.stdout)
     assert took is not None and float(took.group(1)) >= _INNER_CALL_S, out
     assert left == [], f"the plugin left stopped processes running: {left}"
+
+
+#: The inner runs' code that ends the browser's processes, and optionally Playwright's
+#: driver too, as a crash would, and lists them in `ended` under the run's basetemp.
+_END_THE_BROWSER = """
+    import psutil
+
+    def end_the_browser(tmp_path_factory, *, end_driver=False):
+        # This process's one child is Playwright's driver; every process under it is the
+        # browser's.
+        drivers = psutil.Process().children()
+        browser = [found for driver in drivers
+                   for found in driver.children(recursive=True)]
+        ended = [*browser, *drivers] if end_driver else browser
+        with open(tmp_path_factory.getbasetemp() / "ended", "w") as fh:
+            fh.write("\\n".join(f"{p.pid} {p.create_time()}" for p in ended))
+        for found in ended:
+            try:
+                found.kill()
+            except psutil.NoSuchProcess:
+                # Ending the browser's main process can end a helper first.
+                pass
+        return ended
+"""
+
+
+def _inner_skip_reason(stdout: str) -> str | None:
+    """The skip reason of an inner pytest run with -rs that skipped every test, or None
+    when any test ran or the summary names another outcome."""
+    lines = [line.strip() for line in stdout.splitlines() if line.strip()]
+    if not lines:
+        return None
+    summary = lines[-1]
+    if not re.fullmatch(r"[1-9]\d* skipped(?:, \d+ warnings?)? in [\d.]+s(?:\s*\([^)]*\))?",
+                        summary):
+        return None
+    match = re.search(r"^SKIPPED \[\d+\] .+?:\d+: (.+)$", stdout, re.MULTILINE)
+    return match.group(1).strip() if match is not None else summary
+
+
+def _run_inner_for(tmp_path: Path, engine: str, browsers_dir: Path, tests: str, *,
+                   timeout_s: float = _INNER_RUN_S) -> str:
+    """Run `tests`, after `_END_THE_BROWSER`, in an inner pytest on `engine`, and give
+    its output, asserting the run exited 0; skip with the inner run's reason when every
+    inner test skipped, and kill any browser process it listed and left running."""
+    import psutil
+
+    inner = tmp_path / "inner"
+    ended = inner / "ended"
+    (tmp_path / "test_gone.py").write_text(textwrap.dedent(_END_THE_BROWSER)
+                                           + textwrap.dedent(tests))
+    try:
+        done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-rs", "-p",
+                               "no:cacheprovider", "--basetemp", str(inner),
+                               "--ui-browser", engine, str(tmp_path)],
+                              cwd=tmp_path, capture_output=True, text=True,
+                              timeout=timeout_s,
+                              env={**os.environ, "PLAYWRIGHT_BROWSERS_PATH": str(browsers_dir)})
+    finally:
+        for found in _stopped(ended):
+            try:
+                found.kill()
+            except psutil.Error:
+                pass
+    out = done.stdout + done.stderr
+    if done.returncode == 0 and not ended.exists():
+        reason = _inner_skip_reason(done.stdout)
+        if reason is not None:
+            pytest.skip(reason)
+    assert ended.exists() and ended.read_text().split(), \
+        f"the inner test ended no browser process:\n{out}"
+    # "2 passed, 1 error" (a relaunched browser's teardown raising) exits 1.
+    assert done.returncode == 0, out
+    return out
+
+
+def _run_inner(tmp_path: Path, ui_browser: Any, tests: str) -> str:
+    """Run `_run_inner_for` on `ui_browser`'s engine and browser installation."""
+    browsers_dir = _browsers_dir(ui_browser.browser_type.executable_path)
+    return _run_inner_for(tmp_path, ui_browser.browser_type.name, browsers_dir, tests)
+
+
+@pytest.mark.browser
+def test_an_inner_run_whose_teardown_errors_fails_the_row(tmp_path, ui_browser):
+    # Both inner tests pass and a teardown raises, so the run reads "2 passed, 1 error" and
+    # exits 1; the gone-browser rows must not pass on it.
+    with pytest.raises(AssertionError) as raised:
+        _run_inner(tmp_path, ui_browser, """
+            import sys
+
+            import pytest
+
+            @pytest.fixture
+            def raises_at_teardown():
+                yield
+                raise RuntimeError("a teardown that fails")
+
+            def test_lists_a_process_that_has_ended(tmp_path_factory):
+                # `_run_inner` wants a listed process; this one has already exited.
+                child = psutil.Popen([sys.executable, "-c", "pass"])
+                made = child.create_time()
+                child.wait()
+                (tmp_path_factory.getbasetemp() / "ended").write_text(f"{child.pid} {made}")
+
+            def test_passes_and_its_teardown_raises(raises_at_teardown):
+                pass
+        """)
+    assert re.search(r"\b2 passed, 1 error", str(raised.value)), raised.value
+
+
+def test_an_inner_run_that_skips_every_test_skips_the_row_with_its_reason(tmp_path):
+    # When the inner run skips every test (for example, an engine that cannot start on
+    # this machine), `_run_inner_for` skips the outer row with the inner run's reason; a
+    # run that skips only part of its tests still fails.
+    reason = "webkit can't start on this machine: missing library"
+    all_skipped = tmp_path / "all_skipped"
+    all_skipped.mkdir()
+    with pytest.raises(pytest.skip.Exception) as skipped:
+        _run_inner_for(all_skipped, "webkit", tmp_path, f"""
+            import pytest
+
+            @pytest.fixture(scope="session")
+            def engine():
+                pytest.skip({reason!r})
+
+            def test_first(engine):
+                pass
+
+            def test_second(engine):
+                pass
+        """)
+    assert str(skipped.value) == reason
+
+    partial = tmp_path / "partial"
+    partial.mkdir()
+    with pytest.raises(AssertionError, match="the inner test ended no browser process"):
+        _run_inner_for(partial, "webkit", tmp_path, """
+            import pytest
+
+            def test_first():
+                pass
+
+            def test_second():
+                pytest.skip("only this one")
+        """)
+
+    long_out = (
+        "ss [100%]\n"
+        "=========================== short test summary info ============================\n"
+        "SKIPPED [1] test_gone.py:21: webkit can't start on this machine: "
+        "BrowserType.launch: Timeout 180000ms exceeded\n"
+        "2 skipped, 1 warning in 180.42s (0:03:00)\n"
+    )
+    assert _inner_skip_reason(long_out) == (
+        "webkit can't start on this machine: BrowserType.launch: Timeout 180000ms exceeded")
+    assert _INNER_LAUNCH_RUN_S > 180
+
+
+@pytest.mark.browser
+def test_a_browser_and_its_playwright_that_have_gone_are_launched_again(tmp_path, request):
+    # The first inner test ends the browser and its driver after a successful call; the
+    # next one gets a fresh Playwright and a browser that opens a page, without a
+    # teardown warning.
+    engine = request.config.getoption("--ui-browser")
+    browsers_dir = Path(os.environ["PLAYWRIGHT_BROWSERS_PATH"])
+    out = _run_inner_for(tmp_path, engine, browsers_dir, """
+        import asyncio
+        from greenlet import GreenletExit
+
+        def test_a_browser_ended_from_outside(ui_browser, tmp_path_factory):
+            ui_browser.new_page().close()
+            end_the_browser(tmp_path_factory, end_driver=True)
+            ui_browser._dispatcher_fiber.throw(GreenletExit)
+            assert ui_browser._dispatcher_fiber.dead
+            asyncio._set_running_loop(ui_browser._loop)
+
+        def test_the_next_test_opens_a_page(ui_browser):
+            page = ui_browser.new_page()
+            assert page.evaluate("1 + 1") == 2
+            page.close()
+    """, timeout_s=_INNER_LAUNCH_RUN_S)
+    assert re.search(r"\b2 passed", out), out
+    assert "ending its Playwright failed" not in out
+    assert "Cannot run the event loop while another loop is running" not in out
+    assert "was never awaited" not in out
+
+
+@pytest.mark.browser
+def test_a_browser_that_dies_after_a_tests_last_call_is_launched_again(tmp_path, ui_browser):
+    # The first inner test ends the browser and makes no call after, so Playwright still
+    # reads it connected; the next one still gets a browser that opens a page.
+    out = _run_inner(tmp_path, ui_browser, """
+        def test_a_browser_ended_after_the_last_call(ui_browser, tmp_path_factory):
+            ui_browser.new_page().close()
+            browser = end_the_browser(tmp_path_factory)
+            psutil.wait_procs(browser, timeout=20)
+            assert ui_browser.is_connected()
+
+        def test_the_next_test_opens_a_page(ui_browser):
+            page = ui_browser.new_page()
+            assert page.evaluate("1 + 1") == 2
+            page.close()
+    """)
+    assert re.search(r"\b2 passed", out), out
+
+
+@pytest.mark.browser
+def test_a_browser_ended_at_the_bound_is_not_launched_again(tmp_path, ui_browser):
+    # The fixtures end the browser at `CALL_S` in the first inner test; the next one gets
+    # the same browser, as the module doc says.
+    out = _run_inner(tmp_path, ui_browser, """
+        import moxi_ui.testing
+
+        first = []
+
+        def test_a_browser_ended_at_the_bound(ui_browser, request, tmp_path_factory):
+            first.append(ui_browser)
+            end_the_browser(tmp_path_factory)
+            request.config.stash[moxi_ui.testing._DRIVER].end("a call")
+
+        def test_the_next_test_has_the_same_browser(ui_browser):
+            assert ui_browser is first[0]
+    """)
+    assert re.search(r"\b2 passed", out), out
 
 
 def test_a_call_that_returns_past_its_bound_leaves_one_warning_naming_it(monkeypatch):
@@ -1354,3 +1585,101 @@ def test_ui_render_without_ui_shots_runs_the_clipped_text_check_on_the_page(
         document.body.append(box("wrapper", "width: 200px; overflow: hidden", line("text"))); }}""")
     with pytest.raises(AssertionError, match=r"(?s)fixture's page cuts off .*span#text"):
         ui_render(ui_page, module="fixture")
+
+
+def _overrun_item() -> Any:
+    """An item and config enough for the plugin's overrun timer, in an xdist worker."""
+    from types import SimpleNamespace
+
+    plugins = SimpleNamespace(getplugin=lambda name: None)
+    config = SimpleNamespace(workerinput={}, pluginmanager=plugins)
+    return SimpleNamespace(config=config, nodeid="test_x.py::test_slow")
+
+
+def _bound(timeout_s: float, method: str = "thread", *, ignore_debugger: bool = False) -> Any:
+    """pytest-timeout's settings for a bound of `timeout_s` by `method`."""
+    pytest_timeout = importlib.import_module("pytest_timeout")
+
+    return pytest_timeout.Settings(timeout=timeout_s, method=method, func_only=False,
+                                   disable_debugger_detection=ignore_debugger)
+
+
+def test_a_thread_bound_in_a_worker_takes_the_plugins_timer_and_cancels_it():
+    import moxi_ui.testing as kit
+
+    item = _overrun_item()
+    assert kit.pytest_timeout_set_timer(item, _bound(3600)) is True
+    item.cancel_timeout()
+    assert not any(one.name == "moxi_ui.testing test_x.py::test_slow"
+                   for one in threading.enumerate())
+    signal_bound = _bound(3600, "signal")
+    assert kit.pytest_timeout_set_timer(_overrun_item(), signal_bound) is None
+
+def test_a_pytest_timeout_without_its_timer_ending_keeps_the_bound_and_says_so_once(
+        monkeypatch):
+    import moxi_ui.testing as kit
+    pytest_timeout = importlib.import_module("pytest_timeout")
+
+    monkeypatch.setattr(kit, "_said_no_ending", False)
+    monkeypatch.delattr(pytest_timeout, "timeout_timer")
+    settings = _bound(3600)
+    with pytest.warns(UserWarning, match="its own timer keeps the thread bounds") as said:
+        assert kit.pytest_timeout_set_timer(_overrun_item(), settings) is None
+        assert kit.pytest_timeout_set_timer(_overrun_item(), settings) is None
+    assert len(said) == 1
+
+
+def test_a_pytest_timeout_whose_timer_ending_takes_other_arguments_keeps_the_bound(
+        monkeypatch):
+    import moxi_ui.testing as kit
+    pytest_timeout = importlib.import_module("pytest_timeout")
+
+    monkeypatch.setattr(kit, "_said_no_ending", False)
+    monkeypatch.setattr(pytest_timeout, "timeout_timer", lambda item: None)
+    settings = _bound(3600)
+    with pytest.warns(UserWarning, match="has no is_debugging"):
+        assert kit.pytest_timeout_set_timer(_overrun_item(), settings) is None
+
+
+def test_an_overrun_writes_its_stacks_then_hands_the_ending_to_pytest_timeout(capsys):
+    import moxi_ui.testing as kit
+
+    item, ended = _overrun_item(), []
+    settings = _bound(7)
+    kit._overran(item, settings, lambda: False, lambda *args: ended.append(args))
+    assert ended == [(item, settings)]
+    err = capsys.readouterr().err
+    assert "test_x.py::test_slow ran past its 7 s bound" in err
+    assert "+++ end of test_x.py::test_slow's stacks" in err
+
+
+def test_an_overrun_under_a_debugger_writes_nothing_and_ends_nothing(capsys):
+    import moxi_ui.testing as kit
+
+    ended = []
+    settings = _bound(7)
+    kit._overran(_overrun_item(), settings, lambda: True, lambda *args: ended.append(args))
+    assert ended == []
+    assert capsys.readouterr().err == ""
+    ignoring = _bound(7, ignore_debugger=True)
+    kit._overran(_overrun_item(), ignoring, lambda: True, lambda *args: ended.append(args))
+    assert len(ended) == 1
+
+
+def test_an_overrun_whose_hand_over_fails_ends_the_worker_itself(monkeypatch, capsys):
+    import moxi_ui.testing as kit
+
+    class Ended(Exception):
+        pass
+
+    def exit_(code: int) -> None:
+        raise Ended(code)
+
+    def broken(item: Any, settings: Any) -> None:
+        raise RuntimeError("changed internals")
+
+    monkeypatch.setattr(kit.os, "_exit", exit_)
+    settings = _bound(7)
+    with pytest.raises(Ended, match="1"):
+        kit._overran(_overrun_item(), settings, lambda: False, broken)
+    assert "changed internals" in capsys.readouterr().err

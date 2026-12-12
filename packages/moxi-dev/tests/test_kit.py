@@ -630,6 +630,15 @@ def test_the_core_no_longer_holds_the_check():
 ARMED = """\
 import os, sys, time
 from moxi_dev import testing
+original_write_stacks = testing._write_stacks
+def write_stacks_slowly(fh, at):
+    while (left_s := at - time.time()) > 0:
+        time.sleep(min(left_s, 1.0))
+    fh.write("Thread 0x0 (most recent call first):\\n")
+    fh.flush()
+    time.sleep(0.2)
+    original_write_stacks(fh, time.time())
+testing._write_stacks = write_stacks_slowly
 print("ready", os.getpid(), flush=True)
 at = sys.stdin.readline().strip()
 print(testing.arm_stacks({**os.environ, testing.STACKS_AT_ENV: at}), flush=True)
@@ -651,10 +660,13 @@ def test_a_process_still_running_at_the_stacks_time_writes_every_threads_stack(t
         child.stdin.flush()
         path = Path(child.stdout.readline().strip())
         assert path == stacks_dir / f"gw3-{own_pid}.txt"
-        wait_for(lambda: "most recent call first" in path.read_text(), testing.PROC_WAIT_S,
+        sleep_line = next(number for number, line in enumerate(ARMED.splitlines(), 1)
+                          if line == "time.sleep(60)")
+        frame = f'File "<string>", line {sleep_line} in <module>'
+        wait_for(lambda: frame in path.read_text(), testing.PROC_WAIT_S,
                  what="the armed process to write its stacks")
         text = path.read_text()
-        assert 'File "<string>", line 6 in <module>' in text
+        assert frame in text
         # Written by a Python thread holding the GIL, not faulthandler's own timer thread,
         # whose read of running frames crashes CPython 3.12: that one has no current thread.
         assert "Current thread" in text and "in _write_stacks" in text

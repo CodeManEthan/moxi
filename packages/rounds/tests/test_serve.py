@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 from moxi import config, proc
 from moxi_dev.testing import PROC_WAIT_S, wait_for
+from test_check_slots import refuse_holder_reads
 
 from moxi_rounds import check_line, checking, frames, paths, serving
 
@@ -644,6 +645,27 @@ def test_stop_first_ends_the_run_this_process_holds_a_place_for(fenced):
             assert serving.stop_first(taken.path) is True
             child.wait(timeout=PROC_WAIT_S)
             assert serving.stop_first(taken.path) is False
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+
+
+def test_on_windows_stop_first_ends_the_run_when_its_first_read_is_refused(
+        fenced, monkeypatch):
+    lock_path = checking.lock_file()
+    child = subprocess.Popen([PY, "-c", "import time; time.sleep(60)"])
+    try:
+        fields = {**check_line.me(), "round": "proj-a/lane", "stage": "B1",
+                  "step": "check", "repo": "proj-a"}
+        with check_line.slot(lock_path, fields, wait=False) as taken:
+            first = wait_for(lambda: proc.identity(child.pid), timeout=PROC_WAIT_S)
+            check_line.name_first(taken.path, first)
+            opens = refuse_holder_reads(monkeypatch, taken.path, 1, windows=True)
+
+            assert serving.stop_first(taken.path) is True
+            assert len(opens) == 2
+            child.wait(timeout=PROC_WAIT_S)
     finally:
         if child.poll() is None:
             child.kill()
