@@ -201,6 +201,21 @@ class Retest:
 
 
 @dataclass(frozen=True)
+class Move:
+    """A queued-job move: job-name ``patterns``, the runner ``label`` whose
+    ``slots`` must be full, the minimum ``after_s`` wait, the destination runner
+    label ``to``, and the ``route`` and ``unroute`` command words."""
+
+    patterns: tuple[str, ...]
+    label: str
+    slots: int
+    after_s: float
+    to: str
+    route: tuple[str, ...]
+    unroute: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class Declared:
     """A repo's `ci` setting: the `workflows`, the words of the `local` command as
     written with `{memory_mib}` and `{workers}` filled from its table (None for `none`),
@@ -215,8 +230,8 @@ class Declared:
     focused red-batch `retest` (None when absent), the `build_workflows` a queue
     project's check by CI reads (empty when it names none), `systems`, each target
     system with the job names and patterns of the full run that test it (empty when it
-    names none), and `systems_reference`, the branch of the target's reference run for
-    them (None when it names none)."""
+    names none), `systems_reference`, the branch of the target's reference run for
+    them (None when it names none), and its queued-job `move` (None when absent)."""
 
     workflows: tuple[Workflow, ...]
     local: tuple[str, ...] | None
@@ -237,6 +252,7 @@ class Declared:
     build_workflows: tuple[Workflow, ...] = ()
     systems: tuple[tuple[str, tuple[str, ...]], ...] = ()
     systems_reference: str | None = None
+    move: Move | None = None
 
     def system_jobs(self, system: str) -> tuple[str, ...] | None:
         """The job names and patterns `systems` gives `system`, or None where it gives
@@ -308,7 +324,24 @@ def declared(settings, repo: str) -> Declared | None:
         build_workflows=tuple(_workflow(one) for one in found.get("build_workflows") or ()),
         systems=tuple((str(system), tuple(str(one) for one in jobs))
                       for system, jobs in (found.get("systems") or {}).items()),
-        systems_reference=found.get("systems_reference"))
+        systems_reference=found.get("systems_reference"),
+        move=_move_of(found))
+
+
+def _move_of(found: Mapping) -> Move | None:
+    """The checked ``ci.move`` table as a :class:`Move`, or None when absent."""
+    table = found.get("move")
+    if not isinstance(table, Mapping):
+        return None
+    return Move(
+        patterns=tuple(str(one) for one in table.get("jobs") or ()),
+        label=str(table.get("label")),
+        slots=int(table.get("slots")),
+        after_s=float(table.get("after_s")),
+        to=str(table.get("to")),
+        route=tuple(str(one) for one in table.get("route") or ()),
+        unroute=tuple(str(one) for one in table.get("unroute") or ()),
+    )
 
 
 def _retest_of(found: Mapping) -> Retest | None:
@@ -877,7 +910,11 @@ def run_jobs(found: Declared, run: str, *, values: Mapping[str, str],
     except ValueError:
         raise ReadFailed(argv, "printed something that is not pages of jobs") from None
     jobs = [{**{field: one[field] for field in _JOB_FIELDS if field in one},
-             "databaseId": one.get("id"), "startedAt": one.get("started_at"),
+             "createdAt": one.get("created_at"),
+             "databaseId": one.get("id"),
+             "labels": one.get("labels"),
+             "runner": one.get("runner_name"),
+             "startedAt": one.get("started_at"),
              "url": one.get("html_url")}
             for one in pages]
     return argv, _jobs(argv, jobs)
@@ -1005,6 +1042,7 @@ __all__ = [
     "JOBS",
     "LOCAL",
     "LOCAL_JOB",
+    "Move",
     "NONE",
     "Now",
     "OWN_SLUG",

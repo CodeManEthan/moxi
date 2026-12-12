@@ -212,6 +212,24 @@ def candidates(preset: Any, project: Any | None = None) -> Iterator[Candidate]:
             yield Candidate(name, SOURCE_PATTERN)
 
 
+def sequence_key(preset: Any, project: Any | None) -> str:
+    """The key of the sequence `candidates(preset, project)` walks: `project:<key>` when
+    the names come from `project`, else `preset:<stem>`, `<stem>` being the preset's own
+    name with a trailing `-lead` cut (`stem_of`). Two launches whose names come from one
+    key draw from one sequence."""
+    if project is not None:
+        return f"project:{project.key}"
+    return f"preset:{stem_of(str(preset.name))}"
+
+
+def named_project(preset: Any, available: Callable[[str], bool] | None = None
+                  ) -> Any | None:
+    """The project a project preset's names come from when no project is given: the one
+    its `project` row names, read from projects, or None when it names none, projects is
+    absent, or the project can't be read (`next_name`'s own reading)."""
+    return _project_for_preset(preset, _avail(available))
+
+
 def launch_scope(preset: Any, defaults: Mapping[str, object] | None = None) -> str | None:
     """The comms scope a launch of `preset` binds its name in: the preset's own `scope`,
     else `[defaults]`'s, None for the global scope. A scope typed for one launch is the
@@ -697,5 +715,5 @@ def snapshot(found: Any, *, env: Mapping[str, str] | None = None,
 __all__ = ["AGENT_KIND", "COMMS_TIMEOUT_S", "FREE", "NEXT", "RUNNING", "SOURCE_ASSOCIATED",
            "SOURCE_LEAD", "SOURCE_PATTERN", "TAKEN", "THEN", "Candidate", "Entry", "Listed",
            "SeatState", "Sequence", "Snapshot", "candidates", "for_preset", "has_sequence",
-           "launch_scope", "listed", "next_name", "running_identities", "snapshot",
-           "stem_of"]
+           "launch_scope", "listed", "named_project", "next_name", "running_identities",
+           "sequence_key", "snapshot", "stem_of"]

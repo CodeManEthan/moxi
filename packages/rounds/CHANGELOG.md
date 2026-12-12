@@ -13,6 +13,66 @@
   met at the tip, whatever `check_by` is. Commission and the design's fold refuse such a
   stage when its repo declares no `ci`, its `ci.systems` misses a target system, or gh
   is not on PATH. The commission block's target-systems line now names the proof ref.
+- The connector provider serves two read-only tools beside `open_questions`:
+  `list_rounds`, the rounds of every project or of one, open or closed, a page at a time,
+  found by the starts of words in their names, reading no git; and `show_round`, one
+  round's summary or one of its parts (`stages`, `rulings`, `questions`, `waits`,
+  `decisions`) a page at a time. Each answer opens with a source line and a one-sentence
+  summary, stays under 6,000 characters, and sends no path, commit id, login or command.
+  `listing.rounds` and `checking.seen_of` take `read_git=False`, which starts no process.
+- Switches reach the operator where the operator already looks. A finish that lands a
+  stage with switches names them in its Landed line, `Landed, still off: <round>
+  <stage> is on <target> (...). Yours: ... Lead's: ... Your answer, on or off: ... Off
+  by your ruling: ... Not switches: ... (why).`, sent to every `landed_to` name whenever
+  it says anything of switches. A switch recorded after its stage landed, or given a
+  landed stage later, sends `Still off: <round> <stage>.` with the same groups, once; a
+  mark that closes a landed stage's last open step sends `On: <round> <stage>, N1 N2
+  done.`. With `landed_to` empty, as shipped, none is sent.
+- A stall clock whose cause is a switch (`{"kind": "switch", "id": "N<n>"}`) counts as
+  the operator's work, and tells no one, while that step is the operator's or waits on
+  the operator's answer.
+- What waits on the operator lists switches: each open switch with no answer, due or
+  not, and each due step only the operator does, once each, with its `how` and the
+  `rule` or `mark` command that answers it. A step the lead owes is not listed. `moxi
+  rounds list --waiting` lists them under `Waiting on you` and `--summary` counts them;
+  the read API's `waiting()` and `operator_items()` carry `switches`; the index keeps
+  each open switch as an item of kind `switch` (rows made before are made again). When
+  the log has no answer for a key, these lists read it from the core, one `moxi config
+  <module> show --json` per module in a listing, and omit it when the core says its
+  install question is answered. A `needs = "lead"` key the core reads answered off is
+  the lead's to mark: the Landed line names it under Lead's, `next` gives the lead the
+  mark, and these lists omit it.
+- The connector's `startup` section counts the operator's switches and lists them among
+  its newest items; `open_questions` lists them as kind `switch`, with `asks` and a
+  `switches` count; and the `answer` tool takes `on` and `off` for a switch, recorded as
+  the ruling `N<n>=on|off` with a `page:connector/` pointer. `on` or `off` on an item that
+  is no switch, and `accept` or `reject` on a switch, are refused.
+- The page's answers route takes the kinds `on` and `off`, recorded as the switch's
+  ruling with a page pointer. The board carries the operator's switches under
+  `waiting.switches` and as a record (`what=switch`); a round with any is in the `yours`
+  group and its close cell counts them, a due step the lead owes makes the close cell
+  `owed` with the word `switch`, and a finished stage with an open switch has a finish
+  cell worded `still off`, its record listing the open ids, until the last is closed.
+
+- A build report carries a fourth list, its switches: `switches = "listed"` with
+  `[[switch]]` rows, or `"none"`; blank is refused. `moxi rounds verdict` refuses a build
+  report that leaves a switch of its stage unrestated, misnames a switch, gives the lead a
+  key the core keeps for the operator, or leaves unnamed a key the build's
+  `settings.toml` adds or turns off by default. `moxi rounds repair --reread` adds
+  switches too, and still reads a build report written before the field. The commission
+  block and `next` at the design step name `moxi rounds switch`, and `next` gives a
+  `switch N<n>` group for each due step the lead owes.
+- `moxi rounds brief --role fix` with no `--slices` writes one brief holding every open
+  finding of the report, in order, and a stop line that hands off between findings once
+  the session says the context passed its mark. `--slices` still writes one brief per
+  group.
+- A queue project's optional `ci.move` table can move named jobs that have waited on a
+  full runner label to an online, idle runner with another label. The lander cancels
+  the run, waits for it to end, runs the route command, reruns its cancelled jobs once,
+  checks that the moved jobs took the destination label, and always runs the unroute
+  command. It recovers an open route before other work after a restart, moves each run
+  at most once, and shows in-flight moves, route windows and under-full waits in
+  `moxi rounds queue`.
 - The merge-queue lander now decides candidate and target runs by their gating jobs
   while the rest of a run continues. Once every gate has ended red, it records a cancel
   of unfinished runs, waits for completion, and reruns failed and cancelled jobs on a

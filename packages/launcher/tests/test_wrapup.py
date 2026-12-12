@@ -502,6 +502,270 @@ def test_what_a_watch_does_is_a_line_in_its_waiter_s_output(tmp_path):
     assert "a person is typing" in line
 
 
+# -- held screens --------------------------------------------------------------------------
+
+
+class HeldApi:
+    class SlotsError(Exception):
+        pass
+
+    def __init__(self, *, error=False):
+        self.screen_obj = SimpleNamespace(name="AGY_FILE_ACCESS")
+        self.AGY_FILE_ACCESS = self.screen_obj
+        self.showing = True
+        self.error = error
+        self.reads = []
+        self.keys = []
+
+    def read_screen(self, slot, screens):
+        self.reads.append((slot, list(screens)))
+        if self.error:
+            raise self.SlotsError("slots is down")
+        return SimpleNamespace(
+            screen=self.screen_obj if self.showing else None,
+            full=self.showing, why="", rows=(), dead=False)
+
+    def answer_screen(self, slot, screen, wait_s=5):
+        self.keys.append(screen)
+        raise AssertionError("no key may be sent")
+
+
+def held_row(conn, job):
+    import dataclasses
+
+    return dataclasses.replace(store.get(conn, job.request_id),
+                               harness="antigravity", target="slot", slot="3")
+
+
+def held_watch(conn, job, api, clock, *, slot=True):
+    return wrapup.Watch(conn, job.request_id, lock=tick.lock_path(), slot=slot,
+                        keep_open=False, turns=Turns(),
+                        settings=lambda: {"queue.enabled": True},
+                        slots_api=api, clock=clock)
+
+
+def test_startup_held_skips_a_name_an_older_slots_lacks():
+    from moxi_launcher import startup
+
+    api = HeldApi()
+    assert startup.held("antigravity", api) == [api.screen_obj]
+    assert startup.held("antigravity", SimpleNamespace()) == []
+    assert startup.held("claude", api) == []
+
+
+def test_a_held_screen_is_told_once_per_showing_and_cleared(tmp_path):
+    job = running(tmp_path, rule="")
+    api, clock = HeldApi(), Clock()
+    conn = store.connect()
+    try:
+        watch = held_watch(conn, job, api, clock)
+        row = held_row(conn, job)
+        watch(row)
+        watch(row)
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        assert [e.kind for e in events(job, "held-screen")] == ["held-screen"]
+        notices = events(job, "notice")
+        held_notices = [e for e in notices if "is held at" in e.detail.get("text", "")]
+        assert len(held_notices) == 1
+        assert "AGY_FILE_ACCESS" in held_notices[0].detail["text"]
+        assert "queue remove --end j" in held_notices[0].detail["text"]
+        assert api.keys == []
+        assert "held at AGY_FILE_ACCESS" in "\n".join(tick.listing().lines)
+        api.showing = False
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        assert len(events(job, "held-screen-cleared")) == 1
+        assert "held at AGY_FILE_ACCESS" not in "\n".join(tick.listing().lines)
+        api.showing = True
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        assert len(events(job, "held-screen")) == 2
+        assert len([e for e in events(job, "notice")
+                    if "is held at" in e.detail.get("text", "")]) == 2
+    finally:
+        conn.close()
+
+
+def test_listing_ignores_a_held_screen_from_an_earlier_run(tmp_path):
+    job = running(tmp_path, rule="")
+    conn = store.connect()
+    try:
+        queue_store.add_event(
+            conn, job, "held-screen",
+            {"screen": "AGY_FILE_ACCESS", "slot": "3",
+             "request_id": "earlier-run", "at": "2026-01-01T00:00:00Z"})
+    finally:
+        conn.close()
+    assert "held at AGY_FILE_ACCESS" not in "\n".join(tick.listing().lines)
+
+
+def test_a_fresh_watch_on_a_showing_screen_writes_nothing_again(tmp_path):
+    job = running(tmp_path, rule="")
+    api, clock = HeldApi(), Clock()
+    conn = store.connect()
+    try:
+        held_watch(conn, job, api, clock)(held_row(conn, job))
+        clock2 = Clock()
+        held_watch(conn, job, api, clock2)(held_row(conn, job))
+        assert len(events(job, "held-screen")) == 1
+        assert len([e for e in events(job, "notice")
+                    if "is held at" in e.detail.get("text", "")]) == 1
+    finally:
+        conn.close()
+
+
+def test_the_held_read_runs_when_the_switch_is_handled_and_on_no_match(tmp_path):
+    job = running(tmp_path, rule="")
+    api, clock = HeldApi(), Clock()
+    api.showing = False
+    conn = store.connect()
+    try:
+        watch = held_watch(conn, job, api, clock)
+        watch.switch_due = None
+        watch(held_row(conn, job))
+        assert len(api.reads) == 1
+        assert events(job, "held-screen") == []
+    finally:
+        conn.close()
+
+
+def test_a_slots_error_is_a_line_and_a_headless_run_reads_nothing(tmp_path):
+    job = running(tmp_path, rule="")
+    api, clock = HeldApi(error=True), Clock()
+    conn = store.connect()
+    try:
+        watch = held_watch(conn, job, api, clock)
+        watch(held_row(conn, job))
+        assert any("held screen unread" in line for line in watch.lines)
+        assert events(job, "held-screen") == []
+        api2 = HeldApi()
+        watch2 = held_watch(conn, job, api2, Clock(), slot=False)
+        watch2(held_row(conn, job))
+        assert api2.reads == []
+    finally:
+        conn.close()
+
+
+# -- finding the run's session ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("windows, where", [
+    (True, {"descendant_of_pid": 777}), (False, {"harness_pid": 777})])
+def test_a_codex_run_is_found_as_its_first_turn_s_sender_finds_it(monkeypatch, windows,
+                                                                    where):
+    """On Windows a headless Codex row's pid is the host's console-script `.exe`, not the
+    process the host names itself by, so the host is found below it."""
+    from moxi_launcher import first
+
+    monkeypatch.setattr(first, "WINDOWS", windows)
+    asked = []
+
+    class Finder:
+        def find(self, **kw):
+            asked.append(kw)
+            return "the session"
+
+    row = SimpleNamespace(harness="codex", pid=777, target="headless")
+    assert wrapup.session_of(row, Finder()) == "the session"
+    assert asked == [where]
+
+
+# -- an ask and the queue's lock -------------------------------------------------------------
+
+
+def busy_lock(monkeypatch, *, after: int = 0) -> list:
+    """The queue's lock held by another process from its `after`+1th take on, until the
+    list returned is cleared."""
+    from moxi import files
+
+    real, busy = files.lock, [True]
+    takes = []
+
+    def lock(path, **kw):
+        takes.append(path)
+        if busy and len(takes) > after:
+            raise files.LockTimeout(Path(path), 4242)
+        return real(path, **kw)
+    monkeypatch.setattr(files, "lock", lock)
+    return busy
+
+
+def test_an_ask_that_cant_take_the_lock_steers_nothing_and_can_be_made_again(
+        tmp_path, monkeypatch):
+    turns = Turns()
+    job = running(tmp_path, rule="")
+    conn = store.connect()
+    try:
+        busy = busy_lock(monkeypatch)
+        said = wrapup.ask(conn, job.request_id, "a test", lock=tick.lock_path(),
+                          turns=turns, wait_s=0)
+        assert said == wrapup.LOCK_BUSY
+        assert turns.steers == [] and "wrap" not in find("j").runs[-1]
+        busy.clear()
+        assert wrapup.ask(conn, job.request_id, "a test", lock=tick.lock_path(),
+                          turns=turns, wait_s=0) == "started"
+    finally:
+        conn.close()
+    assert len(turns.steers) == 1
+    run = find("j").runs[-1]
+    assert run["wrap"]["outcome"] == "started" and run["wrap_asked"] is True
+    assert [e.detail["outcome"] for e in events(job, "wrap")] == ["started"]
+
+
+def test_an_ask_whose_outcome_misses_the_lock_stands_as_asked(tmp_path, monkeypatch):
+    """The steer went in but its outcome could not be written: the run is not steered
+    again, and a hand-off it writes is one the queue asked for."""
+    turns = Turns()
+    job = running(tmp_path, rule="")
+    conn = store.connect()
+    try:
+        busy_lock(monkeypatch, after=1)
+        assert wrapup.ask(conn, job.request_id, "a test", lock=tick.lock_path(),
+                          turns=turns, wait_s=0) == "started"
+        assert wrapup.ask(conn, job.request_id, "again", lock=tick.lock_path(),
+                          turns=turns, wait_s=0) == "asked-before"
+    finally:
+        conn.close()
+    assert len(turns.steers) == 1
+    run = find("j").runs[-1]
+    assert run["wrap"]["outcome"] == wrapup.ASKING and run["wrap_asked"] is True
+
+
+def test_a_switch_off_ask_the_lock_kept_back_is_made_at_the_next_read(tmp_path,
+                                                                      monkeypatch):
+    turns = Turns()
+    job = running(tmp_path, rule="")
+    clock = Clock()
+    busy = busy_lock(monkeypatch)
+    conn, watch, _ = a_watch(job, found={"queue.enabled": False}, turns=turns,
+                             clock=clock)
+    try:
+        watch(store.get(conn, job.request_id))
+        assert turns.steers == [] and watch.lines == [f"switch off: wrap-up "
+                                                      f"{wrapup.LOCK_BUSY}"]
+        busy.clear()
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(store.get(conn, job.request_id))
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(store.get(conn, job.request_id))
+    finally:
+        conn.close()
+    assert len(turns.steers) == 1
+
+
+def test_an_ask_turns_cant_reach_is_not_held_as_asked(tmp_path):
+    job = running(tmp_path, rule="")
+    conn = store.connect()
+    try:
+        assert wrapup.ask(conn, job.request_id, "a test", lock=tick.lock_path(),
+                          turns=Turns(found=False)).startswith("unreachable")
+    finally:
+        conn.close()
+    run = find("j").runs[-1]
+    assert run["wrap"]["outcome"] == "unreachable" and "wrap_asked" not in run
+
+
 # -- a plain harness's first turn, read from its own record ----------------------------------
 
 PLAIN_OPENING = "Brief from launcher, launched by a test\n\nDo the work."

@@ -156,8 +156,8 @@ def test_a_start_with_no_origin_takes_the_first_one_at_once():
 def test_the_port_row_warns_only_off_the_ports_claude_is_known_to_reach():
     assert origin.REACHED_PORTS == frozenset({443})
     assert A.port_warning() is None
-    assert B.port_warning() == ("Claude's connector service is known to reach only ports "
-                                "443. Claude may say it couldn't reach the server.")
+    assert B.port_warning() == ("Chat apps' connector services are known to reach only "
+                                "ports 443. The app may say it couldn't reach the server.")
     assert origin.port_warning(8443, {443, 8443}) is None
 
 
@@ -168,8 +168,15 @@ def test_the_defaults_pass_and_read_as_designed():
     assert values["enabled"] is False
     assert values["port"] == 8452
     assert values["public_url"] == ""
-    assert values["redirect_uris"] == ["https://claude.ai/api/mcp/auth_callback",
-                                       "https://claude.com/api/mcp/auth_callback"]
+    assert values["callbacks.claude"] == ["https://claude.ai/api/mcp/auth_callback",
+                                          "https://claude.com/api/mcp/auth_callback"]
+    assert values["callbacks.chatgpt"] == [
+        "https://chatgpt.com/connector_platform_oauth_redirect"]
+    assert values["callbacks.gemini"] == ["https://oauth-redirect.googleusercontent.com/r/*",
+                                          "https://oauth-redirect.googleusercontent.com/a/*"]
+    assert values["callbacks.grok"] == ["https://www.cursor.com/agents/mcp/oauth/callback",
+                                        "https://www.cursor.com/bot/mcp/oauth/callback"]
+    assert values["redirect_uris"] == []
     assert values["refresh_days"] == 30
     settings.check("")
 
@@ -180,6 +187,17 @@ def test_the_defaults_pass_and_read_as_designed():
     ("port = 0", "port"),
     ("port = 70000", "port"),
     ('redirect_uris = ["http://claude.ai/cb"]', "redirect_uris"),
+    ('redirect_uris = ["https://localhost/cb"]', "redirect_uris"),
+    ('redirect_uris = ["https://127.0.0.1/cb"]', "redirect_uris"),
+    ('redirect_uris = ["https://[::1]/cb"]', "redirect_uris"),
+    ('redirect_uris = ["cursor://anysphere.cursor-mcp/oauth/callback"]', "redirect_uris"),
+    ('redirect_uris = ["https://user@door.example.net/cb"]', "redirect_uris"),
+    ('redirect_uris = ["https://door.example.net/cb#f"]', "redirect_uris"),
+    ('redirect_uris = ["https://door.example.net/*/cb"]', "redirect_uris"),
+    ('redirect_uris = ["https://door.example.net/cb*"]', "redirect_uris"),
+    ('redirect_uris = ["https://*.example.net/cb"]', "redirect_uris"),
+    ('[callbacks]\ngemini = ["https://door.example.net/a/*?x=1"]', "callbacks.gemini"),
+    ('[callbacks]\nchatgpt = ["http://chatgpt.com/cb"]', "callbacks.chatgpt"),
     ("refresh_days = 0", "refresh_days"),
 ])
 def test_the_check_refuses_what_the_connector_would_not_take(text, key):

@@ -193,14 +193,14 @@ row. `next` prints, with a stage whose
 build is open, each ruling recorded since its block that reaches the stage.
 `brief` writes, for a stage's open build, the briefs its workers are handed
 (`briefing`): one per slice of a build, in the order of the `--slices` file, after the
-stage's base brief; one per slice of a fix, the `--slices` file's groups of the
-`--report`'s open findings or one per open finding; one for a merge or a check. Each
+stage's base brief; one for a fix, holding every open finding of the `--report` in
+order, or one per group when `--slices` splits them; one for a merge or a check. Each
 holds the data block, a fixed line naming the round, stage, role, lead and round
 folder, the commission block and the rulings changed since, the role's paragraph, the
-slice list with the brief's own marked (for a check, what `next` prints for the
-verification step), the stop line (not for a check), the repo's `role_brief` lines and
-the `--note`. Each worker's brief is sized as `mark --brief` sizes one, and no file is
-written over.
+slice list with the brief's own marked, or for a fix with no `--slices` the findings
+in order (for a check, what `next` prints for the verification step), the stop line
+(not for a check), the repo's `role_brief` lines and the `--note`. Each worker's brief
+is sized as `mark --brief` sizes one, and no file is written over.
 `check` runs the repo's declared check for a build at its tip and records the run: in
 the build's worktree, which must be clean with the build's branch checked out, on a
 build that has work, with no shell, stdin closed, no `GIT_` variable, its output in
@@ -923,21 +923,33 @@ def _declare_switch(verbs) -> None:
 
 def _switch_lines(written) -> list[str]:
     """What is printed for a switch after a verb: what it is, who can do it, the stage
-    it lands with and its state; how it is turned on; and, while it is open, the
-    operator's answer when none stands and its step when it is due."""
+    it lands with and its state; how it is turned on, or, while it is open, how its
+    step is done as the core reads its key (`switches.step_how`); and, while it is
+    open, the operator's answer when none stands, on record or read from the core, and
+    its step when it is due: an off the core reads answered is only marked."""
     from . import switches
 
     name, one = written.name, written.switch
     lines = [f"{one.id} of {name}: {one.line()}   needs: {one.needs}   "
              f"stage: {one.stage or 'none'}   {one.state}"]
-    if one.how is not None:
-        lines.append(f"  how: {one.how}")
     if not one.is_open:
+        if one.how is not None:
+            lines.append(f"  how: {one.how}")
         return lines
-    if one.answer is None:
+    reading = switches.reading_of(one)
+    how = switches.step_how(one, reading)
+    if how is not None:
+        lines.append(f"  how: {how}")
+    if switches.answer_of(one, reading) is None:
         lines.append(f"  the operator's answer, on or off: "
                      f"{switches.rule_line(name, one.id)}")
-    if written.due:
+    if not written.due:
+        return lines
+    owed = switches.obligation(one, due=True, reading=reading)
+    if owed is not None and owed.what == switches.MARK_OWED:
+        lines.append(f"  due now, answered {switches.OFF}; mark it: "
+                     f"{switches.mark_line(name, one.id)}")
+    else:
         lines.append(f"  due now, a step that turns it {one.step}: "
                      f"{switches.mark_line(name, one.id)}")
     return lines
@@ -1822,10 +1834,11 @@ def _declare_brief(verbs) -> None:
     from .settings import BRIEF_ROLES
 
     said = ("Write the briefs a worker of an open build is handed: one per slice of a "
-            "build or a fix, in order, or one for a merge or a check; for a build, "
-            "the stage's base brief first. Each worker's brief is sized as mark --brief "
-            "sizes one. Prints the paths one a line, in order, the base brief first, "
-            "after 'base: '.")
+            "build, in order; one for a fix, holding every open finding in order, or "
+            "one per group when --slices splits them; one for a merge or a check; for "
+            "a build, the stage's base brief first. Each worker's brief is sized as "
+            "mark --brief sizes one. Prints the paths one a line, in order, the base "
+            "brief first, after 'base: '.")
     parser = verbs.add_parser("brief", help=said, description=said)
     parser.add_argument("round", metavar="ROUND",
                         help="the round's name, <project>/<slug>")
@@ -1834,9 +1847,10 @@ def _declare_brief(verbs) -> None:
                         help="whom the brief is for")
     parser.add_argument("--slices", metavar="FILE",
                         help="a build's slices, one a line, in the order they run; for a "
-                             "fix, the groups of the report's open findings, each line "
-                             "starting with their ids, then what they share; without "
-                             "it a fix has one slice per open finding")
+                             "fix, the groups of the report's open findings a lead splits "
+                             "on purpose, each line starting with their ids, then what "
+                             "they share; without it a fix is one brief holding every "
+                             "open finding, in order")
     parser.add_argument("--report", metavar="FILE",
                         help="for a fix, the check or verification report whose open "
                              "findings it fixes; for a check, the earlier report a "
@@ -3126,7 +3140,7 @@ def _declare_show(verbs) -> None:
 def _show(args, out) -> int:
     from . import showing
 
-    found = showing.show(args.round)
+    found = showing.show(args.round, reads_core=True)
     out.write(showing.as_json(found) if args.as_json else showing.as_text(found))
     return codes.OK
 

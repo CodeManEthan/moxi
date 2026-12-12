@@ -46,6 +46,7 @@ NAMES = (
     "parse_patch",
     "quote_arg",
     "read_added",
+    "reads_anonymously",
     "remove_spec",
     "resolve_project",
     "resolve_repo",
