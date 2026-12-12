@@ -923,21 +923,33 @@ def _declare_switch(verbs) -> None:
 
 def _switch_lines(written) -> list[str]:
     """What is printed for a switch after a verb: what it is, who can do it, the stage
-    it lands with and its state; how it is turned on; and, while it is open, the
-    operator's answer when none stands and its step when it is due."""
+    it lands with and its state; how it is turned on, or, while it is open, how its
+    step is done as the core reads its key (`switches.step_how`); and, while it is
+    open, the operator's answer when none stands, on record or read from the core, and
+    its step when it is due: an off the core reads answered is only marked."""
     from . import switches
 
     name, one = written.name, written.switch
     lines = [f"{one.id} of {name}: {one.line()}   needs: {one.needs}   "
              f"stage: {one.stage or 'none'}   {one.state}"]
-    if one.how is not None:
-        lines.append(f"  how: {one.how}")
     if not one.is_open:
+        if one.how is not None:
+            lines.append(f"  how: {one.how}")
         return lines
-    if one.answer is None:
+    reading = switches.reading_of(one)
+    how = switches.step_how(one, reading)
+    if how is not None:
+        lines.append(f"  how: {how}")
+    if switches.answer_of(one, reading) is None:
         lines.append(f"  the operator's answer, on or off: "
                      f"{switches.rule_line(name, one.id)}")
-    if written.due:
+    if not written.due:
+        return lines
+    owed = switches.obligation(one, due=True, reading=reading)
+    if owed is not None and owed.what == switches.MARK_OWED:
+        lines.append(f"  due now, answered {switches.OFF}; mark it: "
+                     f"{switches.mark_line(name, one.id)}")
+    else:
         lines.append(f"  due now, a step that turns it {one.step}: "
                      f"{switches.mark_line(name, one.id)}")
     return lines
@@ -3055,7 +3067,7 @@ def _declare_show(verbs) -> None:
 def _show(args, out) -> int:
     from . import showing
 
-    found = showing.show(args.round)
+    found = showing.show(args.round, reads_core=True)
     out.write(showing.as_json(found) if args.as_json else showing.as_text(found))
     return codes.OK
 

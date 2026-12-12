@@ -450,14 +450,16 @@ def test_a_key_the_core_reads_answered_off_is_a_mark_on_every_surface(
     assert not (off.yours or off.leads or off.answer or off.ruled_off), case
     switch_groups = [group for group in next_step._groups(made.found, {}, {})
                      if group["step"] == "switch N1"]
-    assert len(switch_groups) == 1 and switch_groups[0]["by"] == by, case
-    group = switch_groups[0]
-    assert group["then"] == [switches.mark_line(A, "N1")]
-    assert group["switch"] == {
-        "id": "N1", "line": "rounds:a.b", "mark": "off"}, case
-    lines = next_step._group_lines({board.ROUND_PART: A, "flow": "full"}, group)
-    assert any("answered off; mark it" in line for line in lines), case
-    assert not any(line.startswith("how:") or "turns it on" in line for line in lines), case
+    # next names the lead's marks; the operator's are on the Landed line and the lists.
+    assert len(switch_groups) == (1 if by == "lead" else 0), case
+    for group in switch_groups:
+        assert group["by"] == by and group["then"] == [switches.mark_line(A, "N1")]
+        assert group["switch"] == {
+            "id": "N1", "line": "rounds:a.b", "mark": "off"}, case
+        lines = next_step._group_lines({board.ROUND_PART: A, "flow": "full"}, group)
+        assert any("answered off; mark it" in line for line in lines), case
+        assert not any(line.startswith("how:") or "turns it on" in line
+                       for line in lines), case
     waiting = api.waiting()
     if by == "operator":
         assert [(one["id"], one["asks"], one["answer"], one["how"], one["step"])
@@ -513,12 +515,12 @@ def test_switch_state_is_rendered_consistently_on_every_surface(
         assert off.lead_marks == (expected if by == "lead" else ()), case
         assert not (off.yours or off.leads or off.answer), case
     else:
-        assert off.yours == ("N1 turn off a thing: set it",), case
+        assert off.yours == ("N1 turn off a thing",), case
         assert not (off.your_marks or off.lead_marks or off.leads or off.answer), case
 
     groups = [group for group in next_step._groups(made.found, {}, {})
               if group["step"] == "switch N1"]
-    if what == switches.MARK_OWED or by == "lead":
+    if by == "lead":
         assert len(groups) == 1 and groups[0]["by"] == by, case
         lines = next_step._group_lines({board.ROUND_PART: A, "flow": "full"}, groups[0])
         if what == switches.MARK_OWED:
@@ -540,7 +542,7 @@ def test_switch_state_is_rendered_consistently_on_every_surface(
                 ("off", None, None), case
         else:
             assert (rows[0]["answer"], rows[0]["how"], rows[0]["step"]) == \
-                ("off", "set it", "off"), case
+                ("off", None, "off"), case
         rendered = answer(api.operator_items()).text
         expected_line = ("yours to mark off" if what == switches.MARK_OWED
                          else "yours to do; mark it once done")

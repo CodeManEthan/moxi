@@ -226,7 +226,9 @@ def _lines_of(file: Path | str, what: str) -> list[str]:
 
 
 def _report(file: Path | str, it: _Build) -> report_block.ReportBlock:
-    found = report_block.read(file)
+    # A brief only reads a report, so one written before `switches` was asked for is
+    # read as a reread reads it; only a new verdict needs the key.
+    found = report_block.read(file, reread=True)
     if found.kind not in (report_block.BUILD, report_block.STEP) \
             or found.stage != it.build.stage:
         said = f"of kind {found.kind}" if found.stage is None else (

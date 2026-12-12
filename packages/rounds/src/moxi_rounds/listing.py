@@ -419,10 +419,20 @@ def switch_asks(body: Mapping, core: switches.Core | None = None) -> str | None:
     `turned` and `install` fields, so a keyless turn-off step stays a step and a keyed
     switch the core reads answered off becomes a mark even when an off answer is on
     record."""
+    owed = operator_owes(body, core)
+    return None if owed is None else _asks(owed)
+
+
+def operator_owes(body: Mapping, core: switches.Core | None = None
+                  ) -> switches.Obligation | None:
+    """What the open switch whose index body is `body` owes as `switches.obligation`
+    says, when it is the operator's; None when it is not."""
     one = switches.from_body("", body)
     owed = switches.obligation(one, core, due=bool(body.get("due")))
-    if owed is None or owed.by != switches.OPERATOR:
-        return None
+    return owed if owed is not None and owed.by == switches.OPERATOR else None
+
+
+def _asks(owed: switches.Obligation) -> str:
     return {switches.ANSWER_OWED: ASKS_ANSWER,
             switches.MARK_OWED: ASKS_MARK}.get(owed.what, ASKS_STEP)
 
@@ -430,12 +440,15 @@ def switch_asks(body: Mapping, core: switches.Core | None = None) -> str | None:
 @dataclass(frozen=True)
 class SwitchRow:
     """An open switch of an open round that is the operator's, as the index keeps it:
-    the `round` that holds it, its id, its body and what it waits on (`asks`)."""
+    the `round` that holds it, its id, its body, what it waits on (`asks`) and `how`
+    its step is done (`switches.step_how`): the turn-on how, the turn-off how, or
+    None for a mark."""
 
     round: str
     id: str
     body: Mapping
     asks: str
+    how: str | None
 
     @property
     def once_done(self) -> str:
@@ -448,8 +461,9 @@ class SwitchRow:
         body = dict(self.body)
         for field in ("answered_by", "install", "turned"):
             body.pop(field, None)
+        body["how"] = self.how
         if self.asks == ASKS_MARK:
-            body.update(answer=switches.OFF, how=None, step=None)
+            body.update(answer=switches.OFF, step=None)
         return {flows.ROUND: self.round, "id": self.id, **body, "asks": self.asks,
                 "once_done": self.once_done}
 
@@ -460,9 +474,10 @@ def _switches(project: Project) -> Sequence:
         if summary.unreadable is not None or summary.status != states.OPEN:
             continue
         for item in summary.of(index.SWITCH):
-            asks = switch_asks(item.body)
-            if asks is not None:
-                found.append(SwitchRow(summary.name, item.id, item.body, asks))
+            owed = operator_owes(item.body)
+            if owed is not None:
+                found.append(SwitchRow(summary.name, item.id, item.body, _asks(owed),
+                                       owed.how))
     return found
 
 
@@ -606,8 +621,8 @@ def waiting(project: str | None = None, *, settings=None,
     Raises `Refused` when `project` names a round, and `UnknownProject` or `NoFolder`
     for a project with no rounds folder.
 
-    One listing reads each module once: every unanswered keyed switch of a module
-    shares one `moxi config <module> show --json`."""
+    One listing reads each module once: every open keyed switch of a module shares
+    one `moxi config <module> show --json`."""
     now = log.stamp() if now is None else now
     if given is None:
         given = projects(project, settings=settings, now=now, refresh=refresh)
@@ -918,6 +933,7 @@ def _error(error: RoundsError) -> dict:
 
 __all__ = ["Project", "Projects", "projects", "COUNTS", "Round", "Rounds", "rounds",
            "rounds_as_text", "Kind", "ASKS_ANSWER", "ASKS_MARK", "ASKS_STEP", "SwitchRow", "switch_asks",
+           "operator_owes",
            "WAITING", "YOURS", "AGENTS", "SECTIONS", "Waiting", "waiting",
            "waiting_as_text", "COUNTED", "Summary", "summary", "summary_as_text",
            "Numbers", "numbers",

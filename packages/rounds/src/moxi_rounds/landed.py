@@ -125,18 +125,28 @@ class Off:
                         for field, words in GROUPS if getattr(self, field))
 
 
-def _item(one: switches.Switch, *, with_how: bool) -> str:
+def _item(one: switches.Switch, how: str | None) -> str:
+    """`one` as an item of its group, with `how` its step is done when given: the
+    turn-on how for a step that turns it on, the turn-off how for one that turns it
+    off (`switches.step_how`)."""
     turn = "turn off " if one.step == switches.OFF else ""
     said = f"{one.id} {turn}{one.line()}"
-    return f"{said}: {one.how}" if with_how and one.how else said
+    return f"{said}: {how}" if how else said
 
 
 def off_from(listed: Iterable[switches.Switch], *,
              core: switches.Core | None = None) -> Off:
-    """What a line says of the switches `listed`; reads the core for who owes each open
-    step (`switches.owed_by`). A switch turned on, or whose stage left the plan, is not
-    named."""
+    """What a line says of the switches `listed`; reads the core, once per module, for
+    who owes each open step and what (`switches.obligation`). A switch turned on, or
+    whose stage left the plan, is not named."""
     found: dict[str, list[str]] = {field: [] for field, _words in GROUPS}
+    with switches.one_show_per_module():
+        _sort_into(found, listed, core)
+    return Off(**{field: tuple(items) for field, items in found.items()})
+
+
+def _sort_into(found: dict[str, list[str]], listed: Iterable[switches.Switch],
+               core: switches.Core | None) -> None:
     for one in listed:
         if one.state == switches.NOT_SWITCH:
             found["not_switches"].append(
@@ -154,9 +164,9 @@ def off_from(listed: Iterable[switches.Switch], *,
                 what = None if owed is None else owed.what
                 field = ("answer" if what == switches.ANSWER_OWED else
                          "yours" if by == switches.OPERATOR else "leads")
-                item = _item(one, with_how=field == "yours")
+                item = _item(one, None if owed is None or field != "yours"
+                             else owed.how)
             found[field].append(item)
-    return Off(**{field: tuple(items) for field, items in found.items()})
 
 
 def of_landing(state: states.State, stage: str) -> tuple[switches.Switch, ...]:

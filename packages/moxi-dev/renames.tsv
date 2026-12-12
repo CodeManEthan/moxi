@@ -3970,7 +3970,7 @@ rounds	packages/rounds/src/moxi_rounds/cli.py	form.add_argument("--lead", metava
 rounds	packages/rounds/src/moxi_rounds/cli.py	form.add_argument("--step", metavar="NAME",	keep	NAME	NAME
 rounds	packages/rounds/src/moxi_rounds/cli.py	parser.add_argument("--start-builder", metavar="NAME",	keep	NAME	NAME
 rounds	packages/rounds/src/moxi_rounds/cli.py	found = listing.rounds(args.name, ended=args.closed)	keep	closed	closed
-rounds	packages/rounds/src/moxi_rounds/cli.py	found = showing.show(args.round)	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/cli.py	found = showing.show(args.round, reads_core=True)	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/cli.py	frozen = freezing.freeze(args.round, by=_actor(args),	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/cli.py	given = [flag for flag, value in (("ROUND", args.round), ("--by", args.by),	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/cli.py	if args.round is None or args.by is None:	keep	round	round
@@ -8992,7 +8992,7 @@ rounds	packages/rounds/tests/test_step_launch.py	check_line.write_holder(lock, {
 rounds	packages/rounds/src/moxi_rounds/api.py	return {"project": entry["round"].partition("/")[0], "round": entry["round"],	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/board.py	if one.get("round") == name and waits.is_job(one["id"])),	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/board.py	if one.get("round") == name))	keep	round	round
-rounds	packages/rounds/src/moxi_rounds/listing.py	the `round` that holds it, its id, its body and what it waits on (`asks`)."""	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/listing.py	the `round` that holds it, its id, its body, what it waits on (`asks`) and `how`	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/listing.py	return {"round": self.round, "id": self.id, **dict(self.body), "asks": self.asks,	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/listing.py	lines += [f"  {row.round} {row.id}: {said}",	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/listing.py	holder = row.round if key in ("waits", "switches") else row.holder	keep	round	round

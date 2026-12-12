@@ -265,8 +265,9 @@ def switch_steps_owed(state: states.State, items: Items) -> tuple[str, ...]:
 
 
 def _lead_owes_only_marks(state: states.State, items: Items) -> bool:
-    owed = [switches.obligation(one) for one in switches.steps_of(state)
-            if one.id not in items.switches]
+    with switches.one_show_per_module():
+        owed = [switches.obligation(one) for one in switches.steps_of(state)
+                if one.id not in items.switches]
     return bool(owed) and all(one is not None and one.what == switches.MARK_OWED
                               for one in owed)
 

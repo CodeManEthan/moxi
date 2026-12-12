@@ -551,10 +551,12 @@ def _core(core: Core | None) -> Core:
 @dataclass(frozen=True)
 class Obligation:
     """Who owes an open switch and what remains: an `answer`, its `step`, or the
-    `mark` of an install question the core already reads answered off."""
+    `mark` of an install question the core already reads answered off; and `how` that
+    step is done (`step_how`), None for a mark."""
 
     by: str
     what: str
+    how: str | None = None
 
 
 def is_fenced(one: Switch, core: Core | None = None) -> bool:
@@ -593,6 +595,43 @@ def asks(one: Switch, reading: Reading | None = None) -> bool:
     return one.is_open and answer_of(one, reading) is None
 
 
+def reading_of(one: Switch, core: Core | None = None) -> Reading | None:
+    """What the core reads of `one`'s key on this machine; None for a keyless one."""
+    return None if one.key is None else _core(core).read(one.module, one.name)
+
+
+def operator_owned(one: Switch, core: Core | None = None) -> bool:
+    """Whether `one`'s open step is the operator's whatever the core reads of its key:
+    it needs the operator, or it turns on a key the core keeps for the operator. Reads
+    only the fence, never the key."""
+    if one.step is None:
+        return False
+    return one.needs == OPERATOR or (one.step == ON and is_fenced(one, core))
+
+
+def step_how(one: Switch, reading: Reading | None = None) -> str | None:
+    """How `one`'s open step is done, given what the core reads of its key (`reading`,
+    None when it was not read): its own `how` for a turn-on step; for a turn-off step
+    of a key, `moxi config answer MODULE KEY off` for an install question and
+    `moxi config unset MODULE KEY` for a key that is none; None for a keyless turn-off
+    step, a key whose kind no read or event has shown, a closed switch, and an off the
+    core reads answered, which is left only to mark."""
+    if one.step is None:
+        return None
+    if reading is not None and reading.answered and answer_of(one, reading) == OFF:
+        return None
+    if one.step == ON:
+        return one.how
+    if one.key is None:
+        return None
+    declared = reading is not None and reading.declared
+    if (reading.is_question if declared else one.install is True):
+        return f"moxi config answer {one.module} {one.name} {OFF}"
+    if (declared and not reading.is_question) or (not declared and one.install is False):
+        return f"moxi config unset {one.module} {one.name}"
+    return None
+
+
 _UNREAD = object()
 
 
@@ -603,15 +642,16 @@ def obligation(one: Switch, core: Core | None = None, *, due: bool = True,
     question wins over an answer on record; otherwise the log's answer, `turned` and
     `install` fields decide its step. Before it is due only an unanswered switch asks
     for the operator's answer. A due switch the core reads answered off needs only its
-    mark and carries no turn-on instructions."""
+    mark and carries no `how`; a turn-off step carries the turn-off `how` of
+    `step_how`, or none. `reading` is what the core read of its key, when the caller
+    has read it already (None: not read)."""
     if one.step is None:
         return None
-    if reading is _UNREAD and one.key is not None:
-        reading = _core(core).read(one.module, one.name)
-    elif reading is _UNREAD:
-        reading = None
+    if reading is _UNREAD:
+        reading = reading_of(one, core)
+    how = step_how(one, reading)
     if not due:
-        return (Obligation(OPERATOR, ANSWER_OWED)
+        return (Obligation(OPERATOR, ANSWER_OWED, how)
                 if asks(one, reading) else None)
     fenced = (one.step == ON and one.needs != OPERATOR and is_fenced(one, core))
     who = owner(one, fenced=fenced, reading=reading)
@@ -621,8 +661,8 @@ def obligation(one: Switch, core: Core | None = None, *, due: bool = True,
             and answer_of(one, reading) == OFF):
         return Obligation(who, MARK_OWED)
     if who == OPERATOR and asks(one, reading) and one.needs != OPERATOR and not fenced:
-        return Obligation(who, ANSWER_OWED)
-    return Obligation(who, STEP_OWED)
+        return Obligation(who, ANSWER_OWED, how)
+    return Obligation(who, STEP_OWED, how)
 
 
 def owed_by(one: Switch, core: Core | None = None) -> str | None:
@@ -980,6 +1020,7 @@ __all__ = ["RECORDED", "CHANGED", "MARKED", "ANSWERED", "ID", "ITEM", "KEY", "ST
            "Reading", "parse_show", "one_show_per_module", "module_show", "read_key",
            "fenced_timers", "Core", "CORE",
            "is_fenced", "answer_of", "owner", "asks", "obligation", "Obligation",
-           "owed_by", "ANSWER_OWED", "MARK_OWED", "STEP_OWED",
+           "owed_by", "ANSWER_OWED", "MARK_OWED", "STEP_OWED", "reading_of",
+           "operator_owned", "step_how",
            "mark_line", "rule_line",
            "Written", "record", "restate", "marked_entry", "mark"]

@@ -6,9 +6,9 @@ from __future__ import annotations
 
 import pytest
 
-from moxi_rounds import briefing, log, next_step, opening, ruling, sizing
+from moxi_rounds import briefing, log, next_step, opening, report_block, ruling, sizing
 from moxi_rounds.cli import main
-from moxi_rounds.errors import BadArgument, Refused
+from moxi_rounds.errors import BadArgument, BadBlock, Refused
 
 ROUND = "proj-a/a-fix"
 PTR = "comms:1234567"
@@ -44,10 +44,12 @@ def slices_file(tmp_path, *lines, name="slices.txt"):
     return path
 
 
-def report(round_dir, *findings, stage="B1", name="check-b1.md"):
+def report(round_dir, *findings, stage="B1", name="check-b1.md", switches=True):
     """A build report of `stage` in the round folder with the findings
-    `(id, severity, state)`."""
-    lines = ["# A check", "", "```toml rounds", 'kind = "build"', 'switches = "none"', 'verdict = "fold-first"',
+    `(id, severity, state)`; with `switches` false, one written before a build report
+    said its switches."""
+    lines = ["# A check", "", "```toml rounds", 'kind = "build"',
+             *(['switches = "none"'] if switches else []), 'verdict = "fold-first"',
              'pass = "full"', 'by = "critic"', 'model = "opus"', f'stage = "{stage}"',
              f'head = "{HEAD}"']
     for id_, severity, state in findings:
@@ -198,6 +200,18 @@ def test_a_fix_without_slices_is_one_slice_per_open_finding_in_order(built):
     assert len(done.briefs) == 2
     text = done.briefs[0].read_text(encoding="utf-8")
     assert "1. L2 (minor): the text of L2\n2. L1 (major): the text of L1\n" in text
+
+
+def test_a_fix_reads_a_report_written_before_switches_were_asked_for(built):
+    checked = report(built, ("L1", "major", "open"), switches=False)
+    with pytest.raises(BadBlock, match="switches"):
+        report_block.read(checked)
+
+    done = write("fix", report=checked)
+
+    assert len(done.briefs) == 1
+    assert "1. L1 (major): the text of L1\n" in done.briefs[0].read_text(
+        encoding="utf-8")
 
 
 @pytest.mark.parametrize("lines, says", [

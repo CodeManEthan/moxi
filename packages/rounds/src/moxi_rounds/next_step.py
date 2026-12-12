@@ -567,12 +567,15 @@ def groups(found: showing.Shown, every: Sequence[steps.Step], models, seen=None,
 
 def switch_group(name: str, one: switches.Switch,
                  owed: switches.Obligation | None = None) -> dict:
-    """The group of `one`'s due obligation. An answered-off install question says to
-    mark it and carries no turn-on instructions."""
-    owed = switches.Obligation(switches.LEAD, switches.STEP_OWED) if owed is None else owed
+    """The group of `one`'s due obligation (`owed`; the lead's step, read from the log
+    alone, when not given). An answered-off install question says to mark it and
+    carries no `how`; a step carries the `how` of the way it turns, or none."""
+    owed = (switches.Obligation(switches.LEAD, switches.STEP_OWED,
+                                switches.step_how(one))
+            if owed is None else owed)
     detail = ({"id": one.id, "line": one.line(), "mark": switches.OFF}
               if owed.what == switches.MARK_OWED else
-              {"id": one.id, "line": one.line(), "how": one.how, "turns": one.step})
+              {"id": one.id, "line": one.line(), "how": owed.how, "turns": one.step})
     return {"step": f"switch {one.id}", "stage": one.stage, "state": steps.READY,
             "built": True, "by": owed.by, "tier": None, "model": None,
             "reads": [], "write": None, "then": [switches.mark_line(name, one.id)],
@@ -583,29 +586,25 @@ def switch_group(name: str, one: switches.Switch,
 def switch_steps(state: states.State, *,
                  core: switches.Core | None = None) -> tuple[tuple[switches.Switch,
                                                                   switches.Obligation], ...]:
-    """Due switch obligations `next` names: every lead obligation and every mark of
-    an install question answered off, including one the operator owns."""
+    """The due switch obligations `next` names, the lead's, each with what the lead
+    owes (`switches.obligation`). A step the operator owes whatever its key reads
+    (`switches.operator_owned`) is passed over before its key is read; the lists and
+    the Landed line carry it. The others' keys are read once per module."""
     found = []
-    for one in switches.steps_of(state):
-        owed = switches.obligation(one, core)
-        if owed is not None and (owed.by == switches.LEAD
-                                 or owed.what == switches.MARK_OWED):
-            found.append((one, owed))
+    with switches.one_show_per_module():
+        for one in switches.steps_of(state):
+            if switches.operator_owned(one, core):
+                continue
+            owed = switches.obligation(one, core)
+            if owed is not None and owed.by == switches.LEAD:
+                found.append((one, owed))
     return tuple(found)
 
 
 def lead_steps(state: states.State, *,
                core: switches.Core | None = None) -> tuple[switches.Switch, ...]:
-    """The round's switch-on steps that are due and that the lead owes, reading the
-    core for each keyed one whose owner can depend on that read (`switches.owner`)."""
-    owed = []
-    for one in switches.steps_of(state):
-        if one.needs == switches.OPERATOR:
-            continue
-        obligation = switches.obligation(one, core)
-        if obligation is not None and obligation.by == switches.LEAD:
-            owed.append(one)
-    return tuple(owed)
+    """The switches of `switch_steps`: the due steps the lead owes."""
+    return tuple(one for one, _owed in switch_steps(state, core=core))
 
 
 def _groups(found: showing.Shown, models, seen) -> list[dict]:
@@ -800,7 +799,8 @@ def _group_lines(said: dict, group: dict) -> list[str]:
             else:
                 lines.append(f"switch: {one['id']} {one['line']}, a step that turns it "
                              f"{one['turns']}")
-                lines.append(f"how:   {one['how']}")
+                if one["how"]:
+                    lines.append(f"how:   {one['how']}")
         if group["write"] is not None or group["reads"]:
             lines.append(f"reads: {'; '.join(group['reads']) or 'nothing named'}")
         if group["write"] is not None:
