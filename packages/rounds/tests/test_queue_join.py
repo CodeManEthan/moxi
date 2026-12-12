@@ -60,7 +60,7 @@ def configure(write_config):
 def verify(path: Path, stage: str, head: str, name: str = ROUND) -> None:
     report = path.parent / f"build-report-{stage}.md"
     report.write_text("# report\n\n```toml rounds\n" + "\n".join([
-        'kind = "build"', 'verdict = "publishable"', 'pass = "full"', 'by = "critic"',
+        'kind = "build"', 'switches = "none"', 'verdict = "publishable"', 'pass = "full"', 'by = "critic"',
         'model = "a-model"', f'stage = "{stage}"', f'head = "{head}"']) + "\n```\n",
         encoding="utf-8")
     verdicts.record(name, report, by="critic")
