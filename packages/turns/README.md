@@ -278,7 +278,9 @@ example `moxi config set turns guards.removal true`:
   see the wrapped command, so refusal against those is best-effort. A refusal stamp that
   does not read refuses every call. The stamp is a session stamp, so a launch scrubs it
   from what it inherits and a child launched from the parent never carries it. Parent
-  refusals run on Claude Code and Pi; Codex is not covered yet.
+  refusals run on Claude Code and Pi only, the harnesses with a live `tool_map` column;
+  Codex and the plain harnesses (Grok Build, Muse Code, Antigravity, OpenCode) are not
+  judged, and the launcher refuses `parent_refuse` on them `not-yet`.
 
 - **The run-limit guard** (`turns.run-limit`, no switch): on only in a Claude Code or Pi
   session whose launch stamped `MOXI_TURNS_RUN_LIMIT`, such as a child preset with

@@ -7,8 +7,9 @@ import json
 
 import pytest
 from moxi import modules
+from moxi.harnesses import display_name
 
-from moxi_launcher import api, children, parent_refuse
+from moxi_launcher import api, catalog, children, parent_refuse
 from moxi_launcher.compose import Context, claude, common
 
 turns = pytest.importorskip("moxi_turns")
@@ -80,14 +81,61 @@ def test_refusals_need_turns_guard(monkeypatch):
     assert caught.value.code == "child-needs" and "parent refusals" in caught.value.problem
 
 
-def test_parent_refusals_on_a_codex_parent_are_refused_not_yet():
+#: The harnesses whose parent calls turns' tool-list guard judges. Every other harness,
+#: a new one included, is refused `not-yet` until its guard column is live.
+JUDGED = frozenset({"claude"})
+
+
+def refusals_on(harness, entries):
     got = children.check_child_problems(
         "recall", {"target": ["slot"], "lifetime": "until-report",
-                   parent_refuse.KEY: RECALL}, "codex",
+                   parent_refuse.KEY: entries}, harness,
         available=every, conditions=every)
-    refusals = [problem for problem in got if parent_refuse.KEY in problem.problem]
-    assert [problem.code for problem in refusals] == [parent_refuse.NOT_YET]
-    assert "Codex" in refusals[0].problem
+    return [problem for problem in got if parent_refuse.KEY in problem.problem]
+
+
+@pytest.mark.parametrize("entries", [[], RECALL], ids=["none", "refusals"])
+@pytest.mark.parametrize("harness", catalog.HARNESSES)
+def test_parent_refusals_are_refused_on_every_harness_the_guard_does_not_judge(
+        harness, entries):
+    assert (parent_refuse.unreachable(harness) is None) == (harness in JUDGED)
+    got = refusals_on(harness, entries)
+    if not entries or harness in JUDGED:
+        assert got == []
+    else:
+        assert [problem.code for problem in got] == [parent_refuse.NOT_YET]
+        assert display_name(harness) in got[0].problem
+
+
+def test_a_plain_harness_is_unjudged_by_its_catalog():
+    plain = [name for name in catalog.HARNESSES if catalog.plain(name)]
+    assert plain
+    for harness in plain:
+        assert parent_refuse.unreachable(harness) == \
+            f"turns does not reach {display_name(harness)} sessions"
+
+
+def test_a_harness_without_a_live_guard_column_is_refused(monkeypatch):
+    class NoColumns:
+        REFUSE_ENV = turns.REFUSE_ENV
+        refuse_entry_problem = staticmethod(turns.refuse_entry_problem)
+        refuse_stamp = staticmethod(turns.refuse_stamp)
+
+        @staticmethod
+        def tool_map(_harness, *, env=None):
+            return None
+
+    monkeypatch.setattr(parent_refuse, "_api", lambda: NoColumns)
+    got = refusals_on("claude", RECALL)
+    assert [problem.code for problem in got] == [parent_refuse.NOT_YET]
+    assert "tool-list guard does not judge Claude Code calls" in got[0].problem
+
+
+def test_a_harness_launched_without_turns_is_refused(monkeypatch):
+    monkeypatch.setattr(catalog, "linked", lambda _harness: ("comms",))
+    got = refusals_on("claude", RECALL)
+    assert [problem.code for problem in got] == [parent_refuse.NOT_YET]
+    assert "runs without turns" in got[0].problem
 
 
 # -- the stamp -----------------------------------------------------------------------------
