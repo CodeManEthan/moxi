@@ -92,8 +92,7 @@ def test_the_launch_forks_a_bound_adapter_before_claude_and_it_ends_with_claude(
         assert b is not None, "bound before claude started"
         assert b.endpoint is False, "the session has no turns endpoint"
         assert b.session_id == SID, "the adapter states the named id from its bind"
-        record = wait_for_claim(
-            SID, lambda row: [root["pid"] for root in row["roots"]] == [pid])
+        record = wait_for_claim(SID)
         assert [r["pid"] for r in record["roots"]] == [pid], "claude is the claim's root"
         sock = paths.claim_socket(SID)
         assert sock.is_socket() and record["socket"] == str(sock)
@@ -203,7 +202,7 @@ def test_on_windows_the_wrapper_starts_claude_through_its_cmd_shim_and_waits(
         # The wrapper is the root: this test's child, or the interpreter a venv's
         # redirector starts under it; claude runs under it.
         from moxi_comms.membership import DEFAULT_PROC
-        record = wait_for_claim(SID, lambda row: len(row["roots"]) == 1)
+        record = wait_for_claim(SID)
         [root] = [r["pid"] for r in record["roots"]]
         assert proc.pid in [p for p, _ in DEFAULT_PROC.ancestry(root)][:2]
         claude_pid = int(lines[0].split()[1])
