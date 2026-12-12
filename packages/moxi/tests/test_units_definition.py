@@ -1,0 +1,285 @@
+"""`moxi.units.definition`: a unit's definition as its supervisor holds it, per backend,
+with fake runners and recorded supervisor output. No test here calls a real supervisor."""
+
+from __future__ import annotations
+
+import plistlib
+import subprocess
+
+import pytest
+
+from moxi import units
+from moxi.units import _backend
+from moxi.units._fence import Fence
+from moxi.units._launchd import LaunchdBackend
+from moxi.units._schtasks import SchtasksBackend
+from moxi.units._systemd import SystemdBackend
+
+GATE = "/opt/moxi/bin/moxi"
+
+
+def _ran(cmd, out="", code=0, err=""):
+    return subprocess.CompletedProcess(cmd, code, out, err)
+
+
+def _exec(argv: str, *, pid: int = 101, at: str = "Sat 2026-12-12 08:45:30 UTC") -> str:
+    """One command property's value as `show` prints it, with a last run."""
+    path = argv.split(" ")[0]
+    return (f"{{ path={path} ; argv[]={argv} ; flags= ; start_time=[{at}] ; "
+            f"stop_time=[{at}] ; pid={pid} ; code=exited ; status=0 }}")
+
+
+class Manager:
+    """A runner for the systemd fence: `show` of the timer `backup.timer` and the service
+    it triggers, `backup-run.service`. `pid`, `at` and `elapse` stand for what changes at
+    each run; `reload` is `NeedDaemonReload`; `extra` maps a service property to more
+    values; `load` is the timer's `LoadState`; `fail` makes every `show` fail."""
+
+    def __init__(self, *, pid=101, at="Sat 2026-12-12 08:45:30 UTC",
+                 elapse="Sat 2026-12-12 08:50:30 UTC", reload="no", extra=None,
+                 load="loaded", dropins="", fail=""):
+        self.pid, self.at, self.elapse, self.reload = pid, at, elapse, reload
+        self.extra = extra or {}
+        self.load, self.dropins, self.fail = load, dropins, fail
+        self.calls: list[tuple[str, ...]] = []
+
+    def __call__(self, cmd, *, env=None, timeout=None):
+        args = tuple(a for a in cmd[2:] if a != "--")
+        self.calls.append(args)
+        assert args[0] == "show", args
+        if self.fail:
+            return _ran(cmd, code=1, err=self.fail)
+        unit = args[-1]
+        if unit.endswith(".timer"):
+            return _ran(cmd, "\n".join([
+                f"Id={unit}", f"LoadState={self.load}", "Triggers=backup-run.service",
+                f"NeedDaemonReload={self.reload}",
+                f"TimersCalendar={{ OnCalendar=*-*-* 03:00:00 ; next_elapse={self.elapse} }}",
+                "Persistent=yes", "AccuracyUSec=1min", "RandomizedDelayUSec=0"]) + "\n")
+        lines = [f"Id={unit}", "LoadState=loaded", f"DropInPaths={self.dropins}",
+                 f"NeedDaemonReload={self.reload}",
+                 f"ExecStart={_exec('/opt/backup --all', pid=self.pid, at=self.at)}"
+                 .replace("flags=", "ignore_errors=no"),
+                 f"ExecStartEx={_exec('/opt/backup --all', pid=self.pid, at=self.at)}",
+                 "WorkingDirectory=/srv/backup", "Environment=LEVEL=3"]
+        for name, values in self.extra.items():
+            lines += [f"{name}={value}" for value in values]
+        return _ran(cmd, "\n".join(lines) + "\n")
+
+
+def _systemd(manager: Manager, ref: str = "backup.timer") -> units.Definition:
+    return SystemdBackend().definition(ref, Fence("systemd", manager))
+
+
+def test_a_systemd_timer_reads_its_schedule_then_its_services_command(tmp_path):
+    read = _systemd(Manager())
+    assert read.ok and read.backend == "systemd" and read.ref == "backup.timer"
+    assert read.lines() == [
+        "backup.timer: Triggers=backup-run.service",
+        "backup.timer: TimersCalendar={ OnCalendar=*-*-* 03:00:00 }",
+        "backup.timer: Persistent=yes",
+        "backup.timer: AccuracyUSec=1min",
+        "backup.timer: RandomizedDelayUSec=0",
+        "backup.timer: NeedDaemonReload=no",
+        "backup-run.service: ExecStart={ path=/opt/backup ; argv[]=/opt/backup --all ; "
+        "flags= }",
+        "backup-run.service: WorkingDirectory=/srv/backup",
+        "backup-run.service: Environment=LEVEL=3",
+        "backup-run.service: NeedDaemonReload=no",
+    ]
+
+
+def test_systemd_reads_only_with_show(tmp_path):
+    manager = Manager()
+    _systemd(manager)
+    assert [call[:1] for call in manager.calls] == [("show",), ("show",)]
+    assert manager.calls[0][-1] == "backup.timer"
+    assert manager.calls[1][-1] == "backup-run.service"
+    assert "NeedDaemonReload" in manager.calls[0][1]
+    assert "ExecStartEx" in manager.calls[1][1]
+
+
+def test_a_run_changes_nothing_a_definition_holds(tmp_path):
+    before = _systemd(Manager())
+    after = _systemd(Manager(pid=202, at="Sun 2026-12-13 03:00:00 UTC",
+                             elapse="Mon 2026-12-14 03:00:00 UTC"))
+    assert before.digest == after.digest and len(before.digest) == 64
+
+
+@pytest.mark.parametrize("change", [
+    dict(reload="yes"),
+    dict(extra={"ExecStartPre": [_exec("/opt/prepare")]}),
+    dict(extra={"EnvironmentFiles": ["/srv/backup.env (ignore_errors=no)"]}),
+])
+def test_a_pending_reload_or_a_new_command_or_setting_changes_the_digest(tmp_path, change):
+    assert _systemd(Manager(**change)).digest != _systemd(Manager()).digest
+
+
+def _wrap_dropin(tmp_path, *, record="services/backup", key="adopted.backup",
+                 timer="backup.timer"):
+    dropin = tmp_path / "backup-run.service.d" / "50-moxi-services.conf"
+    dropin.parent.mkdir(exist_ok=True)
+    dropin.write_text(f"# moxi wrap: {record}\n"
+                      f"# moxi: timer = {timer}, if = services.{key}\n[Service]\n")
+    return dropin
+
+
+def _gate(record="services/backup", key="adopted.backup", home=()):
+    run = f"{GATE} run" + "".join(f" {word}" for word in home)
+    return {"ExecConditionEx": [_exec(f"{run} --if services.{key} --record {record} "
+                                      "--condition")],
+            "ExecStopPostEx": [_exec(f"{run} --record {record} --result")]}
+
+
+@pytest.mark.parametrize("home", [(), ("--home", "/home/you/.moxi-b")])
+def test_a_wraps_gate_is_left_out(tmp_path, home):
+    dropin = _wrap_dropin(tmp_path)
+    wrapped = _systemd(Manager(dropins=str(dropin), extra=_gate(home=home)))
+    assert wrapped.ok and wrapped.digest == _systemd(Manager()).digest
+
+
+def test_a_gate_command_with_no_wrap_drop_in_or_another_record_is_kept(tmp_path):
+    bare = _systemd(Manager(extra=_gate()))
+    assert [f[1] for f in bare.fields].count("ExecCondition") == 1
+    dropin = _wrap_dropin(tmp_path)
+    other = _systemd(Manager(dropins=str(dropin), extra=_gate(record="services/other")))
+    assert [f[1] for f in other.fields].count("ExecStopPost") == 1
+    assert other.digest != _systemd(Manager()).digest
+
+
+def test_a_wrap_of_another_timer_leaves_nothing_out(tmp_path):
+    dropin = _wrap_dropin(tmp_path, timer="other.timer")
+    read = _systemd(Manager(dropins=str(dropin), extra=_gate()))
+    assert {"ExecCondition", "ExecStopPost"} <= {f[1] for f in read.fields}
+
+
+def test_the_plain_command_property_is_read_where_the_manager_has_no_ex_form(tmp_path):
+    class Old(Manager):
+        def __call__(self, cmd, *, env=None, timeout=None):
+            done = super().__call__(cmd, env=env, timeout=timeout)
+            out = "".join(line + "\n" for line in done.stdout.splitlines()
+                          if not line.startswith("ExecStartEx="))
+            return _ran(cmd, out)
+
+    read = _systemd(Old())
+    assert ("backup-run.service", "ExecStart",
+            "{ path=/opt/backup ; argv[]=/opt/backup --all ; ignore_errors=no }") in read.fields
+
+
+def test_a_service_ref_reads_the_service_alone(tmp_path):
+    manager = Manager()
+    read = _systemd(manager, "backup-run.service")
+    assert read.ok and {f[0] for f in read.fields} == {"backup-run.service"}
+    assert len(manager.calls) == 1
+
+
+@pytest.mark.parametrize("manager, ref, words", [
+    (Manager(load="not-found"), "backup.timer", "backup.timer is not loaded (not-found)"),
+    (Manager(fail="Failed to connect to bus"), "backup.timer", "Failed to connect to bus"),
+    (Manager(), "backup.socket", "backup.socket is not a .timer or a .service"),
+])
+def test_what_systemd_cannot_read_is_a_problem(tmp_path, manager, ref, words):
+    read = _systemd(manager, ref)
+    assert not read.ok and words in read.problem
+    assert read.fields == () and read.digest is None
+
+
+# -- launchd ---------------------------------------------------------------------------------
+
+def _never(cmd, *, env=None, timeout=None):
+    raise AssertionError(f"no supervisor call: {cmd}")
+
+
+def test_a_launchd_label_reads_its_plist_key_by_key(tmp_path):
+    body = {"Label": "com.you.backup", "ProgramArguments": ["/opt/backup", "--all"],
+            "StartCalendarInterval": {"Hour": 3, "Minute": 0},
+            "EnvironmentVariables": {"LEVEL": "3"}, "Token": b"\x01\x02"}
+    (tmp_path / "com.you.backup.plist").write_bytes(plistlib.dumps(body))
+    backend = LaunchdBackend(agents=tmp_path, uid=501)
+    read = backend.definition("com.you.backup", Fence("launchd", _never))
+    assert read.ok and read.backend == "launchd"
+    assert read.lines() == [
+        'com.you.backup: EnvironmentVariables={"LEVEL":"3"}',
+        'com.you.backup: Label="com.you.backup"',
+        'com.you.backup: ProgramArguments=["/opt/backup","--all"]',
+        'com.you.backup: StartCalendarInterval={"Hour":3,"Minute":0}',
+        'com.you.backup: Token="0102"',
+    ]
+    # The same plist written as binary reads the same.
+    (tmp_path / "com.you.backup.plist").write_bytes(
+        plistlib.dumps(body, fmt=plistlib.FMT_BINARY))
+    assert backend.definition("com.you.backup", Fence("launchd", _never)) == read
+    body["StartCalendarInterval"]["Hour"] = 4
+    (tmp_path / "com.you.backup.plist").write_bytes(plistlib.dumps(body))
+    assert backend.definition("com.you.backup", Fence("launchd", _never)).digest != read.digest
+
+
+def test_a_launchd_label_with_no_plist_or_a_broken_one_is_a_problem(tmp_path):
+    backend = LaunchdBackend(agents=tmp_path, uid=501)
+    gone = backend.definition("com.you.gone", Fence("launchd", _never))
+    assert not gone.ok and "has no plist at" in gone.problem
+    (tmp_path / "com.you.bad.plist").write_text("<plist><dict><key>")
+    bad = backend.definition("com.you.bad", Fence("launchd", _never))
+    assert not bad.ok and "can't be read as a plist" in bad.problem
+
+
+# -- Task Scheduler --------------------------------------------------------------------------
+
+TASK_XML = ('<?xml version="1.0" encoding="UTF-16"?>\r\n'
+            '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">'
+            "\r\n  <Triggers><CalendarTrigger><StartBoundary>2026-12-12T03:00:00"
+            "</StartBoundary></CalendarTrigger></Triggers>\r\n"
+            "  <Actions><Exec><Command>C:\\backup.exe</Command></Exec></Actions>\r\n"
+            "</Task>\r\n")
+
+
+def test_a_task_reads_its_xml_without_the_declaration(tmp_path):
+    calls = []
+
+    def run(cmd, *, env=None, timeout=None):
+        calls.append(cmd)
+        return _ran(cmd, TASK_XML)
+
+    read = SchtasksBackend().definition("Backup", Fence("schtasks", run))
+    assert calls == [["schtasks", "/query", "/tn", "\\Backup", "/xml"]]
+    [(source, name, value)] = read.fields
+    assert (read.ok, source, name) == (True, "\\Backup", "xml")
+    assert value.startswith("<Task ") and value.endswith("</Task>") and "\r" not in value
+    utf8 = TASK_XML.replace("UTF-16", "UTF-8").replace("\r\n", "\n")
+    again = SchtasksBackend().definition(
+        "Backup", Fence("schtasks", lambda cmd, **_: _ran(cmd, utf8)))
+    assert again.digest == read.digest
+
+
+def test_a_task_the_scheduler_does_not_hold_is_a_problem(tmp_path):
+    def run(cmd, *, env=None, timeout=None):
+        return _ran(cmd, code=1, err="ERROR: The system cannot find the file specified.")
+
+    read = SchtasksBackend().definition("\\Gone", Fence("schtasks", run))
+    assert not read.ok and "cannot find the file specified" in read.problem
+
+
+# -- the public call -------------------------------------------------------------------------
+
+def test_the_public_call_reads_through_the_backend_here_with_the_runner_given(tmp_path):
+    with _backend.use(SystemdBackend()):
+        read = units.definition("backup.timer", runner=Manager())
+    assert read.ok and read.digest == _systemd(Manager()).digest
+
+
+def test_the_public_call_gives_a_name_the_fence_refuses_as_a_problem(tmp_path):
+    with _backend.use(SystemdBackend()):
+        read = units.definition("-x.timer", runner=_never)
+    assert not read.ok and read.problem.startswith("-x.timer: ")
+
+
+def test_the_public_call_with_no_supervisor(monkeypatch):
+    monkeypatch.setattr(_backend, "backend", lambda: None)
+    read = units.definition("backup.timer")
+    assert (read.ok, read.backend, read.problem) == (False, None, units.NO_SUPERVISOR)
+
+
+@pytest.mark.parametrize("ref", ["", " backup.timer", "backup.timer\n", None])
+def test_the_public_call_refuses_a_ref_that_is_no_name(ref):
+    with pytest.raises(ValueError):
+        units.definition(ref)

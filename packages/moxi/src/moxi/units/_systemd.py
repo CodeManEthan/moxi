@@ -68,7 +68,8 @@ from ._backend import (
     listen_address, socket_name, socket_place, socket_state)
 from ._fence import Fence, Ran
 from ._home import unit_env, home_tag
-from ._types import Acted, PathSource, SearchPath, UnitChange, UnitState, Wrapped
+from ._types import (
+    Acted, Definition, PathSource, SearchPath, UnitChange, UnitState, Wrapped)
 
 MARK = "# moxi unit: "
 DISABLED = "# moxi: enabled = false"
@@ -86,6 +87,18 @@ WRAP_TYPES = ("oneshot", "simple", "exec")
 STATUS_PROPERTIES = ("Id,LoadState,ActiveState,SubState,MainPID,"
                      "ActiveEnterTimestampMonotonic,Result,ExecMainStatus,NRestarts,"
                      "ControlGroup,UnitFileState,Triggers,DropInPaths,InvocationID")
+
+#: A timer's properties `definition` keeps: what it triggers and when.
+TIMER_FIELDS = ("Triggers", "TimersCalendar", "TimersMonotonic", "OnClockChange",
+                "OnTimezoneChange", "Persistent", "AccuracyUSec", "RandomizedDelayUSec",
+                "FixedRandomDelay", "WakeSystem", "NeedDaemonReload")
+#: A service's command properties `definition` keeps, each read in its `Ex` form (with
+#: the command's prefix flags) where the manager has one.
+EXEC_FIELDS = ("ExecCondition", "ExecStartPre", "ExecStart", "ExecStartPost", "ExecStop",
+               "ExecStopPost")
+#: A service's properties `definition` keeps: its commands, directory and environment.
+SERVICE_FIELDS = (*EXEC_FIELDS, "WorkingDirectory", "Environment", "EnvironmentFiles",
+                  "PassEnvironment", "UnsetEnvironment", "NeedDaemonReload")
 
 LINGER = (
     "The daemon now starts when you log in and stops when your last session ends. To keep "
@@ -1318,6 +1331,54 @@ class SystemdBackend:
 
     # -- a foreign timer's wrap ----------------------------------------------------------------
 
+    def definition(self, ref: str, fence: Fence) -> Definition:
+        """`ref`'s definition as the manager has it loaded, from `show`: for a `.timer`
+        its `TIMER_FIELDS`, then the `SERVICE_FIELDS` of each service its `Triggers`
+        names; for a `.service` its own. `NeedDaemonReload` is kept, so a unit file
+        changed and not yet reloaded reads as a change. What a wrap of the timer adds to
+        its service (the gate's `ExecCondition=` and `ExecStopPost=`) is left out."""
+        def no(problem: str) -> Definition:
+            return Definition(ref, self.name, problem=problem)
+
+        if not ref.endswith((".timer", ".service")):
+            return no(f"{ref} is not a .timer or a .service")
+        fields: list[tuple[str, str, str]] = []
+        services = [ref]
+        if ref.endswith(".timer"):
+            ran = fence.run("show", "--property=Id,LoadState," + ",".join(TIMER_FIELDS), ref)
+            if not ran.ok:
+                return no(ran.failure())
+            timer = _by_id(ran, [ref]).get(ref, {})
+            if _one(timer, "LoadState") != "loaded":
+                return no(f"{ref} is not loaded ({_one(timer, 'LoadState') or 'not found'})")
+            fields += [(ref, name, _unscheduled(value)) for name in TIMER_FIELDS
+                       for value in timer.get(name, [])]
+            services = [u for u in _one(timer, "Triggers").split() if u.endswith(".service")]
+        if not services:
+            return Definition(ref, self.name, tuple(fields))
+        names = ["Id", "LoadState", "DropInPaths", *SERVICE_FIELDS,
+                 *(f"{name}Ex" for name in EXEC_FIELDS)]
+        ran = fence.run("show", "--property=" + ",".join(names), *services)
+        if not ran.ok:
+            return no(ran.failure())
+        shown = _by_id(ran, services)
+        for service in services:
+            block = shown.get(service, {})
+            if _one(block, "LoadState") != "loaded":
+                return no(f"{service} is not loaded "
+                          f"({_one(block, 'LoadState') or 'not found'})")
+            wrapped = (self._wrapped(ref, _one(block, "DropInPaths").split())
+                       if ref.endswith(".timer") else None)
+            for name in SERVICE_FIELDS:
+                if name not in EXEC_FIELDS:
+                    fields += [(service, name, value) for value in block.get(name, [])]
+                    continue
+                for value in block.get(f"{name}Ex", block.get(name, [])):
+                    value = _unrun(value)
+                    if not (wrapped and _wrap_form(name, value, wrapped)):
+                        fields.append((service, name, value))
+        return Definition(ref, self.name, tuple(fields))
+
     def _dropin(self, service: str, module: str) -> Path:
         return self.root / f"{service}.d" / dropin_name(module)
 
@@ -1472,6 +1533,42 @@ class SystemdBackend:
         ran = fence.run("daemon-reload")
         lines = () if ran.ok else (ran.failure(),)
         return [Acted(None, mark[1], "unwrap", ran.ok, lines) for _, mark in found]
+
+
+def _unrun(value: str) -> str:
+    """A command property's value without its last run (`start_time` to `status`)."""
+    head, sep, _ = value.rpartition(" ; start_time=[")
+    return f"{head} }}" if sep else value
+
+
+def _unscheduled(value: str) -> str:
+    """A timer's `TimersCalendar` or `TimersMonotonic` value without its `next_elapse`."""
+    head, sep, _ = value.rpartition(" ; next_elapse=")
+    return f"{head} }}" if sep else value
+
+
+_COMMAND = re.compile(r"\{ path=(\S+) ; argv\[\]=(.*) ; (?:flags|ignore_errors)=[^;]* \}")
+
+
+def _wrap_form(name: str, value: str, wrapped: Wrapped) -> bool:
+    """Whether the command `value` of property `name` is one a wrap's drop-in adds:
+    the `moxi` gate's `run`, with or without `--home`, in its condition form as
+    `ExecCondition` or its result form as `ExecStopPost`, for `wrapped`'s switch and
+    record."""
+    record = f"{wrapped.module}/{wrapped.name}"
+    tail = {"ExecCondition": ["--if", f"{wrapped.module}.{wrapped.key}", "--record", record,
+                              "--condition"],
+            "ExecStopPost": ["--record", record, "--result"]}.get(name)
+    match = _COMMAND.fullmatch(value)
+    if tail is None or match is None:
+        return False
+    words = match[2].split(" ")
+    if words[0] != match[1] or os.path.basename(match[1]) != "moxi" or words[1:2] != ["run"]:
+        return False
+    rest = words[2:]
+    if rest[:1] == ["--home"]:
+        rest = rest[2:]
+    return rest == tail
 
 
 def dropin_name(module: str) -> str:

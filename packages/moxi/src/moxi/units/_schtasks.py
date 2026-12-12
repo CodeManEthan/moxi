@@ -63,8 +63,8 @@ from ._backend import ApplyIO, ReadError, Rendered, RenderError, Schedule, Spec,
 from ._fence import Fence, Ran, default_runner, task_refs_env
 from ._home import home_tag
 from ._types import (
-    TASK_STATUS_CODES, Acted, DeclarationError, PathSource, SearchPath, UnitChange,
-    UnitState, Wrapped)
+    TASK_STATUS_CODES, Acted, DeclarationError, Definition, PathSource, SearchPath,
+    UnitChange, UnitState, Wrapped)
 
 #: The task folder that is moxi's namespace on this backend.
 TASK_DIR = "\\Moxi\\"
@@ -639,6 +639,21 @@ class SchtasksBackend:
         if not unit.marked:
             return None
         return str(self.log_path(unit.module, unit.name))
+
+    def definition(self, ref: str, fence: Fence) -> Definition:
+        """`ref`'s task XML as Task Scheduler holds it (`/query /tn <task> /xml`), which
+        holds the task's definition and none of its run history: one field, `xml`, its
+        text without the XML declaration (whose encoding names the pipe's, not the
+        task's), its line ends as `\\n` and its outer blank space stripped."""
+        task = _path(ref)
+        ran = fence.run("/query", task, "/xml")
+        if not ran.ok:
+            return Definition(ref, self.name, problem=ran.failure())
+        text = ran.stdout.replace("\r\n", "\n").strip()
+        text = re.sub(r"\A<\?xml[^>]*\?>\s*", "", text)
+        if not text:
+            return Definition(ref, self.name, problem=f"`{ran.command}` printed no XML")
+        return Definition(ref, self.name, ((task, "xml", text),))
 
     # -- a foreign timer's wrap: systemd only ------------------------------------------------
 

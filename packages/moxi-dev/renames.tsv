@@ -2881,6 +2881,7 @@ moxi	packages/moxi/src/moxi/units/_schtasks.py	self.folder = task_dir	use	self.f
 moxi	packages/moxi/src/moxi/units/_systemd.py	-	name	_environment	_env
 moxi	packages/moxi/src/moxi/units/_systemd.py	_login_line	kwonly	login	login
 moxi	packages/moxi/src/moxi/units/_systemd.py	_read_wrap	name	handle	fh
+moxi	packages/moxi/src/moxi/units/_systemd.py	SERVICE_FIELDS = (*EXEC_FIELDS, "WorkingDirectory", "Environment", "EnvironmentFiles",	keep	Environment	Environment
 moxi	packages/moxi/src/moxi/units/_systemd.py	effective_env.get("HOME") or os.path.expanduser("~"), ".config")	keep	HOME	HOME
 moxi	packages/moxi/src/moxi/units/_systemd.py	return [environment_line(name, value) for name, value in spec.environment]	use	spec.environment	spec.env
 moxi	packages/moxi/src/moxi/units/_systemd.py	unit_dir	name	environ	effective_env

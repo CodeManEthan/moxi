@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- New `moxi.units.definition(ref, *, runner=None)` and its record `moxi.units.Definition`:
+  what runs and when for one unit, as its supervisor holds it, read only. On systemd it is
+  the loaded timer's schedule and its services' commands, working directory and
+  environment, with `NeedDaemonReload` and without a wrap's gate; on launchd the label's
+  plist; on Task Scheduler the task's XML. What changes at each run is left out, so
+  `Definition.digest` changes only when the definition does. A unit it can't read gives
+  `problem`, never an error.
+
 - `proc.identity`'s docstring now says that on Windows an ended process can still be
   named while a handle on it is open, and `alive` says whether it runs.
 
