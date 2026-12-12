@@ -1,0 +1,21 @@
+{
+  "tip": "67c6b4235a5c72c687455697d428b17f7c138b66",
+  "base": "b4912d80339422f66c903a6b92df7aa8527165a3",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base b4912d80339422f66c903a6b92df7aa8527165a3",
+  "exit": 1,
+  "packages": {
+    "slots": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/slots/tests/test_live_runs.py::test_a_hook_a_signal_ends_is_logged_as_that_signal",
+    "packages/slots/tests/test_live_runs.py::test_an_exit_with_status_0_is_recorded_with_the_pane_death_time"
+  ],
+  "environment_failures": [],
+  "duration_s": 389,
+  "notes": "Scoped to slots (web skipped by the check: not touched); 2 slots live-run tests timed out in the full run and passed alone. git 2.43.0 (git-core PPA blocked by proxy), no failure tied to it; Chromium 1243 symlinked as 1248 and verified launching.",
+  "failure_text": {
+    "packages/slots/tests/test_live_runs.py::test_a_hook_a_signal_ends_is_logged_as_that_signal": "                            timeout=PROC_WAIT_S,\n                            what=\"the hooks log line\")\ntests/test_live_runs.py:208: \n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \ncheck = <function test_a_hook_a_signal_ends_is_logged_as_that_signal.<locals>.<lambda> at 0x7f1106a42fc0>\ntimeout = 20.0, what = 'the hooks log line'\n    def wait_for(check, timeout: float = PROC_WAIT_S, what: str = \"the condition\"):\n        deadline = time.monotonic() + timeout\n        while time.monotonic() < deadline:\n            if value := check():\n                return value\n            time.sleep(0.02)\n>       raise AssertionError(f\"timed out waiting for {what}\")\nE       AssertionError: timed out waiting for the hooks log line\ntests/slots_kit.py:108: AssertionError",
+    "packages/slots/tests/test_live_runs.py::test_an_exit_with_status_0_is_recorded_with_the_pane_death_time": "tests/test_live_runs.py:46: in ended_of\n    return wait_for(lambda: registry.read().rows[number].last.ended, timeout=timeout,\n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \ncheck = <function ended_of.<locals>.<lambda> at 0x7fbfb39faca0>, timeout = 20.0\nwhat = \"slot 1's ended record\"\n    def wait_for(check, timeout: float = PROC_WAIT_S, what: str = \"the condition\"):\n        deadline = time.monotonic() + timeout\n        while time.monotonic() < deadline:\n            if value := check():\n                return value\n            time.sleep(0.02)\n>       raise AssertionError(f\"timed out waiting for {what}\")\nE       AssertionError: timed out waiting for slot 1's ended record\ntests/slots_kit.py:108: AssertionError"
+  }
+}
