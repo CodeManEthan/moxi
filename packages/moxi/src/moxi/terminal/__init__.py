@@ -13,6 +13,9 @@ The record (`moxi.terminal._record`):
   door's record step writes the real account's record, and test kits their test's.
 - `keyboard(stdin=None)` is the positive half of the rule for who records: a terminal
   on the input.
+- `person(stdin=None, stdout=None, view=None, run=None)` says whether terminals are on
+  standard input and output, no agent harness is above the run, and nothing Moxi
+  started is above it.
 
 The walk (`moxi.terminal._walk`):
 
@@ -46,6 +49,7 @@ from __future__ import annotations
 from .._mark import STARTED_BY_ENV as STARTED_BY_ENV
 from .._mark import TEST_RUN_PID_ENV as TEST_RUN_PID_ENV
 from .._mark import marked
+from ._person import person
 from ._record import (FAILED, FORMAT, FOUND, NO_KEYBOARD, NO_PLACE, SAME, UNDECIDED,
                       WRITTEN, NewerFormat, NoRecord, Outcome, Read, Record, Unreadable,
                       anchor_set, in_set, keyboard, of, read, row, step, version, write)
@@ -69,7 +73,7 @@ def __getattr__(name: str):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-__all__ = ["STARTED_BY_ENV", "TEST_RUN_PID_ENV", "marked", "walk", "agent", "Evidence", "Undecided", "Found", "Run",
+__all__ = ["STARTED_BY_ENV", "TEST_RUN_PID_ENV", "marked", "walk", "agent", "person", "Evidence", "Undecided", "Found", "Run",
            "FORMAT", "in_set", "anchor_set", "of", "read", "write", "version", "keyboard",
            "Record", "NoRecord", "Unreadable", "NewerFormat", "Read", "Outcome", "step", "row",
            "last", "SAME", "WRITTEN", "NO_KEYBOARD", "FOUND", "UNDECIDED", "NO_PLACE",

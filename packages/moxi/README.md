@@ -138,13 +138,16 @@ commands:
   help.
 - `moxi version` prints the versions of `moxi` and the modules it sees.
 
-A module that keeps an act for the person at the keyboard asks `moxi.terminal.agent()`,
-which names the harness whose session started the run (a row's name in the harness table
-below), or None. It reads the process tree and the tool marks a harness sets, on Windows,
-macOS and Linux. It is a fence, not a lock: a process that clears its environment and
-runs outside the agent's process tree is not caught. Inside a pytest run that a test kit
-names, by its pid, in `MOXI_TEST_RUN_PID`, it names no harness, so a test run started in
-an agent's session answers as one in CI; a process merely called `pytest` passes nothing.
+A module asks `moxi.terminal.person()` whether a run is at a person's own terminal. It
+is true only with terminals on both standard input and output, no agent harness above
+the run, and nothing Moxi started above it. A module that only needs the harness asks
+`moxi.terminal.agent()`, which names the harness whose session started the run (a row's
+name in the harness table below), or None. The tests read the process tree and the tool
+marks a harness sets, on Windows, macOS and Linux. They are fences, not locks: a process
+that clears its environment and runs outside the agent's process tree is not caught.
+Inside a pytest run that a test kit names, by its pid, in `MOXI_TEST_RUN_PID`, `agent()`
+names no harness, so a test run started in an agent's session answers as one in CI; a
+process merely called `pytest` passes nothing.
 
 ## The harness table
 
