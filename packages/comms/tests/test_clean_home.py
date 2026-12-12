@@ -127,13 +127,46 @@ pytestmark = [pytest.mark.build,
               pytest.mark.skipif(UV is None, reason="the clean-home test needs uv")]
 
 AUDIT_HOOK = r'''
-import os, sys
+import errno, os, sys, time
 
 _path = os.environ.get("CLEAN_HOME_AUDIT")
 if _path:
-    _fd = os.open(_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    _fd = os.open(_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT |
+                  getattr(os, "O_BINARY", 0), 0o600)
     _busy = []
+    _ready = os.environ.get("CLEAN_HOME_AUDIT_READY") == "1"
     _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
+
+    def _say_ready():
+        global _ready
+        if _ready:
+            sys.stdout.write("audit-ready\n")
+            sys.stdout.flush()
+            _ready = False
+
+    def _write(line):
+        if sys.platform != "win32":
+            os.write(_fd, line)
+            _say_ready()
+            return
+        import msvcrt
+
+        os.lseek(_fd, 2 ** 62, os.SEEK_SET)
+        while True:
+            try:
+                msvcrt.locking(_fd, msvcrt.LK_NBLCK, 1)
+                break
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES, errno.EDEADLOCK):
+                    raise
+                _say_ready()
+                time.sleep(0.002)
+        try:
+            os.write(_fd, line)
+        finally:
+            os.lseek(_fd, 2 ** 62, os.SEEK_SET)
+            msvcrt.locking(_fd, msvcrt.LK_UNLCK, 1)
+        _say_ready()
 
     def _note(event, target):
         if isinstance(target, bytes):
@@ -149,7 +182,7 @@ if _path:
             return
         line = "%s\t%d\t%s\t%s\n" % (event, os.getpid(), os.path.basename(sys.argv[0]),
                                     target)
-        os.write(_fd, line.encode("utf-8", "surrogateescape"))
+        _write(line.encode("utf-8", "surrogateescape"))
 
     def _hook(event, args):
         if _busy:
@@ -180,6 +213,86 @@ if _path:
 
     sys.addaudithook(_hook)
 '''
+
+AUDIT_WRITE = r'''
+import os, sys
+
+sys.stdout.write("ready\n")
+sys.stdout.flush()
+sys.stdin.buffer.read(1)
+target_dir = sys.argv[1]
+for number in range(int(sys.argv[2])):
+    with open(os.path.join(target_dir, "%d-%d" % (os.getpid(), number)), "wb"):
+        pass
+'''
+
+
+def _audit_hook_env(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
+    """An interpreter environment that loads the clean-home audit hook."""
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "sitecustomize.py").write_text(AUDIT_HOOK)
+    audit = tmp_path / "audit.tsv"
+    env = dict(os.environ)
+    env.update({"CLEAN_HOME_AUDIT": str(audit),
+                "PYTHONDONTWRITEBYTECODE": "1",
+                "PYTHONPATH": str(site)})
+    return site, audit, env
+
+
+def test_on_windows_the_audit_hook_waits_for_its_append_byte(tmp_path):
+    if not WINDOWS:
+        pytest.skip("the held append byte is a Windows lock")
+    import msvcrt
+
+    _, audit, env = _audit_hook_env(tmp_path)
+    target_dir = tmp_path / "targets"
+    target_dir.mkdir()
+    env["CLEAN_HOME_AUDIT_READY"] = "1"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0)
+    audit_fd = os.open(audit, flags, 0o600)
+    os.lseek(audit_fd, 2 ** 62, os.SEEK_SET)
+    msvcrt.locking(audit_fd, msvcrt.LK_NBLCK, 1)
+    proc = subprocess.Popen([sys.executable, "-c", AUDIT_WRITE, str(target_dir), "1"],
+                            env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            text=True)
+    try:
+        assert proc.stdout is not None
+        assert proc.stdout.readline() == "ready\n"
+        assert proc.stdin is not None
+        proc.stdin.write("1")
+        proc.stdin.close()
+        assert proc.stdout.readline() == "audit-ready\n"
+        assert audit.read_bytes() == b""
+    finally:
+        os.lseek(audit_fd, 2 ** 62, os.SEEK_SET)
+        msvcrt.locking(audit_fd, msvcrt.LK_UNLCK, 1)
+        os.close(audit_fd)
+        proc.wait(10)
+    fields = audit.read_text(encoding="utf-8").rstrip("\n").split("\t")
+    assert len(fields) == 4
+
+
+def test_audit_hook_processes_write_whole_lines(tmp_path):
+    _, audit, env = _audit_hook_env(tmp_path)
+    target_dir = tmp_path / "targets"
+    target_dir.mkdir()
+    procs = [subprocess.Popen([sys.executable, "-c", AUDIT_WRITE, str(target_dir), "2000"],
+                              env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              text=True)
+             for _ in range(4)]
+    for proc in procs:
+        assert proc.stdout is not None
+        assert proc.stdout.readline() == "ready\n"
+    for proc in procs:
+        assert proc.stdin is not None
+        proc.stdin.write("1")
+        proc.stdin.close()
+    assert [proc.wait(60) for proc in procs] == [0, 0, 0, 0]
+    lines = audit.read_text(encoding="utf-8").splitlines()
+    malformed = [line for line in lines if len(line.split("\t")) != 4]
+    assert len(lines) == 8000, f"{8000 - len(lines)} audit lines were lost"
+    assert not malformed, f"{len(malformed)} audit lines were malformed"
 
 #: The stub `opencode`'s turn. The stub server (`fake_opencode.py`, run by the test's own
 #: interpreter, so it is no part of the install) admits each posted prompt; this turn
