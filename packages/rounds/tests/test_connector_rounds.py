@@ -7,8 +7,8 @@ import subprocess
 import pytest
 from moxi import modules
 
-from moxi_rounds import (asking, checking, connector, listing, log, opening, ruling,
-                         showing)
+from moxi_rounds import (asking, checking, connector, listing, log, opening, paths,
+                         ruling, showing)
 from moxi_rounds import settings as own
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
@@ -32,15 +32,10 @@ def cut(text: str, env=None) -> str:
     return text.replace("/home/someone/", "")
 
 
-def masked(text: str, *, between=None) -> str:
-    text = text if between is None else between(text)
-    return text.replace("sk-live-0123456789", "[REDACTED:token]")
-
-
 def provider(**more):
     more.setdefault("secrets", lambda: plain)
-    _state, built = connector.build(API, now=lambda: NOW, sessions=lambda: cut,
-                                    notes=lambda: None, **more)
+    more.setdefault("sessions", lambda: cut)
+    _state, built = connector.build(API, now=lambda: NOW, notes=lambda: None, **more)
     return built
 
 
@@ -209,6 +204,11 @@ def test_a_step_git_decides_names_only_the_stage_and_starts_no_process(
         rounds, monkeypatch):
     built(rounds["proj-a"] / "a-round")
     built(rounds["proj-a"] / "b-round", wait_ids=["W1"])
+    log.append(log.round_log(rounds["proj-a"] / "b-round"), "check.ran", {
+        "stage": "B1", "step": "check", "commit": TIP, "merge_base": BASE,
+        "argv": ["true"], "exit_code": 0, "duration_s": 1.0,
+        "output": "check-1.log",
+    }, by="coder")
     no_process(monkeypatch)
 
     result, _fields = listed({"project": "proj-a"})
@@ -240,12 +240,21 @@ def test_a_step_the_settings_decide_is_read_as_the_cli_lists_it(
 def test_seen_of_without_git_reads_only_the_settings(rounds, monkeypatch):
     built(rounds["proj-a"] / "a-round", finished=False)
     state = states.fold(log.read_round(log.round_log(rounds["proj-a"] / "a-round")))
+    settings = own.load()
+    default_seen = checking.seen_of(state, A, settings=settings)
+    default_listing = listing.rounds("proj-a", refresh=False).data()
+    assert "B1" in default_seen
+    assert default_seen == checking.seen_of(state, A, settings=settings, read_git=True)
+    assert default_listing == listing.rounds("proj-a", refresh=False,
+                                             read_git=True).data()
+    default_row = next(one for one in default_listing["rounds"] if one["name"] == A)
+    assert (default_row["step"] or {}).get("read") is not False
     no_process(monkeypatch)
 
-    assert set(checking.seen_of(state, A, settings=own.load(), read_git=False)) <= {None}
-    listing_default = listing.rounds("proj-a", refresh=False, read_git=False).data()
+    assert set(checking.seen_of(state, A, settings=settings, read_git=False)) <= {None}
+    without_git = listing.rounds("proj-a", refresh=False, read_git=False).data()
     assert all("read" not in (one["step"] or {}) or one["step"]["read"] is False
-               for one in listing_default["rounds"])
+               for one in without_git["rounds"])
 
 
 # -- show_round --------------------------------------------------------------------------
@@ -293,6 +302,21 @@ def test_the_summary_of_a_big_round_stays_under_the_cap_and_counts_every_part(ro
         "More: ask with part stages (9), rulings (60), questions (6), waits (20), "
         "decisions (40).")
     assert fields["round"] == A and fields["part"] == "summary"
+
+
+def test_the_summary_carries_the_changed_outside_notice(rounds):
+    round_log = log.round_log(rounds["proj-a"] / "a-round")
+    before = round_log.read_bytes()
+    assert b"a placeholder round" in before
+    round_log.write_bytes(before.replace(b"a placeholder round",
+                                         b"another placeholder"))
+
+    result, _fields = shown({"round": A})
+
+    notice = result.structured["notice"]
+    assert notice.startswith("log changed outside this machine since ")
+    assert result.structured["description"] == "another placeholder"
+    assert notice in result.text.splitlines()
 
 
 def test_the_last_resort_leaves_the_head_counts_and_parts(rounds, monkeypatch):
@@ -391,19 +415,21 @@ def test_an_unreadable_round_answers_its_reason_only(rounds):
 def test_no_path_or_login_is_sent_and_record_text_is_redacted(rounds, tmp_path):
     worktree = tmp_path / "secret-worktree"
     built(rounds["proj-a"] / "a-round", worktree=str(worktree))
-    ruling.rule(A, text="See /home/someone/x.md with sk-live-0123456789.", said="ok",
+    token = "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
+    ruling.rule(A, text=f"See /home/someone/x.md with {token}.", said="ok",
                 record="comms:7", by="hidden-login")
 
-    every = [listed(secrets=lambda: masked)[0]]
-    every += [shown({"round": A, "part": part}, secrets=lambda: masked)[0]
+    real = {"secrets": connector.chat_redact, "sessions": connector.cut_local}
+    every = [listed(**real)[0]]
+    every += [shown({connector.SHOW_INPUT["required"][0]: A, "part": part}, **real)[0]
               for part in ("summary", *connector.PARTS)]
 
     for result in every:
         said = result.text + repr(result.structured)
         assert str(worktree) not in said and "hidden-login" not in said
-        assert "sk-live" not in said and "/home/someone" not in said
+        assert token not in said and "/home/someone" not in said
         assert str(rounds["proj-a"]) not in said
-    assert "See x.md with [REDACTED:token]." in every[1].text
+    assert "See x.md with [REDACTED:" in every[1].text
 
 
 def test_when_redaction_cant_run_each_tool_refuses_with_its_own_sentence(rounds):
@@ -442,6 +468,7 @@ def test_a_call_writes_nothing(rounds):
     built(rounds["proj-a"] / "a-round")
     before = {str(path): path.read_bytes() for root in rounds.values()
               for path in sorted(root.rglob("*")) if path.is_file()}
+    index_before = paths.index_file().read_bytes()
 
     listed()
     for part in ("summary", *connector.PARTS):
@@ -450,6 +477,7 @@ def test_a_call_writes_nothing(rounds):
     after = {str(path): path.read_bytes() for root in rounds.values()
              for path in sorted(root.rglob("*")) if path.is_file()}
     assert after == before
+    assert paths.index_file().read_bytes() == index_before
 
 
 def test_show_reads_git_through_showing_for_its_one_round(rounds, monkeypatch):
