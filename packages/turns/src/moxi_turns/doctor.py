@@ -474,6 +474,8 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
             default_argv = profile.command(values, os.environ)
             if version_cmd[:len(default_argv)] == default_argv:
                 version_cmd = (*argv, *version_cmd[len(default_argv):])
+            elif argv != default_argv:
+                version_cmd = (*argv, *version_cmd[1:])
             if version_cmd and version_cmd[0] == argv[0]:
                 version_cmd = (command, *version_cmd[1:])
         else:

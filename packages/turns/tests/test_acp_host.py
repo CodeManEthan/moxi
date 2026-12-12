@@ -121,6 +121,33 @@ def test_resume_keeps_first_prompt_context_and_instructions(
         assert endpoint.wait_closed(10)
 
 
+def test_clear_after_resume_sends_start_context_once(turns_env, tmp_path, monkeypatch):
+    ready = Endpoint.ready
+
+    def with_context(endpoint, source, session_id, **kwargs):
+        context = ready(endpoint, source, session_id, **kwargs)
+        return "start rules" if source == "resume" else context
+
+    monkeypatch.setattr(Endpoint, "ready", with_context)
+    log = tmp_path / "agent.jsonl"
+    env = {**os.environ, "FAKE_ACP_LOG": str(log)}
+    host, endpoint = launch_test_host(cwd=tmp_path, env=env, resume="saved-session",
+                                      instructions="keep this short")
+    try:
+        host.command(CommandRequest("c-clear", "clear"))
+        delivery = endpoint.deliver("hello")
+        assert endpoint.wait(delivery.id, "ended", 5).outcome == "answer"
+        frames = [json.loads(line) for line in log.read_text().splitlines()]
+        opened = [frame for frame in frames if frame.get("method") == "session/new"][-1]
+        assert opened["params"]["systemPrompt"]["content"] == \
+            "start rules\n\nkeep this short"
+        prompted = [frame for frame in frames if frame.get("method") == "session/prompt"][-1]
+        assert [part["text"] for part in prompted["params"]["prompt"]] == ["hello"]
+    finally:
+        endpoint.stop("the test ended")
+        assert endpoint.wait_closed(10)
+
+
 def test_stop_reason_outcomes_and_the_stop_hold_stay_in_one_turn(
         turns_env, tmp_path, monkeypatch):
     host, endpoint = launch_test_host(cwd=tmp_path)
@@ -355,7 +382,8 @@ def test_agent_exit_reports_gone(turns_env, tmp_path):
 def test_host_end_stops_a_running_agent(turns_env, tmp_path):
     from moxi import proc
 
-    host, endpoint = launch_test_host(cwd=tmp_path)
+    env = {**os.environ, "FAKE_ACP_OUTLIVE_EOF": "1"}
+    host, endpoint = launch_test_host(cwd=tmp_path, env=env)
     agent = proc.ProcId(host.agent_pid, host.agent_started)
     assert proc.alive(agent)
     endpoint.stop("the test ended")

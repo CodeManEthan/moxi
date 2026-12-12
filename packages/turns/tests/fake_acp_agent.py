@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 import uuid
 
 
@@ -100,3 +101,6 @@ for line in sys.stdin:
     else:
         send({"jsonrpc": "2.0", "id": request_id,
               "error": {"code": -32601, "message": f"unknown {method}"}})
+
+if os.environ.get("FAKE_ACP_OUTLIVE_EOF"):
+    time.sleep(60)

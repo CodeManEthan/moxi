@@ -183,6 +183,41 @@ def test_the_base_acp_row_versions_the_command_in_use(
     assert rows[0].state == "ok"
 
 
+@pytest.mark.parametrize(
+    ("override", "expected"),
+    [
+        (("/tools/other-acp",), ("/tools/other-acp", "--version")),
+        (("node", "/tools/other-acp.js"),
+         ("/tools/node", "/tools/other-acp.js", "--version")),
+    ],
+)
+def test_an_override_replaces_a_separate_default_version_command(
+        monkeypatch, override, expected):
+    profile = profiles.Profile(
+        name="sample",
+        title="Sample",
+        command=lambda _settings, _env: ("python", "/tools/sample-acp.py"),
+        tested="9.9",
+        version_cmd=("python", "--version"),
+    )
+    monkeypatch.setattr(profiles, "_PROFILES", {"sample": profile})
+    monkeypatch.setattr(
+        doctor, "_found_command",
+        lambda word: word if os.path.dirname(word) else f"/tools/{word}",
+    )
+    seen = []
+
+    def run(cmd, **_kwargs):
+        seen.append(cmd)
+        return types.SimpleNamespace(returncode=0, stdout=b"sample-acp 9.9\n", stderr=b"")
+
+    monkeypatch.setattr(moxi_proc, "run", run)
+    settings = {"acp.commands": {"sample": list(override)}}
+    rows = list(doctor._acp_rows(settings, []))  # noqa: SLF001 -- doctor seam test
+    assert seen == [expected]
+    assert rows[0].state == "ok"
+
+
 def test_a_sweep_keeps_a_live_orphans_agent_record(tmp_path, monkeypatch):
     from moxi_turns import protocol
 

@@ -395,6 +395,7 @@ class AcpHost(Harness):
             try:
                 if self._sessions.close:
                     self._call("session/close", {"sessionId": self.session_id})
+                self._first_prompt_context = None
                 response = self._open_session(self._start_context, resume=False)
                 session_id = response.get("sessionId")
                 if not isinstance(session_id, str) or not session_id:
@@ -421,8 +422,6 @@ class AcpHost(Harness):
         if self._sessions.close and self.session_id and self._conn and not self._conn.closed:
             with contextlib.suppress(Exception):
                 self._call("session/close", {"sessionId": self.session_id}, timeout_s=2)
-        if self._conn is not None:
-            self._conn.close()
         process = self._proc
         if process is not None:
             lifeline = getattr(process, "lifeline", None)
@@ -433,6 +432,9 @@ class AcpHost(Harness):
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 return
+        if self._conn is not None:
+            self._conn.close()
+        if process is not None:
             with contextlib.suppress(OSError):
                 (self.endpoint.dir / "agent.json").unlink()
 
