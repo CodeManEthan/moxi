@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A teller call folds its told log once per hold, not once per write, and checks a key's
+  characters without a per-character lookup. A tell on a long log is about twice as fast.
 - A claim holder's file is removed once: the first close that asks for removal does
   it, a close that comes while it runs waits for it to finish and removes nothing,
   and a later close removes nothing. Two closes of one holder no longer race to
