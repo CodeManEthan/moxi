@@ -475,28 +475,46 @@ A pass takes the committer's lock in the repo's common git dir (try once by defa
 `wait_s=` to wait). It commits only the paths the spec names, leaves a path someone else
 staged for a later pass, and leaves out a file over `max_bytes`. A prepare step,
 `prepare(ctx) -> Prepared(drop=[(path, reason)], refuse=None)`, may drop paths or refuse
-the pass. The git hooks run on the committer's commits. The default message is
-`<spec name>: N paths`, with no text taken from file names or content; `message` and
-`trailers` callables can give your own. Every path reaches git in its literal form, and
-lists of changed paths go on stdin, never in argv.
+the pass. The default message is `<spec name>: N paths`, with no text taken from file
+names or content; `message` and `trailers` callables can give your own. Every path
+reaches git in its literal form, and lists of changed paths go on stdin, never in argv.
+
+A pass never stages in the work tree's index. It reads `HEAD` once, stages in an index of
+its own built from that commit, and the prepare step's `ctx.git` reads that index, so it
+sees the pass's staging and no one else's. The committer runs the hooks `git commit` runs
+itself, with `git hook run`: pre-commit, prepare-commit-msg and commit-msg on its own
+index, post-commit after the commit lands. A path a hook takes back out of that index is
+left out as "dropped by a git hook" and named in the commit record. The commit lands only
+if the branch still holds the commit the pass started from; when another git committed in
+the meantime, the pass starts again once from the new `HEAD`. Afterwards the work tree's
+index is caught up with the commit under git's own index lock, leaving anything someone
+else staged. When that lock stays held for 30 s, the pass still ends `committed`, its line
+says "the index of N committed paths is owed", and a doctor record opens; every later pass
+of any spec on the repo, in whichever of its work trees it runs, catches up the index of
+the work tree the commit landed from first, and commits nothing until it can. A work
+tree moved since (`git worktree move`, or the whole repo moved) is found where it now
+stands; a debt is dropped unpaid only once its work tree is removed.
 
 `result.status` is one of `committed`, `clean`, `throttled`, `busy` (another pass holds
-the lock), `index-busy` (git's own index lock is held), `refused` (a git hook or the
-prepare step refused) or `error`. The push part runs on every pass that holds the lock:
-it pushes when the branch is ahead, and retries a failed push after `push_backoff_s`
-seconds. A branch too far ahead to push in one go (the push runs out of time, or the
-connection drops, while the remote still answers `git ls-remote`) goes up in pieces:
-fast-forward pushes of older commits on its first-parent line, one piece per pass, half
-as many commits after each piece too big and twice as many after one that went up in
+the lock), `index-busy`, `refused` (a git hook or the prepare step refused) or `error`.
+`index-busy` says its cause in the detail: git's index lock held before landing, or while
+an owed index waits to be caught up (those two count toward the stale-lock record after
+five passes in a row), the branch's ref lock held while a pass settles what is owed, or
+another git committing during the pass twice. The push part runs on every pass that holds
+the lock: it pushes when the branch is ahead, and retries a failed push after
+`push_backoff_s` seconds. A branch too far ahead to push in one go (the push runs out of
+time, or the connection drops, while the remote still answers `git ls-remote`) goes up in
+pieces: fast-forward pushes of older commits on its first-parent line, one piece per pass,
+half as many commits after each piece too big and twice as many after one that went up in
 under a minute. A single commit too big for 120 s gets twice the time on each try, up to
-32 minutes. Resizing a piece shows as the doctor's warn row and opens no record; a
-remote that doesn't answer, a refusal, and a single commit that ran out of 32 minutes
-open the push record. A branch still going up in pieces is pushed even after you switch
-away from it. `result.pushed` names only the branches a pass left level with their
-remote; `result.pushed_part` holds `(branch, sent, left)` for a piece short of the tip,
-also in the result's line and in `moxi repo commit --json`. A push a pre-push hook
-refused reads as the hook's refusal, with its own lines, and one the push's time limit
-cut short while the hook ran says so.
+32 minutes. Resizing a piece shows as the doctor's warn row and opens no record; a remote
+that doesn't answer, a refusal, and a single commit that ran out of 32 minutes open the
+push record. A branch still going up in pieces is pushed even after you switch away from
+it. `result.pushed` names only the branches a pass left level with their remote;
+`result.pushed_part` holds `(branch, sent, left)` for a piece short of the tip, also in
+the result's line and in `moxi repo commit --json`. A push a pre-push hook refused reads
+as the hook's refusal, with its own lines, and one the push's time limit cut short while
+the hook ran says so.
 
 `moxi_repo.save_spec(spec)` saves a spec whose callables are `"pkg.mod:fn"` strings into
 the repo's git config, and `moxi_repo.commit_saved(root, name)` runs it. A saved spec's
