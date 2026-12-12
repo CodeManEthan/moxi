@@ -161,6 +161,19 @@ def test_a_list_with_no_triggers_still_says_the_whole_list_fed_the_ledger():
     assert ledger.read().last_list == line["at"]
 
 
+def test_a_list_line_from_before_pages_folds_as_a_feeding_whole_list():
+    legacy = {"at": "2026-12-08T22:00:00Z", "kind": "list", "triggers": 3}
+    target = ledger.path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(legacy) + "\n", encoding="utf-8")
+
+    found = ledger.read()
+
+    assert found.last_list == legacy["at"]
+    assert found.page_ids == frozenset()
+    assert found.not_fed_lists == ()
+
+
 def test_a_first_list_page_does_not_feed_but_keeps_its_newest_first_ids():
     one = trigger_of(1, "Fix the bug.", ["https://github.com/acme/api"])
     ledger.record("list", result({"data": [one], "has_more": True}))
