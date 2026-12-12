@@ -516,9 +516,10 @@ by its name (`assumptions`: each assumption the main agent's replies and asks ma
 own `Heading: what to check`: the report needs each `Heading:` line with one item line
 under it per item, `- <item>: true`, `false`, `no record` or `not applicable` (case
 ignored), or the single line `- none`, and the check names the first heading or line it
-lacks. `await_by`, a steer sender: the stop is refused, not counting against `tries`,
-until a steer from that sender has reached the turn, and the endpoint waits for one
-within `stop_handler.wait_ms` first. `at_limit = "as-is"`: refusals before the run
+lacks. `await_by`, a steer sender: while a report is held, the stop is refused, not
+counting against `tries`, until a steer from that sender has reached the turn, and the
+endpoint waits for one within `stop_handler.wait_ms` first; a stop with no report gets the
+not-sent refusal first, as without `await_by`. `at_limit = "as-is"`: refusals before the run
 limit's seconds don't count; once the turn passes them, turns steers in one line asking
 for the final report now, and the next stop accepts the report as it is, headed by a line
 naming what it left unmarked; a stop with no report is refused once and the next ends it
