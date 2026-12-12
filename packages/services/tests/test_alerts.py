@@ -247,6 +247,8 @@ def test_the_pass_reads_services_own_timer_and_tells_its_crash_once(fake, monkey
 
     failed = {"at": "2026-12-08T10:00:00Z", "result": "ran", "exit": 1, "seconds": 1.0}
     add(**written("nightly", kind="timer", every="15m", enabled=True))
+    # Its switch on, so its view's cause is its failed last run, not its switch.
+    moxi.config.set_value("services", "alerts.enabled", value=True, by="test")
     # The core's read of services gives its own timer beside the written rows.
     fake.written["alerts"] = Unit("timer", enabled=True, runs=[failed])
     fake.written["nightly"] = Unit("timer", enabled=True, runs=[dict(failed, exit=2)])
