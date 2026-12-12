@@ -19,8 +19,8 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Topic :: Software Development",
 ]
-# The launcher requires the core, and psutil, which reads a session's background shells
-# before exit-session ends it. Every other module it works with (turns, comms, slots,
+# The launcher requires the core, and psutil, which reads the process table for wake's
+# guard and this machine's addresses for the scope-leave guard. Every other module it works with (turns, comms, slots,
 # projects, notes, cache, usage, ui, sessions, connector, secrets, fleet, rounds,
 # machines) is an optional link it reaches through moxi.modules.load where a feature needs
 # it, and never imports.
@@ -119,10 +119,8 @@ moxi-launcher-watch = "moxi_launcher.watch:main"
 [dependency-groups]
 # moxi-ui's pytest plugin runs the launcher's components in a real shell; its testing extra brings
 # the browser. The browser tests import Playwright themselves, so it is named too.
-# tests/test_browser_home_child_presets.py imports moxi-memory for its shipped child.
 dev = [
     "moxi-dev",
-    "moxi-memory",
     "moxi-ui[testing]",
     "playwright>=1.56,<2",
     "pytest",

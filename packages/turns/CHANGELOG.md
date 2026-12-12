@@ -30,6 +30,14 @@
   tool list. A refusal stamp that does not read refuses every call. The variable is a
   session stamp, so a launch's scrub drops it. A Claude Code fork's start note now reads
   only the tool list's own stamp.
+- Main-loop `after-tool` and `turn` listener events carry `own` (true when the person's
+  own prompt opened or joined the turn, false otherwise; None for a subagent's `after-tool`;
+  never for a turn that Claude Code's runner or Pi's extension says no asked prompt opened,
+  through the new `prompted` on `turn.start`)
+  and, for a row whose `reply_text` option asks for it, `reply_text` (the main loop's
+  visible assistant text in the current turn so far, read live from the harness). Claude
+  Code's runner (0.3.16, on leg 6 with the new `reply` line and `/reply` path) and headless
+  host give both; Codex and Pi give `reply_text` on `turn`; OpenCode gives none.
 - Claude's endpoint keeps a record of the session commands it takes, in the new
   `commands` store (`commands/<session id>.jsonl` under turns' state directory): a
   `taken` line when it takes a `clear`, `exit` or `compact`, and a `settled` line with

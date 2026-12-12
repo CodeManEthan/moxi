@@ -63,7 +63,9 @@ as built (`switches`): `switches = "listed"` with a `[[switch]]` row for each, o
 (`MODULE:KEY`, empty for a keyless switch, whose `what` then says what it is), `how`
 it is turned on, and who it `needs`: `lead`, `operator`, or `none` for a switch found
 not to be one, with `what` saying why. `read(file, reread=True)` reads a build report
-written before the key was asked for, with no `switches`, for a reread of its record.
+written before the key was asked for, with no `switches`: every reader but a new
+verdict reads it so (a reread of its record, a fix's or re-check's brief); a new
+verdict still needs the key.
 
 **What is checked here** is what the block shows on its own: every key and its value,
 that an id is used once among the findings, the waiting items, the decisions and the
