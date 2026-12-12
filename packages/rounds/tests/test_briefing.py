@@ -1,6 +1,7 @@
-"""`brief`: the briefs of an open build's workers, one per slice of a build or a fix and
-one for a merge or a check, each sized; the build's stage base brief; what each holds,
-what is refused, and that no brief is written over."""
+"""`brief`: the briefs of an open build's workers, one per slice of a build, one for a
+fix (every open finding, or one brief per group when split) and one for a merge or a
+check, each sized; the build's stage base brief; what each holds, what is refused, and
+that no brief is written over."""
 
 from __future__ import annotations
 
@@ -189,15 +190,77 @@ def test_a_fix_writes_a_brief_per_group_naming_its_findings(built, tmp_path):
     assert fixed_line(built, "fix") in first
 
 
-def test_a_fix_without_slices_is_one_slice_per_open_finding_in_order(built):
-    checked = report(built, ("L2", "minor", "open"), ("L1", "major", "open"),
-                     ("L3", "note", "no-action"))
+def test_a_fix_without_slices_is_one_brief_of_every_open_finding_in_order(built, capsys):
+    checked = report(built, ("L2", "minor", "open"), ("L4", "major", "fixed"),
+                     ("L1", "major", "open"), ("L3", "note", "no-action"))
 
     done = write("fix", report=checked)
 
-    assert len(done.briefs) == 2
+    assert [path.name for path in done.briefs] == ["brief-b1-fix-1.md"]
+    assert done.base is None
     text = done.briefs[0].read_text(encoding="utf-8")
-    assert "1. L2 (minor): the text of L2\n2. L1 (major): the text of L1\n" in text
+    assert ("## Findings\n\n1. L2 (minor): the text of L2\n"
+            "2. L1 (major): the text of L1\n") in text
+    assert "the text of L3" not in text and "the text of L4" not in text
+    assert "Your slice" not in text and "## Slices" not in text
+    assert "base commit" not in text
+    assert "Fix the findings below, in order, each with a test that fails without the" in text
+    assert "the findings of your slice" not in text
+    assert briefing.FIX_STOP_LINE in text and briefing.STOP_LINE not in text
+    assert (f"{briefing.FIX_STOP_LINE}\n\n{briefing.FOREGROUND_LINE} "
+            f"{briefing.COMMIT_LINE}") in text
+    assert [(one["stage"], one["brief"]) for one in sized(built)] == [
+        ("B1", "brief-b1-fix-1.md")]
+    assert main(["brief", ROUND, "B1", "--role", "fix", "--report", str(checked)]) == 0
+    printed = capsys.readouterr().out.splitlines()
+    assert printed == [str(built / "brief-b1-fix-2.md")]
+
+
+def test_a_fix_brief_and_a_split_share_one_numbering(built, tmp_path):
+    checked = report(built, ("L1", "major", "open"), ("L2", "minor", "open"))
+    groups = slices_file(tmp_path, "L1: the first", "L2: the second")
+
+    one = write("fix", report=checked)
+    split = write("fix", report=checked, slices=groups)
+
+    assert one.briefs[0].name == "brief-b1-fix-1.md"
+    assert [path.name for path in split.briefs] == ["brief-b1-fix-2-s1.md",
+                                                    "brief-b1-fix-2-s2.md"]
+    split_text = split.briefs[0].read_text(encoding="utf-8")
+    assert briefing.STOP_LINE in split_text and briefing.FIX_STOP_LINE not in split_text
+    assert "Your slice: 1 of 2." in split_text
+    assert "the findings of your slice" in split_text
+
+
+def test_a_split_fix_then_one_brief_takes_the_next_number(built, tmp_path):
+    checked = report(built, ("L1", "major", "open"), ("L2", "minor", "open"))
+
+    split = write("fix", report=checked,
+                  slices=slices_file(tmp_path, "L1: the first", "L2: the second"))
+    one = write("fix", report=checked)
+
+    assert split.briefs[0].name == "brief-b1-fix-1-s1.md"
+    assert one.briefs[0].name == "brief-b1-fix-2.md"
+
+
+def _flat(text: str) -> str:
+    """Help text with its wraps collapsed, so a phrase split over lines still matches."""
+    return " ".join(text.split())
+
+
+def test_help_for_brief_and_rounds_gives_the_one_brief_default(capsys):
+    from moxi_rounds import cli as rounds_cli
+
+    assert main(["brief", "--help"]) == 0
+    brief_help = _flat(capsys.readouterr().out)
+    assert "every open finding" in brief_help
+    assert "one slice per open finding" not in brief_help
+    assert main(["--help"]) == 0
+    rounds_help = _flat(capsys.readouterr().out)
+    assert "every open finding" in rounds_help
+    assert "one per open finding" not in rounds_help
+    assert "one per open finding" not in rounds_cli.__doc__
+    assert "every open finding" in rounds_cli.__doc__
 
 
 @pytest.mark.parametrize("lines, says", [

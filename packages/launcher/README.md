@@ -2046,7 +2046,11 @@ fired continues (`context-stop`), and a `state: left` after either mark fired co
 as `left`. Each such continuation records `context_handoff` (`notice_at`, `stop_at`) and
 spends one of `queue.context_handoffs` (1 to 20, default 3), a total across the job that
 other outcomes in between don't reset; the one that reaches it fails the job
-`context-handoff-loop`. A `state: done` hand-off is `done` whatever fired. Off-branch,
+`context-handoff-loop`. A fix job, read from the rounds fixed line with role fix in its
+brief, spends one only for a run with no known commit. A run that committed records
+`spent: false` on that `context_handoff` and the count leaves it out; the job is told
+that it was not spent. A record with no `spent` key counts, and every other job spends
+on each such continuation. A `state: done` hand-off is `done` whatever fired. Off-branch,
 removal, a turn's failure or rate limit, a lost run, the wall-clock bound and `blocked`
 settle as before the marks are read. An unverified `state: left` keeps the
 three-in-a-row `hand-off-loop` behavior, where a run that committed breaks the row. The next run is a fresh session, or a fresh fork

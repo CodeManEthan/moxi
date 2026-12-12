@@ -541,6 +541,151 @@ def test_a_stop_spends_the_same_total_cap_as_a_hand_off(
     assert any("context-handoff-loop" in text for _, _, text in comms.sent)
 
 
+def fix_brief(tmp_path, role: str = "fix") -> Path:
+    """A rounds brief whose fixed line names `role`."""
+    path = tmp_path / f"{role}.md"
+    round_dir = tmp_path / "round"
+    round_name = "proj/fix"
+    path.write_text(
+        f"Brief for round {round_name}, stage B1, role {role}; lead planner; "
+        f"round folder {round_dir}.\n\nDo the work.\n", encoding="utf-8")
+    return path
+
+
+def test_a_fix_job_that_commits_hands_off_without_spending(
+        usage, tmp_path, monkeypatch):
+    brief = fix_brief(tmp_path)
+    job = started(usage, brief, tmp_path, git_dir=True)
+    for n in range(4):
+        job = find("j")
+        commit(Path(job.cwd), f"finding {n}")
+        write_handoff(job, "state: left")
+        fire(monkeypatch, notice=1.0)
+        end_row(job.request_id, 0)
+        comms = Comms()
+        run_tick(usage, comms=comms)
+        job = find("j")
+        assert job.state == "running", n
+        settled = job.runs[-2]
+        assert settled["context_handoff"]["spent"] is False
+        assert len(settled["commits"]) == 1
+        assert tick._context_handoffs(job.runs) == 0
+        if n == 0:
+            assert any("handed off after its context notice with 1 commit; "
+                       "context_handoffs not spent, 0 used, 3 left." in text
+                       for _, _, text in comms.sent)
+    shown = "\n".join(queue.show("j").lines)
+    assert "spent False" in shown
+
+
+def test_a_fix_job_fails_the_cap_on_no_commit_ends_across_the_job(
+        usage, tmp_path, monkeypatch):
+    monkeypatch.setattr(tick, "_settings", lambda: {
+        "queue.enabled": True, "queue.context_handoffs": 3})
+    brief = fix_brief(tmp_path)
+    started(usage, brief, tmp_path, git_dir=True)
+    for n in range(1, 6):
+        job = find("j")
+        if n in (2, 4):
+            commit(Path(job.cwd), f"finding {n}")
+        write_handoff(job, "state: left")
+        fire(monkeypatch, notice=float(n))
+        end_row(job.request_id, 0)
+        run_tick(usage)
+        job = find("j")
+        if n < 5:
+            assert job.state == "running", n
+            assert tick._context_handoffs(job.runs) == (n + 1) // 2
+        else:
+            assert (job.state, job.reason) == ("failed", "context-handoff-loop")
+            assert len(job.runs) == 5
+            assert tick._context_handoffs(job.runs) == 3
+            assert "spent" not in job.runs[-1]["context_handoff"]
+
+
+def test_a_fix_job_outside_git_spends_on_a_context_hand_off(usage, tmp_path, monkeypatch):
+    brief = fix_brief(tmp_path)
+    job = started(usage, brief, tmp_path)
+    write_handoff(job, "state: left")
+    fire(monkeypatch, notice=1.0)
+    end_row(job.request_id, 0)
+    run_tick(usage)
+    job = find("j")
+    assert job.state == "running"
+    assert "spent" not in job.runs[0]["context_handoff"]
+    assert "commits" not in job.runs[0]
+    assert tick._context_handoffs(job.runs) == 1
+
+
+def test_a_fix_job_spends_when_its_commits_cannot_be_read(
+        usage, tmp_path, monkeypatch):
+    brief = fix_brief(tmp_path)
+    job = started(usage, brief, tmp_path, git_dir=True)
+    monkeypatch.setattr(tick, "run_commits", lambda run: {"end_head": "abc"})
+    write_handoff(job, "state: left")
+    fire(monkeypatch, notice=1.0)
+    end_row(job.request_id, 0)
+    run_tick(usage)
+    job = find("j")
+    assert job.state == "running"
+    assert "spent" not in job.runs[0]["context_handoff"]
+    assert tick._context_handoffs(job.runs) == 1
+
+
+def test_a_fix_context_stop_spends_only_without_commits(usage, tmp_path, monkeypatch):
+    brief = fix_brief(tmp_path)
+    job = started(usage, brief, tmp_path, git_dir=True)
+    commit(Path(job.cwd), "one")
+    fire(monkeypatch, stop=2.0)
+    end_row(job.request_id, 0)
+    comms = Comms()
+    run_tick(usage, comms=comms)
+    job = find("j")
+    assert job.state == "running"
+    assert job.runs[0]["end"]["outcome"] == "context-stop"
+    assert job.runs[0]["context_handoff"]["spent"] is False
+    assert tick._context_handoffs(job.runs) == 0
+    assert any("with 1 commit; context_handoffs not spent" in text
+               for _, _, text in comms.sent)
+    fire(monkeypatch, stop=3.0)
+    end_row(job.request_id, 0)
+    run_tick(usage)
+    job = find("j")
+    assert job.state == "running"
+    assert "spent" not in job.runs[1]["context_handoff"]
+    assert tick._context_handoffs(job.runs) == 1
+
+
+@pytest.mark.parametrize("role", [None, "build"])
+def test_a_job_that_is_not_a_fix_spends_even_when_it_committed(
+        usage, tmp_path, monkeypatch, role):
+    if role is None:
+        brief = tmp_path / "plain.md"
+        brief.write_text("Do the work.\n", encoding="utf-8")
+    else:
+        brief = fix_brief(tmp_path, role=role)
+    job = started(usage, brief, tmp_path, git_dir=True)
+    commit(Path(job.cwd), "one")
+    write_handoff(job, "state: left")
+    fire(monkeypatch, notice=1.0)
+    end_row(job.request_id, 0)
+    comms = Comms()
+    run_tick(usage, comms=comms)
+    job = find("j")
+    assert job.state == "running"
+    assert job.runs[0]["context_handoff"] == {"notice_at": 1.0}
+    assert tick._context_handoffs(job.runs) == 1
+    assert any("context_handoffs 1 used" in text for _, _, text in comms.sent)
+
+
+def test_a_context_record_with_no_spent_key_counts_as_spent():
+    runs = [
+        {"context_handoff": {"notice_at": 1.0}},
+        {"context_handoff": {"notice_at": 2.0, "spent": False}},
+    ]
+    assert tick._context_handoffs(runs) == 1
+
+
 def test_a_stopped_run_continues_fresh_never_resuming_its_child(
         usage, brief, tmp_path, monkeypatch):
     job = started(usage, brief, tmp_path)
