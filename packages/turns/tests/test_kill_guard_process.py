@@ -1,0 +1,323 @@
+"""Process checks for the kill guard use only injected process and session facts."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+
+import pytest
+
+from moxi_turns.guards.kill import KillAction, KillTarget
+from moxi_turns.guards.kill_process import (
+    FOREIGN,
+    NO_ROOT,
+    OWN,
+    PROTECTED,
+    UNKNOWN,
+    Process,
+    ProcessChecker,
+    ProcessView,
+    SessionProcess,
+)
+
+
+class Table(ProcessView):
+    def __init__(
+        self,
+        processes: Sequence[Process],
+        *,
+        envs: Mapping[int, Mapping[str, str] | None] | None = None,
+        cgroups: Mapping[int, str] | None = None,
+        pty: Sequence[int] = (),
+        graphical: Sequence[int] = (),
+        manager: int | None = None,
+        shells: Sequence[str] = ("explorer.exe", "sihost.exe"),
+    ):
+        self.processes = tuple(processes)
+        self.envs = dict(envs or {})
+        self.cgroups = dict(cgroups or {})
+        self.pty = frozenset(pty)
+        self.graphical = frozenset(graphical)
+        self.manager = manager
+        self.shells = frozenset(shells)
+
+    def all(self):
+        return self.processes
+
+    def stat(self, pid):
+        found = next((proc for proc in self.processes if proc.pid == pid), None)
+        return None if found is None or found.ppid is None else (found.ppid, found.started)
+
+    def env(self, pid):
+        return self.envs.get(pid)
+
+    def cgroup(self, pid):
+        return self.cgroups.get(pid)
+
+    def pty_holders(self):
+        return self.pty
+
+    def graphical_pids(self, processes):
+        return self.graphical
+
+    def windows_shell_names(self):
+        return self.shells
+
+    def user_manager_pid(self, uid):
+        return self.manager
+
+
+def proc(pid, ppid, started, name="", *, user="me", uid=1000, pgid=None, sid=None,
+         cmdline=()):
+    return Process(pid, ppid, started, name, tuple(cmdline), user, uid, pgid, sid)
+
+
+def base_table(**values):
+    processes = [
+        proc(1, 0, 1, "init", user="root", uid=0, pgid=1, sid=1),
+        proc(50, 1, 10, "terminal", pgid=50, sid=50),
+        proc(100, 50, 20, "claude", pgid=100, sid=100),
+        proc(110, 100, 21, "moxi-turns-endpoint", pgid=100, sid=100),
+        proc(120, 100, 22, "bash", pgid=120, sid=120),
+        proc(130, 120, 23, "worker", pgid=120, sid=120,
+             cmdline=("/opt/bin/worker", "--serve")),
+        proc(140, 1, 24, "orphan", pgid=120, sid=120),
+        proc(150, 1, 25, "foreign", pgid=150, sid=150),
+        proc(160, 100, 19, "stale-parent", pgid=160, sid=160),
+    ]
+    processes.extend(values.pop("extra", ()))
+    envs = {
+        130: {"CLAUDE_CODE_SESSION_ID": "s1", "CLAUDE_PID": "100"},
+        140: {"CLAUDE_CODE_SESSION_ID": "s1", "CLAUDE_PID": "100"},
+        150: {"PATH": "/bin"},
+        160: None,
+    }
+    envs.update(values.pop("envs", {}))
+    return Table(processes, envs=envs, **values)
+
+
+def checker(table=None, **values):
+    return ProcessChecker(
+        view=table or base_table(),
+        sessions=(SessionProcess("claude", 100, 110, "s1"),),
+        current_pid=110,
+        session_id="s1",
+        env={"CLAUDE_CODE_SESSION_ID": "s1", "CLAUDE_PID": "100"},
+        system="linux",
+        current_user="me",
+        current_uid=1000,
+        **values,
+    )
+
+
+def test_tree_marker_foreign_and_unreadable_processes_follow_the_ownership_rule():
+    found = checker()
+    assert found.read(130).state == OWN
+    assert found.read(140).state == OWN
+    assert found.read(150).state == FOREIGN
+    assert found.read(160).state == UNKNOWN
+
+
+def test_a_readable_empty_env_is_foreign():
+    table = base_table(envs={150: {}})
+    assert checker(table).read(150).state == FOREIGN
+
+
+def test_a_later_started_parent_ends_the_ancestry_walk():
+    table = base_table(envs={160: {"PATH": "/bin"}})
+    assert checker(table).read(160).state == FOREIGN
+
+
+@pytest.mark.parametrize("pid, reason", [
+    (1, "pid 1"),
+    (50, "this session's ancestry"),
+    (100, "this session's ancestry"),
+    (110, "this session's endpoint"),
+])
+def test_session_ancestry_and_endpoint_are_always_protected(pid, reason):
+    decision = checker().read(pid)
+    assert decision.state == PROTECTED
+    assert decision.reason == reason
+
+
+def test_user_manager_login_cgroup_graphical_unit_and_pty_holder_are_protected():
+    extra = [
+        proc(30, 1, 5, "systemd"),
+        proc(31, 30, 6, "sd-pam"),
+        proc(70, 1, 7, "login-leader"),
+        proc(71, 70, 8, "desktop"),
+        proc(72, 30, 9, "compositor"),
+        proc(73, 30, 9, "tmux"),
+    ]
+    cgroups = {
+        30: "/user.slice/user-1000.slice/user@1000.service/init.scope",
+        31: "/user.slice/user-1000.slice/user@1000.service/init.scope",
+        70: "/user.slice/user-1000.slice/session-3.scope",
+        71: "/user.slice/user-1000.slice/session-3.scope/app.scope",
+    }
+    table = base_table(
+        extra=extra, cgroups=cgroups, graphical=(72,), pty=(73,), manager=30,
+    )
+    found = ProcessChecker(
+        view=table,
+        sessions=(SessionProcess("claude", 100, 110, "s1"),),
+        current_pid=110,
+        session_id="s1",
+        env={"XDG_SESSION_ID": "3", "CLAUDE_CODE_SESSION_ID": "s1"},
+        system="linux",
+        current_user="me",
+        current_uid=1000,
+    )
+    assert {pid: found.read(pid).state for pid in (30, 31, 70, 71, 72, 73)} == {
+        pid: PROTECTED for pid in (30, 31, 70, 71, 72, 73)
+    }
+
+
+def test_an_owned_login_ender_is_allowed_but_the_session_ancestry_is_not():
+    table = base_table(pty=(130, 100))
+    found = checker(table)
+    assert found.read(130).state == OWN
+    assert found.read(100).state == PROTECTED
+
+
+def test_another_session_harness_endpoint_path_and_marker_are_protected():
+    extra = [
+        proc(200, 50, 30, "codex"),
+        proc(205, 200, 31, "host-helper"),
+        proc(210, 205, 32, "moxi-turns-endpoint"),
+        proc(206, 200, 31, "node"),
+        proc(207, 206, 32, "bash"),
+        proc(208, 207, 33, "tool-child"),
+        proc(220, 1, 33, "orphan"),
+    ]
+    table = base_table(extra=extra, envs={
+        220: {"CLAUDE_CODE_SESSION_ID": "s2", "CLAUDE_PID": "200"},
+    })
+    found = ProcessChecker(
+        view=table,
+        sessions=(
+            SessionProcess("claude", 100, 110, "s1"),
+            SessionProcess("codex", 200, 210, "s2"),
+        ),
+        current_pid=110,
+        session_id="s1",
+        env={"CLAUDE_CODE_SESSION_ID": "s1", "CLAUDE_PID": "100"},
+        system="linux",
+        current_user="me",
+        current_uid=1000,
+    )
+    assert all(found.read(pid).state == PROTECTED
+               for pid in (200, 205, 206, 207, 210, 220))
+    assert found.read(208).state == UNKNOWN
+
+
+@pytest.mark.parametrize("harness", ["claude", "pi", "codex", "opencode"])
+def test_a_live_session_supplies_each_hosted_harness_root(harness):
+    found = ProcessChecker(
+        view=base_table(),
+        sessions=(SessionProcess(harness, 100, 110, "s1"),),
+        current_pid=110,
+        session_id="s1",
+        env={},
+        system="linux",
+        current_user="me",
+        current_uid=1000,
+    )
+    assert found.root is not None and found.root.pid == 100
+
+
+def test_unhosted_opencode_uses_its_pid_marker_and_unhosted_codex_uses_ancestry():
+    opencode = ProcessChecker(
+        view=base_table(), sessions=(), current_pid=110,
+        env={"OPENCODE_PID": "100"}, system="linux", current_user="me", current_uid=1000,
+    )
+    assert opencode.root is not None and opencode.root.pid == 100
+    codex_table = base_table()
+    codex_table.processes = tuple(
+        proc(item.pid, item.ppid, item.started, "codex" if item.pid == 100 else item.name,
+             user=item.user, uid=item.uid, pgid=item.pgid, sid=item.sid, cmdline=item.cmdline)
+        for item in codex_table.processes
+    )
+    codex = ProcessChecker(
+        view=codex_table, sessions=(), current_pid=110, env={}, system="linux",
+        current_user="me", current_uid=1000,
+    )
+    assert codex.root is not None and codex.root.pid == 100
+
+
+def test_a_literal_pid_is_refused_when_no_session_root_can_be_found():
+    table = Table((proc(1, 0, 1, "init", user="root"), proc(9, 1, 2, "ping")))
+    found = ProcessChecker(
+        view=table, sessions=(), current_pid=9, env={}, system="linux",
+        current_user="me", current_uid=1000,
+    )
+    decision = found.check(KillAction("kill", (KillTarget("pid", 9),)))
+    assert decision.refusal == NO_ROOT
+
+
+def test_groups_and_posix_patterns_resolve_against_one_frozen_table():
+    found = checker()
+    assert found.resolve(KillTarget("group", 120)) == (120, 130, 140)
+    assert found.resolve(KillTarget("group", 0)) == (100, 110)
+    assert found.resolve(KillTarget("pgrep", args=("-f", "worker --serve"))) == (130,)
+    assert found.resolve(KillTarget("pkill", args=("-P", "1", "orphan"))) == (140,)
+    assert found.resolve(KillTarget("pidof", args=("worker",))) == (130,)
+    assert found.resolve(KillTarget("killall", args=("-I", "WORKER"))) == (130,)
+    assert found.resolve(KillTarget("pgrep", args=("-n", ".*"))) == (150,)
+    assert 130 not in found.resolve(KillTarget("pgrep", args=("-v", "worker")))
+
+
+def test_a_pattern_selector_the_reader_cannot_reproduce_refuses_the_action():
+    action = KillAction("pkill", (KillTarget("pkill", args=("-F", "worker.pid")),))
+    assert checker().check(action).refused
+
+
+def test_windows_name_filter_and_query_forms_resolve():
+    found = checker()
+    assert found.resolve(KillTarget("taskkill-im", "work*.exe")) == ()
+    assert found.resolve(KillTarget("stop-process-name", "work*")) == (130,)
+    assert found.resolve(KillTarget("get-process", args=("worker",))) == (130,)
+    assert found.resolve(KillTarget(
+        "get-process", args=("worker", "-ErrorAction", "Stop"),
+    )) == (130,)
+    assert found.resolve(KillTarget("get-process")) == tuple(proc.pid for proc in found.processes)
+    assert found.resolve(KillTarget("wmic", args=("process", "where", "name='worker'",
+                                                   "delete"))) == (130,)
+    assert found.resolve(KillTarget("win32-process", args=("Win32_Process",))) == tuple(
+        proc.pid for proc in found.processes
+    )
+    unsupported = KillAction(
+        "taskkill", (KillTarget("taskkill-fi", "STATUS eq RUNNING",
+                                ("/FI", "STATUS eq RUNNING")),),
+    )
+    assert found.check(unsupported).refused
+
+
+def test_macos_and_windows_login_processes_use_their_injected_platform_facts():
+    extra = [
+        proc(300, 1, 30, "Dock"),
+        proc(301, 1, 31, "Finder"),
+        proc(302, 1, 32, "SystemUIServer"),
+        proc(303, 1, 33, "explorer.exe"),
+        proc(304, 1, 34, "sihost.exe"),
+    ]
+    table = base_table(extra=extra, pty=(73,))
+    mac = ProcessChecker(
+        view=table, sessions=(SessionProcess("claude", 100, 110, "s1"),),
+        current_pid=110, session_id="s1", env={}, system="darwin",
+        current_user="me", current_uid=1000,
+    )
+    windows = ProcessChecker(
+        view=table, sessions=(SessionProcess("claude", 100, 110, "s1"),),
+        current_pid=110, session_id="s1", env={}, system="win32",
+        current_user="me", current_uid=None,
+    )
+    assert all(mac.read(pid).state == PROTECTED for pid in (300, 301, 302))
+    assert all(windows.read(pid).state == PROTECTED for pid in (303, 304))
+
+
+def test_one_refused_process_refuses_the_whole_action_and_missing_pids_pass():
+    found = checker()
+    action = KillAction("kill", (KillTarget("pid", 999), KillTarget("pid", 150)))
+    decision = found.check(action)
+    assert [item.state for item in decision.processes] == ["missing", FOREIGN]
+    assert decision.refused
