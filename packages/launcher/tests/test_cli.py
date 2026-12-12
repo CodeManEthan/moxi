@@ -706,7 +706,7 @@ def none_shipped(monkeypatch):
     """No installed module ships a child preset, whatever is installed here."""
     from moxi_launcher import children
 
-    monkeypatch.setattr(children, "shipped", lambda entries=None: ({}, {}))
+    monkeypatch.setattr(children, "shipped", lambda entries=None: ({}, {}, {}))
 
 
 def test_presets_list_with_no_file(capsys, none_shipped):

@@ -1,5 +1,5 @@
 """Child presets on Home in a browser, through a real shell that starts the launcher's real
-page server, with memory installed so its shipped child `subconscious` is listed.
+page server, with a test module's shipped child listed.
 
 A seat's sheet ends in a Children group: Attach child attaches a child, a child that
 reports to its parent through comms gets a callout with the seat's own Identity row, and
@@ -31,16 +31,29 @@ from playwright.sync_api import expect
 import launcher_page_kit as kit
 from moxi_launcher import presets
 
-pytest.importorskip("moxi_memory", reason="memory ships the child these tests attach")
-
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
               pytest.mark.skipif(sys.platform == "win32",
                                  reason="the fake harness is a script run by its #! line")]
 
 PREVIEW = "/m/launcher/api/preview"
 PRESET = "/m/launcher/api/preset"
-CHILD = "subconscious"
+CHILD = "fixture"
 LEAVE_OUT = f"--leave-out child.{CHILD}"
+
+CHILD_PRESET = f'''\
+[child.{CHILD}]
+start = "fork"
+route = "session"
+target = ["slot", "headless"]
+trigger = "prompt-submit"
+hold = "until-report"
+delivery = "with-prompt"
+lifetime = "until-report"
+brief = "Look into the prompt."
+
+[child.{CHILD}.report]
+to = "parent"
+'''
 
 PRESETS = """\
 [seat.planner]
@@ -77,8 +90,27 @@ def module_fake(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
-def ui_shell_options(module_fake, on_path):
-    return module_fake.options()
+def child_preset_site(tmp_path_factory):
+    """A distribution on the test shell's site that ships one child preset."""
+    site = tmp_path_factory.mktemp("child-preset-site")
+    package = site / "launcher_test_presets"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "presets.toml").write_text(CHILD_PRESET)
+    info = site / "launcher_test_presets-0.1.0.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: launcher-test-presets\nVersion: 0.1.0\n")
+    (info / "entry_points.txt").write_text(
+        "[moxi.launcher.presets]\nfixture = launcher_test_presets:presets.toml\n")
+    return site
+
+
+@pytest.fixture(scope="module")
+def ui_shell_options(module_fake, on_path, child_preset_site):
+    options = module_fake.options()
+    options["site"].append(str(child_preset_site))
+    return options
 
 
 @pytest.fixture(scope="module")
@@ -211,7 +243,7 @@ def test_a_seat_saves_its_child_with_its_identity_previews_it_and_launches_it_in
     shown = piece.locator('[data-part="preview"]')
     expect(shown.locator(".refused")).to_have_count(0)
     child = shown.locator(f'[data-part="children"] [data-child="{CHILD}"]')
-    expect(child).to_contain_text("memory")
+    expect(child).to_contain_text("fixture")
     expect(child.locator('[data-line="runs"]')).to_contain_text("report to parent")
     expect(child.get_by_role("button", name=f"Leave out {CHILD}")).to_be_visible()
     before = getattr(newest(ui_shell), "request_id", None)
@@ -225,7 +257,7 @@ def test_a_seat_saves_its_child_with_its_identity_previews_it_and_launches_it_in
     assert (row.identity, row.preset_name) == ("planner-bot", "planner"), row
     [entry] = recorded["children"]
     assert (entry["preset"], entry["origin"], entry["route"], entry["report"]["to"]) == (
-        CHILD, "memory", "session", "parent"), entry
+        CHILD, "fixture", "session", "parent"), entry
     wait_for(lambda: placed(fake, 2), PROC_WAIT_S, what="the fake's start to end")
 
 
@@ -289,7 +321,7 @@ def test_the_child_palette_copies_a_shipped_child_under_a_new_name_and_removes_i
     piece.get_by_role("button", name="Child presets").click()
     menu = piece.locator('[data-menu="children"]')
     row = menu.locator(f'[data-child="{CHILD}"]')
-    expect(row).to_contain_text("memory")
+    expect(row).to_contain_text("fixture")
     expect(row.get_by_role("button", name=f"Edit {CHILD}")).to_be_visible()
     row.get_by_role("button", name=f"Copy {CHILD}").click()
     sheet = piece.locator('[data-sheet="child"]')

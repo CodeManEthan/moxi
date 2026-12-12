@@ -7,7 +7,6 @@ from types import MappingProxyType
 
 import pytest
 from moxi import exit as codes
-from moxi import modules
 
 from moxi_launcher import catalog, children, cli, pagehandlers, presets
 from moxi_launcher.presets import Request
@@ -394,40 +393,40 @@ def test_root_copy_derived_snapshot_and_shadow_seeds_stay_one_level():
     assert children.customization(cat, "root")["edit"] == VALID
 
 
-def test_a_sparse_user_child_can_start_from_memorys_shipped_child_and_reveal_it(
-        monkeypatch):
-    memory = next(entry for entry in modules.extensions(children.GROUP)
-                  if entry.module == "memory")
-    monkeypatch.setattr(children, "_module_entries",
-                        lambda entries: list(entries) if entries is not None else [memory])
-    shipped = children.Catalogue.of({}).saved("subconscious")
-    assert shipped.origin == "memory" and shipped.values["brief_from"] == "memory.recall"
+def test_a_sparse_user_child_can_start_from_a_shipped_child_and_reveal_it(monkeypatch):
+    module_child = children.Saved(
+        "fixture", MappingProxyType({"target": ["slot"], "lifetime": "until-report",
+                                      "brief": "Look into it."}), "fixture")
+    monkeypatch.setattr(children, "shipped",
+                        lambda entries=None: ({"fixture": module_child}, {}, {}))
+    shipped = children.Catalogue.of({}).saved("fixture")
+    assert shipped.origin == "fixture" and shipped.values["brief"] == "Look into it."
     saved = presets.save_child(presets.ChildTable.definition("mine"),
-                               {"from": "subconscious", "name": "mine"},
+                               {"from": "fixture", "name": "mine"},
                                available=every)
-    assert dict(saved.values) == {"from": "subconscious", "name": "mine"}
+    assert dict(saved.values) == {"from": "fixture", "name": "mine"}
     resolved = children.Catalogue.of(presets.read().children).resolved("mine")
-    assert resolved.origin == "user" and resolved.values["brief_from"] == "memory.recall"
+    assert resolved.origin == "user" and resolved.values["brief"] == "Look into it."
 
-    seed = children.customization(children.Catalogue.of({}), "subconscious")["edit"]
-    presets.save_child(presets.ChildTable.definition("subconscious"), seed,
+    seed = children.customization(children.Catalogue.of({}), "fixture")["edit"]
+    presets.save_child(presets.ChildTable.definition("fixture"), seed,
                        available=every)
-    assert children.Catalogue.of(presets.read().children).saved("subconscious").origin == "user"
+    assert children.Catalogue.of(presets.read().children).saved("fixture").origin == "user"
     presets.save("seat", "planner", {"harness": "claude", "identity": "planner"},
-                 child_values={"subconscious": {}}, available=every)
-    presets.remove_child(presets.ChildTable.definition("subconscious"), available=every)
+                 child_values={"fixture": {}}, available=every)
+    presets.remove_child(presets.ChildTable.definition("fixture"), available=every)
     found = presets.read()
     cat = children.Catalogue.of(found.children)
-    assert cat.saved("subconscious").origin == "memory"
+    assert cat.saved("fixture").origin == "fixture"
     assert presets.resolve(Request(seat="planner", cwd="/work"), presets=found,
-                           available=every).children[0].preset == "subconscious"
+                           available=every).children[0].preset == "fixture"
 
 
 def test_wrong_types_multi_level_bases_and_report_errors_leave_the_file_unchanged(monkeypatch):
     root = children.Saved("root", MappingProxyType(dict(VALID)), "memory")
     derived = children.Saved("derived", MappingProxyType({"from": "root"}), "memory")
     monkeypatch.setattr(children, "shipped",
-                        lambda entries=None: ({"root": root, "derived": derived}, {}))
+                        lambda entries=None: ({"root": root, "derived": derived}, {}, {}))
     write("# stays\n")
     original = text()
     refused = [

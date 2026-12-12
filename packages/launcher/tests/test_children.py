@@ -79,10 +79,42 @@ def test_a_module_ships_a_child_preset_and_it_is_named_by_its_module(shipping):
     assert dict(cat.saved("recall").values) == {"start": "fork"}
 
 
+def test_a_module_retired_marker_is_hidden_and_refused_with_its_text(shipping):
+    migration = "Copy the old keys into a child preset of your own."
+    shipping.group(shipping.ship("memory", f'[child.recall]\nretired = "{migration}"\n'))
+    cat = children.Catalogue.of({})
+    assert cat.names() == []
+    with pytest.raises(children.ChildRefused) as caught:
+        cat.saved("recall")
+    assert caught.value.code == "retired-child"
+    assert caught.value.child == "recall"
+    assert caught.value.problem == "child preset 'recall' was retired by memory"
+    assert caught.value.hint == migration
+
+
+def test_the_users_table_of_a_retired_name_replaces_the_marker(shipping):
+    shipping.group(shipping.ship("memory", '[child.recall]\nretired = "Make your own."\n'))
+    cat = children.Catalogue.of({"recall": {"brief": "Look."}})
+    assert cat.names() == ["recall"]
+    saved = cat.saved("recall")
+    assert saved.origin == children.USER and dict(saved.values) == {"brief": "Look."}
+
+
 def test_a_name_two_modules_ship_is_refused_for_both(shipping):
     shipping.group(shipping.ship("memory", "[child.recall]\n"),
                    shipping.ship("notes", "[child.recall]\n"))
     cat = children.Catalogue.of({})
+    with pytest.raises(children.ChildRefused) as caught:
+        cat.saved("recall")
+    assert caught.value.code == "child-conflict"
+    assert "memory and notes" in caught.value.problem
+
+
+def test_an_active_and_retired_claim_of_one_name_is_a_conflict(shipping):
+    shipping.group(shipping.ship("memory", '[child.recall]\nretired = "Make your own."\n'),
+                   shipping.ship("notes", "[child.recall]\n"))
+    cat = children.Catalogue.of({})
+    assert cat.names() == ["recall"]
     with pytest.raises(children.ChildRefused) as caught:
         cat.saved("recall")
     assert caught.value.code == "child-conflict"
@@ -142,6 +174,25 @@ def test_from_a_name_nobody_ships_is_refused_unknown():
         children.Catalogue.of({"a": {"from": "nobody"}}, entries=()).resolved("a")
     assert caught.value.code == "unknown-child"
     assert caught.value.child == "a" and "nobody" in caught.value.problem
+
+
+def test_from_a_retired_marker_has_the_modules_text_and_copy_remedy(shipping):
+    migration = "Make a child preset of your own."
+    shipping.group(shipping.ship("memory", f'[child.old]\nretired = "{migration}"\n'))
+    write('[child.mine]\nfrom = "old"\n')
+    with pytest.raises(children.ChildRefused) as caught:
+        children.Catalogue.of(presets.read().children).resolved("mine")
+    assert caught.value.code == "retired-child" and caught.value.child == "mine"
+    assert caught.value.problem == "child preset 'old' was retired by memory"
+    assert caught.value.hint.startswith(migration)
+    assert "copy the keys child.mine took from child.old" in caught.value.hint
+    assert "then remove from" in caught.value.hint
+
+    problems = [problem for problem in presets.check(available=every)
+                if problem.code == "retired-child"]
+    assert len(problems) == 1
+    assert problems[0].where == "child.mine" and problems[0].child == "mine"
+    assert problems[0].hint == caught.value.hint
 
 
 # -- the key checks ------------------------------------------------------------------------
@@ -462,6 +513,16 @@ def test_an_unknown_typed_child_is_refused(slots_run):
     with pytest.raises(children.ChildRefused) as caught:
         launch(seat="plain", children=("nobody",))
     assert caught.value.code == "unknown-child"
+
+
+def test_a_seat_that_turns_on_a_retired_child_refuses_the_whole_launch(shipping):
+    migration = "Make a child preset of your own."
+    shipping.group(shipping.ship("memory", f'[child.old]\nretired = "{migration}"\n'))
+    text = '[seat.planner]\nharness = "claude"\n\n[seat.planner.child.old]\n'
+    with pytest.raises(children.ChildRefused) as caught:
+        launch(text, seat="planner")
+    assert caught.value.code == "retired-child" and caught.value.child == "old"
+    assert caught.value.hint == migration
 
 
 def test_two_children_running_under_one_name_are_refused(slots_run):
