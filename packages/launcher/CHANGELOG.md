@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The preset sheet keeps the caret in Name when its names line arrives.
 - A queued Antigravity slot run held at agy's file-access card is told to its notify
   name and the chains behind it once per showing, and `queue list` marks it held. The
   waiter presses nothing and ends nothing.
