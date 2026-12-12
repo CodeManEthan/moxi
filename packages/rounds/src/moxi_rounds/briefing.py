@@ -457,7 +457,8 @@ def _brief_text(it: _Build, *, role: str, block: Sequence[str],
         paragraph += " " + LAST_SLICE
     lines += _section(f"Your role: {role}", [paragraph])
     if is_whole_fix:
-        said = [f"{number}. {line}" for number, line in enumerate(mine, start=1)]
+        said = [f"The open findings, from {earlier.file}:", "",
+                *(f"{number}. {line}" for number, line in enumerate(mine, start=1))]
         lines += _section("Findings", said)
         lines += _section("The stop", [FIX_STOP_LINE, "",
                                        f"{FOREGROUND_LINE} {COMMIT_LINE}"])

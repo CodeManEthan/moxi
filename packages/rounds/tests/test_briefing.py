@@ -199,7 +199,8 @@ def test_a_fix_without_slices_is_one_brief_of_every_open_finding_in_order(built,
     assert [path.name for path in done.briefs] == ["brief-b1-fix-1.md"]
     assert done.base is None
     text = done.briefs[0].read_text(encoding="utf-8")
-    assert ("## Findings\n\n1. L2 (minor): the text of L2\n"
+    assert (f"## Findings\n\nThe open findings, from {checked}:\n\n"
+            "1. L2 (minor): the text of L2\n"
             "2. L1 (major): the text of L1\n") in text
     assert "the text of L3" not in text and "the text of L4" not in text
     assert "Your slice" not in text and "## Slices" not in text
