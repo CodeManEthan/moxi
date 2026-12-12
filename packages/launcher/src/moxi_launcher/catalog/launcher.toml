@@ -360,7 +360,7 @@ sub = "Role"
 label = "Fleet lead"
 
 [subconscious]
-retired = "memory's subconscious is now its child preset; remove subconscious and turn on child.subconscious (--child subconscious, or a child.subconscious table in the preset)"
+retired = "memory's subconscious is no longer an option or a shipped preset; remove subconscious and make a child preset of your own in presets.toml"
 
 [subconscious_route]
-retired = "memory's subconscious is now its child preset, which runs as a session in a slot or headless; remove subconscious_route and set route on child.subconscious"
+retired = "memory's subconscious is no longer an option or a shipped preset; remove subconscious_route and set route on a child preset of your own in presets.toml"

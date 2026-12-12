@@ -630,6 +630,14 @@ both (`child-conflict`) until you save your own table of it; your table of a shi
 name replaces the shipped one whole. `from = "NAME"` starts a child preset from another,
 one level deep, its own keys winning key by key, its `report` table's too.
 
+A module can retire a child preset it shipped by leaving a `[child.NAME]` table that
+holds only `retired = "TEXT"`. The marker is absent from the CLI and presets page. A
+launch that turns the retired child on is refused as a whole (`retired-child`) with the
+module's migration text; it is not launched without that child. A user preset whose
+`from` names the marker is also refused, with an added remedy to copy the inherited keys
+into its own table and remove `from`, and `presets check` reports it. Your own
+`[child.NAME]` table still replaces the marker and works normally.
+
 `moxi launcher presets set child NAME KEY=VALUE ...` writes a user child. Child keys,
 catalog rows and dotted report keys use their declared types, so a list is one TOML list:
 

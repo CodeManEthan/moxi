@@ -20,6 +20,11 @@ user's table of a shipped name replaces the shipped one whole. A child preset ma
 from another with `from = "NAME"`, one level deep: its own keys win key by key, its
 `report` table's included.
 
+A shipped `[child.NAME]` table holding only `retired = "TEXT"` is a retired marker,
+not a preset. It is left out of the catalogue. Turning it on is refused
+`retired-child` with the shipping module's text; using it as `from` adds the copy fix.
+A user's table of the same name replaces the marker as it replaces a shipped preset.
+
 **Turning one on.** A child is on for a launch when its name appears in the launch's
 nested settings: `[defaults.child.NAME]` (every launch), the named preset's
 `child.NAME` (`[seat.S.child.NAME]`, `[project.P.child.NAME]`), or `--child NAME`; and
@@ -238,6 +243,15 @@ class Saved:
 
 
 @dataclass(frozen=True)
+class Retired:
+    """A child preset name a module retired: its name, migration text and module."""
+
+    name: str
+    text: str
+    origin: str
+
+
+@dataclass(frozen=True)
 class Child:
     """A child turned on for a launch: its preset's name, its settings resolved (every key
     of `KEYS` at its value, `report` a table of every `REPORT_KEYS` key, and each catalog
@@ -273,17 +287,21 @@ def _module_entries(entries: Iterable | None) -> list:
     return list(modules.extensions(GROUP))
 
 
-def shipped(entries: Iterable | None = None) -> tuple[dict[str, Saved], dict[str, list[str]]]:
-    """The child presets installed modules ship: `(by name, conflicts)`, conflicts naming
-    each name two or more modules ship, with the modules. Each entry (`moxi.modules`'
-    `Extension`) names its module (`.module`) and a TOML file in a package (`.target`,
-    `package:file.toml`); `entries` stand in for the group (tests). A file that does not
-    read is skipped and logged."""
+def shipped(entries: Iterable | None = None
+            ) -> tuple[dict[str, Saved], dict[str, Retired], dict[str, list[str]]]:
+    """The child presets installed modules ship: `(active, retired, conflicts)`.
+
+    A retired marker is a child table holding only a text `retired` key. Conflicts name
+    each name two or more modules claim, active or retired, with the modules. Each entry
+    (`moxi.modules`' `Extension`) names its module (`.module`) and a TOML file in a
+    package (`.target`, `package:file.toml`); `entries` stand in for the group (tests). A
+    file that does not read is skipped and logged.
+    """
     import logging
     from importlib import resources
 
     log = logging.getLogger("moxi.launcher")
-    found: dict[str, list[Saved]] = {}
+    found: dict[str, list[Saved | Retired]] = {}
     for ep in _module_entries(entries):
         package, _, file = str(ep.target).partition(":")
         try:
@@ -300,16 +318,23 @@ def shipped(entries: Iterable | None = None) -> tuple[dict[str, Saved], dict[str
             continue
         for name, values in tables.items():
             if isinstance(values, dict):
-                found.setdefault(name, []).append(
-                    Saved(name, MappingProxyType(dict(values)), str(ep.module)))
+                if set(values) == {"retired"} and isinstance(values["retired"], str):
+                    item: Saved | Retired = Retired(
+                        name, values["retired"], str(ep.module))
+                else:
+                    item = Saved(name, MappingProxyType(dict(values)), str(ep.module))
+                found.setdefault(name, []).append(item)
     by_name: dict[str, Saved] = {}
+    retired: dict[str, Retired] = {}
     conflicts: dict[str, list[str]] = {}
     for name, saved in found.items():
         if len(saved) > 1:
             conflicts[name] = sorted(s.origin for s in saved)
+        elif isinstance(saved[0], Retired):
+            retired[name] = saved[0]
         else:
             by_name[name] = saved[0]
-    return by_name, conflicts
+    return by_name, retired, conflicts
 
 
 @dataclass(frozen=True)
@@ -319,14 +344,15 @@ class Catalogue:
 
     user: Mapping[str, Mapping[str, object]] = field(default_factory=dict)
     modules: Mapping[str, Saved] = field(default_factory=dict)
+    retired: Mapping[str, Retired] = field(default_factory=dict)
     conflicts: Mapping[str, Sequence[str]] = field(default_factory=dict)
 
     @classmethod
     def of(cls, user: Mapping[str, Mapping[str, object]] | None,
            entries: Iterable | None = None) -> "Catalogue":
-        mods, conflicts = shipped(entries)
+        mods, retired, conflicts = shipped(entries)
         return cls(MappingProxyType(dict(user or {})), MappingProxyType(mods),
-                   MappingProxyType(conflicts))
+                   MappingProxyType(retired), MappingProxyType(conflicts))
 
     def names(self) -> list[str]:
         return sorted({*self.user, *self.modules, *self.conflicts})
@@ -343,6 +369,11 @@ class Catalogue:
                                "all but one")
         if name in self.modules:
             return self.modules[name]
+        if name in self.retired:
+            marker = self.retired[name]
+            raise ChildRefused(
+                "retired-child", name,
+                f"child preset {name!r} was retired by {marker.origin}", marker.text)
         raise ChildRefused("unknown-child", name, f"no child preset is named {name!r}",
                            "moxi launcher presets list shows them")
 
@@ -362,7 +393,11 @@ class Catalogue:
         try:
             base = self.saved(base_name)
         except ChildRefused as exc:
-            raise ChildRefused(exc.code, name, exc.problem, exc.hint) from exc
+            hint = exc.hint
+            if exc.code == "retired-child":
+                hint = (f"{hint}; copy the keys child.{name} took from "
+                        f"child.{base_name} into [child.{name}], then remove from")
+            raise ChildRefused(exc.code, name, exc.problem, hint) from exc
         if base.values.get("from") not in (None, ""):
             raise ChildRefused("child-key", name, f"child.{name} starts from "
                                f"{base_name}, which starts from another; a child starts "
