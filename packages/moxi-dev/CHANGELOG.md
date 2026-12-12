@@ -3,6 +3,8 @@
 ## Unreleased
 
 - The contract check counts `words` among the core modules another module may import.
+- The core's table of modules another module may import (`CORE_MODULES`) holds
+  `owned`.
 - The contract check counts `source` among the core modules another module may import,
   and the names check reads its surface.
 - `moxi-dev timed schedule` puts the scheduled timed run on the `moxi services` registry,
@@ -30,6 +32,10 @@
 - A tick whose tree is not settled exits 0, not 3, so services doesn't read it as a failed
   run; its tick file still records `not_settled`, and the service no longer sets
   `SuccessExitStatus=3`. `TICK_VERSION` is 6: run `schedule` again on each machine.
+- The test kit's stacks thread and parent watcher no longer call a test's patched
+  `time.sleep`, `time.time` or `moxi.proc.alive`: they use the kit's own, bound when the
+  kit is imported. A test that patched `time.sleep` could see its stand-in called in a
+  tight loop from the stacks thread.
 - The test of a scheduled thread-stack dump now waits for the main thread's frame before
   reading the dump. It could read as soon as the first thread header appeared, while the
   rest of the dump was still being written, and fail on a partial main-thread frame.

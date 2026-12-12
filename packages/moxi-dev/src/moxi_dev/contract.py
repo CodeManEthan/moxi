@@ -141,6 +141,7 @@ CORE_MODULES = frozenset({
     "memgate",
     "modules",
     "names",
+    "owned",
     "paths",
     "place",
     "proc",
