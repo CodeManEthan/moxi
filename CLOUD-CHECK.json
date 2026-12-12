@@ -1,0 +1,23 @@
+{
+  "tip": "dfef442df9bb4753307fd75b225eba5fd91962b4",
+  "base": "c20b5ff2978e473cb96a7d3ea588b512e4c61282",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base c20b5ff2978e473cb96a7d3ea588b512e4c61282",
+  "exit": 1,
+  "packages": {
+    "moxi-dev": "passed",
+    "connector": "passed",
+    "rounds": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "tests/test_check_slots.py::test_a_live_first_process_named_by_pid_and_start_time_is_the_run",
+    "tests/test_lane_send.py::test_an_unreachable_lane_says_what_failed[255-ssh: connect to host far-test port 22: Connection refused-ssh could not reach far-test]"
+  ],
+  "environment_failures": [],
+  "duration_s": 1136,
+  "failure_text": {
+    "tests/test_check_slots.py::test_a_live_first_process_named_by_pid_and_start_time_is_the_run": "    def test_a_live_first_process_named_by_pid_and_start_time_is_the_run(started):\n        tag = a_tag()\n>       assert check_line.run_alive(record(started([PY, \"-c\", SLEEP], tag=tag), tag=tag))\nE       AssertionError: assert False\nE        +  where False = <function run_alive at 0x7f10591218a0>({'run_tag': '872d643e146348e9becd11f3f2707f0f', 'run_pid': 5325, 'run_started': 1797104407.73})\nE        +    where <function run_alive at 0x7f10591218a0> = check_line.run_alive\nE        +    and   {'run_tag': '872d643e146348e9becd11f3f2707f0f', 'run_pid': 5325, 'run_started': 1797104407.73} = record(<Popen: returncode: None args: ['/home/user/moxi/.moxi-dev/env-3.12/bin/pyth...>, tag='872d643e146348e9becd11f3f2707f0f')\nE        +      where <Popen: returncode: None args: ['/home/user/moxi/.moxi-dev/env-3.12/bin/pyth...> = <function started.<locals>.start at 0x7f10491693a0>(['/home/user/moxi/.moxi-dev/env-3.12/bin/python', '-c', 'import time; time.sleep(120)'], tag='872d643e146348e9becd11f3f2707f0f')\n\ntests/test_check_slots.py:896: AssertionError",
+    "tests/test_lane_send.py::test_an_unreachable_lane_says_what_failed[255-ssh: connect to host far-test port 22: Connection refused-ssh could not reach far-test]": ">       assert words in caught.value.reason and err in caught.value.reason\nE       AssertionError: assert ('ssh could not reach far-test' in 'lane far: ssh could not reach far-test: the session ended before the far lock answered' and 'ssh: connect to host far-test port 22: Connection refused' in 'lane far: ssh could not reach far-test: the session ended before the far lock answered')\nE        +  where 'lane far: ssh could not reach far-test: the session ended before the far lock answered' = Unreachable('lane far: ssh could not reach far-test: the session ended before the far lock answered; check that ssh far-test works here with no prompt, or moxi machines set far --host <host>').reason\nE        +    where Unreachable('lane far: ssh could not reach far-test: the session ended before the far lock answered; check that ssh far-test works here with no prompt, or moxi machines set far --host <host>') = <ExceptionInfo Unreachable('lane far: ssh could not reach far-test: the session ended before the far lock answered; check that ssh far-test works here with no prompt, or moxi machines set far --host <host>') tblen=5>.value\nE        +  and   'lane far: ssh could not reach far-test: the session ended before the far lock answered' = Unreachable('lane far: ssh could not reach far-test: the session ended before the far lock answered; check that ssh far-test works here with no prompt, or moxi machines set far --host <host>').reason\nE        +    where Unreachable('lane far: ssh could not reach far-test: the session ended before the far lock answered; check that ssh far-test works here with no prompt, or moxi machines set far --host <host>') = <ExceptionInfo Unreachable('lane far: ssh could not reach far-test: the session ended before the far lock answered; check that ssh far-test works here with no prompt, or moxi machines set far --host <host>') tblen=5>.value\n\ntests/test_lane_send.py:408: AssertionError"
+  },
+  "notes": "git 2.43.0 (git-core PPA blocked by proxy); no failures traced to old git. Playwright chromium-1248 download blocked, preinstalled chromium-1243 symlinked; browser tests ran. Both rounds failures passed alone (flaky). A first attempt was cut off at ~10 min by a harness limit and rerun in full."
+}
