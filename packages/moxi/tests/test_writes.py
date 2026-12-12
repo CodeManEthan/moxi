@@ -263,12 +263,15 @@ def test_off_windows_a_long_form_path_is_a_name_like_any_other(monkeypatch):
 DELETED = "\\\\?\\C:\\$Extend\\$Deleted\\0001000000175341635A09D3"
 
 
-def deleted_while_resolved(monkeypatch, answers: dict[str, str]) -> None:
+def deleted_while_resolved(monkeypatch, answers: dict[str, str],
+                           links: tuple[str, ...] = ()) -> None:
     """Judge as Windows does, with realpath giving `answers` for those paths and any other
-    `C:\\` path as it is."""
+    `C:\\` path as it is, and `links` the only names that are links, so no row reads this
+    machine's disk."""
     import ntpath
 
     monkeypatch.setattr(writes, "WINDOWS", True)
+    monkeypatch.setattr(writes, "_is_plain_name", lambda path: path not in links)
     real_path = os.path.realpath
 
     def realpath(path, *args, **kwargs):
@@ -321,12 +324,38 @@ def test_a_link_whose_target_is_being_deleted_keeps_the_deleted_name(monkeypatch
     # `link` is a junction to a folder outside the tmp that is being deleted: judged by
     # its own name it would pass, and a write through it lands outside.
     deleted_while_resolved(monkeypatch, {"C:\\t\\base\\link": DELETED,
-                                         "C:\\t\\base\\link\\f": DELETED + "\\f"})
-    monkeypatch.setattr(writes, "_is_plain_name", lambda path: path != "C:\\t\\base\\link")
+                                         "C:\\t\\base\\link\\f": DELETED + "\\f"},
+                           links=("C:\\t\\base\\link",))
     assert writes.from_event("open", ("C:\\t\\base\\link\\f", "w", 0)).paths \
         == ("C:\\$Extend\\$Deleted\\0001000000175341635A09D3\\f",)
     assert writes.from_event("os.remove", ("C:\\t\\base\\link\\f", None)).paths \
         == ("C:\\$Extend\\$Deleted\\0001000000175341635A09D3\\f",)
+
+
+def test_a_link_in_the_names_after_the_deleted_part_keeps_the_deleted_name(monkeypatch):
+    # `L` is a dangling link whose target text is `C:\\$Extend\\$Deleted\\zz\\L`: realpath
+    # gives that text, so the one name after the id places `base` as the deleted part,
+    # and `base` is no link. `L` is, and a write through it lands where its target is.
+    deleted_while_resolved(monkeypatch, {"C:\\t\\base\\L": DELETED + "\\L",
+                                         "C:\\t\\base\\L\\f": DELETED + "\\L\\f"},
+                           links=("C:\\t\\base\\L",))
+    assert writes.from_event("open", ("C:\\t\\base\\L", "w", 0)).paths \
+        == (DELETED[4:] + "\\L",)
+    assert writes.from_event("open", ("C:\\t\\base\\L\\f", "w", 0)).paths \
+        == (DELETED[4:] + "\\L\\f",)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="NTFS's deleted-items folder is Windows'")
+def test_on_windows_a_symlink_spelling_a_deleted_name_keeps_it(tmp_path):
+    from moxi_dev.testing import need_symlinks
+
+    need_symlinks()
+    drive = os.path.splitdrive(str(tmp_path))[0]
+    link = tmp_path / "L"
+    os.symlink(drive + "\\$Extend\\$Deleted\\zz\\L", link)
+    for path in (link, link / "f"):
+        (judged,) = writes.from_event("open", (str(path), "w", 0)).paths
+        assert judged.lower().startswith(drive.lower() + "\\$extend\\$deleted\\"), judged
 
 
 def test_a_plain_name_is_one_gone_or_no_link(tmp_path):

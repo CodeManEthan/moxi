@@ -42,8 +42,9 @@ name the call passed: the names after the deleted item's id are the passed path'
 names, so their count gives the deleted part's place; that part's parent is resolved by
 the same rule (a parent also being deleted walks up again), and the deleted part's name
 and the names after it are joined on it, the deleted part itself not followed. The rule
-holds only for a part that is not itself a link: where the part is a symlink, a junction
-or any other reparse point, or can't be read, or the names after the id are not the
+holds only where no passed part from the deleted part on is a link: where one is a
+symlink, a junction or any other reparse point (a dangling link's target text can spell
+the names after the id), or can't be read, or the names after the id are not the
 passed path's, the deleted name stands, and a guard judges it as it is. What remains is
 the race every write guard has: the place a name resolves to can change between the
 judging and the write.
@@ -202,8 +203,10 @@ def _undeleted(text: str, found: str) -> str:
     if not passed_drive or kept < 1 or [ntpath.normcase(name) for name in after] \
             != [ntpath.normcase(name) for name in passed[kept:]]:
         return found
-    deleted = passed_drive + "\\" + "\\".join(passed[:kept])
-    if not _is_plain_name(deleted):
+    # Every passed part from the deleted part on must be no link: a dangling link's
+    # target text, joined on by realpath, can spell the names after the id itself.
+    if not all(_is_plain_name(passed_drive + "\\" + "\\".join(passed[:end]))
+               for end in range(kept, len(passed) + 1)):
         return found
     parent = _real(passed_drive + "\\" + "\\".join(passed[:kept - 1]))
     return ntpath.join(parent, *passed[kept - 1:])
