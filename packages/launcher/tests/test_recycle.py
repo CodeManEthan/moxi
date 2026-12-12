@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 from moxi import modules, paths, proc
 
-from moxi_launcher import cachetimers, catalog, job, recycle, store
+from moxi_launcher import cachetimers, catalog, job, recycle, store, stuck
 
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
 NEW = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
@@ -568,6 +568,30 @@ def test_turns_failures_end_failed_with_their_word(conn, result, word):
 def test_an_answer_that_did_not_come_is_unconfirmed(conn, reason):
     got = ask(conn, session=FakeSession([Result("failed", reason)]))
     assert (got.runs[0].outcome, got.runs[0].word) == ("unconfirmed", reason)
+
+
+def test_an_unconfirmed_clear_checks_stuck_only_after_its_run_ended(conn, monkeypatch):
+    seen = []
+
+    def after(opened, row, session_id, run_id, **options):
+        seen.append(store.get_run(opened, run_id))
+        return stuck.Reading("read")
+
+    monkeypatch.setattr(recycle.stuck, "after", after)
+    got = ask(conn, session=FakeSession([Result("failed", "timeout")]))
+    assert got.verdict.outcome == "unconfirmed"
+    assert len(seen) == 1 and not seen[0].open
+
+
+def test_a_stuck_expiry_ask_sends_no_more_clear_even_at_off(conn, monkeypatch):
+    monkeypatch.setattr(
+        recycle.stuck, "read",
+        lambda *args, **kwargs: stuck.Reading(
+            "read", inputs=(stuck.Input("clear", "a", "2026-12-12T12:00:00Z", "timeout"),
+                            stuck.Input("clear", "b", "2026-12-12T12:05:00Z", "timeout"))))
+    got = ask(conn, session=FakeSession())
+    assert (got.verdict.outcome, got.verdict.word) == (None, "stuck")
+    assert got.session.commands == [] and got.runs == []
 
 
 def test_a_run_ended_under_the_ask_does_not_act(conn):

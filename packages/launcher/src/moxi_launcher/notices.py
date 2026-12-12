@@ -318,11 +318,13 @@ def awake_recipients(conn: sqlite3.Connection, run: store.Run,
     if row is None or not row.identity or any(
             event.kind == "respawn" for event in store.run_events(conn, run.run_id)):
         return found, False
-    live_parent = (row.pid is not None and row.pid_started is not None
-                   and store.is_launch_parent(row, proc.ProcId(row.pid, row.pid_started)))
-    known = run.session_id == row.session_id or any(
+    pid = getattr(row, "pid", None)
+    pid_started = getattr(row, "pid_started", None)
+    live_parent = (pid is not None and pid_started is not None
+                   and store.is_launch_parent(row, proc.ProcId(pid, pid_started)))
+    known = run.session_id == getattr(row, "session_id", None) or any(
         session_id == run.session_id for session_id, _source in
-        store.session_ids(conn, row.request_id))
+        store.session_ids(conn, getattr(row, "request_id", run.request_id)))
     if not (live_parent and known):
         return found, False
     kept = without_identity(comms, found, row.identity, row.scope)

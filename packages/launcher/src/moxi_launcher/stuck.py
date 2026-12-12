@@ -104,7 +104,7 @@ def after(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, run_i
     so a failed tell never writes a second stuck mark on a retry.
     """
     found = read(conn, row, session_id, cache=cache, now=now)
-    if not found.stuck or _marked(conn, row, session_id, found.inputs[-1].at):
+    if not found.stuck or _marked(conn, row, session_id, found.newest_request_at):
         return found
     detail = {
         "count": found.count,
@@ -164,12 +164,13 @@ def _inputs(conn: sqlite3.Connection, row: store.LaunchRow,
 
 
 def _marked(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str,
-            newest_input_at: str) -> bool:
+            newest_request_at: float | None) -> bool:
     for request_id in store.chain(conn, row.request_id):
         for run in store.runs(conn, request_id=request_id):
             if run.session_id != session_id:
                 continue
-            if any(event.kind == KIND and event.at >= newest_input_at
+            if any(event.kind == KIND and (newest_request_at is None
+                                           or _epoch(event.at) > newest_request_at)
                    for event in store.run_events(conn, run.run_id)):
                 return True
     return False
@@ -247,7 +248,7 @@ def ring_line(row: store.LaunchRow) -> str:
 
 
 def _clock(at: str) -> str:
-    return datetime.fromisoformat(at).astimezone().strftime("%H:%M")
+    return times.clock(_epoch(at))
 
 
 def _epoch(at: str) -> float:

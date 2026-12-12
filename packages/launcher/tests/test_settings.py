@@ -124,16 +124,16 @@ def test_relaunch_cannot_pass_the_usage_store_locator(key):
 
 #: The keys the settings page shows before More, in schema order.
 COMMON = ["startup.trust_dialog", "startup.dev_channels_dialog", "startup.bypass_warning",
-          "runs.keep_days", "relaunch.fallback", "relaunch.stuck", "relaunch.pass_env",
-          "records.keep_days"]
+          "runs.keep_days", "relaunch.fallback", "relaunch.pass_env", "records.keep_days"]
 #: The sub-heads behind More, in the order they first appear, and the keys under each.
 GROUPS = {
     "Waits": ["ready.wait_s", "first.wait_s", "startup.wait_s",
               "page.launch_wait_s", "park.wait_s", "child.end_grace_s"],
     "Context": ["compaction.enabled"],
     "Relaunch": ["relaunch.wait_s", "relaunch.person_s", "relaunch.dialog_s",
-                 "relaunch.name_wait_s", "relaunch.follow_s", "relaunch.director_pass_env",
-                 "relaunch.notice_retry_s", "wake_guard.enabled"],
+                 "relaunch.name_wait_s", "relaunch.follow_s", "relaunch.stuck",
+                 "relaunch.director_pass_env", "relaunch.notice_retry_s",
+                 "wake_guard.enabled"],
     "Keep warm": ["keep_warm.subagent_cap", "keep_warm.director_cap",
                   "keep_warm.subagent_texts", "keep_warm.director_texts",
                   "keep_warm.directing_texts", "asks.quiet_lines"],

@@ -916,10 +916,13 @@ def _cold(record: Record, current: Settings, *, now: float,
         return record
     found_turns = first.turns_api(quiet=True) if turns is LOOK else turns
     joined = joiner.comms_api() if directing is LOOK else directing
+    notice_api = comms.api if comms is not None else None
     found = cold_leads(leads, cache=recycle.LOOK if cache is LOOK else cache,
                        turns=found_turns, comms=joined,
-                       env=dict(os.environ if env is None else env), now=now, cold_s=current.cold_notice_minutes * 60.0,
-                       running=running or api.running, say=say)
+                       env=dict(os.environ if env is None else env), now=now,
+                       cold_s=current.cold_notice_minutes * 60.0,
+                       running=running or api.running, say=say,
+                       notice_comms=notice_api)
     before = {(s.request_id, s.session_id, s.last_request): s for s in record.cold}
     spells: list[Spell] = []
     for lead in found:
@@ -928,8 +931,27 @@ def _cold(record: Record, current: Settings, *, now: float,
             lead=lead.lead, request_id=lead.request_id, session_id=lead.session_id,
             last_request=stamp, since=iso(lead.cold_at))
         if not spell.told:
-            done = tell(comms, spell.key, cold_text(lead), to=(lead.lead,), owner=False,
+            recipients = list(lead.recipients)
+            fallback = current.relaunch_fallback.strip()
+            if fallback and fallback not in recipients:
+                recipients.append(fallback)
+            body = cold_text(lead)
+            done = tell(comms, spell.key, body, to=recipients, owner=False,
                         heads_up=COLD_SUBJECT, dry_run=dry_run, say=say)
+            if (not recipients and comms is not None
+                    and comms.level >= OPERATOR_INTERFACE and not dry_run):
+                try:
+                    operator = comms.api.tell_operator(
+                        MODULE, SENDER, spell.key, body,
+                        f"Moxi launcher: {lead.lead} went cold with work out; "
+                        "details in your comms mail",
+                        ring=current.relaunch_stuck != "off")
+                except Exception as exc:  # noqa: BLE001 -- the next pass retries the key
+                    say(f"comms could not take the operator tell: {_words(exc)}")
+                    done = None
+                else:
+                    state = str(getattr(operator, "copy_state", None) or "sent")
+                    done = Told(spell.key, (), owner=False, text=body, state=state)
             if done is not None:
                 told.append(done)
                 spell = replace(spell, told=True)
