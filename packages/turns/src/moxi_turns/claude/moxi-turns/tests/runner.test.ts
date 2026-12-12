@@ -6,7 +6,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import { ROOT_ARGV, SOCK, commandRow, world } from './world'
 import type { World } from './world'
-import { noteReached, noteStands, skipsHold, unsent } from '../hooks/register'
+import { noteReached, noteStands, replyFromMessages, skipsHold, unsent } from '../hooks/register'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type E = any
@@ -443,7 +443,7 @@ describe('the report queue', () => {
     expect(w.got).toEqual([])
     await w.hello()
     expect(w.kinds()).toEqual(['session', 'turn.start', 'turn.complete'])
-    expect(w.reports()[0]).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.15' })
+    expect(w.reports()[0]).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.16' })
     expect(w.reports().map(r => r.seq)).toEqual([1, 2, 3])
     expect(w.reports()[2]).toEqual({ seq: 3, kind: 'turn.complete', turn_id: 't1', reason: 'answer', is_aborted: false, answer: 'done.' })
   })
@@ -897,7 +897,7 @@ describe('the session record: the transcript path kept across a reload', () => {
     await sessionStart($)
     expect(w.stateWrites).toContainEqual({ key: 'session', value: RECORD })
     // A fresh start has nothing kept yet, so its session report names no path.
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.15' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.16' })
   })
 
   test("a clear's ready keeps the new session's path in place of the old", async ($: E, on) => {
@@ -920,7 +920,7 @@ describe('the session record: the transcript path kept across a reload', () => {
     const w = world(on)
     w.keptSession = RECORD
     await attached($, w)
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.15', transcript_path: '/p/S-1.jsonl' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.16', transcript_path: '/p/S-1.jsonl' })
     expect(readies(w)).toEqual([])
   })
 
@@ -1514,5 +1514,83 @@ describe('unsent', () => {
     expect(unsent([null, { role: 'user', content: 'alpha' }], steers)).toEqual([])
     // No assistant message at all: every user message counts.
     expect(unsent([{ role: 'user', content: [{ type: 'text', text: 'alpha' }] }], steers)).toEqual(['a'])
+  })
+})
+
+describe('replyFromMessages and reply op', () => {
+  test('joins visible assistant text in the current turn and skips thinking, tool_use and earlier turns', () => {
+    const messages = [
+      { role: 'user', content: [{ type: 'text', text: 'earlier prompt' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'earlier reply' }] },
+      { role: 'user', content: [{ type: 'text', text: 'current prompt' }] },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'thinking', thinking: 'private reasoning' },
+          { type: 'text', text: 'checking ' },
+          { type: 'text', text: 'logs' },
+          { type: 'tool_use', id: 't1', name: 'Read', input: {} },
+        ],
+      },
+      {
+        role: 'user',
+        content: [
+          { type: 'tool_result', tool_use_id: 't1', content: 'ok' },
+          { type: 'text', text: '<system-reminder>after-tool context</system-reminder>' },
+        ],
+      },
+      {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'found the issue' }, { type: 'tool_use', id: 't2', name: 'Grep', input: {} }],
+      },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't2', content: 'match' }] },
+    ]
+    expect(replyFromMessages(messages, 'current prompt')).toBe('checking logs\n\nfound the issue')
+    expect(replyFromMessages(messages)).toBe('checking logs\n\nfound the issue')
+  })
+
+  test('keeps earlier assistant text across a mid-turn steer when promptText names the opening prompt', () => {
+    const messages = [
+      { role: 'user', content: [{ type: 'text', text: 'q1' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'old' }] },
+      { role: 'user', content: [{ type: 'text', text: 'opening prompt' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'first part' }, { type: 'tool_use', id: 't1', name: 'Read', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] },
+      { role: 'user', content: [{ type: 'text', text: 'a mid-turn note' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'second part' }] },
+    ]
+    expect(replyFromMessages(messages, 'opening prompt')).toBe('first part\n\nsecond part')
+  })
+
+  test('returns null when the current turn has no visible assistant text yet', () => {
+    const messages = [
+      { role: 'user', content: [{ type: 'text', text: 'q1' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'old reply' }] },
+      { role: 'user', content: [{ type: 'text', text: 'q2' }] },
+      { role: 'assistant', content: [{ type: 'thinking', thinking: 'hmm' }, { type: 'tool_use', id: 't1', name: 'Read', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] },
+    ]
+    expect(replyFromMessages(messages, 'q2')).toBeNull()
+    expect(replyFromMessages([], 'q2')).toBeNull()
+    expect(replyFromMessages(null, 'q2')).toBeNull()
+  })
+
+  test('op reply answers /reply with the current turn text, and null when messages cannot be read', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    await $.turn.start({ text: 'check this', turnId: 'T1' })
+    w.messages = [
+      { role: 'user', content: [{ type: 'text', text: 'check this' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'looking now' }, { type: 'tool_use', id: 't1', name: 'Read', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] },
+    ]
+    await w.line({ op: 'reply', ask: 1 })
+    w.messages = null
+    await w.line({ op: 'reply', ask: 2 })
+    const replies = w.got.filter(g => g.path === '/reply').map(g => g.body)
+    expect(replies).toEqual([
+      { ask: 1, text: 'looking now' },
+      { ask: 2, text: null },
+    ])
   })
 })

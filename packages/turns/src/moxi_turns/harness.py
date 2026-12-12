@@ -357,6 +357,12 @@ class Harness:
         oldest first, read live from the harness. The base gives none."""
         return ()
 
+    def reply_text(self) -> str | None:
+        """The main loop's visible assistant text in the current turn so far, read live
+        from the harness; None when there is none or the harness cannot read it mid-turn.
+        The base gives none."""
+        return None
+
     def steering(self, delivery_id: str) -> None:
         """A steer is being recorded, under the endpoint's lock: no harness call here."""
 

@@ -53,6 +53,7 @@ class FakeRunner:
         self.agents = 0
         self.draft = False
         self.agent_list: list | None = []
+        self.reply_text: str | None = None
         self.answer_live = True
         #: The body a `live` line is answered with, in place of `agents` and `draft`.
         self.live_answer: dict | None = None
@@ -96,6 +97,12 @@ class FakeRunner:
                         body = {"agents": self.agents, "draft": self.draft}
                     threading.Thread(target=self.post, args=(leg.PATH_LIVE, {
                         "ask": line["ask"], **body}), daemon=True).start()
+                continue
+            if line.get("op") == leg.LINE_REPLY:
+                if self.answer_live:
+                    threading.Thread(target=self.post, args=(leg.PATH_REPLY, {
+                        "ask": line["ask"], "text": self.reply_text}),
+                        daemon=True).start()
                 continue
             self.lines.put(line)
 

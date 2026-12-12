@@ -121,6 +121,12 @@ Then, in any order:
         Read `$.agent.list()` and `$.prompt.read()` and answer on `/live`.
     {"op": "agents", "ask": n}
         Read `$.agent.list()` and answer on `/agents`, each entry as the engine gives it.
+    {"op": "recent", "ask": n, "count": k}
+        Read the last `k` `(prompt, answer)` pairs from `$.session.messages({as: "api"})`
+        and answer on `/recent`.
+    {"op": "reply", "ask": n}
+        Read the main loop's visible assistant text in the current turn so far from
+        `$.session.messages({as: "api"})` and answer on `/reply`.
     {"op": "guards", "table": [<entry>, ...], "guards_ok": bool, "stand_in": [...]}
         The guard table again, read at a `ready` (start, resume, clear, compaction), with
         `guards_ok` and `stand_in` as on the first line; it replaces the one the runner
@@ -271,6 +277,13 @@ and never as 0. An unreadable box is sent as `draft: true`. Answer `{"ok": true}
 is `$.agent.list()` unmapped, each `{id, type, description, status, parentId?,
 teammateId?}`; the endpoint maps the states. `entries` is null when the list could not be
 read: the list is then not complete, which counts as busy. Answer `{"ok": true}`.
+
+`/recent` — `{ask, turns}`, the answer to a `recent` line: the last `count` `(prompt,
+answer)` pairs read from `$.session.messages({as: "api"})`. Answer `{"ok": true}`.
+
+`/reply` — `{ask, text}`, the answer to a `reply` line: the main loop's visible assistant
+text in the current turn so far, read from `$.session.messages({as: "api"})`, or null
+when there is none. Answer `{"ok": true}`.
 
 `/ask/stop` — `{turn_id, session_id, stop_hook_active, task_types, crons}` at a main-loop
 `classic.Stop`. Answer `{"ok": true, "reason": "<text>" | null}`: a reason holds the turn
@@ -449,12 +462,14 @@ LINE_SUBMIT, LINE_APPEND, LINE_COMMAND, LINE_LIVE = "submit", "append", "command
 LINE_AGENTS, LINE_GUARDS, LINE_FLOORS = "agents", "guards", "floors"
 LINE_FORK, LINE_FORK_CONTINUE, LINE_FORK_CANCEL = "fork", "fork.continue", "fork.cancel"
 LINE_RECENT = "recent"
+LINE_REPLY = "reply"
 
 #: The request paths on `mod.sock`.
 PATH_REPORT = "/report"
 PATH_LIVE = "/live"
 PATH_AGENTS = "/agents"
 PATH_RECENT = "/recent"
+PATH_REPLY = "/reply"
 PATH_STOP = "/ask/stop"
 PATH_CONTEXT = "/ask/context"
 PATH_GUARD = "/ask/guard"
@@ -467,9 +482,10 @@ PATH_RUN_LIMIT_REFUSED = "/run-limit/refused"
 #: Pi's two paths: the prompt's hold, asked and let go.
 PATH_HOLD = "/ask/hold"
 PATH_HOLD_RELEASE = "/report/hold-release"
-PATHS = (PATH_REPORT, PATH_LIVE, PATH_AGENTS, PATH_RECENT, PATH_STOP, PATH_CONTEXT,
-         PATH_GUARD, PATH_AFTER_TOOL, PATH_USAGE, PATH_GATE_ENTRY, PATH_GATE_COMMAND,
-         PATH_HOOK_TIMES, PATH_RUN_LIMIT_REFUSED, PATH_HOLD, PATH_HOLD_RELEASE)
+PATHS = (PATH_REPORT, PATH_LIVE, PATH_AGENTS, PATH_RECENT, PATH_REPLY, PATH_STOP,
+         PATH_CONTEXT, PATH_GUARD, PATH_AFTER_TOOL, PATH_USAGE, PATH_GATE_ENTRY,
+         PATH_GATE_COMMAND, PATH_HOOK_TIMES, PATH_RUN_LIMIT_REFUSED, PATH_HOLD,
+         PATH_HOLD_RELEASE)
 
 #: The report kinds.
 R_SESSION, R_TURN_START, R_TURN_COMPLETE = "session", "turn.start", "turn.complete"
@@ -655,8 +671,8 @@ def _handler_for(handle):
 
 
 __all__ = ["LEG", "STOP_AFTER_CLEAR", "NOT_STOPPED_AFTER_CLEAR", "LINE_HELLO", "LINE_FAILED", "LINE_SUBMIT", "LINE_APPEND", "LINE_COMMAND",
-           "LINE_LIVE", "LINE_AGENTS", "LINE_GUARDS", "LINE_FLOORS", "LINE_FORK", "LINE_FORK_CONTINUE", "LINE_FORK_CANCEL", "LINE_RECENT", "PATH_REPORT",
-           "PATH_LIVE", "PATH_AGENTS", "PATH_RECENT", "PATH_STOP", "PATH_CONTEXT", "PATH_GUARD",
+           "LINE_LIVE", "LINE_AGENTS", "LINE_GUARDS", "LINE_FLOORS", "LINE_FORK", "LINE_FORK_CONTINUE", "LINE_FORK_CANCEL", "LINE_RECENT", "LINE_REPLY", "PATH_REPORT",
+           "PATH_LIVE", "PATH_AGENTS", "PATH_RECENT", "PATH_REPLY", "PATH_STOP", "PATH_CONTEXT", "PATH_GUARD",
            "PATH_AFTER_TOOL", "PATH_USAGE",
            "PATH_GATE_ENTRY", "PATH_GATE_COMMAND", "PATH_HOOK_TIMES", "PATH_RUN_LIMIT_REFUSED",
            "PATH_HOLD", "PATH_HOLD_RELEASE",

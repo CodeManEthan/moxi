@@ -39,6 +39,9 @@
 //   append   {op, delivery, text}             a steer: $.session.append, a user row
 //   live     {op, ask}                        the live facts: answered on POST /live
 //   agents   {op, ask}                        $.agent.list(): answered on POST /agents
+//   recent   {op, ask, count}                 last turns: answered on POST /recent
+//   reply    {op, ask}                        current turn's visible assistant text:
+//                                             answered on POST /reply
 //   command  {op, request, name: clear|exit|compact, stop_shells}
 //            $.command.run, which the gate re-checks; with stop_shells, the shell stop
 //            (below) around it
@@ -436,7 +439,7 @@ import type { MoxiTurnsSession } from '../types'
 
 type Dollar = EngineInterface
 
-const MOD_VERSION = '0.3.15'
+const MOD_VERSION = '0.3.16'
 const GATE = 'moxi-turns-gate'
 const MARGIN_MS = 1000
 const REPORT_WAIT_MS = 1000
@@ -614,6 +617,8 @@ let ended = false
 let helloSeen: () => void = () => {}
 let helloP = new Promise<void>(resolve => { helloSeen = resolve })
 let turnOpen: string | null = null
+/** The opening prompt text of the current (or just-ended) main turn, for `replyFromMessages`. */
+let turnPromptText = ''
 /** The steers appended into the open main turn, in order, each until its turn.complete. */
 let steers: Steer[] = []
 /** The held steer whose pointing prompt the runner submitted last, with its note, until the
@@ -1058,6 +1063,63 @@ async function recentTurns($: Dollar, askId: unknown, count: number): Promise<vo
     log($, `the recent turns were not read: ${String(err)}`)
   }
   await ask($, '/recent', { ask: askId, turns }, REPORT_WAIT_MS)
+}
+
+/** Whether a user message carries a tool_result block: part of a running turn, never a
+ *  new turn's prompt, even when Claude Code attaches context text blocks beside it. */
+function isToolResultMessage(m: unknown): boolean {
+  const { role, content } = (m ?? {}) as { role?: unknown; content?: unknown }
+  if (role !== 'user' || !Array.isArray(content)) return false
+  return content.some(b => (b as { type?: unknown } | null)?.type === 'tool_result')
+}
+
+/** The main loop's visible assistant text in the current turn so far, from the messages
+ *  the next request is built from (`$.session.messages({as: 'api'})`). Non-empty
+ *  assistant messages after the turn's opening user prompt are joined with a blank line;
+ *  thinking and tool_use blocks are left out. Returns null when there is no visible text
+ *  yet. */
+export function replyFromMessages(messages: unknown, promptText?: string): string | null {
+  if (!Array.isArray(messages) || messages.length === 0) return null
+  let start = -1
+  if (typeof promptText === 'string' && promptText !== '') {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i]
+      if ((m as { role?: unknown } | null)?.role !== 'user' || isToolResultMessage(m)) continue
+      if (messageText(m).includes(promptText)) {
+        start = i
+        break
+      }
+    }
+  }
+  if (start < 0) {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i]
+      if ((m as { role?: unknown } | null)?.role !== 'user' || isToolResultMessage(m)) continue
+      if (messageText(m) !== '') {
+        start = i
+        break
+      }
+    }
+  }
+  if (start < 0) return null
+  const parts: string[] = []
+  for (let i = start + 1; i < messages.length; i += 1) {
+    const m = messages[i]
+    if ((m as { role?: unknown } | null)?.role !== 'assistant') continue
+    const text = messageText(m)
+    if (text !== '') parts.push(text)
+  }
+  return parts.length > 0 ? parts.join('\n\n') : null
+}
+
+async function replyText($: Dollar, askId: unknown): Promise<void> {
+  let text: string | null = null
+  try {
+    text = replyFromMessages(await $.session.messages({ as: 'api' }), turnPromptText)
+  } catch (err) {
+    log($, `the reply text was not read: ${String(err)}`)
+  }
+  await ask($, '/reply', { ask: askId, text }, REPORT_WAIT_MS)
 }
 
 async function agentList($: Dollar, askId: unknown): Promise<void> {
@@ -1643,6 +1705,8 @@ async function onLine($: Dollar, line: string): Promise<void> {
     void cancelFork($, held, m.agent_id as string)
   } else if (op === 'recent') {
     await recentTurns($, m.ask, num(m.count, 0))
+  } else if (op === 'reply') {
+    await replyText($, m.ask)
   } else if (op === 'command' && str(m.request) !== undefined && (m.name === 'clear' || m.name === 'exit' || m.name === 'compact')) {
     await command($, m.request as string, m.name, m.stop_shells === true && m.name !== 'exit')
   } else {
@@ -2528,6 +2592,7 @@ export const register: Register = on => {
     const hook = watch()
     try {
       if (e.agent_id !== undefined) return behind(hook, performance.now(), await next(e))
+      turnPromptText = ''
       const facts = { source: e.source, session_id: e.session_id, transcript_path: e.transcript_path }
       if (headless === undefined) {
         // Read before the hold, never inside the step that ends it.
@@ -2568,6 +2633,7 @@ export const register: Register = on => {
       if (e.agentId === undefined) openList(e.text)
       if (e.agentId !== undefined || ended) return behind(hook, performance.now(), await next(e))
       turnOpen = e.turnId
+      turnPromptText = typeof e.text === 'string' ? e.text : ''
       steers = []
       if (pointed !== null && pointed.turnId === null) pointed.turnId = e.turnId
       stopTimer(win)

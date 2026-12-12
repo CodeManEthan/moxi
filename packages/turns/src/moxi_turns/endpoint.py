@@ -411,6 +411,8 @@ class Endpoint:
         #: The last main-loop turn whose `TurnEnded` went out, which a held steer that
         #: needs no turn of its own ends with (`on_steer_carried`).
         self._last_closed: Turn | None = None
+        #: Whether the prompt that is opening the next main-loop turn is the person's own.
+        self._pending_own: bool = False
         self._attached = False
         #: The hold on `protocol.life_lock` this endpoint keeps from `prepare()` until its
         #: directory is gone (not on Windows).
@@ -741,6 +743,8 @@ class Endpoint:
                 return
             if self.ledger.new_session(session_id):
                 self._rewrite_hello()
+            if self.ledger.open is None:
+                self._pending_own = False
             if ready is not None:
                 self._emit(Ready(ready, self.ledger.session_id, time.time()))
                 self._command_ready(ready)
@@ -771,6 +775,8 @@ class Endpoint:
                 return None
             if self.ledger.new_session(session_id):
                 self._rewrite_hello()
+            if self.ledger.open is None:
+                self._pending_own = False
             if announce:
                 self._emit(Ready(source, self.ledger.session_id, time.time()))
                 self._command_ready(source)
@@ -834,17 +840,23 @@ class Endpoint:
         true when no main-loop turn is open now."""
         if self._gone is not None:
             return (None, None) if hold_later else None
+        is_own = self._own(origin)
         with self._lock:
             d = self._deliveries.get(delivery_id) if delivery_id is not None else None
             if opens is None:
                 opens = self.ledger.open is None
+            if self.ledger.open is not None:
+                if is_own:
+                    self.ledger.open.own = True
+            else:
+                self._pending_own = is_own
         by, senders = (None, None) if d is None else (d.spec.by, d.spec.senders)
         if d is not None and d.spec.kind == "steer":
             text = d.spec.text
         if d is not None:
             self._move_duty(d)
         recent = self._recent_turns()
-        event = self._event("prompt", text=text, origin=origin, own=self._own(origin),
+        event = self._event("prompt", text=text, origin=origin, own=is_own,
                             delivery_by=by, delivery_senders=senders, opens=opens,
                             recent_turns=recent, api=api)
         started = time.monotonic()
@@ -886,6 +898,35 @@ class Endpoint:
             log.warning("recent_turns: the harness gave none", exc_info=True)
             return ()
         return tuple(turns or ())
+
+    def _reply_text(self) -> str | None:
+        """The main loop's visible assistant text in the current turn so far, read live
+        from the harness; None when the harness gives none or its read fails."""
+        read = getattr(self.harness, "reply_text", None)
+        if read is None:
+            return None
+        try:
+            text = read()
+        except Exception:  # noqa: BLE001 - unreadable reply text gives none
+            log.warning("reply_text: the harness gave none", exc_info=True)
+            return None
+        return text if isinstance(text, str) and text else None
+
+    def _after_tool_reply_text_askers(self, rows: list[str] | None) -> frozenset[str]:
+        """The ids of the asked after-tool rows that want `reply_text` for this session."""
+        wanted = None if rows is None else {i for i in rows if isinstance(i, str)}
+        return frozenset(
+            rid for rid, ls in self._after_tool.rows.items()
+            if (wanted is None or rid in wanted)
+            and turns_listeners.wants_reply_text(ls, self.env)
+        )
+
+    def _turn_reply_text_askers(self) -> frozenset[int]:
+        """The `id()`s of the `turn` rows that want `reply_text` for this session."""
+        return frozenset(
+            id(ls) for ls in self.registry.naming("turn")
+            if turns_listeners.wants_reply_text(ls, self.env)
+        )
 
     def _hold(self, fired: list[Fired], started: float) -> list[str]:
         """Register each fired child's invocation, keep the prompt until each hold has
@@ -1149,16 +1190,28 @@ class Endpoint:
             return None
         if record_path is None:
             record_path = getattr(self.harness, "record_path", None)
+        main = not agent_id
+        if main:
+            with self._lock:
+                own: bool | None = (bool(self.ledger.open.own)
+                                    if self.ledger.open is not None else False)
+            askers = self._after_tool_reply_text_askers(rows)
+            reply_text = self._reply_text() if askers else None
+        else:
+            own = None
+            askers = frozenset()
+            reply_text = None
         named = tool in self.after_tool_io
         event = self._event(turns_listeners.AFTER_TOOL, agent_id=agent_id or None,
                             tool=tool, tool_use_id=tool_use_id, is_error=is_error,
-                            point=point, record_path=record_path,
+                            point=point, record_path=record_path, own=own,
+                            reply_text=reply_text,
                             tool_input=tool_input if named and not tool_io_dropped
                             and isinstance(tool_input, dict) else None,
                             tool_response=tool_response if named and not tool_io_dropped
                             else None,
                             tool_io_dropped=True if named and tool_io_dropped else None)
-        return self._after_tool.ask(event, rows)
+        return self._after_tool.ask(event, rows, reply_text_rows=askers)
 
     def load(self) -> None:
         """The adapter learned the session's id for the first time in this process: the
@@ -1185,9 +1238,11 @@ class Endpoint:
                               received_at=time.time() if received_at is None
                               else received_at))
 
-    def _ask(self, event: SessionEvent, *, wait: bool = False) -> str | None:
+    def _ask(self, event: SessionEvent, *, wait: bool = False,
+             reply_text_listeners: frozenset[int] | None = None) -> str | None:
         return turns_listeners.ask(self.registry, event, self.listen_wait_s, wait=wait,
-                                   after=self.floors.after_call)
+                                   after=self.floors.after_call,
+                                   reply_text_listeners=reply_text_listeners)
 
     def _floors_changed(self, values: dict[str, int]) -> None:
         tell = getattr(self.harness, "floors_changed", None)
@@ -1210,7 +1265,9 @@ class Endpoint:
             with self._lock:
                 if self._gone is not None:
                     return
-                previous, turn = self.ledger.started(turn_id, None, held=True)
+                own = self._pending_own
+                self._pending_own = False
+                previous, turn = self.ledger.started(turn_id, None, held=True, own=own)
                 if previous is not None:
                     log.warning("turn %s started while turn %s was open; that one ends as "
                                 "error", turn_id, previous.turn_id)
@@ -1228,7 +1285,10 @@ class Endpoint:
                 delivery_id, d = None, None
             if command is not None:
                 delivery_id, d = None, None
-            previous, turn = self.ledger.started(turn_id, delivery_id, command=command)
+            own = self._pending_own if delivery_id is None and command is None else False
+            self._pending_own = False
+            previous, turn = self.ledger.started(turn_id, delivery_id, command=command,
+                                                 own=own)
             if previous is not None:
                 log.warning("turn %s started while turn %s was open; that one ends as "
                             "error", turn_id, previous.turn_id)
@@ -1247,14 +1307,24 @@ class Endpoint:
             self._move_duty(d)
 
     def turn_ended(self, turn_id: str | None, outcome: str, *,
-                   answer: str | None = None, error: str | None = None) -> None:
+                   answer: str | None = None, error: str | None = None,
+                   reply_text: str | None = None) -> None:
         """The open main-loop turn ended with `outcome` (one of `results.OUTCOMES`).
-        `answer` is the turn's final text where the harness gives it, and `error` its
+        `answer` is the turn's final text where the harness gives it, `reply_text` its
+        full visible assistant text where the harness already holds it, and `error` its
         one-line error where it gives one; every delivery the turn took ends with it."""
         if outcome not in OUTCOMES:
             log.warning("turn %s ended with outcome %r, not one of %s; it counts as "
                         "error", turn_id, outcome, ", ".join(OUTCOMES))
             outcome = "error"
+        if self._gone is not None:
+            return
+        turn_askers = self._turn_reply_text_askers()
+        resolved_reply = reply_text if isinstance(reply_text, str) and reply_text else None
+        if turn_askers and resolved_reply is None:
+            resolved_reply = self._reply_text()
+            if resolved_reply is None and isinstance(answer, str) and answer:
+                resolved_reply = answer
         with self._lock:
             if self._gone is not None:
                 return
@@ -1264,6 +1334,8 @@ class Endpoint:
                 return
             turn.answer = answer
             turn.error = error
+            turn.reply_text = resolved_reply
+            turn.reply_text_askers = turn_askers
             if turn_id is not None and turn.turn_id is not None and turn_id != turn.turn_id:
                 log.warning("turn %s ended while the ledger held turn %s open; the open "
                             "one ends", turn_id, turn.turn_id)
@@ -2658,7 +2730,10 @@ class Endpoint:
         self._last_closed = turn
         self._emit(TurnEnded(turn.turn_id, turn.session_id, turn.turn_number, outcome,
                              self._turn_deliveries(turn), turn.command, turn.error))
-        self._ask(self._event("turn", turn_id=turn.turn_id, outcome=outcome))
+        reply = turn.reply_text if turn.reply_text_askers else None
+        self._ask(self._event("turn", turn_id=turn.turn_id, outcome=outcome,
+                              own=turn.own, reply_text=reply),
+                  reply_text_listeners=turn.reply_text_askers)
 
     def _turn_started(self, turn: Turn) -> TurnStarted:
         return TurnStarted(turn.turn_id, turn.session_id, turn.turn_number,

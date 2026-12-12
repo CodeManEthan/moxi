@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Main-loop `after-tool` and `turn` listener events carry `own` (true when the operator's
+  own prompt opened or joined the turn, false otherwise; None for a subagent's `after-tool`)
+  and, for a row whose `reply_text` option asks for it, `reply_text` (the main loop's
+  visible assistant text in the current turn so far, read live from the harness). Claude
+  Code's runner (0.3.16, on leg 6 with the new `reply` line and `/reply` path) and headless
+  host give both; Codex and Pi give `reply_text` on `turn`; OpenCode gives none.
 - The tool-list guard reads a Pi `write` or `edit` path through the core's reader,
   `moxi.paths.pi_path`, in place of its own copy: the same paths are admitted, and a path
   the reader can't place is refused as before, now also where Pi's home can't be found
