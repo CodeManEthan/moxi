@@ -185,7 +185,8 @@ def test_an_undeclared_provider_is_left_out_and_refused_for_a_key_or_a_named_gra
         d = await door(providers=mixed(fake))
         access = await grant_of(d, case)
         got = await d.mcp(access, rpc("tools/list", rid=2))
-        assert [t["name"] for t in got.json()["result"]["tools"]] == ["new_echo"]
+        assert [t["name"] for t in got.json()["result"]["tools"]] == [
+            "facilitate", "new_echo"]
         got = (await d.mcp(access, call("old_echo"))).json()["result"]
         assert got["isError"] is True
         text = got["content"][0]["text"]
@@ -209,7 +210,7 @@ def test_an_undeclared_provider_serves_a_sign_in_that_names_none(door, fake):
         access = await grant_of(d, "plain")
         got = await d.mcp(access, rpc("tools/list", rid=2))
         assert sorted(t["name"] for t in got.json()["result"]["tools"]) == [
-            "new_echo", "old_echo"]
+            "facilitate", "new_echo", "old_echo"]
         assert (await d.mcp(access, call("old_echo"))).json()["result"].get("isError") is not True
         assert [c[2].grant_identity for c in fake.calls] == [None]
         await d.close()
