@@ -395,10 +395,32 @@ class TestShell:
 
     def sign_in(self, page: Any) -> Any:
         """Sign the Playwright `page`'s browser context in, and leave the page on the
-        shell's document at `/m/ui/` with the modules view placed. Returns the page."""
-        page.goto(self.signin_url())
-        page.wait_for_url(self.url + "/m/ui/")
-        page.locator("#moxi-panel > moxi-ui-page").wait_for(state="attached")
+        shell's document at `/m/ui/` with the modules view placed. Returns the page.
+
+        It is a first load (`moxi_ui.testing._first_load`). Loaded again, a page already on
+        `/m/ui/` is signed in, so it reloads where it stands and the ticket's URL is never
+        opened twice; a page refused on the way there signs in once more with a new
+        ticket."""
+        from . import _first_load
+
+        document = self.url + "/m/ui/"
+
+        def panel() -> None:
+            page.locator("#moxi-panel > moxi-ui-page").wait_for(state="attached")
+
+        def signed_in() -> None:
+            page.goto(self.signin_url())
+            page.wait_for_url(document)
+            panel()
+
+        def again() -> None:
+            if page.url.split("#")[0] == document:
+                page.reload()
+                panel()
+            else:
+                signed_in()
+
+        _first_load(page, signed_in, again)
         return page
 
     def session(self, *, timeout: float = READ_S) -> Session:

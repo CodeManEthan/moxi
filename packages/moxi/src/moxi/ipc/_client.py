@@ -89,7 +89,7 @@ def _open_socket(address: str, deadline: float | None,
         if exc.errno not in _BUSY:
             raise
         return None
-    sock.settimeout(None)
+    sock.setblocking(False)  # noqa: FBT003 -- socket API argument is positional
     return sock
 
 
@@ -167,7 +167,7 @@ def _send_socket_by(sock: socket.socket, frame: bytes, deadline: float) -> int:
     sent = 0
     while sent < len(frame):
         try:
-            sent += sock.send(view[sent:], socket.MSG_DONTWAIT)
+            sent += sock.send(view[sent:])
             continue
         except BlockingIOError:
             pass
@@ -175,6 +175,23 @@ def _send_socket_by(sock: socket.socket, frame: bytes, deadline: float) -> int:
         if left <= 0 or not _writable(sock, left):
             break
     return sent
+
+
+def _send_socket(sock: socket.socket, frame: bytes) -> None:
+    """Write all of `frame` to non-blocking `sock`, waiting whenever it is full."""
+    view = memoryview(frame)
+    sent = 0
+    poller = select.poll()
+    poller.register(sock.fileno(), select.POLLOUT)
+    while sent < len(frame):
+        try:
+            written = sock.send(view[sent:])
+        except BlockingIOError:
+            poller.poll()
+            continue
+        if not written:
+            raise BrokenPipeError(errno.EPIPE, "socket write returned no bytes")
+        sent += written
 
 
 class _Call:
@@ -198,6 +215,8 @@ class Client:
     def __init__(self, sock: socket.socket | _pipe.Pipe, address: str, *,
                  timeout_s: float = 5.0,
                  max_line: int = _wire.MAX_LINE):
+        if isinstance(sock, socket.socket):
+            sock.setblocking(False)  # noqa: FBT003 -- socket API argument is positional
         self.address = address
         self.agreed: Agreed | None = None
         self._sock = sock
@@ -330,7 +349,10 @@ class Client:
             return False
         try:
             if deadline is None:
-                self._sock.sendall(frame)
+                if isinstance(self._sock, socket.socket):
+                    _send_socket(self._sock, frame)
+                else:
+                    self._sock.sendall(frame)
                 return True
             return self._send_by(frame, deadline)
         except OSError as exc:
@@ -366,10 +388,18 @@ class Client:
     def _read(self) -> None:
         failure: BaseException = IpcError(
             f"the server at {self.address} closed the connection")
+        poller = None
+        if isinstance(self._sock, socket.socket):
+            poller = select.poll()
+            poller.register(self._sock.fileno(), select.POLLIN)
         try:
             while True:
+                if poller is not None:
+                    poller.poll()
                 try:
                     data = self._sock.recv(_CHUNK)
+                except BlockingIOError:
+                    continue
                 except OSError:
                     break
                 if not data:

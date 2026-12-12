@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import tomllib
+from pathlib import Path
 
 import pytest
 from moxi import config
@@ -93,11 +94,28 @@ def test_the_script_text(loadout_clone):
     assert 'loadout_path = "dotfiles/loadout"' in lines
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def working_bash() -> str | None:
+    """A `bash` that runs a script. On Windows the `bash` on PATH can be WSL's launcher,
+    which with no Linux distribution installed fails every script, so Git for Windows'
+    own `bash.exe`, in the `bin` folder above `git`'s, comes next."""
+    found = [shutil.which("bash")]
+    git_exe = shutil.which("git")
+    if os.name == "nt" and git_exe:
+        found += [str(parent / "bin" / "bash.exe") for parent in Path(git_exe).parents]
+    for bash in found:
+        if bash and Path(bash).is_file() and subprocess.run(
+                [bash, "-c", "exit 0"], capture_output=True, check=False).returncode == 0:
+            return bash
+    return None
+
+
 def test_bash_reads_the_script(loadout_clone):
+    bash = working_bash()
+    if bash is None:
+        pytest.skip("needs a bash that runs")
     ready(loadout_clone)
     text = script.make().text
-    assert subprocess.run(["bash", "-n"], input=text.encode(), check=False).returncode == 0
+    assert subprocess.run([bash, "-n"], input=text.encode(), check=False).returncode == 0
 
 
 @pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None,

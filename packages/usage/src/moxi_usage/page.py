@@ -454,6 +454,7 @@ LANE = lb.Out("table", items={
     "root": _MAYBE_PATH,
     "listed": _MAYBE_INT,
     "compressed": _MAYBE_INT,
+    "other_root": _MAYBE_INT,
     "checked_at": _WHEN,
     "unreadable": lb.Out("list", items=lb.Out("table", items={
         "path": lb.Out("string", mark="path"), "reason": _SAYS})),
@@ -471,8 +472,7 @@ LANE = lb.Out("table", items={
 _FILE = {"lane": _TEXT, "path": lb.Out("string", mark="path"), "part": _TEXT}
 STATUS = {
     "today": _TEXT,
-    "harness_names": lb.Out("table", items={name: _TEXT for name in (
-        "claude", "codex", "opencode", "grok", "muse", "antigravity")}),
+    "harness_names": lb.Out("table", items={name: _TEXT for name in HARNESSES}),
     "lanes": lb.Out("list", items=LANE),
     "total": lb.Out("table", items={
         "files": _INT,

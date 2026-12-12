@@ -19,7 +19,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from conftest import LAUNCHES, wait_until
+from conftest import LAUNCHES, WrapperHandle, wait_until
 
 import bind_kit
 from moxi import exit as moxi_exit
@@ -426,7 +426,7 @@ def test_an_adapter_whose_bound_cant_be_delivered_lets_the_name_go(rig, tmp_path
     adapter = codex_adapter(rig, tmp_path)
     looked = []
     adapter.find_session = lambda: looked.append(1)
-    handle, alive = os.pipe()            # readable once `alive` closes: the wrapper runs
+    handle = WrapperHandle()              # the wrapper runs
     gone, w = os.pipe()
     os.close(gone)                        # the wrapper's end of the word pipe is closed
     tell = word.teller(w)
@@ -441,8 +441,7 @@ def test_an_adapter_whose_bound_cant_be_delivered_lets_the_name_go(rig, tmp_path
     try:
         assert codex_wrapper.serve(adapter, handle, say=say) == moxi_exit.TEMPFAIL
     finally:
-        os.close(alive)
-        os.close(handle)
+        handle.gone.set()
     assert bound_when_told == [True]
     assert looked == [], "no session is looked for, and nothing delivered"
     assert wait_until(lambda: "planner@proj-a" not in rig.daemon.bindings, PROC_WAIT_S), \
@@ -455,13 +454,9 @@ def test_an_adapter_whose_wrapper_is_gone_before_it_starts_never_binds(rig, tmp_
     adapter = codex_adapter(rig, tmp_path)
     started = []
     adapter.start = lambda: started.append(1)
-    handle, alive = os.pipe()
-    os.close(alive)                       # the wrapper has ended
-    try:
-        assert codex_wrapper.serve(adapter, handle,
-                                   say=lambda code, reason="": True) == moxi_exit.TEMPFAIL
-    finally:
-        os.close(handle)
+    handle = WrapperHandle(ended=True)    # the wrapper has ended
+    assert codex_wrapper.serve(adapter, handle,
+                               say=lambda code, reason="": True) == moxi_exit.TEMPFAIL
     assert started == []
     assert "planner@proj-a" not in rig.daemon.bindings
 
@@ -598,6 +593,12 @@ def _pipe_of(pid, fd) -> str:
     return os.readlink(f"/proc/{pid}/fd/{fd}")
 
 
+#: Whether a process's descriptors can be read as links to what they name (`/proc/<pid>/fd`,
+#: Linux's). macOS and Windows have no such table, so there the test proves who holds the
+#: lifeline's other end only by the host's read ending when the adapter is killed.
+READS_PROC_FDS = os.path.isdir("/proc/self/fd")
+
+
 @LAUNCHES
 def test_the_host_holds_the_lifeline_and_ends_when_the_adapter_dies(
         rig, headless_host):
@@ -612,16 +613,17 @@ def test_the_host_holds_the_lifeline_and_ends_when_the_adapter_dies(
         fd = lines[2].split()[1]
         assert fd not in ("none", "99"), "the host's lifeline is the adapter's, not the " \
                                          "caller's"
-        pipe = _pipe_of(proc.pid, fd)
-        assert pipe.startswith("pipe:")
         (key, record), = [(k, r) for k, r in claimfile.live_records()
                           if (r.get("claim") or {}).get("qualified") == "coder@proj-a"]
         assert (record["claim"]["headless"], record["claim"]["exit"]) == (True, ["done"])
         adapter_pid = int(key.split("-")[0])
         assert adapter_pid != proc.pid
-        held = [_pipe_of(adapter_pid, n) for n in os.listdir(f"/proc/{adapter_pid}/fd")
-                if os.path.exists(f"/proc/{adapter_pid}/fd/{n}")]
-        assert pipe in held, "the adapter holds the other end"
+        if READS_PROC_FDS:
+            pipe = _pipe_of(proc.pid, fd)
+            assert pipe.startswith("pipe:")
+            held = [_pipe_of(adapter_pid, n) for n in os.listdir(f"/proc/{adapter_pid}/fd")
+                    if os.path.exists(f"/proc/{adapter_pid}/fd/{n}")]
+            assert pipe in held, "the adapter holds the other end"
         session_dir = next(codex_wrapper.sessions_dir().glob("codex-*"))
         brief = session_dir / codex_wrapper.BRIEF_NAME
         assert brief.read_text() == "go" and brief.stat().st_mode & 0o777 == 0o600
@@ -639,7 +641,7 @@ def test_the_host_holds_the_lifeline_and_ends_when_the_adapter_dies(
 
 
 @LAUNCHES
-def test_exit_session_ends_the_host_through_its_pidfd_and_releases_the_name(
+def test_exit_session_ends_the_host_through_its_handle_and_releases_the_name(
         rig, headless_host, capsys):
     proc = run_wrapper(headless_host, *HEADLESS, "--exit", "after=2h")
     try:
@@ -656,3 +658,145 @@ def test_exit_session_ends_the_host_through_its_pidfd_and_releases_the_name(
     assert wait_until(lambda: "coder@proj-a" not in rig.daemon.bindings, PROC_WAIT_S)
     log = next(iter(codex_wrapper.log_dir().glob("codex-*.log"))).read_text()
     assert "headless session ended: exit-session" in log
+
+
+# --------------------------------------------------------------------------- Windows
+
+def test_the_windows_adapter_reads_back_the_launch_it_was_given(tmp_path):
+    launch = plan(args("--name", NAME, "--scope", "proj-a", "--headless", "--brief", "go",
+                       "--exit", "idle=5m"), cwd=str(tmp_path))
+    launch.write()
+    launch.write_brief()
+    spec = json.loads(json.dumps(codex_wrapper.launch_spec(launch)))
+    back = codex_wrapper.launch_of(spec)
+    assert back.agent == launch.agent
+    assert (back.key, back.dir, back.claim_socket, back.log_path()) == \
+        (launch.key, launch.dir, launch.claim_socket, launch.log_path())
+    assert (back.comms_path, back.comms_path_class, back.resume) == \
+        (launch.comms_path, launch.comms_path_class, launch.resume)
+    assert back.exit_rule.values == launch.exit_rule.values and back.brief == "go"
+
+
+class _Endpoint(SimpleNamespace):
+    closed = False
+
+    def close(self):
+        self.closed = True
+
+
+CHAIN = {11: [11, 10, 1], 12: [12, 11, 10, 1], 13: [13, 12, 11, 10, 1], 21: [21, 20, 1]}
+
+
+@pytest.mark.parametrize(("pid", "harness", "taken"), [
+    (11, "codex", True),     # the launcher's child
+    (12, "codex", True),     # through the venv's redirector
+    (13, "codex", False),    # deeper: a host the session itself started
+    (11, "claude", False),
+    (21, "codex", False),    # under another launcher
+], ids=["child", "grandchild", "deeper", "claude", "elsewhere"])
+def test_proof_3_takes_the_codex_endpoint_just_under_the_launched_process(
+        pid, harness, taken):
+    from moxi_comms.adapters.codex import by_launcher
+
+    other = _Endpoint(pid=21, harness="claude")
+    mine = _Endpoint(pid=pid, harness=harness)
+    found = by_launcher([other, mine], 10, ancestry=CHAIN.get)
+    assert (found is mine) is taken
+    assert other.closed and mine.closed is not taken
+
+
+def test_the_windows_adapter_looks_only_once_the_launched_process_is_named(
+        tmp_path, monkeypatch):
+    import moxi_comms.membership as membership
+    from moxi_comms.adapters.codex import CodexAdapter
+    from moxi_comms.adapters.codex_roster import CodexAgent
+
+    asked, looked, found = [], [], []
+    agent = CodexAgent(qualified="coder@proj-a", name=NAME, scope="proj-a",
+                       cwd=str(tmp_path), thread_file=tmp_path / "t.json")
+
+    def launched():
+        asked.append(1)
+        return 10 if len(asked) > 2 else None
+
+    def sessions():
+        looked.append(len(asked))
+        return [_Endpoint(pid=12, harness="codex")]
+
+    def find(pid, timeout):
+        found.append(pid)
+        return "the session"
+
+    adapter = CodexAdapter(agent, harness_pid=5, find=find, find_step=0.01,
+                           launched=launched, sessions=sessions)
+    monkeypatch.setattr(membership, "DEFAULT_PROC", SimpleNamespace(
+        ancestry=lambda pid: [(p, None) for p in CHAIN[pid]]))
+    assert adapter.find_session() == "the session"
+    assert looked == [3], "no look before the launched process is named"
+    assert found == [12] and adapter.host_pid == 12 and adapter.harness_pid == 5
+
+
+#: A stand-in for turns' Codex host on Windows: run through its console-script launcher,
+#: it serves a turns endpoint recording its own pid as the real host does, writes what
+#: it found and waits for the test's word.
+WINDOWS_HOST = """\
+import ctypes, os, sys
+sys.path.insert(0, {tests!r})
+from turns_endpoint import FakeEndpoint
+pid = ctypes.WinDLL("kernel32").GetCurrentProcessId()
+ep = FakeEndpoint(pid=pid, session_id="thread-1", harness="codex").open()
+with open({out!r}, "a") as f:
+    f.write("pid %d\\n" % pid)
+    f.write("args " + " ".join(sys.argv[1:]) + "\\n")
+while not os.path.exists({release!r}):
+    __import__("time").sleep(0.05)
+ep.close()
+raise SystemExit(3)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32",
+                    reason="Windows' spawn and wait; Linux and macOS exec, above")
+def test_on_windows_the_wrapper_starts_the_host_through_its_launcher_and_finds_it(
+        rig, tmp_path):
+    """The wrapper stays as the session's root: the adapter binds before the host
+    starts, the host runs through its real console-script launcher under the wrapper,
+    the adapter names the host's endpoint by its place under that launcher, and the
+    wrapper exits with the host's code once it ends."""
+    from moxi_comms.membership import DEFAULT_PROC
+    from moxi_dev.testing import console_script
+
+    out, release = tmp_path / "host.out", tmp_path / "release"
+    (tmp_path / "bin").mkdir()
+    script = console_script(tmp_path / "bin", "moxi-turns-codex-host", WINDOWS_HOST.format(
+        tests=str(Path(__file__).parent), out=str(out), release=str(release)))
+    proc = run_wrapper(SimpleNamespace(script=script), "--name", NAME, "--scope",
+                       "proj-a", "--no-window")
+    try:
+        assert wait_until(lambda: out.exists() and "args" in out.read_text(), timeout=30), \
+            proc.stderr.read() if proc.poll() is not None else "the host did not start"
+        lines = out.read_text().splitlines()
+        host_pid = int(lines[0].split()[1])
+        assert lines[1].startswith(f"args --cwd {os.getcwd()} --sandbox workspace-write")
+        with rig.daemon._lock:
+            binding = rig.daemon.bindings.get("coder@proj-a")
+        assert binding is not None and binding.adapter == "codex"
+        (key, record), = [(k, r) for k, r in claimfile.live_records()
+                          if (r.get("claim") or {}).get("qualified") == "coder@proj-a"]
+        [root] = [r["pid"] for r in record["roots"]]
+        assert proc.pid in [p for p, _ in DEFAULT_PROC.ancestry(root)][:2], \
+            "the wrapper is the claim's root"
+        chain = [p for p, _ in DEFAULT_PROC.ancestry(host_pid)]
+        assert root in chain[2:4], "the host runs under its launcher, under the wrapper"
+        log = next(iter(codex_wrapper.log_dir().glob("codex-*.log")))
+        found = f"the Codex host of coder@proj-a is pid {host_pid}, under its launcher "
+        assert wait_until(lambda: found in log.read_text(), timeout=PROC_WAIT_S), \
+            log.read_text()
+    finally:
+        release.touch()
+        proc.communicate(timeout=PROC_WAIT_S)
+    assert proc.returncode == 3
+    assert wait_until(lambda: "coder@proj-a" not in rig.daemon.bindings, PROC_WAIT_S), \
+        "the adapter ends with the host"
+    assert wait_until(lambda: not any(codex_wrapper.sessions_dir().glob("codex-*")),
+                      PROC_WAIT_S)

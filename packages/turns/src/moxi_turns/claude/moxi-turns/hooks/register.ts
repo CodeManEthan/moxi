@@ -19,11 +19,13 @@
 // Endpoint to runner: one JSON object per line on the child's stdout, by `op`:
 //   hello    {op, leg: 6, mod_sock, stop_wait_ms, listen_wait_ms, prompt_wait_ms,
 //            endpoint_version, pid, stop_after_clear, guards, guards_ok, stand_in,
-//            after_tool_wait_ms, floors}
+//            after_tool_wait_ms, floors, after_tool_io}
 //            the first line. Before it the runner sends nothing, and it sends nothing to an
 //            endpoint whose leg it does not speak. `stop_after_clear` false: after a clear
 //            the runner stops no shell (each listed one is left, `not-stopped-after-clear`).
-//            `guards` is the guard table (below); `floors` the after-tool rows (below).
+//            `guards` is the guard table (below); `floors` the after-tool rows, and
+//            `after_tool_io` the tools whose input and result the after-tool ask carries
+//            (below).
 //            A headless session's endpoint (`--headless`) sends the same lines; its
 //            table never holds question mode.
 //   guards   {op, table, guards_ok, stand_in}   the guard table again, at each ready; it
@@ -37,6 +39,9 @@
 //   append   {op, delivery, text}             a steer: $.session.append, a user row
 //   live     {op, ask}                        the live facts: answered on POST /live
 //   agents   {op, ask}                        $.agent.list(): answered on POST /agents
+//   recent   {op, ask, count}                 last turns: answered on POST /recent
+//   reply    {op, ask}                        current turn's visible assistant text:
+//                                             answered on POST /reply
 //   command  {op, request, name: clear|exit|compact, stop_shells}
 //            $.command.run, which the gate re-checks; with stop_shells, the shell stop
 //            (below) around it
@@ -51,7 +56,8 @@
 //            landed; `seq` counts from 1 per runner load, in the order sent. Kinds:
 //              session        {session_id, mod_version, transcript_path?}  first, once the
 //                             hello came; `transcript_path` from the session record (below)
-//              turn.start     {turn_id}
+//              turn.start     {turn_id, prompted}  prompted: the prompt the turn's list
+//                             took is one this runner's UserPromptSubmit asked about
 //              turn.complete  {turn_id, reason, is_aborted, answer}  answer: the turn's
 //                             final visible text
 //              submit.close   {delivery, end, reason}  the submit settled: end is resolve,
@@ -93,7 +99,8 @@
 //                -> {deny?, lines, broken}   a call judge entries cover (the guards, below);
 //                at a permission ask {call: {tool, input, agentId, cwd, permission_mode,
 //                transcript_path, prompts?}, guards: [id], step: 'ask'} -> {deny?}
-//   /ask/after-tool {call: {tool, tool_use_id, agentId, is_error}, rows: [id]}
+//   /ask/after-tool {call: {tool, tool_use_id, agentId, is_error, tool_input?,
+//                tool_response?, tool_io_dropped?}, rows: [id]}
 //                -> {context: string | null}   after a call ran (after-tool, below)
 //   /report/usage {usage}                                   -> {}  outside the queue (below)
 //   /hook-times  {samples: [{event, ms}]}                   -> {}  at most once a minute
@@ -339,7 +346,12 @@
 // SessionStart, are below its floor; an agent's call, or a context not known, skips none.
 // With every row skipped no trip is made. The answer's `context` goes into the result's
 // `context` after the guards' lines. The trip is timed as the hook-time event `after-tool`
-// and left out of the tool.call event's own time.
+// and left out of the tool.call event's own time. For a tool the hello's `after_tool_io`
+// names, `call` also carries `tool_input`, the call's input, and `tool_response`, the
+// result's `result`; when the body with them would pass the endpoint's 4 MiB body less
+// IO_MARGIN_BYTES (or can't be written as JSON), it carries neither and
+// `tool_io_dropped: true`, and the call is still asked about. A hello naming none, or an
+// endpoint that sends no `after_tool_io`, adds neither to any call.
 //
 // Usage: on each `session.measure` whose `changed` names `context` or `rateLimits`, and
 // at each main-loop `turn.complete` from `$.session.usage()`, the runner posts the
@@ -428,7 +440,7 @@ import type { MoxiTurnsSession } from '../types'
 
 type Dollar = EngineInterface
 
-const MOD_VERSION = '0.3.14'
+const MOD_VERSION = '0.3.16'
 const GATE = 'moxi-turns-gate'
 const MARGIN_MS = 1000
 const REPORT_WAIT_MS = 1000
@@ -513,13 +525,17 @@ const ENDED = /not running|no longer running|already (?:stopped|completed|finish
 const HOOK_TIMES_MS = 60_000
 /** `after_tool.wait_ms`'s default, when the hello names none. */
 const AFTER_TOOL_WAIT_MS = 300
+/** The largest body the endpoint takes (claude_leg's MAX_BODY). */
+const MAX_BODY_BYTES = 4 * 1024 * 1024
+/** What an after-tool body carrying a call's input and result leaves free of MAX_BODY_BYTES. */
+const IO_MARGIN_BYTES = 256
 const HOOK_TIMES_MAX = 1000
 
 const ENDPOINT = { plugin: 'moxi-turns', key: 'endpoint' } as const
 const COMMAND = { plugin: 'moxi-turns', key: 'command' } as const
 const SESSION = { plugin: 'moxi-turns', key: 'session' } as const
 
-type Hello = { sock: string; stopWaitMs: number; listenWaitMs: number; promptWaitMs: number; stopAfterClear: boolean; afterToolWaitMs: number }
+type Hello = { sock: string; stopWaitMs: number; listenWaitMs: number; promptWaitMs: number; stopAfterClear: boolean; afterToolWaitMs: number; afterToolIo: ReadonlySet<string> }
 type Json = Record<string, unknown>
 type Report = { kind: string; fields: Json; seq: number; landed: Promise<Json | undefined>; land: (answer?: Json) => void }
 /** One entry of the guard table, ready to match. */
@@ -547,6 +563,8 @@ type Seen = {
   turnId: string | null
   /** Its `next(e)` has not settled. */
   inFlight: boolean
+  /** classic.UserPromptSubmit asked the endpoint's `prompt` for it. */
+  asked: boolean
 }
 type Win = {
   delivery: string
@@ -602,6 +620,8 @@ let ended = false
 let helloSeen: () => void = () => {}
 let helloP = new Promise<void>(resolve => { helloSeen = resolve })
 let turnOpen: string | null = null
+/** The opening prompt text of the current (or just-ended) main turn, for `replyFromMessages`. */
+let turnPromptText = ''
 /** The steers appended into the open main turn, in order, each until its turn.complete. */
 let steers: Steer[] = []
 /** The held steer whose pointing prompt the runner submitted last, with its note, until the
@@ -1046,6 +1066,63 @@ async function recentTurns($: Dollar, askId: unknown, count: number): Promise<vo
     log($, `the recent turns were not read: ${String(err)}`)
   }
   await ask($, '/recent', { ask: askId, turns }, REPORT_WAIT_MS)
+}
+
+/** Whether a user message carries a tool_result block: part of a running turn, never a
+ *  new turn's prompt, even when Claude Code attaches context text blocks beside it. */
+function isToolResultMessage(m: unknown): boolean {
+  const { role, content } = (m ?? {}) as { role?: unknown; content?: unknown }
+  if (role !== 'user' || !Array.isArray(content)) return false
+  return content.some(b => (b as { type?: unknown } | null)?.type === 'tool_result')
+}
+
+/** The main loop's visible assistant text in the current turn so far, from the messages
+ *  the next request is built from (`$.session.messages({as: 'api'})`). Non-empty
+ *  assistant messages after the turn's opening user prompt are joined with a blank line;
+ *  thinking and tool_use blocks are left out. Returns null when there is no visible text
+ *  yet. */
+export function replyFromMessages(messages: unknown, promptText?: string): string | null {
+  if (!Array.isArray(messages) || messages.length === 0) return null
+  let start = -1
+  if (typeof promptText === 'string' && promptText !== '') {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i]
+      if ((m as { role?: unknown } | null)?.role !== 'user' || isToolResultMessage(m)) continue
+      if (messageText(m).includes(promptText)) {
+        start = i
+        break
+      }
+    }
+  }
+  if (start < 0) {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i]
+      if ((m as { role?: unknown } | null)?.role !== 'user' || isToolResultMessage(m)) continue
+      if (messageText(m) !== '') {
+        start = i
+        break
+      }
+    }
+  }
+  if (start < 0) return null
+  const parts: string[] = []
+  for (let i = start + 1; i < messages.length; i += 1) {
+    const m = messages[i]
+    if ((m as { role?: unknown } | null)?.role !== 'assistant') continue
+    const text = messageText(m)
+    if (text !== '') parts.push(text)
+  }
+  return parts.length > 0 ? parts.join('\n\n') : null
+}
+
+async function replyText($: Dollar, askId: unknown): Promise<void> {
+  let text: string | null = null
+  try {
+    text = replyFromMessages(await $.session.messages({ as: 'api' }), turnPromptText)
+  } catch (err) {
+    log($, `the reply text was not read: ${String(err)}`)
+  }
+  await ask($, '/reply', { ask: askId, text }, REPORT_WAIT_MS)
 }
 
 async function agentList($: Dollar, askId: unknown): Promise<void> {
@@ -1576,7 +1653,7 @@ async function onLine($: Dollar, line: string): Promise<void> {
     const fields: Json = { session_id: sessionId, mod_version: MOD_VERSION }
     if (typeof kept?.transcript_path === 'string' && kept.transcript_path !== '') fields.transcript_path = kept.transcript_path
     queue.unshift({ kind: 'session', fields, seq: 0, landed, land })
-    hello = { sock, stopWaitMs: num(m.stop_wait_ms, 2000), listenWaitMs: num(m.listen_wait_ms, 2000), promptWaitMs: num(m.prompt_wait_ms, num(m.listen_wait_ms, 2000)), stopAfterClear: m.stop_after_clear !== false, afterToolWaitMs: num(m.after_tool_wait_ms, AFTER_TOOL_WAIT_MS) }
+    hello = { sock, stopWaitMs: num(m.stop_wait_ms, 2000), listenWaitMs: num(m.listen_wait_ms, 2000), promptWaitMs: num(m.prompt_wait_ms, num(m.listen_wait_ms, 2000)), stopAfterClear: m.stop_after_clear !== false, afterToolWaitMs: num(m.after_tool_wait_ms, AFTER_TOOL_WAIT_MS), afterToolIo: toolNames(m.after_tool_io) }
     if (m.guards !== undefined) takeTable($, m.guards, m)
     if (m.floors !== undefined) takeFloors($, m.floors)
     helloSeen()
@@ -1631,6 +1708,8 @@ async function onLine($: Dollar, line: string): Promise<void> {
     void cancelFork($, held, m.agent_id as string)
   } else if (op === 'recent') {
     await recentTurns($, m.ask, num(m.count, 0))
+  } else if (op === 'reply') {
+    await replyText($, m.ask)
   } else if (op === 'command' && str(m.request) !== undefined && (m.name === 'clear' || m.name === 'exit' || m.name === 'compact')) {
     await command($, m.request as string, m.name, m.stop_shells === true && m.name !== 'exit')
   } else {
@@ -2030,9 +2109,10 @@ export function coverAskDeny(e: Json, facts: LastTable): string | null {
   return facts.askStep ? NO_TABLE_ASK_DENY : null
 }
 
-/** Whether this session's launch stamped a tool list (`MOXI_TURNS_TOOLS`), read once at
- *  the first session.start; a blank value counts as unset. */
-let toolsStamped = false
+/** Whether this session's launch stamped the tool-list guard (`MOXI_TURNS_TOOLS` or
+ *  `MOXI_TURNS_REFUSE`), read once at the first session.start; blank values count as
+ *  unset. */
+let toolListGuardStamped = false
 /** Whether `MOXI_TURNS_TOOLS` is a valid tool list naming `command:moxi turns report`. */
 let reportCommandListed = false
 /** Whether this session's launch stamped a run limit (`MOXI_TURNS_RUN_LIMIT`), read once
@@ -2073,12 +2153,19 @@ export function isReportCommand(tool: unknown, input: Json): boolean {
   return typeof input.command === 'string' && REPORT_COMMAND_RE.test(input.command)
 }
 
-/** Read the tool-list stamp. A read that throws counts as unset and is logged: the
- *  endpoint's own reading of the stamp still names the stand-in. Never throws. */
+/** Read the tool-list guard's admit-list and parent-refusal stamps. A read that throws
+ *  counts both as unset and is logged: the endpoint's own reading still names the
+ *  stand-in. Never throws. */
 async function readToolsStamp($: Dollar): Promise<{ stamped: boolean; reportListed: boolean }> {
   try {
-    const raw = await $.env.get('MOXI_TURNS_TOOLS')
-    return { stamped: toolListStamped(raw), reportListed: toolsListReport(raw) }
+    const [tools, refusals] = await Promise.all([
+      $.env.get('MOXI_TURNS_TOOLS'),
+      $.env.get('MOXI_TURNS_REFUSE'),
+    ])
+    return {
+      stamped: toolListStamped(tools) || toolListStamped(refusals),
+      reportListed: toolsListReport(tools),
+    }
   } catch (err) {
     log($, `the tool-list stamp could not be read: ${String(err)}`)
     return { stamped: false, reportListed: false }
@@ -2149,7 +2236,7 @@ async function tellRunLimitRefused($: Dollar): Promise<void> {
  *  run-limit stand-in, then the pre-table rule while no table made from a config that
  *  reads is held, else the stand-ins the last line named. */
 function earlyDenyNow(tool: unknown, agentId: unknown, input: Json): string | null {
-  const listed = toolListDeny(toolsStamped, tableSeen, guards, toolListStandIn)
+  const listed = toolListDeny(toolListGuardStamped, tableSeen, guards, toolListStandIn)
   if (listed !== null) return listed
   const limited = runLimitDeny(runLimitStamped, tableSeen, guards, runLimitStandIn, tool, input, reportCommandListed)
   if (limited !== null) return limited
@@ -2377,6 +2464,25 @@ function takeFloors($: Dollar, v: unknown): void {
   floors = parsed
 }
 
+/** The tool names an `after_tool_io` field holds; anything but a list of strings: none. */
+export function toolNames(v: unknown): ReadonlySet<string> {
+  return new Set(Array.isArray(v) ? v.filter((t): t is string => typeof t === 'string') : [])
+}
+
+/** The after-tool ask's body for a call of a tool whose input and result the rows get: with
+ *  `tool_input` and `tool_response` when the body fits `maxBytes`, else with neither and
+ *  `tool_io_dropped`. */
+export function withToolIo(call: Json, rows: string[], input: Json, response: unknown, maxBytes: number): Json {
+  const full = { call: { ...call, tool_input: input, tool_response: response }, rows }
+  let bytes: number
+  try {
+    bytes = new TextEncoder().encode(JSON.stringify(full)).length
+  } catch {
+    bytes = Infinity
+  }
+  return bytes <= maxBytes ? full : { call: { ...call, tool_io_dropped: true }, rows }
+}
+
 /** The after-tool rows a call reaches: every row for an agent's call or an unknown
  *  context; on the main loop, the rows whose floor the context has reached. */
 export function afterRows(table: Readonly<Record<string, number>>, agentId: unknown, tokens: number | null): string[] {
@@ -2391,9 +2497,12 @@ async function afterTool($: Dollar, w: Watch, e: Json, r: unknown): Promise<stri
     if (hello === undefined || ended || r === null || typeof r !== 'object' || (r as Json).deny !== undefined) return []
     const rows = afterRows(floors, e.agentId, contextTokens)
     if (rows.length === 0) return []
-    const call = { tool: e.tool, tool_use_id: e.tool_use_id, agentId: isMain(e.agentId) ? null : e.agentId, is_error: (r as Json).isError === true }
+    const call: Json = { tool: e.tool, tool_use_id: e.tool_use_id, agentId: isMain(e.agentId) ? null : e.agentId, is_error: (r as Json).isError === true }
+    const body = hello.afterToolIo.has(String(e.tool))
+      ? withToolIo(call, rows, inputOf(e), (r as Json).result, MAX_BODY_BYTES - IO_MARGIN_BYTES)
+      : { call, rows }
     const t0 = performance.now()
-    const answer = await ask($, '/ask/after-tool', { call, rows }, hello.afterToolWaitMs + MARGIN_MS)
+    const answer = await ask($, '/ask/after-tool', body, hello.afterToolWaitMs + MARGIN_MS)
     const ms = performance.now() - t0
     w.away += ms
     sample($, 'after-tool', ms)
@@ -2450,13 +2559,18 @@ function forget(p: Seen): void {
  *  only one in flight; while one of the runner's own submits is in flight, a text match
  *  only. Null when none ties. */
 export function originOf(text: unknown): string | null {
-  const live = waiting.filter(p => p.inFlight)
-  const chosen = live.filter(p => p.text === text).at(-1) ?? (ownSubmits === 0 && live.length === 1 ? live[0] : undefined)
-  return chosen?.origin ?? null
+  return inFlightOf(text)?.origin ?? null
 }
 
-/** A main turn starts: its list is the one waiting prompt the runner can tie to it. */
-function openList(text: string): void {
+/** The prompt `originOf` names the origin of. */
+function inFlightOf(text: unknown): Seen | undefined {
+  const live = waiting.filter(p => p.inFlight)
+  return live.filter(p => p.text === text).at(-1) ?? (ownSubmits === 0 && live.length === 1 ? live[0] : undefined)
+}
+
+/** A main turn starts: its list is the one waiting prompt the runner can tie to it.
+ *  Returns whether that prompt is one the endpoint's `prompt` was asked for. */
+function openList(text: string): boolean {
   const same = waiting.filter(p => p.text === text)
   // Two with the same text: the one still in flight (the turn may be starting inside its
   // `next(e)`), then the latest.
@@ -2464,6 +2578,7 @@ function openList(text: string): void {
   if (chosen === undefined && ownSubmits === 0) chosen = waiting.filter(p => p.turnId === null).at(-1)
   turnPrompts = chosen === undefined ? [] : [chosen]
   waiting = []
+  return chosen?.asked === true
 }
 
 export const register: Register = on => {
@@ -2475,7 +2590,7 @@ export const register: Register = on => {
       // Read once, beside the endpoint's spawn; a call before it ends counts as no record.
       const reading = first ? Promise.all([
         readLastTable($).then(t => { lastTable = t }),
-        readToolsStamp($).then(t => { toolsStamped = t.stamped; reportCommandListed = t.reportListed }),
+        readToolsStamp($).then(t => { toolListGuardStamped = t.stamped; reportCommandListed = t.reportListed }),
         readRunLimitStamp($).then(t => { runLimitStamped = t }),
       ]) : undefined
       // Spawned before `next`, so the endpoint's start overlaps the session's.
@@ -2494,6 +2609,7 @@ export const register: Register = on => {
     const hook = watch()
     try {
       if (e.agent_id !== undefined) return behind(hook, performance.now(), await next(e))
+      turnPromptText = ''
       const facts = { source: e.source, session_id: e.session_id, transcript_path: e.transcript_path }
       if (headless === undefined) {
         // Read before the hold, never inside the step that ends it.
@@ -2518,7 +2634,9 @@ export const register: Register = on => {
       const w = win
       // turns' own entry hook: the bound is raised by this ask's bound while it runs.
       if (w !== null && turnOpen === null) arm($, w, IDLE_FAIL_MS + hello.promptWaitMs + MARGIN_MS)
-      const answer = await contextAsk($, { event: 'prompt', source: null, session_id: e.session_id, text: e.prompt ?? null, origin: originOf(e.prompt), opens: turnOpen === null }, hello.promptWaitMs + MARGIN_MS)
+      const seen = inFlightOf(e.prompt)
+      if (seen !== undefined) seen.asked = true
+      const answer = await contextAsk($, { event: 'prompt', source: null, session_id: e.session_id, text: e.prompt ?? null, origin: seen?.origin ?? null, opens: turnOpen === null }, hello.promptWaitMs + MARGIN_MS)
       if (w !== null && win === w && turnOpen === null) arm($, w, IDLE_FAIL_MS)
       return withContext(behind(hook, performance.now(), await next(e)), answer?.context)
     } finally {
@@ -2531,13 +2649,14 @@ export const register: Register = on => {
     try {
       // Only the main loop opens a turn: a subagent's or teammate's start (`agentId`)
       // leaves the open turn and its prompts as they are.
-      if (e.agentId === undefined) openList(e.text)
+      const prompted = e.agentId === undefined && openList(e.text)
       if (e.agentId !== undefined || ended) return behind(hook, performance.now(), await next(e))
       turnOpen = e.turnId
+      turnPromptText = typeof e.text === 'string' ? e.text : ''
       steers = []
       if (pointed !== null && pointed.turnId === null) pointed.turnId = e.turnId
       stopTimer(win)
-      await reportAndWait($, 'turn.start', { turn_id: e.turnId })
+      await reportAndWait($, 'turn.start', { turn_id: e.turnId, prompted })
       return behind(hook, performance.now(), await next(e))
     } finally {
       timeHook($, 'turn.start', hook)
@@ -2631,7 +2750,7 @@ export const register: Register = on => {
         return { drop: 'moxi-turns: a checked child fork notice' }
       }
       if (e.isMeta === true) return behind(hook, performance.now(), await next(e))
-      const p: Seen = { origin: typeof kind === 'string' ? kind : null, text: e.text, turnId: e.turnId ?? null, inFlight: true }
+      const p: Seen = { origin: typeof kind === 'string' ? kind : null, text: e.text, turnId: e.turnId ?? null, inFlight: true, asked: false }
       waiting.push(p)
       if (p.turnId !== null && p.turnId === turnOpen) turnPrompts.push(p)
       let entered = false

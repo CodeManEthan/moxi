@@ -291,7 +291,7 @@ def mark_refused(harness: object, session: object, *,
                                             session, exc_info=True)
 
 
-_HARNESSES = ("claude", "codex", "opencode")
+_HARNESSES = ("claude", "codex", "opencode", "pi")
 
 
 def run_limit_reached(harness: str, session_id: str, *,

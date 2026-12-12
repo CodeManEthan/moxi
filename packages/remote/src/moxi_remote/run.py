@@ -12,6 +12,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
@@ -22,7 +23,7 @@ from moxi_machines import api as machines
 from . import far, settings
 
 KEEPALIVE = ("ServerAliveInterval=15", "ServerAliveCountMax=4")
-PREPARE_TIMEOUT_S = 120
+PREPARE_SILENCE_S = 120
 REMOVE_TIMEOUT_S = 90
 HEARTBEAT_S = 10
 END_GRACE_S = 60
@@ -169,8 +170,56 @@ def _unreached(machine, stderr: bytes, error: OSError | None = None) -> RemoteEr
     return RemoteError(found.reason, found.fix, exit_code=125)
 
 
+class _Progress:
+    """When the prepare session last moved: a chunk sent or a line received."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._at = time.monotonic()
+
+    def moved(self) -> None:
+        with self._lock:
+            self._at = time.monotonic()
+
+    def quiet_s(self) -> float:
+        with self._lock:
+            return time.monotonic() - self._at
+
+
+def _collect(stream: BinaryIO, kept: list[bytes], progress: _Progress) -> None:
+    try:
+        for line in iter(stream.readline, b""):
+            kept.append(line)
+            progress.moved()
+    except (OSError, ValueError):
+        pass
+
+
+def _send(child: subprocess.Popen, head: bytes, archive_fh: BinaryIO,
+          progress: _Progress) -> None:
+    try:
+        child.stdin.write(head)
+        child.stdin.flush()
+        while chunk := archive_fh.read(64 * 1024):
+            child.stdin.write(chunk)
+            child.stdin.flush()
+            progress.moved()
+    except (OSError, ValueError):
+        pass
+    finally:
+        try:
+            child.stdin.close()
+        except (OSError, ValueError):
+            pass
+
+
 def _prepare(machine, machine_settings: settings.MachineSettings, request: Request,
              tree: Tree) -> str:
+    """Ship the tree and return the far run directory.
+
+    Both far streams are read while the tree is sent, and the session ends only after
+    `PREPARE_SILENCE_S` with no chunk sent and no line received, never at a fixed time.
+    """
     names = {"names": tree.names} if tree.names else {}
     payload = far.script(machine.os, "prepare", work_dir=machine_settings.work_dir,
                          job=_job(request, tree), from_name=socket.gethostname(),
@@ -180,42 +229,46 @@ def _prepare(machine, machine_settings: settings.MachineSettings, request: Reque
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except OSError as exc:
         raise _unreached(machine, b"", exc) from None
-    try:
-        child.stdin.write(far.packet(payload))
-        while chunk := tree.archive_fh.read(64 * 1024):
-            child.stdin.write(chunk)
-        child.stdin.close()
-        try:
-            child.wait(timeout=PREPARE_TIMEOUT_S)
-        except subprocess.TimeoutExpired as exc:
+    progress = _Progress()
+    stdout: list[bytes] = []
+    stderr: list[bytes] = []
+    threads = [
+        threading.Thread(target=_collect, args=(child.stdout, stdout, progress),
+                         name="moxi-remote-prepare-out", daemon=True),
+        threading.Thread(target=_collect, args=(child.stderr, stderr, progress),
+                         name="moxi-remote-prepare-err", daemon=True),
+        threading.Thread(target=_send, args=(child, far.packet(payload), tree.archive_fh,
+                                             progress),
+                         name="moxi-remote-prepare-send", daemon=True),
+    ]
+    for thread in threads:
+        thread.start()
+    while child.poll() is None:
+        if progress.quiet_s() >= PREPARE_SILENCE_S:
             child.terminate()
-            child.wait(timeout=5)
-            raise RemoteError(f"prepare gave no answer in {PREPARE_TIMEOUT_S} s",
-                              machines.unreached(machine).fix, exit_code=125) from exc
-        stdout = child.stdout.read()
-        stderr = child.stderr.read()
-        done = subprocess.CompletedProcess(child.args, child.returncode, stdout, stderr)
-    except BrokenPipeError:
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+            for thread in threads:
+                thread.join(timeout=5)
+            raise RemoteError(f"prepare showed no progress for {PREPARE_SILENCE_S} s",
+                              machines.unreached(machine).fix, exit_code=125)
         try:
-            child.wait(timeout=PREPARE_TIMEOUT_S)
-        except subprocess.TimeoutExpired as exc:
-            child.terminate()
-            child.wait(timeout=5)
-            raise RemoteError(f"prepare gave no answer in {PREPARE_TIMEOUT_S} s",
-                              machines.unreached(machine).fix, exit_code=125) from exc
-        stdout = child.stdout.read()
-        stderr = child.stderr.read()
-        done = subprocess.CompletedProcess(child.args, child.returncode, stdout, stderr)
-    except subprocess.TimeoutExpired as exc:
-        raise RemoteError(f"prepare gave no answer in {PREPARE_TIMEOUT_S} s",
-                          machines.unreached(machine).fix, exit_code=125) from exc
-    if done.returncode == 255:
-        raise _unreached(machine, done.stderr)
-    if done.returncode:
-        said = done.stderr.decode(errors="replace").strip()
-        raise RemoteError(said or f"prepare failed with exit {done.returncode}",
+            child.wait(timeout=min(1.0, PREPARE_SILENCE_S))
+        except subprocess.TimeoutExpired:
+            pass
+    for thread in threads:
+        thread.join(timeout=5)
+    said_lines = [line for line in stderr if line.strip() != far.PROGRESS_MARK.encode()]
+    if child.returncode == 255:
+        raise _unreached(machine, b"".join(said_lines))
+    if child.returncode:
+        said = b"".join(said_lines).decode(errors="replace").strip()
+        raise RemoteError(said or f"prepare failed with exit {child.returncode}",
                           "correct the work directory or command", exit_code=125)
-    lines = done.stdout.decode("utf-8", errors="replace").splitlines()
+    lines = b"".join(stdout).decode("utf-8", errors="replace").splitlines()
     if not lines or not lines[-1].strip():
         raise RemoteError("prepare returned no work directory", machines.unreached(machine).fix,
                           exit_code=125)

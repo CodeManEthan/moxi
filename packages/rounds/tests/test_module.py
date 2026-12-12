@@ -14,11 +14,11 @@ from moxi_rounds import ci_times, module, notices, paths, sweeping, trial
 
 
 def test_the_module_loads_at_interface_one_with_its_read_api():
-    for iface in (1, 2, 3, 4):
+    for iface in (1, 2, 3, 4, 5, 6):
         found = modules.load("rounds", interface=iface)
         assert found.state == modules.PRESENT, found.reason
         assert found.api is moxi_rounds.api
-    assert modules.load("rounds", interface=5).state != modules.PRESENT
+    assert modules.load("rounds", interface=7).state != modules.PRESENT
 
 
 def test_the_announcement_names_the_command_the_settings_and_their_check():

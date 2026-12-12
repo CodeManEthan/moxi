@@ -5,7 +5,7 @@ import {
   applyFixed, choiceKey, choiceOf, chosenPreset, commandLine, dropsShown, emptyGroups, fieldsFor, filledFields,
   fixedConflict, fixedField, fixedFormValue, fixedNote, fixedOf, followedOf, formPath,
   HARNESS, keepLabel, launchBody, launchesView, leaveOutChoice, NO_PRESET, olderLaunchesPath, olderPath, outcomeOf, parseCatalog,
-  parseForm, parsePasts, parsePresets, parsePreview, pastItem, pastView, personOnly, presetLines, presetProblems, presetsOf,
+  parseForm, parsePasts, parsePresets, parsePreview, pastItem, pastView, presetLines, presetProblems, presetsOf,
   quote, refusalLine, requestOf, resumeBody, shownValue, slotMadeWords, sourceNote, statusOf, targetOf,
 } from "../src/panel.ts";
 import { timesFor } from "../../../ui/web/src/times.ts";
@@ -25,9 +25,9 @@ const LAUNCHER = [field("harness", { type: "enum", default: "claude", values: ["
 const CATALOG = {
   state: "up", detail: null,
   harnesses: [
-    { name: "claude", person_only: false, fields: [...LAUNCHER, field("model"), field("effort", { type: "enum", values: ["low", "high"] }),
+    { name: "claude", fields: [...LAUNCHER, field("model"), field("effort", { type: "enum", values: ["low", "high"] }),
                                field("remote_control", { optional_value: true })] },
-    { name: "codex", person_only: true, fields: [...LAUNCHER, field("model"), field("sandbox")] },
+    { name: "codex", fields: [...LAUNCHER, field("model"), field("sandbox")] },
   ],
 };
 const catalog = parseCatalog(CATALOG);
@@ -41,9 +41,6 @@ test("the catalog reads per harness, and an error or a bad body is told apart", 
                    { state: "error", detail: "it broke", harnesses: [] });
   assert.equal(parseCatalog({ state: "up", detail: null }), null);
   assert.equal(parseCatalog("nope"), null);
-  assert.equal(personOnly(catalog, "claude"), false);
-  assert.equal(personOnly(catalog, "codex"), true);
-  assert.equal(personOnly(catalog, "missing"), false);
 });
 
 test("a harness's form shows that harness in its harness row, each name once", () => {

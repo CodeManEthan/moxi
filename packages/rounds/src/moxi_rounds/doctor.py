@@ -22,7 +22,8 @@ be, with the right mode and size. These look at what rounds needs and keeps:
   on PATH, or, where they are the default `gh` commands, when
   `gh auth status` does not exit 0 (only its exit code is read), naming `moxi rounds
   check --full` as the way through; else `ok`. A repo whose `ci.local` is `"none"` is
-  named as meeting the check gate on CI alone.
+  named as meeting the check gate on CI alone, and a queue project whose builds are
+  checked by CI (`check_by = "ci"`) as such, with the build workflows it reads.
 - queues: for each queue project (`land = "queue"`), `warn` while its queue is paused,
   with the reason and `moxi rounds queue --repo KEY --resume`, and while a member waits
   with no lander running, read from the pid in the lander's lock file without taking
@@ -184,7 +185,7 @@ AUTH_TIMEOUT_S = 10.0
 
 
 def _ci() -> Iterator[Row]:
-    from . import ci
+    from . import checking, ci
     from . import settings as own
 
     try:
@@ -198,21 +199,27 @@ def _ci() -> Iterator[Row]:
         found = ci.declared(settings, repo)
         name, way = f"ci {repo}", "moxi rounds check ROUND B<n> --full, in place of CI"
         # Each such repo is named at any level of its row: its check rests on CI.
-        alone = (" It meets the check gate on CI alone: its ci.local is \"none\"."
+        about = (" It meets the check gate on CI alone: its ci.local is \"none\"."
                  if found.local is None else "")
-        commands = (found.status, found.ids, *((found.jobs,) if found.reads_jobs else ()))
+        if checking.by_ci(settings, repo):
+            about += (" Its builds are checked by CI, read under "
+                      + ", ".join(one.path for one in found.build_workflows) + ".")
+        jobs = ((found.jobs or ci.JOBS),) if found.reads_jobs else ()
+        commands = (found.status, found.ids, *jobs)
         missing = [argv[0] for argv in commands if shutil.which(argv[0]) is None]
         if missing:
             yield Row(MODULE, name, "warn",
                       f"{', '.join(dict.fromkeys(missing))} is not on PATH, so CI can't be "
-                      f"read for a build in it.{alone}", way)
+                      f"read for a build in it.{about}", way)
             continue
-        if (found.status, found.ids) == (ci.STATUS, ci.IDS) and not _gh_logged_in():
+        uses_default_gh = ((found.status, found.ids) == (ci.STATUS, ci.IDS)
+                           or (found.reads_jobs and found.jobs is None))
+        if uses_default_gh and not _gh_logged_in():
             yield Row(MODULE, name, "warn",
                       "gh auth status does not exit 0: gh is not logged in to the repo's "
-                      f"host, so CI can't be read.{alone}", f"gh auth login, or {way}")
+                      f"host, so CI can't be read.{about}", f"gh auth login, or {way}")
             continue
-        yield Row(MODULE, name, "ok", f"the commands that read CI are there.{alone}")
+        yield Row(MODULE, name, "ok", f"the commands that read CI are there.{about}")
 
 
 def _gh_logged_in() -> bool:

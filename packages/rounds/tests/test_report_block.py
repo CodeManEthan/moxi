@@ -30,6 +30,7 @@ BUILD_FINDINGS = FINDINGS.replace('state = "open"', 'state = "no-action"')
 
 BUILD = f"""
 kind = "build"
+switches = "none"
 verdict = "publishable"
 pass = "drift"
 by = "critic"
@@ -579,7 +580,10 @@ FILL = {
     ("[[wait]]", "id"): '"W1"', ("[[wait]]", "text"): '"look at the page"',
     ("[[decision]]", "id"): '"M1"', ("[[decision]]", "stage"): '"B1"',
     ("[[decision]]", "weight"): '"major"', ("[[decision]]", "forecloses"): "true",
-    ("[[decision]]", "text"): '"it searches twice"',
+    ("[[decision]]", "text"): '"it searches twice"', ("", "switches"): '"listed"',
+    ("[[switch]]", "id"): '"N1"', ("[[switch]]", "key"): '"rounds:notices.timer"',
+    ("[[switch]]", "what"): '""', ("[[switch]]", "how"): '"turn the timer on"',
+    ("[[switch]]", "needs"): '"operator"',
 }
 
 
@@ -626,6 +630,7 @@ def test_the_empty_block_of_each_kind_is_read_once_filled(tmp_path, kind):
     assert len(read.findings) == (1 if kind in ("design", "build", "step") else 0)
     assert len(read.waits) == (1 if kind in ("build", "step") else 0)
     assert len(read.decisions) == (1 if kind in ("build", "majors") else 0)
+    assert len(read.switch_rows) == (1 if kind == "build" else 0)
 
 
 def test_the_empty_block_of_a_retro_report_needs_only_who_wrote_it(tmp_path):

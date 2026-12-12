@@ -1,4 +1,4 @@
-"""The sign-in: OAuth 2.1 the way Claude's connector service needs it.
+"""The sign-in: OAuth 2.1 the way chat apps' connector services need it.
 
 `OAuth` is the door's `moxi_connector.signin.SignIn`. For each origin O it mounts
 (`OAuth.mount(origin)`), it serves these paths, each by one handler, every value from O:
@@ -23,8 +23,11 @@ origin is mounted. Clients and grants live in the grants file (`moxi_connector.g
 read again whenever it changes, so a revoke from the command line works with the process up
 or down. `/token` touches only memory and that file, never the network or a provider.
 
-**Registration.** A client may register only redirect URIs in `redirect_uris`; any other is
-400 `invalid_redirect_uri`. At most `grants.UNFINISHED_MAX` clients that never held a grant
+**Registration.** A client's requested redirect URIs that match the allowed callbacks
+(`moxi_connector.callbacks`) are kept, in the order sent, and the rest dropped; the stored
+client and the answer carry only the kept ones. With none kept the answer is 400
+`invalid_redirect_uri`. The `register` row counts what was kept and names up to
+`DROPPED_SHOWN` dropped URIs, each without its query or fragment. At most `grants.UNFINISHED_MAX` clients that never held a grant
 exist, each kept `grants.UNFINISHED_KEEP`; past that, 400 `invalid_client_metadata`. A client
 that has held a grant is kept until `moxi connector revoke --all`. A client secret rests only
 as its hash.
@@ -32,8 +35,15 @@ as its hash.
 **Tokens.** An access token lives an hour. A refresh rotates the pair. A retired refresh
 token is answered once more while the pair that replaced it has never been used and less
 than `grants.GRACE` has passed; otherwise it is reuse, and the whole grant is revoked. A
-grant lives `refresh_days` from its last refresh. A grant whose resource is not the current
-O/mcp is stale and answered 401 until O comes back.
+grant admitted through `callbacks.gemini` doesn't rotate (`grants.rotates`): a refresh
+gives it a new access token and answers back the refresh token presented. A grant lives
+`refresh_days` from its last refresh. A grant whose resource is not the current O/mcp is
+stale and answered 401 until O comes back. A key (`grants.KEY`) is an access token with no
+expiry of its own, accepted only on `POST /mcp`, live `refresh_days` past its last use.
+
+**Identities.** The page gives a sign-in the identity its code names, else its app's own
+(`callbacks.own_identity`). Each call's `Grant` carries the identity and the kind, and
+`on_change`, when set, runs after each grant the process makes or revokes.
 
 **Limits on callers without a token**, per minute: 10 registrations, 20 `GET /authorize`,
 20 `POST /authorize`, 60 `POST /token`. Past a cap the answer is 429; at `/authorize` it
@@ -79,6 +89,7 @@ from starlette.middleware.authentication import AuthenticationMiddleware
 from starlette.routing import request_response
 
 from . import calllog, codes, grants
+from .callbacks import Callbacks, own_identity
 from .origin import ASM_PATH, PRM_PATH, Origin
 from .signin import GRANT, ASGIApp, Grant, Mount
 
@@ -86,6 +97,12 @@ log = logging.getLogger("moxi.connector.oauth")
 
 #: The one scope the connector grants.
 SCOPE = "mcp"
+#: The scopes the metadata names: a refresh token carries both, so a refresh naming
+#: either passes.
+SCOPES = [SCOPE, "offline_access"]
+#: Dropped URIs a `register` row names, at most, and the characters of each.
+DROPPED_SHOWN = 8
+DROPPED_CHARS = 200
 #: The token endpoint's client authentication methods, as the SDK's `ClientAuthenticator`
 #: accepts them.
 AUTH_METHODS = ["none", "client_secret_post", "client_secret_basic"]
@@ -103,10 +120,12 @@ MAX_BODY = 64 * 1024
 #: Seconds between two writes of one grant's last use.
 USED_EVERY = 60
 
-UNKNOWN_CLIENT = ("This sign-in uses a client the connector doesn't know. In Claude, remove "
+UNKNOWN_CLIENT = ("This sign-in uses a client the connector doesn't know. In the app, remove "
                   "the connector and add it again.")
 BAD_REDIRECT = ("This sign-in asks to return to an address the connector doesn't allow. In "
-                "Claude, remove the connector and add it again.")
+                "the app, remove the connector and add it again.")
+NO_CALLBACK = ("redirect_uris holds no callback this connector allows; moxi connector log "
+               "shows what was sent.")
 TOO_MANY_PENDING = "Too many sign-ins in progress. Try again in a few minutes."
 TOO_MANY_CLIENTS = "too many clients; try again later"
 SLOW_DOWN = b"Too many requests. Try again in a minute.\n"
@@ -153,6 +172,8 @@ class AuthRequest:
     code_challenge: str
     state: str
     resource: str
+    #: The callback list that admitted `redirect_uri` (`callbacks.APPS`).
+    app: str | None = None
 
 
 @dataclass
@@ -165,24 +186,33 @@ class Pending:
 
 
 class Code(AuthorizationCode):
-    """An OAuth code, with the label its grant will carry."""
+    """An OAuth code, with the label, app and identity its grant will carry."""
 
     label: str | None = None
+    app: str | None = None
+    identity: str | None = None
 
 
 class Access(AccessToken):
-    """An access token's grant, as the verifier found it."""
+    """An access token's grant (or a key), as the verifier found it."""
 
     grant_id: str
     label: str | None = None
+    identity: str | None = None
+    kind: str = grants.SIGN_IN
 
 
 class Refresh(RefreshToken):
-    """A presented refresh token, with its grant and its verdict."""
+    """A presented refresh token, with its grant and its verdict. `token` is the token
+    itself, held in memory for the one answer that gives it back (a grant that doesn't
+    rotate); the object's repr leaves it out."""
 
     grant_id: str
     hash: str
     verdict: str
+
+    def __repr_args__(self):
+        return [(k, v) for k, v in super().__repr_args__() if k != "token"]
 
 
 # -- the limits on callers without a token -------------------------------------------------
@@ -216,18 +246,23 @@ class Limits:
 class OAuth:
     """The sign-in the door mounts for each origin (`signin.SignIn`).
 
-    `store` is the grants file, `calllog` the call log, `redirect_uris` the callbacks a
-    client may register, `refresh_days` a grant's lifetime after its last refresh. `page`
+    `store` is the grants file, `calllog` the call log, `callbacks` the callback lists a
+    client may register from (`callbacks.Callbacks`, or a mapping of app to entries),
+    `refresh_days` a grant's lifetime after its last refresh. `on_change`, when set, is a
+    plain function run after each grant the process makes or revokes. `page`
     makes the `/authorize` app for one `Under`: the sign-in page (`moxi_connector.page`)
     unless a test gives another. `codes` are the one-time codes minted at the terminal;
     they outlive an origin, so they live here and not on an `Under`."""
 
     def __init__(self, store: grants.Store, calllog_: calllog.Writer, *,
-                 redirect_uris: Iterable[str], clock: Callable[[], float] = time.time,
+                 callbacks: Callbacks | Mapping[str, Iterable[str]],
+                 clock: Callable[[], float] = time.time,
                  page: Callable[[Under], ASGIApp] | None = None):
         self.store = store
         self.calllog = calllog_
-        self.redirect_uris = tuple(redirect_uris)
+        self.callbacks = (callbacks if isinstance(callbacks, Callbacks)
+                          else Callbacks(callbacks))
+        self.on_change: Callable[[], Any] | None = None
         self.clock = clock
         self.store.clock = clock
         self.limits = Limits(clock)
@@ -245,6 +280,24 @@ class OAuth:
     @property
     def refresh_days(self) -> int:
         return self.store.days
+
+    @property
+    def redirect_uris(self) -> tuple[str, ...]:
+        """Every allowed callback entry, for the page's `form-action`."""
+        return self.callbacks.entries
+
+    def identities(self) -> frozenset[str | None]:
+        """The identity of every live grant, None for grants that name none."""
+        return grants.identities(self.store.view(), self.clock(), self.refresh_days)
+
+    def changed(self) -> None:
+        """Run `on_change`, if set; a fault is logged and never fails the caller."""
+        if self.on_change is None:
+            return
+        try:
+            self.on_change()
+        except Exception:  # noqa: BLE001
+            log.exception("the grants' change couldn't be handed on")
 
     def mount(self, origin: Origin) -> Mount:
         """The routes and the guard for `origin`. The previous origin's pending requests and
@@ -276,6 +329,7 @@ class OAuth:
         if not switch_on:
             count = await asyncio.to_thread(self.store.revoke_all, by="stop")
             await self.event("revoke", all=True, by="stop", count=count)
+            self.changed()
 
     # -- the call log ---------------------------------------------------------------------
 
@@ -323,7 +377,9 @@ class OAuth:
         now = self.clock()
         self._seen[gid] = now
         last = self._used.get(gid)
-        if grant.get("replacement_used") and last is not None and now - last < USED_EVERY:
+        settled = (grants.kind_of(grant) == grants.KEY
+                   or grants.tokens(grant).get("replacement_used"))
+        if settled and last is not None and now - last < USED_EVERY:
             return
         self._used[gid] = now
         try:
@@ -356,7 +412,8 @@ class Under:
             raise PageError(400, UNKNOWN_CLIENT)
         redirect = params.get("redirect_uri") or ""
         registered = [str(u) for u in (client["metadata"].get("redirect_uris") or ())]
-        if redirect not in registered or redirect not in self.oauth.redirect_uris:
+        app = self.oauth.callbacks.app_for(redirect) if redirect in registered else None
+        if app is None:
             raise PageError(400, BAD_REDIRECT)
         state = params.get("state") or ""
 
@@ -378,7 +435,7 @@ class Under:
         if resource not in (None, "", self.origin.resource):
             refuse("invalid_target", "this server's resource is " + self.origin.resource)
         return AuthRequest(client_id, client["metadata"].get("client_name"), redirect,
-                           challenge, state, self.origin.resource)
+                           challenge, state, self.origin.resource, app)
 
     def open(self, request: AuthRequest) -> str:
         """Keep a checked request for `PENDING_LIFE`; its id. Raises `TooMany` when
@@ -407,9 +464,10 @@ class Under:
             return 0
         return PENDING_MISSES - found.misses
 
-    def issue(self, pid: str, *, label: str | None = None) -> str:
+    def issue(self, pid: str, *, label: str | None = None, identity: str | None = None) -> str:
         """Spend pending request `pid` and make its OAuth code (single use, `CODE_LIFE`,
-        bound to the client, the redirect URI, the challenge and O/mcp). Returns the URL to
+        bound to the client, the redirect URI, the challenge and O/mcp). Its grant acts as
+        `identity`, else as its app's own (`callbacks.own_identity`). Returns the URL to
         redirect the browser to: the redirect URI with `code`, `state` and `iss`. Raises
         `KeyError` when the request is gone. No await: the spend is one step on the loop."""
         found = self.waiting(pid)
@@ -423,7 +481,8 @@ class Under:
             code="", scopes=[SCOPE], expires_at=self.oauth.clock() + CODE_LIFE,
             client_id=req.client_id, code_challenge=req.code_challenge,
             redirect_uri=req.redirect_uri, redirect_uri_provided_explicitly=True,
-            resource=req.resource, label=label)
+            resource=req.resource, label=label, app=req.app,
+            identity=identity if identity is not None else own_identity(req.app))
         return construct_redirect_uri(req.redirect_uri, code=code, state=req.state,
                                       iss=self.origin.issuer)
 
@@ -447,7 +506,7 @@ class Under:
         return OAuthMetadata(
             issuer=o.issuer, authorization_endpoint=o.authorization_endpoint,
             token_endpoint=o.token_endpoint, registration_endpoint=o.registration_endpoint,
-            revocation_endpoint=o.revocation_endpoint, scopes_supported=[SCOPE],
+            revocation_endpoint=o.revocation_endpoint, scopes_supported=list(SCOPES),
             response_types_supported=["code"],
             grant_types_supported=["authorization_code", "refresh_token"],
             token_endpoint_auth_methods_supported=list(AUTH_METHODS),
@@ -516,12 +575,18 @@ class Provider:
             {**found["metadata"], "client_id": client_id, "client_secret": None})
 
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
-        allowed = self.oauth.redirect_uris
+        allowed = self.oauth.callbacks
         uris = [str(u) for u in client_info.redirect_uris or ()]
-        bad = [u for u in uris if u not in allowed]
-        if bad or not uris:
-            raise RegistrationError("invalid_redirect_uri",
-                                    "redirect_uris may hold only Claude's callbacks")
+        kept = [u for u in uris if allowed.allows(u)]
+        dropped = [u for u in uris if not allowed.allows(u)]
+        sent = list(client_info.redirect_uris or ())
+        if not kept:
+            await self.oauth.event("register", collapse="register", client=None,
+                                   client_name=grants._shown(client_info.client_name),
+                                   auth_method=client_info.token_endpoint_auth_method,
+                                   kept=0, dropped=_dropped(dropped))
+            raise RegistrationError("invalid_redirect_uri", NO_CALLBACK)
+        client_info.redirect_uris = [u for u in sent if str(u) in kept]
         secret = client_info.client_secret
         metadata = client_info.model_dump(mode="json", exclude_none=True,
                                           exclude={"client_id", "client_secret"})
@@ -533,7 +598,8 @@ class Provider:
         await self.oauth.event(
             "register", collapse="register", client=client_info.client_id,
             client_name=grants._shown(client_info.client_name),
-            auth_method=client_info.token_endpoint_auth_method)
+            auth_method=client_info.token_endpoint_auth_method, kept=len(kept),
+            dropped=_dropped(dropped))
 
     async def authorize(self, client, params) -> str:
         raise NotImplementedError("the sign-in page serves /authorize")
@@ -561,11 +627,13 @@ class Provider:
             gid = await asyncio.to_thread(
                 self.store.add_grant, client.client_id or "", label=spent.label,
                 resource=spent.resource or self.under.origin.resource,
-                access_hash=grants.digest(access), refresh_hash=grants.digest(refresh))
+                access_hash=grants.digest(access), refresh_hash=grants.digest(refresh),
+                app=spent.app, identity=spent.identity)
         except grants.Gone:
             raise TokenError("invalid_grant", "the client is no longer known") from None
         await self.oauth.event("token", grant=gid, client=client.client_id,
-                               label=spent.label)
+                               label=spent.label, app=spent.app, identity=spent.identity)
+        self.oauth.changed()
         return _pair(access, refresh)
 
     # refresh tokens
@@ -583,7 +651,7 @@ class Provider:
         grant = self.store.grant(verdict.grant)
         if grant is None or grants.is_stale(grant, self.under.origin.resource):
             return None
-        return Refresh(token="", client_id=client.client_id or "", scopes=[SCOPE],
+        return Refresh(token=refresh_token, client_id=client.client_id or "", scopes=list(SCOPES),
                        resource=grant["resource"], grant_id=verdict.grant, hash=h,
                        verdict=verdict.kind)
 
@@ -597,16 +665,17 @@ class Provider:
         if acted.kind not in ("live", "grace"):
             raise TokenError("invalid_grant", "refresh token does not exist")
         self.oauth._used.pop(acted.grant or "", None)
-        return _pair(access, refresh)
+        return _pair(access, refresh if acted.rotated else refresh_token.token)
 
     async def _after(self, acted: grants.Verdict, client) -> None:
         if acted.kind == "reuse":
             await self.oauth.event("refresh-reuse", grant=acted.grant, client=client.client_id)
+            self.oauth.changed()
         elif acted.kind == "expired":
             await self.oauth.event("grant-dropped", grant=acted.grant, why="lifetime")
         elif acted.kind in ("live", "grace"):
             await self.oauth.event("refresh", grant=acted.grant, client=client.client_id,
-                                   grace=acted.kind == "grace")
+                                   grace=acted.kind == "grace", rotated=acted.rotated)
 
     # access tokens
 
@@ -616,13 +685,16 @@ class Provider:
             return None
         gid, grant = found
         now = self.oauth.clock()
+        kind = grants.kind_of(grant)
+        expires = grants.tokens(grant).get("access_expires")
         if (not grants.is_live(grant, now, self.oauth.refresh_days)
-                or now >= grant["access_expires"]
+                or (kind != grants.KEY and (expires is None or now >= expires))
                 or grants.is_stale(grant, self.under.origin.resource)):
             return None
         await self.oauth.on_used(gid, grant)
         return Access(token="", client_id=grant["client"], scopes=[SCOPE],
-                      resource=grant["resource"], grant_id=gid, label=grant.get("label"))
+                      resource=grant["resource"], grant_id=gid, label=grant.get("label"),
+                      identity=grants.identity_of(grant), kind=kind)
 
     async def verify_token(self, token: str) -> Access | None:
         return await self.load_access_token(token)
@@ -633,6 +705,17 @@ class Provider:
             return
         if await asyncio.to_thread(self.store.revoke, gid, by="client"):
             await self.oauth.event("revoke", grant=gid, by="client")
+            self.oauth.changed()
+
+
+def _dropped(uris: Iterable[str]) -> list[str]:
+    """Up to `DROPPED_SHOWN` dropped URIs as a `register` row names them: each without its
+    query or fragment, control and format characters removed, cut to `DROPPED_CHARS`."""
+    out = []
+    for uri in list(uris)[:DROPPED_SHOWN]:
+        bare = uri.split("#", 1)[0].split("?", 1)[0]
+        out.append(grants._shown(bare, DROPPED_CHARS) or "")
+    return out
 
 
 def _pair(access: str, refresh: str) -> OAuthToken:
@@ -750,13 +833,15 @@ def _with_grant(app: ASGIApp) -> ASGIApp:
         user = scope.get("user")
         if isinstance(user, AuthenticatedUser) and isinstance(user.access_token, Access):
             token = user.access_token
-            scope[GRANT] = Grant(token.grant_id, token.label, token.client_id)
+            scope[GRANT] = Grant(token.grant_id, token.label, token.client_id,
+                                 identity=token.identity, kind=token.kind)
         await app(scope, receive, send)
 
     return inner
 
 
-__all__ = ["AUTH_METHODS", "Access", "AuthRequest", "CAPS", "CODE_LIFE", "Code",
-           "HashedSecrets", "Limits", "OAuth", "PENDING_LIFE", "PENDING_MAX",
-           "PENDING_MISSES", "PageError", "Pending", "Provider", "RedirectError", "Refresh",
-           "SCOPE", "TooMany", "UNKNOWN_CLIENT", "Under", "methods", "limited"]
+__all__ = ["AUTH_METHODS", "Access", "AuthRequest", "BAD_REDIRECT", "CAPS", "CODE_LIFE",
+           "Code", "DROPPED_CHARS", "DROPPED_SHOWN", "HashedSecrets", "Limits",
+           "NO_CALLBACK", "OAuth", "PENDING_LIFE", "PENDING_MAX", "PENDING_MISSES",
+           "PageError", "Pending", "Provider", "RedirectError", "Refresh", "SCOPE", "SCOPES",
+           "TooMany", "UNKNOWN_CLIENT", "Under", "methods", "limited"]

@@ -13,3 +13,4 @@ src/moxi_turns/endpoint.py Endpoint._write_hello os.replace
 src/moxi_turns/opencode.py OpenCodeHarness.start os.fdopen
 src/moxi_turns/opencode.py OpenCodeHarness.start os.open
 src/moxi_turns/opencode_server.py Server._drain .open
+src/moxi_turns/pi_endpoint.py run os.fdopen

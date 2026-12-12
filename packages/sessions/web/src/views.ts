@@ -5,7 +5,7 @@ import type { Entry, Failure, Header, Listing, Row, WindowAnswer } from "./feed.
 import { displayName } from "./harness-names.ts";
 
 /** The harnesses whose sessions the page reads. */
-export const HARNESSES = ["claude", "codex", "opencode", "muse", "grok", "antigravity"] as const;
+export const HARNESSES = ["claude", "codex", "opencode", "muse", "grok", "antigravity", "pi"] as const;
 export type Harness = (typeof HARNESSES)[number];
 
 /** Each harness's name as the page shows it. */
@@ -16,6 +16,7 @@ export const HARNESS_LABELS: Record<Harness, string> = {
   get muse() { return displayName("muse"); },
   get grok() { return displayName("grok"); },
   get antigravity() { return displayName("antigravity"); },
+  get pi() { return displayName("pi"); },
 };
 
 export const harnessLabel = (name: string): string => displayName(name);
