@@ -899,6 +899,7 @@ def test_doctor_rows_wezterm_covers_every_windows_check(fence, monkeypatch):
     assert rows["run worker"].state == "warn" and "slot 1" in rows["run worker"].detail
     assert rows["jobs"].state == "warn" and "build" in rows["jobs"].detail
     assert rows["home tabs"].state == "warn" and "slot 1" in rows["home tabs"].detail
+    assert "whose home tab is gone" in rows["home tabs"].fix
     assert rows["run ends"].state == "warn" and "failed home move" in rows["run ends"].detail
 
     # Below ConPTY build fails system row.
@@ -1009,8 +1010,7 @@ def test_doctor_shell_row_warns_when_slots_cannot_see_the_shells_programs(
     assert "--force" in row.detail
 
 
-def test_doctor_home_tabs_row_names_an_unknown_read_and_busy_child_processes(
-        fence, monkeypatch):
+def _doctor_home_tabs_with_read(fence, monkeypatch, home_read):
     panes_json = json.dumps([
         {"window_id": 1, "tab_id": 1, "pane_id": 7, "workspace": "moxi-slot-1",
          "tab_title": wezterm.HOME_TITLE, "title": "person-set title",
@@ -1031,26 +1031,39 @@ def test_doctor_home_tabs_row_names_an_unknown_read_and_busy_child_processes(
 
     def unknown(server_now, pane_ids, shell):
         calls.append((server_now, tuple(pane_ids), shell))
-        return {"7": wezterm.HomeRead(
-            idle=False,
-            why="no process in the mux server carries pane 7",
-        )}
+        return {"7": home_read}
 
     monkeypatch.setattr(wezterm, "read_homes", unknown)
-    row = _doctor()["home tabs"]
+    return _doctor()["home tabs"], calls
+
+
+def test_doctor_home_tabs_row_names_changed_pane_without_a_fix(fence, monkeypatch):
+    row, calls = _doctor_home_tabs_with_read(
+        fence,
+        monkeypatch,
+        wezterm.HomeRead(
+            idle=False,
+            why="no process in the mux server carries pane 7",
+        ),
+    )
     assert row.state == "warn"
     assert "slot 1: no process in the mux server carries pane 7" in row.detail
     assert calls and calls[-1][0] == ServerNow(200, 10.0, "b1:200@10000")
     assert calls[-1][1:] == (("7",), "cmd.exe")
+    assert row.fix is None
 
-    monkeypatch.setattr(wezterm, "read_homes", lambda server_now, pane_ids, shell: {
-        "7": wezterm.HomeRead(idle=False, children=("ssh-agent.exe", "helper.exe")),
-    })
-    row = _doctor()["home tabs"]
+
+def test_doctor_home_tabs_row_names_busy_children_without_a_fix(fence, monkeypatch):
+    row, _ = _doctor_home_tabs_with_read(
+        fence,
+        monkeypatch,
+        wezterm.HomeRead(idle=False, children=("ssh-agent.exe", "helper.exe")),
+    )
     assert row.state == "warn"
     assert "slot 1's home shell has child processes" in row.detail
     assert "ssh-agent.exe, helper.exe" in row.detail
     assert "reads busy" in row.detail
+    assert row.fix is None
 
 
 def test_doctor_server_mode_row_reads_the_supervisors_unit_state(fence, monkeypatch):

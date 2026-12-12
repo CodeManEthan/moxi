@@ -1428,10 +1428,15 @@ def doctor_rows_wezterm() -> Iterator[Row]:
                         f"home tab '{HOME_TITLE}' is gone in {', '.join(missing_homes)}"
                     )
                 details.extend(read_problems)
+                fix = None
+                if missing_homes:
+                    fix = (
+                        "recreate each slot whose home tab is gone with "
+                        "`moxi slots remove N --force` then `moxi slots create N`"
+                    )
                 yield _row("home tabs", "warn",
                            "; ".join(details),
-                           "recreate the slot with `moxi slots remove N --force` then "
-                           "`moxi slots create N`")
+                           fix)
             else:
                 yield _row("home tabs", "ok", "all live slots have their home tab")
     else:
