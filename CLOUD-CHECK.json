@@ -1,0 +1,35 @@
+{
+  "tip": "3da7badf8070bcb0cdc60f434cceabcdeb072346",
+  "base": "7a0fa5a3bf6b962d9cc2719e17f5559546b1e416",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 7a0fa5a3bf6b962d9cc2719e17f5559546b1e416",
+  "exit": 1,
+  "packages": {
+    "sessions": "passed",
+    "usage": "passed",
+    "moxi-dev": "passed",
+    "launcher": "passed",
+    "secrets": "passed",
+    "projects": "passed",
+    "notes": "passed",
+    "connector": "passed",
+    "rounds": "passed",
+    "memory": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "rounds:tests/test_check_slots.py::test_a_live_first_process_named_by_pid_and_start_time_is_the_run"
+  ],
+  "environment_failures": [
+    {
+      "id": "launcher:tests/test_folder_trust.py::test_a_relative_paths_worktree_opened_through_a_symlink_gets_rules",
+      "kind": "old-git",
+      "why": "git 2.43.0 is older than 2.54 (no `git worktree add --relative-paths`, exit 129)",
+      "rerun": "failed"
+    }
+  ],
+  "failure_text": {
+    "rounds:tests/test_check_slots.py::test_a_live_first_process_named_by_pid_and_start_time_is_the_run": "[gw1] linux -- Python 3.12.13 /home/user/moxi/.moxi-dev/env-3.12/bin/python\n\nstarted = <function started.<locals>.start at 0x7f1581f2e020>\n\n    @POSIX\n    def test_a_live_first_process_named_by_pid_and_start_time_is_the_run(started):\n        tag = a_tag()\n>       assert check_line.run_alive(record(started([PY, \"-c\", SLEEP], tag=tag), tag=tag))\nE       AssertionError: assert False\nE        +  where False = <function run_alive at 0x7f1591544ae0>({'run_tag': '998aa47fcefb47e8b3892afe200afc50', 'run_pid': 16776, 'run_started': 1797090035.82})\nE        +    where <function run_alive at 0x7f1591544ae0> = check_line.run_alive\nE        +    and   {'run_tag': '998aa47fcefb47e8b3892afe200afc50', 'run_pid': 16776, 'run_started': 1797090035.82} = record(<Popen: returncode: None args: ['/home/user/moxi/.moxi-dev/env-3.12/bin/pyth...>, tag='998aa47fcefb47e8b3892afe200afc50')\nE        +      where <Popen: returncode: None args: ['/home/user/moxi/.moxi-dev/env-3.12/bin/pyth...> = <function started.<locals>.start at 0x7f1581f2e020>(['/home/user/moxi/.moxi-dev/env-3.12/bin/python', '-c', 'import time; time.sleep(120)'], tag='998aa47fcefb47e8b3892afe200afc50')\n\ntests/test_check_slots.py:896: AssertionError"
+  },
+  "duration_s": 2390,
+  "notes": "git 2.43.0 (git-core PPA blocked by proxy); Playwright chromium-1248 download blocked, symlinked preinstalled chromium-1243, browser tests ran. moxi-dev reported total 2390.2s. The old-git test was rerun alone and failed the same way."
+}
