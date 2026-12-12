@@ -16,7 +16,7 @@ from moxi import modules
 
 from conftest import write_config
 
-from moxi_comms import connector
+from moxi_comms import connector, ring
 from moxi_comms import chat_address as address
 
 ME = "claude-app"
@@ -27,8 +27,28 @@ A_CSE = "cse_" + "a1" * 12
 B = "session_" + "b2" * 12
 
 
-def record(session, t, identity=ME):
-    address.record_session(identity, session, clock=lambda: t)
+#: The names the calls here act for: `ME` first, so its file is `chat-address.json`.
+NAMES = (ME, OTHER)
+
+
+def record(session, t, identity=ME, names=NAMES):
+    address.record_session(identity, session, names=names, clock=lambda: t)
+
+
+def read(name=ME):
+    return address.read(name=name, names=NAMES)
+
+
+def update(fn, name=ME):
+    return address.update(fn, name=name, names=NAMES)
+
+
+def path_of(name=ME):
+    return address.address_path(name=name, names=NAMES)
+
+
+def status_rows(name=ME, names=NAMES):
+    return address.status_rows(name, names=names)
 
 
 def ring_state(doc):
@@ -39,8 +59,8 @@ def ring_state(doc):
 
 def test_the_first_call_writes_the_address_and_an_empty_ring_state():
     record(A, T0)
-    doc = address.read()
-    assert address.address_path().name == "chat-address.json"
+    doc = read()
+    assert path_of().name == "chat-address.json"
     assert (doc["identity"], doc["session"], doc["stale"]) == (ME, A, None)
     assert doc["at"] == doc["changed_at"] == address.stamp(T0)
     assert ring_state(doc) == address.RING_DEFAULTS
@@ -49,17 +69,17 @@ def test_the_first_call_writes_the_address_and_an_empty_ring_state():
 def test_the_newest_call_wins_and_a_new_session_sets_changed_at():
     record(A, T0)
     record(B, T0 + 60)
-    doc = address.read()
+    doc = read()
     assert doc["session"] == B
     assert doc["at"] == doc["changed_at"] == address.stamp(T0 + 60)
 
 
 def test_the_same_session_in_its_other_form_refreshes_keeps_the_form_and_clears_stale():
     record(A, T0)
-    address.update(lambda old: {**old, "stale": {"at": address.stamp(T0 + 5),
+    update(lambda old: {**old, "stale": {"at": address.stamp(T0 + 5),
                                                   "reason": "Session not found"}})
     record(A_CSE, T0 + 60)
-    doc = address.read()
+    doc = read()
     assert doc["session"] == A_CSE
     assert doc["at"] == address.stamp(T0 + 60)
     assert doc["changed_at"] == address.stamp(T0)
@@ -74,29 +94,30 @@ def test_a_new_session_changes_no_part_of_the_ring_state_an_open_attempt_include
             "floor": 50, "seq": 7, "fails": 1,
             "attempt": {"seq": 7, "by": "link", "session": A, "at": address.stamp(T0 + 1)},
             "next_ring_at": address.stamp(T0 + 120), "last_at": address.stamp(T0 - 60)}
-    address.update(lambda old: {**old, **ring})
+    update(lambda old: {**old, **ring})
     record(B, T0 + 30)
-    doc = address.read()
+    doc = read()
     assert doc["session"] == B
     assert ring_state(doc) == ring
 
 
 def test_another_identitys_file_is_written_for_this_identity():
-    record(A, T0, identity="another-app")
-    assert address.status_rows(ME)[0][2].startswith(f"none recorded for {ME}")
-    record(A, T0 + 60)
-    doc = address.read()
+    # The file a connector started as another-app wrote, read after a start as ME.
+    record(A, T0, identity="another-app", names=("another-app",))
+    assert status_rows(names=(ME,))[0][2].startswith(f"none recorded for {ME}")
+    record(A, T0 + 60, names=(ME,))
+    doc = read()
     assert doc["identity"] == ME
     assert doc["changed_at"] == address.stamp(T0 + 60)
 
 
 def test_an_unreadable_file_is_written_afresh():
-    path = address.address_path()
+    path = path_of()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("[not an object", encoding="utf-8")
-    assert address.read() is None
+    assert read() is None
     record(A, T0)
-    assert address.read()["session"] == A
+    assert read()["session"] == A
 
 
 _WRITER = """
@@ -110,8 +131,8 @@ def bump(old):
     return doc
 
 for _ in range(int(sys.argv[2])):
-    address.update(bump)
-    address.record_session("claude-app", sys.argv[3])
+    address.update(bump, name="claude-app", names=("claude-app",))
+    address.record_session("claude-app", sys.argv[3], names=("claude-app",))
 """
 
 
@@ -122,7 +143,7 @@ def test_two_writers_under_the_lock_leave_one_whole_file():
              for tag, session in (("one", A), ("two", B))]
     for proc in procs:
         assert proc.wait(timeout=60) == 0
-    doc = json.loads(address.address_path().read_text(encoding="utf-8"))
+    doc = json.loads(path_of().read_text(encoding="utf-8"))
     # Every read-change-write of both processes landed: none was lost to the other's.
     assert doc["seq"] == 2 * rounds
     assert (doc["by_one"], doc["by_two"]) == (rounds, rounds)
@@ -130,41 +151,64 @@ def test_two_writers_under_the_lock_leave_one_whole_file():
 
 
 def test_a_second_names_file_is_kept_apart_under_chat_addresses():
-    write_config(None, '[connector]\nidentities = ["claude-call"]\n')
     record(A, T0)
     record(B, T0, identity=OTHER)
-    assert address.address_path(ME).name == "chat-address.json"
-    other_path = address.address_path(OTHER)
+    assert path_of().name == "chat-address.json"
+    other_path = path_of(OTHER)
     assert other_path.parent.name == "chat-addresses"
     assert other_path.name == "claude-call.json"
-    assert address.read(ME)["session"] == A and address.read(OTHER)["session"] == B
-    assert address.read()["session"] == A
+    assert read()["session"] == A and read(OTHER)["session"] == B
+    assert read()["session"] == A
     # A stale mark and a ring-state write on one name touch no other name's file.
-    address.update(lambda old: {**old, "stale": {"at": address.stamp(T0 + 5),
+    update(lambda old: {**old, "stale": {"at": address.stamp(T0 + 5),
                                                   "reason": "Session not found"}},
-                   OTHER)
-    assert address.read(OTHER)["stale"] is not None
-    assert address.read(ME)["stale"] is None
-    [mine] = address.status_rows(ME)
-    [other] = address.status_rows(OTHER)
+           OTHER)
+    assert read(OTHER)["stale"] is not None
+    assert read()["stale"] is None
+    [mine] = status_rows()
+    [other] = status_rows(OTHER)
     assert mine[0] == "chat address" and other[0] == "chat address: claude-call"
     assert other[1] == "warn"
+
+
+def test_a_name_not_in_names_gets_no_path_and_nothing_is_made():
+    state = path_of().parent
+    for call in (lambda: address.address_path(name="carol-app", names=(ME,)),
+                 lambda: address.read(name="carol-app", names=(ME,)),
+                 lambda: address.update(lambda old: {}, name="carol-app", names=(ME,)),
+                 lambda: address.record_session("carol-app", A, names=(ME,)),
+                 lambda: address.status_rows("carol-app", names=(ME,))):
+        with pytest.raises(address.NotListed, match="carol-app isn't a name"):
+            call()
+    assert not (state / address.ADDRESSES_DIR).exists()
+    assert not path_of().exists()
+
+
+def test_the_first_of_names_has_chat_address_json_whatever_the_config_says():
+    # Nothing here reads the config: an identity it names, or a config that can't be
+    # read, moves no name's file.
+    write_config(None, '[connector]\nidentity = "carol-app"\nwait_max_s = 0\n')
+    names = ("bob-app",)
+    assert address.address_path(name="bob-app", names=names).name == "chat-address.json"
+    address.record_session("bob-app", A, names=names)
+    assert address.read(name="bob-app", names=names)["session"] == A
+    assert not (path_of().parent / address.ADDRESSES_DIR).exists()
 
 
 # --------------------------------------------------------------------------- the status row
 
 def test_the_status_row_says_when_and_never_shows_the_id():
-    [row] = address.status_rows(ME)
+    [row] = status_rows()
     assert row[:2] == ("chat address", "ok") and "none recorded" in row[2]
     record(A, T0)
     record(B, T0 + 60)
-    [row] = address.status_rows(ME)
+    [row] = status_rows()
     assert row[1] == "ok"
     assert row[2] == (f"recorded {address.stamp(T0 + 60)}, "
                       f"last changed {address.stamp(T0 + 60)}")
-    address.update(lambda old: {**old, "stale": {"at": address.stamp(T0 + 90),
+    update(lambda old: {**old, "stale": {"at": address.stamp(T0 + 90),
                                                   "reason": "Session not found"}})
-    [row] = address.status_rows(ME)
+    [row] = status_rows()
     assert row[1] == "warn" and "stale since" in row[2] and "Session not found" in row[2]
     assert all(s.partition("_")[2] not in row[2] for s in (A, B))
 
@@ -197,10 +241,73 @@ def test_under_interface_3_the_provider_takes_the_session_and_gives_its_note():
     started = time.monotonic()
     provider.on_chat_session(A)
     assert time.monotonic() - started < 1.0
-    assert address.read()["session"] == A
+    assert read()["session"] == A
     rows = {r.name: r for r in provider.status()}
     assert rows["chat address"].level == "ok"
     assert A not in rows["chat address"].text
+
+
+@needs_3
+def test_the_started_identity_keeps_its_file_when_the_config_changes_or_breaks():
+    write_config(None, '[connector]\nidentity = "bob-app"\n')
+    comms, provider = connector.build(_host.api, make_link=fake_link)
+    asyncio.run(provider.start(dict(os.environ)))
+    provider.on_chat_session(A)
+    state = path_of().parent
+
+    def looked():
+        doc = comms.tools.ringer.look(time.time())
+        return doc.get("session"), ring.address_ok(doc, "bob-app")
+
+    def address_row():
+        return {r.name: r for r in provider.status()}["chat address"]
+
+    assert looked() == (A, None)
+    # A bad edit while running: the connector keeps acting from the file it started with.
+    write_config(None, '[connector]\nidentity = "bob-app"\nwait_max_s = 0\n')
+    assert looked() == (A, None)
+    assert address_row().text.startswith("recorded ")
+    # identity changed, before the restart its start-read asks for: the same.
+    write_config(None, '[connector]\nidentity = "carol-app"\n')
+    assert looked() == (A, None)
+    provider.on_chat_session(B)
+    assert looked() == (B, None)
+    assert json.loads((state / address.FILE).read_text(encoding="utf-8"))["identity"] \
+        == "bob-app"
+    assert not (state / address.ADDRESSES_DIR).exists()
+
+
+def _open_attempt_long_ago(name):
+    then = time.time() - 24 * 3600
+    record(A, then, identity=name)
+    update(lambda old: (lambda d: (ring.claim(d, identity=name, session=A, ids=["7"],
+                                               now=then), d)[1])(ring.view(old)), name)
+    assert ring.view(read(name))["attempt"] is not None
+
+
+@needs_3
+def test_start_closes_an_aged_attempt_in_each_listed_names_file():
+    write_config(None, '[connector]\nidentities = ["claude-call"]\n')
+    for name in NAMES:
+        _open_attempt_long_ago(name)
+    comms, provider = connector.build(_host.api, make_link=fake_link)
+    asyncio.run(provider.start(dict(os.environ)))
+    for name in NAMES:
+        closed = ring.view(read(name))
+        assert closed["attempt"] is None, name
+        assert closed["messages"]["7"]["state"] == ring.DONE, name
+
+
+@needs_3
+def test_status_gives_an_address_row_for_each_listed_name():
+    write_config(None, '[connector]\nidentities = ["claude-call"]\n')
+    comms, provider = connector.build(_host.api, make_link=fake_link)
+    asyncio.run(provider.start(dict(os.environ)))
+    record(B, T0, identity=OTHER)
+    rows = {r.name: r for r in provider.status()}
+    assert rows["chat address"].text.startswith(f"none recorded for {ME}")
+    assert rows["chat address: claude-call"].text.startswith("recorded ")
+    assert B not in rows["chat address: claude-call"].text
 
 
 def test_under_interface_2_the_provider_takes_no_session_and_gives_no_note():

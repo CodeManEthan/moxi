@@ -16,7 +16,7 @@ import asyncio
 import logging
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from .. import chat_address as address_mod
 from ..client import DaemonError, DaemonOffline
@@ -32,18 +32,22 @@ log = logging.getLogger("comms.connector.ringer")
 class Ringer:
     """The ringer: one asyncio task on the connector's loop, owned by `tools` (its
     `waiting`, `_opening` and `consumed`), ringing `identity`'s chat for the link's
-    mail. `carries_text` is `[connector] ring_text`: a ring carries the mail in frames,
+    mail. `names` is every name the connector acts for, as it read them at start
+    (`ConnectorConfig.names`), which picks `identity`'s address file
+    (`chat_address`). `carries_text` is `[connector] ring_text`: a ring carries the mail in frames,
     or, false, only the notice. `redaction` is comms' `chat_redaction.redaction`; `run`
     the command's runner; `clock` the wall clock; `resolver` resolves the claude
     command."""
 
-    def __init__(self, tools, *, identity: str, carries_text: bool = True,
+    def __init__(self, tools, *, identity: str, names: Sequence[str],
+                 carries_text: bool = True,
                  claude: str = "", env=None, clock: Callable[[], float] = time.time,
                  run=run_claude, redaction: Callable | None = None,
                  resolver: Callable[[str | None], str | None] = resolve):
         self.tools = tools
         self.link = tools.link
         self.identity = identity
+        self.names = tuple(names)
         self.carries_text = carries_text
         self.claude_setting = claude
         self.env = env
@@ -185,8 +189,9 @@ class Ringer:
             text = await asyncio.to_thread(self._text, the_plan, kept, picked,
                                            chat_redact)
             result = await asyncio.shield(asyncio.to_thread(
-                attempt, identity=self.identity, session=doc["session"], text=text,
-                ids=ids, claude=claude, now=now, env=self.env, run=self.run,
+                attempt, identity=self.identity, names=self.names,
+                session=doc["session"], text=text, ids=ids, claude=claude, now=now,
+                env=self.env, run=self.run,
                 cancelled=self.cancelled, expect=doc, settle=settle))
         except asyncio.CancelledError:
             raise                          # the attempt's thread runs on and settles
@@ -218,10 +223,10 @@ class Ringer:
     def look(self, now: float) -> dict:
         """This name's file, read, with an attempt open past its age closed first (one
         write)."""
-        doc = address_mod.read(self.identity, self.env)
+        doc = address_mod.read(name=self.identity, names=self.names, env=self.env)
         if doc is not None and open_wait(view(doc), now) == 0.0:
             doc = address_mod.update(lambda old: aged_closed(old, now),
-                                     self.identity, self.env)
+                                     name=self.identity, names=self.names, env=self.env)
         return view(doc)
 
     def _settle(self, digest, cls: str) -> None:
@@ -261,16 +266,15 @@ class Ringer:
         `ring_chat`'s attempts from any process. The file keeps no attempt's outcome:
         the row gives it, with its time and reason, only for an attempt this ringer
         made; for another it says so and gives the start of the last attempt that may
-        have run `claude`. The default name's row is `ring`, as before; every other
-        name's row carries its name."""
-        label = "ring" if self.identity == address_mod.default_name(self.env) \
-            else f"ring: {self.identity}"
+        have run `claude`. The first name's row is `ring`; every other name's row
+        carries its name."""
+        label = "ring" if self.identity == self.names[0] else f"ring: {self.identity}"
         if self.missing:
             return [(label, "warn", "the claude command isn't on this machine's PATH; "
                      "set [connector] claude to its path, mail waits for check_messages")]
         if self.held is not None and self.clock() < self.held[1]:
             return [(label, "warn", self.held[2])]
-        doc = view(address_mod.read(self.identity, self.env))
+        doc = view(address_mod.read(name=self.identity, names=self.names, env=self.env))
         seq = int(doc.get("seq") or 0)
         opened = doc.get("attempt")
         if opened:

@@ -251,6 +251,8 @@ def test_connector_identities_list_more_names_in_order():
      "connector.identities"),
     ('[connector]\nidentities = ["n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8"]\n',
      "connector.identities"),
+    ('[connector]\nidentities = ["nul"]\n', "connector.identities"),
+    ('[connector]\nidentities = ["claude-call", "com1"]\n', "connector.identities"),
     ('[connector]\nidentity = "My.App"\nidentities = ["claude-call"]\n',
      "connector.identity"),
     ('[provision]\noperator = "claude-call"\n[connector]\n'
@@ -263,6 +265,20 @@ def test_a_bad_connector_identities_entry_is_refused_naming_the_key(text, key):
     assert caught.value.key == key and caught.value.fix
     with pytest.raises(config.ConfigError):
         config.check_text(text)
+
+
+@pytest.mark.parametrize("device", ["con", "nul", "aux", "prn", "com1", "lpt9"])
+def test_an_identities_entry_windows_keeps_as_a_device_name_is_refused(device):
+    text = f'[connector]\nidentities = ["{device}"]\n'
+    with pytest.raises(config.ConfigError) as caught:
+        config.check_text(text)
+    assert caught.value.key == "connector.identities"
+    assert "device name" in caught.value.problem and caught.value.fix
+
+
+def test_the_identifier_pattern_is_the_connectors():
+    provider = pytest.importorskip("moxi_connector.provider")
+    assert config.IDENTIFIER_RE.pattern == provider.IDENTIFIER_PATTERN
 
 
 def test_the_retired_provision_slots_key_says_to_remove_it():

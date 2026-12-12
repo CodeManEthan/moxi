@@ -574,8 +574,11 @@ def _connector(bad, v, operator: str) -> ConnectorConfig:
 
 def _identities(bad, value, identity: str, operator: str) -> tuple:
     """`[connector] identities`, checked: each entry a global name that is also a Moxi
-    identifier, not the operator's, not an `agent-N`, not `identity` and not repeated,
-    at most `IDENTITIES_MAX` of them."""
+    identifier, a portable file name (`moxi.names.portable_fault`, which refuses
+    Windows' device names), not the operator's, not an `agent-N`, not `identity` and
+    not repeated, at most `IDENTITIES_MAX` of them."""
+    from moxi.names import portable_fault
+
     from .scoping import is_auto_name
 
     if len(value) > IDENTITIES_MAX:
@@ -588,6 +591,11 @@ def _identities(bad, value, identity: str, operator: str) -> tuple:
                       "identifier", "name each as a Moxi identifier (lowercase letters, "
                       "digits and dashes), the name a chat passes to startup")
         name = item.strip()
+        fault = portable_fault(name)
+        if fault is not None:
+            raise bad("connector.identities", f"holds {name!r}: {fault}",
+                      "name another; each listed name is also a file name on every "
+                      "system")
         if is_auto_name(name):
             raise bad("connector.identities", f"holds {name!r}, an agent-N name",
                       "name a standing global name, not agent-N")

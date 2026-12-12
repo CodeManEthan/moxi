@@ -2,10 +2,12 @@
 connector's `startup` tool, kept as where a comms connector name's chat can be reached.
 
 Each name the connector acts for has its own file in comms' state folder
-(`paths.state_dir()`): the default name's (`[connector] identity`) is
-`chat-address.json`; every other name's is `chat-addresses/<name>.json`, with its lock
-beside it. Every read and write here takes the name and opens that name's file. A file
-holds:
+(`paths.state_dir()`). Every read and write here takes the name and `names`, the names
+the caller acts for, as it read them (`ConnectorConfig.names`, `[connector] identity`
+first); nothing here reads the config. The first name's file is `chat-address.json`;
+every other listed name's is `chat-addresses/<name>.json`, with its lock beside it. A
+name not in `names` has no file: it is refused (`NotListed`) before any file or folder
+is opened. A file holds:
 
 * `identity`, the connector identity the address belongs to;
 * `session`, the id as startup was given it, in its `session_` or `cse_` form;
@@ -38,16 +40,17 @@ import json
 import logging
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from .paths import state_dir
 
 log = logging.getLogger("comms.chat_address")
 
-#: The default name's address file in comms' state folder.
+#: The first name's address file in comms' state folder.
 FILE = "chat-address.json"
-#: The folder, in comms' state folder, that holds every other name's address file.
+#: The folder, in comms' state folder, that holds every other listed name's address
+#: file.
 ADDRESSES_DIR = "chat-addresses"
 #: The address fields startup writes; every other field is the ring's.
 ADDRESS_FIELDS = ("identity", "session", "at", "changed_at", "stale")
@@ -61,24 +64,21 @@ SESSION_ID = re.compile(r"(?<![0-9A-Za-z])(session|cse)_[0-9A-Za-z]{8,}", re.IGN
 TAIL_MIN_CHARS = 8
 
 
-def default_name(env=None) -> str:
-    """The default connector name, `[connector] identity`, read from the config `env`
-    names; the schema's default when the config can't be read."""
-    try:
-        from . import config as config_mod
+class NotListed(ValueError):
+    """A name that isn't in the `names` a read or write was given: it has no file."""
 
-        return config_mod.load(env).connector.identity
-    except Exception:  # noqa: BLE001 - a bad config: the default name's file is still read
-        return "claude-app"
+    def __init__(self, name: str):
+        super().__init__(f"{name} isn't a name comms' connector acts for")
+        self.name = name
 
 
-def address_path(name=None, env=None) -> Path:
-    """The address file of `name`: the default name's `STATE/comms/chat-address.json`,
-    or any other name's `STATE/comms/chat-addresses/<name>.json`. No name, or the
-    default name, gives the first. A mapping given as `name` is read as `env`."""
-    if isinstance(name, dict):
-        name, env = None, name
-    if name is None or name == default_name(env):
+def address_path(*, name: str, names: Sequence[str], env=None) -> Path:
+    """The address file of `name`, one of `names`: the first name's
+    `STATE/comms/chat-address.json`, any other's `STATE/comms/chat-addresses/<name>.json`.
+    Raises `NotListed` for a name not in `names`."""
+    if name not in names:
+        raise NotListed(name)
+    if name == names[0]:
         return state_dir(env) / FILE
     return state_dir(env) / ADDRESSES_DIR / f"{name}.json"
 
@@ -126,12 +126,13 @@ def parse(data: bytes | None) -> dict | None:
     return doc if isinstance(doc, dict) else None
 
 
-def read(name=None, env=None) -> dict | None:
+def read(*, name: str, names: Sequence[str], env=None) -> dict | None:
     """`name`'s file's fields, or None when it is missing or unreadable. Takes no lock:
-    every write replaces the file whole, so a read sees one whole version. No name
-    reads the default name's file; a mapping given as `name` is read as `env`."""
+    every write replaces the file whole, so a read sees one whole version. Raises
+    `NotListed` for a name not in `names`."""
+    path = address_path(name=name, names=names, env=env)
     try:
-        return parse(address_path(name, env).read_bytes())
+        return parse(path.read_bytes())
     except OSError:
         return None
 
@@ -144,15 +145,16 @@ class _Unchanged(Exception):
     """`fn` of `update` returned None: leave the file as it is."""
 
 
-def update(fn: Callable[[dict | None], dict | None], name=None, env=None) -> dict | None:
+def update(fn: Callable[[dict | None], dict | None], *, name: str, names: Sequence[str],
+           env=None) -> dict | None:
     """Change `name`'s file in one write under its lock: `fn` gets the fields (None when
     the file is missing or unreadable) and returns the new ones. Returns what was
     written. When `fn` returns None, nothing is written and None is returned: `fn` read
-    the file under its lock and changed nothing. No name changes the default name's
-    file; a mapping given as `name` is read as `env`."""
+    the file under its lock and changed nothing. Raises `NotListed`, with no file or
+    folder made, for a name not in `names`."""
     from moxi import files
 
-    path = address_path(name, env)
+    path = address_path(name=name, names=names, env=env)
     path.parent.mkdir(parents=True, exist_ok=True)
     written: dict = {}
 
@@ -189,21 +191,22 @@ def with_session(old: dict | None, identity: str, session: str, now: float) -> d
     return doc
 
 
-def record_session(identity: str, session: str, *, env=None,
+def record_session(identity: str, session: str, *, names: Sequence[str], env=None,
                    clock: Callable[[], float] = time.time) -> None:
-    """Keep `session` as `identity`'s chat address: one write under that name's file's
-    lock."""
-    update(lambda old: with_session(old, identity, session, clock()), identity, env)
+    """Keep `session` as `identity`'s chat address, `identity` one of `names`: one write
+    under that name's file's lock."""
+    update(lambda old: with_session(old, identity, session, clock()), name=identity,
+           names=names, env=env)
     log.info("chat address: recorded for %s", identity)
 
 
-def status_rows(identity: str, env=None) -> list[tuple[str, str, str]]:
-    """The address row for `identity`: whether one is recorded for it, when, when it
-    last changed, and whether it is stale. Never the id. The default name's row is
-    `chat address`, as before; every other name's row carries its name."""
-    label = "chat address" if identity == default_name(env) \
-        else f"chat address: {identity}"
-    doc = read(identity, env)
+def status_rows(identity: str, *, names: Sequence[str],
+                env=None) -> list[tuple[str, str, str]]:
+    """The address row for `identity`, one of `names`: whether one is recorded for it,
+    when, when it last changed, and whether it is stale. Never the id. The first name's
+    row is `chat address`; every other name's row carries its name."""
+    label = "chat address" if identity == names[0] else f"chat address: {identity}"
+    doc = read(name=identity, names=names, env=env)
     if doc is None or doc.get("identity") != identity or not doc.get("session"):
         return [(label, "ok",
                  f"none recorded for {identity}: no chat has given startup its session "
@@ -220,7 +223,7 @@ def status_rows(identity: str, env=None) -> list[tuple[str, str, str]]:
     return [(label, "ok", text)]
 
 
-__all__ = ["ADDRESS_FIELDS", "ADDRESSES_DIR", "FILE", "RING_DEFAULTS", "SESSION_ID",
-           "TAIL_MIN_CHARS", "address_path", "default_name", "form", "hide_session",
+__all__ = ["ADDRESS_FIELDS", "ADDRESSES_DIR", "FILE", "NotListed", "RING_DEFAULTS",
+           "SESSION_ID", "TAIL_MIN_CHARS", "address_path", "form", "hide_session",
            "parse", "read", "record_session", "same_session", "stamp", "status_rows",
            "update", "with_session"]

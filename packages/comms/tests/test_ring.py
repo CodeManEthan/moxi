@@ -29,6 +29,10 @@ from moxi_comms import ring
 from moxi_comms.connector.ringer import Ringer
 
 ME = "claude-app"
+OTHER = "claude-call"
+#: The names the ringer and the calls here act for: `ME` first, so its file is
+#: `chat-address.json`.
+NAMES = (ME, OTHER)
 T0 = 1_800_000_000.0
 A = "session_" + "a1" * 12
 B = "session_" + "b2" * 12
@@ -129,8 +133,9 @@ def make(*answers, carries_text=True, redaction=lambda: (redactor, None), clock=
     tools = SimpleNamespace(link=link, waiting=0, _opening=asyncio.Lock(),
                             consumed=OrderedDict())
     runner = Runner(*answers)
-    ringer = Ringer(tools, identity=ME, carries_text=carries_text, clock=clock or Clock(),
-                    run=runner, redaction=redaction, resolver=lambda s: CLAUDE)
+    ringer = Ringer(tools, identity=ME, names=NAMES, carries_text=carries_text,
+                    clock=clock or Clock(), run=runner, redaction=redaction,
+                    resolver=lambda s: CLAUDE)
     return SimpleNamespace(link=link, tools=tools, run=runner, ringer=ringer,
                            clock=ringer.clock)
 
@@ -147,12 +152,20 @@ def once(r):
     return asyncio.run(go())
 
 
-def record(session=A, t=T0 - 3600):
-    address.record_session(ME, session, clock=lambda: t)
+def record(session=A, t=T0 - 3600, name=ME):
+    address.record_session(name, session, names=NAMES, clock=lambda: t)
+
+
+def read(name=ME):
+    return address.read(name=name, names=NAMES)
+
+
+def update(fn, name=ME):
+    return address.update(fn, name=name, names=NAMES)
 
 
 def doc():
-    return ring.view(address.read())
+    return ring.view(read())
 
 
 def states():
@@ -206,7 +219,7 @@ def test_no_address_or_a_stale_one_rings_nothing():
     r.link.push(msg(1))
     assert once(r) is None and r.run.calls == []
     record()
-    address.update(lambda old: {**old, "stale": {"at": "x", "reason": "archived"}})
+    update(lambda old: {**old, "stale": {"at": "x", "reason": "archived"}})
     assert once(r) is None and r.run.calls == []
 
 
@@ -299,7 +312,7 @@ def test_the_state_survives_a_restart_and_done_or_open_mail_isnt_rung_again(r):
 
 def test_an_attempt_left_open_is_closed_as_unknown_only_after_its_age(r):
     r.link.push(msg(1), msg(2))
-    address.update(lambda old: (lambda d: (ring.claim(d, identity=ME, session=A,
+    update(lambda old: (lambda d: (ring.claim(d, identity=ME, session=A,
                                                       ids=["1"], now=T0), d)[1])(
         ring.view(old)))
     before = doc()
@@ -418,13 +431,13 @@ def test_a_claim_that_finds_the_file_changed_writes_nothing_and_goes_once_allowe
     real = address.update
     calls = []
 
-    def racing(fn, name=None, env=None):
+    def racing(fn, **kw):
         if not calls:
             calls.append(1)
             real(lambda old: (lambda d: (ring.claim(d, identity=ME, session=A, ids=[],
                                                     now=T0, by="ring_chat"), d)[1])(
-                ring.view(old)), name, env)
-        return real(fn, name, env)
+                ring.view(old)), **kw)
+        return real(fn, **kw)
 
     ring.address_mod.update = racing
     try:
@@ -433,7 +446,7 @@ def test_a_claim_that_finds_the_file_changed_writes_nothing_and_goes_once_allowe
         ring.address_mod.update = real
     assert r.run.calls == [] and r.link.settled == [("d1", False)]
     assert "1" not in doc()["messages"] and "1" in r.link.buffer
-    address.update(lambda old: {**old, "attempt": None, "last_at": address.stamp(T0)})
+    update(lambda old: {**old, "attempt": None, "last_at": address.stamp(T0)})
     r.clock.t = T0 + 60
     once(r)
     assert len(r.run.calls) == 1
@@ -466,8 +479,8 @@ def test_a_send_and_wait_that_starts_while_the_ringer_waits_for_opening_holds_it
 
 
 def test_an_oserror_puts_the_ids_back_and_holds_the_path(r):
-    address.update(lambda old: {**old, "messages": {"2": {"state": "refused", "tries": 1,
-                                                          "seq": 0}},
+    update(lambda old: {**old, "messages": {"2": {"state": ring.REFUSED, "tries": 1,
+                                                  "seq": 0}},
                                 "last_at": address.stamp(T0 - 600)})
     r.run.answers = [PermissionError("not executable")]
     r.link.push(msg(1), msg(2))
@@ -548,7 +561,7 @@ def test_ring_chat_shares_the_gap_and_the_backoff_and_opens_with_comms(monkeypat
     r = make(clock=Clock(T0 + 10))
     r.link.push(msg(1))
     assert once(r) == pytest.approx(50)            # the link shares the gap
-    address.update(lambda old: {**old, "next_ring_at": address.stamp(T0 + 500)})
+    update(lambda old: {**old, "next_ring_at": address.stamp(T0 + 500)})
     later = ring.ring_chat(by="memory", what="again", clock=lambda: T0 + 100, run=runner)
     assert later.state == "too-soon" and later.wait_s == pytest.approx(400)
     assert doc()["messages"] == {} and len(runner.calls) == 1
@@ -561,13 +574,13 @@ def test_ring_chat_rings_a_listed_name_from_its_own_file(monkeypatch):
     monkeypatch.setattr(ring, "redaction", lambda: (redactor, None))
     write_config(None, '[connector]\nidentities = ["claude-call"]\n')
     record()
-    address.record_session("claude-call", B, clock=lambda: T0 - 3600)
+    record(B, name=OTHER)
     runner = Runner({"ok": True})
     got = ring.ring_chat(by="memory", what="x", identity="claude-call",
                          clock=lambda: T0, run=runner)
     assert got.state == "rung" and runner.calls[0][1] == B
-    assert ring.view(address.read("claude-call"))["seq"] == 1
-    assert ring.view(address.read())["seq"] == 0
+    assert ring.view(read("claude-call"))["seq"] == 1
+    assert ring.view(read())["seq"] == 0
     # The gap is per name: the default name still rings at the same time.
     got = ring.ring_chat(by="memory", what="x", clock=lambda: T0, run=runner)
     assert got.state == "rung"
@@ -580,49 +593,55 @@ def test_ring_chat_for_an_unlisted_name_is_off_and_creates_no_file(monkeypatch):
                          clock=lambda: T0, run=Runner())
     assert got.state == "off"
     assert got.why == "claude-call isn't a name comms' connector acts for"
-    assert not address.address_path("claude-call").exists()
-    assert not address.address_path("claude-call").parent.exists()
+    assert not (address.address_path(name=ME, names=NAMES).parent
+                / address.ADDRESSES_DIR).exists()
 
 
 def test_write_done_and_close_open_take_a_name():
+    from conftest import write_config
+
+    write_config(None, '[connector]\nidentities = ["claude-call"]\n')
     record()
-    address.record_session("claude-call", B, clock=lambda: T0 - 3600)
-    address.update(lambda old: {**old, "messages": {
+    record(B, name=OTHER)
+    update(lambda old: {**old, "messages": {
         "7": {"state": ring.REFUSED, "tries": 1, "seq": None}}}, "claude-call")
-    ring.write_done(["7"], name="claude-call")
-    assert ring.view(address.read("claude-call"))["messages"]["7"]["state"] == "done"
-    assert ring.view(address.read())["messages"] == {}
+    ring.write_done(["7"], name=OTHER, names=NAMES)
+    assert ring.view(read("claude-call"))["messages"]["7"]["state"] == "done"
+    assert ring.view(read())["messages"] == {}
     # An open attempt past its age in the second name's file closes there alone.
-    address.update(lambda old: (lambda d: (ring.claim(
+    update(lambda old: (lambda d: (ring.claim(
         d, identity="claude-call", session=B, ids=["7"], now=T0 - 3600), d)[1])(
             ring.view(old)), "claude-call")
-    ring.close_open(name="claude-call", clock=lambda: T0)
-    closed = ring.view(address.read("claude-call"))
+    ring.close_open(name=OTHER, names=NAMES, clock=lambda: T0)
+    closed = ring.view(read("claude-call"))
     assert closed["attempt"] is None and closed["messages"]["7"]["state"] == "done"
-    assert ring.view(address.read())["attempt"] is None
+    assert ring.view(read())["attempt"] is None
 
 
 def test_a_second_names_ringer_keeps_its_gap_apart():
+    from conftest import write_config
+
+    write_config(None, '[connector]\nidentities = ["claude-call"]\n')
     other_tools = SimpleNamespace(link=FakeLink(), waiting=0,
                                   _opening=asyncio.Lock(), consumed=OrderedDict())
     runner = Runner({"ok": True})
-    other = Ringer(other_tools, identity="claude-call", clock=Clock(),
+    other = Ringer(other_tools, identity=OTHER, names=NAMES, clock=Clock(),
                    run=runner, redaction=lambda: (redactor, None),
                    resolver=lambda s: CLAUDE)
-    address.record_session("claude-call", B, clock=lambda: T0 - 3600)
+    record(B, name=OTHER)
     record()
     other_tools.link.push(msg(1))
     assert asyncio.run(other.once()) == 0
     assert runner.calls[0][1] == B
-    assert ring.view(address.read("claude-call"))["seq"] == 1
-    assert ring.view(address.read())["seq"] == 0
+    assert ring.view(read("claude-call"))["seq"] == 1
+    assert ring.view(read())["seq"] == 0
     assert other.status_rows()[0][0] == "ring: claude-call"
 
 
 def test_ring_chat_from_a_second_process_is_too_soon_while_an_attempt_is_open(monkeypatch):
     monkeypatch.setattr(ring, "resolve", lambda s: CLAUDE)
     record()
-    address.update(lambda old: (lambda d: (ring.claim(d, identity=ME, session=A, ids=[],
+    update(lambda old: (lambda d: (ring.claim(d, identity=ME, session=A, ids=[],
                                                       now=T0), d)[1])(ring.view(old)))
     got = ring.ring_chat(by="memory", what="x", clock=lambda: T0 + 5, run=Runner())
     assert got.state == "too-soon" and got.wait_s == pytest.approx(55)
@@ -763,7 +782,7 @@ def test_a_refusal_that_names_the_session_stores_and_shows_only_its_form(connect
     once(r)
     assert doc()["stale"]["reason"] == ("cloud session cse_ is archived and cannot accept "
                                         "new messages")
-    rows = address.status_rows(ME) + r.ringer.status_rows()
+    rows = address.status_rows(ME, names=NAMES) + r.ringer.status_rows()
     assert "cse_ is archived" in rows[0][2] and "cse_ is archived" in rows[1][2]
     for text in [*(row[2] for row in rows), connector_log()]:
         assert tail not in text
@@ -809,7 +828,7 @@ def test_the_ring_row_reads_the_last_seq_from_the_file(monkeypatch):
     assert text.endswith(f"1 refused in a row, the next ring waits until "
                          f"{address.stamp(T0 + 60 + 2 * ring.RING_GAP_S)}")
 
-    address.update(lambda old: (lambda d: (ring.claim(d, identity=ME, session=A, ids=[],
+    update(lambda old: (lambda d: (ring.claim(d, identity=ME, session=A, ids=[],
                                                       now=T0 + 300), d)[1])(ring.view(old)))
     assert r.ringer.status_rows() == [
         ("ring", "ok", f"attempt 3 open since {address.stamp(T0 + 300)}")]
@@ -820,11 +839,11 @@ def failing_write(monkeypatch, nth):
     would."""
     real, calls = address.update, []
 
-    def update(fn, name=None, env=None):
+    def update(fn, **kw):
         calls.append(fn)
         if len(calls) == nth:
             raise OSError("no space left on device")
-        return real(fn, name, env)
+        return real(fn, **kw)
     monkeypatch.setattr(address, "update", update)
 
 
@@ -884,9 +903,9 @@ def after_claim(monkeypatch, then):
     a hook between the claim and the thread's check."""
     real, calls = address.update, []
 
-    def update(fn, name=None, env=None):
+    def update(fn, **kw):
         calls.append(fn)
-        got = real(fn, name, env)
+        got = real(fn, **kw)
         if len(calls) == 1:
             then()
         return got
@@ -925,8 +944,8 @@ def test_a_text_that_cant_be_built_claims_nothing_and_looks_again_in_a_minute(
 
 
 def test_a_stop_before_the_threads_check_writes_the_abort_and_never_runs(r, monkeypatch):
-    address.update(lambda old: {**old, "messages": {"2": {"state": "refused", "tries": 1,
-                                                          "seq": 0}},
+    update(lambda old: {**old, "messages": {"2": {"state": ring.REFUSED, "tries": 1,
+                                                  "seq": 0}},
                                 "fails": 1, "next_ring_at": address.stamp(T0 - 1),
                                 "last_at": address.stamp(T0 - 600)})
     r.link.push(msg(1), msg(2))
@@ -959,7 +978,7 @@ def test_a_late_outcome_writes_nothing_and_settles_its_digest_unread(r, connecto
 
     def stall():                                   # a second process's look, past the age
         r.clock.t = T0 + ring.RING_OPEN_MAX_S
-        closed.update(address.update(lambda old: ring.aged_closed(
+        closed.update(update(lambda old: ring.aged_closed(
             old, T0 + ring.RING_OPEN_MAX_S)))
     r.run.during = stall
     once(r)
@@ -1002,7 +1021,7 @@ def test_a_thread_stalled_past_the_age_close_writes_nothing_and_never_runs(
     closed = {}
 
     def stalled():
-        closed.update(address.update(lambda old: ring.aged_closed(
+        closed.update(update(lambda old: ring.aged_closed(
             old, T0 + ring.RING_OPEN_MAX_S)))
     after_claim(monkeypatch, stalled)
     once(r)
@@ -1019,7 +1038,7 @@ def test_a_thread_stalled_past_the_age_close_writes_nothing_and_never_runs(
 def test_ring_chat_whose_attempt_is_closed_at_its_check_answers_failed(monkeypatch):
     monkeypatch.setattr(ring, "resolve", lambda s: CLAUDE)
     record()
-    after_claim(monkeypatch, lambda: address.update(lambda old: ring.aged_closed(
+    after_claim(monkeypatch, lambda: update(lambda old: ring.aged_closed(
         old, T0 + ring.RING_OPEN_MAX_S)))
     runner = Runner()
     got = ring.ring_chat(by="memory", what="x", clock=lambda: T0, run=runner)

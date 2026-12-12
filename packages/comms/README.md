@@ -723,7 +723,8 @@ Each name comms' connector acts for (`[connector] identity`, and each name in
 under that name, under the one `ring_chat` switch. Each name keeps its own address and
 ring state: the default name's in `chat-address.json` in comms' state folder, every
 other name's in `chat-addresses/<name>.json` there, each with its own lock, its own
-one-ring-a-minute gap and its own backoff.
+one-ring-a-minute gap and its own backoff. The connector keeps the names it read when it
+started: a change to either key takes effect when it starts again.
 
 - **What rings.** Mail from any verified agent, whatever harness it runs on (Claude
   Code, Codex, OpenCode or another). The operator's mail, a module's post under a

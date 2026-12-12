@@ -475,7 +475,9 @@ class Tools:
         if self.ringer is not None:
             from ..ring import write_done
 
-            await asyncio.to_thread(write_done, list(ids), self.ringer.env)
+            ringer = self.ringer
+            await asyncio.to_thread(write_done, list(ids), name=ringer.identity,
+                                    names=ringer.names, env=ringer.env)
 
     async def _waiting(self) -> int:
         """The daemon's count of the identity's unread mail: the rows its queue holds for

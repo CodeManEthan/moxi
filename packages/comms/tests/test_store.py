@@ -330,7 +330,8 @@ def test_comms_declares_its_stores():
     assert (lock["path"], lock["kind"], lock["private"], lock["lazy"]) == (
         "chat-address.json.lock", "file", True, True)
     assert module.STORES["ring"]["path"] == ring.RING_DIR
-    assert lock["path"] == address_mod.address_path().name + ".lock"
+    assert lock["path"] == address_mod.address_path(
+        name="claude-app", names=("claude-app",)).name + ".lock"
 
 
 # --------------------------------------------------------------------------- the gate

@@ -29,7 +29,8 @@ either. When no load works, importing this package raises `ImportError` with the
 * While `ring_chat` is on, `start` closes a ring attempt left open past its age in
   each listed name's address file and starts the ringer (`ringer.Ringer`) on the
   connector's loop; `stop` stops it first. `status()` gives an address row per
-  listed name.
+  listed name. The names, and which one's file is `chat-address.json`, are the ones
+  `start` read, for the process's life: a config change takes effect at the next start.
 * `gate` is comms' mint gate (`gate`).
 """
 
@@ -119,9 +120,10 @@ class Comms:
         await asyncio.to_thread(link.start)
         if cfg.connector.ring_chat and takes_sessions(self.api):
             for name in cfg.connector.names:
-                await asyncio.to_thread(ring_mod.close_open, self.env, name=name)
+                await asyncio.to_thread(ring_mod.close_open, name=name,
+                                        names=cfg.connector.names, env=self.env)
             self.tools.ringer = Ringer(
-                self.tools, identity=cfg.connector.identity,
+                self.tools, identity=cfg.connector.identity, names=cfg.connector.names,
                 carries_text=cfg.connector.ring_text, claude=cfg.connector.claude,
                 env=self.env)
             self.tools.ringer.start()
@@ -145,7 +147,8 @@ class Comms:
                              f"off, startup shows no mail: secrets can't be checked ({why})"))
         if takes_sessions(self.api) and self.config is not None:
             for name in self.config.names:
-                rows.extend(address_mod.status_rows(name, self.env))
+                rows.extend(address_mod.status_rows(name, names=self.config.names,
+                                                    env=self.env))
             ringer = self.tools.ringer if self.tools is not None else None
             if not self.config.ring_chat:
                 rows.append(("ring", "ok", "ringing is off ([connector] ring_chat = "
@@ -160,7 +163,8 @@ class Comms:
         without new mail. Runs in a thread of the host's; raises before start."""
         if self.config is None:
             raise RuntimeError("comms' provider hasn't started")
-        address_mod.record_session(self.config.identity, session, env=self.env)
+        address_mod.record_session(self.config.identity, session,
+                                   names=self.config.names, env=self.env)
         ringer = self.tools.ringer if self.tools is not None else None
         if ringer is not None:
             ringer.wake()
