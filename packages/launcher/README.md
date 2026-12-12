@@ -1,19 +1,19 @@
 # moxi-launcher
 
-Moxi's launcher starts Claude Code, Codex, Grok, Muse and Antigravity sessions. A launch is one call: it
-takes at most one preset, lays the flags you type over it, checks the result against a
-catalog of each harness's flags, composes the command, writes a row to the launch log, and
-starts the session in this terminal, headless, or (with slots) in a tmux slot. The CLI
-calls the same library a script can import, in its own process; there is no service and
-no socket.
+Moxi's launcher starts Claude Code, Codex, Pi, Grok, Muse and Antigravity sessions. A
+launch is one call: it takes at most one preset, lays the flags you type over it, checks
+the result against a catalog of each harness's flags, composes the command, writes a row
+to the launch log, and starts the session in this terminal, headless, or (with slots) in
+a tmux slot. The CLI calls the same library a script can import, in its own process;
+there is no service and no socket.
 
     uv tool install moxi
     moxi install launcher
 
 The launcher needs only `moxi`, Moxi's core, which the first line installs with the
-`moxi` command. Everything else is an optional link (see below). You need Claude Code or
-Codex installed and signed in, with their own accounts; the launcher has no account and
-no cloud service of its own. Install has the details.
+`moxi` command. Everything else is an optional link (see below). You need the harness you
+launch installed and signed in with its own account; the launcher has no account and no
+cloud service of its own. Install has the details.
 
 ## A launch
 
@@ -123,6 +123,22 @@ and Antigravity today) still launches and warns.
 A plain harness's catalog names its control per mode, as `compaction_off` in the mode's
 table: `args`, the words added after the rows, and `env`, the names set in the child's
 environment. A mode without one launches with the warning.
+
+**Pi.** `moxi launcher run --harness pi` starts Pi's TUI in this terminal. A slot launch
+starts the same TUI there. A headless launch runs `pi -p` and needs a brief or handoff.
+The launcher mints Pi's session id before the start, records it, adds the seat text with
+`--append-system-prompt`, and puts the first turn after `--`. `moxi launcher resume
+SESSION_ID` opens it again with `pi --session SESSION_ID`; an optional resume brief is
+the resumed session's first turn.
+
+Pi's form rows set its model, thinking level, built-in tool set, tool denylist, session
+folder, and whether it loads context files, discovers skills and prompt templates, and
+connects MCP servers. With turns installed, the launch loads turns' Pi extension. The
+extension reads the launcher's compaction control and cancels Pi's automatic compaction.
+On Windows, where turns cannot serve Pi's endpoint, a headless launch is refused before
+it starts because it would run unguarded. Terminal and slot launches still start and Pi's
+extension reports that turns is unavailable. Pi forks and comms identities are not built
+yet; the launcher refuses them instead of starting a different kind of session.
 
 Set `moxi config set launcher compaction.enabled true` to keep every harness's own
 compaction default. While compaction is off, a launch cannot set

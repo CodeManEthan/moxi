@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The launcher can start Pi in a terminal, a slot or headless, and resume a Pi session
+  by the id it minted before the first start. Pi has catalog and page rows for its model,
+  thinking level, tools, context and extension layers, and session folder. With turns,
+  launches load turns' Pi extension and switch off Pi's automatic compaction. A headless
+  launch is refused where turns cannot serve Pi's endpoint, because it would run
+  unguarded; terminal and slot launches still start there with turns' notice.
 - Agents, leads, the queue, presets and replays may start Antigravity, on any sign-in, as
   any other harness: its catalog no longer marks it `launched_by = "person"`, so no launch
   path refuses it `person-only`. It takes no first turn, so a queue job, which always

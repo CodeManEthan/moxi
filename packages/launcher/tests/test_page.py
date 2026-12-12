@@ -296,6 +296,25 @@ def test_the_catalog_gives_each_harness_the_launcher_rows_then_its_own():
     assert "search" in answer["codex"] and "search" not in answer["claude"]
 
 
+def test_the_catalog_offers_pi_with_its_rows():
+    status, said, _ = get("/api/catalog")
+    assert status == 200 and list(said["harness_names"]) == list(catalog.HARNESSES)
+    assert said["harness_names"]["pi"] == "Pi"
+    pi = next(harness for harness in said["harnesses"] if harness["name"] == "pi")
+    assert pi["person_only"] is False
+    fields = {field["name"]: field for field in pi["fields"]}
+    own = [row.name for row in catalog.load("pi") if row.settable]
+    assert own == ["model", "thinking", "tools", "exclude_tools", "context_files",
+                   "skill_discovery", "prompt_templates", "mcp", "session_dir"]
+    assert list(fields)[-len(own):] == own
+    assert fields["thinking"]["values"] == [
+        "off", "minimal", "low", "medium", "high", "xhigh", "max"]
+    assert (fields["tools"]["flag"], fields["exclude_tools"]["flag"]) == (
+        "--tools", "--exclude-tools")
+    for name in ("context_files", "skill_discovery", "prompt_templates", "mcp"):
+        assert fields[name]["type"] == "bool" and fields[name]["default"] == "true"
+
+
 def catalog_children() -> dict[str, dict | None]:
     status, said, _ = get("/api/catalog")
     assert status == 200 and said["state"] == "up"
@@ -665,6 +684,8 @@ def test_the_forms_modes_are_for_the_harness_it_is_drawn_for():
         "terminal": "interactive", "headless": None, "slot": "interactive"}
     assert form_modes("harness=opencode") == {
         "terminal": "interactive", "headless": "run", "slot": "interactive"}
+    assert form_modes("harness=pi") == {
+        "terminal": "interactive", "headless": "print", "slot": "interactive"}
 
 
 def test_the_forms_modes_carry_target_fixed_values():
@@ -1513,4 +1534,3 @@ def test_the_launcher_works_without_the_ui(tmp_path):
     assert out["loaded"] == []
     assert out["refused"].startswith("the launcher's page server needs the ui module")
     assert out["findings"] == []
-

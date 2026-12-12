@@ -184,8 +184,8 @@ CHILD_FIELDS = _table(
 #: fields of every key a child preset takes and of its report, the same for every harness
 #: (null when the catalog can't be read).
 CATALOG = {**STANDING,
-           "harness_names": Out("table", items={name: _text() for name in (
-               "claude", "codex", "grok", "muse", "antigravity", "opencode", "pi")}),
+           "harness_names": Out("table", items={name: _text()
+                                                  for name in catalog.HARNESSES}),
            "harnesses": Out("list", items=_table(
                name=_text(), person_only=Out("bool"),
                fields=Out("list", items=FIELD), child=CHILD_FIELDS)),
