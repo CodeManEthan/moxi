@@ -58,10 +58,15 @@ def account_home(harness: str, usage_account: str | None = None, *,
             raise ValueError(
                 f"usage account {usage_account!r} belongs to {account.harness}, not "
                 f"{harness}")
-    home_dir = (None if account.home == core.DEFAULT_HOME
-                else Path(accounts.home_path_value(account.home, env)))
-    selector = core.env_for(core.Account(account.id, harness, account.name,
-                                         account.home, home_dir))
+    if listed:
+        launch_account = core.by_id(account.id, env)
+        assert launch_account is not None
+    else:
+        home_dir = (None if account.home == core.DEFAULT_HOME
+                    else Path(accounts.home_path_value(account.home, env)))
+        launch_account = core.Account(account.id, harness, account.name,
+                                      account.home, home_dir)
+    selector = core.env_for(launch_account)
     if not selector:
         if account.home != core.DEFAULT_HOME:
             raise ValueError(

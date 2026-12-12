@@ -2,6 +2,7 @@
 
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -327,6 +328,28 @@ def test_the_launcher_gets_the_core_default_and_its_variable(core_list):
         "spare", "CLAUDE_CONFIG_DIR", accounts.normalize(core_list))
     main = client.account_home("claude", "main")
     assert (main.variable, main.value) == ("CLAUDE_CONFIG_DIR", None)
+
+
+def test_the_launcher_and_source_root_use_the_windows_profile(tmp_path, monkeypatch):
+    from moxi import accounts as core
+
+    monkeypatch.setattr(moxi.paths, "_WINDOWS", True)
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "profile"))
+    monkeypatch.setenv("WIN_PD_OVERRIDE_APPDATA", str(tmp_path / "roaming"))
+    monkeypatch.setenv("WIN_PD_OVERRIDE_LOCAL_APPDATA", str(tmp_path / "local"))
+    moxi.config.set_value("moxi", "accounts", [{
+        "id": "spare", "harness": "claude", "name": "Spare",
+        "home": "~/.claude-backup",
+    }], by="test")
+    write_config("")
+
+    env = home_env()
+    env[moxi.paths.LOCATORS[0]] = str(tmp_path / "shell-home")
+    selected = client.account_home("claude", env=env)
+    account = core.by_id("spare", env)
+    assert account is not None
+    assert (selected.variable, selected.value) == next(iter(core.env_for(account).items()))
+    assert selected.source_root == accounts.normalize(Path(selected.value) / "projects", env)
 
 
 def test_a_root_belongs_to_the_account_whose_home_holds_it(core_list):

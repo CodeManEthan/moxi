@@ -286,8 +286,10 @@ Before the core list has a row for a harness, usage keeps reading its old accoun
 in full. Such a row gives a stable `id`, display `name`, `harness`, and `home`.
 `home = "default"` means the harness's normal home; another absolute or home-relative
 path selects that harness home. One row per harness may set `default = true`; a sole row
-is the default automatically. Source roots for these rows may not overlap. In either
-form, usage asks sessions for an account's transcript root.
+is the default automatically. Source roots for these rows may not overlap. Usage asks
+sessions for an account's transcript root when the harness's home variable selects it.
+For a legacy OpenCode, Muse, or Antigravity row with a folder home, that folder itself is
+the source root.
 
 The launcher selects an account before a queued run, stamps its id, and brackets the run
 with `begin_job` and `finish_job`. usage records the account and plan epoch at the start,
