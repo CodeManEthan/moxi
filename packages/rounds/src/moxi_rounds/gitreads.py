@@ -300,6 +300,16 @@ class Git:
                         end)[1]
         return frozenset(one for one in out.split("\0") if one)
 
+    def text_at(self, commit: str, path: str) -> str | None:
+        """The text of the file `path` (`/`-separated, from the repo's top) at `commit`,
+        or None when the commit holds no file there."""
+        out = self._run("cat-file", "--batch", stdin_data=f"{commit}:{path}\n")[1]
+        head, _newline, body = out.partition("\n")
+        parts = head.split()
+        if len(parts) != 3 or parts[1] != "blob":
+            return None
+        return body[:-1] if body.endswith("\n") else body
+
     def holds_non_merge(self, start: str, end: str) -> bool:
         """Whether a commit that is not a merge is reachable from `end` and not from
         `start`."""

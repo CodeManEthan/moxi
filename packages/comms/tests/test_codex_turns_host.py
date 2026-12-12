@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ctypes
 import os
 import signal
 import subprocess
@@ -12,6 +11,7 @@ import pytest
 from conftest import LIVE_S, clock_reads_warm, cursor_of, wait_until
 
 from fake_codex import calls, control_call, events, install
+from moxi import proc as moxi_proc
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32",
@@ -22,44 +22,26 @@ pytestmark = pytest.mark.skipif(
 IDENTITY = "hosted@proj-a"
 #: How long a wrapper gets to stop on SIGTERM before it is killed.
 STOP_GRACE = 20
-PR_SET_PDEATHSIG = 1                  # linux/prctl.h
-
-
-def die_with_parent():
-    """A `preexec_fn`: the kernel sends the child SIGTERM when this thread exits, and
-    a child whose parent is already gone exits at once. libc is looked up here, never
-    in the child. Python warns that a `preexec_fn` is unsafe when the parent has
-    threads, since the forked child can block on a lock another thread held; `Popen`
-    offers no other way to set this signal, and the child here takes no lock: it makes
-    two system calls and returns. turns' own launch helpers do the same."""
-    prctl = ctypes.CDLL(None, use_errno=True).prctl
-    parent = os.getpid()
-
-    def _pre() -> None:
-        prctl(PR_SET_PDEATHSIG, int(signal.SIGTERM), 0, 0, 0)
-        if os.getppid() != parent:
-            os._exit(0)
-
-    return _pre
 
 
 @pytest.fixture
 def spawn():
-    """`subprocess.Popen` for the wrappers, which nothing else reaps. Each one dies
-    with this worker (the parent-death signal: a worker killed past its timeout runs no
-    teardown), and the teardown stops every one still running, SIGTERM then SIGKILL,
-    and waits for it, however the test ended. turns' host gives the app-server the same
-    signal, so it goes with its wrapper."""
+    """The wrappers, started tied to this worker (`moxi.proc.tie`), which nothing else
+    reaps. Each one, with what it started, dies with this worker (a worker killed past
+    its timeout runs no teardown), and the teardown stops every one still running,
+    SIGTERM then SIGKILL, waits for it, and closes its lifeline, however the test
+    ended."""
     procs = []
 
     def _spawn(argv, **kwargs):
-        proc = subprocess.Popen(argv, preexec_fn=die_with_parent(), **kwargs)
+        proc = moxi_proc.tie(argv, **kwargs)
         procs.append(proc)
         return proc
 
     yield _spawn
     for proc in procs:
         stop(proc)
+        proc.lifeline.close()
 
 
 def stop(proc) -> str:

@@ -44,7 +44,8 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import decisions, folders, leads, log, pointers, questions, telling, write
+from . import (decisions, folders, leads, log, pointers, questions, switches, telling,
+               write)
 from . import settings as own
 from . import state as states
 from .errors import NoLog, NoRound, Refused, UnfencedTest, Unmet
@@ -61,10 +62,11 @@ def of(ruling: states.Ruling, state: states.State) -> dict | None:
 def of_item(rules: str | None, chose: str | None, state: states.State) -> dict | None:
     """What a ruling of the item `rules`, that chose `chose`, answers, read from
     `state`:
-    `{"id", "text", "chose", "line"}`, the question's or decision's id and sentence, the
-    key or `accept` or `reject` it chose (None when it chose none), and the line of the
-    option it chose (None for a decision, or when the question offers that key no
-    longer). None for a ruling that answers no question or decision on record."""
+    `{"id", "text", "chose", "line"}`, the question's, decision's or switch's id and
+    sentence, the key, `accept` or `reject`, or `on` or `off` it chose (None when it
+    chose none), and the line of the option it chose (None for a decision or a switch,
+    or when the question offers that key no longer). None for a ruling that answers no
+    question, decision or switch on record."""
     rules = rules or ""
     if _QUESTION.fullmatch(rules):
         question = questions.find(state, rules)
@@ -79,6 +81,12 @@ def of_item(rules: str | None, chose: str | None, state: states.State) -> dict |
             return None
         return {"id": decision.key, "text": decision.text, "chose": chose,
                 "line": None}
+    switch_id = switches.item(rules)
+    if switch_id is not None:
+        switch = switches.find(state, switch_id)
+        if switch is None:
+            return None
+        return {"id": switch.id, "text": switch.line(), "chose": chose, "line": None}
     return None
 
 

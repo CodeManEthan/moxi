@@ -10,6 +10,8 @@ queuing a stage's check.
   model for every harness), `role`, `lead` and `work`.
 - `check_due(name, stage)` says whether a stage's check is due to be run now, after a
   job that builds it ended: due, or the first reason it isn't (`DUE_REASONS`).
+- `stage_build(name, stage)` reads one stage's build: its state (`STAGE_STATES`), its
+  repo, that repo's `origin` URL and the round's lead, reading git for that stage only.
 
 Nothing here writes: no log, no generated file, and not the index either.
 """
@@ -23,8 +25,8 @@ from . import (brake, builds, check_line, checking, drift, flows, folders, index
                step_workers, steps)
 from . import settings as own
 from . import state as states
-from .errors import BadArgument, NoLog, Refused, Unmet, Unreadable
-from .gitreads import GitError
+from .errors import BadArgument, NoLog, Refused, RoundsError, Unmet, Unreadable
+from .gitreads import Git, GitError, git_env
 
 
 def _resolve_brief(stored: str | None, round_dir: Path) -> str | None:
@@ -348,4 +350,107 @@ def _in_line(name: str, stage: str, settings) -> str | None:
     return None
 
 
-__all__ = ["DUE_REASONS", "check_due", "queue_work", "work_of", "step_launch"]
+#: A stage's state as `stage_build` reads it. An open build reads as `builds.read` gives
+#: it (`building`, `empty`, `gone`, `merged` or `unclear`); an ended one as `finished` or
+#: `dropped`. The rest have no open build to read: `round closed` (the round is no longer
+#: open), `not commissioned` (the round declares the stage and never commissioned it),
+#: `no such stage` (the round neither declares nor ever commissioned it), and
+#: `unreadable` (git or the projects list could not read the build).
+ROUND_CLOSED = "round closed"
+NOT_COMMISSIONED = "not commissioned"
+NO_SUCH_STAGE = "no such stage"
+UNREADABLE = "unreadable"
+STAGE_STATES = (builds.BUILDING, builds.EMPTY, builds.GONE, builds.MERGED, builds.UNCLEAR,
+                builds.FINISHED, builds.DROPPED, ROUND_CLOSED, NOT_COMMISSIONED,
+                NO_SUCH_STAGE, UNREADABLE)
+#: How long `git remote get-url origin` may take, in seconds.
+ORIGIN_TIMEOUT_S = 5.0
+
+
+def stage_build(name: str, stage: str, *, settings=None) -> dict:
+    """One stage's build, read for that stage alone: `{"round", "stage", "state", "why",
+    "repo", "branch", "origin", "origin_why", "lead"}`.
+
+    `state` is one of `STAGE_STATES` and `why` says what gave it in a line. `repo` is the
+    project key the stage builds in (its build's, else the round's declaration of it,
+    else None) and `branch` its branch. `origin` is the URL `git remote get-url origin`
+    gives in that project's root, None with `origin_why` saying why when there is no
+    repo, no root, no `origin` or git can't answer; nothing here resolves an SSH host
+    alias or reads the network. `lead` is the round's lead's name, the round's own else
+    its project's, or None.
+
+    An open build is read in its repo's git (`builds.read`) with the landings this
+    round's log records; a build whose head is on its target may then read `unclear`
+    where `moxi rounds builds` would read it against every round's landings. Takes no
+    lock and writes nothing.
+
+    Raises `BadArgument` or `BadName` for invalid arguments, and `UnknownProject`,
+    `NoFolder`, `NoRound` or `Unreadable` for a round that can't be read.
+    """
+    if not isinstance(name, str) or not name.strip():
+        raise BadArgument("nothing says which round to read",
+                          "name a round as <project>/<slug>")
+    if not isinstance(stage, str) or not questions.STAGE.fullmatch(stage):
+        raise BadArgument(f"{stage!r} is not a stage's id", "name the stage as B<n>")
+    settings = own.load() if settings is None else settings
+    found = showing.show(name, settings=settings, refresh=False)
+    if found.unreadable is not None:
+        raise found.unreadable
+    state = found.state
+    lead_info = leads.of(state, found.project_lead)
+    declared = next((one for one in state.stages if one.id == stage), None)
+    build = builds.current(state, stage)
+    repo = build.repo if build is not None else declared.repo if declared else None
+    said = {"round": found.name, "stage": stage, "state": None, "why": None,
+            "repo": repo,
+            "branch": build.branch if build is not None
+            else declared.branch if declared else None,
+            "origin": None, "origin_why": None,
+            "lead": None if lead_info is None else lead_info["name"]}
+    said["origin"], said["origin_why"] = _origin(repo)
+    if build is None:
+        if declared is None:
+            return {**said, "state": NO_SUCH_STAGE,
+                    "why": f"{found.name} declares no stage {stage}"}
+        return {**said, "state": NOT_COMMISSIONED,
+                "why": f"{stage} of {found.name} was never commissioned"}
+    if build.ended is not None:
+        return {**said, "state": build.ended,
+                "why": f"{stage} of {found.name}'s last build is {build.ended}"}
+    if state.status != states.OPEN:
+        return {**said, "state": ROUND_CLOSED,
+                "why": f"{found.name} is {state.status}, so {stage} has no open build"}
+    try:
+        _key, root = folders.root(build.repo)
+        status = builds.read(build, Git(root), landings=builds.landings(state))
+    except RoundsError as exc:
+        return {**said, "state": UNREADABLE, "why": exc.reason}
+    return {**said, "state": status.state, "why": status.why}
+
+
+def _origin(repo: str | None) -> tuple[str | None, str | None]:
+    """The `origin` URL of project `repo`'s root, or None and why."""
+    import subprocess
+
+    from moxi import proc
+
+    if repo is None:
+        return None, "the stage names no repo"
+    try:
+        _key, root = folders.root(repo)
+    except RoundsError as exc:
+        return None, exc.reason
+    argv = ["git", "-C", str(root), "remote", "get-url", "origin"]
+    try:
+        done = proc.run(argv, timeout_s=ORIGIN_TIMEOUT_S, env=git_env(), stdin_data="")
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, f"git could not read the origin of {root}: {exc}"
+    url = (done.stdout or "").strip()
+    if done.returncode != 0 or not url:
+        return None, f"{root} has no origin remote"
+    return url, None
+
+
+__all__ = ["DUE_REASONS", "NOT_COMMISSIONED", "NO_SUCH_STAGE", "ROUND_CLOSED",
+           "STAGE_STATES", "UNREADABLE", "check_due", "queue_work", "stage_build",
+           "work_of", "step_launch"]

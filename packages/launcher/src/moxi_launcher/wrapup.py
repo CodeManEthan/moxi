@@ -35,7 +35,14 @@ be written stands as asked.
   and has ended (turns reads a turn started and none open), it exits the session with the
   launcher's `exit-session`, which reads the session quiet first; a held exit is tried
   again every `EXIT_POLL_S`. A slot run turns can't reach runs until someone ends it or
-  its wall-clock bound does.
+  its wall-clock bound does. For a plain harness, the first turn went on its argv, so
+  the watch reads the harness's own record through sessions instead, and exits only
+  when two reads `EXIT_POLL_S` apart both say its last turn ended with the same last
+  record; a plain run whose record can't be read that way runs to its wall clock.
+- a slot run's held screens: every `SWITCH_POLL_S` on its own due time, it reads the
+  pane for its harness's held screens and, on a full match, writes a `held-screen`
+  event and tells the job's notify name and those behind it once per showing; the next
+  read with no match writes `held-screen-cleared`. It presses nothing and ends nothing.
 
 A watch never raises into its waiter: whatever fails is left, and the waiter goes on
 following its run. Each thing it does or fails to do is a line in the waiter's output, the
@@ -52,9 +59,9 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, TextIO
 
-from moxi import files
+from moxi import files, modules, times
 
-from . import catalog, first, queue_store, store
+from . import catalog, first, queue_store, startup, store
 
 #: How often the waiter reads the queue's switch, in seconds.
 SWITCH_POLL_S = 30.0
@@ -64,11 +71,16 @@ EXIT_POLL_S = 30.0
 STEER_WAIT_S = 30.0
 #: How long a waiter waits for the queue's lock to record its ask.
 LOCK_WAIT_S = 60.0
+#: How much of a plain launch's first-turn word its record is matched by.
+OPENING_CHARS = 1000
 #: The steer's text: why it is asked, then the run's hand-off destination.
 STEER = ("The run queue asks you to wrap up now ({why}). Stop at a consistent point, "
          "commit what is done, write your hand-off, and end your turn. ")
 #: The queue event an ask writes.
 EVENT = "wrap"
+#: The queue events a held screen writes.
+HELD_EVENT = "held-screen"
+HELD_CLEARED_EVENT = "held-screen-cleared"
 #: Why each ask is made, for the steer and the event.
 SWITCH_OFF = "the queue was switched off"
 #: The outcome a run's ask holds from its claim until the steer's outcome is written.
@@ -233,28 +245,47 @@ class Watch:
 
     def __init__(self, conn: sqlite3.Connection, request_id: str, *, lock: Path,
                  keep_open: bool, slot: bool, turns: Any | None = None,
+                 sessions: Any | None = None,
                  settings: Callable[[], Mapping[str, Any]] | None = None,
                  exit_session: Callable[[str], Any] | None = None,
+                 slots_api: Any = None,
                  clock: Callable[[], float] = time.monotonic,
                  out: TextIO | None = None) -> None:
         self.conn, self.request_id, self.lock = conn, request_id, lock
         self.turns, self.clock = turns, clock
+        self.sessions = sessions
         self.settings = settings or _settings
         self.exit_session = exit_session or _exit_session
+        self.slots_api = slots_api
+        self.slot_run = slot
         self.switch_due = clock()
         self.exit_due = clock() if slot and not keep_open else None
+        self.held_due = clock() if slot else None
         self.out = out
         self.lines: list[str] = []
         #: The settings read errors already said, each said once.
         self.read_errors: set[str] = set()
+        #: A plain run's record session, once one is found, and the last record of
+        #: its previous ended read.
+        self.plain_session: str | None = None
+        self.plain_last: Any = None
+        #: The plain turn-end whys already said, each said once.
+        self.plain_whys: set[str] = set()
 
     def __call__(self, row: store.LaunchRow | None) -> None:
         try:
             self._switch()
-            if row is not None:
-                self._first_turn_exit(row)
         except Exception as exc:  # noqa: BLE001 -- a watch never ends its waiter
             self._say(f"watch: {_why(exc)}")
+        if row is not None:
+            try:
+                self._first_turn_exit(row)
+            except Exception as exc:  # noqa: BLE001 -- a watch never ends its waiter
+                self._say(f"watch: {_why(exc)}")
+        try:
+            self._held_screen(row)
+        except Exception as exc:  # noqa: BLE001 -- a watch never ends its waiter
+            self._say(f"held screen unread: {_why(exc)}")
 
     def _say(self, line: str) -> None:
         """Keep `line` and print it to the waiter's output, its run log."""
@@ -298,8 +329,15 @@ class Watch:
         if self.exit_due is None or self.clock() < self.exit_due:
             return
         self.exit_due = self.clock() + EXIT_POLL_S
+        if catalog.plain(row.harness) and row.state in ("started", "ready") \
+                and first.on_argv(row.argv):
+            self._plain_first_turn_exit(row)
+            return
         if row.state != "first-sent" or not first_turn_ended(row, turns=self.turns):
             return
+        self._exit_once()
+
+    def _exit_once(self, *, line: str | None = None) -> None:
         try:
             result = self.exit_session(self.request_id)
         except catalog.Refused as exc:
@@ -309,7 +347,165 @@ class Watch:
             return
         if getattr(result, "exit_code", None) == 0:
             self.exit_due = None
-        self._say(f"first-turn exit: {getattr(result, 'data', {}).get('outcome')}")
+        self._say(line or f"first-turn exit: {getattr(result, 'data', {}).get('outcome')}")
+
+    def _plain_say(self, why: str) -> None:
+        if why not in self.plain_whys:
+            self.plain_whys.add(why)
+            self._say(f"first-turn exit: {why}")
+
+    def _plain_first_turn_exit(self, row: store.LaunchRow) -> None:
+        found = plain_turn_ended(row, sessions=self.sessions)
+        if found is None:
+            self._plain_say(f"{row.harness}'s turn end is not read from its record")
+            return
+        if getattr(found, "session", None):
+            self.plain_session = str(found.session)
+        if not found.ended:
+            self.plain_last = None
+            self._plain_say(str(found.why))
+            return
+        if self.plain_last is None or found.last != self.plain_last:
+            self.plain_last = found.last
+            return
+        at = found.last[1] if found.last else None
+        when = times.moment(at, show_seconds=True) if at is not None else "an unknown time"
+        line = (f"first-turn exit: {row.harness}'s record {self.plain_session} shows "
+                f"its turn ended at {when}")
+        self._exit_once(line=line)
+
+    def _held_screen(self, row: store.LaunchRow | None) -> None:
+        if row is None or self.held_due is None or self.clock() < self.held_due:
+            return
+        self.held_due = self.clock() + SWITCH_POLL_S
+        if row.target != "slot" or row.slot is None:
+            return
+        api = self.slots_api
+        if api is None:
+            from . import slots as slots_module
+
+            api = slots_module.api()
+        if api is None:
+            return
+        screens = startup.held(row.harness, api)
+        if not screens:
+            return
+        try:
+            seen = api.read_screen(row.slot, screens)
+        except Exception as exc:  # noqa: BLE001 -- a slots error is a line only
+            self._say(f"held screen unread: {_why(exc)}")
+            return
+        job = _running_job(self.conn, self.request_id)
+        if job is None:
+            return
+        held_events = [e for e in queue_store.events(self.conn, job.seq)
+                       if e.kind in (HELD_EVENT, HELD_CLEARED_EVENT)
+                       and e.detail.get("request_id") == self.request_id]
+        showing = bool(held_events and held_events[-1].kind == HELD_EVENT)
+        if seen is not None and getattr(seen, "screen", None) is not None \
+                and getattr(seen, "full", False):
+            if showing:
+                return
+            screen = seen.screen
+            name = str(getattr(screen, "name", screen))
+            count = 1 + sum(1 for e in held_events
+                            if e.kind == HELD_EVENT and e.detail.get("screen") == name)
+            at = store.now()
+            from . import tick
+
+            text = (f"{job.job_id} is held at {row.harness}'s {name} in slot "
+                    f"{row.slot} since {times.moment(at, show_seconds=True)}, and "
+                    "nobody answers it there: attach to the slot and answer it, or "
+                    f"end the job with moxi launcher queue remove --end {job.job_id}. "
+                    f"{tick._held_behind_words(self.conn, job)}")
+            key = f"{HELD_EVENT}:{self.request_id}:{name}:{count}"
+
+            def write() -> bool:
+                fresh = _running_job(self.conn, self.request_id)
+                if fresh is None:
+                    return False
+                now_events = [e for e in queue_store.events(self.conn, fresh.seq)
+                              if e.kind in (HELD_EVENT, HELD_CLEARED_EVENT)
+                              and e.detail.get("request_id") == self.request_id]
+                if now_events and now_events[-1].kind == HELD_EVENT:
+                    return False
+                if not queue_store.add_event(
+                        self.conn, fresh, HELD_EVENT,
+                        {"screen": name, "slot": row.slot,
+                         "request_id": self.request_id, "at": at}):
+                    return False
+                for event in tick.notices(self.conn, fresh, text, key, behind=True):
+                    queue_store.add_event(self.conn, fresh, event.kind,
+                                          event.detail, once_key=event.once_key)
+                return True
+
+            try:
+                _locked(self.lock, LOCK_WAIT_S, write)
+            except files.LockTimeout:
+                return
+            return
+        if showing:
+            at = store.now()
+            name = str(held_events[-1].detail.get("screen", ""))
+
+            def clear() -> bool:
+                fresh = _running_job(self.conn, self.request_id)
+                if fresh is None:
+                    return False
+                queue_store.add_event(
+                    self.conn, fresh, HELD_CLEARED_EVENT,
+                    {"screen": name, "slot": row.slot,
+                     "request_id": self.request_id, "at": at})
+                return True
+
+            try:
+                _locked(self.lock, LOCK_WAIT_S, clear)
+            except files.LockTimeout:
+                return
+
+
+def _sessions_api() -> Any | None:
+    """sessions' interface 9, or None when sessions is not installed or is too old."""
+    if not modules.available("sessions"):
+        return None
+    found = modules.load("sessions", interface=9)
+    return found.api if found.ok else None
+
+
+def _opening_word(argv: Any) -> str | None:
+    for word in argv or ():
+        if isinstance(word, str) and word.startswith(first._HEADER_STARTS):
+            return word
+    return None
+
+
+class _NotRead:
+    """A plain turn-end read that was not made: not ended, with why."""
+
+    def __init__(self, why: str) -> None:
+        self.session, self.ended, self.last, self.why = None, False, None, why
+
+
+def plain_turn_ended(row: store.LaunchRow, *, sessions: Any | None = None) -> Any:
+    """One read of a plain launch `row`'s own record through sessions' `turn_end`.
+
+    `sessions` is sessions' interface 9, or a stand-in a test passes; with none it is
+    loaded here. The read matches the first `OPENING_CHARS` characters of the argv
+    word that carried the first turn, from the row's `pid_started`. A row with no
+    `pid_started` is read not at all: its wall clock ends it. Returns sessions'
+    `TurnEnd`, a `_NotRead` when the read can't be made, or None when sessions shows
+    no turn-end rule for the harness.
+    """
+    if row.pid_started is None:
+        return _NotRead("no start time on its row, so its record is not read")
+    word = _opening_word(row.argv)
+    if word is None:
+        return _NotRead("no first turn on its argv, so its record is not read")
+    api = sessions if sessions is not None else _sessions_api()
+    if api is None or not hasattr(api, "turn_end"):
+        return _NotRead("sessions can't be read for its record, so it runs as today")
+    return api.turn_end(row.harness, opening=word[:OPENING_CHARS],
+                        since=float(row.pid_started))
 
 
 def first_turn_ended(row: store.LaunchRow, *, turns: Any | None = None) -> bool:
@@ -356,6 +552,7 @@ def watch(conn: sqlite3.Connection, request_id: str, *, lock: Path,
                  keep_open=bool(job.settings.get("keep_open")))
 
 
-__all__ = ["ASKING", "EVENT", "EXIT_POLL_S", "LOCK_BUSY", "LOCK_WAIT_S", "STEER",
-           "STEER_WAIT_S", "SWITCH_OFF", "SWITCH_POLL_S", "Watch", "ask", "first_turn_ended",
+__all__ = ["ASKING", "EVENT", "EXIT_POLL_S", "HELD_CLEARED_EVENT", "HELD_EVENT", "LOCK_BUSY",
+           "LOCK_WAIT_S", "OPENING_CHARS", "STEER", "STEER_WAIT_S", "SWITCH_OFF",
+           "SWITCH_POLL_S", "Watch", "ask", "first_turn_ended", "plain_turn_ended",
            "session_of", "watch"]

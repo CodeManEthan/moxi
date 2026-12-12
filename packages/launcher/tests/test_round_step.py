@@ -201,6 +201,29 @@ def test_a_tier_written_as_one_model_serves_every_harness(rounds):
     assert round_step.tier_model(found, "grok") == "one-model"
 
 
+def test_the_brief_reader_takes_the_first_fixed_line_at_a_lines_start(tmp_path):
+    brief = tmp_path / "brief.md"
+    first_round = "p/first"
+    lookalike_round = "p/lookalike"
+    second_round = "p/second"
+    brief.write_text(
+        '```toml rounds\nstage = "B3"\n```\n\n'
+        f"not Brief for round {lookalike_round}, stage B1, role fix; lead x; "
+        "round folder /bad.\n"
+        f"Brief for round {first_round}, stage B3, role build; lead lead-a; "
+        "round folder /rounds/first.\n"
+        f"Brief for round {second_round}, stage B4, role fix; lead lead-b; "
+        "round folder /rounds/second.\n")
+    assert round_step.brief_round(brief.read_text()) == round_step.BriefRound(
+        round="p/first", stage="B3", role="build", lead="lead-a",
+        round_dir="/rounds/first")
+
+    round_name = "p/r"
+    brief.write_text(f"prefix Brief for round {round_name}, stage B3, role build; lead x; "
+                     "round folder /rounds/r.\n")
+    assert round_step.brief_round(brief.read_text()) is None
+
+
 # -- queue add --------------------------------------------------------------------------
 
 

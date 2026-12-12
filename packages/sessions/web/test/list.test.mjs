@@ -390,6 +390,7 @@ test("an opened row's act reads Close, and a row of a harness the page has no vi
   const prompt = typed(NOW, "hello");
   assert.equal(rowView(row("s1", NOW, { prompt }), TODAY, TODAY, true, UTC).act, "Close");
   assert.equal(rowView(row("a b", NOW, { harness: "codex" }), TODAY, TODAY, false, UTC).route, "codex/a%20b");
+  assert.equal(rowView(row("p1", NOW, { harness: "pi" }), TODAY, TODAY, false, UTC).route, "pi/p1");
   assert.equal(rowView(row("s1", NOW, { harness: "gemini" }), TODAY, TODAY, false, UTC).route, null);
 });
 

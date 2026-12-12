@@ -2,10 +2,12 @@
 // them.
 //
 // The address is the route after `/m/loadout/`: `""` nothing open; `item/<section>/<kind>/<name>`
-// an opened item; `global` the global file opened; `kind/<section>/<kind>` a folded kind
-// opened; `add/<kind>/<name>` Add opened on a file no section lists; `add` Add by name;
-// `replace/<section>/<id>` Replace's confirm; `project/<key>` the filtered view. One thing is
-// open at a time, and the page writes its address with `history.replaceState`.
+// an opened item; `global` the global file opened; `stray/<harness>/<name>` an unclaimed
+// harness file; `kind/<section>/<kind>` a folded kind opened; `add/<kind>/<name>` Add opened
+// on a file no section lists; `add` Add by name; `replace/<section>/<id>` a retired Replace
+// address that the page maps to its item; `project/<key>` a project pane. `show/<text>` and
+// `only/<lens>` precede that route and `as/<harness>` follows it. One thing is open at a time,
+// and the page writes its address with `history.replaceState`.
 //
 // A part keeps letters, digits, `.`, `_`, `~`, `:`, `@` and `-` as they are and writes every
 // other byte of its UTF-8 as `!` and two hex digits (`~/code/app` is `~!2Fcode!2Fapp`). So no
@@ -20,14 +22,21 @@ import { placedView } from "./placed-model.ts";
 import type { PlacedView, Problem } from "./placed-model.ts";
 import { homeForm, kindFolded, kindWord, sectionWord } from "./words.ts";
 
-export type Address =
+export interface AddressOptions {
+  show?: string;
+  only?: "unused" | "claude";
+  as?: string;
+}
+
+export type Address = (
   | { piece: "page" }
   | { piece: "item"; section: string; kind: string; name: string }
   | { piece: "global" }
+  | { piece: "stray"; harness: string; name: string }
   | { piece: "kind"; section: string; kind: string }
   | { piece: "add"; kind: string | null; name: string | null }
   | { piece: "replace"; section: string; id: string }
-  | { piece: "project"; key: string };
+  | { piece: "project"; key: string }) & AddressOptions;
 
 export const NOTHING_OPEN: Address = { piece: "page" };
 
@@ -73,33 +82,61 @@ function decoded(parts: readonly string[]): string[] | null {
 
 /** The address a route names; a route naming nothing the page opens is the page. */
 export function parseRoute(route: string): Address {
-  const parts = route.replace(/^\/+|\/+$/g, "").split("/");
-  const [head, ...rest] = parts;
-  const args = decoded(rest);
-  if (args === null) return NOTHING_OPEN;
-  if (head === "global" && args.length === 0) return { piece: "global" };
-  if (head === "add" && args.length === 0) return { piece: "add", kind: null, name: null };
-  if (head === "add" && args.length === 2) return { piece: "add", kind: args[0], name: args[1] };
-  if (head === "item" && args.length === 3) return { piece: "item", section: args[0], kind: args[1], name: args[2] };
-  if (head === "kind" && args.length === 2) return { piece: "kind", section: args[0], kind: args[1] };
-  if (head === "replace" && args.length === 2) return { piece: "replace", section: args[0], id: args[1] };
-  if (head === "project" && args.length === 1) return { piece: "project", key: args[0] };
-  return NOTHING_OPEN;
+  const raw = route.replace(/^\/+|\/+$/g, "");
+  const read = raw === "" ? [] : decoded(raw.split("/"));
+  if (read === null) return NOTHING_OPEN;
+  const parts = [...read];
+  const options: AddressOptions = {};
+  if (parts[0] === "show") {
+    if (parts.length < 2) return NOTHING_OPEN;
+    options.show = parts[1];
+    parts.splice(0, 2);
+  }
+  if (parts[0] === "only") {
+    if (parts[1] !== "unused" && parts[1] !== "claude") return NOTHING_OPEN;
+    options.only = parts[1];
+    parts.splice(0, 2);
+  }
+  if (parts.length >= 2 && parts.at(-2) === "as") {
+    options.as = parts.at(-1);
+    parts.splice(-2, 2);
+  }
+  const [head = "", ...args] = parts;
+  let opened: Address | null = null;
+  if (head === "" && args.length === 0) opened = { piece: "page" };
+  if (head === "global" && args.length === 0) opened = { piece: "global" };
+  if (head === "add" && args.length === 0) opened = { piece: "add", kind: null, name: null };
+  if (head === "add" && args.length === 2) opened = { piece: "add", kind: args[0], name: args[1] };
+  if (head === "item" && args.length === 3) {
+    opened = { piece: "item", section: args[0], kind: args[1], name: args[2] };
+  }
+  if (head === "stray" && args.length === 2) opened = { piece: "stray", harness: args[0], name: args[1] };
+  if (head === "kind" && args.length === 2) opened = { piece: "kind", section: args[0], kind: args[1] };
+  if (head === "replace" && args.length === 2) opened = { piece: "replace", section: args[0], id: args[1] };
+  if (head === "project" && args.length === 1) opened = { piece: "project", key: args[0] };
+  return opened === null ? NOTHING_OPEN : { ...opened, ...options };
 }
 
 const enc = (...parts: string[]): string => parts.map(encodePart).join("/");
 
 /** The route of `address`. */
 export function routeOf(address: Address): string {
+  let opened: string;
   switch (address.piece) {
-    case "page": return "";
-    case "global": return "global";
-    case "add": return address.kind === null || address.name === null ? "add" : `add/${enc(address.kind, address.name)}`;
-    case "item": return `item/${enc(address.section, address.kind, address.name)}`;
-    case "kind": return `kind/${enc(address.section, address.kind)}`;
-    case "replace": return `replace/${enc(address.section, address.id)}`;
-    case "project": return `project/${enc(address.key)}`;
+    case "page": opened = ""; break;
+    case "global": opened = "global"; break;
+    case "add": opened = address.kind === null || address.name === null
+      ? "add" : `add/${enc(address.kind, address.name)}`; break;
+    case "item": opened = `item/${enc(address.section, address.kind, address.name)}`; break;
+    case "stray": opened = `stray/${enc(address.harness, address.name)}`; break;
+    case "kind": opened = `kind/${enc(address.section, address.kind)}`; break;
+    case "replace": opened = `replace/${enc(address.section, address.id)}`; break;
+    case "project": opened = `project/${enc(address.key)}`; break;
   }
+  const prefix = [address.show === undefined ? "" : `show/${enc(address.show)}`,
+    address.only === undefined ? "" : `only/${address.only}`].filter(Boolean);
+  const suffix = address.as === undefined ? [] : [`as/${enc(address.as)}`];
+  return [...prefix, opened, ...suffix].filter(Boolean).join("/");
 }
 
 /** Whether two addresses name the same thing. */
@@ -112,23 +149,16 @@ export function itemAddress(section: string, kind: string, name: string): Addres
   return { piece: "item", section, kind, name };
 }
 
-/** Whether `address` opens the item `kind` `name` of section `section`. */
-export function opensItem(address: Address, section: string, kind: string, name: string): boolean {
-  return address.piece === "item" && address.section === section && address.kind === kind && address.name === name;
-}
-
-/** The kind a folded group of section `section` shows open: the kind `address` opens there,
- * or the kind of the item it opens there, since that item is drawn among its kind's rows. */
-export function openKind(address: Address, section: string): string | null {
-  if ((address.piece === "kind" || address.piece === "item") && address.section === section) return address.kind;
-  return null;
-}
-
 /** What `Close` leaves open: an item opened inside its kind closes to the kind, anything
  * else to nothing. */
 export function closed(address: Address, folded: boolean): Address {
-  if (address.piece === "item" && folded) return { piece: "kind", section: address.section, kind: address.kind };
-  return NOTHING_OPEN;
+  const options: AddressOptions = {};
+  if (address.show !== undefined) options.show = address.show;
+  if (address.only !== undefined) options.only = address.only;
+  if (address.piece === "item" && folded) {
+    return { piece: "kind", section: address.section, kind: address.kind, ...options };
+  }
+  return { piece: "page", ...options };
 }
 
 /** The path the browser's address bar shows for `address`. */
@@ -147,7 +177,7 @@ export function pathToWrite(address: Address, pathname: string): string | null {
 /**
  * Whether what `address` names is on the page now: null when it is (or the page has
  * nothing open), else the dim line the page shows at its foot as it opens with nothing
- * open. `unlisted` holds `<kind>/<name>` for each file Not listed shows; Add on a file
+ * open. `unlisted` holds `<kind>/<name>` for each file in the folder no section lists; Add on a file
  * is checked against it, and a filtered view against `projects`.
  */
 export function goneLine(address: Address, view: View, problems: readonly Problem[],
@@ -159,6 +189,8 @@ export function goneLine(address: Address, view: View, problems: readonly Proble
   switch (address.piece) {
     case "page":
     case "global":
+      return null;
+    case "stray":
       return null;
     case "add":
       if (address.kind === null || unlisted === null || unlisted.has(`${address.kind}/${address.name}`)) return null;
@@ -236,8 +268,6 @@ export function sectionsFor(project: Project, view: { sections: readonly Section
 /** The filter line's fixed words. */
 export const PROJECT_LABEL = "Project";
 export const ALL_OF_LOADOUT = "All of loadout";
-/** The link under the project's own group, to the project on the Projects page. */
-export const PROJECT_LINK = "Project";
 
 /** `view` cut to what sessions in a project load: Your items (the global file and the
  * skills modules took over among them) and the project's sections `sections`. Verdict,
@@ -270,8 +300,8 @@ export interface FilteredView {
   modules: GroupView[];
 }
 
-/** The filtered view of project `key`, or null when no project has that key. Folder and
- * Not listed are hidden there. */
+/** The filtered view of project `key`, or null when no project has that key. The Folder
+ * lines are hidden there. */
 export function filteredView(key: string, projects: readonly Project[], view: View): FilteredView | null {
   const project = projectNamed(projects, key);
   if (project === null) return null;

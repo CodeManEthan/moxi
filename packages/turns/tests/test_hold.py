@@ -9,6 +9,7 @@ import time
 
 import pytest
 
+from moxi_dev.testing import PROC_WAIT_S
 from moxi_turns.client import Session
 from moxi_turns.invocations import ENDED
 from moxi_turns.listeners import Listener, Registry
@@ -125,16 +126,30 @@ def test_a_report_placed_as_the_holds_wait_runs_out_still_reaches_the_prompt(
     parent.flight_s = 0.1
     FIRED.append(Fired("i9", "sub", hold, wait_s=wait_s))
     ended = parent.invocations.ended
+    wait = parent.invocations.wait
     placing = threading.Event()
-    prompt_back = threading.Event()
+    ran_out = threading.Event()
+    gap = []
+
+    def wait_past_placing(invocation, timeout):
+        # The hold's wait ends only once the report is being placed, however late the
+        # child's report comes: the row orders the two, not a timer.
+        until = None if timeout is None else time.monotonic() + timeout
+        placing.wait(PROC_WAIT_S)
+        try:
+            return wait(invocation, None if until is None
+                        else max(0.0, until - time.monotonic()))
+        finally:
+            ran_out.set()
 
     def slow_ended(invocation, end, reason=None, **kw):
         if end == "passed":
             # The report is being placed: the hold's wait runs out in this gap.
             placing.set()
-            prompt_back.wait(1.0)
+            gap.append(ran_out.wait(PROC_WAIT_S))
         return ended(invocation, end, reason, **kw)
 
+    monkeypatch.setattr(parent.invocations, "wait", wait_past_placing)
     monkeypatch.setattr(parent.invocations, "ended", slow_ended)
 
     def child():
@@ -148,8 +163,8 @@ def test_a_report_placed_as_the_holds_wait_runs_out_still_reaches_the_prompt(
 
     threading.Thread(target=child, daemon=True).start()
     context = parent.prompt("hi", "composer")
-    prompt_back.set()
     assert placing.is_set()
+    assert gap == [True], "the hold's wait ran out while the report was being placed"
     assert context == "row text\n\nReport from sub:\nFound: it"
     assert _until(lambda: parent.invocations.state("i9") == {"state": ENDED,
                                                             "end": "passed"})

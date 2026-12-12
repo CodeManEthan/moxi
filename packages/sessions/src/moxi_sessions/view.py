@@ -113,6 +113,7 @@ MARKER_FIELDS: Mapping[str, tuple[tuple[str, str, str], ...]] = {
     "title": (("title", "title", STRING), ("source", "title_source", STRING)),
     "settings": (("model", "model", STRING), ("provider", "provider", STRING),
                  ("service_tier", "service_tier", STRING)),
+    "fork": (("parent", "parent", STRING),),
 }
 
 #: The row keys a None cannot fill: those the row declares not nullable.
@@ -591,6 +592,9 @@ def marker_line(row: Mapping[str, Any]) -> str:
         return f"Title ({source}): {title}" if source else f"Title: {title}"
     if marker == "session_meta":
         return "Session started"
+    if marker == "fork":
+        parent = row.get("parent")
+        return f"Forked from {parent}" if isinstance(parent, str) else "Forked"
     return f"Marker {marker or row.get('raw_kind')}"
 
 

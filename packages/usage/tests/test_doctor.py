@@ -359,7 +359,7 @@ def test_an_index_after_a_pass_gives_the_last_pass_and_its_counts():
     assert found.state == "ok"
     assert found.detail.startswith("last pass 2026-10-30 ")
     assert " (3h ago): " in found.detail and " UTC " not in found.detail
-    assert "1 request in 1 file over 6 lanes, 0 copies counted once" in found.detail
+    assert "1 request in 1 file over 7 lanes, 0 copies counted once" in found.detail
 
 
 def test_an_index_older_than_a_week_warns():

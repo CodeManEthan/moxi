@@ -29,7 +29,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from moxi_rounds import paths, sweeping
+from moxi import owned
+from moxi_rounds import paths
 
 if TYPE_CHECKING:
     from lane_record import MachinesRecord
@@ -199,7 +200,7 @@ def holder(fenced):
 
 
 #: The sweep's read of open files as rounds ships it, kept before any test narrows it.
-PLAIN_OPEN_FILES_READ = sweeping._OPEN_FILES_READ
+PLAIN_OPEN_FILES_READ = owned._OPEN_FILES_READ
 
 
 def own_processes_read(pid: int) -> str:
@@ -221,7 +222,7 @@ def own_processes_only(fenced, monkeypatch) -> str:
     while the copy is open, a git that has just written an object to a temp file can't
     rename it, and fails with "unable to write file ...: Permission denied". Under xdist
     the other workers' git processes are the user's too. Gives the read as shipped."""
-    monkeypatch.setattr(sweeping, "_OPEN_FILES_READ",
+    monkeypatch.setattr(owned, "_OPEN_FILES_READ",
                         own_processes_read(os.getpid()) + PLAIN_OPEN_FILES_READ)
     return PLAIN_OPEN_FILES_READ
 
@@ -294,7 +295,7 @@ def _holders(top_dir: Path) -> list[str]:
     try:
         done = subprocess.run([sys.executable, "-I", "-c", PLAIN_OPEN_FILES_READ,
                                str(os.getpid())], capture_output=True, text=True,
-                              timeout=sweeping.OPEN_FILES_TIMEOUT_S, check=False)
+                              timeout=owned.OPEN_FILES_TIMEOUT_S, check=False)
         rows = json.loads(done.stdout) if done.returncode == 0 else None
     except (subprocess.TimeoutExpired, OSError, ValueError) as exc:
         done, rows = None, None
@@ -305,9 +306,22 @@ def _holders(top_dir: Path) -> list[str]:
         held = [one for one in used if os.path.normcase(one).startswith(under)]
         if held:
             said.append(f"  pid {pid}: {', '.join(held)}")
-    for one in psutil.process_iter(["pid", "name", "cmdline"]):
-        if "git" in (one.info["name"] or "").lower():
-            said.append(f"  git still running: {one.info['pid']} {one.info['cmdline']}")
+    for one in psutil.process_iter():
+        try:
+            name = one.name()
+        except (psutil.AccessDenied, psutil.ZombieProcess):
+            name = None
+        except (psutil.NoSuchProcess, SystemError):
+            continue
+        if "git" not in (name or "").lower():
+            continue
+        try:
+            argv = one.cmdline()
+        except (psutil.AccessDenied, psutil.ZombieProcess):
+            argv = None
+        except (psutil.NoSuchProcess, SystemError):
+            continue
+        said.append(f"  git still running: {one.pid} {argv}")
     return said
 
 

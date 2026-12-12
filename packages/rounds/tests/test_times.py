@@ -59,7 +59,7 @@ def test_reader_times_follow_the_time_settings(clock):
         f"waiting on the operator, computed {minute}",
         f"longest stretch with nothing logged: 0s, since {minute}, "
         "while no step was due",
-        f"run 17, since {minute}",
+        f"still running: run 17, since {minute}",
         f"from: report.md   by: critic   at: {minute}",
         f"builder pid=4321 host=box-1 {minute} proj-a/a-round B10",
         minute,

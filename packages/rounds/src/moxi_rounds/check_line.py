@@ -155,6 +155,11 @@ the doctor may, Windows refuses to remove it for a moment: it is tried again for
 `REMOVE_RETRY_S`, then left. A ticket left is removed by the next poll of any waiter
 once its process has ended, and a holder record left is trusted only while its
 process lives, and is replaced by the next run's.
+
+A read of a holder record (`holder`, `read_holder`) gives the record whenever its file
+is there. Windows refuses an open for the moment a new record is renamed over the file,
+so there a refused open is made again for `HOLDER_READ_RETRY_S`; the read says there is
+none when the file is not there, can't be parsed, or is still refused then.
 """
 
 from __future__ import annotations
@@ -201,6 +206,12 @@ QUIET_S = 1800.0
 STALL_S = 6 * 3600.0
 #: How long a removal another process's open handle refuses is tried again, in seconds.
 REMOVE_RETRY_S = 1.0
+#: How long, in all, a read of a holder record Windows refuses is made again, in seconds:
+#: a rename over the record (`files.atomic_write`) refuses an open for a moment there. A
+#: record that stays refused costs each read this whole wait.
+HOLDER_READ_RETRY_S = 0.2
+#: The wait between two tries of a refused read of a holder record, in seconds.
+HOLDER_READ_STEP_S = 0.005
 #: How many digits a ticket's number is padded to.
 _DIGITS = 12
 #: How often the holder of a place samples its run's memory, in seconds.
@@ -770,11 +781,23 @@ def _members(first: proc.ProcId):
         return None
 
 
-def _process_bytes(one, measure: str) -> int:
-    """One process's memory in `measure`, in bytes."""
-    if measure == PSS:
-        return one.memory_full_info().pss
-    return one.memory_info().rss
+def _process_bytes(one, measure: str) -> int | None:
+    """One process's memory in `measure`, in bytes; None when it reads as ended right
+    after its read (gone, or a zombie), so the figure read is no process's. A
+    `psutil.Error` of the read itself passes through. On Windows, where psutil reports
+    no zombie and its `status()` reads the whole system's process list, only
+    `is_running()` is asked."""
+    import psutil
+
+    found = one.memory_full_info().pss if measure == PSS else one.memory_info().rss
+    try:
+        if one.is_running() and (psutil.WINDOWS or one.status() != psutil.STATUS_ZOMBIE):
+            return found
+    except psutil.AccessDenied:
+        return found
+    except psutil.Error:
+        pass
+    return None
 
 
 def _refused_name(one) -> str:
@@ -789,26 +812,31 @@ def _refused_name(one) -> str:
 def tree_mib(first: proc.ProcId) -> Reading | None:
     """The memory of a run: its first process, `first`, and every descendant, summed
     in the system's measure (`system_measure`: psutil's `pss`, else its `rss`). None when that process
-    is gone or its pid now names another. A process that ends while it is read is left
-    out; one that refuses its PSS read (`psutil.AccessDenied`) makes the reading give
-    no figure, since its RSS in its place would mix two measures and leaving it out
-    would read low."""
+    is gone or its pid now names another, and when no process of the run yields a
+    reading (each gone, unreadable, or read as ended), whatever `proc.alive` answered.
+    A process that ends while it is read is left out; one that refuses its PSS read
+    (`psutil.AccessDenied`) makes the reading give no figure, since its RSS in its place
+    would mix two measures and leaving it out would read low."""
     import psutil
 
     members = _members(first)
     if members is None:
         return None
     measure = system_measure()
-    total = 0
+    total = read = 0
     for one in members:
         try:
-            total += _process_bytes(one, measure)
+            found = _process_bytes(one, measure)
         except psutil.AccessDenied:
             if measure == PSS:
                 return Reading(None, measure, _refused_name(one))
+            continue
         except psutil.Error:
             continue
-    return Reading(total // (1024 * 1024), measure)
+        if found is not None:
+            total += found
+            read += 1
+    return Reading(total // (1024 * 1024), measure) if read else None
 
 
 def _resolved(path: str) -> str:
@@ -828,7 +856,8 @@ def tree_parts(first: proc.ProcId, names: Iterable[str], template: str,
     filled) holds its working directory, the deepest where two do; else its parent's
     part; else the run's own, `""`. A process whose working directory can't be read is
     placed by its parent. None when the first process is gone or its pid now names
-    another."""
+    another, and when no process of the run yields a reading, as for `tree_mib`; a
+    process that yields none has no part."""
     import psutil
 
     members = _members(first)
@@ -850,16 +879,21 @@ def tree_parts(first: proc.ProcId, names: Iterable[str], template: str,
                   ) if root is not None else []
     parents: dict[int, int | None] = {}
     own: dict[int, str | None] = {}
-    total = 0
+    total = read = 0
     for one in members:
         try:
-            total += _process_bytes(one, measure)
+            found = _process_bytes(one, measure)
         except psutil.AccessDenied:
             if measure != PSS:
                 continue
             refused = refused or _refused_name(one)
         except psutil.Error:
             continue
+        else:
+            if found is None:
+                continue
+            total += found
+            read += 1
         try:
             parents[one.pid] = one.ppid()
         except psutil.Error:
@@ -886,6 +920,8 @@ def tree_parts(first: proc.ProcId, names: Iterable[str], template: str,
         part(pid)
     if refused is not None:
         return Reading(None, measure, refused), parts
+    if not read:
+        return None
     return Reading(total // (1024 * 1024), measure), parts
 
 
@@ -1208,11 +1244,8 @@ def sampling(lock_path: Path, *, peak_runs: int = Limits.peak_runs) -> Iterator[
 
 def holder(lock_path: Path) -> dict | None:
     """The holder record, while a live process has its pid and start time; else None."""
-    try:
-        found = json.loads(holder_file(lock_path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return found if isinstance(found, dict) and _alive(found) else None
+    found = _holder_record(lock_path)
+    return found if found is not None and _alive(found) else None
 
 
 def lock_pid(lock_path: Path) -> int | None:
@@ -1229,10 +1262,27 @@ def lock_pid(lock_path: Path) -> int | None:
 def read_holder(lock_path: Path) -> dict | None:
     """The holder record of the place whose lock file is `lock_path` as the file holds
     it, whether or not its process lives; None when there is none or it can't be read."""
-    try:
-        found = json.loads(holder_file(lock_path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
+    return _holder_record(lock_path)
+
+
+def _holder_record(lock_path: Path) -> dict | None:
+    """The holder record beside `lock_path` as its file holds it; None when the file is
+    not there, can't be parsed or holds no mapping, or can't be opened. On Windows an
+    open refused with `PermissionError`, as one is while `files.atomic_write` renames a
+    new record over the file, is made again every `HOLDER_READ_STEP_S` for
+    `HOLDER_READ_RETRY_S` in all before it gives None; elsewhere one read."""
+    path = holder_file(lock_path)
+    deadline = _monotonic() + HOLDER_READ_RETRY_S
+    while True:
+        try:
+            found = json.loads(path.read_text(encoding="utf-8"))
+            break
+        except PermissionError:
+            if not _WINDOWS or _monotonic() >= deadline:
+                return None
+            _sleep(HOLDER_READ_STEP_S)
+        except (OSError, ValueError):
+            return None
     return found if isinstance(found, dict) else None
 
 
@@ -1986,7 +2036,8 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
          first: bool = False, stall_s: float = STALL_S, limit_s: float | None = None,
          say: Callable[[str], None] | None = None,
          on_poll: Callable[[Path], None] | None = None,
-         available: Callable[[], int] = available_mib) -> Iterator[Taken]:
+         available: Callable[[], int] = available_mib,
+         tag: str | None = None) -> Iterator[Taken]:
     """Hold a place of the check lock whose first place's lock file is `lock_path` for
     the block, taken in the line's order (`first` for a lander), by the rules above.
 
@@ -2010,11 +2061,11 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
     Progress restarts that clock, so a moving line has no total wait limit unless
     `limit_s` is given: then the wait also ends with `NotFree(timed_out=True)` once
     `limit_s` seconds have passed since it began, however the line moves.
-    The holder record is written before the block, with the run's tag, and removed after
-    it, however it ends."""
+    The holder record is written before the block, with the run's tag (`tag`, a new one
+    when None), and removed after it, however it ends."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     say = say or (lambda _line: None)
-    tag = new_tag()
+    tag = tag or new_tag()
     record = {**{key: value for key, value in fields.items() if key != "first"},
               **_declared(memory_mib, workers, alone=alone, root=root), "run_tag": tag}
     limits = limits or (lambda: Limits(at_once, need_mib, reserve_growth=reserve_growth))

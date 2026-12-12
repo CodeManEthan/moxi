@@ -26,7 +26,7 @@ import pytest
 
 from moxi import modules
 from moxi_sessions import page, pagehandlers
-from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb
+from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb, research_pair
 from moxi_sessions.testing.claude import usage
 
 from conftest import write_config
@@ -115,6 +115,15 @@ def listing(harness: str, session: str) -> dict:
 
 # -- the roots, as the page server's environment names them ----------------------------------
 
+def test_a_pi_forks_window_names_its_parent_session(tmp_path, monkeypatch):
+    monkeypatch.delenv("PI_CODING_AGENT_DIR", raising=False)
+    monkeypatch.setenv("PI_CODING_AGENT_SESSION_DIR", str(tmp_path / "pi"))
+    research_pair(tmp_path / "pi")
+    body = window("pi", "fork1", "&turns=5")
+    (marker,) = [row for row in body["records"] if row.get("marker") == "fork"]
+    assert marker["parent"] == "parent1"
+    assert "parent_session" not in marker
+
 @pytest.fixture
 def roots(tmp_path, monkeypatch) -> dict[str, Path]:
     """Each harness's root under the test's tmp, named by the environment the page server
@@ -194,7 +203,7 @@ def test_the_page_declares_eight_reads_and_nothing_the_gateways():
                                                   "before"}
     assert set(routes["/api/subagents"]["query"]) == {"harness", "session"}
     assert routes["/api/window"]["query"]["harness"]["values"] == [
-        "claude", "codex", "opencode", "muse", "grok", "antigravity"]
+        "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi"]
     assert routes["/api/window"]["query"]["before"]["type"] == "string"
 
 
@@ -241,7 +250,7 @@ def test_the_announcement_offers_the_page_and_imports_none_of_it():
 
     assert module.PAGE == "moxi_sessions.page:PAGE"
     assert "ui" in module.OPTIONAL
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8})
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9})
     probe = ("import sys, moxi_sessions.module, moxi_sessions.cli, moxi_sessions.api\n"
              "print(sorted(m for m in sys.modules if m.startswith(('moxi_ui', "
              "'moxi_sessions.page'))))")
@@ -264,7 +273,7 @@ def test_the_announcement_declares_the_page_the_window_block_and_the_project_fac
     assert set(attrs) == {"harness", "session", "agent"}
     assert attrs["harness"] == {"type": "enum",
                                 "values": ["claude", "codex", "opencode", "muse", "grok",
-                                           "antigravity"],
+                                           "antigravity", "pi"],
                                 "required": True, "doc": attrs["harness"]["doc"]}
     assert attrs["session"]["type"] == "string" and attrs["session"]["required"] is True
     assert attrs["agent"]["type"] == "string" and not attrs["agent"].get("required", False)
@@ -304,7 +313,7 @@ def test_a_claude_window_sends_each_record_as_its_view_row(roots):
     assert body["shape"] == 1 and body["harness"] == "claude"
     assert body["harness_names"] == {
         "claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode",
-        "muse": "Muse Code", "grok": "Grok Build", "antigravity": "Antigravity"}
+        "muse": "Muse Code", "grok": "Grok Build", "antigravity": "Antigravity", "pi": "Pi"}
     assert body["session"] == SESSION and body["agent"] is None
     assert body["path"] == str(t.path)
     assert body["header"]["cwd"] == "/work/project"

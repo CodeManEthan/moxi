@@ -40,8 +40,9 @@ comms = ["moxi-comms>=0.3,<0.4"]
 # the lander's candidate (moxi rounds merge-target) with that proof line in place.
 repo = ["moxi-repo>=0.1.3,<0.2"]
 # machines: with it, a project's check may go to a lane, a machine of the machines record
-# reached over ssh; machines builds the session and reads why one failed. rounds reaches
-# it only through moxi.modules.load("machines", interface=1).
+# reached over ssh; machines builds the session and reads why one failed. A stage's target
+# system names its test machine in the commission block. rounds reaches it only through
+# moxi.modules.load("machines", interface=1).
 machines = ["moxi-machines>=0.1,<0.2"]
 # ui: with it, the rounds page shows in the browser UI shell.
 ui = ["moxi-ui>=0.2.9,<0.3"]

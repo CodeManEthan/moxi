@@ -109,8 +109,8 @@ def test_grants_show_made_and_used_in_the_setting(monkeypatch, config_file, caps
          "made": AT_S, "used": None, "state": "live", "stale": False}])
     assert cli.main(["grants"]) == 0
     out = capsys.readouterr().out
-    assert (f"g1  phone  client Claude  made {KOLKATA[clock][0]}  used never  live"
-            in out.splitlines())
+    assert (f"g1  phone  client Claude  made {KOLKATA[clock][0]}  used never  live  "
+            "sign-in  app -  identity -" in out.splitlines())
     assert_no_raw_times(out, clock)
 
 
