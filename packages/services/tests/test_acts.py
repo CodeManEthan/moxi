@@ -1099,6 +1099,79 @@ def test_module_rows_refuse_add_and_remove(fake, notes):
     assert out.code == 3 and out.fix == "moxi uninstall notes"
 
 
+# --- services' own timer ------------------------------------------------------------------
+
+OWN = "alerts is services' own timer; choose another name"
+
+
+@pytest.fixture
+def switch_sets(fake, monkeypatch):
+    """Each `moxi.config.set_value` call, recorded in place of the write."""
+    sets = []
+
+    def config_set(module, key, value, *, by):
+        sets.append((module, key, value, by))
+        return []
+
+    monkeypatch.setattr(moxi.config, "set_value", config_set)
+    return sets
+
+
+def test_services_own_timer_is_a_module_row_by_either_id(fake):
+    row = acts.resolve("services/alerts")
+    assert isinstance(row, rows.ModuleRow)
+    assert (row.id, row.kind, row.switch) == ("services/alerts", "timer", "alerts.enabled")
+    assert acts.resolve("alerts") == row
+
+
+def test_services_own_timer_is_turned_on_and_off_through_its_switch(fake, switch_sets):
+    assert acts.enable("services/alerts").code == 0
+    assert acts.disable("alerts").code == 0
+    assert switch_sets == [("services", "alerts.enabled", True, "moxi services"),
+                           ("services", "alerts.enabled", False, "moxi services")]
+    assert fake.acts() == []
+
+
+@pytest.mark.parametrize("add_one", [
+    lambda: acts.add_written("alerts", [PY], is_timer=True, every="15m"),
+    lambda: acts.add_adopted("alerts", "alerts.timer", enable=True),
+], ids=["written", "adopted"])
+def test_add_refuses_services_own_timers_name_before_storing_anything(fake, store_path,
+                                                                      add_one):
+    out = add_one()
+    assert out.code == 3 and out.lines[-1] == OWN
+    assert not store_path.exists() and store.get("alerts") is None
+    assert fake.calls == []
+
+
+def test_a_stored_row_named_as_services_own_timer_is_hidden_but_for_remove(
+        fake, switch_sets):
+    add(**written("alerts", kind="timer", every="1h", enabled=True))
+    assert isinstance(acts.resolve("alerts"), rows.ModuleRow)
+    out = acts.disable("alerts")
+    assert out.code == 0, out
+    assert switch_sets == [("services", "alerts.enabled", False, "moxi services")]
+    assert store.get("alerts").enabled is True
+    out = acts.remove("alerts")
+    assert out.code == 0, out
+    assert store.get("alerts") is None
+    # The unit of that name is services' own timer's: no plan touches it, and its switch
+    # is as it was.
+    assert not any(call[0] in ("plan", "apply") for call in fake.calls)
+    assert len(switch_sets) == 1
+    out = acts.remove("services/alerts")
+    assert out.code == 3 and out.fix == "moxi uninstall services"
+    assert "services/alerts comes with its module" in out.lines[-1]
+
+
+def test_a_stored_adopted_row_named_as_services_own_timer_is_removed_as_adopted(fake):
+    add(**adopted("alerts", unit="tick.service", kind="daemon"))
+    out = acts.remove("services/alerts")
+    assert out.code == 0, out
+    assert "services/alerts removed; tick.service is left as it is" in out.lines
+    assert store.get("alerts") is None
+
+
 def test_busy_store_is_75(fake, monkeypatch):
     def busy(*a, **k):
         raise Busy()
