@@ -248,13 +248,32 @@ REAL_HUNG_S = 10.0
 LOOSE = 5
 
 
-def _quick_with_tailscale_hung(alpha, tailscale, yes) -> float:
+def _quick_with_tailscale_hung(alpha, tailscale, yes, monkeypatch, *,
+                               hold_lock: bool = False) -> float:
     """Run the quick doctor while `tailscale version` hangs, check the first read fails
-    and the rest are not checked, and return how long the doctor took."""
+    and the rest are not checked, and return how long the doctor took.
+
+    The doctor's asks are recorded here, as it asks, because the fake records
+    its call in its own process only once that process has started, and the
+    kill at the read's wait can end that start first. With `hold_lock`, the
+    fake's state lock is held while the doctor runs, so the stand-in waits
+    in its lock until the kill and never records at all."""
     acts.add("alpha/connector", ask=yes)
     tailscale.edit(lambda s: s.update(hang=["version"], calls=[]))
+    asks: list[list[str]] = []
+    real_run = ts_.Tailscale.run
+
+    def recording(instance, *args: str):
+        asks.append(list(args))
+        return real_run(instance, *args)
+
+    monkeypatch.setattr(ts_.Tailscale, "run", recording)
     start = time.monotonic()
-    rows = quick(read_wait=HUNG_READ_S)
+    if hold_lock:
+        with tailscale.holding():
+            rows = quick(read_wait=HUNG_READ_S)
+    else:
+        rows = quick(read_wait=HUNG_READ_S)
     took = time.monotonic() - start
     got = by_name(rows)
     assert got["tailscale CLI"].state == "fail"
@@ -264,24 +283,38 @@ def _quick_with_tailscale_hung(alpha, tailscale, yes) -> float:
                          "Funnel allowed", OPERATOR_ROW, "shields up", "alpha/connector")):
         assert (got[name].state, got[name].detail) == \
             ("warn", "not checked: tailscale did not answer"), name
-    assert tailscale.calls == [["version"]]
+    assert asks == [["version"]]
+    if hold_lock:
+        assert tailscale.calls == []
+    else:
+        assert tailscale.calls in ([], [["version"]])
     assert got["cloudflare in step"].state == "ok" and got["record"].state == "ok"
     return took
 
 
 def test_a_hung_tailscale_fails_the_first_read_and_leaves_the_rest_not_checked(
-        alpha, tailscale, yes):
-    took = _quick_with_tailscale_hung(alpha, tailscale, yes)
+        alpha, tailscale, yes, monkeypatch):
+    took = _quick_with_tailscale_hung(alpha, tailscale, yes, monkeypatch)
     assert took < LOOSE * QUICK_HUNG_S, took
 
 
 @pytest.mark.timed
 def test_a_hung_tailscale_fails_the_first_read_and_leaves_the_rest_not_checked_in_time(
-        alpha, tailscale, yes, timed_reading):
+        alpha, tailscale, yes, monkeypatch, timed_reading):
     """As above, with only the one read's wait: it fired, and nothing waited after it."""
-    took = _quick_with_tailscale_hung(alpha, tailscale, yes)
+    took = _quick_with_tailscale_hung(alpha, tailscale, yes, monkeypatch)
     timed_reading(took, QUICK_HUNG_S, "s")
     assert took < QUICK_HUNG_S * timed_slack(), took
+
+
+def test_a_hung_tailscale_fails_the_first_read_when_the_standin_never_records(
+        alpha, tailscale, yes, monkeypatch):
+    """As the hung row, with the stand-in held off the state lock until the
+    kill: it never records, on every system and without timing, and the
+    doctor's asks still read as the one version read."""
+    took = _quick_with_tailscale_hung(alpha, tailscale, yes, monkeypatch,
+                                      hold_lock=True)
+    assert took < LOOSE * QUICK_HUNG_S, took
 
 
 def test_a_hung_serve_status_fails_the_first_entry_and_skips_the_prefs(alpha, tailscale,

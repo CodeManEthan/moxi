@@ -8,7 +8,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from moxi_rounds import checking, closing, log, opening, ruling, state, steps, verdicts
+from moxi_rounds import (checking, closing, decisions, log, opening, ruling, state,
+                         steps, verdicts)
 from moxi_rounds import settings as own
 from moxi_rounds.cli import main
 
@@ -98,6 +99,24 @@ def test_retro_is_ready_once_the_close_waits_for_nothing_else(round_dir):
     assert closing.waits(folded(round_dir)) == ("step retro, ready",)
     assert closing.waits_before_retro(folded(round_dir)) == ()
     assert folded(round_dir).status == "open"
+
+
+def test_retro_s_nested_close_read_shares_the_decisions(round_dir, monkeypatch):
+    for number in range(1, 4):
+        built(round_dir, f"B{number}", decisions=[("M1", "minor")])
+    calls = 0
+    compute = decisions._of_round
+
+    def counted(found):
+        nonlocal calls
+        calls += 1
+        return compute(found)
+
+    monkeypatch.setattr(decisions, "_of_round", counted)
+
+    closing.waits(folded(round_dir))
+
+    assert calls == 1
 
 
 def test_the_round_closes_on_the_retro_report(round_dir, capsys):

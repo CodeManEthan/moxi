@@ -346,6 +346,7 @@ def host(short_runtime, tmp_path, monkeypatch):
         made.append(hosted)
         return hosted
 
+    before = set(threading.enumerate())
     yield start
     for hosted in made:
         end_endpoint(hosted.endpoint)
@@ -357,6 +358,33 @@ def host(short_runtime, tmp_path, monkeypatch):
     for pid in children:
         if not _gone(pid):
             os.kill(pid, signal.SIGKILL)
+    join_run_threads(before)
+
+
+#: The names of the harness threads a host test's clean-up waits for: a run's reader,
+#: which removes the run's stdin FIFO once the run's process has exited, and the carry
+#: thread, which can start the next run and its reader.
+RUN_THREADS = ("turns-claude-run-", "turns-claude-carry")
+
+
+def join_run_threads(before: set[threading.Thread], timeout: float = WAIT_S) -> None:
+    """Wait until every run reader and carry thread not in `before` has ended, failing
+    the test with the name of one still alive after `timeout` seconds. The process's
+    exit or the run's `exited` flag comes before the reader's last removal, so neither
+    is enough: a thread left running acts inside the next test's fence. It looks again
+    after each join, as a carry thread can start a reader as it ends; and it holds the
+    threads themselves, since every host's first reader has the same name."""
+    deadline = time.monotonic() + timeout
+    while True:
+        left = [thread for thread in threading.enumerate()
+                if thread not in before and thread.name.startswith(RUN_THREADS)]
+        if not left:
+            return
+        for thread in left:
+            thread.join(max(0.0, deadline - time.monotonic()))
+            if thread.is_alive():
+                pytest.fail(f"{thread.name} was still running {timeout:.0f}s after the "
+                            f"test ended", pytrace=False)
 
 
 def records_children(records: Path) -> list[int]:
@@ -1300,7 +1328,8 @@ def test_a_host_ended_by_sigterm_leaves_no_endpoint_fifo_or_lock(proc_host, shor
     session = _session(host)
     assert session is not None, host.out.read_text()
     try:
-        delivery = session.deliver("[[sleep 0.1]]")
+        # A subagent that never reports holds the run, so its FIFO is there to read.
+        delivery = session.deliver("[[bg subagent a1 0]] [[sleep 0.1]]")
         assert isinstance(delivery.wait_ended(WAIT_S), Ended), host.out.read_text()
     finally:
         session.close()

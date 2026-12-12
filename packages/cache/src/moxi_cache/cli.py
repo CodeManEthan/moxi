@@ -1,7 +1,7 @@
 """`moxi cache`: read a session's cache, show it on a status line, keep the watcher, and
 check cache's own state.
 
-    moxi cache read SESSION... [--harness claude|codex|opencode] [--source PATH] [--json]
+    moxi cache read SESSION... [--harness claude|codex|opencode|pi] [--source PATH] [--json]
     moxi cache segment SESSION [--color|--json]
     moxi cache watch
     moxi cache timers [--json]
@@ -72,7 +72,8 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi cache") -> int:
                       help="whose session it is (default: claude)")
     read.add_argument("--source", metavar="PATH",
                       help="where the record is: the Claude projects root, the Codex "
-                           "sessions directory, or the OpenCode database")
+                           "sessions directory, the OpenCode database, or the Pi "
+                           "sessions root")
     read.add_argument("--json", action="store_true", help="print one JSON object")
 
     seg = verbs.add_parser("segment", help="print a session's status line segment",

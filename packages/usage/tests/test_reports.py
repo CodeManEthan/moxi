@@ -1541,6 +1541,15 @@ def test_a_context_read_goes_by_the_sessions_files(conn):
     assert "requests_won_ts" not in plan and "SCAN" not in plan, plan
 
 
+def test_a_resumes_cache_writes_go_by_the_sessions_files(conn):
+    context_index(conn)
+    plan = " | ".join(row[-1] for row in conn.execute(
+        "EXPLAIN QUERY PLAN " + reports._WRITES_SQL, ("s1", "claude")))
+    assert "files_session" in plan, plan
+    assert "SEARCH r USING PRIMARY KEY (file_id=?)" in plan, plan
+    assert "requests_won_ts" not in plan and "SCAN" not in plan, plan
+
+
 def test_contexts_read_the_index_as_it_is_and_are_none_without_one(conn, monkeypatch):
     context_index(conn)
     monkeypatch.setattr(models, "table", lambda *a, **k: table())

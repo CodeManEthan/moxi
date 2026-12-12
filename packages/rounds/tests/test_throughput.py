@@ -15,9 +15,9 @@ from moxi_rounds.cli import main
 from moxi_rounds.throughput import Measure, Records, verdict
 
 REPO = "proj-a"
-#: The time the tests' records are placed from: now, since the lander's records of its
-#: messages carry the time they were written.
-NOW = datetime.now(timezone.utc).replace(microsecond=0)
+#: The time the tests' records are placed from, and the verb's now: a fixed noon, so no
+#: span a test builds from it crosses a UTC midnight, whenever the run starts.
+NOW = datetime(2026, 6, 10, 12, 0, tzinfo=timezone.utc)
 
 
 def ago(hours: float = 0, *, days: float = 0) -> str:
@@ -83,6 +83,12 @@ def no_github(monkeypatch):
         raise ci_times.ci.ReadFailed(["gh"], "no GitHub in a test")
 
     monkeypatch.setattr(ci_times, "fetch_jobs", fetch)
+
+
+@pytest.fixture(autouse=True)
+def pinned_now(monkeypatch):
+    """The verb reads `NOW` as now."""
+    monkeypatch.setattr(throughput, "utc_now", lambda: NOW)
 
 
 # -- the figures -------------------------------------------------------------------------
@@ -320,6 +326,7 @@ def test_the_director_is_told_once_a_day_of_each_metric_worse_now(watched):
     assert f"Standing rulings recorded in the 48 hours before, newest first: {ruling}" in text
     assert "Every figure and the full lists: moxi rounds throughput --repo proj-a" in text
     assert sent.fields["source_key"] == source
+    assert {one["day"] for one in told()} == {f"{NOW:%Y-%m-%d}"}
 
 
 def test_a_metric_worse_later_the_same_day_is_told_alone(watched):
@@ -336,6 +343,18 @@ def test_a_metric_worse_later_the_same_day_is_told_alone(watched):
         f"throughput:proj-a:{NOW:%Y-%m-%d}:red-rate:boss": ["red-rate"],
     }
     assert "- red rate: 100 % (5 of 5: unknown 5), against 0 %" in comms.sent[1].text
+
+
+def test_a_message_counts_on_the_day_its_check_ran_not_the_day_it_was_written(repo):  # noqa: F811
+    day_end = NOW.replace(hour=23, minute=59, second=59)
+    written = ci_times.iso(day_end + timedelta(seconds=2))
+    queue_file.append(REPO, {"event": "told", "at": written, "about": throughput.ABOUT,
+                             "key": "k1", "metrics": ["red-rate"], "day": f"{NOW:%Y-%m-%d}"})
+    queue_file.append(REPO, {"event": "told", "at": written, "about": throughput.ABOUT,
+                             "key": "k2", "metrics": ["landed"]})
+    queue = queue_file.read(REPO)
+    assert throughput.told_today(queue, day_end) == {"red-rate"}
+    assert throughput.told_today(queue, day_end + timedelta(hours=1)) == {"landed"}
 
 
 def test_a_project_with_no_director_tells_the_owner(watched, configure):

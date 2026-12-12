@@ -25,7 +25,9 @@ The kinds:
 - `run`: what the lander read of a batch's CI run or did to it, or, with `head` and no
   batch, of the target's full run at `head`: a read, a rerun, `ci.local` there, a push
   of the head to the target's `ci` ref, and giving the head up after two pushes showed
-  no run. A batch's run may also be a `carry`: one attempt to land the batch on a moved
+  no run. A configured queued-job move adds a `move wait`, `move route`, `move rerun`,
+  `move unroute` and final `move`, all joined by `move`; its cancel is a `cancel` whose
+  `purpose` is `move`. A batch's run may also be a `carry`: one attempt to land the batch on a moved
   target, with `onto`, `base`, `commit` (the merge), `carried`, `why` when it was not,
   main's `paths`, the `shared` and `meeting` paths, `ignored` (`batch` and `main`, the
   paths of each side that left the count as bookkeeping or a checked lockfile),
@@ -35,7 +37,15 @@ The kinds:
   `exit_code`, `ended`, `duration_s`, `output` and the check lock's place. A
   `carry wait` is a carry whose check the machine ended (the check line was not free in
   time, memory, the time limit, a signal or exit 75), so the next pass carries the
-  batch again: `onto`, `commit`, `reason` and `check`. A `reach` run, and a carry's
+  batch again: `onto`, `commit`, `reason` and `check`. A `carry check` records the start
+  of a carry's check, which runs in the background: `onto`, `commit`, `base`, the check's
+  kind (`check_kind`: `scoped` or `local`), its `argv`, `place` (the carry worktree) and
+  `tag`; the `carry` or `carry wait` the pass that reads its end writes follows it. A
+  check ended before its result is a `carry check ended`, which counts nothing: `onto`,
+  `commit`, `tag` and `why` (the target moved, a member left, the batch ended, or the
+  lander that started it ended), and `left`, the pids of an ended lander's check the
+  next lander could not end, which hold the batch's carry until a record without them
+  follows. A `reach` run, and a carry's
   `reach` and flat `ci.local` fields, are found only in records from before the carry
   took its check from the scoped check; they are read as before.
 - `landed`, `ejected`: a member's end in a batch, with its `landing` or `reason`. A
@@ -43,6 +53,14 @@ The kinds:
   candidate whose run was read.
 - `waiting`: the lander waits on something outside the queue (`reason`), with `on`
   when a red stacked batch waits on its lower batch.
+- `lock wait`: a member's round lock was busy for a read or write; a later `ready`
+  state ends that wait.
+- `round write`: a mirror into a member's round log is owed or done.
+- `finish owed`, `finish done`: a landed member's finish and notices are owed, then
+  complete, or, with `refused`, given up for a cause other than a busy lock.
+- `cancel`: cancellation of an ended batch's unfinished CI runs is owed or done; for a
+  running batch or target read, an ask is `asked` or `refused` with its run ids and
+  `asked_s`, then `done` once those runs have ended.
 - `paused`, `resumed`: the queue stopped taking members that are not urgent, with its
   `reason`, and started again.
 - `red`, `green`: a full run on the target at `head` as the lander read it, with its
@@ -64,7 +82,10 @@ stacked batch, the batch its `on` names; its root is the first batch up that cha
 neither. A root's tree is the root and every batch whose root it is. A batch belongs to
 a hunt when a batch of its root's tree ended `halved` (`HALVED`); a hunt is such a tree
 with a batch running. A batch built `beside` (`Batch.beside`) is an ordinary batch the
-lander built while a hunt ran, and a tree whose root is one is a beside tree. The
+lander built while a hunt ran, and a tree whose root is one is a beside tree. A batch
+stacked on a beside batch, or on a batch stacked on one, belongs to its tree; while one
+hunt runs, the stack stands on the newest running batch of the one beside tree
+(`Trees.beside_tree`). The
 landing order puts every batch of a tree whose root is not a beside batch first, in
 batch-number order, then each beside tree by its root's number; with no beside batch it
 is batch-number order.
@@ -102,7 +123,12 @@ BATCH = "batch"
 RUN = "run"
 LANDED = "landed"
 EJECTED = "ejected"
+CANCEL = "cancel"
 FLAKY = "flaky"
+FINISH_DONE = "finish done"
+FINISH_OWED = "finish owed"
+LOCK_WAIT = "lock wait"
+ROUND_WRITE = "round write"
 WAITING = "waiting"
 PAUSED = "paused"
 RESUMED = "resumed"
@@ -115,17 +141,22 @@ URGENT = "urgent"
 #: Every kind of event the file holds.
 KINDS = (
     BATCH,
+    CANCEL,
     EJECTED,
+    FINISH_DONE,
+    FINISH_OWED,
     FLAKY,
     GREEN,
     HOLD,
     JOIN,
     LANDED,
     LEFT,
+    LOCK_WAIT,
     PAUSED,
     RED,
     RELEASED,
     RESUMED,
+    ROUND_WRITE,
     RUN,
     TOLD,
     URGENT,
@@ -280,6 +311,19 @@ class Trees:
         to a tree without a halving, and fewer than two hunts run)."""
         return self.beside_holder() is None and len(self.hunts()) == 1
 
+    def beside_tree(self) -> tuple[Batch, ...]:
+        """The running batches, in the landing order, of the beside tree a stack may
+        stand on: while exactly one hunt runs and every other running batch belongs to
+        one tree whose root was built beside (a tree with no halving, since one with a
+        halving is a hunt). Empty otherwise."""
+        if len(self.hunts()) != 1:
+            return ()
+        others = [one for one in self.landing_order() if not self.hunting(one)]
+        roots = {self.root(one).id for one in others}
+        if len(roots) != 1 or not self.root(others[0]).beside:
+            return ()
+        return tuple(others)
+
 
 @dataclass
 class Queue:
@@ -321,7 +365,11 @@ class Queue:
             if (name, stage) in self.members
             and self.members[(name, stage)].state == IN_BATCH
             and self.members[(name, stage)].batch == running.id]
-        return first + self.waiting()
+        first_keys = {one.key for one in first}
+        finishing = [one for one in self.members.values()
+                     if one.state == IN_BATCH and one.key not in first_keys]
+        finishing.sort(key=lambda one: one.line)
+        return first + finishing + self.waiting()
 
     def position(self, name: str, stage: str) -> int | None:
         """The member's place among those still in the queue, from 1; None when it is
@@ -485,9 +533,10 @@ def _apply(queue: Queue, event: dict, line: int) -> None:
                                   for group in groups]
                 batch.regroup_roles = [group.get("role") for group in groups]
                 batch.regroup_ids = [group.get("id") for group in groups]
-            for one in queue.members.values():
-                if one.state == IN_BATCH and one.batch == batch.id:
-                    one.state = QUEUED
+            if not event.get("keeps_members"):
+                for one in queue.members.values():
+                    if one.state == IN_BATCH and one.batch == batch.id:
+                        one.state = QUEUED
             if ((queue.waiting_on or {}).get("batch") == batch.id
                     or (queue.waiting_on or {}).get("on") == batch.id):
                 queue.waiting_on = None
@@ -567,8 +616,11 @@ __all__ = [
     "BUILT",
     "BY_HAND",
     "Batch",
+    "CANCEL",
     "EJECTED",
     "ENDED",
+    "FINISH_DONE",
+    "FINISH_OWED",
     "FLAKY",
     "GREEN",
     "HALVED",
@@ -579,6 +631,7 @@ __all__ = [
     "KINDS",
     "LANDED",
     "LEFT",
+    "LOCK_WAIT",
     "MOVED",
     "Member",
     "PAUSED",
@@ -590,6 +643,7 @@ __all__ = [
     "RED",
     "RELEASED",
     "RESUMED",
+    "ROUND_WRITE",
     "RUN",
     "TOLD",
     "Trees",

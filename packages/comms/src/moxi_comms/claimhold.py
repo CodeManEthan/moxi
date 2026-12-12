@@ -171,6 +171,8 @@ class ClaimHolder:
         self.on_end = None
         self._host: wire.Host | None = None
         self._stop = threading.Event()
+        self._file_removal_claimed = False
+        self._file_removal_done = threading.Event()
         #: Closed with its file removed (`close()`): `save` writes nothing from then on,
         #: so a late event (a harness's reader thread running `went_offline` after its
         #: `stop()`) cannot put back the file. A shim's `close(remove_file=False)` keeps
@@ -377,18 +379,34 @@ class ClaimHolder:
     def close(self, *, remove_file: bool = True) -> None:
         # Set under the lock every write takes: one that took it first has written
         # before the file is removed, and one after it writes nothing.
+        removal_owner = False
+        wait_for_removal = False
         with self.lock:
             self._stop.set()
             self._removed = self._removed or remove_file
             self.token = None
-        host, self._host = self._host, None
-        if host is not None:
-            host.close()
-            # The socket's lock file is this process's alone (its name carries the
-            # holder's key), so it goes with the socket.
-            Path(ipc_lock_path(str(self.socket_path))).unlink(missing_ok=True)
-        if remove_file:
-            claimfile.remove(self.key)
+            if remove_file:
+                if self._file_removal_claimed:
+                    wait_for_removal = True
+                else:
+                    self._file_removal_claimed = True
+                    removal_owner = True
+        if wait_for_removal:
+            self._file_removal_done.wait()
+            return
+        try:
+            host, self._host = self._host, None
+            if host is not None:
+                host.close()
+                # The socket's lock file is this process's alone (its name carries the
+                # holder's key), so it goes with the socket.
+                Path(ipc_lock_path(str(self.socket_path))).unlink(missing_ok=True)
+        finally:
+            if removal_owner:
+                try:
+                    claimfile.remove(self.key)
+                finally:
+                    self._file_removal_done.set()
 
     def _call(self, conn, method: str, params: object):
         return self.dispatch(method, conn.peer.pid)
@@ -530,12 +548,10 @@ def record_at(path, env=None) -> tuple | None:
 
 def remove_socket(path) -> None:
     """Remove the claim socket at `path` and its lock file once no holder serves it:
-    what a holder that ended without closing left behind. A live holder's are left."""
-    try:
-        verdict = ipc.sweep(str(path))
-    except NotImplementedError:
-        return
-    if verdict != "live":
+    what a holder that ended without closing left behind. A live holder's are left. On
+    Windows `moxi.ipc.sweep` removes a free lock file itself; on Linux and macOS the lock
+    beside the socket is removed here."""
+    if ipc.sweep(str(path)) != "live" and sys.platform != "win32":
         Path(ipc_lock_path(str(path))).unlink(missing_ok=True)
 
 

@@ -66,7 +66,8 @@ def test_the_env_is_what_the_fence_says(fence, tmp_path):
     assert modules, "the workspace installs Moxi modules; none found"
     expected = set(testing.HARNESS_HOMES) | {"XDG_RUNTIME_DIR", "TMPDIR",
                                               testing.ANCHOR_HOME_ENV,
-                                              testing.FENCED_ENV} | {
+                                              testing.FENCED_ENV,
+                                              testing.KEYRING_BACKEND_ENV} | {
         f"MOXI_{m.upper()}_HOME" for m in modules} | {*testing.CHILD_ENV,
                                                       testing.BROWSERS_ENV}
     kept = set(testing.KEPT_ENV)
@@ -84,6 +85,7 @@ def test_the_env_is_what_the_fence_says(fence, tmp_path):
         assert Path(os.environ[key]).is_relative_to(tmp_path)
     assert os.environ["XDG_RUNTIME_DIR"] == str(fence.runtime)
     assert os.environ["TMPDIR"] == str(fence.short) == tempfile.gettempdir()
+    assert os.environ[testing.KEYRING_BACKEND_ENV] == testing.NULL_KEYRING
     # The run's child keys and browsers folder, carried as the run set them.
     assert {key: os.environ[key] for key in testing._RUN.carried} == testing._RUN.carried
     assert os.environ[testing.UV_PYTHON_ENV] == sys.executable
@@ -108,6 +110,38 @@ def test_the_env_is_what_the_fence_says(fence, tmp_path):
     # Python has Unix sockets (not on Windows).
     if hasattr(socket, "AF_UNIX"):
         assert len(str(fence.runtime)) < 40
+
+
+_KEYRING_READ = ("import keyring, keyring.backends.null; "
+                 "print(isinstance(keyring.get_keyring(), keyring.backends.null.Keyring))")
+
+
+def test_no_keychain_is_reached_in_a_child_of_the_test():
+    pytest.importorskip("keyring")
+    out = subprocess.run([sys.executable, "-c", _KEYRING_READ], capture_output=True,
+                         text=True, check=True, timeout=60).stdout
+    assert out.strip() == "True"
+
+
+KEYRING_LEFT = """\
+import keyring.core
+
+def test_a_left_backend():
+    keyring.core._keyring_backend = object()
+
+def test_the_next_reads_the_variable_again():
+    assert keyring.core._keyring_backend is None
+"""
+
+
+def test_a_backend_a_test_left_is_cleared_for_the_next(pytester):
+    """keyring keeps the backend it first chose for the process; the next test's fence
+    clears it, so the null backend the variable names is read again."""
+    pytest.importorskip("keyring")
+    pytester.makepyfile(test_left=KEYRING_LEFT)
+    result = pytester.runpytest_subprocess("-p", "no:cacheprovider", "-p", "no:randomly")
+    result.assert_outcomes(passed=2)
+
 
 
 def _declare(site: Path, distribution: str, entries: list[str], *,
@@ -455,7 +489,8 @@ def test_the_fence_clears_everything_else(monkeypatch):
         "XDG_DATA_HOME": "/t/home/.local/share", "XDG_STATE_HOME": "/t/home/.local/state",
         "XDG_CACHE_HOME": "/t/home/.cache", "CLAUDE_CONFIG_DIR": "/t/home/.claude",
         "CODEX_HOME": "/t/home/.codex", "GROK_HOME": "/t/home/.grok",
-        "XDG_RUNTIME_DIR": "/s/run",
+        "PI_CODING_AGENT_DIR": "/t/home/.pi/agent", "XDG_RUNTIME_DIR": "/s/run",
+        "PYTHON_KEYRING_BACKEND": "keyring.backends.null.Keyring",
         "MOXI_COMMS_HOME": "/s/comms", "MOXI_ANCHOR_HOME": "/t/home"}
 
 
@@ -514,7 +549,8 @@ def test_on_windows_the_fence_moves_the_user_s_dirs_and_keeps_the_system_s(
         "XDG_STATE_HOME": "D:\\t\\home\\.local\\state",
         "XDG_CACHE_HOME": "D:\\t\\home\\.cache", "CLAUDE_CONFIG_DIR": "D:\\t\\home\\.claude",
         "CODEX_HOME": "D:\\t\\home\\.codex", "GROK_HOME": "D:\\t\\home\\.grok",
-        "XDG_RUNTIME_DIR": "D:\\s\\run",
+        "PI_CODING_AGENT_DIR": "D:\\t\\home\\.pi\\agent", "XDG_RUNTIME_DIR": "D:\\s\\run",
+        "PYTHON_KEYRING_BACKEND": "keyring.backends.null.Keyring",
         "MOXI_COMMS_HOME": "D:\\t\\home\\AppData\\Local\\moxi\\comms",
         "USERPROFILE": "D:\\t\\home", "HOMEDRIVE": "D:", "HOMEPATH": "\\t\\home",
         "LOCALAPPDATA": "D:\\t\\home\\AppData\\Local",
@@ -542,6 +578,26 @@ def test_on_windows_the_fence_moves_the_user_s_dirs_and_keeps_the_system_s(
     assert ntpath.expanduser("~\\x") == "D:\\t\\home\\x"
     monkeypatch.delenv("USERPROFILE")
     assert ntpath.expanduser("~\\x") == "D:\\t\\home\\x"      # from HOMEDRIVE + HOMEPATH
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX symlink stands for macOS's /tmp")
+def test_on_macos_every_dir_the_fence_gives_is_its_real_path(monkeypatch, tmp_path):
+    # macOS's /tmp is a link to /private/tmp; a link in tmp_path stands for it.
+    monkeypatch.setattr(testing, "MACOS", True)
+    real = tmp_path / "private" / "tmp"
+    real.mkdir(parents=True)
+    tmp = tmp_path / "tmp"
+    tmp.symlink_to(real)
+    home, short = tmp / "pytest-of-r" / "t0" / "home", tmp / "mx-abcdef" / "a"
+    for made in (home, short / "run"):
+        made.mkdir(parents=True)
+    env = testing._fenced_env({}, home, short / "run", short, ["comms"])
+    assert env["HOME"] == str(real / "pytest-of-r" / "t0" / "home")
+    assert env["XDG_RUNTIME_DIR"] == str(real / "mx-abcdef" / "a" / "run")
+    assert env["MOXI_COMMS_HOME"] == str(real / "mx-abcdef" / "a" / "comms")
+    assert testing._spelled_long(short) == real / "mx-abcdef" / "a"
+    monkeypatch.setattr(testing, "MACOS", False)        # Linux: as given
+    assert testing._spelled_long(short) == short
 
 
 def test_on_windows_every_module_home_is_in_the_tests_profile_spelled_long(monkeypatch):
@@ -1053,6 +1109,8 @@ SESSION_SOURCE = {
     "GIT_TERMINAL_PROMPT": "0", "PIP_PROGRESS_BAR": "on",
     "MUSE_SESSION_ID": "m", "MUSE_THREAD_ID": "t", "MUSE_HUMAN_CONFIRMATION": "1",
     "MUSE_RELEASE_INFO": "{}",
+    "PI_CODING_AGENT": "true", "PI_SESSION_ID": "p", "PI_SESSION_FILE": "/real/p.jsonl",
+    "PI_PROVIDER": "x", "PI_MODEL": "m", "PI_CODING_AGENT_DIR": "/real/.pi/agent",
     "TRACEPARENT": "00-0-0-01", "TRACESTATE": "m=1",
     "MOXI_COMMS_NAME": "agent", "MOXI_COMMS_SOCKET": "/run/s", "MOXI_NOTES_DIR": "/n",
     "MOXI_DEV_SCOPE": "u", "MOXI_X_OTHER": "o", "MOXI_X_INPUT": "i",
@@ -1061,7 +1119,7 @@ SESSION_SOURCE = {
 RUN_SOURCE = {
     "PATH": "/bin", "HOME": "/home/you", "LANG": "C.UTF-8", "OPENCLAW": "1",
     "TERM": "xterm-256color", "GPG_TTY": "", "GRADLE_OPTS": "-Dx=1", "MAVEN_OPTS": "-Dx=1",
-    "GROKKED": "1", "MUSEUM": "1",
+    "GROKKED": "1", "MUSEUM": "1", "PIXEL": "1",
     "MOXI_TEST_WORKERS": "2", "MOXI_TEST_TEMP": "disk", "MOXI_STARTED_BY": "moxi-dev",
     "MOXI_HOME": "/m", "MOXI_COMMS_HOME": "/m/comms", "MOXI_ANCHOR_HOME": "/home/you",
     "MOXI_COMMS_STATE_HOME": "/m/s", "MOXI_COMMS_RUNTIME_DIR": "/run/m",
@@ -1190,8 +1248,44 @@ def test_every_module_s_session_variables_are_cleared_and_no_plugin_keeps_one():
 
 
 #: A Python child's report: the names in its environment and the core's agent test.
-CHILD_REPORT = ("import json, os, moxi.terminal as t; "
-                "print(json.dumps({'names': sorted(os.environ), 'agent': t.agent()}))")
+#: Source that defines `chain()`: the asking process's interpreter, then each process from
+#: it up as the walk's process view reads it (its program and whether it is a pytest run,
+#: as the walk reads them, the system's name for it, the file it runs, its argv), for a
+#: row's failure message.
+CHAIN = """\
+def chain(limit=8):
+    import os, sys
+    import psutil
+    from moxi.terminal import _view, _walk
+    view = _view.default_view()
+    walker = _walk._Walk(view, _walk.Run(0, "", "", None),
+                         is_windows=bool(getattr(view, "windows", False)))
+    lines = [f"here: executable {sys.executable!r} real "
+             f"{os.path.realpath(sys.executable)!r} orig_argv "
+             f"{list(getattr(sys, 'orig_argv', []))!r} launcher "
+             f"{os.environ.get('__PYVENV_LAUNCHER__')!r}"]
+    pid = os.getpid()
+    while pid > 0 and len(lines) <= limit:
+        try:
+            found = view.read(pid)
+        except Exception as exc:
+            lines.append(f"{pid}: {type(exc).__name__} {exc}")
+            break
+        try:
+            exe = psutil.Process(pid).exe()
+        except Exception as exc:
+            exe = f"<{type(exc).__name__}>"
+        argv = list(found.argv or ())
+        lines.append(f"{pid}: program {walker.program(found)!r} pytest run "
+                     f"{walker.pytest_run(argv)} name {found.name!r} exe {exe!r} "
+                     f"argv {repr(argv)[:400]}")
+        pid = found.parent
+    return chr(10).join(lines)
+"""
+
+CHILD_REPORT = (CHAIN + "import json, os, moxi.terminal as t\n"
+                "print(json.dumps({'names': sorted(os.environ), 'agent': t.agent(), "
+                "'chain': chain()}))")
 
 RUN_PROBE = """\
 import json, os, subprocess, sys
@@ -1201,6 +1295,7 @@ from moxi import terminal
 CLEARED = {cleared!r}
 KEPT = {kept!r}
 REPORT = {report!r}
+exec({chain!r})
 #: The harness homes the per-test fence points into the test's tmp.
 HOMES = {homes!r}
 #: The kept homes the run's fence points under its own roots, with the values given.
@@ -1258,13 +1353,14 @@ def test_the_run_and_its_children_hold_no_session_variable_and_ask_as_in_ci(
     assert run_env[terminal.TEST_RUN_PID_ENV] == str(os.getpid())
     assert AT_COLLECTION is None
     for (seen, own, kept), cleared in ((module_children, fenced), (children(), fenced)):
-        assert own is None
+        assert own is None, chain()
         for kind, copies in COPYING.items():
             names = set(seen[kind]["names"])
             assert not names & cleared, (kind, sorted(names & cleared))
             if copies:
                 assert kept <= names, (kind, sorted(kept - names))
-            assert seen[kind]["agent"] == ("claude" if kind == "path" else None), kind
+            assert seen[kind]["agent"] == ("claude" if kind == "path" else None), (
+                kind, seen[kind]["chain"])
 
 
 def test_no_real_module_locator_reaches_a_session_fixture_or_test(run_env):
@@ -1287,6 +1383,28 @@ START = """\
 import subprocess, sys
 sys.exit(subprocess.run(sys.argv[1:], timeout=300).returncode)
 """
+#: The interpreter a macOS framework build's `bin/python3.x` starts, giving it this path
+#: as its first argument in place of its own.
+FRAMEWORK_PYTHON = re.compile(r"(.*/)?Python\.app/Contents/MacOS/Python")
+FRAMEWORK = ("/Library/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/"
+             "Contents/MacOS/Python")
+
+
+def stand_in_python() -> str:
+    """The interpreter a stand-in harness runs on, so the first argument it is given is
+    what the agent test reads: where this run's Python is a macOS framework build's
+    `Python.app/Contents/MacOS/Python`, that program as this run's command line gives it;
+    else `sys.executable`."""
+    first = sys.orig_argv[0] if sys.orig_argv else ""
+    return first if FRAMEWORK_PYTHON.fullmatch(first) else sys.executable
+
+
+@pytest.mark.parametrize("first, framework", [(FRAMEWORK, True),
+                                              ("/Users/ada/work/.venv/bin/python", False),
+                                              ("python3", False)])
+def test_a_stand_in_runs_on_a_framework_pythons_own_program(monkeypatch, first, framework):
+    monkeypatch.setattr(sys, "orig_argv", [first, "-m", "pytest"])
+    assert stand_in_python() == (FRAMEWORK if framework else sys.executable)
 
 
 def under_claude(where: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -1297,7 +1415,7 @@ def under_claude(where: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [claude, "-c", START, sys.executable, "-mpytest", "-p", "no:cacheprovider",
          f"--basetemp={where / 'inner'}", *args],
-        executable=sys.executable, cwd=where, env=dict(os.environ), capture_output=True,
+        executable=stand_in_python(), cwd=where, env=dict(os.environ), capture_output=True,
         text=True, timeout=300)
 
 
@@ -1326,7 +1444,7 @@ def test_a_run_clears_the_session_for_every_scope_and_child_and_keeps_its_inputs
     pytester.makeconftest('pytest_plugins = ["moxi_dev.testing"]\n')
     pytester.makepyfile(xinput=INPUT_PLUGIN)
     pytester.makepyfile(test_probe=RUN_PROBE.format(
-        cleared=cleared, kept=sorted(kept), report=CHILD_REPORT,
+        cleared=cleared, kept=sorted(kept), report=CHILD_REPORT, chain=CHAIN,
         homes=sorted(testing.HARNESS_HOMES),
         moved={name: kept[name] for name in ("MOXI_HOME", "MOXI_COMMS_HOME")},
         locators=sorted(locators)))
@@ -1372,7 +1490,8 @@ REPORT = {report!r}
 def test_a_child_names_the_harness():
     done = subprocess.run([sys.executable, "-c", REPORT], env=dict(os.environ),
                           capture_output=True, text=True, check=True)
-    assert json.loads(done.stdout)["agent"] == "claude"
+    report = json.loads(done.stdout)
+    assert report["agent"] == "claude", report["chain"]
 """
 
 

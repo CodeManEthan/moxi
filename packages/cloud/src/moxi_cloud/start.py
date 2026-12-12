@@ -9,6 +9,12 @@ key's root (with projects installed); its `origin` must name a GitHub `owner/nam
 The data repos are the loadout repo (the row's override, else the module key) and the
 row's `memory_repo`, each when set.
 
+With a task, cloud's `triggers_guard.round` on, and the core's agent test
+(`moxi.terminal.agent()`, through `under_agent`) finding an agent session, the task is
+judged as the trigger gate judges a cloud start (`gate.judge_start`), with the project's
+repo and its data repos attached; a refusal is the result, its text the judge's reasons.
+A person at their own terminal is not judged. The API's callers are judged the same way.
+
 Then, in order, each step's lines:
 
 1. `loadout`: the loadout folder (loadout's `source`) is current on GitHub when it has
@@ -168,6 +174,9 @@ def start(*, key: str | None = None, root: str | os.PathLike | None = None,
                         f"config set cloud repos.{row.name} '{{ ... }}'", how=how,
                         project=repo)
     found = Found(repo=repo, root=top, row=row, cloud=cloud)
+    refused = _judged(found, task, env)
+    if refused is not None:
+        return _refused(refused, how=how, project=repo, data_repos=found.data_repos)
     if how == CLI:
         return _start_cli(found, task=task, claude=claude, env=env,
                           own_terminal=own_terminal)
@@ -175,6 +184,27 @@ def start(*, key: str | None = None, root: str | os.PathLike | None = None,
     return Started(ok=True, how=LINK, project=repo, data_repos=found.data_repos,
                    lines=tuple(lines), link=link((repo, *found.data_repos),
                                                  environment=found.environment, task=task))
+
+
+def under_agent() -> bool:
+    """True when the core's agent test finds this run inside an agent's session."""
+    from moxi import terminal
+
+    return terminal.agent() is not None
+
+
+def _judged(found: Found, task: str | None, env: Mapping[str, str]) -> str | None:
+    """The trigger gate's refusal of an agent's start with `task`, or None (see the
+    module's docs)."""
+    from . import gate
+
+    if not task or not found.cloud.triggers_round or not under_agent():
+        return None
+    try:
+        return gate.judge_start(task, (found.repo, *found.data_repos), env=env)
+    except Exception as exc:  # noqa: BLE001 -- a broken gate refuses, as the guard does
+        return (f"refused (cloud.triggers): the trigger gate could not judge this task "
+                f"({exc}); run moxi doctor cloud")
 
 
 def _top(key: str | None, root: str | os.PathLike | None) -> tuple[str | None, str]:
@@ -474,4 +504,4 @@ def _exit_code(code: int) -> int:
 
 __all__ = ["CLAUDE", "CODE_URL", "Found", "LAST_LINES", "NO_TASK", "REMOTE_FORMS",
            "SESSION_URL", "TERM", "TRUST_OPTION", "check_loadout", "cost_lines",
-           "export_memory", "link", "start", "steps", "trust_shown"]
+           "export_memory", "link", "start", "steps", "trust_shown", "under_agent"]

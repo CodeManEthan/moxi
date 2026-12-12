@@ -79,6 +79,27 @@ def drive_red(lander_pass, *, now: float = 0.0) -> None:
     lander_pass(now + batching.ABSENT_S)
 
 
+def test_the_second_red_cancels_ungated_work_before_the_focused_retest(
+        repo, ready, fake, lander_pass, configure):
+    configure_retest(configure, repo)
+    ready()
+    fake.word, fake.failed, fake.full_word = ci.RED, [IN_SCOPED], ci.ABSENT
+    fake.going = lambda: True
+    calls = install_retest(fake, [
+        {IN_SCOPED["test"]: retesting.FAILED},
+        {IN_SCOPED["test"]: retesting.PASSED},
+    ])
+
+    for now in range(6):
+        lander_pass(float(now))
+    assert fake.cancels == [("101",), ("101",)]
+    assert fake.reruns == [(("101",), True)]
+    assert fake.failure_reads == [] and calls == []
+
+    lander_pass(6.0)
+    assert fake.failure_reads and calls
+
+
 def test_a_once_failing_main_test_excuses_and_lands_without_the_full_run_wait(
         repo, ready, fake, lander_pass, configure, tmp_path):
     main = configure_retest(configure, repo)
