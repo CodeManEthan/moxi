@@ -297,8 +297,9 @@ jobs:
   rounds-windows:
     # rounds' Windows check, out of other's Windows leg so each finishes inside its
     # limit. rounds alone runs past one job's limit, so its test files are split over
-    # legs: `first` runs the files named here, sized from per-file times on a Windows
-    # machine, and `rest` runs every other file, one added later included.
+    # legs: `first` and `second` each run the files named in their steps, sized from
+    # per-file times so each stays inside the hour, and `rest` runs every other file,
+    # one added later included.
     needs: [pick, scoped-tree, scoped, browser]
     if: ${{ !cancelled() && !github.event.deleted && needs.pick.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.pick.outputs.rounds_windows != '[]' }}
     strategy:

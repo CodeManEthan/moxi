@@ -200,6 +200,9 @@ def test_a_refresh_that_fails_leaves_the_list_as_it_stands_and_says_so_with_its_
     monkeypatch.setattr(oc, "MODELS_REFRESH_TIMEOUT",
                         0.5 if mode == "slow" else 60, raising=False)
     monkeypatch.setenv("FAKE_OPENCODE_REFRESH", mode)
+    if mode != "slow":
+        # A delay variable the fake does not read must not hold these answers.
+        monkeypatch.setenv("FAKE_OPENCODE_REFRESH_DELAY", "30")
     monkeypatch.setenv("FAKE_OPENCODE_FREE", f"{PICKLE},{MINIMAX},{GLM}")
     monkeypatch.setenv("FAKE_OPENCODE_FREE_REFRESHED", f"{PICKLE},{GLM}")
     write_models_list(age=2 * 3600 + 30)
@@ -212,22 +215,8 @@ def test_a_refresh_that_fails_leaves_the_list_as_it_stands_and_says_so_with_its_
     assert stale.startswith("OpenCode's model list could not be refreshed (")
     if mode == "slow":
         assert time.monotonic() - started < 15, "the refresh is bounded"
-
-
-@pytest.mark.parametrize("mode, reason", [
-    ("fetch-fail", "Failed to fetch models.dev"),
-    ("exit", "exit 1"),
-])
-def test_a_delayed_refresh_answer_past_the_slow_limit_keeps_its_own_reason(
-        launch, monkeypatch, mode, reason):
-    monkeypatch.setattr(oc, "MODELS_REFRESH_TIMEOUT", 60, raising=False)
-    monkeypatch.setenv("FAKE_OPENCODE_REFRESH", mode)
-    monkeypatch.setenv("FAKE_OPENCODE_REFRESH_DELAY", "1")
-    monkeypatch.setenv("FAKE_OPENCODE_FREE", f"{PICKLE},{MINIMAX},{GLM}")
-    write_models_list(age=2 * 3600 + 30)
-    adapter = launch()
-    stale = oc.MODELS_STALE.format(reason=reason, age="last written 2 h ago")
-    assert adapter.launch_notice == stale
+    else:
+        assert time.monotonic() - started < 15, "a delay variable does not hold the answer"
 
 
 @pytest.mark.parametrize("pointed", [None, "OPENCODE_MODELS_URL", "OPENCODE_MODELS_PATH"])
