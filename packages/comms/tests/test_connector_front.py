@@ -297,6 +297,72 @@ def test_check_messages_first_line_has_page_and_oldest_waiting_ages(
         "1 more wait, the oldest 16 hours old.")
 
 
+def _page(*, newest_age_s, oldest_age_s, count=1, more_waiting=0,
+          oldest_waiting_age_s=None, order="newest"):
+    messages = [{
+        "id": str(n),
+        "from": {"name": PLANNER, "tier": "chosen", "attribution": "verified"},
+        "at": None, "age_s": newest_age_s, "posture": "open", "reply_to": None,
+        "text": "hi", "may_repeat": False,
+    } for n in range(count)]
+    return {"messages": messages, "front": [], "front_more": 0,
+            "more_waiting": more_waiting, "count_is_lower_bound": False,
+            "order": order, "newest_age_s": newest_age_s,
+            "oldest_age_s": oldest_age_s,
+            "oldest_waiting_age_s": oldest_waiting_age_s, "clear_upto": None,
+            "cleared": 0, "cleared_by": {}, "kept": 0}
+
+
+def test_a_just_arrived_page_is_under_a_minute_old(rig, tools, link):
+    post(rig, "fresh")
+    assert wait_until(lambda: int(link.unread({"limit": 0})["total"]) == 1)
+
+    got, _ = call(tools, "check_messages")
+
+    first = got.text.splitlines()[0]
+    assert first == "1 unread message for you, newest first, under a minute old."
+    assert "just now old" not in first
+
+
+def test_an_unknown_or_fresh_age_is_not_said_as_just_now_old():
+    fresh = tools_mod.render_check_messages(_page(newest_age_s=30, oldest_age_s=30))
+    assert fresh.splitlines()[0] == (
+        "1 unread message for you, newest first, under a minute old.")
+    unknown = tools_mod.render_check_messages(
+        _page(newest_age_s=None, oldest_age_s=None))
+    assert unknown.splitlines()[0] == (
+        "1 unread message for you, newest first, of unknown age.")
+    assert "at an unknown time" not in unknown.splitlines()[0]
+    span = tools_mod.render_check_messages(
+        _page(newest_age_s=30, oldest_age_s=2 * 3600, count=2))
+    assert span.splitlines()[0] == (
+        "2 unread messages for you, newest first, under a minute to 2 hours old.")
+    waiting = tools_mod.render_check_messages(_page(
+        newest_age_s=3 * 60, oldest_age_s=2 * 3600, count=2, more_waiting=1,
+        oldest_waiting_age_s=30))
+    assert waiting.splitlines()[0].endswith(
+        "1 more wait, the oldest under a minute old.")
+    assert "just now old" not in waiting
+
+
+def test_oldest_order_does_not_name_the_page_as_what_still_waits(
+        rig, tools, link):
+    now = time.time()
+    ids = [post(rig, f"aged {n}", next_turn=True) for n in range(3)]
+    for mid, age_s in zip(ids, (16 * 3600, 2 * 3600, 3 * 60), strict=True):
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - age_s))
+        rig.age_message(mid, stamp)
+    assert wait_until(lambda: int(link.unread({"limit": 0})["total"]) == 3)
+
+    got, _ = call(tools, "check_messages", {"limit": 2, "order": "oldest"})
+
+    first = got.text.splitlines()[0]
+    assert first == ("2 unread messages for you, oldest first, "
+                     "2 hours to 16 hours old; 1 more wait.")
+    assert "the oldest" not in first
+    assert got.structured["oldest_waiting_age_s"] is None
+
+
 @pytest.mark.parametrize("cut", ["drain", "hang-up"])
 def test_l14_cut_after_reply_read_returns_it_may_repeat(
         rig, tools, link, monkeypatch, cut):
@@ -642,6 +708,57 @@ def test_a_cut_refused_send_replaces_the_may_have_gone_out_line(
 
     ctx = asyncio.run(go())
     assert ctx.effects["send"] == "The send was refused; nothing went out."
+
+
+@pytest.mark.parametrize("outcome", [sending.OUTCOME_UNKNOWN, sending.OUTCOME_FAILED])
+def test_a_cut_send_that_may_have_landed_keeps_the_caution(tools, monkeypatch, outcome):
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def unsettled(*_args, **_kwargs):
+        started.set()
+        await release.wait()
+        return sending.SendResult(
+            outcome, refusal=sending.Refusal(outcome, "the send did not settle"))
+
+    monkeypatch.setattr(tools, "_send", unsettled)
+
+    async def go():
+        ctx = Ctx()
+        task = asyncio.create_task(
+            getattr(tools, "send")({"to": PLANNER, "text": "hello"}, ctx))
+        await started.wait()
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return ctx
+
+    ctx = asyncio.run(go())
+    assert "may have gone out" in ctx.effects["send"]
+    assert "nothing went out" not in ctx.effects["send"]
+
+
+def test_a_failed_wait_read_does_not_claim_the_wait_ran_out(
+        rig, tools, link, monkeypatch):
+    rig.shim(name="planner", scope="proj-a", project="proj-a")
+
+    def down(_params=None):
+        raise DaemonOffline("binding dropped during the wait")
+
+    monkeypatch.setattr(link, "unread", down)
+    got, ctx = call(tools, "send_and_wait",
+                    {"to": PLANNER, "text": "hello", "wait_s": 1})
+
+    assert not got.is_error
+    assert got.structured["outcome"] == "no-reply"
+    assert got.structured["wait_s"] is None
+    assert got.structured["message_id"]
+    assert "No reply within" not in got.text
+    assert (f"The message was sent, msg {got.structured['message_id']}."
+            in got.text)
+    assert "comms couldn't check for the reply after the send" in got.text
+    assert f"msg {got.structured['message_id']} was sent" in ctx.effects["send"]
 
 
 def test_old_daemon_fallback_keeps_the_buffer_read_and_a_lower_bound(

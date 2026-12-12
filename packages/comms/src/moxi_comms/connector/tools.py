@@ -269,17 +269,15 @@ def render_check_messages(value: Mapping[str, Any]) -> str:
     count = len(messages)
     order = value["order"]
     if count:
-        newest = _spoken_old(value["newest_age_s"])
-        oldest = _spoken_old(value["oldest_age_s"])
-        ages = newest if newest == oldest else f"{newest} to {oldest}"
+        span = _age_span(value["newest_age_s"], value["oldest_age_s"])
         line = (f"{count} unread message{'' if count == 1 else 's'} for you, "
-                f"{order} first, {ages} old")
+                f"{order} first, {span}")
         if value["more_waiting"]:
             qualifier = "at least " if value["count_is_lower_bound"] else ""
             line += f"; {qualifier}{value['more_waiting']} more wait"
             waiting_age = value.get("oldest_waiting_age_s")
             if waiting_age is not None:
-                line += f", the oldest {_spoken_old(waiting_age)} old"
+                line += f", the oldest {_with_old(_spoken_old(waiting_age))}"
         lines = [line + "."]
     else:
         lines = ["No unread messages."]
@@ -297,9 +295,13 @@ def render_send_and_wait(value: Mapping[str, Any]) -> str:
     if value["outcome"] == "not-delivered":
         text = _render_sent(value)
     elif value["outcome"] == "no-reply":
+        sent = f"The message was sent, msg {value['message_id']}."
         wait_s = value["wait_s"]
-        text = (f"No reply within {wait_s} second{'' if wait_s == 1 else 's'}. The "
-                f"message was sent, msg {value['message_id']}.")
+        if wait_s is None:
+            text = sent
+        else:
+            text = (f"No reply within {wait_s} second{'' if wait_s == 1 else 's'}. "
+                    f"{sent}")
     else:
         reply = value["reply"]
         text = f"Reply from {reply['from']['name']}:\n{_render_message(reply)}"
@@ -408,7 +410,11 @@ class Tools:
 
     async def _send_tracked(self, tags, text, ctx, *, posture, reply_to=None,
                             new_name=False):
-        """Run a send past cancellation and record a restart-safe effect line."""
+        """Run a send past cancellation and record a restart-safe effect line.
+
+        A cut that finishes without a message id replaces the cautious line, except
+        when the outcome is unknown or failed: the message may have gone out.
+        """
         job = asyncio.ensure_future(self._send(tags, text, posture=posture,
                                                reply_to=reply_to, new_name=new_name))
         try:
@@ -422,7 +428,7 @@ class Tools:
                 raise
             if result.outcome == sending.OUTCOME_SENT and result.message_id is not None:
                 self._did_send(ctx, result, tags, posture)
-            else:
+            elif result.outcome not in (sending.OUTCOME_FAILED, sending.OUTCOME_UNKNOWN):
                 _did(ctx, "The send was refused; nothing went out.", key="send")
             raise
         self._did_send(ctx, result, tags, posture)
@@ -527,12 +533,16 @@ class Tools:
         clear_bound = backlog_read.get("backlog_upto")
         self._remember_clear(ctx, clear_bound)
         ctx.log(returned=len(front) + len(messages), more_waiting=more)
+        # `oldest_at` is the oldest of the whole read. An oldest-first page already
+        # holds it, so it is not how old the messages still waiting are.
+        waiting_age = (None if order == "oldest"
+                       else self._age_at(backlog_read.get("oldest_at")))
         value = {"messages": messages, "front": front, "front_more": front_more,
                  "more_waiting": more, "count_is_lower_bound": False,
                  "order": order,
                  "newest_age_s": min(ages) if ages else None,
                  "oldest_age_s": max(ages) if ages else None,
-                 "oldest_waiting_age_s": self._age_at(backlog_read.get("oldest_at")),
+                 "oldest_waiting_age_s": waiting_age,
                  "clear_upto": None if clear_bound is None else str(clear_bound),
                  "cleared": 0, "cleared_by": {}, "kept": 0}
         return self.result(render_check_messages(value), value)
@@ -819,8 +829,9 @@ class Tools:
             log.warning("the reply couldn't be read after msg %s was sent: %s", sent, exc)
             fields["notes"].append("comms couldn't check for the reply after the send; "
                                    "use check_messages.")
+            # The read failed, so the answer does not claim the wait ran out.
             value = {**fields, "outcome": "no-reply", "reply": None,
-                     "other_unread": 0, "wait_s": wait, "front": [], "front_more": 0}
+                     "other_unread": 0, "wait_s": None, "front": [], "front_more": 0}
             return self.result(render_send_and_wait(value), value)
         finally:
             self.awaited.discard(sent)
@@ -1016,8 +1027,35 @@ def _clean(text: str) -> str:
 
 
 def _spoken_old(age_s) -> str:
-    """An age for a range ending in one shared `old`."""
-    return sending.spoken_ago(age_s).removesuffix(" ago")
+    """One end of an age range: `under a minute`, `5 minutes`, `2 hours`, or
+    `of unknown age` when the time is missing.
+
+    A unit phrase takes one shared trailing `old`. `of unknown age` stands alone.
+    """
+    if age_s is None:
+        return "of unknown age"
+    ago = sending.spoken_ago(max(0.0, float(age_s)))
+    if ago == "just now":
+        return "under a minute"
+    return ago.removesuffix(" ago")
+
+
+def _with_old(phrase: str) -> str:
+    """`phrase` followed by `old`, unless the phrase already stands alone."""
+    if phrase == "of unknown age":
+        return phrase
+    return f"{phrase} old"
+
+
+def _age_span(newest_s, oldest_s) -> str:
+    """The page's ages as one phrase, the newer end first."""
+    left = _spoken_old(newest_s)
+    right = _spoken_old(oldest_s)
+    if left == right:
+        return _with_old(left)
+    if right == "of unknown age":
+        return f"{_with_old(left)} to an unknown age"
+    return f"{left} to {_with_old(right)}"
 
 
 def _render_sent(value: Mapping[str, Any]) -> str:
