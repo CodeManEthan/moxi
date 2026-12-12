@@ -294,7 +294,10 @@ def test_remove_task_ends_and_deletes_a_task_with_its_mark(fake):
 def test_remove_task_leaves_a_task_with_another_mark(fake):
     register(fake, mark="moxi-dev timed: elsewhere")
     fake.calls.clear()
-    assert units.remove_task("moxi-dev-timed", mark=MARK, runner=fake) is False
+    called = []
+    assert units.remove_task("moxi-dev-timed", mark=MARK,
+                             on_owned=lambda: called.append(True), runner=fake) is False
+    assert called == []
     assert TASK in fake.tasks
     assert not any(c[0] in ("/end", "/delete") for c in fake.calls)
 
@@ -302,6 +305,23 @@ def test_remove_task_leaves_a_task_with_another_mark(fake):
 def test_remove_task_with_no_task_returns_false(fake):
     assert units.remove_task("moxi-dev-timed", mark=MARK, runner=fake) is False
     assert fake.calls == [("/query",)]
+
+
+def test_remove_task_calls_on_owned_after_the_mark_check_and_before_deleting(fake):
+    register(fake)
+    fake.calls.clear()
+    seen = []
+
+    def on_owned():
+        seen.append((list(fake.calls), dict(fake.tasks)))
+
+    assert units.remove_task("moxi-dev-timed", mark=MARK, on_owned=on_owned,
+                             runner=fake) is True
+    assert len(seen) == 1
+    calls, tasks = seen[0]
+    assert calls == [("/query",), ("/query-xml", TASK)]
+    assert list(tasks) == [TASK]
+    assert fake.calls[-2:] == [("/end", TASK), ("/delete", TASK)]
 
 
 def test_remove_task_raises_when_the_delete_fails(fake):

@@ -27,7 +27,7 @@ import os
 import re
 import tempfile
 import xml.etree.ElementTree as ET
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from . import _schtasks
@@ -94,17 +94,22 @@ def register_task(key: str, command: Sequence[str], *, at: Sequence[tuple[int, i
     return Registered(task, None if earlier is None else _mark(earlier))
 
 
-def remove_task(key: str, *, mark: str, runner=None) -> bool:
+def remove_task(key: str, *, mark: str, on_owned: Callable[[], None] | None = None,
+                runner=None) -> bool:
     """End and delete this account's task `\\<key>-<SID>` when its mark is `mark`, and
-    return True. With no such task, or one with another mark, touch nothing and return
-    False. Raises `OSError` with `schtasks`' text when the read or the delete fails, and
-    `NotImplementedError` where the supervisor isn't Task Scheduler."""
+    return True. After the mark matches and before the task is ended, call `on_owned`
+    when given. With no such task, or one with another mark, touch nothing, don't call
+    `on_owned` and return False. Raises `OSError` with `schtasks`' text when the read or
+    the delete fails, and `NotImplementedError` where the supervisor isn't Task
+    Scheduler."""
     _require_schtasks()
     task = _task(key)
     fence = Fence("schtasks", runner)
     text = _read(task, fence)
     if text is None or _mark(text) != mark:
         return False
+    if on_owned is not None:
+        on_owned()
     fence.run("/end", task)  # a task that isn't running is no failure here
     ran = fence.run("/delete", task)
     if not ran.ok:

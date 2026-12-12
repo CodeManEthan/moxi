@@ -14,8 +14,8 @@
   Windows the task keeps its name and is registered disabled unless its row reads on;
   with no row it is added off. With no registry here the units stay unarmed (the task
   disabled), and `schedule` prints the add lines and the line that turns the run on by
-  hand. An add that fails exits 2 with the units off. `unschedule` removes the rows
-  first.
+  hand. An add that fails exits 2 with the units off. `unschedule` removes a row before
+  its unit, after confirming the unit belongs to this source.
 - The stamp's path unit on main's reflog is a timer every 5 minutes, so the stamp trails
   main by up to 5 minutes; `--stamp` no longer needs main's reflog.
 - `schedule` replaces the units an earlier one wrote under the old names

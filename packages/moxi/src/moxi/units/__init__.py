@@ -21,7 +21,7 @@ file it did not mark unless told to move it aside (`replace=True`).
     register_task(key, command, at=, mark=, cwd=, limit_minutes=, enabled=True)
                                    one command's timer task on Windows, `\\<key>-<SID>`,
                                    for a timer no module declares (`Registered`)
-    remove_task(key, mark=)        end and delete that task when its mark is `mark`
+    remove_task(key, mark=, on_owned=None)   end and delete that task when its mark is `mark`
     remove(module)                 remove every unit the module's mark is on (uninstall)
     start|stop|restart|enable|disable(module, names, foreign=False, kinds=None)
                                    act on named units now (`Acted` per name)

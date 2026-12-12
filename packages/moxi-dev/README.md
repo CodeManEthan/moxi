@@ -859,10 +859,11 @@ take added) and never touches a unit's drop-in directory (`moxidev-timed.service
 a drop-in of your own on the service, such as a note when a tick fails, stays. A drop-in
 you made on the old service (`moxi-dev-timed.service.d/`) stays where it is: move it to
 `moxidev-timed.service.d/` so it applies to the tick again. `moxi-dev timed unschedule`,
-from the same source, removes each row first (`moxi services remove <row>`; with no
-registry it says any rows stay), stops the timers, removes the units, the old names under
-its mark included, and the run directory, and leaves the record, the source and every
-drop-in. On Windows it removes the row `moxidev-timed`, then the task. When the
+from the same source, confirms each unit carries this source's mark, removes its row
+first (`moxi services remove <row>`; with no registry it says any rows stay), stops the
+timers, removes the units, the old names under its mark included, and the run directory,
+and leaves the record, the source and every drop-in. On Windows the core confirms the
+task's source mark before it removes the row `moxidev-timed`, then the task. When the
 run tree exists, both take the run lock first, and when a run holds it they exit 2 with
 "a timed run is measuring here" and change nothing.
 

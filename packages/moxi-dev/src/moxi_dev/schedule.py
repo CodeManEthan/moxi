@@ -133,10 +133,10 @@ re-run keeps a row that reads off off. With no registry the task is registered d
 and the last lines name `schtasks /change /tn <task> /enable`. In place of linger it reads the Winlogon
 `AutoAdminLogon` and `DefaultUserName` values and says the task fires only while the
 account is signed in when automatic sign-in is not set for it. `--stamp` stamps at each
-tick only. `unschedule` takes the run lock without waiting, removes the row
-`moxidev-timed` as on Linux, then removes the task through
-`moxi.units.remove_task` with this run directory's mark, and runs the removal every time,
-so it also drops a listed entry whose run directory is gone. When the core's task call
+tick only. `unschedule` takes the run lock without waiting and asks
+`moxi.units.remove_task` to confirm this run directory's mark, remove the row
+`moxidev-timed`, then remove the task; it runs the removal every time, so it also drops a
+listed entry whose run directory is gone. When the core's task call
 raises `OSError` or `RuntimeError` (`NotImplementedError` off Task Scheduler and the
 units fence's refusal among them), `schedule` removes a run directory it made and both
 exit 2 with the call's text; any other exception still raises, after the same clean-up.
@@ -267,10 +267,10 @@ def register_task(key, command, *, at, mark, cwd, limit_minutes, enabled):
                               limit_minutes=limit_minutes, enabled=enabled)
 
 
-def remove_task(key, *, mark):
+def remove_task(key, *, mark, on_owned=None):
     """The core's removal of the Windows task by its mark; tests replace it."""
     from moxi.units import remove_task as core_remove_task
-    return core_remove_task(key, mark=mark)
+    return core_remove_task(key, mark=mark, on_owned=on_owned)
 
 
 def task_path() -> str:
@@ -1158,17 +1158,24 @@ def _unschedule_windows(source: Path, env: Mapping[str, str],
     if has_git and git is None and existed:
         raise ScheduleError(NO_GIT)
     fd = _lock(source, tree, has_git=has_git) if tree.exists() else None
+    reads = []
+
+    def remove_owned_row() -> None:
+        reads.append(remove_row(
+            ROW, task_path(), env,
+            lambda line: say(f"moxi-dev timed unschedule: {line}")))
+
     try:
-        read = remove_row(ROW, task_path(), env,
-                          lambda line: say(f"moxi-dev timed unschedule: {line}"))
         try:
-            removed = remove_task(TASK_KEY, mark=f"{TASK_MARK}{run_dir}")
+            removed = remove_task(TASK_KEY, mark=f"{TASK_MARK}{run_dir}",
+                                  on_owned=remove_owned_row)
         except (OSError, RuntimeError) as exc:
             # the core call's failures, NotImplementedError and the fence's refusal among
             # them
             raise ScheduleError(str(exc)) from exc
     finally:
         _release_lock(fd)
+    read = reads[0] if reads else None
     _say_rows_stay(read, say)
     stayed = remove_run_dir(source, run_dir, has_git=has_git, git=git, env=env)
     if stayed is not None:

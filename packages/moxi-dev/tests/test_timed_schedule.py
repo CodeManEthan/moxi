@@ -749,8 +749,10 @@ class FakeTasks:
             raise self.error
         return SimpleNamespace(task=TASK, earlier_mark=self.earlier_mark)
 
-    def remove(self, key, *, mark):
+    def remove(self, key, *, mark, on_owned=None):
         self.removed.append({"key": key, "mark": mark})
+        if self.remove_result and on_owned is not None:
+            on_owned()
         return self.remove_result
 
 
@@ -861,7 +863,7 @@ def test_windows_unschedule_removes_the_task_by_its_mark_and_the_run_dir(
     assert no_schtasks(fakes)
 
 
-def test_windows_unschedule_keeps_another_owners_task(clone, windows, capsys):
+def test_windows_unschedule_keeps_another_owners_task(clone, windows, fakes, capsys):
     tasks, local, env = windows
     assert do_schedule(clone, env) == 0
     where = run_dir(clone, env)
@@ -871,6 +873,8 @@ def test_windows_unschedule_keeps_another_owners_task(clone, windows, capsys):
     out = capsys.readouterr().out
     assert tasks.removed[0]["mark"] == f"moxi-dev timed: {where}"
     assert "the task is another source's and stays" in out
+    assert fakes.rows() == {"moxidev-timed": {"unit": TASK, "flag": False}}
+    assert fakes.services("remove") == []
     assert not where.exists()
 
 
@@ -981,7 +985,7 @@ def test_windows_core_call_refusals_exit_2_with_their_text(clone, windows, capsy
     assert not where.exists() and not (where / "tick.py").exists()
     assert str(where) not in git(clone, "worktree", "list")
 
-    def refuse(key, *, mark):
+    def refuse(key, *, mark, on_owned=None):
         raise error
 
     monkeypatch.setattr(schedule, "remove_task", refuse)
@@ -1020,8 +1024,10 @@ def register(key, command, **kw):
     at_call("register")
     return SimpleNamespace(task="\\\\moxi-dev-timed-S-1", earlier_mark=None)
 
-def remove(key, *, mark):
+def remove(key, *, mark, on_owned=None):
     at_call("remove")
+    if on_owned is not None:
+        on_owned()
     return True
 
 schedule._system = lambda: "win32"
@@ -1610,9 +1616,11 @@ def test_windows_unschedule_removes_the_row_before_the_task(clone, windows, fake
     seen = []
     real_remove = tasks.remove
 
-    def remove(key, *, mark):
+    def remove(key, *, mark, on_owned=None):
+        assert fakes.rows()
+        result = real_remove(key, mark=mark, on_owned=on_owned)
         seen.append(fakes.rows())
-        return real_remove(key, mark=mark)
+        return result
 
     tasks.remove = remove
     schedule.remove_task = remove
