@@ -46,14 +46,28 @@ def test_a_headless_launch_runs_print_with_the_first_turn_after_the_end_of_flags
     assert got.mode == "print"
     assert list(got.argv[:-2]) == ["pi", "-p", *HEAD, *SEAT]
     assert got.argv[-2] == "--"
-    assert got.argv[-1] == got.prompt
-    assert got.prompt.endswith("fix the build")
-    assert got.first is None
+    assert got.argv[-1] == "@" + str(Path("/state/runs") / "r1.brief.md")
+    assert got.brief_file is not None and got.brief_file.text.endswith("fix the build")
+    assert got.prompt is None and got.first is None
 
 
 def test_a_terminal_launch_with_a_brief_carries_it_as_pi_s_message():
     got = compose.compose(values(), ctx(brief="look around"))
-    assert got.argv[-2] == "--" and got.argv[-1].endswith("look around")
+    assert got.argv[-2] == "--"
+    assert got.brief_file is not None and got.brief_file.text.endswith("look around")
+
+
+def test_a_batch_command_carries_a_multi_line_first_turn_whole_in_its_brief_file():
+    brief = "first line\n\nsecond & third | 100% ready"
+    got = compose.compose(values(), ctx(brief=brief))
+    assert got.argv[-1] == "@" + str(Path("/state/runs") / "r1.brief.md")
+    assert got.brief_file is not None
+    assert got.brief_file.text == (
+        "Brief from launcher, launched by ann\n\n" + brief)
+    assert all("\n" not in word for word in got.argv)
+    other = compose.compose(values(), ctx(request_id="r2", brief=brief))
+    assert other.brief_file is not None
+    assert other.brief_file.path != got.brief_file.path
 
 
 def test_a_headless_launch_without_a_brief_is_refused():
@@ -70,7 +84,8 @@ def test_a_resume_opens_the_session_by_id_in_place_of_minting_one():
 def test_a_resume_with_a_brief_sends_it_as_the_message():
     got = compose.compose(values(), ctx(resume=True, brief="carry on"))
     assert got.argv[:3] == ("pi", "--session", SID)
-    assert got.argv[-1].endswith("carry on")
+    assert got.argv[-1] == "@" + str(Path("/state/runs") / "r1.brief.md")
+    assert got.brief_file is not None and got.brief_file.text.endswith("carry on")
 
 
 def test_a_fork_is_refused_until_it_is_built():

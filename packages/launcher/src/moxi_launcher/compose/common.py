@@ -366,8 +366,8 @@ class Context:
 
 @dataclass(frozen=True)
 class PromptFile:
-    """A run file a launch's harness reads: Claude's system prompt file, or a plain
-    launch's first turn. Where it goes and what it holds."""
+    """A run file a launch's harness reads: Claude's system prompt file, or a plain or
+    Pi launch's first turn. Where it goes and what it holds."""
 
     path: str
     text: str
@@ -394,8 +394,8 @@ class Composition:
     records them (`values_json`): the resolved values with the `mode` and the rows
     `not_applied`. `prompt_file` is Claude's system prompt file, and `settings_file` the
     per-run settings file a launch passes, each written before the start;
-    `brief_file` the run file a plain launch's first turn goes in, when its mode takes it
-    in a file, also written before the start. `unset_env` names the variables taken out of
+    `brief_file` the run file a plain or Pi launch's first turn goes in, when it takes
+    it in a file, also written before the start. `unset_env` names the variables taken out of
     the child's environment after the scrub (the catalog's `env_remove`). `warnings` are
     one line each. `compaction_controlled` is true when the composer applied its
     harness's per-run control for a launch with automatic compaction off. `skills_hash`
@@ -530,8 +530,8 @@ def prompt_path(runs_dir: str | os.PathLike, request_id: str) -> str:
 
 
 def write_prompt(prompt_file: PromptFile) -> None:
-    """Write a launch's prompt run file (Claude's system prompt, or a plain launch's first
-    turn), readable by its owner only, its folder 0700."""
+    """Write a launch's prompt run file (Claude's system prompt, or a plain or Pi
+    launch's first turn), readable by its owner only, its folder 0700."""
     files.private_dir(Path(prompt_file.path).parent)
     files.atomic_write(prompt_file.path, prompt_file.text, mode=0o600)
 

@@ -128,8 +128,8 @@ def mode_of(harness: str, target: str) -> catalog.Mode:
 
 
 def brief_path(runs_dir: str, request_id: str) -> str:
-    """Where a plain launch's first turn goes when its mode takes it in a file:
-    `<runs>/<request id>.brief.md`."""
+    """Where a launch's first turn goes when it takes it in a file (a plain launch's
+    file mode, or a Pi launch): `<runs>/<request id>.brief.md`."""
     return str(Path(runs_dir) / f"{request_id}{BRIEF_SUFFIX}")
 
 

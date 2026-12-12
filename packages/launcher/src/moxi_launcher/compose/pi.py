@@ -7,16 +7,19 @@ refuses one).
     pi [-p] --session-id <U> --append-system-prompt <F> [--model M] [--thinking T]
       [--tools A,B] [--exclude-tools C] [--no-context-files] [--no-skills]
       [--no-prompt-templates] [--no-mcp] [--session-dir D] [-e <turns' extension>]
-      [extra flags] [-- <first turn>]
+      [extra flags] [-- @<first-turn file>]
 
 **The session id** is minted before the start and passed as `--session-id`, so the
 launch is found by it from the first moment. A resume (`Context.resume`) passes
 `--session <U>` in its place, which opens the session it names. A fork is not built yet
 and is refused (`NotYet`).
 
-**The first turn** (`common.first_turn`, its header line first) is Pi's message: the
-last word, after `--`, so no word of it is read as a flag. Pi sends it as the session's
-first turn in both modes; a headless launch with none is refused (`NoBrief`).
+**The first turn** (`common.first_turn`, its header line first) goes in a run file,
+`<runs>/<request id>.brief.md`, passed as its own `@<file>` word after `--` on every
+system. Pi reads a text `@<file>` into its first prompt, so the whole multi-line turn
+reaches Pi as its first turn; no word of it rides the command line, where a Windows
+batch command (`pi.cmd`) would cut it at its first newline. Pi sends it as the
+session's first turn in both modes; a headless launch with none is refused (`NoBrief`).
 
 **The seat** (the identity block, the instructions and the launch lines) goes in the
 system prompt file, `<runs>/<request id>.prompt.md`, written before the start and passed
@@ -38,7 +41,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from .. import catalog, run_limit, tool_limit
-from . import common
+from . import common, plain
 from .common import Composition, Context, NoBrief, NotYet, PromptFile
 
 HARNESS = "pi"
@@ -133,8 +136,10 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     if additions is not None:
         flags += list(additions.argv)
     argv = [HARNESS] + (["-p"] if mode_ == "print" else []) + flags + extra
-    if text is not None:
-        argv += [END, text]
+    brief_file = (PromptFile(plain.brief_path(ctx.runs_dir, ctx.request_id), text)
+                  if text is not None else None)
+    if brief_file is not None:
+        argv += [END, f"@{brief_file.path}"]
 
     if additions is not None:
         warnings += list(additions.notes)
@@ -156,8 +161,9 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                        is_windows=ctx.windows)
     return Composition(harness=HARNESS, mode=mode_,
                        target=str(values.get("target") or "terminal"), argv=tuple(argv),
-                       env=env, values=recorded, prompt=text, brief=ctx.brief,
-                       prompt_file=prompt_file, not_applied=fit.not_applied,
+                       env=env, values=recorded, brief=ctx.brief,
+                       prompt_file=prompt_file, brief_file=brief_file,
+                       not_applied=fit.not_applied,
                        warnings=tuple(warnings), compaction_controlled=controlled)
 
 
