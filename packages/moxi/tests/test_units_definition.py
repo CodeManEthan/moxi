@@ -37,10 +37,14 @@ class Manager:
 
     def __init__(self, *, pid=101, at="Sat 2026-12-12 08:45:30 UTC",
                  elapse="Sat 2026-12-12 08:50:30 UTC", reload="no", extra=None,
-                 load="loaded", dropins="", fail=""):
+                 load="loaded", dropins="", fail="", timer_field="TimersCalendar",
+                 schedule="OnCalendar=*-*-* 03:00:00", command="/opt/backup --all",
+                 cwd="/srv/backup", env="LEVEL=3"):
         self.pid, self.at, self.elapse, self.reload = pid, at, elapse, reload
         self.extra = extra or {}
         self.load, self.dropins, self.fail = load, dropins, fail
+        self.timer_field, self.schedule = timer_field, schedule
+        self.command, self.cwd, self.env = command, cwd, env
         self.calls: list[tuple[str, ...]] = []
 
     def __call__(self, cmd, *, env=None, timeout=None):
@@ -54,14 +58,14 @@ class Manager:
             return _ran(cmd, "\n".join([
                 f"Id={unit}", f"LoadState={self.load}", "Triggers=backup-run.service",
                 f"NeedDaemonReload={self.reload}",
-                f"TimersCalendar={{ OnCalendar=*-*-* 03:00:00 ; next_elapse={self.elapse} }}",
+                f"{self.timer_field}={{ {self.schedule} ; next_elapse={self.elapse} }}",
                 "Persistent=yes", "AccuracyUSec=1min", "RandomizedDelayUSec=0"]) + "\n")
         lines = [f"Id={unit}", "LoadState=loaded", f"DropInPaths={self.dropins}",
                  f"NeedDaemonReload={self.reload}",
-                 f"ExecStart={_exec('/opt/backup --all', pid=self.pid, at=self.at)}"
+                 f"ExecStart={_exec(self.command, pid=self.pid, at=self.at)}"
                  .replace("flags=", "ignore_errors=no"),
-                 f"ExecStartEx={_exec('/opt/backup --all', pid=self.pid, at=self.at)}",
-                 "WorkingDirectory=/srv/backup", "Environment=LEVEL=3"]
+                 f"ExecStartEx={_exec(self.command, pid=self.pid, at=self.at)}",
+                 f"WorkingDirectory={self.cwd}", f"Environment={self.env}"]
         for name, values in self.extra.items():
             lines += [f"{name}={value}" for value in values]
         return _ran(cmd, "\n".join(lines) + "\n")
@@ -104,6 +108,28 @@ def test_a_run_changes_nothing_a_definition_holds(tmp_path):
     after = _systemd(Manager(pid=202, at="Sun 2026-12-13 03:00:00 UTC",
                              elapse="Mon 2026-12-14 03:00:00 UTC"))
     assert before.digest == after.digest and len(before.digest) == 64
+
+
+@pytest.mark.parametrize("change", [
+    {"schedule": "OnCalendar=*-*-* 04:00:00"},
+    {"command": "/opt/backup --incremental"},
+    {"cwd": "/srv/other"},
+    {"env": "LEVEL=4"},
+])
+def test_a_changed_schedule_command_directory_or_environment_changes_the_digest(
+        tmp_path, change):
+    assert _systemd(Manager(**change)).digest != _systemd(Manager()).digest
+
+
+def test_a_monotonic_timers_next_elapse_changes_nothing_the_definition_holds(tmp_path):
+    before = _systemd(Manager(timer_field="TimersMonotonic",
+                              schedule="OnUnitActiveUSec=5min",
+                              elapse="Sat 2026-12-12 08:50:30 UTC"))
+    after = _systemd(Manager(timer_field="TimersMonotonic",
+                             schedule="OnUnitActiveUSec=5min",
+                             elapse="Sat 2026-12-12 08:55:30 UTC"))
+    assert before.digest == after.digest
+    assert ("backup.timer", "TimersMonotonic", "{ OnUnitActiveUSec=5min }") in before.fields
 
 
 @pytest.mark.parametrize("change", [
@@ -225,12 +251,14 @@ def test_a_launchd_label_with_no_plist_or_a_broken_one_is_a_problem(tmp_path):
 
 # -- Task Scheduler --------------------------------------------------------------------------
 
-TASK_XML = ('<?xml version="1.0" encoding="UTF-16"?>\r\n'
+TASK_XML = ('<?xml version="1.0" encoding="UTF-16"?>\r\r\n'
             '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">'
-            "\r\n  <Triggers><CalendarTrigger><StartBoundary>2026-12-12T03:00:00"
-            "</StartBoundary></CalendarTrigger></Triggers>\r\n"
-            "  <Actions><Exec><Command>C:\\backup.exe</Command></Exec></Actions>\r\n"
-            "</Task>\r\n")
+            "\r\r\n  <Triggers>\r\r\n    <CalendarTrigger>\r\r\n"
+            "      <StartBoundary>2026-12-12T03:00:00</StartBoundary>\r\r\n"
+            "    </CalendarTrigger>\r\r\n  </Triggers>\r\r\n"
+            "  <Settings>\r\r\n    <Priority>4</Priority>\r\r\n  </Settings>\r\r\n"
+            "  <Actions><Exec><Command>C:\\backup.exe</Command></Exec></Actions>\r\r\n"
+            "</Task>\r\r\n")
 
 
 def test_a_task_reads_its_xml_without_the_declaration(tmp_path):
@@ -245,10 +273,26 @@ def test_a_task_reads_its_xml_without_the_declaration(tmp_path):
     [(source, name, value)] = read.fields
     assert (read.ok, source, name) == (True, "\\Backup", "xml")
     assert value.startswith("<Task ") and value.endswith("</Task>") and "\r" not in value
-    utf8 = TASK_XML.replace("UTF-16", "UTF-8").replace("\r\n", "\n")
+    utf8 = TASK_XML.replace("UTF-16", "UTF-8").replace("\r\r\n", "\n")
     again = SchtasksBackend().definition(
         "Backup", Fence("schtasks", lambda cmd, **_: _ran(cmd, utf8)))
     assert again.digest == read.digest
+
+
+def test_turning_a_task_or_its_trigger_off_does_not_change_the_digest(tmp_path):
+    disabled = TASK_XML.replace(
+        "    </CalendarTrigger>",
+        "      <Enabled>false</Enabled>\r\r\n    </CalendarTrigger>",
+    ).replace(
+        "  </Settings>",
+        "    <Enabled>false</Enabled>\r\r\n  </Settings>",
+    )
+    enabled_read = SchtasksBackend().definition(
+        "Backup", Fence("schtasks", lambda cmd, **_: _ran(cmd, TASK_XML)))
+    disabled_read = SchtasksBackend().definition(
+        "Backup", Fence("schtasks", lambda cmd, **_: _ran(cmd, disabled)))
+    assert enabled_read.digest == disabled_read.digest
+    assert all("Enabled" not in value for _, _, value in disabled_read.fields)
 
 
 def test_a_task_the_scheduler_does_not_hold_is_a_problem(tmp_path):

@@ -52,6 +52,7 @@ import os
 import re
 import subprocess
 import time
+import xml.etree.ElementTree as ET
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace as _replaced
 from datetime import datetime
@@ -88,6 +89,40 @@ _MARK = re.compile(r"<Source>\s*moxi unit: ([^<\s]+)\s*</Source>")
 _SETTINGS = re.compile(r"<Settings>(.*?)</Settings>", re.S)
 _DAY_NAMES = {"mon": "Monday", "tue": "Tuesday", "wed": "Wednesday", "thu": "Thursday",
               "fri": "Friday", "sat": "Saturday", "sun": "Sunday"}
+
+
+def _definition_xml(text: str) -> str:
+    """Task XML without the settings that turning the task or a trigger on and off
+    changes. If Task Scheduler prints malformed XML, keep the normalized text so the
+    definition still records what it printed."""
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True, insert_pis=True))
+    try:
+        root = ET.fromstring(text, parser=parser)
+    except ET.ParseError:
+        return text
+    for parent in root.iter():
+        parent_name = _xml_name(parent.tag)
+        if parent_name != "Settings" and not parent_name.endswith("Trigger"):
+            continue
+        previous = None
+        for child in list(parent):
+            if _xml_name(child.tag) == "Enabled":
+                if previous is None:
+                    parent.text = child.tail
+                else:
+                    previous.tail = child.tail
+                parent.remove(child)
+            else:
+                previous = child
+    namespace = root.tag[1:].partition("}")[0] if root.tag.startswith("{") else None
+    if namespace == NS:
+        ET.register_namespace("", NS)
+    return ET.tostring(root, encoding="unicode")
+
+
+def _xml_name(tag) -> str:
+    """An ElementTree tag's local name, or empty for a comment or instruction."""
+    return tag.rpartition("}")[2] if isinstance(tag, str) else ""
 
 
 class SchtasksBackend:
@@ -644,16 +679,17 @@ class SchtasksBackend:
         """`ref`'s task XML as Task Scheduler holds it (`/query /tn <task> /xml`), which
         holds the task's definition and none of its run history: one field, `xml`, its
         text without the XML declaration (whose encoding names the pipe's, not the
-        task's), its line ends as `\\n` and its outer blank space stripped."""
+        task's), its line ends as `\\n`, its on/off settings left out and its outer
+        blank space stripped."""
         task = _path(ref)
         ran = fence.run("/query", task, "/xml")
         if not ran.ok:
             return Definition(ref, self.name, problem=ran.failure())
-        text = ran.stdout.replace("\r\n", "\n").strip()
+        text = re.sub(r"\r+\n?", "\n", ran.stdout).strip()
         text = re.sub(r"\A<\?xml[^>]*\?>\s*", "", text)
         if not text:
             return Definition(ref, self.name, problem=f"`{ran.command}` printed no XML")
-        return Definition(ref, self.name, ((task, "xml", text),))
+        return Definition(ref, self.name, ((task, "xml", _definition_xml(text)),))
 
     # -- a foreign timer's wrap: systemd only ------------------------------------------------
 
