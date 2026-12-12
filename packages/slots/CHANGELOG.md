@@ -8,6 +8,8 @@
   A slot with no run pane, or a pane gone before the read, answers with no text and says
   why, with nothing to catch. It sends, keeps and redacts nothing. Interface 2 adds it;
   interface 1 is unchanged.
+- `AGY_FILE_ACCESS` names Antigravity CLI's file-access card. `read_screen` can report
+  it, while `answer_screen` refuses it because only a person answers that choice.
 - `AGY_TRUST_DIR` names Antigravity CLI's folder-trust screen in panes 80 columns and
   wider. `read_screen` and `moxi slots screen` can report it, while `answer_screen`
   refuses it because only a person answers that choice.

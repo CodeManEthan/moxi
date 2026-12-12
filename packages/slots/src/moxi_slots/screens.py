@@ -3,9 +3,10 @@
 slots types only on screens no session has control of: Claude Code's startup warnings
 (folder trust, development channels, the bypass-permissions warning) and its exit
 dialog. Each is a `Screen` here, and `answer_screen` presses a key only after a full
-match against one of them (see `answer`). Four more screens are declared to be read and
+match against one of them (see `answer`). Five more screens are declared to be read and
 never answered (`answerable` False): Claude Code's first-run theme picker and welcome
-screen, its Claude-in-Chrome dialog, and Antigravity CLI's folder-trust screen. A caller
+screen, its Claude-in-Chrome dialog, Antigravity CLI's folder-trust screen and its
+file-access card. A caller
 can name them, so it knows what holds a session, and `answer_screen` refuses them.
 
 The matcher reads plain text: `capture-pane -p`, or an `-e` capture with its escape
@@ -172,10 +173,18 @@ AGY_TRUST_DIR = Screen(
     option="Yes, I trust this folder", move=True, then=GONE, marker=">", ruled=False,
     answerable=False)
 
+#: Antigravity CLI's file-access card, drawn mid-run below a full-width rule when its
+#: file tool reads a guarded file. slots never answers it: the choice is the person's.
+AGY_FILE_ACCESS = Screen(
+    name="AGY_FILE_ACCESS",
+    phrases=("Allow access to this file?", "No, deny access"),
+    option="Yes, allow access", move=True, then=GONE, marker=">", ruled=True,
+    answerable=False)
+
 #: Every screen slots ships.
 SCREENS = (CLAUDE_EXIT_DIALOG, CLAUDE_TRUST_DIR, CLAUDE_DEV_CHANNELS,
            CLAUDE_BYPASS_WARNING, CLAUDE_THEME_PICKER, CLAUDE_WELCOME,
-           CLAUDE_CHROME_DIALOG, AGY_TRUST_DIR)
+           CLAUDE_CHROME_DIALOG, AGY_FILE_ACCESS, AGY_TRUST_DIR)
 
 
 def plain(text: str) -> str:
@@ -315,7 +324,7 @@ def find(screens: Sequence[Screen], text: str, width: int, *,
     return None
 
 
-__all__ = ["AGY_TRUST_DIR", "MARKER", "RULE", "TOP_RULE", "ENDED", "GONE", "Items", "Screen", "CLAUDE_EXIT_DIALOG",
+__all__ = ["AGY_FILE_ACCESS", "AGY_TRUST_DIR", "MARKER", "RULE", "TOP_RULE", "ENDED", "GONE", "Items", "Screen", "CLAUDE_EXIT_DIALOG",
            "CLAUDE_TRUST_DIR", "CLAUDE_DEV_CHANNELS", "CLAUDE_BYPASS_WARNING",
            "CLAUDE_THEME_PICKER", "CLAUDE_WELCOME", "CLAUDE_CHROME_DIALOG", "SCREENS",
            "plain", "rows",

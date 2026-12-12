@@ -33,9 +33,9 @@ its own channel.
    (`ended`, else `not-ended`); one whose `then` is `gone` needs the screen to leave
    within 5 s with the pane still live (`gone`, else `mismatch`).
 
-A screen declared `answerable` False (Antigravity CLI's folder-trust screen, Claude
-Code's first-run theme picker and welcome screen, and the Claude-in-Chrome dialog) is
-refused with a `UsageError` before anything is read or sent.
+A screen declared `answerable` False (Antigravity CLI's folder-trust screen and
+file-access card, Claude Code's first-run theme picker and welcome screen, and the
+Claude-in-Chrome dialog) is refused with a `UsageError` before anything is read or sent.
 
 `wait_s` bounds steps 1 and 2, the Enter included, so a caller's bound holds; step 3 has
 its own bound. One call presses Enter at most once, and every key follows a read taken
@@ -328,8 +328,8 @@ def _screens(screens) -> tuple[Screen, ...]:
         return (screens,)
     if isinstance(screens, (str, bytes)) or not isinstance(screens, Sequence) \
             or not screens or not all(isinstance(s, Screen) for s in screens):
-        raise UsageError("screens is a Screen or a list of them (AGY_TRUST_DIR, "
-                         "CLAUDE_TRUST_DIR, "
+        raise UsageError("screens is a Screen or a list of them (AGY_FILE_ACCESS, "
+                         "AGY_TRUST_DIR, CLAUDE_TRUST_DIR, "
                          "CLAUDE_DEV_CHANNELS, CLAUDE_BYPASS_WARNING, CLAUDE_EXIT_DIALOG, "
                          "CLAUDE_THEME_PICKER, CLAUDE_WELCOME, CLAUDE_CHROME_DIALOG)")
     return tuple(screens)
