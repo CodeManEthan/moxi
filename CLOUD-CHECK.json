@@ -1,0 +1,14 @@
+{"tip": "13025836c5369db9da15aaa2cc67ea6649b047f0",
+ "base": "c20b5ff2978e473cb96a7d3ea588b512e4c61282",
+ "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base c20b5ff2978e473cb96a7d3ea588b512e4c61282",
+ "exit": 1,
+ "packages": {"moxi": "failed", "moxi-dev": "passed", "rounds": "passed"},
+ "failed_ids": [],
+ "flaky": [],
+ "environment_failures": [
+  {"id": "packages/moxi/tests/test_units_systemd.py::test_systemd_analyze_verifies_every_generated_file", "kind": "no-ipv6", "why": "systemd-analyze: 'Binding to IPv6 address not available since kernel does not support IPv6' drops the ::1 listen so the socket unit has no Listen setting; also 'Failed to connect to system bus'", "rerun": "failed"},
+  {"id": "packages/moxi/tests/test_units_systemd.py::test_systemd_analyze_reads_the_path_line", "kind": "no-system-bus", "why": "only difference is systemd-analyze stderr 'Failed to connect to system bus: No such file or directory' (returncode 0)", "rerun": "failed"}
+ ],
+ "duration_s": 1306,
+ "notes": "All static steps passed; moxi 2 failed/5966 passed, moxi-dev 2699 passed, rounds 7192 passed; only failures are sandbox systemd-analyze ones. git 2.43.0 (git-core PPA blocked), no old-git failures seen; touched packages ran no Playwright suites (Chromium 1243 symlinked as 1248 and verified to launch); 'web skipped' = no node_modules. A first run was killed by the harness at ~31% and rerun in full."
+}
