@@ -312,6 +312,65 @@ def test_adopting_with_a_schedule_out_of_place_exits_2(fake, capsys, argv, said)
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="systemd takes a unit's kind from its suffix")
+def test_adopting_a_triggered_service_stores_it_on(fake, no_modules, capsys):
+    fake.foreign["x@failure.service"] = Unit("daemon", enabled=None, detail="static")
+    code, out, err = run(capsys, "add", "note", "--unit", "x@failure.service",
+                         "--triggered")
+    assert code == 0, err
+    assert "adopts x@failure.service as triggered, on" in out
+    row = store.get("note")
+    assert (row.kind, row.enabled, row.unit) == ("triggered", True, "x@failure.service")
+    code, shown, err = run(capsys, "show", "note")
+    assert code == 0, err
+    assert "adopted triggered" in shown
+    assert "starts at login" not in shown
+    assert "idle until another unit's run starts it" in shown
+    code, listed, err = run(capsys, "list", "--kind", "triggered", "--json")
+    assert code == 0, err
+    found = json.loads(listed)
+    assert [one["kind"] for one in found] == ["triggered"]
+    assert found[0]["verdict"]["cause"] == "idle"
+    code, listed, _ = run(capsys, "list", "--kind", "daemon")
+    assert code == 0 and "services/note" not in listed
+    code, _, err = run(capsys, "enable", "note")
+    assert code == 3 and ("services/note runs when another unit's run ends; turn that "
+                          "unit's row off") in err
+    code, _, err = run(capsys, "disable", "note")
+    assert code == 3 and "another unit's run" in err
+    code, _, err = run(capsys, "start", "note")
+    assert code == 0, err
+    assert ("start", "services", ("x@failure.service",), True) in fake.acts()
+
+
+@pytest.mark.parametrize(("argv", "said"), [
+    (["add", "note", "--triggered", "--", PY], "--triggered adopts a unit"),
+    (["add", "note", "--unit", "x@failure.service", "--triggered", "--enable"],
+     "--triggered takes neither --enable nor --disable"),
+    (["add", "note", "--unit", "x@failure.service", "--triggered", "--disable"],
+     "--triggered takes neither --enable nor --disable"),
+    (["add", "note", "--unit", "x@failure.service", "--triggered", "--timer"],
+     "--triggered takes no --timer"),
+    (["add", "note", "--unit", "x@failure.service", "--triggered", "--every", "15m"],
+     "--triggered takes no schedule"),
+    (["add", "note", "--unit", "x.timer", "--triggered", "--at", "09:00"],
+     "--triggered takes no schedule"),
+])
+def test_triggered_with_a_switch_a_timer_or_a_schedule_exits_2(fake, capsys, argv, said):
+    fake.foreign["x@failure.service"] = Unit("daemon", enabled=None, detail="static")
+    code, _, err = run(capsys, *argv)
+    assert code == 2 and said in err
+    assert store.read_rows() == []
+
+
+@pytest.mark.parametrize("supervisor", ["launchd", "schtasks", None])
+def test_triggered_off_systemd_is_refused(fake, capsys, supervisor, store_path):
+    fake.supervisor = supervisor
+    code, _, err = run(capsys, "add", "note", "--unit", "x@failure.service", "--triggered")
+    assert code == 3
+    assert "only systemd starts a unit when another unit's run ends" in err
+    assert not store_path.exists()
+
+
 def test_adopting_a_systemd_service_with_a_schedule_does_not_send_the_user_to_timer(
         fake, capsys):
     fake.foreign["web.service"] = Unit("daemon", enabled=True, active=True)

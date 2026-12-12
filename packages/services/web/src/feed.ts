@@ -68,7 +68,7 @@ export interface Row {
   module: string;
   name: string;
   form: "module" | "written" | "adopted";
-  kind: "daemon" | "timer";
+  kind: "daemon" | "timer" | "triggered";
   doc: string | null;
   project: string | null;
   launches_session: boolean;
@@ -176,7 +176,7 @@ export const RETRY_MS = 1000;
 type Obj = Record<string, unknown>;
 
 const FORMS: ReadonlySet<string> = new Set(["module", "written", "adopted"]);
-const KINDS: ReadonlySet<string> = new Set(["daemon", "timer"]);
+const KINDS: ReadonlySet<string> = new Set(["daemon", "timer", "triggered"]);
 const VERDICT_SET: ReadonlySet<string> = new Set(VERDICTS);
 const JOB_SET: ReadonlySet<string> = new Set(JOB_STATES);
 

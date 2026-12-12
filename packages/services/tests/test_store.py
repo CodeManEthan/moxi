@@ -418,7 +418,7 @@ def test_a_step_two_store_migrates_to_step_three_keeping_every_row(store_path):
     conn.close()
     assert store.migrate_existing() is True
     conn = sqlite3.connect(store_path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.VERSION == 3
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.VERSION
     assert [r[0] for r in conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")] == [
         "module_stops", "services"]
@@ -439,6 +439,33 @@ def test_a_step_two_store_migrates_to_step_three_keeping_every_row(store_path):
             store.write(lambda c, sql=sql: c.execute(sql))
     assert [r.name for r in store.read_rows()] == ["agent", "backup", "bare", "mail",
                                                    "nightly", "pulse", "web"]
+
+
+def test_a_step_three_store_migrates_to_step_four_keeping_every_row(store_path):
+    import moxi.store
+
+    store_path.parent.mkdir(parents=True)
+    conn = moxi.store.connect(str(store_path))
+    moxi.store.migrate(conn, store.STEPS[:3])
+    for sql in _STEP_TWO_ROWS:
+        conn.execute(sql)
+    conn.commit()
+    conn.close()
+    before = store.read_rows()
+    assert [r.name for r in before] == ["agent", "backup", "mail", "nightly", "web"]
+    assert store.migrate_existing() is True
+    conn = sqlite3.connect(store_path)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.VERSION == 4
+    conn.close()
+    assert store.read_rows() == before
+    row = add(**adopted("note", kind="triggered", unit="x@failure.service", enabled=True))
+    assert row.kind == "triggered" and row.enabled is True
+    with pytest.raises(sqlite3.IntegrityError):
+        store.write(lambda c: c.execute(
+            "INSERT INTO services (name, form, kind, unit, enabled, platform, created,"
+            " changed, changed_by) VALUES ('off', 'adopted', 'triggered',"
+            " 'y@failure.service', 0, 'linux', 't', 't', 'b')"))
+    assert store.get("note").kind == "triggered"
 
 
 def test_a_services_before_step_three_refuses_a_step_three_store(monkeypatch):

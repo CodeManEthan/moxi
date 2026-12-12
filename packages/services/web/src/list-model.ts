@@ -339,6 +339,7 @@ export function whereOf(row: Row, options: { projects: boolean; risen: boolean }
     const timing = timingWords(row.timing, when);
     if (timing !== null) parts.push(timing);
   }
+  if (row.kind === "triggered") parts.push("triggered");
   if (row.launches_session) parts.push(SPENDS);
   return parts.length ? parts.join(JOIN) : null;
 }

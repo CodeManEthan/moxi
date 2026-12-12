@@ -1,6 +1,6 @@
 """`moxi services`: every daemon and timer on the machine, from the command line.
 
-    moxi services list [--project KEY] [--kind daemon|timer] [--health] [--json]
+    moxi services list [--project KEY] [--kind daemon|timer|triggered] [--health] [--json]
     moxi services show ID [--json]
     moxi services add NAME [--timer (--every N | --at TIME[,TIME...] [--days mon,...])]
                            [--cwd DIR] [--health "CMD ARGS"] [--project KEY]
@@ -9,6 +9,8 @@
                            [--timer [--every N | --at TIME[,TIME...] [--days mon,...]]]
                            [--health "CMD ARGS"] [--project KEY] [--launches-session]
                            [--doc TEXT]
+    moxi services add NAME --unit REF.service --triggered
+                           [--health "CMD ARGS"] [--project KEY] [--doc TEXT]
     moxi services remove ID
     moxi services start|stop|restart ID...
     moxi services enable|disable ID...
@@ -30,6 +32,11 @@ A verb given several ids acts on each, prints its lines, and exits with the wors
 code: 0 done; 1 an act or a write failed, or the state read after it does not match;
 2 asked wrongly; 3 refused; 75 the store or the core lock stayed busy (try again). A
 failure prints its lines and the command that fixes it to stderr.
+
+`--triggered` adopts a systemd `.service` that another unit's run starts. It takes no
+`--enable`, `--disable`, `--timer` or schedule, and the row is stored on. `enable` and
+`disable` of that row are refused: turn off the unit whose run starts it. Off systemd it
+is refused.
 
 Turning a timer on (`enable` of a timer, `add --timer --enable`) is for the person at the
 keyboard: run inside an agent's session (`moxi.terminal.agent()` names its harness), it is
@@ -199,7 +206,8 @@ def _parser(prog: str) -> argparse.ArgumentParser:
 
     p = verb("list", "list every row with its verdict", reads=True)
     p.add_argument("--project", metavar="KEY", help="only rows of this project")
-    p.add_argument("--kind", choices=("daemon", "timer"), help="only daemons or timers")
+    p.add_argument("--kind", choices=rows.KINDS,
+                   help="only daemons, timers or triggered rows")
     p.add_argument("--health", action="store_true",
                    help="also run each running daemon's health check")
 
@@ -217,6 +225,9 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                     help="turn it on (a new command starts off without it)")
     on.add_argument("--disable", action="store_true", help="turn it off")
     p.add_argument("--timer", action="store_true", help="a timer, not a daemon")
+    p.add_argument("--triggered", action="store_true",
+                   help="adopt a systemd service that runs when another unit's run ends; "
+                        "stored on, with no --enable, --disable, --timer or schedule")
     schedule = p.add_mutually_exclusive_group()
     schedule.add_argument("--every", metavar="N",
                           help="run every N minutes (5m) or hours (2h); with --unit, the "
@@ -342,7 +353,21 @@ def _remove(args, out) -> int:
     return outcome.code
 
 
+def _refuse_triggered(args) -> None:
+    """`--triggered` adopts a unit and takes no switch, timer or schedule."""
+    if args.unit is None:
+        raise Usage("--triggered adopts a unit; give --unit REF.service", None)
+    if args.timer:
+        raise Usage("--triggered takes no --timer", None)
+    if args.enable or args.disable:
+        raise Usage("--triggered takes neither --enable nor --disable", None)
+    if args.every or args.at or args.days:
+        raise Usage("--triggered takes no schedule", None)
+
+
 def _add(args, out) -> int:
+    if args.triggered:
+        _refuse_triggered(args)
     if args.enable and _adds_a_timer(args):
         _refuse_in_agent()
     health = split_command(args.health) if args.health is not None else None
@@ -355,11 +380,18 @@ def _add(args, out) -> int:
                         "command services writes, not an adopted unit, which keeps its own",
                         None)
         enable = True if args.enable else False if args.disable else None
-        outcome = acts.add_adopted(args.name, args.unit, enable=enable, is_timer=args.timer,
-                                   every=args.every, at=_commas(args.at),
-                                   days=_commas(args.days), health=health,
-                                   project=args.project,
-                                   launches_session=args.launches_session, doc=args.doc)
+        if args.triggered:
+            outcome = acts.add_adopted(args.name, args.unit, enable=None, triggered=True,
+                                       health=health, project=args.project,
+                                       launches_session=args.launches_session,
+                                       doc=args.doc)
+        else:
+            outcome = acts.add_adopted(args.name, args.unit, enable=enable,
+                                       is_timer=args.timer, every=args.every,
+                                       at=_commas(args.at), days=_commas(args.days),
+                                       health=health, project=args.project,
+                                       launches_session=args.launches_session,
+                                       doc=args.doc)
     else:
         if not args.command:
             raise Usage("give the command to run after --, or --unit REF to adopt a unit",
@@ -442,7 +474,7 @@ def _when_text(view: View) -> str:
     st = view.st
     if st is None:
         return ""
-    if view.row.kind == "daemon":
+    if view.row.kind in ("daemon", "triggered"):
         return f"since {times.moment(st.since)}" if st.state == "active" and st.since \
             else ""
     last = last_run(st)
@@ -584,9 +616,17 @@ def _show(args, out) -> int:
     put("kind", f"{row.form} {row.kind}")
     if st is not None:
         enabled = {True: "yes", False: "no", None: "unknown"}[st.enabled]
-        what = "schedule armed" if row.kind == "timer" else "starts at login"
+        if row.kind == "timer":
+            what = "schedule armed"
+        elif row.kind == "triggered":
+            # A static instance says neither enabled nor disabled. The row's own on/off
+            # is the next line.
+            what = None
+        else:
+            what = "starts at login"
         put("state", f"{st.state}" + (f" ({st.detail})" if st.detail else ""))
-        put(what, enabled)
+        if what is not None:
+            put(what, enabled)
     put("on/off", _flag_text(view))
     if isinstance(row, UserRow):
         put("command", shlex.join(row.argv) if row.argv else None)

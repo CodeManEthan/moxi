@@ -78,10 +78,17 @@ export function actsOf(row: Row): { closed: Act | null; foot: Act[] } {
   const tucked: ActName[] = [];
   if (c === null || c === "unknown") {
     if (row.kind === "daemon") names.push("start", "restart", "stop");
+    else if (row.kind === "triggered") names.push("start", "stop");
     else names.push("run", "rerun", "stop-run");
-    if (mine) names.push("enable", "disable", "remove");
+    if (mine && row.kind === "triggered") names.push("remove");
+    else if (mine) names.push("enable", "disable", "remove");
   } else if (c === "switched-off") {
     // Its on and off is the module's setting.
+  } else if (row.kind === "triggered" && (c === "idle" || c === "running" || c === "last-run")) {
+    // It runs when another unit's run ends, so the page offers no Turn on or Turn off.
+    if (c === "last-run") closed = "start";
+    names.push("start", "stop");
+    if (mine) names.push("remove");
   } else if (row.kind === "daemon" && (c === "not-running" || c === "stopped" || (mine && (c === "off" || c === "login-off")))) {
     closed = "start";
     names.push("start");

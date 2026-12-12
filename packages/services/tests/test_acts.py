@@ -484,6 +484,53 @@ def test_adopt_refuses_a_unit_whose_on_off_cant_be_read(fake):
     assert out.code == 3 and "can't be read" in out.lines[0]
 
 
+def test_adopt_a_triggered_service_stores_it_on_and_start_runs_it(fake):
+    fake.foreign["x@failure.service"] = Unit("daemon", enabled=None, detail="static")
+    out = acts.add_adopted("note", "x@failure.service", enable=None, triggered=True)
+    assert out.code == 0, out
+    row = store.get("note")
+    assert (row.form, row.kind, row.unit, row.enabled) == (
+        "adopted", "triggered", "x@failure.service", True)
+    assert out.lines[-1] == "services/note adopts x@failure.service as triggered, on"
+    assert fake.acts() == []
+    st = state.read_one(row)
+    assert st.enabled is None and "static" in (st.detail or "")
+    assert ("status", {"x@failure.service": "daemon"}) in fake.kinds
+    started = acts.start("note")
+    assert started.code == 0, started
+    assert ("start", "services", ("x@failure.service",), True) in fake.acts()
+    assert ("start", {"x@failure.service": "daemon"}) in fake.kinds
+    said = "services/note runs when another unit's run ends; turn that unit's row off"
+    for verb in (acts.enable, acts.disable):
+        refused = verb("note")
+        assert refused.code == 3 and refused.lines[0] == said
+
+
+@pytest.mark.parametrize("supervisor", ["launchd", "schtasks", None])
+def test_adopt_triggered_off_systemd_is_refused(fake, supervisor, store_path):
+    fake.supervisor = supervisor
+    out = acts.add_adopted("note", "x@failure.service", enable=None, triggered=True)
+    assert out.code == 3
+    assert out.lines[0] == "only systemd starts a unit when another unit's run ends"
+    assert not store_path.exists()
+
+
+@pytest.mark.parametrize(("kwargs", "said"), [
+    ({"is_timer": True}, "--triggered takes no --timer"),
+    ({"enable": True}, "--triggered takes neither --enable nor --disable"),
+    ({"enable": False}, "--triggered takes neither --enable nor --disable"),
+    ({"every": "15m"}, "--triggered takes no schedule"),
+    ({"at": ["09:00"]}, "--triggered takes no schedule"),
+])
+def test_adopt_triggered_refuses_a_switch_a_timer_or_a_schedule(fake, store_path, kwargs,
+                                                               said):
+    fake.foreign["x@failure.service"] = Unit("daemon", enabled=None, detail="static")
+    out = acts.add_adopted("note", "x@failure.service", triggered=True,
+                           **{"enable": None, **kwargs})
+    assert out.code == 2 and said in out.lines[0]
+    assert not store_path.exists()
+
+
 def test_adopt_refuses_moxis_own_namespace(fake):
     out = acts.add_adopted("web", "moxi-notes-sync.service", enable=True)
     assert out.code == 3 and "moxi's own unit namespace" in out.lines[0]

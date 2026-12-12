@@ -193,7 +193,8 @@ export function openedLines(row: Row, one: One | null, ends: Ends | null, when: 
   if (desk && row.id === SHELL) lines.push({ label: "Stop", text: SHELL_STOP, mono: SHELL_STOP_COMMAND, copy: true });
   const unit = one?.unit ?? null;
   if (unit !== null) {
-    const how = row.form === "written" ? "a command you added; Moxi wrote the unit"
+    const how = row.kind === "triggered" ? "triggered; it runs when another unit's run ends"
+      : row.form === "written" ? "a command you added; Moxi wrote the unit"
       : row.form === "adopted" ? "adopted; Moxi never writes its file"
         : row.has_switch ? `comes with ${row.module}`
           : `comes with ${row.module}${JOIN}on while ${row.module} is installed`;

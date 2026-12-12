@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `moxi services add NAME --unit REF.service --triggered` adopts a systemd service that
+  runs when another unit's run ends. The row is stored on. `enable` and `disable` are
+  refused; `start` runs it once and `stop` stops a run. While it waits, its verdict is
+  `ok` with cause `idle`. A failed run is `warn` with cause `last-run`, which the alerts
+  pass tells and then clears once the unit is inactive again. The store's schema step 4
+  makes the services table again so its kind check includes `triggered`; every row is
+  kept. An older services refuses a store at step 4 as too new.
+
 - services' own `alerts` timer is a module row, `services/alerts`: `list`, `show`, the
   page and the alerts pass read it, `enable` and `disable` set `alerts.enabled`, and the
   pass counts its silence. A crashed pass is still told once, as `alerts pass`, and not
