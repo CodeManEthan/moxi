@@ -950,7 +950,8 @@ NO_NESTED_AGENTS_DENY = (
 )
 
 #: turns' shipped guards, each off until its switch or `guards.run` turns it on, except
-#: `tool-list` and `run-limit`, which their `sessions` functions turn on in stamped
+#: `tool-list` (admit and parent-refusal stamps) and `run-limit`, which their `sessions`
+#: functions turn on in stamped
 #: sessions. The group entry `turns = "moxi_turns.guards"` names this module. Codex
 #: 0.153.0's hook names a subagent spawn `collaborationspawn_agent` (its namespace and
 #: name joined), and its own alias table names the spawn tool `spawn_agent`;
@@ -985,8 +986,8 @@ GUARDS = (
     Guard(name="tool-list", calls={"claude": ("*",), "pi": ("*",)},
           judge="moxi_turns.tool_list:judge", on_error="deny", deadline_ms=1000,
           sessions="moxi_turns.tool_list:stamped",
-          doc="Refuse every call a session's tool list does not admit, in a session whose "
-              "launch stamped one."),
+          doc="Refuse calls a launch reserves for its children, then every call its tool "
+              "list does not admit, in a session whose launch stamped either list."),
     Guard(name="run-limit", calls={"claude": ("*",), "pi": ("*",)},
           judge="moxi_turns.run_limit:judge", on_error="deny", deadline_ms=1000,
           sessions="moxi_turns.run_limit:stamped",

@@ -665,7 +665,9 @@ what each waits for, the questions that hold the stage among them.
 
 `brief` writes the briefs a worker of a stage's open build is handed, so every worker
 of every build reads the same process, whether a queue job or a lead's subagent starts
-it. A worker gets one slice, in a session of its own, and commits it once.
+it. A build or merge worker gets one slice, in a session of its own, and commits it
+once. A fix worker gets every open finding in order, and a split into groups is the
+lead's choice.
 
 ```text
 $ moxi rounds brief alpha/search B1 --role build --slices slices.txt --base-read extract-b1.md
@@ -676,10 +678,11 @@ base: /home/you/notes/rounds/search/base-b1-1.md
 
 - `--role build` writes one brief per line of `--slices FILE`, the slices in the order
   they run, after the stage's base brief.
-- `--role fix --report FILE` writes one brief per slice of the report's open findings:
-  `--slices FILE` groups them, each line starting with the ids of the findings in it
-  (`<id> <id>: what they share`), every open finding in one line; without it each
-  open finding is a slice of its own.
+- `--role fix --report FILE` writes one brief, `brief-<b>-fix-<n>.md`, holding every
+  open finding of the report in the report's order. `--slices FILE` is a split the
+  lead asks for: one brief per line, each line starting with the ids of the findings
+  in it (`<id> <id>: what they share`), every open finding in one line. The number
+  `<n>` is shared by that one brief and the split briefs.
 - `--role merge` and `--role check` write one brief, in the round folder as
   `brief-<b>-<role>-<n>.md` or the file `--out` names there. A check's `--report` is the
   earlier report a re-check restates.
@@ -689,8 +692,11 @@ Each worker's brief holds, in order: the data block `stage = "B<n>"` (a check's 
 <lead>; round folder <path>.`; the commission block, then each ruling recorded since
 that reaches the stage; the role's paragraph; the numbered slice list with its own
 slice marked, and past the first slice the base commit the slices before it are
-committed on; for a check, in place of the list, what `next` prints for the stage's
-verification step; the stop line, for every role but check; the foreground line, with
+committed on; for a fix with no `--slices`, a Findings list of every open finding in
+order, with no slice marked, and a stop line that hands off between findings once the
+session says the context passed its mark; for a check, in place of the list, what
+`next` prints for the stage's verification step; the stop line, for every role but
+check; the foreground line, with
 the ask to commit before the report for every role but check; the repo's `role_brief`
 lines for the role; and the `--note`. The stop line names no figure: a run's mark lives
 in its own settings, and its session says when it is passed. The foreground line tells
@@ -1062,6 +1068,21 @@ finished stage as `landed, still off: N1, N2`, and list every switch with its st
 needs it, how it is turned on, the operator's answer or the command that records one,
 its mark, and when its step is due with the command that marks it. Neither reads the
 config to do it.
+
+A build report lists its switches too, read from the code by the checker, not from the
+builder's report: `switches = "listed"` with a `[[switch]]` row for each (`id`, `key`
+or, keyless, `what`, `how`, `needs`), or `switches = "none"`; blank is refused. A row with
+a new id becomes a switch of the stage when the verdict is recorded, and a row with
+`needs = "none"` and its reason in `what` finds that a switch is none. `moxi rounds
+verdict` refuses a build report, whatever its verdict, that leaves a switch of its stage
+unrestated, gives a row another stage's switch or another key, gives a row with a new
+id the key of another stage's open switch, gives the lead a key the core keeps for the
+operator, or leaves unnamed a key the build's `settings.toml` adds with an off default
+(`false`, `0`, `""`, `[]`, `{}`, or the enum value `"off"` or `"none"`) or turns off,
+unless another stage's open switch names it. That scan reads only the settings of a package that declares a
+`moxi.modules` entry point, with the core's own reader. The commission block and `next`
+at the design step name `moxi rounds switch`, and `next` gives a group, `switch N<n>`,
+for each due step the lead owes, with its mark command.
 
 ## Questions
 
@@ -2506,7 +2527,38 @@ CI is read with `status`, `ids` and `jobs`, each bounded by `status_timeout_s` (
 list --all --json id,path`. With no `jobs` command, rounds reads every page of the
 run's latest-attempt jobs through `gh api`, at 50 jobs a page. A configured `jobs`
 command is run as written, with `{run}` replaced by the run's id, and prints one JSON
-array as before. A workflow reads `green`, `pending`, `red`, `cancelled` or `absent` at the
+array as before.
+
+A queue project may add one `move` table to `ci`:
+
+```toml
+[projects.alpha.ci.move]
+jobs = ["macOS *"]
+label = "hosted-macos"
+slots = 5
+after_s = 1200
+to = "fallback-macos"
+route = ["runner-route", "set", "fallback"]
+unroute = ["runner-route", "remove", "fallback"]
+```
+
+When a named job has stayed queued without a runner for `after_s`, no job in its run is
+in progress or failed, at least `slots` repository jobs run on `label`, and a runner
+with `to` is online and free, the lander cancels that run. Once the run reads completed,
+the lander runs `route`, reruns its failed and cancelled jobs once, waits up to
+`status_timeout_s` for the named jobs to list `to`, then runs `unroute` whatever the
+rerun or read did. Both commands are argument lists run without a shell. A run is moved
+at most once. A route left on is removed before the next pass does any other work, and
+a failed removal is tried again each pass. The same rule applies to candidate and target
+runs the lander reads. With no `move` table, the lander makes no move-specific host
+reads. A configured `jobs` command used with `move` must include `createdAt`, `labels`
+and `runner` in every job object; the built-in jobs read supplies them.
+
+`moxi rounds queue` shows old waits that could not move, including a count of waits seen
+while `label` was below `slots`, moves in flight, a route left on and completed route
+windows.
+
+A workflow reads `green`, `pending`, `red`, `cancelled` or `absent` at the
 tip; one read by its jobs reads each job it names, and each its `matrix` patterns
 match, and is `green` only when each is `green` or `skipped`. A job the run lacks, or a
 pattern no job matches, reads `pending` until the run completes and `absent` after, and
