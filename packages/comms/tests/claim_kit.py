@@ -192,6 +192,18 @@ def wait_for(pred, timeout=LIVE_S):
     return pred()
 
 
+def wait_for_claim(key, matches=None):
+    record = None
+
+    def ready():
+        nonlocal record
+        record = claimfile.read(key)
+        return record is not None and (matches is None or matches(record))
+
+    assert wait_for(ready), record if record is not None else "the claim file did not read"
+    return record
+
+
 # ------------------------------------------------------------- a dropped register
 
 class RegisterDrop:

@@ -13,6 +13,7 @@ import json
 import time
 
 import pytest
+from claim_kit import wait_for_claim
 from moxi import modules
 
 from conftest import LAUNCHES, clock_reads_warm, cursor_of, frame_kinds, wait_until
@@ -775,7 +776,7 @@ def test_a_headless_launch_hands_in_the_brief_first_and_mail_after_its_turn(
 
 def test_the_claim_records_headless_and_the_rule(rig, headless):
     adapter = headless("idle=5m", "cold")
-    record = claimfile.read(adapter.claims.key)
+    record = wait_for_claim(adapter.claims.key)
     assert (record["claim"]["headless"], record["claim"]["exit"]) == (True,
                                                                      ["idle=5m", "cold"])
     assert headless_default_claim(headless)["exit"] == ["done"]
@@ -783,7 +784,7 @@ def test_the_claim_records_headless_and_the_rule(rig, headless):
 
 def headless_default_claim(headless):
     other = headless(name="writer", session=FakeSession("thread-2"))
-    return claimfile.read(other.claims.key)["claim"]
+    return wait_for_claim(other.claims.key)["claim"]
 
 
 @pytest.mark.parametrize("answer", ["refuse", ("lose", "the endpoint went away")])
@@ -1038,7 +1039,7 @@ def test_a_launch_with_a_person_has_no_watch_and_refuses_end(rig, launch):
     adapter = launch()
     assert adapter.exit_watch is None and adapter.headless_step() is None
     assert adapter.claims.end_answer()["not_headless"] is True
-    assert "headless" not in (claimfile.read(adapter.claims.key)["claim"] or {})
+    assert "headless" not in (wait_for_claim(adapter.claims.key)["claim"] or {})
 
 
 def test_an_end_asked_before_the_bind_ends_the_session_once_the_watch_starts(

@@ -23,7 +23,7 @@ from __future__ import annotations
 import itertools
 
 import pytest
-from claim_kit import RegisterDrop
+from claim_kit import RegisterDrop, wait_for_claim
 from conftest import LIVE_S, clock_reads_warm, wait_until
 
 from moxi_comms import claimfile, claimhold, codex_threads
@@ -227,7 +227,7 @@ def test_a_stop_under_an_answered_register_leaves_nothing_bound(arm):
     arm.start()
     assert wait_until(lambda: holds(arm), timeout=LIVE_S), arm.kind
     key = claim_key(arm)
-    assert claimfile.read(key) is not None
+    assert wait_for_claim(key) is not None
     arm.rig.daemon.stop()
     assert wait_until(lambda: not arm.bound(), timeout=LIVE_S), arm.kind
     arm.drop.arm("after_answer_stop", on_answer=arm.stop)
@@ -247,7 +247,7 @@ def test_a_plain_stop_leaves_no_claim_file(arm):
     arm.start()
     assert wait_until(lambda: holds(arm), timeout=LIVE_S), arm.kind
     key = claim_key(arm)
-    assert claimfile.read(key) is not None
+    assert wait_for_claim(key) is not None
     arm.stop()
     assert claimfile.read(key) is None, arm.kind
     # The close handler runs on the reader thread, after `stop()` returns: give it the

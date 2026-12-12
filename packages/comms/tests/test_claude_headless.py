@@ -23,6 +23,7 @@ import threading
 import time
 
 import pytest
+from claim_kit import wait_for_claim
 from conftest import clock_reads_warm, wait_until
 from turns_endpoint import CLAUDE, FakeEndpoint, lose, refuse
 
@@ -291,7 +292,7 @@ def test_the_host_holds_a_lifeline_only_the_adapter_closes(rig, stand_in_host):
         brief = session.sessions_dir() / SID / session.BRIEF_NAME
         assert brief.read_text() == BRIEF
         assert stat.S_IMODE(brief.stat().st_mode) == 0o600
-        record = claimfile.read(SID)
+        record = wait_for_claim(SID)
         assert (record["claim"]["headless"], record["claim"]["exit"]) == (True,
                                                                          ["after=2h"])
         time.sleep(0.3)
@@ -454,7 +455,7 @@ def test_the_brief_is_handed_once_across_looks(headless_adapter):
 
 def test_the_claim_records_headless_and_the_rule(headless_adapter):
     a = headless_adapter("idle=5m", "cold")
-    record = claimfile.read(a.shim.claims.key)
+    record = wait_for_claim(a.shim.claims.key)
     assert (record["claim"]["headless"], record["claim"]["exit"]) == (True,
                                                                      ["idle=5m", "cold"])
 
