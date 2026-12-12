@@ -69,7 +69,9 @@ def big_list(n=30):
 
 def test_the_row_names_remote_trigger_and_its_module_is_standard_library_only():
     assert listeners.LISTENERS == (
-        (("after-tool",), "moxi_cloud.ledger:on_tool", {"tools": ["RemoteTrigger"]}),)
+        (("after-tool",), "moxi_cloud.ledger:on_tool", {"tools": ["RemoteTrigger"]}),
+        (("ready", "turn"), "moxi_cloud.listener:ready"),
+    )
     tree = ast.parse(Path(listeners.__file__).read_text(encoding="utf-8"))
     assert not [node for node in ast.walk(tree)
                 if isinstance(node, (ast.Import, ast.ImportFrom))]

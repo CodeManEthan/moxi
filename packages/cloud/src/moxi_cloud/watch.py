@@ -626,14 +626,9 @@ def read_hook(env=None) -> dict:
                for entry in modules.extensions("moxi.turns.listeners")):
         return {"on": False, "reason": "cloud's turns listener is not registered"}
     try:
-        from moxi_turns import claude_setup
-        plugin = next((row for row in claude_setup.rows()
-                       if row.name == "claude plugin moxi-turns"), None)
+        loaded.api.launch_additions("claude", cwd=os.getcwd(), env=os.environ)
     except Exception as exc:  # noqa: BLE001 -- the hook line reports the check
-        return {"on": False, "reason": f"turns' Claude plugin can't be checked: {exc}"}
-    if plugin is None or plugin.state != "ok":
-        reason = plugin.detail if plugin is not None else "turns reports no Claude plugin"
-        return {"on": False, "reason": reason}
+        return {"on": False, "reason": f"turns' Claude plugin can't be loaded: {exc}"}
     return {"on": True}
 
 

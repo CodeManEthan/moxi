@@ -221,7 +221,7 @@ def test_a_second_url_pull_keeps_the_placed_clone_and_its_note(tmp_path):
     assert open(note, encoding="utf-8").read() == "keep me\n"
 
 
-def test_a_staging_run_holds_its_folder_and_cleanup_leaves_it(monkeypatch):
+def test_a_staging_run_holds_its_dir_and_cleanup_leaves_it(monkeypatch):
     from moxi import files
 
     stage = notessession.staging_dir() / "one"
@@ -342,19 +342,19 @@ def test_owner_name_attached_without_a_marker_is_not_an_export(tmp_path, monkeyp
 
 
 def test_hook_check_uses_turns_interface_two_and_preserves_the_source(monkeypatch):
-    import moxi_turns.claude_setup as claude_setup
-
     asked = []
-    loaded = types.SimpleNamespace(ok=True, reason="")
+    launched = []
+    turns = types.SimpleNamespace(launch_additions=lambda *args, **kwargs:
+                                  launched.append((args, kwargs)))
+    loaded = types.SimpleNamespace(ok=True, reason="", api=turns)
     monkeypatch.setattr(modules, "available", lambda name: True)
     monkeypatch.setattr(modules, "load",
                         lambda name, **kw: asked.append((name, kw)) or loaded)
     monkeypatch.setattr(modules, "extensions",
                         lambda group: [types.SimpleNamespace(name="cloud")])
-    monkeypatch.setattr(claude_setup, "rows", lambda: [types.SimpleNamespace(
-        name="claude plugin moxi-turns", state="ok", detail="installed")])
     assert watch.read_hook() == {"on": True}
     assert asked == [("turns", {"interface": 2})]
+    assert launched and launched[0][0] == ("claude",)
     watch.record_hook(source="startup")
     watch.record_hook(source="")
     assert watch.read_hook()["source"] == "startup"

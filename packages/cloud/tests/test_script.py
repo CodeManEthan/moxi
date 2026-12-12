@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 from moxi import config
-from moxi.paths import Layout
+from moxi.paths import HOME_ENV, Layout
 
 from moxi_cloud import block, cli, script
 
@@ -119,7 +119,7 @@ def test_the_shell_starter_starts_when_no_watcher_holds_a_lock(tmp_path):
     stub = bin_dir / "moxi"
     stub.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> {log}\n")
     stub.chmod(0o755)
-    env = {"HOME": str(tmp_path), "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    env = {HOME_ENV: str(tmp_path), "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
     done = subprocess.run(["bash", "-c", script.SHELL_STARTER + " wait"], env=env,
                           capture_output=True, check=False)
     assert done.returncode == 0
