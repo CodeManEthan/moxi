@@ -37,6 +37,15 @@ label = "A file that holds a secret"
 line = "What a commit does with it: leave the file out, or commit a redacted copy."
 choices = { "leave-out" = "leave it out", redact = "redact it" }
 
+[sets]
+type = "list"
+items = "str"
+default = ["credentials", "private-names"]
+doc = "The secrets sets that judge a file and a commit author in the notes repo: the pre-commit gate, the snapshot's prepare step, the clean filter and the push gate. A commit message and a new file name are judged with credentials only. When private-names is left out, the push gate checks a push whose remote reads without credentials with private-names as well."
+read = "use"
+label = "Sets that judge files and authors"
+line = "The secrets sets that judge a file and a commit author; a message and a new file name take credentials only."
+
 [max_mib]
 type = "int"
 default = 10
