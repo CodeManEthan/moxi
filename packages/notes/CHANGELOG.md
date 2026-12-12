@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A new `sets` setting names the secrets sets that judge files and commit authors,
+  as loadout's push does; it defaults to credentials and private-names. When it
+  leaves out private-names, the push gate judges a push whose remote reads without
+  credentials with private-names as well.
 - The home-paths guard covers Pi's `write` and `edit`, main loop and each call a
   `codemode` script makes, which reaches it as its own call. It reads them as turns'
   `touched_files` does, and each path as Pi's tools read it, through the core's reader

@@ -37,6 +37,11 @@ finding refuses the whole push. It is the backstop for whatever slips past eithe
 Both gates read objects as stored, never through a replacement ref, and an identity
 carries no signature output, so what is judged is what git sends.
 
+The sets that judge files and identities are the `sets` setting. When it leaves out
+`private-names`, the push gate asks whether the push URL reads without credentials;
+when it does, that push is judged with `private-names` as well and a private-names hit
+refuses, naming that reason. A private or unknown answer keeps the setting.
+
 The gates' index writes and reads keep the git hook's index and read every path
 literally, whatever the user's environment sets: they run through `moxi_repo.api.git`
 with the git hook's environment and each of git's four pathspec variables set to `0`,
@@ -83,28 +88,31 @@ def pathspecs_off() -> dict[str, str]:
 
 
 def _setup(ctx):
-    """(settings, allowlist, why it reads as empty) for this repo, or `_Refusal`."""
+    """(settings, allowlist, why it reads as empty, the configured sets) for this repo,
+    or `_Refusal`."""
     from moxi.config import ConfigError
 
     from . import judge
 
     try:
         settings = judge.config()
+        sets = judge.configured_sets(settings)
     except ConfigError as exc:
         raise _Refusal(f"notes' config can't be read: {exc}",
                        "fix: moxi config notes") from None
     allow, problem = judge.allowlist(ctx.root, ctx.common_dir)
-    return settings, allow, problem
+    return settings, allow, problem, sets
 
 
-def _judge(ctx, entries, settings, allow):
+def _judge(ctx, entries, settings, allow, sets):
     """Each path's findings, or `_Refusal` when a set or git call fails."""
     from moxi_secrets import SetUnavailable
 
     from . import blobs, judge
 
     try:
-        return judge.judge(entries, ctx.git, cap=judge.max_bytes(settings), allow=allow)
+        return judge.judge(entries, ctx.git, cap=judge.max_bytes(settings), allow=allow,
+                           sets=sets)
     except SetUnavailable as exc:
         raise _Refusal(f"a set notes judges with can't run: {exc}") from None
     except blobs.GitError as exc:
@@ -168,12 +176,12 @@ def pre_commit(ctx):
     from . import blobs
 
     try:
-        settings, allow, problem = _setup(ctx)
+        settings, allow, problem, sets = _setup(ctx)
         try:
             [index] = blobs.added(ctx.git, index=True, want=("files",))
         except blobs.GitError as exc:
             raise _Refusal(f"the staged files could not be read: {exc}") from None
-        found = _judge(ctx, list(index.files), settings, allow)
+        found = _judge(ctx, list(index.files), settings, allow, sets)
         if not found:
             return Outcome.ok()
         empty = [f"notes judged with no allowances: {problem}"] if problem else []
@@ -316,26 +324,43 @@ def pre_push(ctx):
     from . import blobs, judge
 
     try:
-        settings, allow, problem = _setup(ctx)
+        settings, allow, problem, sets = _setup(ctx)
         try:
             commits = _pushed(ctx, ("files", "headers", "message", "paths"))
         except blobs.GitError as exc:
             raise _Refusal(f"the commits to push could not be read: {exc}") from None
         if not commits:
             return Outcome.ok()
+        effective = sets
+        public_remote = False
+        if "private-names" not in sets:
+            from moxi_repo import api as _repo_api
+
+            url = ctx.args[1] if len(ctx.args) > 1 else ""
+            if url and _repo_api.reads_anonymously(url):
+                public_remote = True
+                effective = (*sets, "private-names")
         pairs = list(dict.fromkeys(pair for batch in commits for pair in batch.files))
-        found = _judge(ctx, pairs, settings, allow)
+        found = _judge(ctx, pairs, settings, allow, effective)
         names: list[str] = []
         try:
             for batch in commits:
                 for who in ("author", "committer"):
-                    for f in judge.scan_names(identity(batch, who), allow):
+                    for f in judge.scan_names(identity(batch, who), allow, sets=effective):
                         names.append(f"  {who} of {batch.commit[:12]}: {f.rule}")
             texts, shown = _texts(commits, allow)
         except SetUnavailable as exc:
             raise _Refusal(f"a set notes judges with can't run: {exc}") from None
         if not found and not names and not texts:
             return Outcome.ok()
+        public_lines: list[str] = []
+        if public_remote and (
+                any(f.rule.startswith("private-names/") for found_list in found.values()
+                    for f in found_list)
+                or any("private-names/" in line for line in names)):
+            public_lines.append(
+                "the remote reads without credentials, so private names are checked "
+                "here whatever sets says")
         n = len(found) + len(names) + len(texts)
         paths = "the path @author"
         if texts:
@@ -343,7 +368,7 @@ def pre_push(ctx):
                      "@path")
         return Outcome.refuse(
             f"the push would carry a secret ({n} finding{'s' if n != 1 else ''}); nothing "
-            "was pushed", *_lines(found, shown), *names, *texts,
+            "was pushed", *_lines(found, shown), *names, *texts, *public_lines,
             *([f"notes judged with no allowances: {problem}"] if problem else []),
             f"fix: rewrite the commits that carry it, or {ALLOWANCE} (an author or "
             f"committer's allowance takes {paths}), then push again")

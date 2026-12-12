@@ -601,6 +601,7 @@ at the next read.
 | `prefix` | `""` | a subfolder under the root for the computed folders, topics and inbox, such as `work` |
 | `exclude` | `[]` | folders whose sessions get no notes directory |
 | `action` | `leave-out` | what a commit does with a file that holds a secret: `leave-out` or `redact` |
+| `sets` | `["credentials", "private-names"]` | the secrets sets that judge a file and a commit author; a message and a new file name take credentials only; when private-names is left out, a push to a remote that reads without credentials is judged with private-names as well |
 | `max_mib` | `10` | the largest file a snapshot takes and a gate reads |
 | `types` | `doc-types.toml` | the document types file, relative to the root |
 | `snapshot.session_end` | `true` | snapshot when an agent turn or session ends |

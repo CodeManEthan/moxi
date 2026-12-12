@@ -136,11 +136,14 @@ class State:
     the filter aborts (None while it can work)."""
 
     def __init__(self, *, allow=None, cap: int = 0, redact: bool = True,
-                 abort: str | None = None):
+                 abort: str | None = None, sets=None):
+        from . import judge
+
         self.allow = allow
         self.cap = cap
         self.redact = redact
         self.abort = abort
+        self.sets = judge.SETS if sets is None else sets
 
 
 def load_state() -> State:
@@ -152,6 +155,7 @@ def load_state() -> State:
 
     try:
         settings = judge.config()
+        sets = judge.configured_sets(settings)
     except ConfigError as exc:
         return State(abort=f"notes' config can't be read: {exc}")
     try:
@@ -167,7 +171,7 @@ def load_state() -> State:
     if problem:
         return State(abort=f"the allowlist can't be read: {problem}")
     return State(allow=allow, cap=judge.max_bytes(settings),
-                 redact=settings["action"] == "redact")
+                 redact=settings["action"] == "redact", sets=sets)
 
 
 def clean(data: bytes, path: str, state: State) -> tuple[str, bytes | None]:
@@ -183,7 +187,7 @@ def clean(data: bytes, path: str, state: State) -> tuple[str, bytes | None]:
 
     text = blobs.text(data)
     try:
-        result = redact(text, judge.SETS, path=path, allow=state.allow)
+        result = redact(text, state.sets, path=path, allow=state.allow)
     except SetUnavailable as exc:
         state.abort = f"a set notes judges with can't run: {exc}"
         return "abort", None

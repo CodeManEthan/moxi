@@ -30,6 +30,10 @@ is left out). A source can be revision arguments, exact
 commits, pre-push ref updates, or the index against HEAD and further bases. Literal index
 path filters are supported.
 
+`moxi_repo.api.reads_anonymously(url)` says whether a remote can be read with no
+credentials: it asks the URL's https form with `git ls-remote`, with no credentials and
+no user or system git config, and gives True, False or None when the answer is unknown.
+
 The reader applies no secrets sets, allowances or refusal policy. It reads the objects a
 push sends, with replacement refs, renames, text conversions and external diff drivers
 off; a rename is therefore a deletion and an addition. Merge lines and new paths remain

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `moxi_repo.api.reads_anonymously(url)` says whether a remote reads with no
+  credentials, asking its https form with a clean git environment.
 - The committer pushes a branch too far ahead of its remote in pieces. A push was one
   `git push` capped at 120 s, all or nothing, so a pile bigger than that never went up
   and every try failed the same way while the pile grew. Now a push that runs out of
