@@ -1,8 +1,8 @@
 """What every judge shares: the sets, the allowlists, the cap and one finding's words.
 
 A judge is the snapshot's prepare step, the pre-commit gate, the push gate or the clean
-filter. Each scans whole blobs (`moxi_notes.blobs`) with secrets' `credentials` and
-`private-names` sets, never `broad`, at the blob's repo-relative path, against two
+filter. Each scans whole blobs (`moxi_notes.blobs`) with the sets the `sets` setting
+names (`credentials` and `private-names` by default), at the blob's repo-relative path, against two
 allowlist files read where secrets accepts each: the public `.secrets-allow` at the work
 tree's top (credentials lines only) and the private `secrets-allow-private` in the repo's
 common git dir, which git never tracks.
@@ -75,6 +75,17 @@ def config():
     return _config.load(settings.MODULE, settings.schema())
 
 
+def configured_sets(settings) -> tuple[str, ...]:
+    """The sets `settings` names for every judge, checked as `settings.sets_names`
+    checks them. Raises `moxi.config.ConfigError` for a name secrets doesn't have."""
+    import moxi_secrets
+
+    from . import settings as _settings
+
+    return _settings.sets_names(settings["sets"], settings.file,
+                                known=tuple(moxi_secrets.SETS))
+
+
 def max_bytes(settings) -> int:
     return int(settings["max_mib"]) * MIB
 
@@ -117,15 +128,15 @@ def common_dir(git) -> str:
     return found
 
 
-def scan(text: str, path: str, allow) -> list[Finding]:
-    """The findings in one text at `path` that `allow` doesn't keep. Raises
-    `moxi_secrets.SetUnavailable`."""
+def scan(text: str, path: str, allow, sets=SETS) -> list[Finding]:
+    """The findings in one text at `path` that `allow` doesn't keep, with `sets`.
+    Raises `moxi_secrets.SetUnavailable`."""
     import moxi_secrets
 
-    return [of_hit(h) for h in moxi_secrets.scan(text, SETS, path=path, allow=allow)]
+    return [of_hit(h) for h in moxi_secrets.scan(text, sets, path=path, allow=allow)]
 
 
-def judge(entries, git, *, cap: int, allow) -> dict[str, list[Finding]]:
+def judge(entries, git, *, cap: int, allow, sets=SETS) -> dict[str, list[Finding]]:
     """The findings of each `(path, blob id)` pair, by path; a path with none is left
     out. Raises `blobs.GitError` and `moxi_secrets.SetUnavailable`."""
     from . import blobs
@@ -139,14 +150,17 @@ def judge(entries, git, *, cap: int, allow) -> dict[str, list[Finding]]:
             continue
         if blob not in found:
             continue
-        hits = scan(blobs.text(found[blob]), path, allow)
+        hits = scan(blobs.text(found[blob]), path, allow, sets=sets)
         if hits:
             out.setdefault(path, []).extend(hits)
     return out
 
 
-def scan_names(text: str, allow) -> list[Finding]:
-    """Private-names findings in an author or committer line, at the path `@author`."""
+def scan_names(text: str, allow, sets=SETS) -> list[Finding]:
+    """Private-names findings in an author or committer line, at the path `@author`,
+    when `sets` names private-names; none when it leaves private-names out."""
+    if "private-names" not in sets:
+        return []
     import moxi_secrets
 
     return [of_hit(h) for h in moxi_secrets.scan(text, ("private-names",), path="@author",
@@ -154,5 +168,5 @@ def scan_names(text: str, allow) -> list[Finding]:
 
 
 __all__ = ["SETS", "PUBLIC", "PRIVATE", "TOO_LARGE", "Finding", "too_large", "words",
-           "config", "max_bytes", "allowlist", "private_place_ok", "common_dir", "scan",
-           "judge", "scan_names"]
+           "config", "configured_sets", "max_bytes", "allowlist", "private_place_ok",
+           "common_dir", "scan", "judge", "scan_names"]

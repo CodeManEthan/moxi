@@ -218,7 +218,7 @@ def test_step_launch_for_stage_steps_reuses_next_reads_tier_and_work_mapping(
     # (single-string tier in config -> default_model).
     vb_report = round_dir / "verify-b1.md"
     vb_report.write_text(
-        f'# Report\n\n```toml rounds\nkind = "build"\nstage = "B1"\nhead = "{tip}"\n'
+        f'# Report\n\n```toml rounds\nkind = "build"\nswitches = "none"\nstage = "B1"\nhead = "{tip}"\n'
         'pass = "full"\nverdict = "fold-first"\nmodel = "claude-second"\n'
         'by = "checker"\n```\n', encoding="utf-8")
     verdicts.record(ROUND, vb_report, by="checker")
