@@ -978,6 +978,9 @@ An endpoint offers one only when its hello names the matching capability:
 - the method spaces `guard.*`, `tool.*`, `usage.*` and `mcp.*` beyond the methods this
   document names, and the notifications `tool.*`.
 
+The client capability `guards` is no longer reserved: `guards` is an offered capability
+in the table above, so its name left this list when the ACP columns landed.
+
 ## Versions
 
 This is version 2. A client offers the range it speaks in `rpc.hello`; an endpoint with no

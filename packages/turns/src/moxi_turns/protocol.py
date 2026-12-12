@@ -55,7 +55,9 @@ CLAUDE_SETTINGS = "claude-settings.json"
 #: An ACP host's child agent pid, for doctor reads after a host is gone.
 ACP_AGENT = "agent.json"
 #: Every file an endpoint directory may hold that the endpoint removes at its end.
-ENDPOINT_FILES = (ACP_AGENT, HELLO, MOD_SOCK, HELLO_TMP, INSTRUCTIONS, CLAUDE_SETTINGS)
+#: `agent.json` is not among them: it stays so the doctor can report an agent whose
+#: host is gone, and a sweep removes it only once that agent is gone.
+ENDPOINT_FILES = (HELLO, MOD_SOCK, HELLO_TMP, INSTRUCTIONS, CLAUDE_SETTINGS)
 
 #: turns' methods. `rpc.hello` comes first on every connection and `moxi.ipc` answers it.
 METHODS = ("session", "facts", "agents", "deliver", "steer", "wait", "command", "watch",
@@ -235,20 +237,46 @@ def remove_moved_sockets(endpoint_dir: Path | str) -> None:
             continue
 
 
+def _live_acp_agent(endpoint_dir: Path) -> bool:
+    """True when the directory's `agent.json` names an agent that is still running."""
+    try:
+        record = json.loads((endpoint_dir / ACP_AGENT).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(record, dict):
+        return False
+    pid, started = record.get("pid"), record.get("started")
+    if isinstance(pid, bool) or not isinstance(pid, int) \
+            or isinstance(started, bool) or not isinstance(started, (int, float)):
+        return False
+    try:
+        from moxi import proc
+
+        return proc.alive(proc.ProcId(pid, float(started)))
+    except Exception:  # noqa: BLE001 -- an unreadable identity keeps the record
+        return True
+
+
 def remove_endpoint_dir(endpoint_dir: Path | str) -> None:
     """Remove the files directly in an endpoint's directory, then the directory. A
-    subdirectory, or a file that will not go, leaves the directory in place."""
+    subdirectory, or a file that will not go, leaves the directory in place. An
+    `agent.json` whose agent is still running stays, with its directory, so the
+    doctor can report the orphaned agent."""
     endpoint_dir = Path(endpoint_dir)
     try:
         entries = list(os.scandir(endpoint_dir))
     except OSError:
         return
+    keep_agent = _live_acp_agent(endpoint_dir)
     for entry in entries:
+        if keep_agent and entry.name == ACP_AGENT:
+            continue
         if not _is_dir(entry):
             with contextlib.suppress(OSError):
                 os.unlink(entry.path)
-    with contextlib.suppress(OSError):
-        endpoint_dir.rmdir()
+    if not keep_agent:
+        with contextlib.suppress(OSError):
+            endpoint_dir.rmdir()
 
 
 def remove_lock(address: str) -> None:

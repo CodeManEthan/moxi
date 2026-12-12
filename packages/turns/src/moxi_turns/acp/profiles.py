@@ -13,11 +13,14 @@ PromptContext = Callable[[str | None], str]
 
 @dataclass(frozen=True)
 class Sessions:
-    """The session lifecycle calls a profile offers."""
+    """The session lifecycle calls a profile offers.
 
-    resume: bool = False
-    load: bool = False
-    close: bool = False
+    A field left as None is read from the agent's capabilities at start.
+    """
+
+    resume: bool | None = None
+    load: bool | None = None
+    close: bool | None = None
     clear: bool = True
 
 

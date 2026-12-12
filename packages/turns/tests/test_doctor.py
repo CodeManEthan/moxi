@@ -150,6 +150,46 @@ def test_the_base_acp_row_checks_command_pin_and_selected_protocol(monkeypatch):
     assert "version 1.2.3, tested 1.2.3; ACP v1" in rows[0].detail
 
 
+def test_the_base_acp_row_versions_the_command_in_use(monkeypatch):
+    profile = profiles.Profile(
+        name="sample",
+        title="Sample",
+        command=lambda _settings, _env: ("sample-acp",),
+        tested="9.9",
+        version_cmd=("sample-acp", "--version"),
+    )
+    monkeypatch.setattr(profiles, "_PROFILES", {"sample": profile})
+    monkeypatch.setattr(doctor, "_found_command", lambda _word: "/other/sample-acp")
+    seen = []
+
+    def run(cmd, **_kwargs):
+        seen.append(cmd)
+        return types.SimpleNamespace(returncode=0, stdout=b"sample-acp 9.9\n", stderr=b"")
+
+    monkeypatch.setattr(moxi_proc, "run", run)
+    settings = {"acp.commands": {"sample": ["/other/sample-acp"]}}
+    rows = list(doctor._acp_rows(settings, []))  # noqa: SLF001 -- doctor seam test
+    assert seen == [("/other/sample-acp", "--version")]
+    assert rows[0].state == "ok"
+
+
+def test_a_sweep_keeps_a_live_orphans_agent_record(tmp_path, monkeypatch):
+    from moxi_turns import protocol
+
+    endpoint_dir = tmp_path / "ep"
+    endpoint_dir.mkdir()
+    (endpoint_dir / protocol.HELLO).write_text("{}")
+    (endpoint_dir / protocol.ACP_AGENT).write_text(
+        json.dumps({"harness": "sample", "pid": 42, "started": 10.0}))
+    monkeypatch.setattr(moxi_proc, "alive", lambda _identity: True)
+    protocol.remove_endpoint_dir(endpoint_dir)
+    assert (endpoint_dir / protocol.ACP_AGENT).exists()
+    assert not (endpoint_dir / protocol.HELLO).exists()
+    monkeypatch.setattr(moxi_proc, "alive", lambda _identity: False)
+    protocol.remove_endpoint_dir(endpoint_dir)
+    assert not endpoint_dir.exists()
+
+
 def test_the_doctor_reports_but_does_not_stop_an_orphaned_acp_agent(monkeypatch):
     record = {"harness": "sample", "pid": 42, "started": 10.0}
     seen = []

@@ -34,7 +34,8 @@ def test_requests_notifications_and_agent_requests_share_one_connection(agent):
     assert initialized["protocolVersion"] == 1
     assert initialized["agentInfo"]["name"] == "moxi-test-acp"
 
-    assert agent.call("test/request-client", {"value": 3}, timeout_s=2) == {}
+    assert agent.call("test/request-client", {"value": 3}, timeout_s=2) == {
+        "client_answer": {"method": "test/echo", "params": {"value": 3}}}
 
 
 def test_an_agent_error_is_typed(agent):
@@ -48,7 +49,8 @@ def test_a_prompt_may_stay_open_while_cancel_is_sent(agent):
     session = agent.call("session/new", {"cwd": "/work", "mcpServers": []}, timeout_s=2)
     prompt = agent.request("session/prompt", {
         "sessionId": session["sessionId"],
-        "prompt": [{"type": "text", "text": "hello"}],
+        "prompt": [{"type": "text", "text": "hold-me"}],
     })
+    assert not prompt.done()
     agent.notify("session/cancel", {"sessionId": session["sessionId"]})
-    assert prompt.result(timeout=2) == {"stopReason": "end_turn"}
+    assert prompt.result(timeout=2) == {"stopReason": "cancelled"}

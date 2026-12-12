@@ -17,7 +17,7 @@ from pathlib import Path
 
 from moxi_turns.endpoint import Endpoint, package_version
 from moxi_turns.harness import CommandRequest, Delivery, Harness, Live
-from moxi_turns.results import Agents, Passed, Ran, Refused, StopFacts
+from moxi_turns.results import Agent, Agents, Passed, Ran, Refused, StopFacts
 
 from .profiles import Profile, get
 from .wire import AcpError, Connection, ProtocolError
@@ -76,6 +76,11 @@ class AcpHost(Harness):
         self._first_prompt_context: str | None = None
         self._start_context: str | None = None
         self._closed = False
+        self._stop_held = False
+        self._replaying = False
+        self._seen_tool_calls: set[str] = set()
+        self._children: dict[str, Agent] = {}
+        self._sessions_resolved = profile.sessions
         self.can = frozenset({"agents", "deliver", "environ", "exit", "keep",
                               "only-if-idle", "stop-handler"})
 
@@ -140,13 +145,18 @@ class AcpHost(Harness):
             raise ProtocolError(f"expected {self.profile.server_name}, got "
                                 f"{self.agent_info.get('name') or 'an unnamed agent'}")
         self._write_agent_record()
+        self._resolve_sessions()
         start_context = self.endpoint.ready("startup" if self.resume is None else "resume",
                                             None, announce=False)
         self._start_context = start_context
-        response = self._open_session(start_context, resume=self.resume is not None)
-        session_id = response.get("sessionId") if isinstance(response, dict) else None
-        if not isinstance(session_id, str) or not session_id:
-            raise ProtocolError("the session response has no sessionId")
+        if self.resume is not None:
+            self._open_session(start_context, resume=True)
+            session_id = self.resume
+        else:
+            response = self._open_session(start_context, resume=False)
+            session_id = response.get("sessionId") if isinstance(response, dict) else None
+            if not isinstance(session_id, str) or not session_id:
+                raise ProtocolError("the session response has no sessionId")
         self.session_id = session_id
         self.endpoint.identify(session_id, ready="startup" if self.resume is None else "resume")
         self._set_capabilities()
@@ -164,34 +174,78 @@ class AcpHost(Harness):
             "clientInfo": {"name": "moxi", "title": "Moxi", "version": package_version()},
         }
 
+    def _resolve_sessions(self) -> None:
+        caps = self.agent_capabilities
+        session_caps = caps.get("sessionCapabilities") \
+            if isinstance(caps.get("sessionCapabilities"), dict) else {}
+        declared = self.profile.sessions
+
+        def pick(*, value: bool | None, offered: bool) -> bool:
+            return offered if value is None else value
+
+        self._sessions_resolved = type(declared)(
+            resume=pick(value=declared.resume, offered="resume" in session_caps
+                        or bool(caps.get("resumeSession"))),
+            load=pick(value=declared.load, offered=bool(caps.get("loadSession"))),
+            close=pick(value=declared.close, offered="close" in session_caps),
+            clear=declared.clear,
+        )
+
+    @property
+    def _sessions(self):
+        return self._sessions_resolved
+
+    def _system_prompt_allowed(self) -> bool:
+        session_caps = self.agent_capabilities.get("sessionCapabilities")
+        if not isinstance(session_caps, dict):
+            return False
+        return session_caps.get("systemPrompt") is not None
+
     def _open_session(self, start_context: str | None, *, resume: bool) -> dict:
         params: dict[str, object] = {"cwd": self.cwd, "mcpServers": []}
-        if start_context and self.profile.start_context == "session":
-            params["systemPrompt"] = {"content": start_context, "mode": "append"}
-        elif start_context and self.profile.start_context == "first-prompt":
-            self._first_prompt_context = start_context
-        if self.instructions and self.profile.instructions == "session":
-            existing = params.get("systemPrompt")
-            content = self.instructions
-            if isinstance(existing, dict) and existing.get("content"):
-                content = f"{existing['content']}\n\n{content}"
-            params["systemPrompt"] = {"content": content, "mode": "append"}
+        if resume:
+            held = []
+            if start_context and self.profile.start_context == "session":
+                held.append(start_context)
+            if self.instructions and self.profile.instructions == "session":
+                held.append(self.instructions)
+            if held:
+                self._first_prompt_context = "\n\n".join(held)
+        if not resume:
+            pieces = []
+            if start_context and self.profile.start_context == "session":
+                pieces.append(start_context)
+            elif start_context and self.profile.start_context == "first-prompt":
+                self._first_prompt_context = start_context
+            if self.instructions and self.profile.instructions == "session":
+                pieces.append(self.instructions)
+            elif self.instructions and self.profile.instructions == "first-prompt":
+                self._first_prompt_context = "\n\n".join(
+                    p for p in (self._first_prompt_context, self.instructions) if p)
+            if pieces and self._system_prompt_allowed():
+                params["systemPrompt"] = {"content": "\n\n".join(pieces), "mode": "append"}
+            elif pieces and self.profile.start_context == "session":
+                self._first_prompt_context = "\n\n".join(
+                    p for p in (self._first_prompt_context, *pieces) if p)
         meta = dict(self.profile.session_meta(self.launch))
         if meta:
             params["_meta"] = meta
         if resume:
             assert self.resume is not None
             params["sessionId"] = self.resume
-            method = "session/resume" if self.profile.sessions.resume else "session/load"
-            if method.endswith("load") and not self.profile.sessions.load:
+            method = "session/resume" if self._sessions.resume else "session/load"
+            if method.endswith("load") and not self._sessions.load:
                 raise ValueError(f"{self.profile.title} does not offer session resume or load")
-        else:
-            method = "session/new"
-        return self._call(method, params)
+            self._replaying = True
+            try:
+                return self._call(method, params)
+            finally:
+                self._replaying = False
+        return self._call("session/new", params)
 
     def _set_capabilities(self) -> None:
         offered = set(self.can)
-        if self.profile.sessions.clear:
+        if self._sessions.clear:
             offered.add("clear")
         self.can = frozenset(offered)
 
@@ -212,7 +266,9 @@ class AcpHost(Harness):
         return Live.of(self.agents())
 
     def agents(self) -> Agents:
-        return Agents((), complete=True, at=time.time())
+        with self._lock:
+            entries = tuple(self._children.values())
+        return Agents(entries, complete=True, at=time.time())
 
     def submit(self, delivery: Delivery) -> None:
         reason = self.endpoint.entering(delivery.id)
@@ -228,6 +284,7 @@ class AcpHost(Harness):
                                            delivery_id=delivery.id)
             self._turn_id = turn_id
             self._turn_self_started = False
+            self._stop_held = False
             self._answer = []
             self.endpoint.turn_started(turn_id, delivery.id)
             self._send_prompt(delivery.text, context)
@@ -253,9 +310,14 @@ class AcpHost(Harness):
         stop_reason = response.get("stopReason") if isinstance(response, dict) else None
         outcome = OUTCOMES.get(stop_reason, "error")
         if outcome == "answer":
-            facts = StopFacts(turn_id=self._turn_id, session_id=self.session_id)
+            with self._lock:
+                held = self._stop_held
+            facts = StopFacts(turn_id=self._turn_id, session_id=self.session_id,
+                              stop_hook_active=held)
             reason = self.endpoint.on_stop(facts)
             if reason:
+                with self._lock:
+                    self._stop_held = True
                 self.endpoint.prompt(reason, "stop", opens=False)
                 self._send_prompt(reason, None)
                 return
@@ -270,6 +332,7 @@ class AcpHost(Harness):
             answer = "".join(self._answer) or None
             self._pending = None
             self._turn_id = None
+            self._stop_held = False
             self._last_closed_at = time.monotonic()
         self.endpoint.turn_ended(turn_id, outcome, answer=answer, error=error,
                                  stop_reason=stop_reason)
@@ -309,7 +372,7 @@ class AcpHost(Harness):
             return
         if request.name == "clear":
             try:
-                if self.profile.sessions.close:
+                if self._sessions.close:
                     self._call("session/close", {"sessionId": self.session_id})
                 response = self._open_session(self._start_context, resume=False)
                 session_id = response.get("sessionId")
@@ -321,7 +384,7 @@ class AcpHost(Harness):
             except Exception as exc:  # noqa: BLE001 -- a command failure is its result
                 self.endpoint.command_settled(request.id, Refused(str(exc)))
         elif request.name == "exit":
-            if self.profile.sessions.close:
+            if self._sessions.close:
                 with contextlib.suppress(Exception):
                     self._call("session/close", {"sessionId": self.session_id})
             self.endpoint.command_settled(request.id, Passed())
@@ -334,7 +397,7 @@ class AcpHost(Harness):
             if self._closed:
                 return
             self._closed = True
-        if self.profile.sessions.close and self.session_id and self._conn and not self._conn.closed:
+        if self._sessions.close and self.session_id and self._conn and not self._conn.closed:
             with contextlib.suppress(Exception):
                 self._call("session/close", {"sessionId": self.session_id}, timeout_s=2)
         if self._conn is not None:
@@ -353,12 +416,42 @@ class AcpHost(Harness):
             raise AcpError(-32601, f"method not found: {method}")
         update = params.get("update")
         if isinstance(update, dict):
-            self._update(update)
+            self._update(update, session_id=params.get("sessionId"))
         return {}
 
-    def _update(self, update: dict) -> None:
+    def _register_child(self, child_id: str, update: dict) -> None:
+        status = update.get("status") or update.get("state")
+        final = status in ("done", "completed", "failed", "stopped", "cancelled")
+        state = {"completed": "done", "cancelled": "stopped"}.get(status, status) \
+            if isinstance(status, str) else "running"
+        if state not in ("pending", "running", "waiting", "idle", "done", "failed", "stopped"):
+            state = "running"
+        title = update.get("title") or update.get("description")
+        self._children[child_id] = Agent(
+            child_id, "subagent", state, final=final,
+            description=title if isinstance(title, str) else None)
+
+    def _update(self, update: dict, *, session_id: object = None) -> None:
         kind = update.get("sessionUpdate")
         with self._lock:
+            if self._replaying:
+                return
+            if kind == "subagent_update":
+                child = update.get("sessionId") or update.get("subagentId") \
+                    or update.get("id") or session_id
+                if isinstance(child, str) and child and child != self.session_id:
+                    self._register_child(child, update)
+                return
+            if isinstance(session_id, str) and self.session_id is not None \
+                    and session_id != self.session_id:
+                self._register_child(session_id, update)
+                return
+            if kind == "tool_call":
+                call_id = update.get("toolCallId") or update.get("id")
+                if isinstance(call_id, str) and call_id:
+                    if call_id in self._seen_tool_calls:
+                        return
+                    self._seen_tool_calls.add(call_id)
             open_turn = self._turn_id is not None
             since = None if self._last_closed_at is None \
                 else (time.monotonic() - self._last_closed_at) * 1000
@@ -371,7 +464,7 @@ class AcpHost(Harness):
                     self.endpoint.turn_started(turn_id)
                 else:
                     self.late_pieces += 1
-            if kind == "agent_message_chunk":
+            if kind == "agent_message_chunk" and (open_turn or self._turn_id is not None):
                 content = update.get("content")
                 text = content.get("text") if isinstance(content, dict) else None
                 if isinstance(text, str):
@@ -440,7 +533,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--resume")
     parser.add_argument("--instructions-file")
     args = parser.parse_args(argv)
-    instructions = Path(args.instructions_file).read_text() if args.instructions_file else None
+    instructions = Path(args.instructions_file).read_text(encoding="utf-8") \
+        if args.instructions_file else None
     life = _Life()
     life.install()
     if moxi_proc.lifeline_kind() is not None:

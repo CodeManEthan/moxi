@@ -270,6 +270,36 @@ def test_each_adapter_offers_its_column_of_the_capability_table():
         assert set(adapter.can) == offered, adapter.__name__
 
 
+#: Each capability's ACP columns, in document order: ACP Claude, ACP Codex,
+#: ACP OpenCode, Copilot, Muse, Antigravity and Grok. `profile` is the document's word.
+ACP_CAPABILITIES = {
+    "deliver": ("yes",) * 7,
+    "only-if-idle": ("yes",) * 7,
+    "steer": ("yes", "yes", "no", "no", "no", "yes", "yes"),
+    "stop-handler": ("yes",) * 7,
+    "clear": ("yes",) * 7,
+    "exit": ("yes",) * 7,
+    "compact": ("profile",) * 7,
+    "agents": ("yes",) * 7,
+    "shells": ("no",) * 7,
+    "stop-shells": ("profile",) * 7,
+    "guards": ("profile",) * 7,
+    "after-tool": ("profile",) * 7,
+    "usage": ("profile",) * 7,
+    "mcp-token": ("no",) * 7,
+    "environ": ("yes",) * 7,
+    "fork": ("no",) * 7,
+    "keep": ("yes",) * 7,
+    "stale-agents": ("no",) * 7,
+    "interactions": ("no",) * 7,
+    "chat": ("no",) * 7,
+    "options": ("no",) * 7,
+    "cancel": ("no",) * 7,
+    "turn-end": ("no",) * 7,
+    "interaction-guards": ("no",) * 7,
+}
+
+
 def test_the_table_and_the_document_agree():
     values = {row[0].strip("`"): _fields(row[1]) for row in _doc_table("kind", "fields")}
     assert values == {kind: set(fields) for kind, fields in VALUES.items()}
@@ -279,11 +309,13 @@ def test_the_table_and_the_document_agree():
     errors = {int(code): name.strip("`") for row in _doc_table("code", "name", "when")
               for code, name in [row[:2]]}
     assert errors == ERRORS
-    caps = {row[0].strip("`"): tuple(cell == "yes" for cell in row[1:4])
-            for row in _doc_table("capability", "Claude Code", "Codex", "OpenCode",
-                                  "ACP Claude", "ACP Codex", "ACP OpenCode", "Copilot",
-                                  "Muse", "Antigravity", "Grok", "what it offers")}
+    rows = _doc_table("capability", "Claude Code", "Codex", "OpenCode",
+                      "ACP Claude", "ACP Codex", "ACP OpenCode", "Copilot",
+                      "Muse", "Antigravity", "Grok", "what it offers")
+    caps = {row[0].strip("`"): tuple(cell == "yes" for cell in row[1:4]) for row in rows}
     assert caps == CAPABILITIES
+    acp_caps = {row[0].strip("`"): tuple(row[4:11]) for row in rows}
+    assert acp_caps == ACP_CAPABILITIES
     methods = [row[0].strip("`") for row in _doc_table("method", "params", "result")]
     assert methods == list(METHODS)
     headings = [line for line in DOC.splitlines() if line.startswith("### ")]

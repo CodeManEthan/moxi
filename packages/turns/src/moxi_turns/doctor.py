@@ -469,8 +469,9 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
             yield moxi_doctor.Row(MODULE, f"ACP {name}", "off",
                                   f"{asked} was not found; {protocol_text}")
             continue
+        version_cmd = (command, *profile.version_cmd[1:]) if profile.version_cmd else argv
         try:
-            done = proc.run(profile.version_cmd, timeout_s=ACP_VERSION_WAIT_S,
+            done = proc.run(version_cmd, timeout_s=ACP_VERSION_WAIT_S,
                             env=os.environ)
             output = _process_text(done.stdout) or _process_text(done.stderr)
         except Exception as exc:  # noqa: BLE001 -- a doctor reports a bounded probe
