@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import random
@@ -406,8 +407,19 @@ def test_one_pass_keeps_the_first_push_error_time(monkeypatch):
     monkeypatch.setattr(watch, "_dirty_notes", lambda path: ["notes/a.md"])
     monkeypatch.setattr(watch, "_repo_api", lambda: repo_api)
     monkeypatch.setattr(watch, "_unpushed", lambda *args: 0)
+    ticks = iter(datetime.datetime(2026, 1, 1, 0, minute, tzinfo=datetime.UTC)
+                 for minute in range(60))
+
+    class Clock(datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return next(ticks)
+
+    monkeypatch.setattr(watch, "datetime",
+                        types.SimpleNamespace(datetime=Clock, UTC=datetime.UTC))
     first = watch.one_pass()["clones"]["api"]["push_error_since"]
     second = watch.one_pass()["clones"]["api"]["push_error_since"]
+    assert first.startswith("2026-01-01T00:")
     assert second == first
 
 
