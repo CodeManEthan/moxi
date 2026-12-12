@@ -1,0 +1,76 @@
+{
+ "tip": "8f0d88cc99332316cdc3f923c424ffadd36803ad",
+ "base": "6037bb3f23392422e990b8b54465b049419904c2",
+ "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 6037bb3f23392422e990b8b54465b049419904c2",
+ "exit": 1,
+ "packages": {
+  "repo": "failed",
+  "notes": "passed"
+ },
+ "failed_ids": [],
+ "flaky": [],
+ "environment_failures": [
+  {
+   "id": "packages/repo/tests/test_browser_acts.py::test_a_piece_added_from_the_page_is_in_the_repos_git_config[12-hour]",
+   "kind": "old-git",
+   "why": "repo in fallback mode (git 2.43) writes no config hook entries, so the confirm lacks 'the hook entries for before a commit'; git 2.43.0 is older than 2.54",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_acts.py::test_a_piece_added_from_the_page_is_in_the_repos_git_config[24-hour]",
+   "kind": "old-git",
+   "why": "repo in fallback mode (git 2.43) writes no config hook entries, so the confirm lacks 'the hook entries for before a commit'; git 2.43.0 is older than 2.54",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_acts.py::test_refresh_puts_back_an_entry_taken_out_by_hand[12-hour]",
+   "kind": "old-git",
+   "why": "no hook.* config entry exists to unset (git config --unset-all exit 5) because repo fell back to hooks-folder scripts; git 2.43.0 is older than 2.54",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_acts.py::test_refresh_puts_back_an_entry_taken_out_by_hand[24-hour]",
+   "kind": "old-git",
+   "why": "no hook.* config entry exists to unset (git config --unset-all exit 5) because repo fell back to hooks-folder scripts; git 2.43.0 is older than 2.54",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_questions.py::test_an_opened_repo_says_what_runs_in_its_commits_and_pushes[12-hour]",
+   "kind": "old-git",
+   "why": "page shows '2.43.0 \u00b7 hooks run from scripts in its hooks folder' instead of config hooks; git 2.43.0 is older than 2.54",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_questions.py::test_an_opened_repo_says_what_runs_in_its_commits_and_pushes[24-hour]",
+   "kind": "old-git",
+   "why": "page shows '2.43.0 \u00b7 hooks run from scripts in its hooks folder' instead of config hooks; git 2.43.0 is older than 2.54",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_questions.py::test_each_repo_says_which_git_runs_its_pieces_and_how[12-hour]",
+   "kind": "old-git",
+   "why": "expects '... hooks run from the repo's own git config', page shows the hooks-folder fallback; git 2.43.0 is older than 2.54",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_questions.py::test_each_repo_says_which_git_runs_its_pieces_and_how[24-hour]",
+   "kind": "old-git",
+   "why": "expects '... hooks run from the repo's own git config', page shows the hooks-folder fallback; git 2.43.0 is older than 2.54",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_questions.py::test_a_repo_says_what_else_runs_on_its_commits[12-hour]",
+   "kind": "old-git",
+   "why": "fallback mode moves the repo's own hook to .git/hooks/pre-commit.local; git 2.43.0 is older than 2.54",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_questions.py::test_a_repo_says_what_else_runs_on_its_commits[24-hour]",
+   "kind": "old-git",
+   "why": "fallback mode moves the repo's own hook to .git/hooks/pre-commit.local; git 2.43.0 is older than 2.54",
+   "rerun": "failed"
+  }
+ ],
+ "duration_s": 624,
+ "notes": "git 2.43.0 (git-core PPA blocked by proxy), so repo ran in fallback mode; all 10 failures are repo browser tests tied to it and failed again alone (rerun with MOXI_TEST_TIERS=all). Static steps all passed; repo 749 passed/27 skipped, notes 876 passed. Chromium: preinstalled 1243 symlinked as 1248; browser tests ran."
+}
