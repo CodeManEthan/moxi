@@ -1,6 +1,7 @@
 """The rows services lists, in their three forms, and the one identifier that names them.
 
-A row is a daemon or a timer. It comes in one of three forms:
+A row is a daemon, a timer, or triggered (a service another unit's run starts). It comes
+in one of three forms:
 
 - module: a daemon or timer an installed module declares (`DAEMONS`, `TIMERS` or its
   run-time declarations). The core's installer writes its unit; services never stores
@@ -38,8 +39,8 @@ from .errors import Refused, Usage
 MODULE = "services"
 #: The forms a stored row takes; module rows are never stored.
 FORMS = ("written", "adopted")
-#: What a row runs as.
-KINDS = ("daemon", "timer")
+#: What a row runs as. `triggered` is a service another unit's run starts.
+KINDS = ("daemon", "timer", "triggered")
 #: The systems a row may be added on, as `sys.platform` names them.
 PLATFORMS = ("linux", "darwin", "win32")
 #: The days a timer's `at` may be limited to.
@@ -118,19 +119,31 @@ def is_own_ref(ref: str) -> bool:
     return ref.startswith(_OWN_PREFIXES) or path.casefold().startswith(_OWN_SCHEDULER_DIR)
 
 
-def check_ref(ref: object, backend: str, *, is_timer: bool = False) -> str:
-    """The kind, `daemon` or `is_timer`, of a foreign unit `ref` an adopted row would name,
-    on the supervisor `backend` ("systemd", "launchd" or "schtasks").
+def check_ref(ref: object, backend: str, *, is_timer: bool = False,
+              triggered: bool = False) -> str:
+    """The kind of a foreign unit `ref` an adopted row would name, on the supervisor
+    `backend` ("systemd", "launchd" or "schtasks"): `daemon`, a timer (`is_timer`) or
+    `triggered`.
 
     A systemd unit takes its kind from its suffix, `.service` or `.timer`; `is_timer`
     (the `--timer` flag) must agree with it. On launchd and Task Scheduler a label or a
-    task is a daemon unless `is_timer` says it is a timer. A ref in moxi's own namespace is
-    refused (exit 3): those units are the core's, marked or not."""
+    task is a daemon unless `is_timer` says it is a timer. `triggered` is a systemd
+    `.service` another unit's run starts, and is refused everywhere else. A ref in moxi's
+    own namespace is refused (exit 3): those units are the core's, marked or not."""
     if not isinstance(ref, str) or not ref.strip() or ref != ref.strip() or "\n" in ref:
         raise Usage(f"{ref!r} is not a unit name", None)
     if is_own_ref(ref):
         raise Refused(f"{ref} is in moxi's own unit namespace; adopt only a unit moxi did "
                       "not write", "a module's own units are listed as its rows already")
+    if triggered and is_timer:
+        raise Usage("--triggered takes no --timer", None)
+    if triggered:
+        if backend != "systemd":
+            raise Refused("only systemd starts a unit when another unit's run ends", None)
+        if not ref.endswith(".service"):
+            raise Refused(f"{ref} is not a .service; --triggered adopts a service another "
+                          "unit starts", None)
+        return "triggered"
     if backend == "systemd":
         if ref.endswith(".service"):
             kind = "daemon"
@@ -145,6 +158,12 @@ def check_ref(ref: object, backend: str, *, is_timer: bool = False) -> str:
     if backend in ("launchd", "schtasks"):
         return "timer" if is_timer else "daemon"
     raise Refused(f"no supervisor here ({backend!r}) to adopt {ref} from", None)
+
+
+def unit_kind(kind: str) -> str:
+    """The kind the core's supervisor reads a row's unit as. A triggered row's unit is a
+    service, and the core reads a service as a daemon."""
+    return "daemon" if kind == "triggered" else kind
 
 
 # --- a user row's fields ----------------------------------------------------------------
@@ -235,7 +254,8 @@ def check_fields(fields: Mapping[str, object]) -> None:
     A written row has `argv`, a non-empty list whose first item is an absolute path, an
     optional absolute `cwd`, and for a timer its schedule. An adopted row has `unit`, no
     `argv` or `cwd`, and for a timer optionally the schedule its unit runs on. A daemon
-    has no schedule. Either may have `health`, a non-empty list, `project`, `doc` (one
+    has no schedule. A triggered row is adopted and has no schedule: it runs when another
+    unit's run ends. Either may have `health`, a non-empty list, `project`, `doc` (one
     line) and `launches_session`; `platform` is one of `PLATFORMS`."""
     get = fields.get
     check_name(get("name"))
@@ -243,7 +263,7 @@ def check_fields(fields: Mapping[str, object]) -> None:
     if form not in FORMS:
         raise Usage(f"form {form!r}: a stored row is written or adopted", None)
     if kind not in KINDS:
-        raise Usage(f"kind {kind!r}: a row is a daemon or a timer", None)
+        raise Usage(f"kind {kind!r}: a row is a daemon, a timer or triggered", None)
     schedule = {k: get(k) for k in ("every", "at", "days")}
     if form == "written":
         argv = get("argv")
@@ -255,6 +275,8 @@ def check_fields(fields: Mapping[str, object]) -> None:
             raise Usage(f"cwd {cwd!r}: a working directory is an absolute path", None)
         if get("unit") is not None:
             raise Usage("a written row names no unit; --unit adopts one", None)
+        if kind == "triggered":
+            raise Usage("a triggered row adopts a unit; give --unit REF.service", None)
         if kind == "timer":
             check_schedule(**schedule)
         elif any(v is not None for v in schedule.values()):
@@ -266,7 +288,10 @@ def check_fields(fields: Mapping[str, object]) -> None:
         for key in ("argv", "cwd"):
             if get(key) is not None:
                 raise Usage(f"an adopted row has no {key}: the unit keeps its own", None)
-        if kind == "timer" and any(v is not None for v in schedule.values()):
+        if kind == "triggered":
+            if any(v is not None for v in schedule.values()):
+                raise Usage("--triggered takes no schedule", None)
+        elif kind == "timer" and any(v is not None for v in schedule.values()):
             check_schedule(**schedule)
         elif kind == "daemon" and any(v is not None for v in schedule.values()):
             # On systemd the kind comes from the unit's suffix, so --timer can't make a
@@ -462,5 +487,6 @@ def module_rows(modules: Iterable[str] | None = None
 __all__ = [
     "MODULE", "FORMS", "KINDS", "PLATFORMS", "DAYS", "COLUMNS", "UserRow", "ModuleRow",
     "is_name", "check_name", "row_id", "parse_id", "is_user", "own_units", "is_own_ref",
-    "check_ref", "check_schedule", "schedule_at", "schedule_text", "check_fields",
+    "check_ref", "unit_kind", "check_schedule", "schedule_at", "schedule_text",
+    "check_fields",
     "from_sql", "module_rows"]

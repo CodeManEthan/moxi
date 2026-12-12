@@ -39,6 +39,9 @@
 //   append   {op, delivery, text}             a steer: $.session.append, a user row
 //   live     {op, ask}                        the live facts: answered on POST /live
 //   agents   {op, ask}                        $.agent.list(): answered on POST /agents
+//   recent   {op, ask, count}                 last turns: answered on POST /recent
+//   reply    {op, ask}                        current turn's visible assistant text:
+//                                             answered on POST /reply
 //   command  {op, request, name: clear|exit|compact, stop_shells}
 //            $.command.run, which the gate re-checks; with stop_shells, the shell stop
 //            (below) around it
@@ -53,7 +56,8 @@
 //            landed; `seq` counts from 1 per runner load, in the order sent. Kinds:
 //              session        {session_id, mod_version, transcript_path?}  first, once the
 //                             hello came; `transcript_path` from the session record (below)
-//              turn.start     {turn_id}
+//              turn.start     {turn_id, prompted}  prompted: the prompt the turn's list
+//                             took is one this runner's UserPromptSubmit asked about
 //              turn.complete  {turn_id, reason, is_aborted, answer}  answer: the turn's
 //                             final visible text
 //              submit.close   {delivery, end, reason}  the submit settled: end is resolve,
@@ -559,6 +563,8 @@ type Seen = {
   turnId: string | null
   /** Its `next(e)` has not settled. */
   inFlight: boolean
+  /** classic.UserPromptSubmit asked the endpoint's `prompt` for it. */
+  asked: boolean
 }
 type Win = {
   delivery: string
@@ -614,6 +620,8 @@ let ended = false
 let helloSeen: () => void = () => {}
 let helloP = new Promise<void>(resolve => { helloSeen = resolve })
 let turnOpen: string | null = null
+/** The opening prompt text of the current (or just-ended) main turn, for `replyFromMessages`. */
+let turnPromptText = ''
 /** The steers appended into the open main turn, in order, each until its turn.complete. */
 let steers: Steer[] = []
 /** The held steer whose pointing prompt the runner submitted last, with its note, until the
@@ -1058,6 +1066,63 @@ async function recentTurns($: Dollar, askId: unknown, count: number): Promise<vo
     log($, `the recent turns were not read: ${String(err)}`)
   }
   await ask($, '/recent', { ask: askId, turns }, REPORT_WAIT_MS)
+}
+
+/** Whether a user message carries a tool_result block: part of a running turn, never a
+ *  new turn's prompt, even when Claude Code attaches context text blocks beside it. */
+function isToolResultMessage(m: unknown): boolean {
+  const { role, content } = (m ?? {}) as { role?: unknown; content?: unknown }
+  if (role !== 'user' || !Array.isArray(content)) return false
+  return content.some(b => (b as { type?: unknown } | null)?.type === 'tool_result')
+}
+
+/** The main loop's visible assistant text in the current turn so far, from the messages
+ *  the next request is built from (`$.session.messages({as: 'api'})`). Non-empty
+ *  assistant messages after the turn's opening user prompt are joined with a blank line;
+ *  thinking and tool_use blocks are left out. Returns null when there is no visible text
+ *  yet. */
+export function replyFromMessages(messages: unknown, promptText?: string): string | null {
+  if (!Array.isArray(messages) || messages.length === 0) return null
+  let start = -1
+  if (typeof promptText === 'string' && promptText !== '') {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i]
+      if ((m as { role?: unknown } | null)?.role !== 'user' || isToolResultMessage(m)) continue
+      if (messageText(m).includes(promptText)) {
+        start = i
+        break
+      }
+    }
+  }
+  if (start < 0) {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i]
+      if ((m as { role?: unknown } | null)?.role !== 'user' || isToolResultMessage(m)) continue
+      if (messageText(m) !== '') {
+        start = i
+        break
+      }
+    }
+  }
+  if (start < 0) return null
+  const parts: string[] = []
+  for (let i = start + 1; i < messages.length; i += 1) {
+    const m = messages[i]
+    if ((m as { role?: unknown } | null)?.role !== 'assistant') continue
+    const text = messageText(m)
+    if (text !== '') parts.push(text)
+  }
+  return parts.length > 0 ? parts.join('\n\n') : null
+}
+
+async function replyText($: Dollar, askId: unknown): Promise<void> {
+  let text: string | null = null
+  try {
+    text = replyFromMessages(await $.session.messages({ as: 'api' }), turnPromptText)
+  } catch (err) {
+    log($, `the reply text was not read: ${String(err)}`)
+  }
+  await ask($, '/reply', { ask: askId, text }, REPORT_WAIT_MS)
 }
 
 async function agentList($: Dollar, askId: unknown): Promise<void> {
@@ -1643,6 +1708,8 @@ async function onLine($: Dollar, line: string): Promise<void> {
     void cancelFork($, held, m.agent_id as string)
   } else if (op === 'recent') {
     await recentTurns($, m.ask, num(m.count, 0))
+  } else if (op === 'reply') {
+    await replyText($, m.ask)
   } else if (op === 'command' && str(m.request) !== undefined && (m.name === 'clear' || m.name === 'exit' || m.name === 'compact')) {
     await command($, m.request as string, m.name, m.stop_shells === true && m.name !== 'exit')
   } else {
@@ -2492,13 +2559,18 @@ function forget(p: Seen): void {
  *  only one in flight; while one of the runner's own submits is in flight, a text match
  *  only. Null when none ties. */
 export function originOf(text: unknown): string | null {
-  const live = waiting.filter(p => p.inFlight)
-  const chosen = live.filter(p => p.text === text).at(-1) ?? (ownSubmits === 0 && live.length === 1 ? live[0] : undefined)
-  return chosen?.origin ?? null
+  return inFlightOf(text)?.origin ?? null
 }
 
-/** A main turn starts: its list is the one waiting prompt the runner can tie to it. */
-function openList(text: string): void {
+/** The prompt `originOf` names the origin of. */
+function inFlightOf(text: unknown): Seen | undefined {
+  const live = waiting.filter(p => p.inFlight)
+  return live.filter(p => p.text === text).at(-1) ?? (ownSubmits === 0 && live.length === 1 ? live[0] : undefined)
+}
+
+/** A main turn starts: its list is the one waiting prompt the runner can tie to it.
+ *  Returns whether that prompt is one the endpoint's `prompt` was asked for. */
+function openList(text: string): boolean {
   const same = waiting.filter(p => p.text === text)
   // Two with the same text: the one still in flight (the turn may be starting inside its
   // `next(e)`), then the latest.
@@ -2506,6 +2578,7 @@ function openList(text: string): void {
   if (chosen === undefined && ownSubmits === 0) chosen = waiting.filter(p => p.turnId === null).at(-1)
   turnPrompts = chosen === undefined ? [] : [chosen]
   waiting = []
+  return chosen?.asked === true
 }
 
 export const register: Register = on => {
@@ -2536,6 +2609,7 @@ export const register: Register = on => {
     const hook = watch()
     try {
       if (e.agent_id !== undefined) return behind(hook, performance.now(), await next(e))
+      turnPromptText = ''
       const facts = { source: e.source, session_id: e.session_id, transcript_path: e.transcript_path }
       if (headless === undefined) {
         // Read before the hold, never inside the step that ends it.
@@ -2560,7 +2634,9 @@ export const register: Register = on => {
       const w = win
       // turns' own entry hook: the bound is raised by this ask's bound while it runs.
       if (w !== null && turnOpen === null) arm($, w, IDLE_FAIL_MS + hello.promptWaitMs + MARGIN_MS)
-      const answer = await contextAsk($, { event: 'prompt', source: null, session_id: e.session_id, text: e.prompt ?? null, origin: originOf(e.prompt), opens: turnOpen === null }, hello.promptWaitMs + MARGIN_MS)
+      const seen = inFlightOf(e.prompt)
+      if (seen !== undefined) seen.asked = true
+      const answer = await contextAsk($, { event: 'prompt', source: null, session_id: e.session_id, text: e.prompt ?? null, origin: seen?.origin ?? null, opens: turnOpen === null }, hello.promptWaitMs + MARGIN_MS)
       if (w !== null && win === w && turnOpen === null) arm($, w, IDLE_FAIL_MS)
       return withContext(behind(hook, performance.now(), await next(e)), answer?.context)
     } finally {
@@ -2573,13 +2649,14 @@ export const register: Register = on => {
     try {
       // Only the main loop opens a turn: a subagent's or teammate's start (`agentId`)
       // leaves the open turn and its prompts as they are.
-      if (e.agentId === undefined) openList(e.text)
+      const prompted = e.agentId === undefined && openList(e.text)
       if (e.agentId !== undefined || ended) return behind(hook, performance.now(), await next(e))
       turnOpen = e.turnId
+      turnPromptText = typeof e.text === 'string' ? e.text : ''
       steers = []
       if (pointed !== null && pointed.turnId === null) pointed.turnId = e.turnId
       stopTimer(win)
-      await reportAndWait($, 'turn.start', { turn_id: e.turnId })
+      await reportAndWait($, 'turn.start', { turn_id: e.turnId, prompted })
       return behind(hook, performance.now(), await next(e))
     } finally {
       timeHook($, 'turn.start', hook)
@@ -2673,7 +2750,7 @@ export const register: Register = on => {
         return { drop: 'moxi-turns: a checked child fork notice' }
       }
       if (e.isMeta === true) return behind(hook, performance.now(), await next(e))
-      const p: Seen = { origin: typeof kind === 'string' ? kind : null, text: e.text, turnId: e.turnId ?? null, inFlight: true }
+      const p: Seen = { origin: typeof kind === 'string' ? kind : null, text: e.text, turnId: e.turnId ?? null, inFlight: true, asked: false }
       waiting.push(p)
       if (p.turnId !== null && p.turnId === turnOpen) turnPrompts.push(p)
       let entered = false
