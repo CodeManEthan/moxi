@@ -436,7 +436,7 @@ import type { MoxiTurnsSession } from '../types'
 
 type Dollar = EngineInterface
 
-const MOD_VERSION = '0.3.15'
+const MOD_VERSION = '0.3.16'
 const GATE = 'moxi-turns-gate'
 const MARGIN_MS = 1000
 const REPORT_WAIT_MS = 1000
@@ -2042,9 +2042,10 @@ export function coverAskDeny(e: Json, facts: LastTable): string | null {
   return facts.askStep ? NO_TABLE_ASK_DENY : null
 }
 
-/** Whether this session's launch stamped a tool list (`MOXI_TURNS_TOOLS`), read once at
- *  the first session.start; a blank value counts as unset. */
-let toolsStamped = false
+/** Whether this session's launch stamped the tool-list guard (`MOXI_TURNS_TOOLS` or
+ *  `MOXI_TURNS_REFUSE`), read once at the first session.start; blank values count as
+ *  unset. */
+let toolListGuardStamped = false
 /** Whether `MOXI_TURNS_TOOLS` is a valid tool list naming `command:moxi turns report`. */
 let reportCommandListed = false
 /** Whether this session's launch stamped a run limit (`MOXI_TURNS_RUN_LIMIT`), read once
@@ -2085,12 +2086,19 @@ export function isReportCommand(tool: unknown, input: Json): boolean {
   return typeof input.command === 'string' && REPORT_COMMAND_RE.test(input.command)
 }
 
-/** Read the tool-list stamp. A read that throws counts as unset and is logged: the
- *  endpoint's own reading of the stamp still names the stand-in. Never throws. */
+/** Read the tool-list guard's admit-list and parent-refusal stamps. A read that throws
+ *  counts both as unset and is logged: the endpoint's own reading still names the
+ *  stand-in. Never throws. */
 async function readToolsStamp($: Dollar): Promise<{ stamped: boolean; reportListed: boolean }> {
   try {
-    const raw = await $.env.get('MOXI_TURNS_TOOLS')
-    return { stamped: toolListStamped(raw), reportListed: toolsListReport(raw) }
+    const [tools, refusals] = await Promise.all([
+      $.env.get('MOXI_TURNS_TOOLS'),
+      $.env.get('MOXI_TURNS_REFUSE'),
+    ])
+    return {
+      stamped: toolListStamped(tools) || toolListStamped(refusals),
+      reportListed: toolsListReport(tools),
+    }
   } catch (err) {
     log($, `the tool-list stamp could not be read: ${String(err)}`)
     return { stamped: false, reportListed: false }
@@ -2161,7 +2169,7 @@ async function tellRunLimitRefused($: Dollar): Promise<void> {
  *  run-limit stand-in, then the pre-table rule while no table made from a config that
  *  reads is held, else the stand-ins the last line named. */
 function earlyDenyNow(tool: unknown, agentId: unknown, input: Json): string | null {
-  const listed = toolListDeny(toolsStamped, tableSeen, guards, toolListStandIn)
+  const listed = toolListDeny(toolListGuardStamped, tableSeen, guards, toolListStandIn)
   if (listed !== null) return listed
   const limited = runLimitDeny(runLimitStamped, tableSeen, guards, runLimitStandIn, tool, input, reportCommandListed)
   if (limited !== null) return limited
@@ -2509,7 +2517,7 @@ export const register: Register = on => {
       // Read once, beside the endpoint's spawn; a call before it ends counts as no record.
       const reading = first ? Promise.all([
         readLastTable($).then(t => { lastTable = t }),
-        readToolsStamp($).then(t => { toolsStamped = t.stamped; reportCommandListed = t.reportListed }),
+        readToolsStamp($).then(t => { toolListGuardStamped = t.stamped; reportCommandListed = t.reportListed }),
         readRunLimitStamp($).then(t => { runLimitStamped = t }),
       ]) : undefined
       // Spawned before `next`, so the endpoint's start overlaps the session's.
