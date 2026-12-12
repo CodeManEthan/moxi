@@ -60,7 +60,8 @@ def big_list(n=30):
     """A list result past 100 KB: `n` triggers, each with a 4 KB brief."""
     briefs = [f"{LINE}\n" + f"brief {i} " * 500 for i in range(n)]
     found = [trigger_of(i, briefs[i], ["https://github.com/acme/api",
-                                       "https://github.com/acme/loadout"])
+                                       "https://github.com/acme/loadout"],
+                        created_at=f"2026-12-08T22:{59 - i:02d}:00Z")
              for i in range(n)]
     return briefs, found, result({"data": found, "has_more": False})
 
@@ -119,10 +120,12 @@ def test_a_list_past_100_kb_is_written_whole_with_its_hashes_and_no_brief_text()
     written = lines()
     assert [line["kind"] for line in written] == ["trigger"] * 30 + ["list"]
     assert written[-1]["triggers"] == 30 and written[-1]["session"] == "sess-1"
+    assert written[-1]["fed"] is True
+    assert written[-1]["ids"] == [one["id"] for one in found]
     first = written[0]
     assert first == {
         "at": first["at"], "kind": "trigger", "session": "sess-1", "action": "list",
-        "id": "trig_0000", "name": "task 0", "created_at": "2026-12-08T20:00:00Z",
+        "id": "trig_0000", "name": "task 0", "created_at": "2026-12-08T22:59:00Z",
         "created_via": "api", "environment": "env_0123",
         "repos": ["acme/api", "acme/loadout"], "declared": [LINE],
         "brief_hash": triggers.brief_hash(briefs[0])}
@@ -150,19 +153,63 @@ def test_only_a_change_writes_a_trigger_line_and_every_list_writes_its_own():
     assert ledger.read().triggers["trig_0001"]["name"] == "renamed"
 
 
-def test_a_list_with_no_triggers_still_says_a_full_list_was_read():
+def test_a_list_with_no_triggers_still_says_the_whole_list_fed_the_ledger():
     ledger.record("list", result({"data": []}))
     [line] = lines()
     assert line["kind"] == "list" and line["triggers"] == 0
+    assert line["fed"] is True and line["ids"] == []
     assert ledger.read().last_list == line["at"]
 
 
-def test_a_list_with_more_pages_does_not_say_a_full_list_was_read():
+def test_a_first_list_page_does_not_feed_but_keeps_its_newest_first_ids():
     one = trigger_of(1, "Fix the bug.", ["https://github.com/acme/api"])
     ledger.record("list", result({"data": [one], "has_more": True}))
-    [line] = lines()
-    assert line["kind"] == "trigger" and line["id"] == "trig_0001"
+    trigger_line, list_line = lines()
+    assert trigger_line["kind"] == "trigger" and trigger_line["id"] == "trig_0001"
+    assert list_line["kind"] == "list" and list_line["fed"] is False
+    assert list_line["ids"] == ["trig_0001"]
+    found = ledger.read()
+    assert found.last_list is None and found.page_ids == frozenset({"trig_0001"})
+    assert found.not_fed_lists == (list_line["at"],)
+
+
+def test_a_newest_first_page_feeds_when_its_oldest_id_was_on_an_earlier_page():
+    first = [trigger_of(3, "c", [], created_at="2026-12-08T23:03:00Z"),
+             trigger_of(2, "b", [], created_at="2026-12-08T23:02:00Z")]
+    second = [trigger_of(4, "d", [], created_at="2026-12-08T23:04:00Z"), first[0]]
+    ledger.record("list", result({"data": first, "has_more": True}))
+    ledger.record("list", result({"data": second, "has_more": True}))
+    list_lines = [line for line in lines() if line["kind"] == "list"]
+    assert [(line["fed"], line["ids"]) for line in list_lines] == [
+        (False, ["trig_0003", "trig_0002"]),
+        (True, ["trig_0004", "trig_0003"]),
+    ]
+    found = ledger.read()
+    assert found.last_list == list_lines[1]["at"]
+    assert found.not_fed_lists == (list_lines[0]["at"],)
+
+
+def test_a_trigger_known_only_from_get_does_not_make_a_list_page_feed():
+    old = trigger_of(1, "a", [], created_at="2026-12-08T23:01:00Z")
+    new = trigger_of(2, "b", [], created_at="2026-12-08T23:02:00Z")
+    ledger.record("get", result(old))
+    ledger.record("list", result({"data": [new, old], "has_more": True}))
+    list_line = lines()[-1]
+    assert list_line["kind"] == "list" and list_line["fed"] is False
+    assert list_line["ids"] == ["trig_0002", "trig_0001"]
     assert ledger.read().last_list is None
+
+
+@pytest.mark.parametrize("page", [
+    [trigger_of(1, "a", [], created_at="2026-12-08T23:01:00Z"),
+     trigger_of(2, "b", [], created_at="2026-12-08T23:02:00Z")],
+    [trigger_of(1, "a", [], created_at=None)],
+])
+def test_a_page_not_proven_newest_first_keeps_no_ids_and_does_not_feed(page):
+    ledger.record("list", result({"data": page, "has_more": True}))
+    list_line = lines()[-1]
+    assert list_line["kind"] == "list" and list_line["fed"] is False
+    assert list_line["ids"] == [] and ledger.read().page_ids == frozenset()
 
 
 # -- create, get and update ------------------------------------------------------------

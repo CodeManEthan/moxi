@@ -31,9 +31,10 @@ with the result's code.
 
 `triggers check` joins the trigger ledger with the gate's admissions and prints each line
 it hasn't shown before, telling each through comms where it can
-(`moxi_cloud.trigger_check`); `--all` prints every line again. It exits 0; 1 when
-cloud's settings don't read; and 75, try again later, while another check holds the
-lock.
+(`moxi_cloud.trigger_check`). Its not-fed lines name each list page that did not feed the
+ledger and when no page fed it within `triggers_check.fresh_s`; `--all` prints every line
+again. It exits 0; 1 when cloud's settings don't read; and 75, try again later, while
+another check holds the lock.
 """
 
 from __future__ import annotations
@@ -243,9 +244,13 @@ def main(argv: Sequence[str] | None = None, *, prog: str = PROG) -> int:
                     "hash and show each line not shown before: a build no admission "
                     "covers, a trigger that says it is not a build, each admitted build "
                     "(to its round's lead), the refusals per session since the last "
-                    "check, and a ledger no full RemoteTrigger list has fed. With comms "
-                    "each goes through comms' teller to triggers_check.tell; without it, "
-                    "or with no one to tell, it is printed only.")
+                    "check, each RemoteTrigger list page that did not feed the ledger, "
+                    "and when no page fed it within triggers_check.fresh_s. List returns "
+                    "only the newest page; a page feeds the ledger when its oldest "
+                    "trigger was on an earlier newest-first page, or when it is the "
+                    "whole list. With comms each line goes through comms' teller to "
+                    "triggers_check.tell; without it, or with no one to tell, it is "
+                    "printed only.")
     p.add_argument("--all", action="store_true",
                    help="print every line again, shown before or not")
     p.set_defaults(run=_triggers)

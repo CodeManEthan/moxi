@@ -32,7 +32,8 @@
 - trigger ledger: `off`, needing turns, without turns; `warn` when cloud's after-tool row
   is not registered with turns (no `moxi.turns.listeners` entry named cloud), or its
   newest ledger line is unread; otherwise `ok`, with how many triggers the
-  ledger holds and when a full list last fed it.
+  ledger holds and when a list page last fed it. While none has, it names the one-page
+  limit.
 - trigger ledger drops: `warn` when the ledger holds a line for a `RemoteTrigger` result
   turns dropped for passing the 4 MiB a message carries, with how many and the last one's
   time; otherwise `ok`.
@@ -355,8 +356,10 @@ def trigger_ledger_row() -> Row:
                    "moxi install cloud, to install it again")
     found = ledger.read()
     held = len(found.triggers)
-    fed = (f"a full RemoteTrigger list last fed it {times.near(found.last_list)}"
-           if found.last_list else "no full RemoteTrigger list has fed it yet")
+    fed = (f"a RemoteTrigger list page last fed it {times.near(found.last_list)}"
+           if found.last_list else "no RemoteTrigger list page has fed it yet: list "
+           "returns only the newest page, and a page feeds the ledger only when its "
+           "oldest trigger was on an earlier newest-first page, or it is the whole list")
     if found.latest_unread is not None:
         return Row(MODULE, name, "warn", "the trigger ledger's newest RemoteTrigger line "
                    f"is unread: {found.latest_unread}; the ledger holds {held} "
@@ -384,7 +387,7 @@ def trigger_drops_row() -> Row:
     last = times.near(found.last_dropped) if found.last_dropped else "at an unknown time"
     return Row(MODULE, name, "warn", f"{results} passed the 4 MiB turns carries in a "
                f"message and reached the ledger without their triggers, the last {last}",
-               "remove the triggers you no longer need, so a full list fits in 4 MiB")
+               "remove the triggers you no longer need, so a list page fits in 4 MiB")
 
 
 def rows() -> list[Row]:
