@@ -780,25 +780,65 @@ core's task call, at normal priority, firing at 08:00, 09:00, 10:00 and 11:00 lo
 and stopped after 40 minutes; it runs `pythonw.exe -I <run dir>/tick.py`, so no window
 opens, and the tick's lines go to `<run dir>/tick.log`. The task fires only while the
 account is signed in; `schedule` says so when automatic sign-in is not set for it. With
-`--stamp` the stamp is written at each tick only. On Windows the tick holds the run lock
+`--stamp` the stamp is written at each tick only. The task is registered disabled unless
+its row (below) reads on. On Windows the tick holds the run lock
 for the whole tick and the run proves it with a token, since a Windows byte-range lock
 belongs to the process that took it. When the interpreter the task names is gone, the
 tick never runs: read the task's last result with `schtasks /query /tn <task> /v /fo
 list`, then run `schedule` again. A one-tick test is `schtasks /run /tn <task>`, then the
 tick's lines in `tick.log`.
 
-It writes `moxi-dev-timed.timer`, which fires at 08:00, 09:00, 10:00 and 11:00 local time
-and never runs a missed tick later, and `moxi-dev-timed.service`, which runs one tick (at
-most 40 minutes; exit 3 counts as success) under the uv-managed Python 3.12 it found. When
-a uv upgrade has removed that interpreter, the service prints `moxi-dev timed tick:
-<machine>: interpreter missing: <python> (Python <version>); run schedule again` and exits
-2. With `--stamp` it also writes `moxi-dev-timed-stamp.path` and its service, which write
-the stamp (below) each time main moves.
+It writes `moxidev-timed.timer`, which fires at 08:00, 09:00, 10:00 and 11:00 local time
+and never runs a missed tick later, and `moxidev-timed.service`, which runs one tick (at
+most 40 minutes) under the uv-managed Python 3.12 it found. When a uv upgrade has removed
+that interpreter, the service prints `moxi-dev timed tick: <machine>: interpreter missing:
+<python> (Python <version>); run schedule again` and exits 2. With `--stamp` it also
+writes `moxidev-timed-stamp.timer`, every 5 minutes, and its service, which write the
+stamp (below) when main has moved. Each unit starts with the mark `# moxi-dev timed: <run
+dir>`. No name is in Moxi's own unit namespace (`moxi-*`), so `moxi services` can adopt
+them.
 
-Before the timer starts, `schedule` checks, in order, and exits 2 with no unit left when a
-check fails: each `--take NAME` is a machine of the machines record (below); the source is a uv workspace root and its clone's top level; uv, Python 3.12
-and, on a clone, git resolve to absolute paths; with `--stamp`, main's reflog exists, and
-each `--take` folder exists; linger is on, or it says the timer fires only while you are
+The switch. Every service on a machine is a row of the `moxi services` registry, and the
+timed run is two: `moxidev-timed`, and with `--stamp` `moxidev-timed-stamp` (on Windows
+`moxidev-timed` alone, the task). `schedule` never arms, enables or starts a timer and
+never turns a row on, so the run and its stamp are off until you turn them on:
+
+- Before it writes anything, it reads each row with `moxi services show <row> --json`,
+  `moxi` found on the PATH it was given. A row whose unit is another exits 2 with nothing
+  written.
+- On Linux, after the units are written and the user manager reloaded, each missing row
+  is added, off: `moxi services add moxidev-timed --unit moxidev-timed.timer --timer
+  --disable --at 08:00,09:00,10:00,11:00`, and `moxi services add moxidev-timed-stamp
+  --unit moxidev-timed-stamp.timer --timer --disable --every 5m`. services wraps the
+  timer: its runs pass only while the row reads on, and each run's exit is recorded,
+  so a failed tick reaches services' alerts. A row that exists, on or off, is left as it
+  is, and a timer already armed stays armed.
+- On Windows the task is registered enabled only when its row reads on; with no row it
+  is registered disabled and then added (`moxi services add moxidev-timed --unit <task>
+  --timer --disable --at 08:00,09:00,10:00,11:00`).
+- An add that fails prints its output and the lines to run again, and exits 2, with the
+  units written and off.
+- Turn the run on with `moxi services enable moxidev-timed` (and `moxi services enable
+  moxidev-timed-stamp`), at the keyboard: services refuses it inside an agent's session.
+- With no registry here (no `moxi` on PATH, or services not installed), the units are
+  written and left unarmed, and the task registered disabled. `schedule` prints the add
+  lines to run once services is there and the line that turns the run on by hand:
+  `systemctl --user enable --now moxidev-timed.timer` (with the stamp timer), or
+  `schtasks /change /tn <task> /enable`.
+
+The old names. An earlier `schedule` wrote `moxi-dev-timed.timer`, `moxi-dev-timed.service`,
+`moxi-dev-timed-stamp.path` and `moxi-dev-timed-stamp.service`. Once the new units and
+rows are in place, `schedule` stops and disables the old timer and path unit and deletes
+the old files that carry a moxi-dev mark, whichever source's run directory it names
+(saying so when it is another's); a file of an old name with no moxi-dev mark is not
+moxi-dev's and stays. A `schedule` that stops at or before its adds leaves the old units
+as they were. The Windows task keeps its name.
+
+Before the units are written, `schedule` checks, in order, and exits 2 with no unit left
+when a check fails: each `--take NAME` is a machine of the machines record (below); the
+source is a uv workspace root and its clone's top level; uv, Python 3.12 and, on a clone,
+git resolve to absolute paths; with `--stamp`, the source is a clone, and each `--take`
+folder exists; each row reads as above; linger is on, or it says the timer fires only while you are
 logged in (`loginctl enable-linger` keeps it firing) and goes on; the run tree can be made
 and `uv sync --locked --python <python>` in it succeeds, `<python>` being the Python 3.12
 it found, so the run tree's `.venv` is never on uv's own default (a `.venv` built earlier
@@ -809,16 +849,21 @@ run directory without it is one a `schedule` didn't finish: the next `schedule` 
 A removal that leaves something names the first path that stayed and exits 2; run
 `schedule` again once nothing holds it. When `schedule` stops at "not a valid Python
 environment" in a run directory it had already made, run `unschedule`, then `schedule`.
-Its last lines name a one-tick test: `systemctl --user start --no-block
-moxi-dev-timed.service`, which returns at once, then, once `systemctl --user is-active
-moxi-dev-timed.service` no longer prints `activating`, `journalctl --user -u
-moxi-dev-timed -n 5` for the tick's summary line.
+Its last lines say whether each row reads on, or name `moxi services enable <row>`, and a
+one-tick test: `systemctl --user start --no-block moxidev-timed.service`, which returns
+at once, then, once `systemctl --user is-active moxidev-timed.service` no longer prints
+`activating`, `journalctl --user -u moxidev-timed -n 5` for the tick's summary line.
 
 `schedule` run again rewrites the settings, the tick script and the units (a new factor, a
-take added) and never touches a unit's drop-in directory (`moxi-dev-timed.service.d/`), so
-a drop-in of your own on the service, such as a note when a tick fails, stays. `moxi-dev
-timed unschedule`, from the same source, stops the timer and the path unit, removes the
-units and the run directory, and leaves the record, the source and every drop-in. When the
+take added) and never touches a unit's drop-in directory (`moxidev-timed.service.d/`), so
+a drop-in of your own on the service, such as a note when a tick fails, stays. A drop-in
+you made on the old service (`moxi-dev-timed.service.d/`) stays where it is: move it to
+`moxidev-timed.service.d/` so it applies to the tick again. `moxi-dev timed unschedule`,
+from the same source, confirms each unit carries this source's mark, removes its row
+first (`moxi services remove <row>`; with no registry it says any rows stay), stops the
+timers, removes the units, the old names under its mark included, and the run directory,
+and leaves the record, the source and every drop-in. On Windows the core confirms the
+task's source mark before it removes the row `moxidev-timed`, then the task. When the
 run tree exists, both take the run lock first, and when a run holds it they exit 2 with
 "a timed run is measuring here" and change nothing.
 
@@ -841,8 +886,8 @@ can't stop the next tick from bringing in its fix; what measures is the commit's
 5. Take: for each `--take NAME=DIR`, `moxi-dev timed take DIR/NAME --machine NAME`, on
    the same Python, whatever the run did.
 6. The tick file, then the exit: 2 when the lock, the stamp, the checkout, the copy or a
-   take failed, or the run exited 2 or couldn't start; 3 for a tree not settled; 1 for a
-   run cut at its bound; otherwise the run's own exit.
+   take failed, or the run exited 2 or couldn't start; 0 for a tree not settled, which
+   the tick file records; 1 for a run cut at its bound; otherwise the run's own exit.
 
 A change to the tick raises its `TICK_VERSION`, and then `schedule` must run again on each
 machine to copy the new tick in. `show` prints each machine's newest tick's version beside
@@ -856,7 +901,7 @@ named for its start in UTC, a JSON object with `format` (1), `machine`, `started
 `tree`, `run` and `take`: `ok`, `failed` or `skipped`, and `tree` also `not settled`),
 `failure` (the first failure line, or null), `not_settled` (the cause, or null), `summary`
 (the run's summary line, or null), `exit`, and `invocation` (systemd's `INVOCATION_ID`). A
-note of your own may read them, from a drop-in on `moxi-dev-timed.service`; moxi-dev ships
+note of your own may read them, from a drop-in on `moxidev-timed.service`; moxi-dev ships
 none.
 
 ### Measuring on another machine
@@ -866,8 +911,9 @@ A test host needs no clone and no git directory. A clone's working tree is synce
 
 - The stamp. `.moxi-dev-stamp.json` at the clone's root, which git ignores, names main's
   commit and lists every path of that commit's tree with its mode and blob hash.
-  `schedule --stamp` on the clone writes it each time main moves (a path unit on main's
-  reflog) and at each of that machine's ticks, under its own lock,
+  `schedule --stamp` on the clone writes it within 5 minutes of main moving (a timer
+  every 5 minutes, which writes only when main names another commit) and at each of that
+  machine's ticks, under its own lock,
   `.moxi-dev/stamp.lock`. The synced folder should leave out `.git`, `.venv`,
   `.moxi-dev` and the other paths git ignores, and carry the stamp.
 - The verified copy. On the host, each tick reads every path the stamp lists from the
@@ -876,8 +922,8 @@ A test host needs no clone and no git directory. A clone's working tree is synce
   `__pycache__`, `.pytest_cache`, `.ruff_cache` and `node_modules`), writes what differs,
   and records the stamp's commit for the run. While the sync hasn't landed, or the
   clone's working tree isn't main's, the tick ends `tree not settled: <cause>` (`missing
-  <path>`, `differs <path>`, `stamp missing` or `stamp unreadable`), exit 3, and measures
-  nothing.
+  <path>`, `differs <path>`, `stamp missing` or `stamp unreadable`), exit 0, and measures
+  nothing; its tick file records `not_settled`.
 - The results folder. The host keeps its record in a folder synced back to the clone's
   machine, its `--record-dir`. The folder should leave out the record's `.lock` and
   `*.part` files. On the clone's machine, `schedule --take NAME=DIR` names the folder the
