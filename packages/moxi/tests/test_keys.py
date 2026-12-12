@@ -294,12 +294,91 @@ def test_the_doctors_settings_check_records_and_warns(
     assert "archive" in warned[0].detail
 
 
-def test_config_set_still_refuses_a_key_another_copy_declares(
+def test_a_second_read_during_a_drift_does_not_load_the_record_again(
+        schema, tmp_path, monkeypatch):
+    info = dist_info(tmp_path)
+    keys_path = other_record(tmp_path)
+    loads = {"n": 0}
+    real_read = _keys._read
+
+    def counting():
+        loads["n"] += 1
+        return real_read()
+
+    monkeypatch.setattr(_keys, "_read", counting)
+    path = tmp_path / "demo.toml"
+    path.write_text("[archive]\nrecord = 1\n")
+    reader = config.Config("demo", schema, env={}, path=path)
+    started = reader.start()
+    assert list(started.left_out) == ["archive"]
+    assert loads["n"] == 1
+    assert reader.use("backend") == "local"
+    assert list(reader.current().left_out) == ["archive"]
+    assert loads["n"] == 1
+
+    def later(file: Path) -> None:
+        stamp = file.stat()
+        os.utime(file, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 1_000_000))
+
+    later(keys_path)
+    again = config.load("demo", schema, env={}, path=path)
+    assert list(again.left_out) == ["archive"]
+    assert loads["n"] == 2
+    later(info / "RECORD")
+    with pytest.raises(ConfigError, match="is not a setting"):
+        config.load("demo", schema, env={}, path=path)
+    assert loads["n"] == 3
+
+
+def test_config_set_unset_and_answer_record_on_both_branches(
         site, tmp_path, monkeypatch):
+    from moxi import cli
+
+    site.write("moxi_alpha/settings.toml", SCHEMA + """
+[block]
+type = "bool"
+default = false
+doc = "Block sends."
+read = "use"
+""")
+    site.module("alpha", SETTINGS="'settings.toml'",
+                QUESTIONS="{'block': 'Block sends'}")
+    monkeypatch.setenv("MOXI_ALPHA_CONFIG_HOME", str(tmp_path / "config"))
+    seen = []
+    monkeypatch.setattr(_keys, "record_keys",
+                        lambda module, schema: seen.append(module))
+    assert cli.main(["config", "set", "alpha", "backend", "remote"]) == 0
+    assert cli.main(["config", "unset", "alpha", "backend"]) == 0
+    assert cli.main(["config", "answer", "alpha", "block", "on"]) == 0
+    assert cli.main(["config", "set", "moxi", "skills.form", "copy"]) == 0
+    assert cli.main(["config", "unset", "moxi", "skills.form"]) == 0
+    assert seen == ["alpha", "alpha", "alpha", "moxi", "moxi"]
+
+
+def test_settle_records(site, tmp_path, monkeypatch):
+    from moxi import _settle
+    from moxi.units import _backend
+
+    from fake_backend import FakeBackend
+
+    site.write("moxi_demo/settings.toml", SCHEMA)
+    site.module("demo", SETTINGS="'settings.toml'")
+    monkeypatch.setattr(_settle, "_state", _settle._Signals())
+    seen = []
+    monkeypatch.setattr(_keys, "record_keys",
+                        lambda module, schema: seen.append(module))
+    with _backend.use(FakeBackend(tmp_path / "units")):
+        assert _settle.settle("demo") == 0
+    assert seen == ["demo"]
+
+
+def test_config_set_still_refuses_a_key_another_copy_declares(
+        site, tmp_path, monkeypatch, capsys):
     from moxi import cli
 
     site.write("moxi_alpha/settings.toml", SCHEMA.replace("demo", "alpha"))
     site.module("alpha", SETTINGS="'settings.toml'")
     monkeypatch.setenv("MOXI_ALPHA_CONFIG_HOME", str(tmp_path / "config"))
-    other_record(tmp_path)
+    other_record(tmp_path, module="alpha")
     assert cli.main(["config", "set", "alpha", "archive", "1"]) != 0
+    assert "is not a setting" in capsys.readouterr().err

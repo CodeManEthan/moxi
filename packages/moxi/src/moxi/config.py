@@ -708,7 +708,9 @@ def _walk_file(table, prefix, schema, path, out, env, left_out, module=None,
 def _declared_elsewhere(module, dotted, declared):
     """`(version, environment)` of another installed copy that declares
     `dotted` for `module`, or None. The record (`moxi._keys`) is read at most
-    once per load, held in `declared`, and only on an unknown name."""
+    once per load, held in `declared`, and only on an unknown name. A later
+    load reads it again only when the record file's stamp, or the stamp of an
+    entry it checked, has changed."""
     if module is None or declared is None:
         return None
     if "names" not in declared:

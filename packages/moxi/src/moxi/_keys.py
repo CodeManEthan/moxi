@@ -13,7 +13,10 @@ keeps the file as it is and reads no entry from it.
                                   dropped and never fails the caller
     declared_names(module)        the names a live entry from another
                                   environment declares, by name, with the
-                                  declaring version and environment
+                                  declaring version and environment; kept
+                                  against the record file's stamp and the
+                                  entry stamps it checked, and not read
+                                  again while those hold
     own_version(module)           this copy's version of `module`, or None
 
 An entry counts only while the copy that wrote it is still installed as it
@@ -36,6 +39,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 
 #: The record's file, in the core's state directory.
 FILE = "keys.json"
@@ -220,28 +224,79 @@ def record_keys(module: str, schema) -> None:
         pass
 
 
-def declared_names(module: str) -> dict[str, tuple[str, str]]:
-    """Each name a live entry from another environment declares for
-    `module`, with its declaring version and environment. This
-    environment's own entry never counts."""
+def _file_stamp(path) -> tuple | None:
+    """The record file's identity for the declared-names cache: its path,
+    size, modification time and inode, or None when it cannot be statted.
+    The path is part of it because the cache is kept per module."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (str(path), st.st_size, st.st_mtime_ns, st.st_ino)
+
+
+#: `module` to `(record stamp, entry stamps checked, names)`.
+_declared_cache: dict[str, tuple] = {}
+_declared_lock = threading.Lock()
+
+
+def _declared_cached(module: str, record_stamp):
+    """The cached names for `module` when `record_stamp` and every entry
+    stamp already checked still match, else None."""
+    with _declared_lock:
+        cached = _declared_cache.get(module)
+    if cached is None or cached[0] != record_stamp:
+        return None
+    checked, names = cached[1], cached[2]
+    now = tuple(_stamp(info) for info, _seen in checked)
+    if now != tuple(seen for _info, seen in checked):
+        return None
+    return names
+
+
+def _declared_now(module: str):
+    """The names a live entry from another environment declares, and the
+    `(dist-info, stamp)` pairs it checked."""
     from . import strays
 
     data = _read()
     if data is None:
-        return {}
+        return {}, ()
     entries = data.get(module)
     if not isinstance(entries, dict):
-        return {}
+        return {}, ()
     out: dict[str, tuple[str, str]] = {}
+    checked: list[tuple[str, int | None]] = []
     for env in sorted(entries):
         if not isinstance(env, str) or strays._same(env, sys.prefix):
             continue
         entry = entries[env]
-        if not _live(entry):
+        if not _valid(entry) or _editable(entry["dist_info"]):
+            continue
+        info = entry["dist_info"]
+        stamp = _stamp(info)
+        checked.append((info, stamp))
+        if stamp is None or stamp != entry["stamp"]:
             continue
         for name in entry["names"]:
             out.setdefault(name, (entry["version"], env))
-    return out
+    return out, tuple(checked)
+
+
+def declared_names(module: str) -> dict[str, tuple[str, str]]:
+    """Each name a live entry from another environment declares for
+    `module`, with its declaring version and environment. This
+    environment's own entry never counts. The names are kept against the
+    record file's stamp and the entry stamps it checked; a later call with
+    those unchanged does not read the file again."""
+    record_stamp = _file_stamp(record_path())
+    hit = _declared_cached(module, record_stamp)
+    if hit is not None:
+        return dict(hit)
+    names, checked = _declared_now(module)
+    with _declared_lock:
+        _declared_cache[module] = (record_stamp, checked, names)
+    return dict(names)
 
 
 def own_version(module: str) -> str | None:

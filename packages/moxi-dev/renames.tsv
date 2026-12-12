@@ -3099,6 +3099,8 @@ moxi	packages/moxi/tests/test_ipc_wire.py	ours = ipc.Hello((1, 2), {"watch", "en
 moxi	packages/moxi/tests/test_ipc_wire.py	reply = inbound.receive(hello_line(0, (2, 9), ("watch", "environ")))	keep	environ	environ
 moxi	packages/moxi/tests/test_ipc_wire.py	req	name	id	request_id
 moxi	packages/moxi/tests/test_keys.py	assert cli.main(["config", "set", "alpha", "archive", "1"]) != 0	keep	set	set
+moxi	packages/moxi/tests/test_keys.py	assert cli.main(["config", "set", "alpha", "backend", "remote"]) == 0	keep	set	set
+moxi	packages/moxi/tests/test_keys.py	assert cli.main(["config", "set", "moxi", "skills.form", "copy"]) == 0	keep	set	set
 moxi	packages/moxi/tests/test_log.py	run_roller	name	out	fh
 moxi	packages/moxi/tests/test_names.py	-	name	test_a_skill_folder_is_any_but_dot_named_and_pycache	test_a_skill_dir_is_any_but_dot_named_and_pycache
 moxi	packages/moxi/tests/test_names.py	assert names.RESERVED == {"moxi", "set", "unset", "answer", "runtime", "installs",	keep	set	set
