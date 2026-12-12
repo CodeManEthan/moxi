@@ -1,0 +1,120 @@
+{
+ "tip": "9489f07fc74c8a71a18f67575a5fd8b044c5d4da",
+ "base": "b11633c4ac3b54dce7fbe88054f7443fd2221804",
+ "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base b11633c4ac3b54dce7fbe88054f7443fd2221804",
+ "exit": 124,
+ "packages": {
+  "moxi": "failed",
+  "sessions": "passed",
+  "turns": "passed",
+  "cache": "passed",
+  "comms": "passed",
+  "usage": "passed",
+  "moxi-dev": "passed",
+  "launcher": "passed",
+  "repo": "failed",
+  "secrets": "passed",
+  "projects": "passed",
+  "slots": "passed",
+  "services": "passed",
+  "ui": "failed",
+  "notes": "not run",
+  "loadout": "not run",
+  "tunnel": "not run",
+  "connector": "not run",
+  "rounds": "not run",
+  "publishing": "not run",
+  "memory": "not run",
+  "statusline": "not run",
+  "directories": "not run",
+  "fleet": "not run",
+  "cloud": "not run",
+  "machines": "not run",
+  "remote": "not run"
+ },
+ "failed_ids": [],
+ "flaky": [],
+ "environment_failures": [
+  {
+   "id": "packages/moxi::tests/test_units_systemd.py::test_systemd_analyze_verifies_every_generated_file",
+   "kind": "no-system-bus",
+   "why": "systemd-analyze --user verify exits 1 in a container with no systemd/system bus",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/moxi::tests/test_units_systemd.py::test_systemd_analyze_reads_the_path_line",
+   "kind": "no-system-bus",
+   "why": "systemd-analyze prints 'Failed to connect to system bus: No such file or directory'",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/comms::tests/test_page_messages.py::test_no_connection_stays_open_after_the_read_answers",
+   "kind": "root-only",
+   "why": "psutil open_files() stat of the runner's root-owned log path (inherited stdout fd) raised AccessDenied",
+   "rerun": "passed"
+  },
+  {
+   "id": "packages/repo::tests/test_browser_acts.py::test_a_piece_added_from_the_page_is_in_the_repos_git_config[12-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54 (repo fallback: hooks from hooks folder, not git config)",
+   "rerun": "not run"
+  },
+  {
+   "id": "packages/repo::tests/test_browser_acts.py::test_a_piece_added_from_the_page_is_in_the_repos_git_config[24-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54 (repo fallback: hooks from hooks folder, not git config)",
+   "rerun": "not run"
+  },
+  {
+   "id": "packages/repo::tests/test_browser_acts.py::test_refresh_puts_back_an_entry_taken_out_by_hand[12-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54 (repo fallback: hooks from hooks folder, not git config)",
+   "rerun": "not run"
+  },
+  {
+   "id": "packages/repo::tests/test_browser_acts.py::test_refresh_puts_back_an_entry_taken_out_by_hand[24-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54 (repo fallback: hooks from hooks folder, not git config)",
+   "rerun": "not run"
+  },
+  {
+   "id": "packages/repo::tests/test_browser_questions.py::test_an_opened_repo_says_what_runs_in_its_commits_and_pushes[12-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54 (repo fallback: hooks from hooks folder, not git config)",
+   "rerun": "not run"
+  },
+  {
+   "id": "packages/repo::tests/test_browser_questions.py::test_an_opened_repo_says_what_runs_in_its_commits_and_pushes[24-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54 (repo fallback: hooks from hooks folder, not git config)",
+   "rerun": "not run"
+  },
+  {
+   "id": "packages/repo::tests/test_browser_questions.py::test_each_repo_says_which_git_runs_its_pieces_and_how[12-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54 (repo fallback: hooks from hooks folder, not git config)",
+   "rerun": "not run"
+  },
+  {
+   "id": "packages/repo::tests/test_browser_questions.py::test_each_repo_says_which_git_runs_its_pieces_and_how[24-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54 (repo fallback: hooks from hooks folder, not git config)",
+   "rerun": "not run"
+  },
+  {
+   "id": "packages/repo::tests/test_browser_questions.py::test_a_repo_says_what_else_runs_on_its_commits[12-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54 (repo fallback: hooks from hooks folder, not git config)",
+   "rerun": "not run"
+  },
+  {
+   "id": "packages/repo::tests/test_browser_questions.py::test_a_repo_says_what_else_runs_on_its_commits[24-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54 (repo fallback: hooks from hooks folder, not git config)",
+   "rerun": "not run"
+  }
+ ],
+ "failure_text": {},
+ "duration_s": 3601,
+ "notes": "TIMED OUT at 3600s (exit 124) during the ui suite (~93%, no failures yet); 13 of 27 packages' suites never ran (marked 'not run'); static steps all passed. git 2.43.0 (git-core PPA blocked by proxy); Chromium 1243 symlinked as 1248 (download blocked), browser tests ran. No non-environment failures in the 13 completed suites."
+}
