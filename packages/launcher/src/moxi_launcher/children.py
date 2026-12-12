@@ -704,7 +704,7 @@ def check_child_problems(name: str, values: Mapping[str, object], harness: str, 
                "set lifetime = \"until-report\", or route = \"session\"")
     if not reads_refused(parent_refuse.KEY) and settings[parent_refuse.KEY]:
         try:
-            parent_refuse.check(settings[parent_refuse.KEY])
+            parent_refuse.check(settings[parent_refuse.KEY], harness)
         except parent_refuse.ParentRefuseRefused as exc:
             refuse(exc.code, f"{parent_refuse.KEY}: {exc.problem}", exc.hint)
     if not reads_refused("route") and settings["route"] == "subagent" \

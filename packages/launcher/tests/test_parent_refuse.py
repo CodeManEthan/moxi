@@ -80,6 +80,16 @@ def test_refusals_need_turns_guard(monkeypatch):
     assert caught.value.code == "child-needs" and "parent refusals" in caught.value.problem
 
 
+def test_parent_refusals_on_a_codex_parent_are_refused_not_yet():
+    got = children.check_child_problems(
+        "recall", {"target": ["slot"], "lifetime": "until-report",
+                   parent_refuse.KEY: RECALL}, "codex",
+        available=every, conditions=every)
+    refusals = [problem for problem in got if parent_refuse.KEY in problem.problem]
+    assert [problem.code for problem in refusals] == [parent_refuse.NOT_YET]
+    assert "Codex" in refusals[0].problem
+
+
 # -- the stamp -----------------------------------------------------------------------------
 
 def test_the_parents_launch_stamps_each_childs_refusals():

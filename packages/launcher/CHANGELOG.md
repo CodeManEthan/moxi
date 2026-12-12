@@ -7,7 +7,8 @@
   parent session through turns' tool-list guard, which refuses those calls there and
   names `moxi launcher child NAME` instead; the child's own launch never carries the
   stamp. An entry outside the form is refused `child-key`, and the key needs turns
-  (`child-needs`).
+  (`child-needs`). Codex parents are refused `not-yet` because the guard does not cover
+  them yet.
 - A queued Antigravity slot run held at agy's file-access card is told to its notify
   name and the chains behind it once per showing, and `queue list` marks it held. The
   waiter presses nothing and ends nothing.

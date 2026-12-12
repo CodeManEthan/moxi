@@ -72,9 +72,11 @@ an admit list, a parent refusal list, or both. `TOOLS_ENV` (`MOXI_TURNS_TOOLS`) 
 admit list as `{"list": [entries], "dir": "<starting folder>"}` (`stamp`). `REFUSE_ENV`
 (`MOXI_TURNS_REFUSE`) holds children and the calls each one reserves for itself. A
 `command:<words>` refusal matches any shell command the reader finds, including chained,
-piped and nested commands; an unreadable shell call falls back to the words in its text. A
-`tool:<name>` refusal matches that exact harness tool name. The refusal names the child and
-the command that asks it instead.
+piped and nested commands. The command name is matched by basename without a Windows
+`.exe` suffix; `uv run`, `uvx`, `python -m` and `xargs` are unwrapped, and option words
+between the named words are skipped. An unreadable shell call falls back to the words in
+its text. A `tool:<name>` refusal matches that exact harness tool name. The refusal names
+the child and the command that asks it instead.
 
 After the refusal check, the admit list refuses every call it does not admit with `not in
 this session's tool list: <tool>`. A refused shell call also names the shell forms the list
@@ -506,16 +508,59 @@ def _shell_refusal(tool: str, entries: Iterable[str]) -> str:
 
 # -- the parent refusal -----------------------------------------------------------------
 
+def _command_name(word: str) -> str:
+    """A command word's portable executable name: its basename, without `.exe`."""
+    name = re.split(r"[/\\]", word)[-1]
+    return name[:-4] if name.lower().endswith(".exe") else name
+
+
+def _unwrapped_command(words: list[str]) -> list[str]:
+    """`words` past the known launchers that put another command after themselves."""
+    out = list(words)
+    while out:
+        name = _command_name(out[0])
+        if name == "uv" and len(out) > 1 and out[1] == "run":
+            out = out[2:]
+        elif name == "uvx":
+            out = out[1:]
+        elif re.fullmatch(r"python(?:\d+(?:\.\d+)*)?", name, re.IGNORECASE) \
+                and len(out) > 1 and out[1] == "-m":
+            out = out[2:]
+        elif name == "xargs":
+            out = out[1:]
+        else:
+            break
+    if out:
+        out[0] = _command_name(out[0])
+    return out
+
+
+def _command_prefix(found: list[str], wanted: tuple[str, ...]) -> bool:
+    """Whether `found` starts with `wanted`, ignoring option words between its words."""
+    if not wanted:
+        return False
+    expected = (_command_name(wanted[0]), *wanted[1:])
+    position = 0
+    for word in found:
+        if word == expected[position]:
+            position += 1
+            if position == len(expected):
+                return True
+        elif not word.startswith("-"):
+            return False
+    return False
+
+
 def _starts_with(command, words: tuple[str, ...], *, dialect: str) -> bool:
     """Whether the command the shell reader found starts with `words`, past assignments,
-    reserved words and wrappers."""
+    reserved words, known launchers and option words."""
     from .guards.shell import command_word_index
 
     position = command_word_index(command, dialect=dialect)
     if position is None:
         return False
-    found = tuple(word.text for word in command.words[position:position + len(words)])
-    return found == words
+    found = _unwrapped_command([word.text for word in command.words[position:]])
+    return _command_prefix(found, words)
 
 
 def _text_holds_words(text: str, words: tuple[str, ...]) -> bool:

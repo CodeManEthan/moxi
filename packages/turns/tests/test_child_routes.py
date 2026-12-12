@@ -262,6 +262,24 @@ def test_a_fork_tool_list_is_enforced_by_agent_id(parent):
         harness.guards.close()
 
 
+def test_a_fork_without_a_tool_list_is_registered_as_a_child(parent):
+    from moxi_turns.guards.run import GuardRunner
+
+    ep, harness = parent, parent.harness
+    harness.guards = GuardRunner("claude", env={})
+    try:
+        ep.register_child("s1", "sub", delivery="while-running", launch_s=30)
+        d = ep.fork("do it", by="launcher", name="sub", report=dict(SPEC))
+        ep.invocations.launched("s1", d.id)
+        _wait_forked(harness)
+        ep.fork_started(d.id, "a1")
+        assert harness.guards.fork_list("a1") == ""
+        assert ep.fork_ended(d.id, "found: done") == "accepted"
+        assert harness.guards.fork_list("a1") is None
+    finally:
+        harness.guards.close()
+
+
 def test_a_lapsed_fork_keeps_its_tool_list_until_its_agent_ends(parent):
     from moxi_turns.guards import ToolCall
     from moxi_turns.guards.run import GuardRunner

@@ -15,6 +15,7 @@ from collections.abc import Iterable, Mapping
 from . import catalog, first
 
 KEY = "parent_refuse"
+NOT_YET = "not-yet"
 
 
 class ParentRefuseRefused(catalog.Refused):
@@ -44,14 +45,21 @@ def _parts():
     return env_name, problem, make
 
 
-def check(entries: Iterable[object]) -> None:
-    """Raise `ParentRefuseRefused` when an entry is outside turns' refusal form."""
+def check(entries: Iterable[object], harness: str = "claude") -> None:
+    """Raise `ParentRefuseRefused` when an entry is outside turns' refusal form or its
+    parent harness cannot enforce it."""
     _env_name, problem, _make = _parts()
     for entry in entries:
         why = problem(entry)
         if why is not None:
             raise ParentRefuseRefused("child-key", str(why),
                                       "use command:<words> or tool:<name>")
+    if harness == "codex":
+        raise ParentRefuseRefused(
+            NOT_YET,
+            "parent refusals on Codex are not built yet",
+            "drop parent_refuse on Codex",
+        )
 
 
 def stamps(values: Mapping[str, object]) -> dict[str, str]:
@@ -74,4 +82,4 @@ def stamps(values: Mapping[str, object]) -> dict[str, str]:
     return {env_name: str(make(found))}
 
 
-__all__ = ["KEY", "ParentRefuseRefused", "check", "stamps"]
+__all__ = ["KEY", "NOT_YET", "ParentRefuseRefused", "check", "stamps"]

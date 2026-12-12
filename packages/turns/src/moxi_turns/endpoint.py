@@ -2464,9 +2464,7 @@ class Endpoint:
             self._queue.remove(d.id)
 
     def _register_fork_tools(self, d: Handed, agent_id: str) -> None:
-        """Under the lock: key a fork's tool list to its agent id on the guard runner."""
-        if not d.spec.tools:
-            return
+        """Under the lock: key a fork and its optional tool list on the guard runner."""
         guards = getattr(self.harness, "guards", None)
         setter = getattr(guards, "set_fork_list", None)
         if setter is None:
@@ -2475,11 +2473,13 @@ class Endpoint:
 
         spec = d.spec.report if isinstance(d.spec.report, Mapping) else {}
         start_dir = str(spec.get("cwd") or getattr(self.harness, "cwd", "") or "")
-        setter(agent_id, turns_tool_list.stamp(d.spec.tools, start_dir or None))
+        stamp_value = turns_tool_list.stamp(d.spec.tools, start_dir or None) \
+            if d.spec.tools else ""
+        setter(agent_id, stamp_value)
 
     def _clear_fork_tools(self, d: Handed) -> None:
         agent = d.agent
-        if not agent or not d.spec.tools:
+        if not agent:
             return
         self._clear_fork_tools_for_agent(agent)
 

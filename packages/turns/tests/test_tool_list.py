@@ -282,6 +282,23 @@ def test_a_parent_refusal_finds_plain_chained_piped_and_nested_commands(command)
         '`moxi launcher child recall "<what>"`')
 
 
+@pytest.mark.parametrize("tool, command", [
+    ("Bash", "/home/you/.local/bin/moxi memory search notes"),
+    ("Bash", "moxi.exe memory search notes"),
+    ("PowerShell", r"& 'C:\Tools\moxi.exe' memory search notes"),
+    ("Bash", "uv run moxi memory search notes"),
+    ("Bash", "uvx moxi memory search notes"),
+    ("Bash", "python -m moxi memory search notes"),
+    ("Bash", "python3.13 -m moxi memory search notes"),
+    ("Bash", "xargs moxi memory search notes"),
+    ("Bash", "moxi memory --json search notes"),
+])
+def test_a_parent_refusal_normalizes_the_command_name_known_launchers_and_options(tool,
+                                                                                  command):
+    reason = denied(parent_call(tool, {"command": command}))
+    assert reason is not None and reason.startswith("command:moxi memory search")
+
+
 def test_a_parent_refusal_does_not_match_words_that_are_only_an_argument():
     for command in ("echo 'moxi memory search notes'", "printf '%s' moxi memory search"):
         assert denied(parent_call("Bash", {"command": command})) is None
@@ -361,14 +378,18 @@ def test_a_stamped_session_with_the_guard_and_an_unstamped_one_get_no_stand_in(t
             runner.close()
 
 
-def test_a_fork_agent_keeps_the_calls_its_parent_reserves_for_it(tmp_path):
+@pytest.mark.parametrize("fork_stamp", [
+    "",
+    tl.stamp(["command:moxi memory search"], None),
+])
+def test_a_fork_agent_keeps_the_calls_its_parent_reserves_for_it(tmp_path, fork_stamp):
     from moxi_turns.guards.run import decide
 
     found = Found(tl.GUARD_ID, GUARD, "module", module="turns")
     env = {tl.REFUSE_ENV: tl.refuse_stamp([("recall", ["command:moxi memory search"])])}
     runner = _runner("claude", env, Loaded(on=(On(found, ("sessions",)),)))
     runner.seen_path = tmp_path / "seen.json"
-    runner.set_fork_list("fork-1", tl.stamp(["command:moxi memory search"], None))
+    runner.set_fork_list("fork-1", fork_stamp)
 
     def ask(agent_id):
         the_call = ToolCall(harness="claude", session_id="s1", agent_id=agent_id,

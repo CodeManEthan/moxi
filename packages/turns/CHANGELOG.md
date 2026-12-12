@@ -6,8 +6,10 @@
   (`refuse_stamp`, entries `command:<words>` and `tool:<name>`, checked by
   `refuse_entry_problem`) with the calls it reserves for its children, and the guard
   refuses a matching call of that session, its agents included, naming the child and the
-  `moxi launcher child` command that asks it. A fork agent with its own tool list is not
-  refused. A refusal stamp that does not read refuses every call. The variable is a
+  `moxi launcher child` command that asks it. Command names compare by basename without
+  `.exe`; known command launchers and intervening option words are normalized. Every
+  fork agent turns starts is exempt from its parent's refusals, whether or not it has a
+  tool list. A refusal stamp that does not read refuses every call. The variable is a
   session stamp, so a launch's scrub drops it. A Claude Code fork's start note now reads
   only the tool list's own stamp.
 - Claude's endpoint keeps a record of the session commands it takes, in the new

@@ -267,14 +267,19 @@ example `moxi config set turns guards.removal true`:
   (`moxi_turns.refuse_stamp`), as the launcher does for a child preset's `parent_refuse`.
   Each entry is `command:<words>`, which refuses a shell call when any command in it,
   chained, piped or nested as turns' shell reader splits it, starts with those words (a
-  call the reader can't split whole is refused when its text holds them), or
+  command name may be a path or end in `.exe`; turns unwraps `uv run`, `uvx`, `python
+  -m` and `xargs`, and skips option words between the named words), or
   `tool:<name>`, which refuses a harness tool of exactly that name. The refusal reads
   ``<entry> is refused while child <name> is on: ask it with `moxi launcher child <name>
   "<what>"` ``. The refusals are checked first, with or without a tool list, on the
-  session's main loop and its agents alike; a fork agent with its own tool list is a child
-  and keeps the calls its parent reserves for it. A refusal stamp that does not read
-  refuses every call. The stamp is a session stamp, so a launch scrubs it from what it
-  inherits and a child launched from the parent never carries it.
+  session's main loop and its agents alike; every fork agent turns starts is a child and
+  keeps the calls its parent reserves for it, whether or not the fork has its own tool
+  list. `eval` and arbitrary command wrappers are only matched when the shell reader can
+  see the wrapped command, so refusal against those is best-effort. A refusal stamp that
+  does not read refuses every call. The stamp is a session stamp, so a launch scrubs it
+  from what it inherits and a child launched from the parent never carries it. Parent
+  refusals run on Claude Code and Pi; Codex is not covered yet.
+
 - **The run-limit guard** (`turns.run-limit`, no switch): on only in a Claude Code or Pi
   session whose launch stamped `MOXI_TURNS_RUN_LIMIT`, such as a child preset with
   `run_limit_s` or `run_limit_calls`. Seconds run from the turn's start; a call counts

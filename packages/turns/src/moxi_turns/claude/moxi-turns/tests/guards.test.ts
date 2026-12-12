@@ -1072,6 +1072,17 @@ describe('the tool-list stand-in', () => {
     expect(await $.tool.call({ tool: 'Read', tool_use_id: 'r3', file_path: '/a' })).toEqual({ deny: NO_TOOL_LIST_DENY })
     expect(ran(w)).toEqual([])
   })
+
+  test('a refusal-only stamp refuses before its table and while the table names the stand-in', async ($: E, on) => {
+    const refusals = '{"children":[{"name":"recall","list":["command:moxi memory search"]}]}'
+    const w = world(on, { env: { MOXI_TURNS_REFUSE: refusals } })
+    await start($)
+    expect(await $.tool.call({ tool: 'Read', tool_use_id: 'r1', file_path: '/a' })).toEqual({ deny: NO_TOOL_LIST_DENY })
+    await w.hello({ guards: [listEntry] })
+    await w.line({ op: 'guards', table: [listEntry], guards_ok: true, stand_in: ['tool_list'] })
+    expect(await $.tool.call({ tool: 'Read', tool_use_id: 'r2', file_path: '/a' })).toEqual({ deny: NO_TOOL_LIST_DENY })
+    expect(ran(w)).toEqual([])
+  })
 })
 
 describe('the run-limit stand-in', () => {
