@@ -4,7 +4,9 @@ A launcher that starts a session as a child of another, or for a caller, stamps 
 `MOXI_TURNS_REPORT` (`REPORT_ENV`), one JSON object (`Duty`): the child's name, its
 target (`parent` or `caller`), the parent's session id (a `caller` target's is optional),
 the first invocation's id (`invocations`), the grant id of its granted sender, the
-report's format (`fields`, `references`), `tries`, and the nothing-found text and switch.
+report's format (`fields`, `references`, `checklist`), `tries`, the nothing-found text and
+switch, what its time limit does (`at_limit`) and the sender whose steer its stop awaits
+(`await_by`).
 The child's endpoint then owes its target one report for that invocation, and is the one
 place it is accepted:
 
@@ -21,6 +23,27 @@ place it is accepted:
   refuses is told to the parent as `undeliverable`; only then does the stop pass. A
   nothing-found answer with delivery off is told as `nothing-found`, and the last try's
   failure as `failed`, each answered before the stop passes.
+- A **checklist** (`checklist`) names headings the report must answer, each a built-in
+  item by its name (`BUILT_IN_ITEMS`) or `Heading: what to check`. Under each heading the
+  report has one line per item, `- <item>: <mark>`, the mark one of `MARKS`, or the single
+  line `- none`; the check refuses a candidate with a heading missing or a line unmarked.
+- The endpoint decides the Stop and admits steers from other sessions under one lock.
+  Every such steer taken in the turn the fork has not seen is quoted to it once, refusing
+  the Stop without counting against `tries`: one taken after the candidate was kept, or
+  not yet confirmed by the harness when it was, or, with no candidate, any not quoted yet.
+  A Stop let through marks the turn ending before the parent is told, and every later
+  steer is refused `idle`, as is every steer from another session once the turn has run
+  past its run limit's seconds (`run_limit`).
+- `await_by` names a steer sender: the check refuses, not counting, until the turn has
+  taken a steer from it (`AWAITING`); the endpoint first waits for one within the Stop's
+  own wait. The wait ends at the run limit's seconds, after which the check runs without
+  it.
+- `at_limit` `as-is`: refusals before the run limit's seconds don't count against
+  `tries`. Once the turn passes them, the endpoint steers `LIMIT_LINE` into it once, and
+  the next Stop accepts the candidate as it is, headed by a line saying what it left
+  unmarked (`cut_line`); with no candidate the Stop is refused once (`SEND_NOW`) and the
+  next one ends the invocation `failed` (`NO_REPORT_BY_LIMIT`). With no seconds limit
+  stamped, these refusals and the await's count against `tries` as any refusal does.
 - An invocation the child's endpoint has neither announced nor ended when its endpoint
   ends is told to the parent as `child-gone`.
 - A child that lives with its parent takes each later brief as a turn of its own, handed
@@ -105,6 +128,27 @@ REPORTS_FILE = "reports.jsonl"
 TEXT_MAX = 200_000
 #: The default refusals a stop may make before the report fails.
 DEFAULT_TRIES = 3
+#: The marks a checklist item line takes, case ignored.
+MARKS = ("true", "false", "no record", "not applicable")
+#: The checklist items turns ships, by the name a duty's `checklist` gives each.
+BUILT_IN_ITEMS = {
+    "assumptions": "Assumptions: each assumption the main agent's replies and asks make",
+    "claims": "Claims: each claim the person's own prompts make about work, state or records",
+}
+#: What a stop does once the turn passes its run limit's seconds: check as before, or
+#: accept the report as it is.
+AT_LIMIT = ("checked", "as-is")
+#: The refusal of a stop while no steer from `await_by` has come.
+AWAITING = ("the main agent's reply has not reached you yet; keep checking the record and "
+            "stop again")
+#: The line steered into the turn once it passes its run limit's seconds, under `as-is`.
+LIMIT_LINE = ("[turns: the time limit is reached. Send your final report now with "
+              "`moxi turns report`, then stop; it is accepted as it is.]")
+#: The refusal of a stop with no candidate past the limit, under `as-is`, once.
+SEND_NOW = ("the time limit is reached: send your final report now with `moxi turns "
+            "report`, then stop; it is accepted as it is")
+#: The reason an invocation ends `failed` with no candidate past the limit.
+NO_REPORT_BY_LIMIT = "no report by the time limit"
 
 
 class DutyError(ValueError):
@@ -126,11 +170,19 @@ class Duty:
     tries: int = DEFAULT_TRIES
     nothing_found: str = ""
     deliver_nothing_found: bool = False
+    checklist: tuple[str, ...] = ()
+    at_limit: str = "checked"
+    await_by: str | None = None
 
     def stamp(self) -> str:
-        """The value of `MOXI_TURNS_REPORT` for this duty."""
+        """The value of `MOXI_TURNS_REPORT` for this duty. `checklist`, `at_limit` and
+        `await_by` are left out at their defaults."""
         raw = asdict(self)
         raw["fields"], raw["references"] = list(self.fields), list(self.references)
+        raw["checklist"] = list(self.checklist)
+        for key, default in (("checklist", []), ("at_limit", "checked"), ("await_by", None)):
+            if raw[key] == default:
+                del raw[key]
         return json.dumps(raw, separators=(",", ":"))
 
 
@@ -177,10 +229,20 @@ def read_duty(env: Mapping[str, str]) -> Duty | None:
         raise DutyError(f"{REPORT_ENV}: nothing_found is text and deliver_nothing_found "
                         "true or false")
     parent = text("parent", optional=target == "caller")
+    checklist = names("checklist")
+    for entry in checklist:
+        try:
+            checklist_item(entry)
+        except ValueError as exc:
+            raise DutyError(f"{REPORT_ENV}: {exc}") from None
+    at_limit = data.get("at_limit", "checked")
+    if at_limit not in AT_LIMIT:
+        raise DutyError(f"{REPORT_ENV}: at_limit is one of " + ", ".join(AT_LIMIT))
     return Duty(child=text("child"), parent=parent, invocation=invocation,
                 target=target, grant=text("grant", optional=True), fields=names("fields"),
                 references=names("references"), tries=tries, nothing_found=nothing,
-                deliver_nothing_found=deliver)
+                deliver_nothing_found=deliver, checklist=checklist, at_limit=at_limit,
+                await_by=text("await_by", optional=True))
 
 
 def duty_line(duty: Duty) -> str:
@@ -204,9 +266,76 @@ def duty_text(duty: Duty) -> str:
     if duty.references:
         parts.append("Its references of these kinds must point to something real: "
                      + ", ".join(duty.references) + ".")
+    if duty.checklist:
+        marks = ", ".join(MARKS[:-1]) + f" or {MARKS[-1]}"
+        items = "; ".join(f"`{h}:` {w}" for h, w in map(checklist_item, duty.checklist))
+        parts.append("It must hold a checklist: for each heading, a line `Heading:` and "
+                     "under it one line per item, `- <item>: <mark>`, the mark one of "
+                     f"{marks}. Mark an item not applicable when there is no logical way "
+                     "to look into it, and write `- none` alone under a heading with no "
+                     f"items. The headings: {items}.")
+    if duty.await_by:
+        parts.append("Your stop is refused until the main agent's reply has reached you.")
+    if duty.at_limit == "as-is":
+        parts.append("When your time limit is reached you are told to send your final "
+                     "report at once; it is then accepted as it is.")
     if duty.nothing_found:
         parts.append(f"If you found nothing, report exactly {duty.nothing_found!r}.")
     return " ".join(parts)
+
+
+def checklist_item(entry: str) -> tuple[str, str]:
+    """A checklist entry's heading and what it asks: a built-in item by its name, or
+    `Heading: what to check`. Raises `ValueError`."""
+    heading, sep, what = BUILT_IN_ITEMS.get(entry, entry).partition(":")
+    if not sep or not heading.strip() or not what.strip():
+        raise ValueError(f"checklist entry {entry!r} is a built-in item ("
+                         + ", ".join(BUILT_IN_ITEMS) + ") or 'Heading: what to check'")
+    return heading.strip(), what.strip()
+
+
+_MARKED = re.compile(r"^[-*]\s+.+?:\s*(?:" + "|".join(MARKS).replace(" ", r"\s+")
+                     + r")(?:\s*$|\s*[-\u2013\u2014,;:.(])", re.IGNORECASE)
+
+
+def checklist_unmarked(text: str, checklist: Iterable[str]) -> list[tuple[str, str]]:
+    """Each heading of `checklist` that `text` leaves unanswered, with why, in order."""
+    lines = text.splitlines()
+    out = []
+    for entry in checklist:
+        heading, _ = checklist_item(entry)
+        reason = _heading_unmarked(lines, heading)
+        if reason is not None:
+            out.append((heading, reason))
+    return out
+
+
+def _heading_unmarked(lines: list[str], heading: str) -> str | None:
+    key = f"{heading.casefold()}:"
+    start = next((i for i, line in enumerate(lines)
+                  if line.strip().lstrip("#").strip().casefold().startswith(key)), None)
+    if start is None:
+        return f"missing checklist heading: {heading}:"
+    items: list[str] = []
+    for line in lines[start + 1:]:
+        stripped = line.strip()
+        if not stripped:
+            if items:
+                break
+            continue
+        if not stripped.startswith(("-", "*")):
+            break
+        items.append(stripped)
+    if not items:
+        return (f"checklist heading {heading}: has no item lines; write one "
+                "`- <item>: <mark>` line per item, or `- none`")
+    if len(items) == 1 and items[0][1:].strip().casefold() == "none":
+        return None
+    for item in items:
+        if not _MARKED.match(item):
+            return (f"checklist heading {heading}: unmarked line: {item} (mark it "
+                    + ", ".join(MARKS) + ")")
+    return None
 
 
 # -- reference kinds ------------------------------------------------------------------
@@ -304,7 +433,25 @@ def check(text: str | None, duty: Duty, cwd: str, known: Mapping[str, Kind]) -> 
                 real = False
             if not real:
                 return Verdict("refused", f"{name} reference not found: {ref}")
+    for _heading, reason in checklist_unmarked(text, duty.checklist):
+        return Verdict("refused", reason)
     return Verdict("passed")
+
+
+def cut_line(text: str | None, duty: Duty, verdict: Verdict, *, awaited: bool) -> str | None:
+    """The line that heads a report accepted as it is at the time limit: what it left
+    unmarked, and that the awaited reply had not come. None when the report passes."""
+    notes = []
+    unmarked = [h for h, _ in checklist_unmarked(text or "", duty.checklist)]
+    if unmarked:
+        notes.append("unmarked: " + ", ".join(unmarked))
+    elif verdict.verdict == "refused" and verdict.reason:
+        notes.append(verdict.reason)
+    if duty.await_by and not awaited:
+        notes.append("the main agent's reply had not reached it")
+    if not notes:
+        return None
+    return "[turns: cut at the time limit and accepted as it is; " + "; ".join(notes) + "]"
 
 
 # -- the log ------------------------------------------------------------------------------
@@ -351,6 +498,17 @@ class _State:
     claim_tried: bool = False
     stops: int = 0
     lock: threading.Lock = field(default_factory=threading.Lock)
+    #: Each steer from another session taken while the invocation is open, by delivery
+    #: id: its sender and text, in the order taken.
+    steers: dict[str, tuple[str | None, str]] = field(default_factory=dict)
+    #: The steers the harness confirmed, and those the fork has seen: confirmed before
+    #: the candidate was kept, or quoted in a refusal.
+    confirmed: set[str] = field(default_factory=set)
+    seen: set[str] = field(default_factory=set)
+    #: A steer from `await_by` was taken.
+    awaited: bool = False
+    #: Past the limit with no candidate, the stop was refused once (`SEND_NOW`).
+    asked_now: bool = False
 
 
 class Reporter:
@@ -366,8 +524,12 @@ class Reporter:
                  parent: Callable[[], Any] | None = None, route_obj: Any = "load",
                  known: Mapping[str, Kind] | None = None,
                  env: Mapping[str, str] | None = None,
-                 keep: Callable[[str, str | None, str | None], None] | None = None):
+                 keep: Callable[[str, str | None, str | None], None] | None = None,
+                 limit_s: float = 0):
         self.duty = duty
+        #: The turn's run limit in seconds, 0 for none: `await_by`'s wait ends there, and
+        #: `at_limit` acts there.
+        self.limit_s = limit_s
         self.cwd = cwd
         self._session = session
         self._parent = parent or self._find_parent
@@ -402,6 +564,7 @@ class Reporter:
             if self._s.state != "open":
                 raise NoReportOwed(NO_REPORT_OWED)
             self._s.candidate = text
+            self._s.seen.update(self._s.confirmed)
         log.info("report.candidate session=%s invocation=%s chars=%d", self._session(),
                  self.duty.invocation, len(text))
         return HELD_ONE_WORD if self._one_word else HELD
@@ -447,33 +610,120 @@ class Reporter:
             self._s.claim = credential if isinstance(credential, str) else None
         return self._s.claim
 
-    def at_stop(self) -> str | None:
+    def steered_in(self, delivery_id: str, text: str, by: str | None) -> None:
+        """A steer from another session was taken into the turn (the endpoint tells it
+        under the lock that decides the Stop). Kept only while the invocation is open."""
+        with self._s.lock:
+            if self._s.state != "open":
+                return
+            self._s.steers[delivery_id] = (by, text)
+            if self.duty.await_by is not None and by == self.duty.await_by:
+                self._s.awaited = True
+
+    def confirmed(self, delivery_id: str) -> None:
+        """The harness confirmed it took the steer `delivery_id`."""
+        with self._s.lock:
+            if delivery_id in self._s.steers:
+                self._s.confirmed.add(delivery_id)
+
+    def awaiting(self) -> bool:
+        """Whether the stop still waits for a steer from `await_by`."""
+        with self._s.lock:
+            return (self._s.state == "open" and self.duty.await_by is not None
+                    and not self._s.awaited)
+
+    def at_stop(self, *, past_limit: bool = False) -> str | None:
         """The check at a Stop of the main loop: a refusal's reason holds the stop, None
         lets it through. Every end it decides is answered before it returns."""
+        reason, act = self.decide(self.judge(), past_limit=past_limit)
+        if act is not None:
+            act()
+        return reason
+
+    def judge(self) -> tuple[str | None, Verdict] | None:
+        """The check of the candidate held now, with its text; None when nothing is
+        owed. It reads files, so the endpoint runs it outside its lock."""
         with self._s.lock:
             if self._s.state != "open":
                 return None
-            self._s.stops += 1
             text = self._s.candidate
-        verdict = check(text, self.duty, self.cwd, self._known)
-        if verdict.verdict == "refused":
-            with self._s.lock:
-                self._s.refusals += 1
-                left = self._s.refusals <= self.duty.tries
-            if left:
-                log.info("report.refused session=%s invocation=%s try=%d: %s",
-                         self._session(), self.duty.invocation, self._s.refusals,
-                         verdict.reason)
-                return verdict.reason
-            log.warning("report.failed session=%s invocation=%s: %s", self._session(),
-                        self.duty.invocation, verdict.reason)
-            self._end("failed", verdict.reason)
-            return None
-        if verdict.verdict == "nothing-found" and not self.duty.deliver_nothing_found:
-            self._end("nothing-found", None)
-            return None
-        self._accept(text or "")
-        return None
+        return text, check(text, self.duty, self.cwd, self._known)
+
+    def decide(self, judged: tuple[str | None, Verdict] | None, *,
+               past_limit: bool = False) -> tuple[str | None, Callable[[], None] | None]:
+        """The Stop's decision from `judge`'s answer: a refusal's reason, or None and
+        the act that answers the end it decided (None when it decided none). Quick and
+        local, so the endpoint takes it under the lock it admits steers under; once it
+        decides an end, `owes` is false and later steers are not kept. The act tells the
+        parent, so it runs outside that lock."""
+        if judged is None:
+            return None, None
+        text, verdict = judged
+        with self._s.lock:
+            if self._s.state != "open":
+                return None, None
+            self._s.stops += 1
+            has_candidate = text is not None and bool(text.strip())
+            unseen = [i for i in self._s.steers if i not in self._s.seen]
+            if unseen:
+                self._s.seen.update(unseen)
+                reason = self._quote(unseen, has_candidate=has_candidate)
+                log.info("report.refused session=%s invocation=%s: %d steer(s) quoted",
+                         self._session(), self.duty.invocation, len(unseen))
+                return reason, None
+            timed = self.limit_s > 0
+            awaited = self.duty.await_by is None or self._s.awaited
+            if past_limit and timed and self.duty.at_limit == "as-is":
+                if not has_candidate:
+                    if not self._s.asked_now:
+                        self._s.asked_now = True
+                        return SEND_NOW, None
+                    self._s.state = "ended"
+                    return None, lambda: self._end("failed", NO_REPORT_BY_LIMIT)
+                if verdict.verdict == "nothing-found" \
+                        and not self.duty.deliver_nothing_found:
+                    self._s.state = "ended"
+                    return None, lambda: self._end("nothing-found", None)
+                line = None if verdict.verdict == "nothing-found" else \
+                    cut_line(text, self.duty, verdict, awaited=awaited)
+                body = text if line is None else f"{line}\n{text}"
+                self._s.state = "announced"
+                return None, lambda: self._accept(body)
+            if not awaited and not past_limit:
+                if timed:
+                    return AWAITING, None
+                verdict = Verdict("refused", AWAITING)
+            if verdict.verdict == "refused":
+                counted = not (timed and (self.duty.at_limit == "as-is"
+                                          or verdict.reason == AWAITING))
+                if counted:
+                    self._s.refusals += 1
+                if not counted or self._s.refusals <= self.duty.tries:
+                    log.info("report.refused session=%s invocation=%s try=%d: %s",
+                             self._session(), self.duty.invocation, self._s.refusals,
+                             verdict.reason)
+                    return verdict.reason, None
+                log.warning("report.failed session=%s invocation=%s: %s", self._session(),
+                            self.duty.invocation, verdict.reason)
+                self._s.state = "ended"
+                return None, lambda: self._end("failed", verdict.reason)
+            if verdict.verdict == "nothing-found" and not self.duty.deliver_nothing_found:
+                self._s.state = "ended"
+                return None, lambda: self._end("nothing-found", None)
+            self._s.state = "announced"
+            return None, lambda: self._accept(text or "")
+
+    def _quote(self, unseen: list[str], *, has_candidate: bool) -> str:
+        """Under the state lock: the refusal quoting each steer the fork has not seen."""
+        head = ("these reached you after your report was kept; read them, and if they "
+                "change it, send it again with `moxi turns report`; then stop again"
+                if has_candidate else
+                "these were steered into your turn; read them before you report")
+        lines = []
+        for delivery_id in unseen:
+            by, text = self._s.steers[delivery_id]
+            lines.append(f"- from {by}: {text}" if by else f"- {text}")
+        return head + ":\n" + "\n".join(lines)
 
     def gone(self, reason: str | None) -> None:
         """The child's endpoint ends: an invocation neither announced nor ended is told
@@ -595,4 +845,6 @@ __all__ = ["REPORT_ENV", "ROUTES_GROUP", "KINDS_GROUP", "SESSION_ROUTE", "TARGET
            "HELD_ONE_WORD", "NO_REPORT_OWED", "NOT_SENT", "OUTCOMES", "Duty", "DutyError",
            "read_duty", "duty_line", "duty_text", "Kind", "PATH", "kinds", "route",
            "Verdict", "check", "store_path", "record", "outcomes", "NoReportOwed",
-           "Reporter"]
+           "Reporter", "MARKS", "BUILT_IN_ITEMS", "AT_LIMIT", "AWAITING", "LIMIT_LINE",
+           "SEND_NOW", "NO_REPORT_BY_LIMIT", "checklist_item", "checklist_unmarked",
+           "cut_line"]

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A reporting child's stamp takes a `checklist` (built-in items `assumptions` and
+  `claims`, or `Heading: what to check`, each item marked true, false, no record or not
+  applicable), `await_by` (the stop waits for a steer from that sender) and `at_limit`
+  (`as-is`: past the run limit's seconds turns asks for the report once and accepts it
+  as it is). The endpoint decides a reporting child's stop under the lock it admits
+  steers under: a steer the child has not seen refuses the stop once, quoted; a stop let
+  through marks the turn ending on every harness; steers from other sessions are refused
+  once the turn has run past its run limit's seconds.
 - The tool-list guard reads a Pi `write` or `edit` path through the core's reader,
   `moxi.paths.pi_path`, in place of its own copy: the same paths are admitted, and a path
   the reader can't place is refused as before, now also where Pi's home can't be found

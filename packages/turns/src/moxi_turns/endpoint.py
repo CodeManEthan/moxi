@@ -92,6 +92,7 @@ from . import config as turns_config
 from . import invocations as turns_invocations
 from . import kept as turns_kept
 from . import report as turns_report
+from . import run_limit as turns_run_limit
 from . import listeners as turns_listeners
 from . import tool_list as turns_tool_list
 from .fork_context import FORK_OF_ENV
@@ -132,6 +133,9 @@ OPEN_WAIT_S = 10.0
 ANSWER_WAIT_S = 1.0
 #: How often a `hold_wait` looks whether its holds were released while it waits.
 HOLD_STEP_S = 0.2
+#: What a reporting child's Stop keeps of `stop_handler.wait_ms` after its wait for an
+#: awaited steer, so its answer still reaches the harness inside the bound.
+AWAIT_MARGIN_S = 0.5
 
 #: A delivery's states: held behind a turn or the load gate; handed to `submit` and not
 #: yet tied; a steer handed to `append` and not yet confirmed; a fork handed to `fork`
@@ -466,10 +470,13 @@ class Endpoint:
             log.error("this session's report duty cannot be read: %s", exc)
             duty = None
         if duty is not None:
+            limit = turns_run_limit.read_stamp(self.env.get(turns_run_limit.RUN_LIMIT_ENV))
             self.reporter = turns_report.Reporter(
                 duty, cwd=getattr(harness, "cwd", None) or os.getcwd(),
                 session=lambda: self.ledger.session_id, env=self.env,
-                keep=self._keep_report)
+                keep=self._keep_report, limit_s=limit.seconds if limit else 0)
+        #: The turn the run limit's line was steered into (`at_limit` `as-is`).
+        self._limit_told: Turn | None = None
         #: A test's hook: when set, `await answer_hook(method, handed)` runs after a
         #: `deliver` or `steer` is recorded and before its answer is written, so a test
         #: can hold the answer past a caller's read bound. Never set outside tests.
@@ -1423,6 +1430,8 @@ class Endpoint:
             turn = d.turn
             d.state = _STARTED
             d.started = Started(turn.turn_id)
+            if self.reporter is not None:
+                self.reporter.confirmed(d.id)
             if turn is self.ledger.open or turn in self._held:
                 turn.steered.append(d.id)
                 if not turn.held:
@@ -1500,6 +1509,8 @@ class Endpoint:
                 self._inflight = None
             with contextlib.suppress(ValueError):
                 self._queue.remove(d.id)
+            if self.reporter is not None:
+                self.reporter.confirmed(d.id)
             if turn is not None:
                 log.info("steer %s needs no turn of its own: turn %s carries it", d.id,
                          turn.turn_id)
@@ -1529,7 +1540,7 @@ class Endpoint:
         act on it as on any Stop."""
         started = time.monotonic()
         if self.reporter is not None and self._gone is None:
-            refused = self.reporter.at_stop()
+            refused = self._report_stop(started)
             if refused:
                 return refused
         left_s = max(0.0, self.stop_wait_s - (time.monotonic() - started))
@@ -1562,6 +1573,54 @@ class Endpoint:
                      ask_id, int(self.stop_wait_s * 1000))
             return None
         return answer if isinstance(answer, str) and answer else None
+
+    def _report_stop(self, started: float) -> str | None:
+        """A reporting child's check at a Stop. A stop that awaits a steer waits for it
+        first, within the Stop's own wait and before the run limit. The decision is taken
+        under the lock `steer` admits under, and one that lets the Stop through marks the
+        open turn ending there, so no steer is admitted after it; the parent is told
+        outside the lock."""
+        reporter = self.reporter
+        deadline = started + max(0.0, self.stop_wait_s - AWAIT_MARGIN_S)
+        with self._lock:
+            while (reporter.awaiting() and self._gone is None
+                   and not self._past_limit() and time.monotonic() < deadline):
+                self._cond.wait(min(0.5, max(0.0, deadline - time.monotonic())))
+        judged = reporter.judge()
+        with self._lock:
+            reason, act = reporter.decide(judged, past_limit=self._past_limit())
+            if act is not None:
+                self.ledger.ending()
+        if act is not None:
+            act()
+        return reason
+
+    def _past_limit(self) -> bool:
+        """Under the lock: whether the open turn of a reporting child with a seconds run
+        limit has run past it."""
+        turn = self.ledger.open
+        limit_s = self.reporter.limit_s if self.reporter is not None else 0
+        return bool(limit_s and turn is not None and turn.started_at
+                    and time.time() - turn.started_at >= limit_s)
+
+    def _steer_limit_line(self) -> None:
+        """Steer `report.LIMIT_LINE` into a reporting child's open turn once it passes its
+        run limit, once a turn, under `at_limit` `as-is`."""
+        reporter = self.reporter
+        if reporter is None or reporter.duty.at_limit != "as-is" or not reporter.limit_s:
+            return
+        with self._lock:
+            turn = self.ledger.open
+            if (self._gone is not None or turn is None or turn.ending or turn.held
+                    or turn is self._limit_told or not reporter.owes
+                    or not self._past_limit()):
+                return
+            self._limit_told = turn
+        d = self.steer(turns_report.LIMIT_LINE, by=turns_config.MODULE, own=True)
+        if d.early is not None:
+            with self._lock:
+                if self._limit_told is turn:
+                    self._limit_told = None     # refused: the next tick tries again
 
     def command_entering(self, request_id: str) -> str | None:
         """A session command is about to take effect: the re-check. A reason
@@ -1802,23 +1861,33 @@ class Endpoint:
             return d
 
     def steer(self, text: str, *, ref: str | None = None, by: str | None = None,
-              senders: tuple[str, ...] = ()) -> Handed:
+              senders: tuple[str, ...] = (), own: bool = False) -> Handed:
         """The text into the running turn: `idle` when none runs (or the open one is
         ending), `loading` with no accepted load. Never waits on the harness: the steer is
         recorded against the open turn and its `append` put on the worker under one hold
         of the lock. It reads `Started`, and watchers get `turn.steered`, once the adapter
         confirms the harness took it (`steered`); the harness's refusal settles it
         `refused` `idle`. It becomes a turn of its own only when the harness reports it
-        held at its turn's end (`on_steer_held`). `by` and `senders` are as `deliver`'s."""
+        held at its turn's end (`on_steer_held`). `by` and `senders` are as `deliver`'s.
+
+        In a child that owes a report, a steer from another session (any but turns' own,
+        `own`) is refused `idle` too once the turn has run past its run limit's seconds,
+        and one admitted is told to the report's check (`Reporter.steered_in`)."""
         with self._lock:
             d = self._new("steer", text, ref, by=by, senders=tuple(senders))
             reason = self._unable("steer")
             turn = self.ledger.open
             if reason is None and (turn is None or turn.ending):
                 reason = "idle"
+            watched = not own and self.reporter is not None and self.reporter.owes
+            if reason is None and watched and self._past_limit():
+                reason = "idle"
             if reason is not None:
                 self._refuse(d, reason, early=True)
                 return d
+            if watched:
+                self.reporter.steered_in(d.id, text, by)
+                self._cond.notify_all()
             d.state = _STEERING
             d.turn = turn
             d.handed_at = time.monotonic()
@@ -2375,6 +2444,10 @@ class Endpoint:
     def _expiry_loop(self) -> None:
         while not self._stopping.wait(min(1.0, max(0.01, self.pending_ttl_s / 4))):
             self._expire(time.monotonic())
+            try:
+                self._steer_limit_line()
+            except Exception:  # noqa: BLE001 - logged; the next tick tries again
+                log.exception("steering the run limit's line failed")
 
     def _expire(self, now: float) -> None:
         """Settle every delivery or command the adapter has held unsettled past

@@ -491,6 +491,28 @@ registers in `moxi.turns.report_routes` (comms, for a session child), all before
 goes through. A report that is exactly the nothing-found text is accepted and only
 logged.
 
+The stamp may add three things. A `checklist`, a list of headings, each a built-in item
+by its name (`assumptions`: each assumption the main agent's replies and asks make;
+`claims`: each claim the person's own prompts make about work, state or records) or your
+own `Heading: what to check`: the report needs each `Heading:` line with one item line
+under it per item, `- <item>: true`, `false`, `no record` or `not applicable` (case
+ignored), or the single line `- none`, and the check names the first heading or line it
+lacks. `await_by`, a steer sender: the stop is refused, not counting against `tries`,
+until a steer from that sender has reached the turn, and the endpoint waits for one
+within `stop_handler.wait_ms` first. `at_limit = "as-is"`: refusals before the run
+limit's seconds don't count; once the turn passes them, turns steers in one line asking
+for the final report now, and the next stop accepts the report as it is, headed by a line
+naming what it left unmarked; a stop with no report is refused once and the next ends it
+`failed`. With no seconds limit stamped, those refusals count as any other. The await
+ends at the run limit under either value.
+
+While a child owes its report, the endpoint decides its stop and admits steers from other
+sessions under one lock. A steer the child has not seen (taken after its report was
+kept, or not yet confirmed by the harness then) refuses the stop once, quoting it, not
+counting. A stop let through marks the turn ending before the parent is told, and every
+later steer is refused `idle`, as is every steer from another session once the turn has
+run past its run limit's seconds.
+
 A child that lives with its parent owes one report per firing. A later firing is handed
 in as a turn of its own carrying its invocation id (`Session.deliver(text,
 invocation=...)`): the endpoint puts the duty line ahead of the brief, and when that turn
