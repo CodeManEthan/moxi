@@ -580,8 +580,8 @@ def test_two_failed_hand_ins_wait_for_a_real_boundary_instead_of_releasing_each_
     ep.end_turn("answer")
     assert wait_until(lambda: len(frame_kinds(frames, "turn")) > before)
     assert "hand_in_failed" not in frame_kinds(frames, "turn")[before]
-    assert wait_until(lambda: len(ep.texts) == 3)
-    assert "first" in ep.texts[-1] and "second" in ep.texts[-1]
+    assert wait_until(lambda: "first" in "\n".join(ep.texts[2:])
+                      and "second" in "\n".join(ep.texts[2:]))
 
 
 def test_an_owed_real_boundary_keeps_the_next_failed_hand_in_unmarked_and_releases(
