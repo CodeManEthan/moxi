@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import os
 import sys
 import time
 from dataclasses import replace
@@ -72,12 +74,12 @@ def test_cancel_has_its_own_path_and_refuses_an_idle_session(turns_env, tmp_path
 
 def test_resume_and_instructions_use_the_session_calls(turns_env, tmp_path):
     log = tmp_path / "agent.jsonl"
-    env = {**__import__("os").environ, "FAKE_ACP_LOG": str(log)}
+    env = {**os.environ, "FAKE_ACP_LOG": str(log)}
     host, endpoint = launch_test_host(cwd=tmp_path, env=env, resume="saved-session",
                                       instructions="keep this short")
     try:
         assert host.session_id == "saved-session"
-        frames = [__import__("json").loads(line) for line in log.read_text().splitlines()]
+        frames = [json.loads(line) for line in log.read_text().splitlines()]
         opened = next(frame for frame in frames if frame.get("method") == "session/resume")
         assert opened["params"]["sessionId"] == "saved-session"
         assert opened["params"]["systemPrompt"]["content"] == "keep this short"

@@ -7,6 +7,7 @@ import contextlib
 import json
 import os
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -71,6 +72,7 @@ class AcpHost(Harness):
         self._last_closed_at: float | None = None
         self._answer: list[str] = []
         self._first_prompt_context: str | None = None
+        self._start_context: str | None = None
         self._closed = False
         self.can = frozenset({"deliver", "only-if-idle", "stop-handler", "exit"})
 
@@ -134,7 +136,8 @@ class AcpHost(Harness):
                                 f"{self.agent_info.get('name') or 'an unnamed agent'}")
         start_context = self.endpoint.ready("startup" if self.resume is None else "resume",
                                             None, announce=False)
-        response = self._open_session(start_context)
+        self._start_context = start_context
+        response = self._open_session(start_context, resume=self.resume is not None)
         session_id = response.get("sessionId") if isinstance(response, dict) else None
         if not isinstance(session_id, str) or not session_id:
             raise ProtocolError("the session response has no sessionId")
@@ -155,7 +158,7 @@ class AcpHost(Harness):
             "clientInfo": {"name": "moxi", "title": "Moxi", "version": package_version()},
         }
 
-    def _open_session(self, start_context: str | None) -> dict:
+    def _open_session(self, start_context: str | None, *, resume: bool) -> dict:
         params: dict[str, object] = {"cwd": self.cwd, "mcpServers": []}
         if start_context and self.profile.start_context == "session":
             params["systemPrompt"] = {"content": start_context, "mode": "append"}
@@ -170,7 +173,8 @@ class AcpHost(Harness):
         meta = dict(self.profile.session_meta(self.launch))
         if meta:
             params["_meta"] = meta
-        if self.resume:
+        if resume:
+            assert self.resume is not None
             params["sessionId"] = self.resume
             method = "session/resume" if self.profile.sessions.resume else "session/load"
             if method.endswith("load") and not self.profile.sessions.load:
@@ -292,7 +296,7 @@ class AcpHost(Harness):
             try:
                 if self.profile.sessions.close:
                     self._call("session/close", {"sessionId": self.session_id})
-                response = self._call("session/new", {"cwd": self.cwd, "mcpServers": []})
+                response = self._open_session(self._start_context, resume=False)
                 session_id = response.get("sessionId")
                 if not isinstance(session_id, str) or not session_id:
                     raise ProtocolError("session/new returned no sessionId")
@@ -410,6 +414,11 @@ def launch(profile: Profile, *, cwd: str | os.PathLike, env: Mapping[str, str] |
 
 
 def main(argv: list[str] | None = None) -> int:
+    from moxi import exit as moxi_exit
+    from moxi import proc as moxi_proc
+
+    from moxi_turns.codex_host import _Life, _Stopped, _why
+
     parser = argparse.ArgumentParser(prog="moxi-turns-acp-host")
     parser.add_argument("--harness", required=True)
     parser.add_argument("--cwd", required=True)
@@ -417,10 +426,32 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--instructions-file")
     args = parser.parse_args(argv)
     instructions = Path(args.instructions_file).read_text() if args.instructions_file else None
-    _host, endpoint = launch(get(args.harness), cwd=args.cwd, resume=args.resume,
-                             instructions=instructions)
-    endpoint.wait_closed()
-    return 0
+    life = _Life()
+    life.install()
+    if moxi_proc.lifeline_kind() is not None:
+        moxi_proc.lifeline(on_close=life.on_lifeline)
+    endpoint = None
+    try:
+        _host, endpoint = launch(get(args.harness), cwd=args.cwd, resume=args.resume,
+                                 instructions=instructions)
+        while not endpoint.wait_closed(0.5):
+            pass
+    except _Stopped:
+        life.armed = False
+        if endpoint is None:
+            print(f"moxi-turns-acp-host: the launch was stopped before the session was "
+                  f"ready ({life.reason})", file=sys.stderr, flush=True)
+            return moxi_exit.ERROR
+        endpoint.stop(f"the ACP host was stopped ({life.reason})")
+    except Exception as exc:  # noqa: BLE001 -- the launch failure is printed for its caller
+        life.armed = False
+        if endpoint is not None:
+            endpoint.stop(f"the ACP host failed: {exc}")
+        print(f"moxi-turns-acp-host: the ACP launch failed: {_why(exc)}", file=sys.stderr,
+              flush=True)
+        return moxi_exit.ERROR
+    life.armed = False
+    return moxi_exit.OK
 
 
 __all__ = ["AcpHost", "launch", "main"]
