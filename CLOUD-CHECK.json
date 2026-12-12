@@ -1,0 +1,13 @@
+{"tip": "cdb7178d78d43afa2cd83667b7e911cc7b3eee4a",
+ "base": "d489a6327149c829c096149cdca918222285a4dc",
+ "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base d489a6327149c829c096149cdca918222285a4dc",
+ "exit": 1,
+ "packages": {"moxi": "failed", "moxi-dev": "passed"},
+ "failed_ids": [],
+ "flaky": [],
+ "environment_failures": [
+  {"id": "packages/moxi/tests/test_units_systemd.py::test_systemd_analyze_verifies_every_generated_file", "kind": "no-ipv6", "why": "systemd-analyze: 'Binding to IPv6 address not available since kernel does not support IPv6', so the ::1 socket unit has no Listen setting (plus 'Failed to connect to system bus')", "rerun": "failed"},
+  {"id": "packages/moxi/tests/test_units_systemd.py::test_systemd_analyze_reads_the_path_line", "kind": "no-system-bus", "why": "returncode 0; only stderr is 'Failed to connect to system bus: No such file or directory'", "rerun": "failed"}
+ ],
+ "duration_s": 469,
+ "notes": "Only failures are 2 sandbox systemd-analyze tests (no IPv6, no system bus); moxi 5900 passed, moxi-dev 2673 passed, browser tests ran (Chromium 1243 symlinked as 1248; cdn.playwright.dev blocked). git 2.43.0 (git-core PPA blocked); no failure tied to repo's fallback mode."}
