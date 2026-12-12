@@ -278,7 +278,20 @@ CLAUDE_CHROME_DIALOG = Screen(
     name="CLAUDE_CHROME_DIALOG",
     phrases=("Claude in Chrome extension detected", "Enter to confirm"),
     option="No, keep browser tools off", move=True, then="gone", answerable=False)
-SCREENS = {"CLAUDE_TRUST_DIR": CLAUDE_TRUST_DIR,
+AGY_FILE_ACCESS = Screen(
+    name="AGY_FILE_ACCESS",
+    phrases=("Allow access to this file?", "No, deny access"),
+    option="Yes, allow access", move=True, then="gone", marker=">", ruled=True,
+    answerable=False)
+AGY_TRUST_DIR = Screen(
+    name="AGY_TRUST_DIR",
+    phrases=("Accessing workspace:", "Do you trust the contents of this project?",
+             "Antigravity CLI requires permission to read, edit, and execute files here."),
+    option="Yes, I trust this folder", move=True, then="gone", marker=">", ruled=False,
+    answerable=False)
+SCREENS = {"AGY_FILE_ACCESS": AGY_FILE_ACCESS,
+           "AGY_TRUST_DIR": AGY_TRUST_DIR,
+           "CLAUDE_TRUST_DIR": CLAUDE_TRUST_DIR,
            "CLAUDE_DEV_CHANNELS": CLAUDE_DEV_CHANNELS,
            "CLAUDE_BYPASS_WARNING": CLAUDE_BYPASS_WARNING,
            "CLAUDE_THEME_PICKER": CLAUDE_THEME_PICKER,

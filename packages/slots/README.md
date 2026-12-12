@@ -228,11 +228,20 @@ had in 10 s, or the server isn't answering yet.
 - Run-end write failures (and failed home moves on native Windows) are logged to
   `hooks.log` in the state directory, and `moxi doctor slots` warns of them: a run whose
   end was missed reads `crashed` after the next server start.
-- `read_screen(slot, screens)` says which of `CLAUDE_TRUST_DIR`, `CLAUDE_DEV_CHANNELS`,
+- `read_screen(slot, screens)` says which of `AGY_FILE_ACCESS`, `AGY_TRUST_DIR`,
+  `CLAUDE_TRUST_DIR`, `CLAUDE_DEV_CHANNELS`,
   `CLAUDE_BYPASS_WARNING`, `CLAUDE_EXIT_DIALOG`, `CLAUDE_THEME_PICKER`, `CLAUDE_WELCOME`
-  and `CLAUDE_CHROME_DIALOG` the run pane shows. `answer_screen(slot, screen, wait_s)`
-  answers one of the first four, and is the only call that sends a key. `pane_use` reads
+  and `CLAUDE_CHROME_DIALOG` the run pane shows. `AGY_TRUST_DIR` reads Antigravity CLI's
+  folder-trust screen in panes 80 columns and wider; a phrase wrapped over two rows does
+  not match. `AGY_FILE_ACCESS` reads its file-access card. `answer_screen(slot, screen, wait_s)` answers one of the four Claude screens,
+  and is the only call that sends a key. `pane_use` reads
   whether a person is at the pane.
+- `capture(slot)` gives the run pane's visible rows as plain text (`Capture.text`, and
+  `Capture.rows` top to bottom), through the same read as `read_screen`: tmux
+  `capture-pane -p`, or WezTerm `get-text` on native Windows. It sends, keeps and redacts
+  nothing; what is kept of it is the caller's to decide. A slot with no run pane, or a
+  pane gone before the read, gives no text and says why in `Capture.why`; an unknown slot
+  is refused `no-slot`, as `read_screen` refuses it. Interface 2 adds it.
 - Errors are `SlotsError`s: `Refused` (with a `reason` word from `REASONS`, including
   `batch-argv`), `TryAgain`, `TmuxError`, `RegistryError`, `UsageError`, and
   `PaneCapError` when a launch's pane cap is on and can't be made, or is required by the

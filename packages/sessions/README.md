@@ -149,10 +149,13 @@ working directory, the start and, for a fork, the parent session's id from line 
 Pi's root (`source.pi_root`) is, in this order: sessions' `pi.root` setting;
 `PI_CODING_AGENT_SESSION_DIR` when it is set and not empty; the `sessionDir` key of the
 `settings.json` in Pi's agent folder (`PI_CODING_AGENT_DIR`, else `~/.pi/agent`) when it
-is a non-empty string; else `<agent dir>/sessions`. The variable and `sessionDir` are
-placed as Pi places them: a leading `~` under the home of the environment read (on
-Windows `USERPROFILE`), a `file://` URL as its path and, on Windows, a Git Bash or WSL
-drive path (`/c/...`, `/mnt/c/...`) as `C:\...`. A settings file that is missing, can't be
+is a non-empty string; else `<agent dir>/sessions`. The agent folder, the variable and
+`sessionDir` are read by the core's Pi path reader (`moxi.paths.pi_path`) as Pi reads
+them: a leading `~` under Pi's home (on Windows `USERPROFILE`), a `file://` URL as its
+path and, on Windows, a Git Bash or WSL drive path (`/c/...`, `/mnt/c/...`) as `C:\...`.
+A folder that reader can't place, such as a `file://` URL Pi can't open, is taken as
+given, so the listing finds nothing there, and `moxi sessions root` says it can't be
+placed and what named it. A settings file that is missing, can't be
 read or isn't a JSON object gives no folder, and the rule goes on; one that starts with a
 byte-order mark is read past it, as Pi reads it.
 
@@ -587,9 +590,10 @@ When it is on, turns refuses, before it runs, an agent's call that names a path 
 transcript root: Claude Code's Read, Grep and Glob, and a shell command on Claude Code or
 Codex. Pi's tools are judged too, once turns runs Pi's calls through its guards: `read`,
 `grep`, `find` and `ls` by their `path` (`grep`, `find` and `ls` by the working directory
-when they name none), each path read as Pi reads it (a leading `@` dropped, a `file://`
-URL taken as its path and, on Windows, `/c/...` or `/mnt/c/...` as `C:\...`), and the
-commands of `bash` (read as sh) and `powershell` (read as
+when they name none), each path read as Pi reads it by the core's Pi path reader (a
+leading `@` dropped, a `file://` URL taken as its path and, on Windows, `/c/...` or
+`/mnt/c/...` as `C:\...`), a path that reader can't place refused, and the commands of
+`bash` (read as sh) and `powershell` (read as
 PowerShell). Each harness's tools are told apart by the call's harness, so Claude Code's
 capitalised names on Pi, or Pi's lower-case ones on Claude Code, are not judged. A call a
 script of Pi's codemode tool makes is judged as a call of its own. sessions declares Pi's
@@ -1252,7 +1256,7 @@ needs the `secrets` extra beside it.
 
 ## Interfaces
 
-`moxi_sessions.api` offers interfaces 2 to 8. Interface 3 is interface 2 plus
+`moxi_sessions.api` offers interfaces 2 to 9. Interface 3 is interface 2 plus
 `retention()` and `Retention`; a module that calls them loads sessions with
 `interface=3`. Interface 4 is interface 3 plus the list's reads: `sessions_list`,
 `sessions_more`, `sessions_newest`, `session_dirs` and `session_opened`; a module
@@ -1271,7 +1275,10 @@ path)`, `held_in` on listings and rows, `find` and `sources` reading a root hand
 by its kind, Grok Build's `grok` mapper module and `testing.GrokSession`, and
 `SkillLoad` and `SKILL_LOAD_VERSION`; a module that stores loads uses the version to
 decide when it must read every source again. A module that calls them loads sessions
-with `interface=8`. Every call of interface 7 behaves as it did.
+with `interface=8`. Interface 9 is interface 8 plus `turn_end(harness, *, opening,
+since, root=None)` and `TurnEnd`, which say whether an Antigravity session's last turn
+has ended from its own transcript; a module that calls it loads sessions with
+`interface=9`. Every call of interface 7 behaves as it did.
 
 `writer(record)` names who a message or tool call's harness says wrote it, from the
 record's role, `injected`, `origin_kind` and flags, never its text: `person` (typed at

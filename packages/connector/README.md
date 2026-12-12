@@ -45,6 +45,13 @@ That keeps every sign-in. Don't use `moxi connector disable` and `enable` for it
 `disable` revokes every grant, so the Claude apps are signed out and each needs a fresh
 code to sign in again.
 
+A stop first gives tool calls already in flight 5 seconds to finish. It then cuts the
+rest and gives each caller a `restarting` answer before the listener stops. A provider
+using interface 7 can make that answer exact with `ctx.tracks()` and `ctx.did(...)`: it
+names work already done so the app does not repeat it. An untracked tool that writes is
+reported as possibly partly done. A tool call that arrives during the drain is refused
+before the tool runs and told to try again in a few seconds.
+
 ## Setting it up
 
 1. `moxi connector enable`.
@@ -295,7 +302,7 @@ mymodule = "moxi_mymodule.connector:PROVIDER"
 
 The connector refuses an entry whose name is not the declaring distribution's module. A
 provider imports nothing of the connector but `moxi_connector.provider`, its interfaces 1
-to 6, which is standard library only. A module that has the connector only through an
+to 7, which is standard library only. A module that has the connector only through an
 extra reaches it with `moxi.modules.load("connector", interface=N).api`, never at its own
 import time.
 
@@ -351,6 +358,11 @@ A `Provider` holds:
   keys a section other than `last-handoff`, or takes the identifier with the session id,
   loads interface 6, and with only interface 5 or older offered builds its `Provider`
   without them.
+- `Ctx.tracks()` and `Ctx.did(text, key=None)`, interface 7: a tool declares that it
+  records its effects, then records each effect as it happens. A later `did` with the
+  same key replaces the earlier line. If a connector stop cuts the call, its restart
+  answer includes those bounded, scrubbed lines; a tracked call with none is safe to
+  retry. Providers built for older interfaces keep working and need no change.
 - `filekit`, interface 5: the one copy of the path rules, the safe read, the walk and the
   word search a provider that lets the chat read files uses (notes' and projects' file
   tools). It is standard library only and imports nothing of secrets: a provider passes
@@ -385,7 +397,8 @@ Each call gets a `Ctx`: the grant's id and label, the request id, `log(**fields)
 fields to the call's log row (names that could carry a secret or a message body are
 refused, and so are the row's own fields the connector writes, `facilitate` and
 `reminded` among them), and `after_answer(fn)`, which runs `fn(written)` once it is known whether the
-answer reached the caller. No code, token or grant ever reaches a provider. Two providers
+answer reached the caller. Interface 7 adds the restart activity methods above. No code,
+token or grant ever reaches a provider. Two providers
 that declare one tool name both lose it.
 
 The connector scrubs every answer before it goes out: from the text and from every string

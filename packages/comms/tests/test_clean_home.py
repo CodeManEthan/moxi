@@ -637,8 +637,14 @@ def stranger_installs_and_two_agents_talk(installed, terminal):
 
     # 6. Nothing outside the home. The audit log is the hook's own output, kept beside it.
     audit = installed["base"] / "audit.tsv"
-    events = [line.split("\t")
-              for line in audit.read_text(encoding="utf-8").splitlines()]
+    audit_lines = audit.read_text(encoding="utf-8").splitlines()
+    for number, line in enumerate(audit_lines, start=1):
+        fields = line.split("\t")
+        before = audit_lines[number - 2] if number > 1 else None
+        after = audit_lines[number] if number < len(audit_lines) else None
+        assert len(fields) == 4, (f"audit line {number} has {len(fields)} fields: "
+                                  f"{line!r}; before: {before!r}; after: {after!r}")
+    events = [line.split("\t") for line in audit_lines]
     assert len(events) > 20, "the hook ran in the installed processes"
     # The home at its real path too: on macOS /tmp leads to /private/tmp, and a private
     # folder is made where its path leads. Windows spells a path in any case.

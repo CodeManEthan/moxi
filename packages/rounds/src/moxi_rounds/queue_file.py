@@ -25,7 +25,9 @@ The kinds:
 - `run`: what the lander read of a batch's CI run or did to it, or, with `head` and no
   batch, of the target's full run at `head`: a read, a rerun, `ci.local` there, a push
   of the head to the target's `ci` ref, and giving the head up after two pushes showed
-  no run. A batch's run may also be a `carry`: one attempt to land the batch on a moved
+  no run. A configured queued-job move adds a `move wait`, `move route`, `move rerun`,
+  `move unroute` and final `move`, all joined by `move`; its cancel is a `cancel` whose
+  `purpose` is `move`. A batch's run may also be a `carry`: one attempt to land the batch on a moved
   target, with `onto`, `base`, `commit` (the merge), `carried`, `why` when it was not,
   main's `paths`, the `shared` and `meeting` paths, `ignored` (`batch` and `main`, the
   paths of each side that left the count as bookkeeping or a checked lockfile),
@@ -56,7 +58,9 @@ The kinds:
 - `round write`: a mirror into a member's round log is owed or done.
 - `finish owed`, `finish done`: a landed member's finish and notices are owed, then
   complete, or, with `refused`, given up for a cause other than a busy lock.
-- `cancel`: cancellation of an ended batch's unfinished CI runs is owed or done.
+- `cancel`: cancellation of an ended batch's unfinished CI runs is owed or done; for a
+  running batch or target read, an ask is `asked` or `refused` with its run ids and
+  `asked_s`, then `done` once those runs have ended.
 - `paused`, `resumed`: the queue stopped taking members that are not urgent, with its
   `reason`, and started again.
 - `red`, `green`: a full run on the target at `head` as the lander read it, with its

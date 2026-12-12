@@ -60,7 +60,6 @@ export function refusalOf(value: unknown): Refusal | null {
 /** One harness's form: the launcher's rows, then the harness's own. */
 export interface Harness {
   name: string;
-  personOnly: boolean;
   fields: FieldDescriptor[];
   /** The generated child form for this harness: null when the catalog sends none. */
   child?: ChildFields | null;
@@ -118,8 +117,7 @@ export function parseCatalog(data: unknown): Catalog | null {
   const out: Harness[] = [];
   for (const item of harnesses) {
     if (!isTable(item) || typeof item.name !== "string" || !Array.isArray(item.fields)) continue;
-    out.push({ name: item.name, personOnly: item.person_only === true, fields: descriptors(item.fields),
-               child: childFieldsOf(item.child) });
+    out.push({ name: item.name, fields: descriptors(item.fields), child: childFieldsOf(item.child) });
   }
   return { state: "up", detail: null, harnesses: out, childKeys: childKeysOf(read.fields.child_keys) };
 }
@@ -143,11 +141,6 @@ export function fieldsFor(catalog: Catalog | null, harness: string): FieldDescri
     out.push(field.name === HARNESS ? { ...field, default: harness } : field);
   }
   return out;
-}
-
-/** Whether the harness's catalog lets only the person start it. */
-export function personOnly(catalog: Catalog | null, harness: string): boolean {
-  return catalog?.harnesses.find((item) => item.name === harness)?.personOnly ?? false;
 }
 
 /** One value a preset sets: a list row's in `items`, any other's in `value`. An inline

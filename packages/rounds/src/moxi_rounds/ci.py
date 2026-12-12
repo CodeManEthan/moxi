@@ -31,9 +31,9 @@ standard output is read, as JSON. From `ids`: a list of objects, each with `id` 
 `status`, `conclusion` and `createdAt`, and `url` when there is one. From `jobs`, run
 once for each workflow read by its jobs that has a run at the tip, `{run}` filled with
 that run's `databaseId`: a list of objects, each with `name`, `status` and
-`conclusion`, and `url` when there is one. From `PICK_LOG`, run with the `--repo` the
-setting's commands give (`gh_repo`) for the pick job of a completed run, `{job}` filled
-with the job's `databaseId`: the job's log, whose last line holding `picked: ` and then
+`conclusion`, and `url` when there is one. From `PICK_LOG`, run through GitHub's
+jobs-log API once the pick job is completed, `{job}` filled with its `databaseId`: the
+job's log, whose last line holding `picked: ` and then
 a JSON list of names gives the picked packages, and whose last line holding
 `picked for <pattern>: ` and a JSON list gives what the pick picked for that `matrix`
 pattern (`picks_in`); a pattern with no such line takes the picked packages. Any command failing to start, exiting other
@@ -56,13 +56,14 @@ pattern matches; a name no job has, or a pattern none matches, reads `pending` w
 run is not completed and `absent` once it is, and with no run at the tip each job it
 names reads `absent`, unasked. Where the entry names a `pick` job and it reads `green`,
 a job of a `matrix` pattern the pick did not run reads `skipped`: one concluded
-`skipped`, and, once the run is completed, a pattern no job matches that the pick
-picked nothing for (an empty list); a pattern no job matches that the pick picked
+`skipped`, and a pattern no job matches that the completed pick picked nothing for
+(an empty list), while the rest of the run may still go; a pattern no job matches that the pick picked
 something for reads `absent`, as does every unmatched pattern where the pick is not
 green. A job the entry names
 as itself never reads `skipped`: concluded `skipped`, it reads `red`, and missing, it
 reads `absent`. Such a workflow reads `green` only when every job it names reads `green`
-or `skipped`, else the first of `red`, `absent` and `pending` that one reads; so does the
+or `skipped`, else the first of `cancelled`, `red`, `absent` and `pending` that one
+reads; so does the
 whole reading of every workflow. The picked packages are recorded as the workflow's
 `picked`.
 
@@ -143,9 +144,11 @@ SKIPPED = "skipped"
 PENDING = "pending"
 RED = "red"
 ABSENT = "absent"
+#: A completed run or job whose conclusion is cancelled.
+CANCELLED = "cancelled"
 #: Which reading the whole is, where not every workflow reads green: the first of
 #: these that one does.
-_FIRST = (RED, ABSENT, PENDING)
+_FIRST = (CANCELLED, RED, ABSENT, PENDING)
 
 _STATUS_FIELDS = ("headSha", "workflowDatabaseId", "status", "conclusion", "createdAt")
 _JOB_FIELDS = ("name", "status", "conclusion")
@@ -154,7 +157,8 @@ RUN = "{run}"
 #: The placeholder of `PICK_LOG` that a job's id fills.
 JOB = "{job}"
 #: The command that prints a job's log, read for the pick job's `picked:` line.
-PICK_LOG = ("gh", "run", "view", "--job", JOB, "--log")
+PICK_LOG = ("gh", "api", "--allow-escape-sequences",
+            "repos/{slug}/actions/jobs/{job}/logs")
 #: A line of a pick job's log that names what it picked, as a JSON list: `picked: ` the
 #: packages, or `picked for <pattern>: ` what it picked for a `matrix` pattern's jobs.
 _PICKED = re.compile(r"picked(?: for (.+?))?: (\[.*\])\s*$")
@@ -193,6 +197,21 @@ class Retest:
 
 
 @dataclass(frozen=True)
+class Move:
+    """A queued-job move: job-name ``patterns``, the runner ``label`` whose
+    ``slots`` must be full, the minimum ``after_s`` wait, the destination runner
+    label ``to``, and the ``route`` and ``unroute`` command words."""
+
+    patterns: tuple[str, ...]
+    label: str
+    slots: int
+    after_s: float
+    to: str
+    route: tuple[str, ...]
+    unroute: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class Declared:
     """A repo's `ci` setting: the `workflows`, the words of the `local` command as
     written with `{memory_mib}` and `{workers}` filled from its table (None for `none`),
@@ -204,8 +223,9 @@ class Declared:
     `jobs` command (None for the built-in paged read),
     `status_timeout_s`, the words of the `reach` command with `{base}` still unfilled
     (None when the project declares none), `reach_timeout_s` (None then too), the
-    focused red-batch `retest` (None when absent), and the `build_workflows` a queue
-    project's check by CI reads (empty when it names none)."""
+    focused red-batch `retest` (None when absent), the `build_workflows` a queue
+    project's check by CI reads (empty when it names none), and its queued-job `move`
+    (None when absent)."""
 
     workflows: tuple[Workflow, ...]
     local: tuple[str, ...] | None
@@ -224,6 +244,7 @@ class Declared:
     reach_timeout_s: float | None = None
     retest: Retest | None = None
     build_workflows: tuple[Workflow, ...] = ()
+    move: Move | None = None
 
     @property
     def templates(self) -> tuple[str, ...]:
@@ -287,7 +308,24 @@ def declared(settings, repo: str) -> Declared | None:
         reach=reach,
         reach_timeout_s=reach_timeout_s,
         retest=retest,
-        build_workflows=tuple(_workflow(one) for one in found.get("build_workflows") or ()))
+        build_workflows=tuple(_workflow(one) for one in found.get("build_workflows") or ()),
+        move=_move_of(found))
+
+
+def _move_of(found: Mapping) -> Move | None:
+    """The checked ``ci.move`` table as a :class:`Move`, or None when absent."""
+    table = found.get("move")
+    if not isinstance(table, Mapping):
+        return None
+    return Move(
+        patterns=tuple(str(one) for one in table.get("jobs") or ()),
+        label=str(table.get("label")),
+        slots=int(table.get("slots")),
+        after_s=float(table.get("after_s")),
+        to=str(table.get("to")),
+        route=tuple(str(one) for one in table.get("route") or ()),
+        unroute=tuple(str(one) for one in table.get("unroute") or ()),
+    )
 
 
 def _retest_of(found: Mapping) -> Retest | None:
@@ -586,6 +624,8 @@ def _runs(argv: Sequence[str], found: list[dict]) -> list[dict]:
 def _word(run: Mapping) -> str:
     if run.get("status") != "completed":
         return PENDING
+    if run.get("conclusion") == CANCELLED:
+        return CANCELLED
     return GREEN if run.get("conclusion") == "success" else RED
 
 
@@ -639,7 +679,7 @@ def _job_words(flow: Workflow, run: Mapping, jobs: Sequence[Mapping],
                  and "matrix" not in one and one["reading"] == GREEN), None)
     if pick is None:
         return [one for one, _job in each], None
-    picks = picked_of(pick) if ended and picked_of is not None else None
+    picks = picked_of(pick) if picked_of is not None else None
     for one, job in each:
         # A job the entry names as itself never reads skipped: a skip of one is a lost
         # check, not one the pick left out.
@@ -647,7 +687,7 @@ def _job_words(flow: Workflow, run: Mapping, jobs: Sequence[Mapping],
             continue
         if job is None:
             # A pattern no job matches: skipped only where the pick picked nothing for it.
-            if (one["reading"] == ABSENT and picks is not None
+            if (one["reading"] in (ABSENT, PENDING) and picks is not None
                     and not picks.get(one["matrix"], picks[None])):
                 one["reading"] = SKIPPED
         elif job.get("status") == "completed" and job.get("conclusion") == "skipped":
@@ -754,8 +794,9 @@ def read_runs(found: Declared, *, values: Mapping[str, str], cwd,
         if job.get("databaseId") is None:
             raise ReadFailed(found.jobs or JOBS, f"printed a pick job with no databaseId: "
                                          f"{dict(job)!r}")
-        argv = (*(word.replace(JOB, str(job["databaseId"])) for word in PICK_LOG),
-                *gh_repo(found))
+        named = gh_repo(found)
+        argv = tuple(word.replace(JOB, str(job["databaseId"]))
+                     for word in gh_api_argv(PICK_LOG, named[1] if named else None))
         return picks_in(argv, _output(argv, cwd=cwd, timeout_s=found.status_timeout_s)
                         .decode(errors="replace"))
 
@@ -826,8 +867,9 @@ def gh_repo(found: Declared) -> tuple[str, ...]:
 def run_jobs(found: Declared, run: str, *, values: Mapping[str, str],
              cwd) -> tuple[tuple[str, ...], list[dict]]:
     """The jobs of the run `run` by its configured command, or by the built-in paged
-    read, each with `name`, `status`, `conclusion`, `databaseId` and `url`, and the argv
-    that ran. Raises `ReadFailed` for a failed read."""
+    read, each with `name`, `status`, `conclusion`, `databaseId`, `url` and, when the
+    host gives it, `startedAt`; and the argv that ran. Raises `ReadFailed` for a failed
+    read."""
     if found.jobs is not None:
         argv = tuple(word.replace(RUN, run) for word in checking.fill(found.jobs, values))
         return argv, _jobs(argv, _json(argv, cwd=cwd, timeout_s=found.status_timeout_s))
@@ -841,7 +883,12 @@ def run_jobs(found: Declared, run: str, *, values: Mapping[str, str],
     except ValueError:
         raise ReadFailed(argv, "printed something that is not pages of jobs") from None
     jobs = [{**{field: one[field] for field in _JOB_FIELDS if field in one},
-             "databaseId": one.get("id"), "url": one.get("html_url")}
+             "createdAt": one.get("created_at"),
+             "databaseId": one.get("id"),
+             "labels": one.get("labels"),
+             "runner": one.get("runner_name"),
+             "startedAt": one.get("started_at"),
+             "url": one.get("html_url")}
             for one in pages]
     return argv, _jobs(argv, jobs)
 
@@ -959,6 +1006,7 @@ def met(state: states.State, stage: str, *, tip: str, now: Now) -> bool:
 __all__ = [
     "ABSENT",
     "BRANCH",
+    "CANCELLED",
     "Declared",
     "GREEN",
     "IDS",
@@ -967,6 +1015,7 @@ __all__ = [
     "JOBS",
     "LOCAL",
     "LOCAL_JOB",
+    "Move",
     "NONE",
     "Now",
     "OWN_SLUG",

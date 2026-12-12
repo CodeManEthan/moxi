@@ -276,6 +276,21 @@ def test_root_names_pis_root_and_where_it_came_from(case, pi_env, capsys, monkey
     assert out.splitlines()[-2:] == [f"pi: {pi_root} (live)", f"  from: {detail}"]
 
 
+def test_a_pi_session_dir_the_core_reader_can_t_place_lists_nothing_and_root_says_so(
+        pi_env, capsys, monkeypatch):
+    # Node refuses a URL with a host off Windows, so Pi opens no such folder; sessions
+    # lists nothing there rather than stop, and `root` says why.
+    if sys.platform == "win32":
+        pytest.skip("on Windows the URL names a share")
+    monkeypatch.setenv("PI_CODING_AGENT_SESSION_DIR", "file://elsewhere/srv/pi")
+    code, out, _ = run(capsys, "list", "--harness", "pi")
+    assert code == 0
+    code, out, _ = run(capsys, "root")
+    assert code == 0
+    detail = out.splitlines()[-1]
+    assert detail.startswith("  from: PI_CODING_AGENT_SESSION_DIR; Pi's folder can't be placed")
+
+
 def test_find_a_pi_session_in_either_layout(pi_env, capsys, monkeypatch, tmp_path):
     named = tmp_path / "named"
     monkeypatch.setenv("PI_CODING_AGENT_SESSION_DIR", str(named))

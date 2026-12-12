@@ -48,9 +48,7 @@ packages/sessions/src/moxi_sessions/shape.py	gen_ai.tool.call.id	an attribute na
 packages/sessions/src/moxi_sessions/shape.py	gen_ai.tool.name	an attribute name of the OpenTelemetry GenAI conventions
 packages/sessions/src/moxi_sessions/shape.py	isApiErrorMessage	a boolean Claude Code writes on a transcript line
 packages/sessions/src/moxi_sessions/source.py	PI_CODING_AGENT_SESSION_DIR	the environment variable Pi reads its session folder from
-packages/sessions/src/moxi_sessions/source.py	normalizePath	the function of Pi's that places a path it is given
 packages/sessions/src/moxi_sessions/source.py	sessionDir	the key of Pi's settings that names its session folder
-packages/sessions/tests/test_pi.py	normalizePath	the function of Pi's that places a path it is given
 packages/turns/src/moxi_turns/additions.py	mcp__name__tool	the shape of an MCP tool rule in Claude Code's permission syntax
 packages/turns/src/moxi_turns/claude_endpoint.py	AgentStatus	Claude Code's type for an agent's status
 packages/turns/src/moxi_turns/codex.py	multi_agent_v2	the name of a Codex feature that spawns subagents

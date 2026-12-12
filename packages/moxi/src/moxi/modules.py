@@ -105,8 +105,8 @@ BROKEN = "broken"
 
 #: The newest announcement schema this moxi reads. Schema 2 adds the switch form of a
 #: socket daemon's `start`; schema 3 adds a timer's `stop`; schema 4 adds a daemon's
-#: `slice`.
-ANNOUNCES = 4
+#: `slice`; schema 5 adds a daemon's Windows `stop_command`.
+ANNOUNCES = 5
 
 _EMPTY: Mapping = MappingProxyType({})
 
@@ -183,8 +183,20 @@ _SLICE = _Deferred(r"moxi-[a-z0-9]+\.slice")
 
 _PLATFORMS = ("linux", "darwin", "win32")
 _DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
-_DAEMON_KEYS = frozenset({"command", "args", "doc", "stop", "upgrade", "memory_high",
-                          "memory_swap_max", "platforms", "switch", "socket", "slice"})
+_DAEMON_KEYS = frozenset({
+    "args",
+    "command",
+    "doc",
+    "memory_high",
+    "memory_swap_max",
+    "platforms",
+    "slice",
+    "socket",
+    "stop",
+    "stop_command",
+    "switch",
+    "upgrade",
+})
 _TIMER_KEYS = frozenset({"command", "args", "doc", "every", "at", "days", "switch",
                          "platforms", "stop"})
 #: A daemon's `socket` keys, and what may start such a daemon: its sockets at the first
@@ -199,6 +211,8 @@ _START_SWITCH_SCHEMA = 2
 _TIMER_STOP_SCHEMA = 3
 #: The schema that brought a daemon's `slice`.
 _DAEMON_SLICE_SCHEMA = 4
+#: The schema that brought a daemon's Windows `stop_command`.
+_DAEMON_STOP_COMMAND_SCHEMA = 5
 #: Keys a run-time declaration (from `UNITS_FROM`) may carry beside the others.
 _RUNTIME_KEYS = frozenset({"argv", "cwd", "enabled"})
 _STORE_KEYS = frozenset({"root", "path", "kind", "private", "retention", "rebuildable",
@@ -961,7 +975,9 @@ def _across(values: Mapping[str, object], fields: dict, module: str | None) -> l
     announces = values.get("ANNOUNCES", KNOWN["ANNOUNCES"])
     for name, entry in daemons.items():
         problem = (start_schema_problem(f"DAEMONS[{name!r}]", entry, announces)
-                   or daemon_slice_schema_problem(f"DAEMONS[{name!r}]", entry, announces))
+                   or daemon_slice_schema_problem(f"DAEMONS[{name!r}]", entry, announces)
+                   or daemon_stop_command_schema_problem(
+                       f"DAEMONS[{name!r}]", entry, announces))
         if problem:
             problems.append(problem)
     for name, entry in timers.items():
@@ -1177,6 +1193,10 @@ def _daemon(where: str, entry: Mapping) -> None:
     if "upgrade" in entry and get("upgrade") not in ("restart", "keep"):
         raise _Bad(f"has {where} upgrade = {get('upgrade')!r}; it must be 'restart' or "
                    "'keep'")
+    if "stop_command" in entry and not (isinstance(get("stop_command"), str)
+                                         and _UNIT_NAME.fullmatch(get("stop_command"))):
+        raise _Bad(f"has {where} stop_command = {get('stop_command')!r}; it must be a "
+                   "console script's name, not a path")
     for key in ("memory_high", "memory_swap_max"):
         if key in entry and not _size(get(key)):
             raise _Bad(f"has {where} {key} = {get(key)!r}; it must be a size: digits with "
@@ -1269,6 +1289,21 @@ def daemon_slice_schema_problem(where: str, entry: object,
         return None
     return (f"has {where} slice = {entry['slice']!r}, a daemon key that comes with "
             f"ANNOUNCES = {_DAEMON_SLICE_SCHEMA}; the module announces {announces!r}")
+
+
+def daemon_stop_command_schema_problem(where: str, entry: object,
+                                       announces: object) -> str | None:
+    """Why a daemon entry's `stop_command` is refused under schema `announces`: it came
+    with schema 5, so a module that announces less can't mean it. None when the entry has
+    no `stop_command` or the schema reads it."""
+    if not isinstance(entry, Mapping) or "stop_command" not in entry:
+        return None
+    if isinstance(announces, int) and not isinstance(announces, bool) \
+            and announces >= _DAEMON_STOP_COMMAND_SCHEMA:
+        return None
+    return (f"has {where} stop_command = {entry['stop_command']!r}, a daemon key that "
+            f"comes with ANNOUNCES = {_DAEMON_STOP_COMMAND_SCHEMA}; the module announces "
+            f"{announces!r}")
 
 
 def stem_clashes(daemons: Mapping, timers: Mapping) -> list[tuple[str, str, str]]:

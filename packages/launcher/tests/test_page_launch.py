@@ -969,7 +969,7 @@ def test_a_launch_writes_its_request_file_and_spawns_its_job_detached(work, harn
     data = json.loads(path.read_text())
     assert data["act"] == "launch" and data["request_id"] == rid
     assert data["typed"]["model"] == "opus" and data["typed"]["cwd"] == str(work)
-    assert data["left_out"] == []
+    assert data["left_out"] == [] and "via" not in data
     # A second use of the ticket is a 409, and spawns nothing.
     status, answer = post("/api/launch", {**headless(work, model="opus"),
                                           "ticket": said["ticket"]})

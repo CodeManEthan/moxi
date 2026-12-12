@@ -53,14 +53,16 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
                     "dealt with; urgent members still land meanwhile")
     if queue.waiting_on is not None:
         said.append(f"waiting: {queue.waiting_on.get('reason')}")
+    said.extend(move_lines(queue))
     for running in queue.running_batches():
         read = next((one for one in reversed(running.runs) if one.get("kind") == "read"),
                     None)
         run = read or {}
         reading = run.get("reading") or "not read yet"
         url = f"   {run['url']}" if run.get("url") else ""
-        if run.get("running"):
-            reading = f"still running: {_running(run)}"
+        pending = _running(run)
+        if pending is not None:
+            reading = pending
         carrying = _carrying(queue.repo, running, now_s,
                              lander_runs=lander_runs or started is not None)
         stacked = f", on {running.on}" if running.on is not None else ""
@@ -118,10 +120,10 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
         said.append(landing)
     head_read = next((one for one in reversed(queue.head_runs)
                       if one.get("kind") == "read"), None)
-    if (head_read is not None and head_read.get("running")
+    if (head_read is not None and _running(head_read) is not None
             and queue.main_at(str(head_read.get("head"))) is None):
-        said.append(f"main's full run at {str(head_read.get('head'))[:12]}: still "
-                    f"running: {_running(head_read)}")
+        said.append(f"main's full run at {str(head_read.get('head'))[:12]}: "
+                    f"{_running(head_read)}")
     spell = spell_line(queue)
     if spell is not None:
         said.append(spell)
@@ -135,6 +137,68 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
             said.append(f"main's full run at {str(one.get('head'))[:12]} {what}, "
                         "and the ci setting names no ref to push it to")
     return said + told_lines(queue)
+
+
+def move_lines(queue: queue_file.Queue) -> list[str]:
+    """The queued-job move waits, open route, in-flight move and completed moves."""
+    waits: list[dict] = []
+    moves: list[dict] = []
+    cancels: dict[str, dict] = {}
+    routes: dict[str, dict] = {}
+    owed: set[tuple[str, str]] = set()
+    for event in queue.events:
+        move_id = event.get("move")
+        if not move_id:
+            continue
+        if event.get("event") == queue_file.CANCEL and event.get("purpose") == "move":
+            cancels[str(move_id)] = event
+            continue
+        if event.get("event") != queue_file.RUN:
+            continue
+        kind = event.get("kind")
+        if kind == "move wait":
+            waits.append(event)
+            if event.get("state") == "label under full":
+                owed.update((str(one[0]), str(one[1]))
+                            for one in event.get("job_keys") or ())
+        elif kind == "move route" and event.get("code") == 0:
+            routes[str(move_id)] = event
+        elif kind == "move unroute" and event.get("code") == 0:
+            routes.pop(str(move_id), None)
+        elif kind == "move":
+            moves.append(event)
+    found: list[str] = []
+    for route in routes.values():
+        found.append(f"queued-job route left on since {times.moment(route.get('at'))}: "
+                     f"{_move_place(route)}")
+    completed = {str(one.get("move")) for one in moves}
+    for move_id, cancel in cancels.items():
+        if move_id not in completed:
+            jobs = ", ".join(str(one.get("name")) for one in cancel.get("jobs") or ())
+            found.append(f"queued-job move in flight: {_move_place(cancel)}, "
+                         f"{cancel.get('state')}, {jobs or 'jobs unknown'}")
+    for wait in waits:
+        jobs = ", ".join(str(one.get("name")) for one in wait.get("jobs") or ())
+        count = wait.get("label_count")
+        found.append(f"queued-job move wait: {_move_place(wait)}, "
+                     f"{jobs or 'jobs unreadable'}: {wait.get('state')}"
+                     + ("" if count is None else f" ({count} on the label)"))
+    if owed:
+        found.append(f"queued-job waits owed after the switch: {len(owed)}")
+    for move in moves:
+        length = max(0.0, float(move.get("window_end_s") or 0)
+                     - float(move.get("window_start_s") or 0))
+        jobs = ", ".join(str(one.get("name")) for one in move.get("jobs") or ())
+        found.append(f"queued-job move: {_move_place(move)}, {jobs or 'jobs unknown'}: "
+                     f"{move.get('state')}, route window {times.duration(length)}")
+    return found
+
+
+def _move_place(event: dict) -> str:
+    """The candidate or target named by a move record."""
+    if event.get("batch") is not None:
+        return f"batch {event.get('batch')}"
+    return f"target at {str(event.get('head'))[:12]}"
 
 
 def beside_line(queue: queue_file.Queue, *, batches_at_once: int = 1) -> str | None:
@@ -237,9 +301,19 @@ def _carrying(repo: str, running: queue_file.Batch, now_s: float, *,
             if carry is not None else "")
 
 
-def _running(read: dict) -> str:
-    """The runs a read event found still running, and since when."""
-    return f"run {', '.join(map(str, read['running']))}, since {times.moment(read.get('at'))}"
+def _running(read: dict) -> str | None:
+    """What a read event still waits for, and since when."""
+    since = f", since {times.moment(read.get('at'))}"
+    if read.get("waiting"):
+        jobs = ", ".join(map(str, read["waiting"]))
+        return f"waiting for gating jobs {jobs}{since}"  # noqa: MX7 -- times.moment above
+    if read.get("cancelling"):
+        runs = ", ".join(map(str, read["cancelling"]))
+        return f"waiting for cancellation of run {runs}{since}"  # noqa: MX7 -- times.moment above
+    if read.get("running"):
+        runs = ", ".join(map(str, read["running"]))
+        return f"still running: run {runs}{since}"  # noqa: MX7 -- times.moment above
+    return None
 
 
 def spell_line(queue: queue_file.Queue) -> str | None:

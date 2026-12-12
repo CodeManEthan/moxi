@@ -191,10 +191,10 @@ refused, `not-carried`), mints no session id, and starts no turns host; resume, 
 relaunch, keep-warm and clear-expired refuse it (`plain-harness`: use the harness itself),
 and park leaves it alone. `moxi launcher show` and `exit-session` take the launch's
 request id; exit-session ends a plain launch's process tree at once. A first turn on the
-command line of a command
-found as a Windows `.cmd` or `.bat` file is refused (`batch-prompt`); launch headless
-there. `moxi launcher preview` prints a `removes:` line naming the environment names a
-launch takes out.
+command line of a command found as a Windows `.cmd` or `.bat` file is refused
+(`batch-prompt`). A harness with a headless mode may launch headless; one without needs a
+non-batch form of its command. `moxi launcher preview` prints a `removes:` line naming the
+environment names a launch takes out.
 
 **Muse.** Muse is a plain harness too. `moxi launcher run --harness muse --model
 muse-wonder-1.0` starts it in this terminal, its first turn (from `--brief`) the first
@@ -230,13 +230,13 @@ headless only. Muse shares the `model` and `effort` rows, so a `[defaults] model
 every Muse launch; its effort takes none, minimal, low, medium, high, xhigh, max and
 ultra.
 
-**Antigravity.** Antigravity starts as bare `agy`, in a terminal or a slot, with nothing
-sent into it. Any launcher path may start it, on any sign-in, as it may any other
-harness: your own typed command, a launch from Home's box, a preset, an agent, the queue
-or a replay. It has no headless mode and takes no first turn, so a queue job, which
-always carries a brief, is accepted with `--target slot` but refused when it launches
-(`no-first-turn`). Moxi adds no first turn, system text, hook, MCP server or settings of
-its own to the session.
+**Antigravity.** Antigravity starts as bare `agy` when the launch has no first turn. A
+brief, handoff or relaunch text starts it as `agy --prompt-interactive "<first turn>"`
+in a terminal or a slot. Any launcher path may start it, on any sign-in, as it may any
+other harness: your own typed command, a launch from Home's box, a preset, an agent, the
+queue or a replay. It has no headless mode. A queued job starts in its slot with its
+brief as the first turn. Moxi adds no system text, hook, MCP server or settings of its
+own to the session.
 
 Its rows are `model` (`--model`), `effort` (`--effort`), `mode` (`--mode`),
 `terminal_sandbox` (`--sandbox`), `skip_permissions`
@@ -292,6 +292,10 @@ its run files, holding `skipDangerousModePermissionPrompt: true` for that launch
 A Codex launch settles its folder's trust on its own command line (below), so Codex's
 trust screen does not show. A Muse slot launch likewise passes its per-run workspace
 trust flag, so Muse's trust screen does not show and no saved trust choice is written.
+An Antigravity slot launch watches for agy's folder-trust screen but never answers it.
+If it appears, the launch ends `failed`, `screen-not-answered`, with the session left in
+its slot for you to attach and answer. Every Antigravity slot launch now waits up to
+`startup.wait_s` when the screen does not appear, then ends `started`, `ready-unknown`.
 
 Three more Claude Code screens are on the watch with no setting, and the launcher never
 answers them: the first-run theme picker and the welcome screen ("Security notes ... Press
@@ -323,6 +327,22 @@ the folder, or the git project it belongs to, a trust level; with no entry there
 folder runs `trusted` for this launch only, written nowhere. A folder you want untrusted
 needs one `trust_level = "untrusted"` entry there. `preview` prints which case applied,
 and the launch records it as its `trust` value. The launcher never writes Codex's config.
+
+**Antigravity folder trust.** Every Antigravity slot launch trusts its own folder for
+that launch through one inline settings object, so agy's folder-trust question no longer
+appears there. The object keeps the person's `settings` row object and trusted workspaces,
+then adds the launch folder and its distinct canonical path. In a linked worktree, when
+the worktree's own git files point both ways between its `.git` file, git directory and
+common directory, the object also adds read-only rules for the `.git` file and common
+directory. That common-directory read exposes every branch's objects and refs and the
+repository's `config`, which may hold a credential in a remote URL. The person's saved
+and per-launch allow, deny and ask rules are kept; no launcher-supplied write rule is
+added. A path whose spelling cannot be carried safely gets no rule. The object also
+turns off agy's feedback survey unless the row set it. The launcher reads agy's saved
+`~/.gemini/antigravity-cli/settings.json` for the launch record and permission rules but
+never writes it or a file named by the row. A saved file or row value it cannot read as
+the needed JSON is refused `trust-unsettled` before agy starts. A terminal launch still
+passes the row as given and shows agy's own trust question for an unseen folder.
 
 **The brief.** Without turns, the brief (or the handoff) is the harness's opening prompt.
 With turns, a launch in this terminal or in a slot waits until the session is ready and
@@ -457,6 +477,35 @@ close the file because they change from one launch of a seat to the next: everyt
 before them is the same each time, so Claude's prompt cache reuses it instead of writing
 it again. A Codex seat under turns gets the same lines in its start context, with the
 launch lines ahead of the instructions, since turns cuts a long answer from its end.
+
+A launch with a stable prefix (`stable_prefix`, set on the queue's headless Claude runs)
+keeps the system prompt file byte for byte the same for every launch of one preset, so
+a fork reads its base's cached prefix: the block names no directory, comms name or
+scope, and the lines new at each launch, the comms name among them, open the first turn
+instead:
+
+```text
+--- LAUNCH IDENTITY (stamped at launch) ---
+project key:   site
+handoff dir:   ...
+
+<the seat's instructions>
+```
+
+```text
+Brief from launcher, launched by you
+--- THIS LAUNCH (new at each launch) ---
+project cwd:   /home/you/work/site
+session id:    5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f
+identity:      site-worker-2
+forked from:   session 0d9e...; any THIS LAUNCH block, comms name, roster or ...
+start posture: go
+```
+
+The `forked from:` line shows only on a fork. It disowns what the fork inherits that was
+written for the session it forks: that session's id, always, and the comms name it ran
+as when that name differs from the fork's own. An interactive launch with a stable
+prefix loses its name at a `/clear`, as it loses its directory and session id.
 
 **Policy directors.** comms' config names policy directors (`[policy] directors`) that
 direct every comms session on the box, on top of the directors its launch names. A seat
@@ -944,8 +993,11 @@ Interface 5 adds headless conversation reuse. `LaunchRequest.reuse` takes
 launcher resolves the request as a fresh launch, then takes only the named conversation.
 `reuse_mismatch(request, parent_request_id)` lists the non-job rows that differ from the
 parent; `launch`, `check`, and `preview` refuse reuse before writing a row when that list
-is not empty. A reused request must also set `stable_prefix = true`, and its parent row
-must record the same value. `launch_env(row)` reconstructs the environment recorded by a
+is not empty. A comms name drawn from a preset's name sequence compares as that
+sequence, which the row records when the name is drawn: two launches that drew from one
+sequence match whatever free names they got, a drawn name never matches a fixed one, and
+a row recorded before sequences were compares by name. A reused request must also set
+`stable_prefix = true`, and its parent row must record the same value. `launch_env(row)` reconstructs the environment recorded by a
 launch, and `session_roots(row)` gives that Claude launch's transcript root. Interface 5
 also lets `fork` launch headless with a brief or brief file, hand-off destination, usage
 warning, and wall-clock bound.
@@ -1793,7 +1845,7 @@ The settings, each a flag of `queue add`:
 |---|---|---|
 | `--brief-file FILE` | required | the brief |
 | `--id ID` | the brief's file stem, then `-<n>` | the job's name: letters, digits, `.`, `_`, `-`; it names the job's hand-off folder, so it may not be all dots, end in a dot, or be a name Windows keeps for a device (`CON`, `NUL`, `COM1` and the like, with or without an extension). A job not yet ended holds its id in any case (`id-in-use`) |
-| `--harness H[,H...]` | `any` | the harnesses it may run on, in the order you prefer them; `any` is every rotation entry in rotation order, and one harness pins the job to it. Each is one the catalog has, named once; one only a person may start is refused (`person-only`) |
+| `--harness H[,H...]` | `any` | the harnesses it may run on, in the order you prefer them; `any` is every rotation entry in rotation order, and one harness pins the job to it. Each is one the catalog has, named once |
 | `--model M`, `--effort E` | the preset's | checked by the catalog's rows on every harness the job may run on (below); `--model` takes a one-harness list (`needs-one-harness`) |
 | `--cwd DIR`, `--add-dir DIR` | the preset's place, none | the working folder, and more folders the session may reach |
 | `--target headless\|slot` | the rotation entry's | `terminal` is refused (`no-terminal`): the tick that starts a job has none |
@@ -1972,11 +2024,17 @@ there.
 
 A queued slot run is exited by its waiter, with `moxi launcher exit-session`, once its
 first turn has ended and the session reads quiet; a held exit is tried again every 30
-seconds. With `--keep-open` it stays open until someone ends it (the person or the agent
+seconds. A plain harness's run is read from the harness's own record through sessions
+instead: the waiter exits it only when two reads 30 seconds apart both show its last
+turn ended, with no background command still to come back and the same last record. A
+plain run whose record can't be read that way, and a row with no start time, are read
+not at all and run to their wall clock. With `--keep-open` it stays open until someone ends it (the person or the agent
 in it, `moxi launcher exit-session`, or `queue remove --end`), and so does a slot run
 turns can't reach. Its wall-clock bound ends it either way, and a kept-open run that wrote
 `state: done` settles `done` there. While it runs, its job holds its folder and a job
-`--after` it waits.
+`--after` it waits. A queued slot run whose harness draws a held screen mid-run (agy's
+file-access card) is marked held in `queue list` and told to its notify name once per
+showing; its waiter presses nothing and ends nothing.
 
 Every queued run gets its own hand-off destination under the launcher's state directory,
 `queue/<job>/<run>.md`, and reads only what that run wrote there: the tick clears the
@@ -2014,12 +2072,19 @@ does any Claude run on an install without usage or turns. A Codex run whose work
 
 A marked run's first turn says: when the 1x notice arrives, finish the current unit and
 commit it; for a build slice the unit is the whole slice, so if it can't be finished
-before the 1.5x stop, commit nothing; write `state: done` when the work is finished, or
-`state: left` with done, left and where when the stop ends the run with work left. Its
-stop is the queue's: the launch stamps the mark (`MOXI_USAGE_STOP_AT`), the way out
-`queue` (`MOXI_USAGE_STOP_WAY_OUT`) and the run's own hand-off file
-(`MOXI_USAGE_STOP_HANDOFF`), and needs no slot and no `recycle_at_limit = relaunch`. What
-the stopped run is told and may still do is usage's (usage's README, "The stop").
+before the 1.5x stop, commit nothing. Commit once means once in that run: when an earlier
+run of the job already committed, it makes a new commit on top and never amends or rebases
+the earlier run's commit, because rewriting the job's history fails it. The run writes
+`state: done` when the work is finished, or `state: left` with done, left and where when
+the stop ends it with work left. Its stop is the queue's: the launch stamps the mark
+(`MOXI_USAGE_STOP_AT`), the way out `queue` (`MOXI_USAGE_STOP_WAY_OUT`) and the run's own
+absolute hand-off file (`MOXI_USAGE_STOP_HANDOFF`), and needs no slot and no
+`recycle_at_limit = relaunch`. When the marked job belongs to a round, the launch also
+stamps that round's existing folder (`MOXI_USAGE_STOP_ROOT`) where usage offers interface
+11. An explicit `--round` identifies it; otherwise the launcher reads the fixed line of a
+rounds-written brief, and stamps nothing unless rounds confirms the folder. What the
+stopped run is told and may still do is usage's
+(usage's README, "The stop").
 
 The tick reads which marks fired through usage interface 9, under the launch row's own
 environment, counting a mark only when it fired between the row's start and the run's
@@ -2291,7 +2356,7 @@ the launch log as it leaves (when, its outcome and whether the switch was on), t
    before the walk, on `after <id>`, `after-failed <id>`,
    `after-unknown <id>`, `folder-busy <id>` (one unfinished job per repository, or per
    folder with `--one-per folder`; a job with no `--cwd` is checked once the walk gives it
-   an entry, against the folder its preset resolves to), `person-only <h>`, `harness-not-in-rotation <h>...`
+   an entry, against the folder its preset resolves to), `harness-not-in-rotation <h>...`
    (only when no harness of its list has a rotation entry in rotation) or
    `no-entry-accepts <work>`. Then the walk: its harnesses in its order (every entry, for
    `any`), each harness's entries in rotation order. A harness with no entry is skipped,
@@ -2305,7 +2370,7 @@ the launch log as it leaves (when, its outcome and whether the switch was on), t
    after it, a base-only pass makes and walks the base jobs asked for;
 4. tells a job that has waited without an entry past `queue.stall_notice_minutes`, once
    for each set of reasons (their codes and entries, never usage's words), when room or
-   an entry holds it: the walk's reasons, `person-only` or `harness-not-in-rotation`. A
+   an entry holds it: the walk's reasons or `harness-not-in-rotation`. A
    job held by hand, behind its `after` chain or by a busy folder, and a base job, is not
    told a stall. A job waiting `no-entry-accepts` (an entry taken out of rotation after it
    was added, say) is told sooner, whatever else holds it: once it has waited on it 5
@@ -2940,7 +3005,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | sessions | the latest thing said in each running session, on Home's Sessions row; `Open` and `All sessions` go to the sessions page | the row shows when each session was launched; `Open` goes to the launch's row in Home's Launches list, and `All sessions` to turns' Live sessions, or without turns to Home's Launches list |
 | connector | the `work` section of the connector's `startup` tool in the Claude apps; it brings the `secrets` extra (see "In the Claude apps") | no section |
 | secrets | the chat redaction the `work` section's lines go through | the `work` section is off |
-| rounds | the watch tells a round's lead whose launched session went cold with work out (see "The watch"); the queue's memory gate counts a running check's scopes up to the peak the check line expects of it (a rounds that offers interface 3); `--round`, `--step` and `--stage` launch a round's step, and each tick pulls round work into the queue (interface 2, see "A round's step") | the watch tells no lead; it still tells a queue stop; the gate counts each check's scopes up to their own bounds; `--round` is refused (`needs-rounds`) and the tick pulls nothing |
+| rounds | the watch tells a round's lead whose launched session went cold with work out (see "The watch"); a marked job gets its confirmed round folder as a usage stop root; the queue's memory gate counts a running check's scopes up to the peak the check line expects of it (a rounds that offers interface 3); `--round`, `--step` and `--stage` launch a round's step, and each tick pulls round work into the queue (interface 2, see "A round's step") | no round stop root is stamped; the watch tells no lead, though it still tells a queue stop; the gate counts each check's scopes up to their own bounds; `--round` is refused (`needs-rounds`) and the tick pulls nothing |
 | fleet | the `lead_fleet` row: `--lead-fleet` (needs turns too) stamps `MOXI_FLEET_LEAD=1`, the variable fleet names, and fleet's start row gives the session the fleet lead's role, task paths and tool list; a relaunch and a resume keep the row, and a fork drops it | the row is not offered |
 
 An agent role a preset names is looked for in the harness's own agent folders, the user's
@@ -3029,7 +3094,7 @@ Set with `moxi config set launcher <key> <value>`:
   fails `screen-not-answered`; one bypass launch in a terminal, accepted there, makes the
   same write.
 - `startup.wait_s` (20): how long a slot launch watches for those screens. Without turns,
-  a Claude slot launch takes this long before it returns.
+  a Claude or Antigravity slot launch takes this long before it returns.
 - `runs.keep_days` (30): how long run logs, prompt files and settings run files are kept.
 - `relaunch.wait_s` (900): how long a self relaunch waits for its session to be quiet.
 - `park.wait_s` (300): how long park waits for each session to be quiet.

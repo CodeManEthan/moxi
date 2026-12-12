@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- A build report carries a fourth list, its switches: `switches = "listed"` with
+  `[[switch]]` rows, or `"none"`; blank is refused. `moxi rounds verdict` refuses a build
+  report that leaves a switch of its stage unrestated, misnames a switch, gives the lead a
+  key the core keeps for the operator, or leaves unnamed a key the build's
+  `settings.toml` adds or turns off by default. `moxi rounds repair --reread` adds
+  switches too, and still reads a build report written before the field. The commission
+  block and `next` at the design step name `moxi rounds switch`, and `next` gives a
+  `switch N<n>` group for each due step the lead owes.
+- A queue project's optional `ci.move` table can move named jobs that have waited on a
+  full runner label to an online, idle runner with another label. The lander cancels
+  the run, waits for it to end, runs the route command, reruns its cancelled jobs once,
+  checks that the moved jobs took the destination label, and always runs the unroute
+  command. It recovers an open route before other work after a restart, moves each run
+  at most once, and shows in-flight moves, route windows and under-full waits in
+  `moxi rounds queue`.
+- The merge-queue lander now decides candidate and target runs by their gating jobs
+  while the rest of a run continues. Once every gate has ended red, it records a cancel
+  of unfinished runs, waits for completion, and reruns failed and cancelled jobs on a
+  later pass; green and skipped gates stand without that wait. Pick logs are read by
+  job through GitHub's REST API as soon as the pick ends. This removes the wait that
+  held one batch about 34 minutes after its last gate ended, 66 minutes from its first
+  red, on jobs that gated nothing.
 - On Windows a read of a check lock place's holder record that lands while the record is
   being replaced is made again for up to 0.2 s, so it gives the record instead of saying
   there is none: a served check's stop at its client's end and the guard against a second
@@ -21,6 +43,11 @@
   write rebuilds the files.
 - Closing a round keeps the decisions computed from one unchanged history and reuses
   them across its finished builds, close conditions and nested retrospective read.
+- The watched-paths guard covers Pi's `write` and `edit`, the model's own and each call a
+  `codemode` script makes, which reaches it as its own call. Each path is read as Pi's
+  tools read it, through the core's reader `moxi.paths.pi_path`: a leading `@` dropped,
+  `~` in Pi's home, a `file://` URL made a path. A path the reader can't place is in no
+  project, with one debug line, and the call runs: the guard still never refuses.
 - The built-in read of a run's jobs asks GitHub for at most 50 jobs per page and joins
   every page. A configured `ci.jobs` command still runs as written and prints one JSON
   array.

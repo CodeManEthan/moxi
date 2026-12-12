@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- A connector stop now drains calls before it closes the listener: calls in flight get
+  5 seconds to finish, then each remaining tool is cut and gets 5 seconds to end before
+  its caller receives a `restarting` answer anyway. Calls arriving during the drain are
+  refused before their tool runs. Provider interface 7 adds `Ctx.tracks()` and
+  `Ctx.did(text, key=None)`, so a cut answer names work already done and only a call with
+  no effect is told to retry. On Windows, its announcement schema 5 daemon declares the
+  new `moxi-connector-stop` console script as `stop_command`; the core runs it before Task
+  Scheduler's hard stop. Linux and macOS enter the drain through their existing signal
+  stop paths.
+
 - On macOS the server takes the socket launchd holds for it, which it refused before as
   not listening: it reads a passed socket through the core's `moxi.units.is_listener`.
   Where Python has no `SO_ACCEPTCONN`, a passed socket is no longer taken as listening

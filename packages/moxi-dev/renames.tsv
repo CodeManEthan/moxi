@@ -1821,6 +1821,7 @@ launcher	packages/launcher/tests/test_page.py	conn	name	connection	conn
 launcher	packages/launcher/tests/test_page.py	fake_slots	name	directory	slots_dir
 launcher	packages/launcher/tests/test_page.py	launched(log, "d", "2026-01-01T12:00:00.000000Z", cwd="/work/theirs", actor="alice")	use	actor=	by=
 launcher	packages/launcher/tests/test_page.py	log	name	connection	conn
+launcher	packages/launcher/tests/test_antigravity_paths.py	-	name	test_no_shipped_catalog_has_a_person_only_field	test_no_shipped_catalog_has_a_launched_by_field
 launcher	packages/launcher/tests/test_page_joiner.py	assert joiner.cache_fact("claude", clocked("cold", code="changed"), now) == {	keep	changed	changed
 launcher	packages/launcher/tests/test_page_keep_warm.py	assert code() == "changed"	keep	changed	changed
 launcher	packages/launcher/tests/test_page_keep_warm.py	session_id=sid, actor="launcher", state="acting",	use	actor=	by=
@@ -2679,6 +2680,7 @@ moxi	packages/moxi/src/moxi/modules.py	_unit	name	runtime	is_runtime
 moxi	packages/moxi/src/moxi/names.py	"set": "it is the first word of `moxi config set`",	keep	set	set
 moxi	packages/moxi/src/moxi/names.py	#: moxi-dev's test tiers read (moxi-dev's `contract.DEV_ENV_PREFIX`): a module named	use	contract.DEV_ENV_PREFIX	contract.TEST_PREFIX_ENV
 moxi	packages/moxi/src/moxi/names.py	-	name	is_skill_folder	is_skill_dir
+moxi	packages/moxi/src/moxi/owned.py	return [part for value in process.environ().values() for part in _parts(value)]	keep	environ	environ
 moxi	packages/moxi/src/moxi/paths.py	"""`path` with a leading `~` expanded from `environ` alone.	keep	environ	environ
 moxi	packages/moxi/src/moxi/paths.py	-	name	ANCHOR_HOME	ANCHOR_HOME_ENV
 moxi	packages/moxi/src/moxi/paths.py	-	name	DEVICE	DEVICE_ENV
@@ -3097,6 +3099,9 @@ moxi	packages/moxi/tests/test_ipc_wire.py	hello_line	name	id	request_id
 moxi	packages/moxi/tests/test_ipc_wire.py	ours = ipc.Hello((1, 2), {"watch", "environ"})	keep	environ	environ
 moxi	packages/moxi/tests/test_ipc_wire.py	reply = inbound.receive(hello_line(0, (2, 9), ("watch", "environ")))	keep	environ	environ
 moxi	packages/moxi/tests/test_ipc_wire.py	req	name	id	request_id
+moxi	packages/moxi/tests/test_keys.py	assert cli.main(["config", "set", "alpha", "archive", "1"]) != 0	keep	set	set
+moxi	packages/moxi/tests/test_keys.py	assert cli.main(["config", "set", "alpha", "backend", "remote"]) == 0	keep	set	set
+moxi	packages/moxi/tests/test_keys.py	assert cli.main(["config", "set", "moxi", "skills.form", "copy"]) == 0	keep	set	set
 moxi	packages/moxi/tests/test_log.py	run_roller	name	out	fh
 moxi	packages/moxi/tests/test_names.py	-	name	test_a_skill_folder_is_any_but_dot_named_and_pycache	test_a_skill_dir_is_any_but_dot_named_and_pycache
 moxi	packages/moxi/tests/test_names.py	assert names.RESERVED == {"moxi", "set", "unset", "answer", "runtime", "installs",	keep	set	set
@@ -3601,6 +3606,8 @@ notes	packages/notes/src/moxi_notes/gates.py	_index_git	name	input	stdin_data
 notes	packages/notes/src/moxi_notes/gates.py	done = ctx.git("cat-file", "-e", f"{oid}^{{commit}}", timeout=blobs.TIMEOUT)	use	timeout=	timeout_s=
 notes	packages/notes/src/moxi_notes/gates.py	done = ctx.git("rev-parse", "-q", "--verify", "HEAD^{commit}", timeout=blobs.TIMEOUT)	use	timeout=	timeout_s=
 notes	packages/notes/src/moxi_notes/guards.py	Guard(name=NAME, calls=CALLS, who="any", judge="moxi_notes.homeguard:judge",	keep	any	any
+notes	packages/notes/src/moxi_notes/homeguard.py	**When it tells.** When the text spells `H` (the home folder, from the call's `HOME`) where	keep	HOME	HOME
+notes	packages/notes/src/moxi_notes/homeguard.py	home = call.env.get("HOME") or os.path.expanduser("~")	keep	HOME	HOME
 notes	packages/notes/src/moxi_notes/judge.py	return Finding(f"{hit.set}/{hit.rule}", hit.line)	keep	set	set
 notes	packages/notes/src/moxi_notes/listener.py	-	name	_folder	_session_dir
 notes	packages/notes/src/moxi_notes/projects_link.py	"""How many files `folder` holds, at any depth; links are not followed."""	keep	folder	folder
@@ -4537,9 +4544,9 @@ rounds	packages/rounds/src/moxi_rounds/sweeping.py	_under	name	folder	parent_dir
 rounds	packages/rounds/src/moxi_rounds/sweeping.py	events = log.read_round(log.round_log(home.round_folder(slug)))	use	home.round_folder	home.round_dir
 rounds	packages/rounds/src/moxi_rounds/sweeping.py	for slug in folders.slugs(home.folder):	use	home.folder	home.rounds_dir
 rounds	packages/rounds/src/moxi_rounds/sweeping.py	if any(_under(one, folder) for folder in dirs_at):	use	folder	at_dir
-rounds	packages/rounds/src/moxi_rounds/sweeping.py	names_of = {key: line.get(key) for key in ("round", "stage", "repo", "branch",	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/sweeping.py	of = (f"the {place_name} of {names['round']} {names['stage']} "	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/sweeping.py	return {"round": name, "stage": str(commissioned.get("stage")),	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/sweeping.py	return {**{key: line.get(key) for key in ("round", "stage", "repo", "branch", "build",	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/sweeping.py	run	name	stop	exc
 rounds	packages/rounds/src/moxi_rounds/tracing.py	- `closed`: answers whether a round, by name, is closed, for a question parked	use	`closed`	`on_closed`
 rounds	packages/rounds/src/moxi_rounds/tracing.py	check	name	closed	on_closed
@@ -5736,6 +5743,8 @@ rounds	packages/rounds/tests/test_sweep.py	file.write(b"not an event\n")	use	fil
 rounds	packages/rounds/tests/test_sweep.py	opening.open_round(OTHER, description="a placeholder round", actor="planner",	use	actor=	by=
 rounds	packages/rounds/tests/test_sweep.py	opening.open_round(ROUND, description="a placeholder round", actor="planner",	use	actor=	by=
 rounds	packages/rounds/tests/test_sweep.py	with log.round_log(tmp_path / "notes" / "rounds" / "b-round").open("ab") as file:	use	file	fh
+rounds	packages/rounds/tests/test_switch_report.py	"exit_code": 0, "folder": "shots", "pages": 1, "missing": [],	keep	folder	folder
+rounds	packages/rounds/tests/test_switch_report.py	said = {"round": "proj-a/a-round", "flow": "full"}	keep	round	round
 rounds	packages/rounds/tests/test_trace.py	-	name	folder	round_dir_fixture
 rounds	packages/rounds/tests/test_trace.py	fold	name	folder	round_dir
 rounds	packages/rounds/tests/test_trace.py	folded	name	folder	round_dir
@@ -6214,11 +6223,14 @@ sessions	packages/sessions/src/moxi_sessions/retention.py	codex_home	name	enviro
 sessions	packages/sessions/src/moxi_sessions/retention.py	lines	name	environ	env
 sessions	packages/sessions/src/moxi_sessions/retention.py	retention	name	environ	env
 sessions	packages/sessions/src/moxi_sessions/source.py	"""Codex's sessions root: `${CODEX_HOME:-~/.codex}/sessions` over `environ`. With	keep	environ	environ
+sessions	packages/sessions/src/moxi_sessions/source.py	"""The home as Grok finds it: `USERPROFILE` on Windows, else `HOME`, from `env`;	keep	HOME	HOME
 sessions	packages/sessions/src/moxi_sessions/source.py	_home	name	environ	env
 sessions	packages/sessions/src/moxi_sessions/source.py	`environ`. With None, config `opencode.database` when it is set, else the rule over	keep	environ	environ
 sessions	packages/sessions/src/moxi_sessions/source.py	codex_root	name	environ	env
 sessions	packages/sessions/src/moxi_sessions/source.py	cwd=row.directory, title=row.title, version=row.version,	use	.directory	.work_dir
 sessions	packages/sessions/src/moxi_sessions/source.py	opencode_root	name	environ	env
+sessions	packages/sessions/src/moxi_sessions/source.py	return env.get("HOME") or str(Path.home())	keep	HOME	HOME
+sessions	packages/sessions/src/moxi_sessions/source.py	return env.get("USERPROFILE" if sys.platform == "win32" else "HOME") or str(Path.home())	keep	HOME	HOME
 sessions	packages/sessions/src/moxi_sessions/source.py	root	name	environ	env
 sessions	packages/sessions/src/moxi_sessions/testing/claude.py	ClaudeTranscript.flush	name	handle	fh
 sessions	packages/sessions/src/moxi_sessions/testing/claude.py	ClaudeTranscript.subagent	name	directory	subagents_dir
@@ -8173,7 +8185,6 @@ rounds	packages/rounds/src/moxi_rounds/sending.py	return {"version": frames.VERS
 rounds	packages/rounds/tests/test_lane_send.py	if held.stdin and not held.stdin.closed:	keep	closed	closed
 rounds	packages/rounds/tests/test_lane_check.py	if line.startswith(waiting) and not held.stdin.closed:	keep	closed	closed
 rounds	packages/rounds/tests/test_lane_check.py	if not held.stdin.closed:	keep	closed	closed
-rounds	packages/rounds/src/moxi_rounds/sweeping.py	return [part for value in process.environ().values() for part in _parts(value)]	keep	environ	environ
 rounds	packages/rounds/src/moxi_rounds/cli.py	where.add_argument("--lane", metavar="NAME",	keep	NAME	NAME
 rounds	packages/rounds/src/moxi_rounds/doctor.py	return (f"({found.get('round')} {found.get('stage')}, repo {found.get('repo')}"	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/doctor.py	return (f"pid {fields.get('pid')} {fields.get('round')} {fields.get('stage')}{came} "	keep	round	round
