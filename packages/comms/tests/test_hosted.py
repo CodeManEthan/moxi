@@ -30,17 +30,37 @@ def test_the_hosted_body_carries_no_harness_name_as_data(module):
     assert not [(name, text) for name in names for text in strings if name in text]
 
 
+def _assigned_names(target) -> set[str]:
+    if isinstance(target, ast.Name):
+        return {target.id}
+    if isinstance(target, (ast.Tuple, ast.List)):
+        found = set()
+        for item in target.elts:
+            found.update(_assigned_names(item))
+        return found
+    if isinstance(target, ast.Starred):
+        return _assigned_names(target.value)
+    return set()
+
+
 def top_level_definitions(path: Path) -> set[str]:
     names = set()
     for node in ast.parse(path.read_text(encoding="utf-8")).body:
         if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
             names.add(node.name)
         elif isinstance(node, ast.Assign):
-            names.update(target.id for target in node.targets
-                         if isinstance(target, ast.Name))
+            for target in node.targets:
+                names.update(_assigned_names(target))
         elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
             names.add(node.target.id)
     return names - {"__all__"}
+
+
+def test_top_level_definitions_reads_tuple_targets(tmp_path):
+    sample = tmp_path / "sample.py"
+    sample.write_text("ONE, TWO = 1, 2\n[THREE, *FOUR] = [3, 4]\n", encoding="utf-8")
+    assert top_level_definitions(sample) == {"ONE", "TWO", "THREE", "FOUR"}
+    assert "SOURCE_CLEAR" in top_level_definitions(Path(hosted.__file__).parent / "harness.py")
 
 
 def test_the_hosted_adapter_does_not_redefine_an_existing_shared_piece():

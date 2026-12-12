@@ -182,7 +182,11 @@ def launch(item, binary: str, argv: list[str], env: dict, *, adapter_process,
 
 
 def _open_log(path) -> int:
-    """Open an adapter log for appending, creating it with mode 0600."""
+    """A descriptor on an adapter's log `path`, opened to append and created 0600. The
+    adapter's standard streams go to it, and so do its wrapper's own lines; on Windows it
+    is also the adapter's stderr from its start. A log a person reads, written by a
+    child's streams, is not a record `moxi.files` writes, so the wrapper adapters open
+    theirs here alone."""
     return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
 
 

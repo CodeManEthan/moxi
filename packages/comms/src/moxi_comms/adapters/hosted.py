@@ -1,4 +1,106 @@
-"""The adapter body shared by comms wrappers that run on a turns host."""
+"""The adapter body shared by comms wrappers that run on a turns host: one process per
+launched identity.
+
+This lives OUTSIDE the daemon: the adapter is an **ordinary daemon-socket client**, and
+**its socket connection is the liveness anchor -- its death is its deregistration**. The
+daemon stays a pure router with no child supervision.
+
+The session itself is turns': a wrapper (`hosted_wrapper`) binds the name through a
+concrete subclass of `HostedAdapter`, forks it, and execs or spawns turns' host for that
+harness, which owns the underlying process, starts the session, wires hooks and reaps
+its children when the session ends. On Linux and macOS the exec keeps the wrapper's pid,
+so the adapter finds the session with `turns.wait_ready` on that `harness_pid`, and that
+process is the root of the claim. On Windows the wrapper stays as the root and starts
+the host through its launcher; the adapter asks the subclass's `find_launched` callback
+for the host pid under that launcher before waiting for it to be ready. comms reaches
+the session only through turns' public API. What this process owns:
+
+  * one registration on the daemon socket for the roster identity, and the claim socket
+    it stamps into that environment;
+  * the session record, read and written through the concrete adapter's `record_read`
+    and `_record_write` hooks once the session names its id;
+  * the queue, the digests and the owed ledger. Each digest is handed to turns named by
+    its digest id as its `ref`;
+  * the stop handler: at each Stop turns asks `on_stop`, which runs the reply check
+    (`HarnessAdapter.reply_check`) and answers the reminder text, which holds the turn
+    open, or None.
+
+**A resume or clear.** A launch starts a new session unless it is told to resume one
+(`--resume`). Told to resume session T, every report the adapter makes describes T as
+resumed, once: a register before the session is found gives `session_id` T with
+`new_session: false`; once found, the launch reports one `ready` with `SOURCE_RESUME`,
+the owed ledger hears that T resumed, and the session record names T. turns raises its
+own `Ready` for that first load, `resume`, or `startup` when T has had no turn yet; when
+the watch gives it, it is not reported a second time. That ready also says whether T has
+had a turn, so a resumed launch leaves `turned` out of its reports until it comes: T may
+have been opened and never turned. A host that ends before it has loaded T ends the
+launch, and the binding with it, as a failed first start does. A `Ready` with
+`SOURCE_CLEAR` adopts the new session id (`_adopt_clear`), writes its record, resets
+turn state and reports that cycle once.
+
+**Delivery.** Plain mail goes one digest at a time, at turn boundaries only: while no
+turn runs, by `deliver` with `ref`, which starts a turn. Mail that arrives while a turn
+runs waits in the queue for that turn's end, and goes as one digest then. Every digest,
+by `deliver` or `steer`, carries `by="comms"` and the names of its messages' senders
+(`digest_senders`), which the session's `prompt` listeners read as the prompt's
+`delivery_by` and `delivery_senders`. The brief of a headless launch is not mail and
+carries neither.
+
+**Interrupt mail.** A queued message whose sender asked to interrupt, while a turn runs
+on a session that offers `steer`, goes at once: one digest of the interrupt mail alone,
+its frame lines marked `[interrupt]`, by `steer` with `ref`. A steer refused `idle` (the
+turn ended between the check and the call) or `loading` falls back to `deliver` with the
+same text, ref and senders, once; turns runs the text once whichever way the race went.
+
+**comms' tools.** A launch the daemon serves comms' tools for carries the session's
+token (`MOXI_COMMS_MCP_TOKEN`), and this adapter registers its hash after every bind
+(`binding.ToolToken`), the first before it says bound, so the host normally starts after
+it. A session whose MCP server failed at its start (a connect before the registration
+got a 401) keeps it failed until the server list is reloaded. So after each registration
+the daemon answers `served: true`, the adapter calls the host's `mcp.reload` (turns'
+`Session.mcp_reload`): after the first as soon as `find_session` hands it the session,
+and after each rebind. Only a host whose hello lists `mcp-token` offers it. The call can
+take twice the host's 10 s settle when it waits behind a settle already under way, so it
+gets `RELOAD_WAIT`, and it runs on a thread of its own: a slow reload holds up no
+delivery.
+
+**Settling.** The ack is the end of the turn that took the digest. turns' `turn.ended`
+names every delivery the turn took, the opening one and each steered one, by ref:
+
+    turn ended answer                  handled: the daemon deletes its rows
+    turn ended otherwise               unhandled: the daemon hands it again later
+
+What a hand-in's own outcome does before a turn names it:
+
+    taken (Started)                    nothing yet: its turn's end settles it
+    Refused idle/loading, a steer      one `deliver` with the same text and ref
+    Refused (any other reason)         unhandled at once: the text never went in
+    unknown (no id, no value)          waited on: the library resolves it by ref; a
+                                       timeout keeps the digest open and waits again
+    Lost                               unhandled at once: no turn will name it
+
+An unanswered hand-in is never put back in the queue: the text may already be in a
+turn. The session's end (the window closed, or the host failed) settles every open
+digest `unhandled` and ends the launch.
+
+**A headless launch** (`--headless`) carries a brief and an exit rule
+(`headless.ExitRule`). Its claim records `headless` and `exit`, and its claim socket
+answers `end` (`moxi comms exit-session`). From the bind an `ExitWatch` counts the ready
+bound and `after=`; once the session is found, its first act is delivering the brief
+with `ref="brief"`, and mail waits for that turn's end, steered mail included. The watch
+is fed every turn event and, on a tick of `headless.TICK_S` while no turn runs, the
+reads it asks for: for `done`, a `look` (a release point of its own) and then the
+daemon's `agents` answer once the turn's settle window has closed; for `cold`, the
+daemon's `session` read of its own name; and, before an automatic cause fires, the
+session's busy count (`Session.agents()`) where the host offers `agents`. The first
+cause ends the session: one log line, `headless session ended: <cause>`, and the host
+ended through its handle (`headless.end`).
+
+The digest itself uses the shared `render_digest` / `frame_line` format -- one
+attributed frame line per message, the routing line already stripped by the daemon -- so
+the model sees the same digest shape across harnesses, directive standing for the
+roster's declared `directors` included.
+"""
 
 from __future__ import annotations
 
@@ -11,8 +113,8 @@ from . import headless as headless_mod
 from .headless import ANSWER
 from .claude_shim import (DELIVERY_BY, digest_senders, first_hand, invocation_of,
                           render_digest, takes_report)
-from .harness import (FLUSH_RETRY, SOURCE_COMPACT, SOURCE_RESUME, SOURCE_STARTUP,
-                      HarnessAdapter, launch_stamp)
+from .harness import (FLUSH_RETRY, SOURCE_CLEAR, SOURCE_COMPACT, SOURCE_RESUME,
+                      SOURCE_STARTUP, HarnessAdapter, launch_stamp)
 
 WAIT_RETRY = 0.5
 STEER_FALLBACK = ("idle", "loading")
@@ -20,7 +122,6 @@ FIND_STEP = 2.0
 MCP_TOKEN_CAPABILITY = "mcp-token"
 RELOAD_WAIT = 25.0
 RELOAD_JOIN = 2.0
-SOURCE_CLEAR = "clear"
 
 
 def _turns_find(harness_pid: int, timeout: float):

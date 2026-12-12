@@ -789,7 +789,7 @@ def test_on_windows_the_wrapper_starts_the_host_through_its_launcher_and_finds_i
         chain = [p for p, _ in DEFAULT_PROC.ancestry(host_pid)]
         assert root in chain[2:4], "the host runs under its launcher, under the wrapper"
         log = next(iter(codex_wrapper.log_dir().glob("codex-*.log")))
-        found = f"the Codex host of coder@proj-a is pid {host_pid}, under its launcher "
+        found = f"the hosted session of coder@proj-a is pid {host_pid}, under its launcher "
         assert wait_until(lambda: found in log.read_text(), timeout=PROC_WAIT_S), \
             log.read_text()
     finally:
