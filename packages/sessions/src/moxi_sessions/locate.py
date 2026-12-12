@@ -3,7 +3,7 @@
 
 `locate(harness, session)` asks as the read does. With `harness` named, every non-archive
 root of that harness (`roots()`), then its archive folders. The non-archive roots start
-with the reading process's root and then every account in the core `accounts` list.
+with the reading process's root and then every configured account in the core `accounts` list.
 Without it, every harness's non-archive roots in turn with `find`, which looks at names
 and, for OpenCode, one row,
 never a whole transcript; only when none holds the session are the archive folders of

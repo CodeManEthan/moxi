@@ -36,7 +36,7 @@ Finding sessions:
 * `find(harness, session_id, *, root=None, include_archives=False)`: where a harness keeps
   a session's records, with every root asked and its outcome (`Found`, `Probe`, `Hit`).
   With no root it asks every non-archive root: the reading process's root, then every
-  account in the core `accounts` list. `include_archives=True` asks the archive folders
+  configured account in the core `accounts` list. `include_archives=True` asks the archive folders
   afterwards (interface 6), and `Found.unknown` says a folder didn't answer.
 * `sources(harness, *, root=None, modified_since=None, heads=True)`: every source under a
   root, with its reuse keys (`Listing`, `Listed`).

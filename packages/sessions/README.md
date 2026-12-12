@@ -24,10 +24,10 @@ It starts from one root per harness:
   layouts under it).
 
 For every harness it reads an ordered list of roots (`roots()`), each with its kind
-(`held_in`). The reading process's root comes first, then the roots of every account of
-that harness in the core `accounts` list (`moxi config moxi`). Claude Desktop's local
-Cowork folders follow when `cowork.enabled` is on (see [Cowork](#cowork)), then archive
-folders, older transcripts kept outside the harness's root (see
+(`held_in`). The reading process's root comes first, then the roots of every configured
+account of that harness in the core `accounts` list (`moxi config moxi`). Claude
+Desktop's local Cowork folders follow when `cowork.enabled` is on (see
+[Cowork](#cowork)), then archive folders, older transcripts kept outside the harness's root (see
 [Archive folders](#archive-folders)), only for a caller that asks for them. Roots that
 resolve to the same place are read once. A session held by an earlier root is read from
 that root only.
@@ -349,11 +349,11 @@ have no `prompt` because their records do not say who submitted a message.
 
 A harness that is not on the machine is not a failure. When a harness's root is its
 default one and does not exist, the list holds nothing for that harness: no count and no
-reason. When a root you set (`claude.projects`, `claude.account_dirs`, `codex.sessions`,
-`opencode.database`, `grok.sessions`)
-does not exist, or any root exists and cannot be read, the answer names it under `roots`
-with the reason, gives no count for that harness, and still lists the others. When a
-root was listed but a folder or a file under it could not be, its sessions are missing
+reason. When a root from the core `accounts` list or a root you set (`claude.projects`,
+`codex.sessions`, `opencode.database`, `grok.sessions`) does not exist, or any root exists
+and cannot be read, the answer names it under `roots` with the reason, gives no count for
+that harness, and still lists the others. When a root was listed but a folder or a file
+under it could not be, its sessions are missing
 from every count; the answer names that harness under `roots` with no reason and with
 `parts`, how many such folders and files there were, and `moxi sessions list` says so on
 stderr. A session whose subagents folder could not be listed has no subagent count.
@@ -463,17 +463,15 @@ shells, no output tail remains to copy. Codex needs no copy because its rollout 
 ended command's output. `moxi doctor sessions` reports the kept-tail store's size in its
 `shell tails` row.
 
-Four settings name the first root when it is not the usual one: `claude.projects`,
-`codex.sessions`, `opencode.database` and `grok.sessions`. `claude.account_dirs` names
-the Claude Code account folders on the machine; each contains a `projects` folder. The
-reading process's own account always comes first, so it wins when two accounts hold the
-same session. Empty keeps the one-account default. For example:
-
-    moxi config set sessions claude.account_dirs '["~/.claude", "~/.claude-work"]'
+Root settings such as `claude.projects`, `codex.sessions`, `opencode.database` and
+`grok.sessions` name the first root when it is not the usual one. Further roots come from
+the harness's rows in the core `accounts` list (`moxi config moxi path`). The reading
+process's own root always comes first, so it wins when two accounts hold the same session.
+With no configured account rows, sessions keeps the one-root default.
 
 `pi.root` names Pi's sessions root (see Pi under "The records").
 
-`moxi config sessions` shows all five settings.
+`moxi config sessions` shows the root settings.
 
 ## Cowork
 

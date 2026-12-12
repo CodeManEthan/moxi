@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- memory receives every configured account root from sessions' `corpus()`, which reads
+  the core `accounts` list. memory keeps no account list or harness layout of its own.
 - memory indexes Pi sessions, read through sessions as the other harnesses' are: config
   `harnesses` may name `pi` and names it by default, `moxi memory search --harness`, the
   search API and `search_memory`'s `harness` take `pi`, and the tool's description names

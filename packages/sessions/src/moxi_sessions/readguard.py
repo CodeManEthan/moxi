@@ -44,7 +44,7 @@ a program is named with or without its `.exe`.
 
 The roots are each harness's roots in `source.roots()` over the launch's environment
 (`transcript_roots`) but its archive folders and Cowork roots: the reading process's live
-root, every account in the core `accounts` list, and any other root that is not one of
+root, every configured account in the core `accounts` list, and any other root that is not one of
 those, compared by path text and by real path. Each archive folder
 sessions' config names (`claude.archives`, `codex.archives`) is a transcript root too. An
 archive folder is compared by its path as written (normalized by its text alone, as

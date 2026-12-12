@@ -7,8 +7,8 @@ session facts a read found beside its records, taken from the same snapshot as t
 **The roots.** Each harness has one root a read starts from when its caller hands none in:
 Claude Code's projects root, Codex's sessions root and OpenCode's database. Each is the
 config key that names it when one does, else the harness's own default over the
-environment the caller hands in (this process's when it hands in none). Each account in
-the core `accounts` list adds the root the harness uses under that account's environment.
+environment the caller hands in (this process's when it hands in none). Each configured
+account in the core `accounts` list adds the root the harness uses under that account's environment.
 No reader reaches a root its caller did not give or configure. Pi's root is read by
 `pi_root`, from config `pi.root` or Pi's own rule.
 """
@@ -763,6 +763,8 @@ def _roots_of(harness: str, env: Mapping[str, str] | None = None, *,
     ordered: list[HarnessRoot] = [HarnessRoot(root(harness, env), LIVE)]
     seen: set[str] = {moxi_accounts.path_key(ordered[0].path, roots_env)}
     for account in moxi_accounts.listed(harness, roots_env):
+        if not account.configured:
+            continue
         account_env = dict(roots_env)
         for name, value in moxi_accounts.env_for(account).items():
             if value is None:
@@ -793,8 +795,8 @@ def _roots_of(harness: str, env: Mapping[str, str] | None = None, *,
 def roots(harness: str, env: Mapping[str, str] | None = None) -> tuple[HarnessRoot, ...]:
     """Every root sessions reads `harness` from, in shadowing order, testing nothing:
 
-    * every harness: the reading process's live root, then each account in the core
-      `accounts` list, deduplicated by the core account path rule;
+    * every harness: the reading process's live root, then each configured account in the
+      core `accounts` list, deduplicated by the core account path rule;
     * `claude`: each existing Cowork root when `cowork.enabled` is true;
     * every harness: each archive folder.
 

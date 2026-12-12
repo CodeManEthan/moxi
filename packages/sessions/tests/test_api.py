@@ -167,6 +167,9 @@ def test_the_schema_holds_the_roots_the_guards_switch_and_escapes_and_the_recent
                                  "archives.answer_wait_s", "guard.transcript_read",
                                  "guard.transcript_read_escapes", "list.recent_s",
                                  "cowork.enabled", "cowork.desktop_dirs"]
+    account_dirs = schema.keys["claude.account_dirs"]
+    assert account_dirs.retired == "move these folders to the core accounts list"
+    assert account_dirs.left_out is True
     for name in ("claude.archives", "codex.archives"):
         key = schema.keys[name]
         assert (key.type, key.items, key.default, key.read) == ("list", "str", [], "use")

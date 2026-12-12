@@ -10,7 +10,7 @@ the record is absent. A Claude root holds one transcript per session; a Codex ro
 several rollout files for one thread, and `find` returns each of them, a compressed one
 (`.jsonl.zst`) marked `compressed`, for the caller to choose from; OpenCode's database is
 asked for the session's row. With no root it asks every non-archive root in order: the
-reading process's root, then every account in the core `accounts` list. Unless the caller
+reading process's root, then every configured account in the core `accounts` list. Unless the caller
 asks for archives by name, `include_archives=True` asks those roots, then each archive
 folder of the harness in order (`moxi_sessions.archives`), testing those folders together
 first, once, only when no non-archive root holds the session. A folder that doesn't
@@ -40,7 +40,7 @@ A listing entry from `sources` or `subagents` carries the file's size when it wa
 a read of the entry stops there, so the listing and the records read under it agree.
 
 Each root is the one the caller hands in, else the harness's configured or default root
-(`source.root`) followed by every root from the core `accounts` list, and with
+(`source.root`) followed by every configured root from the core `accounts` list, and with
 `include_archives` or `corpus` the archive folders sessions' config names. No search
 reaches a root its caller did not give or configure. Nothing here writes in any root; an
 archive folder is opened read only, as a live root is.

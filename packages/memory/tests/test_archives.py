@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from moxi import config as core_config
 from moxi_sessions import api
 from test_ingest import NO_LAUNCHER, TOKEN, claude, config, run, texts
 
@@ -89,11 +90,16 @@ def meta(key):
 
 # -- reading order, and the walk -----------------------------------------------------
 
-def test_memory_reads_claude_account_dirs_from_sessions(arch, tmp_path):
+def test_memory_reads_the_core_accounts_list_through_sessions(arch, tmp_path):
     account_dir = tmp_path / "second-account"
+    core_config.set_value("moxi", "accounts", [{
+        "id": "second",
+        "harness": "claude",
+        "name": "Second",
+        "home": str(account_dir),
+    }], by="test")
     configure(tmp_path, text=(
-        f'[claude]\naccount_dirs = ["{account_dir}"]\n'
-        f'archives = ["{arch / "claude"}"]\n'
+        f'[claude]\narchives = ["{arch / "claude"}"]\n'
         f'[codex]\narchives = ["{arch / "codex"}"]\n'
         f'[archives]\nanswer_wait_s = {WAIT_S}\n'))
     t = claude(ONE)

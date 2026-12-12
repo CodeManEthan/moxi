@@ -1,15 +1,17 @@
-"""Claude Code account folders: ordered reads, misses, lists and the empty default."""
+"""Core account roots: order, reads, misses, environment placement and deduplication."""
 
 from __future__ import annotations
 
-import json
+import os
 from pathlib import Path
 
 import pytest
 from conftest import write_config
+from moxi import config as core_config
+from moxi_dev.testing import need_symlinks
 
 from moxi_sessions import api, catalog, cli, readguard
-from moxi_sessions.shape import CLAUDE
+from moxi_sessions.shape import CLAUDE, CODEX
 from moxi_sessions.source import HarnessRoot, LIVE, roots
 from moxi_sessions.testing import ClaudeTranscript
 
@@ -27,16 +29,23 @@ def accounts(tmp_path, monkeypatch, own_config):
     for account_dir in (own, other, third):
         (account_dir / "projects").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
     catalog.reset()
     yield {"home": home, "own": own, "other": other, "third": third,
            "config": own_config}
     catalog.reset()
 
 
-def configure(accounts, *account_dirs: Path) -> None:
-    value = json.dumps([str(path) for path in account_dirs])
-    write_config(accounts["config"], f"[claude]\naccount_dirs = {value}\n")
+def account(account_id: str, home: str | Path, *, harness: str = CLAUDE,
+            default: bool = False) -> dict:
+    return {"id": account_id, "harness": harness, "name": account_id.title(),
+            "home": str(home), "default": default}
+
+
+def configure(*rows: dict) -> None:
+    core_config.set_value("moxi", "accounts", list(rows), by="test")
 
 
 def transcript(account_dir: Path, session_id: str, text: str) -> ClaudeTranscript:
@@ -54,7 +63,8 @@ def run(capsys, *argv) -> tuple[int, str, str]:
 
 
 def test_a_session_only_in_the_second_account_is_found_and_listed(accounts, capsys):
-    configure(accounts, accounts["own"], accounts["other"])
+    configure(account("own", "default", default=True),
+              account("other", accounts["other"]))
     own_session = transcript(accounts["own"], OTHER_SID, "own account")
     other_session = transcript(accounts["other"], SID, "other account")
 
@@ -74,7 +84,8 @@ def test_a_session_only_in_the_second_account_is_found_and_listed(accounts, caps
 
 
 def test_the_reading_processs_own_account_wins_a_tie(accounts, capsys):
-    configure(accounts, accounts["other"], accounts["own"])
+    configure(account("other", accounts["other"]),
+              account("own", "default", default=True))
     own_session = transcript(accounts["own"], SID, "copy from own account")
     transcript(accounts["other"], SID, "copy from other account")
 
@@ -85,7 +96,9 @@ def test_the_reading_processs_own_account_wins_a_tie(accounts, capsys):
 
 
 def test_a_miss_names_every_account_dir_probed(accounts, capsys):
-    configure(accounts, accounts["own"], accounts["other"], accounts["third"])
+    configure(account("own", "default", default=True),
+              account("other", accounts["other"]),
+              account("third", accounts["third"]))
 
     code, out, err = run(capsys, "read", MISSING_SID, "--harness", "claude")
     assert code == 1 and out == ""
@@ -93,16 +106,43 @@ def test_a_miss_names_every_account_dir_probed(accounts, capsys):
         assert f"{account_dir / 'projects'}: miss" in err
 
 
-def test_unset_keeps_only_the_reading_processs_account(accounts):
+def test_no_configured_rows_keep_only_the_reading_processs_root(accounts, tmp_path):
     assert roots(CLAUDE) == (HarnessRoot(accounts["own"] / "projects", LIVE),)
+    stated = tmp_path / "stated-projects"
+    stated.mkdir()
+    write_config(accounts["config"], f'[claude]\nprojects = "{stated}"\n')
+    assert roots(CLAUDE) == (HarnessRoot(stated, LIVE),)
 
 
-def test_account_dirs_expand_tilde_from_the_handed_env(accounts):
-    write_config(accounts["config"], '[claude]\naccount_dirs = ["~/.claude-other"]\n')
-    env = {"HOME": str(accounts["home"]), "USERPROFILE": str(accounts["home"]),
+def test_account_homes_expand_tilde_from_the_handed_env(accounts):
+    configure(account("other", "~/.claude-other"))
+    env = {**os.environ, "HOME": str(accounts["home"]),
+           "USERPROFILE": str(accounts["home"]),
            "CLAUDE_CONFIG_DIR": "~/.claude-third"}
     assert roots(CLAUDE, env) == (
         HarnessRoot(accounts["third"] / "projects", LIVE),
         HarnessRoot(accounts["other"] / "projects", LIVE),
     )
     assert (CLAUDE, str(accounts["other"] / "projects")) in readguard.transcript_roots(env)
+
+
+def test_codex_reads_every_configured_account_root(accounts):
+    own = accounts["home"] / ".codex"
+    other = accounts["home"] / ".codex-other"
+    for account_dir in (own, other):
+        (account_dir / "sessions").mkdir(parents=True)
+    configure(account("codex-own", "default", harness=CODEX, default=True),
+              account("codex-other", other, harness=CODEX))
+    assert roots(CODEX) == (
+        HarnessRoot(own / "sessions", LIVE),
+        HarnessRoot(other / "sessions", LIVE),
+    )
+
+
+def test_an_account_root_reached_through_a_link_is_read_once(accounts, monkeypatch):
+    need_symlinks()
+    linked = accounts["home"] / "claude-linked"
+    os.symlink(accounts["own"], linked, target_is_directory=True)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(linked))
+    configure(account("own", accounts["own"]))
+    assert roots(CLAUDE) == (HarnessRoot(linked / "projects", LIVE),)

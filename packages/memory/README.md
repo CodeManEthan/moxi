@@ -387,8 +387,8 @@ runs that work doesn't run it again; a killed rebuild shows in the doctor's `ind
 
 ### Archive folders
 
-Claude Code account folders come from sessions' `claude.account_dirs`; memory reads the
-same ordered roots through sessions' `corpus()` and keeps no account list of its own.
+Each harness's configured account folders come from the core `accounts` list. Memory
+receives the same ordered roots through sessions' `corpus()` and keeps no account list of its own.
 
 Older transcripts can be kept outside a harness's own root, copied out before its cleanup
 deletes them or kept on another disk. They are sessions' feature: name them in sessions'

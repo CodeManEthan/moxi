@@ -120,11 +120,12 @@
   plugin kept for the session as Hooks items, each after its call or by its time, read
   from turns' `/api/hooks` at the open, on a turn's start or end, every 30 s and on
   `Earlier turns`. Without turns, or where its read fails, none is drawn.
-- `claude.account_dirs` names every Claude Code account folder on the machine. Reads,
-  listings, memory's corpus walk and the transcript-read guard use the reading process's
-  own account first, then the other accounts in configured order, before archive folders.
-  An earlier account wins when two hold the same session; empty keeps the prior one-account
-  behaviour.
+- Reads, listings, memory's corpus walk and the transcript-read guard use the reading
+  process's root first, then every configured account root from the core `accounts` list
+  in order, for Claude Code and Codex alike, before Cowork and archive folders. Roots that
+  resolve to the same place are read once, and an earlier root wins when two hold the same
+  session. With no configured account rows the prior one-root behaviour stays.
+  `claude.account_dirs` is retired with the fix to move its folders to the core list.
 - Ordered harness roots (`roots()`, `HarnessRoot`) with root kinds (`held_in`: `live`,
   `cowork`, `cloud`, `uploaded`, `archive`), shadowing across every root, `held_in` on
   listings, list/opened/facts/connector rows and `read --json` headers, no resume command
