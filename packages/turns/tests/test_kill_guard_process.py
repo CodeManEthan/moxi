@@ -6,7 +6,8 @@ from collections.abc import Mapping, Sequence
 
 import pytest
 
-from moxi_turns.guards.kill import KillAction, KillTarget
+from moxi_turns.guards import ToolCall
+from moxi_turns.guards.kill import KillAction, KillTarget, decide
 from moxi_turns.guards.kill_process import (
     FOREIGN,
     NO_ROOT,
@@ -321,3 +322,66 @@ def test_one_refused_process_refuses_the_whole_action_and_missing_pids_pass():
     decision = found.check(action)
     assert [item.state for item in decision.processes] == ["missing", FOREIGN]
     assert decision.refused
+
+
+def shell_call(command, *, harness="claude", tool="Bash"):
+    return ToolCall(
+        harness, "s1", None, tool, input={"command": command},
+        env={"CLAUDE_CODE_SESSION_ID": "s1", "CLAUDE_PID": "100"},
+    )
+
+
+def test_the_composed_guard_allows_own_and_missing_processes():
+    found = checker()
+    assert decide(shell_call("kill 130"), processes=found, system="linux") is None
+    assert decide(shell_call("kill 999"), processes=found, system="linux") is None
+
+
+def test_the_composed_guard_names_foreign_protected_and_pattern_fixes():
+    found = checker()
+    foreign = decide(shell_call("kill 150"), processes=found, system="linux")
+    assert foreign == (
+        "Refused before it ran (turns kill guard): `kill` would end pid 150 (foreign), "
+        "which is not this session's (foreign). Kill only a process you started: by its "
+        "number after reading it again, or by `$!` in the same command. If you can't tell "
+        "whether a process is yours, leave it and report it."
+    )
+    protected = decide(shell_call("kill 100"), processes=found, system="linux")
+    assert "which is this session's own ancestry" in protected
+    assert "Never a parent pid" in protected
+    patterned = decide(shell_call("pkill foreign"), processes=found, system="linux")
+    assert "would end pid 150 (foreign)" in patterned
+    assert "Narrow the pattern, or kill by number." in patterned
+
+
+def test_the_composed_guard_names_shape_only_refusals_without_a_process_read():
+    ending = decide(shell_call("systemctl --user exit"), system="linux")
+    assert "`systemctl` is a session-ending verb" in ending
+    runtime = decide(shell_call("kill $pid"), system="linux")
+    assert "a pid fed at run time, which can't be checked" in runtime
+    assert "Print the pid, then kill it by number in the next command." in runtime
+    git_bash = decide(shell_call("kill 150"), system="win32")
+    assert "a Git Bash pid on Windows" in git_bash
+    assert "Use taskkill /PID or Stop-Process -Id with the Windows pid." in git_bash
+
+
+def test_the_composed_guard_reads_each_windows_harness_dialect():
+    found = checker()
+    codex = shell_call("Stop-Process -Id 150", harness="codex", tool="Bash")
+    assert "would end pid 150 (foreign)" in decide(
+        codex, processes=found, system="win32",
+    )
+    opencode = shell_call("taskkill /PID 150", harness="opencode", tool="shell")
+    assert "would end pid 150 (foreign)" in decide(
+        opencode, processes=found, system="win32",
+    )
+
+
+def test_the_composed_guard_refuses_a_literal_pid_without_a_session_root():
+    table = Table((proc(1, 0, 1, "init", user="root"), proc(9, 1, 2, "ping")))
+    found = ProcessChecker(
+        view=table, sessions=(), current_pid=9, env={}, system="linux",
+        current_user="me", current_uid=1000,
+    )
+    reason = decide(shell_call("kill 9"), processes=found, system="linux")
+    assert "the session couldn't be identified" in reason

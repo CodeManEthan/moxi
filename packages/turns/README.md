@@ -178,11 +178,11 @@ extension from the folder and is unguarded unless a launch's `-e` names it.
 ## The guards
 
 A guard refuses an agent's tool call before it runs, and the agent reads why. turns ships
-five. Three have switches and are off until you turn one on; the other two run only in a
-session whose launch stamps their limit. `moxi install turns` asks about the three with
+six. Four have switches and are off until you turn one on; the other two run only in a
+session whose launch stamps their limit. `moxi install turns` asks about the four with
 switches at a terminal, suggesting the removal guard on (`[Y/n]`, so pressing Enter
-turns it on) and the no-nested-agents guard and question mode off (`[y/N]`); with no one
-at the keyboard it asks nothing and each stays off. Afterwards set its switch, for
+turns it on) and the kill guard, no-nested-agents guard and question mode off (`[y/N]`);
+with no one at the keyboard it asks nothing and each stays off. Afterwards set its switch, for
 example `moxi config set turns guards.removal true`:
 
 - **The removal guard** (`turns.removal`, switch `guards.removal`): refuses a Claude Code
@@ -198,6 +198,20 @@ example `moxi config set turns guards.removal true`:
   of them has an approval stop, so there the reason says why the command is still
   refused: with nobody watching, a `*` after a change of folder can delete files in
   a folder nobody checked.
+- **The kill guard** (`turns.kill`, switch `kill_guard.enabled`): reads shell commands
+  before they run and refuses one that would end the session manager, the login, this or
+  another session, or a process this session did not start. It covers Claude Code's
+  `Bash`, `PowerShell` and `Monitor` command, Codex's `Bash`, OpenCode's `bash` and
+  `shell`, and Pi's `bash` and `powershell`, for main agents and subagents. Literal pids,
+  process groups, `pkill`, `killall`, `pgrep`, `pidof` and the Windows process-name forms
+  are resolved against one frozen process view. A process in this session's tree, or one
+  carrying its inherited session marker, is its own. A target known only when the command
+  runs is refused, apart from an unreassigned `$!`; a process whose environment cannot
+  be read passes unless it is protected. Stops through systemd, launchd, tmux and screen
+  are refused only when they reach the login or another agent's session. The guard fails
+  closed after its command-word filter: if its judge or a stop lookup breaks or exceeds
+  two seconds, the matched call is refused. If no guard table loads, it has no stand-in
+  and does not run.
 - **The no-nested-agents guard** (`turns.no-nested-agents`, switch
   `guards.no_nested_agents`): refuses a subagent's call to start a subagent of its own
   (Claude Code's `Agent` and `Task`; Codex's `collaborationspawn_agent`, the name Codex
@@ -605,8 +619,8 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   fits reads what it read before.
 - `guards.run`: the guards that run besides those switched on: guard ids and paths to
   guard files. Default none.
-- `guards.removal`, `guards.no_nested_agents`, `guards.question_mode`: the switches of
-  turns' three guards. Default off.
+- `guards.removal`, `kill_guard.enabled`, `guards.no_nested_agents`,
+  `guards.question_mode`: the switches of turns' four guards. Default off.
 - `guards.max_wait_ms`: the most any guard may take on one tool call, in milliseconds.
   Default 3000.
 - `after_tool.wait_ms`: how long the after-tool listeners may take on one tool call,

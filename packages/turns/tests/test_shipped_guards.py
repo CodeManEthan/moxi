@@ -38,15 +38,15 @@ def found(g: Guard) -> Found:
 
 # -- the declarations --------------------------------------------------------------------
 
-def test_turns_declares_three_guards_by_switch_and_two_by_stamp():
-    assert [g.name for g in GUARDS] == ["removal", "no-nested-agents", "question-mode",
-                                        "tool-list", "run-limit"]
+def test_turns_declares_four_guards_by_switch_and_two_by_stamp():
+    assert [g.name for g in GUARDS] == ["removal", "kill", "no-nested-agents",
+                                        "question-mode", "tool-list", "run-limit"]
     schema = config.schema()
     from moxi.units import switch_problem
 
     assert BY_NAME["tool-list"].sessions == "moxi_turns.tool_list:stamped"
     assert BY_NAME["run-limit"].sessions == "moxi_turns.run_limit:stamped"
-    for g in GUARDS[:3]:
+    for g in GUARDS[:4]:
         assert g.problems() == [], g.name
         assert g.switch in guards_switches()
         assert switch_problem(schema, g.switch) is None
@@ -68,6 +68,18 @@ def test_the_declarations_match_the_design():
     assert regex_problem(guards.REMOVAL_MATCH) is None
     assert (REMOVAL.judge, REMOVAL.on_error, REMOVAL.switch) == (
         "moxi_turns.guards.removal:judge", "allow", "guards.removal")
+    kill = BY_NAME["kill"]
+    assert kill.calls == {
+        "claude": ("Bash", "Monitor", "PowerShell"),
+        "codex": ("Bash",),
+        "opencode": ("bash", "shell"),
+        "pi": ("bash", "powershell"),
+    }
+    assert (kill.who, kill.match, kill.match_flags) == (
+        guards.WHO[0], {"command": guards.KILL_MATCH}, "i")
+    assert regex_problem(guards.KILL_MATCH) is None
+    assert (kill.judge, kill.on_error, kill.deadline_ms, kill.switch) == (
+        "moxi_turns.guards.kill:judge", "deny", 2000, "kill_guard.enabled")
     nested = BY_NAME["no-nested-agents"]
     assert nested.calls == {"claude": ("Agent", "Task"),
                             "codex": ("spawn_agent", "collaborationspawn_agent"),
@@ -113,12 +125,38 @@ def test_the_real_loader_finds_them_off_and_the_switch_or_list_turns_each_on(tur
     env = dict(os.environ)
     loaded = guards.load(env=env)
     assert {f.id for f in loaded.off} >= {"turns.removal", "turns.no-nested-agents",
-                                          "turns.question-mode"}
+                                          "turns.question-mode", "turns.kill"}
     assert not loaded.on and not [p for p in loaded.problems if p.id.startswith("turns")]
-    write_config(turns_env, '[guards]\nrun = ["turns.no-nested-agents"]\nremoval = true\n')
+    write_config(turns_env, '[guards]\nrun = ["turns.no-nested-agents"]\nremoval = true\n'
+                            '[kill_guard]\nenabled = true\n')
     loaded = guards.load(env=env)
     assert {(o.id, o.by) for o in loaded.on} == {("turns.removal", ("switch",)),
+                                                 ("turns.kill", ("switch",)),
                                                  ("turns.no-nested-agents", ("list",))}
+
+
+@pytest.mark.parametrize("command", [
+    "kill 19",
+    "sudo -n kill 19",
+    "env MODE=test timeout 5 pkill worker",
+    "find . -exec kill 19 ;",
+    "echo x | xargs kill",
+    "systemctl --user status worker.service",
+    "Get-Process worker | Stop-Process",
+    "(Get-Process worker).Kill()",
+    "ssh localhost kill 19",
+])
+def test_the_kill_filter_passes_calls_the_judge_may_refuse(command):
+    assert compile_match(BY_NAME["kill"])["command"].search(command)
+
+
+@pytest.mark.parametrize("command", [
+    "cat ~/.claude/skills/killed-processes.md",
+    "git log --grep=killed",
+    "printf '%s\\n' kill",
+])
+def test_the_kill_filter_keeps_unrelated_text_out_of_the_judge(command):
+    assert compile_match(BY_NAME["kill"])["command"].search(command) is None
 
 
 def test_the_listener_rows_load_from_the_group():

@@ -7,11 +7,13 @@ from collections.abc import Mapping, Sequence
 
 import pytest
 
+from moxi_turns.guards import ToolCall
 from moxi_turns.guards.kill import (
     RUNTIME_STOP,
     KillAction,
     KillTarget,
     classify,
+    decide,
 )
 from moxi_turns.guards.kill_process import Process, ProcessChecker, ProcessView, SessionProcess
 from moxi_turns.guards.kill_stop import (
@@ -162,6 +164,13 @@ def actions(text):
 def check(text, manager, **process_values):
     [action] = actions(text)
     return StopChecker(process_checker(**process_values), view=manager).check(action)
+
+
+def shell_call(command):
+    return ToolCall(
+        "claude", "s1", None, "Bash", input={"command": command},
+        env={"CLAUDE_CODE_SESSION_ID": "s1", "CLAUDE_PID": "100"},
+    )
 
 
 @pytest.mark.parametrize("verb", [
@@ -460,3 +469,35 @@ def test_systemd_show_parser_keeps_every_stop_relation_and_graphical_binding(mon
         ),
         graphical=True,
     )
+
+
+def test_the_composed_guard_allows_an_own_stop_and_names_a_protected_one():
+    processes = process_checker(cgroups={120: "/own", 300: "/other"})
+    manager = ManagerTable(units={
+        "own.service": UnitInfo("own.service", "/own"),
+        "other.service": UnitInfo("other.service", "/other"),
+    })
+    stops = StopChecker(processes, view=manager)
+    assert decide(
+        shell_call("systemctl --user stop own.service"), processes=processes,
+        stops=stops, system="linux",
+    ) is None
+    refused = decide(
+        shell_call("systemctl --user stop other.service"), processes=processes,
+        stops=stops, system="linux",
+    )
+    assert "would stop unit other.service, which reaches another agent's session" in refused
+    assert "Stop only your own units and slots" in refused
+
+
+def test_the_composed_guard_names_a_failed_and_a_runtime_stop_lookup():
+    processes = process_checker()
+    failed = decide(
+        shell_call("systemctl --user stop own.service"), processes=processes,
+        stops=StopChecker(processes, view=ManagerTable(fail="systemd")), system="linux",
+    )
+    assert "the guard couldn't check what its stop reaches" in failed
+    assert "Try it again; if it is refused again" in failed
+    runtime = decide(shell_call('tmux kill-pane -t "$pane"'), system="linux")
+    assert "a stop target fed at run time, which can't be checked" in runtime
+    assert "Name the unit, session or job by itself" in runtime

@@ -782,6 +782,195 @@ def _is_local_host(value: str, local_names: set[str]) -> bool:
     return host == "::1" or host.startswith("127.")
 
 
+# -- the guard's composed decision -------------------------------------------------------
+
+_STOP_KINDS = frozenset({"stop-launchd", "stop-screen", "stop-systemd", "stop-tmux"})
+_PATTERN_KINDS = frozenset({
+    "get-process",
+    "killall",
+    "pgrep",
+    "pidof",
+    "pkill",
+    "stop-process-name",
+    "taskkill-fi",
+    "taskkill-im",
+    "win32-process",
+    "wmic",
+})
+_TAIL = "If you can't tell whether a process is yours, leave it and report it."
+_NEVER_PARENT = "Never a parent pid, and never a process of the login or of another session."
+_ONLY_OWN = "Kill only a process you started: by its number after reading it again, or by `$!` in the same command."
+_NARROW_PATTERN = "Narrow the pattern, or kill by number."
+_PRINT_PID = "Print the pid, then kill it by number in the next command."
+_WINDOWS_PID = "Use taskkill /PID or Stop-Process -Id with the Windows pid."
+_OWN_STOPS = "Stop only your own units and slots; leave this one and report it."
+_RETRY_STOP = "Try it again; if it is refused again, leave it and report it."
+_NAME_STOP = "Name the unit, session or job by itself. In a loop, name each one in turn."
+
+
+def judge(call: object):
+    """Judge one shell call with a live, read-only process and stop view."""
+    from . import Deny
+
+    reason = decide(call)
+    return None if reason is None else Deny(reason)
+
+
+def decide(
+    call: object,
+    *,
+    processes: object | None = None,
+    stops: object | None = None,
+    system: str | None = None,
+) -> str | None:
+    """Return the guard's refusal for ``call``, or None.
+
+    ``processes`` and ``stops`` are injection seams for tests.  The default readers are
+    read-only and freeze their process view before resolving any target.
+    """
+    tool_input = getattr(call, "input", None)
+    text = tool_input.get("command") if hasattr(tool_input, "get") else None
+    if not isinstance(text, str):
+        return None
+    found_system = system or sys.platform
+    actions: list[KillAction] = []
+    for dialect in _dialects(call, found_system):
+        for action in classify(text, dialect=dialect, system=found_system):
+            if action not in actions:
+                actions.append(action)
+    for action in actions:
+        if action.refusal is not None:
+            return _action_refusal(action)
+    actionable = [action for action in actions if action.targets]
+    if not actionable:
+        return None
+    if processes is None:
+        from .kill_process import ProcessChecker
+
+        processes = ProcessChecker.live(
+            session_id=getattr(call, "session_id", None),
+            env=getattr(call, "env", None),
+            system=found_system,
+        )
+    if stops is None:
+        from .kill_stop import StopChecker
+
+        stops = StopChecker(processes)
+    for action in actionable:
+        if _is_stop(action):
+            decision = stops.check(action)
+            if decision.refused:
+                return _stop_refusal(decision)
+        else:
+            decision = processes.check(action)
+            if decision.refused:
+                return _process_refusal(decision)
+    return None
+
+
+def _dialects(call: object, system: str) -> tuple[str, ...]:
+    harness = str(getattr(call, "harness", ""))
+    tool = str(getattr(call, "tool", ""))
+    if tool.lower() == "powershell":
+        return ("powershell",)
+    if system != WINDOWS:
+        return ("sh",)
+    if harness == "codex":
+        return ("powershell",)
+    if harness == "opencode":
+        return ("powershell", "cmd")
+    return ("sh",)
+
+
+def _is_stop(action: KillAction) -> bool:
+    return any(target.kind in _STOP_KINDS for target in action.targets)
+
+
+def _action_refusal(action: KillAction) -> str:
+    if action.refusal == SESSION_ENDING:
+        return _refusal(f"`{action.verb}` is a session-ending verb", _NEVER_PARENT)
+    if action.refusal == GIT_BASH_PID:
+        return _refusal(f"`{action.verb}` uses a Git Bash pid on Windows", _WINDOWS_PID)
+    if action.refusal == RUNTIME_STOP:
+        return _refusal(
+            f"`{action.verb}` has a stop target fed at run time, which can't be checked",
+            _NAME_STOP,
+        )
+    return _refusal(
+        f"`{action.verb}` uses a pid fed at run time, which can't be checked",
+        _PRINT_PID,
+    )
+
+
+def _process_refusal(decision: object) -> str:
+    from .kill_process import FOREIGN, NO_ROOT, PROTECTED, UNRESOLVED
+
+    action = decision.action
+    if decision.refusal == NO_ROOT:
+        return _refusal(f"`{action.verb}` was refused because the session couldn't be identified",
+                        _PRINT_PID)
+    if decision.refusal == UNRESOLVED:
+        return _refusal(f"`{action.verb}` uses a process query that couldn't be checked",
+                        _PRINT_PID)
+    process = next(item for item in decision.processes if item.refused)
+    name = process.name or "process"
+    what = f"`{action.verb}` would end pid {process.pid} ({name}), which"
+    patterned = any(target.kind in _PATTERN_KINDS for target in action.targets)
+    if process.state == FOREIGN:
+        why = f"is not this session's ({name})"
+        fix = _NARROW_PATTERN if patterned else _ONLY_OWN
+    elif process.state == PROTECTED:
+        why = _protected_why(process.reason, name)
+        fix = _NARROW_PATTERN if patterned else _NEVER_PARENT
+    else:  # A process decision can refuse only foreign or protected states.
+        why, fix = "can't be checked", _PRINT_PID
+    return _refusal(f"{what} {why}", fix)
+
+
+def _protected_why(reason: str, name: str) -> str:
+    if reason in ("pid 1", "the user manager"):
+        return "is the session manager"
+    if reason.startswith("this session's "):
+        return f"is this session's own {reason.removeprefix('this session\'s ')}"
+    if reason.startswith("another session's "):
+        return "is another session's harness"
+    if reason == "another session's marker":
+        return "is another session's harness"
+    return f"ends the login ({name})"
+
+
+def _stop_refusal(decision: object) -> str:
+    from .kill_stop import LOOKUP_FAILED
+
+    action = decision.action
+    if decision.refusal == LOOKUP_FAILED:
+        return _refusal(
+            f"`{action.verb}` was refused because the guard couldn't check what its stop reaches",
+            _RETRY_STOP,
+        )
+    if decision.refusal == RUNTIME_STOP:
+        return _action_refusal(action)
+    target = next((target for target in action.targets if target.kind in _STOP_KINDS), None)
+    kind = {
+        "stop-launchd": "job",
+        "stop-screen": "slot",
+        "stop-systemd": "unit",
+        "stop-tmux": "slot",
+    }.get(getattr(target, "kind", ""), "target")
+    value = getattr(target, "value", "") or "the default"
+    reaches = "another agent's session" if any(
+        item.reason.startswith("another session's ") for item in decision.processes
+    ) else "the login"
+    return _refusal(
+        f"`{action.verb}` would stop {kind} {value}, which reaches {reaches}",
+        _OWN_STOPS,
+    )
+
+
+def _refusal(what: str, fix: str) -> str:
+    return f"Refused before it ran (turns kill guard): {what}. {fix} {_TAIL}"
+
+
 __all__ = [
     "GIT_BASH_PID",
     "KillAction",
@@ -790,4 +979,6 @@ __all__ = [
     "RUNTIME_STOP",
     "SESSION_ENDING",
     "classify",
+    "decide",
+    "judge",
 ]

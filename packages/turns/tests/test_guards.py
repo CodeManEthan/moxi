@@ -563,6 +563,7 @@ def test_turns_settings_declare_the_keys_with_their_defaults():
     keys = config.schema().keys
     expect = {"guards.run": ("list", [], "use"),
               "guards.removal": ("bool", False, "use"),
+              "kill_guard.enabled": ("bool", False, "use"),
               "guards.no_nested_agents": ("bool", False, "use"),
               "guards.question_mode": ("bool", False, "use"),
               "guards.max_wait_ms": ("int", 3000, "use"),
@@ -588,9 +589,9 @@ def test_a_renamed_key_is_refused_naming_the_new_one(turns_env, text, old, new):
     assert caught.value.fix == f"renamed: set {new} instead"
 
 
-def test_questions_name_exactly_the_three_switches_each_a_switch_and_a_noun_phrase():
-    assert set(module.QUESTIONS) == {"guards.removal", "guards.no_nested_agents",
-                                     "guards.question_mode"}
+def test_questions_name_exactly_the_four_switches_each_a_switch_and_a_noun_phrase():
+    assert set(module.QUESTIONS) == {"guards.removal", "kill_guard.enabled",
+                                     "guards.no_nested_agents", "guards.question_mode"}
     schema = config.schema()
     for key, text in module.QUESTIONS.items():
         assert switch_problem(schema, key) is None
@@ -608,10 +609,10 @@ def test_the_announcement_passes_the_core_check():
     assert found.state == modules.PRESENT, found
     assert dict(found.questions) == module.QUESTIONS
     # The installer asks them in this order, suggesting yes only for the removal guard:
-    # Enter at each turns the removal guard on and leaves the other two off (the core's
+    # Enter at each turns the removal guard on and leaves the other three off (the core's
     # own tests hold the asking).
-    assert list(found.questions) == ["guards.removal", "guards.no_nested_agents",
-                                     "guards.question_mode"]
+    assert list(found.questions) == ["guards.removal", "kill_guard.enabled",
+                                     "guards.no_nested_agents", "guards.question_mode"]
     assert found.questions_yes == ("guards.removal",)
 
 

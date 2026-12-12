@@ -377,6 +377,7 @@ def test_with_no_guard_on_the_shipped_guards_read_off_with_their_switch(
     rows = guard_rows()
     assert rows["guards"].state == "ok" and rows["guards"].detail == "no guard is on"
     for gid, key in [("turns.removal", "guards.removal"),
+                     ("turns.kill", "kill_guard.enabled"),
                      ("turns.no-nested-agents", "guards.no_nested_agents"),
                      ("turns.question-mode", "guards.question_mode")]:
         row = rows[f"guard {gid}"]
