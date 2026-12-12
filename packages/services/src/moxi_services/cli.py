@@ -387,11 +387,13 @@ def _add(args, out) -> int:
 
 def _all_rows(project: str | None = None, kind: str | None = None, *,
               noted: dict[str, str] | None = None) -> list:
-    """Every row: the user's rows, then every installed module's daemons and timers.
+    """Every row: the user's rows (but one hidden by a services unit's name), then every
+    installed module's daemons and timers.
     A module whose run-time declarations failed is said on stderr. With `noted` (the
     problems said before, by module, kept up to date here), a problem is said only when
     it is new or has changed."""
-    user = store.read_rows()
+    own = rows.own_units()
+    user = [r for r in store.read_rows() if r.name not in own]
     found: list = list(user)
     if project is None:
         modules, problems = rows.module_rows()

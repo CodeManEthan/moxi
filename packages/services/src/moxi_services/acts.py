@@ -154,9 +154,11 @@ def _ident(target) -> str:
 
 def resolve(ident: str) -> Row:
     """The row an id names: a user row from the store, or a module row from the
-    installed modules' declarations. An unknown id is `Refused` (exit 3)."""
+    installed modules' declarations. `services/<name>` with the name of one of services'
+    own units names that module row, never a stored row. An unknown id is `Refused`
+    (exit 3)."""
     module, name = rows.parse_id(ident)
-    if rows.is_user(module):
+    if rows.is_user(module) and name not in rows.own_units():
         row = store.get(name)
         if row is None:
             raise Refused(f"no service is named {name}",
@@ -168,6 +170,14 @@ def resolve(ident: str) -> Row:
             return row
     raise Refused(f"{module}/{name} is no daemon or timer of an installed module",
                   "`moxi services list` shows every row's id")
+
+
+def _refuse_own_name(name: str) -> None:
+    """`Refused` (exit 3) when `name` is one of services' own units, which no user row
+    may take."""
+    kind = rows.own_units().get(name)
+    if kind is not None:
+        raise Refused(f"{name} is services' own {kind}; choose another name", None)
 
 
 def adopted_kind(ref: str, *, is_timer: bool = False) -> str | None:
@@ -606,6 +616,7 @@ def add_written(name: str, argv: Sequence[str], *, is_timer: bool = False,
 def _add_written(name, argv, *, is_timer, every, at, days, cwd, health, project,
                  launches_session, doc, enable, resolve_argv, by, lines):
     rows.check_name(name)
+    _refuse_own_name(name)
     argv = list(argv)
     if not argv or not isinstance(argv[0], str) or not argv[0]:
         raise Usage("give the command to run after --", None)
@@ -681,6 +692,7 @@ def add_adopted(name: str, ref: str, *, enable: bool | None, is_timer: bool = Fa
 def _add_adopted(name, ref, *, enable, is_timer, every, at, days, health, project,
                  launches_session, doc, by, lines):
     rows.check_name(name)
+    _refuse_own_name(name)
     backend = units.backend()
     if backend is None:
         raise Refused("no supervisor on this system, so there is no unit to adopt", None)
@@ -862,12 +874,17 @@ def remove(ident: str, *, by: str = BY) -> Outcome:
     """Remove a user row: a written row's unit, then the row; an adopted row with its unit
     left as it was (a Linux timer unwrapped, and disabled first when its key was off,
     since without the gate it would run). A module row is refused: it goes with its
-    module."""
+    module. A user row stored under the name of one of services' own units, which every
+    other act and read leaves hidden, is removed here."""
     return _outcome("remove")(_remove_body)(ident, by=by)
 
 
 def _remove_body(ident: str, *, by: str, lines: list[str]):
-    row = resolve(ident)
+    # A stored row under the name of one of services' own units is reached only here.
+    module, name = rows.parse_id(ident)
+    row = store.get(name) if rows.is_user(module) else None
+    if row is None:
+        row = resolve(ident)
     if isinstance(row, ModuleRow):
         raise Refused(f"{row.id} comes with its module", f"moxi uninstall {row.module}")
     if row.form == "written":
@@ -912,6 +929,10 @@ def _remove_written(row: UserRow, by: str, lines: list[str]):
 
 def _no_unit_here(row: UserRow) -> str | None:
     """Why a row can have no unit here, or None."""
+    kind = rows.own_units().get(row.name)
+    if kind is not None:
+        # The unit of that name is services' own, never this row's: it is left alone.
+        return f"its name is services' own {kind}'s, whose unit is left as it is"
     if not row.here:
         return (f"it was added on {row.platform}; a unit left there is removed by the "
                 "next install there")
