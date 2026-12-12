@@ -492,7 +492,7 @@ def _switch_lines(rows: Sequence, now: str) -> list[str]:
                     "yours to mark off" if row.asks == ASKS_MARK else "yours to do")
         lines += [f"  {row.round} {row.id}: {said}",
                   *([] if row.asks == ASKS_MARK else
-                    [f"    how: {body.get('how') or 'not said'}"]),
+                    [f"    how: {row.how or 'not said'}"]),
                   f"    {waits_on}   stage: {stage}, {due}   by: {body.get('by')}   "
                   f"at: {times.moment(body.get('at'))}   age: {age(body.get('at'), now)}",
                   f"    {'answer' if row.asks == ASKS_ANSWER else 'once done'}: "

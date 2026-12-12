@@ -153,8 +153,14 @@ def test_every_surface_renders_a_switch_from_its_obligation(
                         else None), case
         if owes is not None:
             asks = listing.switch_asks(bodies["N1"], given)
-            row = listing.SwitchRow(NAME, "N1", bodies["N1"], asks, owes.how).data()
+            switch_row = listing.SwitchRow(NAME, "N1", bodies["N1"], asks, owes.how)
+            row = switch_row.data()
             assert row["how"] == expected_how, case
+            # The waiting text prints the same how as the row's data.
+            text = listing._switch_lines([switch_row], "2026-12-12T00:00:00+00:00")
+            how_text = [line.strip() for line in text if line.strip().startswith("how:")]
+            assert how_text == ([] if asks == listing.ASKS_MARK
+                                else [f"how: {expected_how or 'not said'}"]), case
             assert row["asks"] == {switches.ANSWER_OWED: listing.ASKS_ANSWER,
                                    switches.MARK_OWED: listing.ASKS_MARK}.get(
                 owed.what, listing.ASKS_STEP), case
