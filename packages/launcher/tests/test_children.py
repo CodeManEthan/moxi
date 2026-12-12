@@ -79,6 +79,14 @@ def test_a_module_ships_a_child_preset_and_it_is_named_by_its_module(shipping):
     assert dict(cat.saved("recall").values) == {"start": "fork"}
 
 
+def test_shipped_returns_active_presets_and_conflicts(shipping):
+    active = shipping.ship("memory", '[child.recall]\nstart = "fork"\n')
+    retired = shipping.ship("notes", '[child.old]\nretired = "Make your own."\n')
+    by_name, conflicts = children.shipped([active, retired])
+    assert set(by_name) == {"recall"}
+    assert conflicts == {}
+
+
 def test_a_module_retired_marker_is_hidden_and_refused_with_its_text(shipping):
     migration = "Copy the old keys into a child preset of your own."
     shipping.group(shipping.ship("memory", f'[child.recall]\nretired = "{migration}"\n'))

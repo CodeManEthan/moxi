@@ -397,7 +397,7 @@ def test_a_sparse_user_child_can_start_from_a_shipped_child_and_reveal_it(monkey
     module_child = children.Saved(
         "fixture", MappingProxyType({"target": ["slot"], "lifetime": "until-report",
                                       "brief": "Look into it."}), "fixture")
-    monkeypatch.setattr(children, "shipped",
+    monkeypatch.setattr(children, "_read_shipped",
                         lambda entries=None: ({"fixture": module_child}, {}, {}))
     shipped = children.Catalogue.of({}).saved("fixture")
     assert shipped.origin == "fixture" and shipped.values["brief"] == "Look into it."
@@ -425,7 +425,7 @@ def test_a_sparse_user_child_can_start_from_a_shipped_child_and_reveal_it(monkey
 def test_wrong_types_multi_level_bases_and_report_errors_leave_the_file_unchanged(monkeypatch):
     root = children.Saved("root", MappingProxyType(dict(VALID)), "memory")
     derived = children.Saved("derived", MappingProxyType({"from": "root"}), "memory")
-    monkeypatch.setattr(children, "shipped",
+    monkeypatch.setattr(children, "_read_shipped",
                         lambda entries=None: ({"root": root, "derived": derived}, {}, {}))
     write("# stays\n")
     original = text()

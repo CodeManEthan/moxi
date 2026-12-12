@@ -287,8 +287,8 @@ def _module_entries(entries: Iterable | None) -> list:
     return list(modules.extensions(GROUP))
 
 
-def shipped(entries: Iterable | None = None
-            ) -> tuple[dict[str, Saved], dict[str, Retired], dict[str, list[str]]]:
+def _read_shipped(entries: Iterable | None = None
+                  ) -> tuple[dict[str, Saved], dict[str, Retired], dict[str, list[str]]]:
     """The child presets installed modules ship: `(active, retired, conflicts)`.
 
     A retired marker is a child table holding only a text `retired` key. Conflicts name
@@ -337,6 +337,20 @@ def shipped(entries: Iterable | None = None
     return by_name, retired, conflicts
 
 
+def shipped(entries: Iterable | None = None
+            ) -> tuple[dict[str, Saved], dict[str, list[str]]]:
+    """The active child presets installed modules ship and their name conflicts, as
+    ``(active, conflicts)``.
+
+    Each entry (`moxi.modules`' `Extension`) names its module (`.module`) and a TOML file
+    in a package (`.target`, `package:file.toml`); `entries` stand in for the group
+    (tests). A file that does not read is skipped and logged. Retired markers are not
+    active presets.
+    """
+    active, _retired, conflicts = _read_shipped(entries)
+    return active, conflicts
+
+
 @dataclass(frozen=True)
 class Catalogue:
     """Every child preset a launch can name: the user's, then the shipped, with the names
@@ -350,7 +364,7 @@ class Catalogue:
     @classmethod
     def of(cls, user: Mapping[str, Mapping[str, object]] | None,
            entries: Iterable | None = None) -> "Catalogue":
-        mods, retired, conflicts = shipped(entries)
+        mods, retired, conflicts = _read_shipped(entries)
         return cls(MappingProxyType(dict(user or {})), MappingProxyType(mods),
                    MappingProxyType(retired), MappingProxyType(conflicts))
 
