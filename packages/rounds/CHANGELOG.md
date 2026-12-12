@@ -19,8 +19,11 @@
   rounds list --waiting` lists them under `Waiting on you` and `--summary` counts them;
   the read API's `waiting()` and `operator_items()` carry `switches`; the index keeps
   each open switch as an item of kind `switch` (rows made before are made again). When
-  the log has no answer for a key, these lists read it from the core and omit it when
-  the core says its install question is answered.
+  the log has no answer for a key, these lists read it from the core, one `moxi config
+  <module> show --json` per module in a listing, and omit it when the core says its
+  install question is answered. A `needs = "lead"` key the core reads answered off is
+  the lead's to mark: the Landed line names it under Lead's, `next` gives the lead the
+  mark, and these lists omit it.
 - The connector's `startup` section counts the operator's switches and lists them among
   its newest items; `open_questions` lists them as kind `switch`, with `asks` and a
   `switches` count; and the `answer` tool takes `on` and `off` for a switch, recorded as

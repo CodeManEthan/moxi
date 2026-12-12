@@ -614,7 +614,10 @@ def waiting(project: str | None = None, *, settings=None,
     used). With `read_git` false git is not read, and no build is listed.
 
     Raises `Refused` when `project` names a round, and `UnknownProject` or `NoFolder`
-    for a project with no rounds folder."""
+    for a project with no rounds folder.
+
+    One listing reads each module once: every unanswered keyed switch of a module
+    shares one `moxi config <module> show --json`."""
     now = log.stamp() if now is None else now
     if given is None:
         given = projects(project, settings=settings, now=now, refresh=refresh)
@@ -629,10 +632,11 @@ def waiting(project: str | None = None, *, settings=None,
     unreadable = [one.unreadable.reason for one in found if one.unreadable is not None]
     for one in readable:
         unreadable += [error.reason for error in one.rows.unreadable]
+    with switches.one_show_per_module():
+        rows = tuple((kind.key, tuple(row for one in readable for row in kind.rows(one)))
+                     for kind in WAITING)
     return Waiting(
-        computed=now, project=given.project,
-        found=tuple((kind.key, tuple(row for one in readable for row in kind.rows(one)))
-                    for kind in WAITING),
+        computed=now, project=given.project, found=rows,
         # One line for a log, whichever reading could not read it.
         unreadable=tuple(dict.fromkeys(unreadable)), unplaced=unplaced)
 

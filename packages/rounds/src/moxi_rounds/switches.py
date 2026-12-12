@@ -60,9 +60,11 @@ The fold reads neither: what is open, due and closed comes from the log alone.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import sys
+import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
@@ -432,9 +434,26 @@ def parse_show(text: str, name: str) -> Reading:
     return Reading(declared=False, problem=f"the installed module declares no {name}")
 
 
-def read_key(module: str, name: str) -> Reading:
-    """Read the key `name` of `module` on this machine, as `moxi config <module> show
-    --json` prints it. Reads only."""
+#: One listing's show text, on the thread that opened it; unset outside one.
+_SHOWS = threading.local()
+
+
+@contextlib.contextmanager
+def one_show_per_module():
+    """While this is open, `module_show` runs `moxi config <module> show --json` once
+    per module and reuses that text for every later key of the module. A listing
+    inside another keeps the outer one's text."""
+    previous = getattr(_SHOWS, "cached", None)
+    _SHOWS.cached = {}
+    try:
+        yield
+    finally:
+        _SHOWS.cached = previous
+
+
+def _show_module(module: str) -> str:
+    """The text of `moxi config <module> show --json`. A run that fails gives a JSON
+    error, which `parse_show` reads as a key that shows nothing."""
     from moxi import proc
 
     argv = [sys.executable, "-m", "moxi", "config", module, "show", "--json"]
@@ -443,10 +462,30 @@ def read_key(module: str, name: str) -> Reading:
     except UnfencedTest:
         raise
     except Exception as exc:  # noqa: BLE001 -- any failure is a read that shows nothing
-        return Reading(declared=False, problem=f"{' '.join(argv[2:])}: {exc}")
-    out = ran.stdout.decode("utf-8", "replace") if isinstance(ran.stdout, bytes) \
+        return json.dumps({"error": f"{' '.join(argv[2:])}: {exc}"})
+    return ran.stdout.decode("utf-8", "replace") if isinstance(ran.stdout, bytes) \
         else str(ran.stdout or "")
-    return parse_show(out, name)
+
+
+def module_show(module: str) -> str:
+    """The text of one `moxi config <module> show --json`. Inside
+    `one_show_per_module`, the first call for a module runs it and every later call
+    reuses that text; outside, every call runs it."""
+    cached = getattr(_SHOWS, "cached", None)
+    if cached is None:
+        return _show_module(module)
+    found = cached.get(module)
+    if found is None:
+        found = _show_module(module)
+        cached[module] = found
+    return found
+
+
+def read_key(module: str, name: str) -> Reading:
+    """Read the key `name` of `module` on this machine, as `moxi config <module> show
+    --json` prints it. Reads only. Inside `one_show_per_module`, one show covers every
+    key of that module."""
+    return parse_show(module_show(module), name)
 
 
 def fenced_timers(module: str, name: str) -> list[str]:
@@ -497,15 +536,16 @@ def answer_of(one: Switch, reading: Reading | None) -> str | None:
 def owner(one: Switch, *, fenced: bool, reading: Reading | None = None) -> str | None:
     """Who owes `one`'s open step, `operator` or `lead`; None once it is closed. A
     turn-on step is the operator's for a key the core keeps for the operator
-    (`fenced`), for `needs = "operator"`, and while no answer stands; the lead's with
-    an `on`. A turn-off step is the lead's unless only the operator can do it."""
+    (`fenced`), for `needs = "operator"`, and while no answer stands; the lead's once
+    an answer stands, an `on` to turn it on and an `off` (on record or read from the
+    core) to mark. A turn-off step is the lead's unless only the operator can do it."""
     if one.step is None:
         return None
     if one.needs == OPERATOR:
         return OPERATOR
     if one.step == OFF:
         return LEAD
-    if fenced or answer_of(one, reading) != ON:
+    if fenced or answer_of(one, reading) is None:
         return OPERATOR
     return LEAD
 
@@ -520,9 +560,10 @@ def owed_by(one: Switch, core: Core | None = None) -> str | None:
     """Who owes `one`'s open step, as the lines that name it say: `owner`'s answer, with
     `ANSWER_OWED` for a turn-on step of the operator's only because it waits on the
     operator's answer (an agent could turn it on, and no answer stands, on record or
-    read from the core); None once it is closed. Reads the core only as far as it must:
-    the fence for a turn-on step not the operator's by `needs`, then the key for an
-    answer when none is on record."""
+    read from the core); None once it is closed. A lead key the core reads answered
+    `off` is the lead's to mark. Reads the core only as far as it must: the fence for a
+    turn-on step not the operator's by `needs`, then the key for an answer when none is
+    on record."""
     if one.step != ON or one.needs == OPERATOR:
         return owner(one, fenced=False)
     if is_fenced(one, core):
@@ -872,7 +913,8 @@ __all__ = ["RECORDED", "CHANGED", "MARKED", "ANSWERED", "ID", "ITEM", "KEY", "ST
            "LEAD", "OPERATOR", "NONE", "NEEDS", "ON", "OFF", "ANSWERS", "OPEN", "DONE",
            "RULED_OFF", "NOT_SWITCH", "LEFT", "BLOCKS", "READ_S", "Switch", "of_round",
            "find", "open_of", "is_due", "steps_of", "of_stage", "next_id", "item",
-           "Reading", "parse_show", "read_key", "fenced_timers", "Core", "CORE",
+           "Reading", "parse_show", "one_show_per_module", "module_show", "read_key",
+           "fenced_timers", "Core", "CORE",
            "is_fenced", "answer_of", "owner", "asks", "owed_by", "ANSWER_OWED",
            "mark_line", "rule_line",
            "Written", "record", "restate", "marked_entry", "mark"]

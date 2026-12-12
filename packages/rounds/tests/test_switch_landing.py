@@ -88,11 +88,12 @@ def test_a_key_the_core_reads_answered_off_is_owed_as_owner_says():
     one = switch("N1", key="rounds:a.b")
 
     owed = switches.owed_by(one, core(answered_off))
+    off = landed.off_from((one,), core=core(answered_off))
 
     assert owed == switches.owner(one, fenced=False, reading=answered_off)
-    assert owed == switches.OPERATOR
-    assert landed.off_from((one,), core=core(answered_off)).yours == (
-        "N1 rounds:a.b: do it",)
+    assert owed == switches.LEAD
+    assert off.leads == ("N1 rounds:a.b",)
+    assert off.yours == () and off.answer == ()
 
 
 def test_the_landed_line_says_still_off_only_while_a_step_is_open():

@@ -1066,10 +1066,13 @@ config to do it. The board reads the same way: a finished stage's finish cell sa
 says `landed` again once the last is closed.
 
 **Who owes a step.** An open step is the operator's for `needs = "operator"` and for a
-key that switches a timer; the lead's for `needs = "lead"` with an `on` answer, and for a
-step that turns a switch off again. A `needs = "lead"` switch with no answer stays off at
-landing: the operator is asked on or off, and the step is the operator's until the
-answer comes. A key the core reads answered as an install question counts as answered.
+key that switches a timer; the lead's for `needs = "lead"` with an `on` answer, for a
+step that turns a switch off again, and for a `needs = "lead"` key the core reads
+answered `off` (the step is done, and the lead marks it). A `needs = "lead"` switch with
+no answer stays off at landing: the operator is asked on or off, and the step is the
+operator's until an answer stands. A key the core reads answered as an install question
+counts as answered. `moxi rounds next` names each due step the lead owes, with its `how`
+and the mark command.
 
 **What the operator hears.** A finish that lands a stage with switches says so in its
 Landed line (see The merge queue), sent to every `landed_to` name whenever it says
@@ -1093,7 +1096,8 @@ or `mark` command that answers it), its `--summary` count, the read API's `waiti
 and `operator_items()`, the page's `waiting` and its `yours` group and close cell, and
 in the Claude apps the `startup` section and `open_questions`. A step the lead owes and
 a closed switch are not listed. When the log has no answer for a key, these lists read
-the key from the core; if its install question is answered, they list nothing for it.
+the key from the core, one `moxi config <module> show --json` per module in a listing;
+if its install question is answered, they list nothing for it.
 For an unanswered due key, they also read the core's timer fence to decide who owes the
 step. The page's answers route and the connector's `answer` tool
 take `on` and `off` for a switch, as they take `accept` and `reject` for a decision, and
@@ -3717,8 +3721,9 @@ may include agents' work. The line is left out when there are none. Then it
 names the rounds the questions and decisions are in, most first, says when a round log
 couldn't be read, and fills the rest with the newest items, switches among them. A round is named by its
 slug, with its project when more than one project has items. It reads
-`operator_items()` with no git, so it answers in well under the connector's 1.5
-seconds. Parked questions and builds are not in it, and the waits are only counted.
+`operator_items()` with no git. That read runs `moxi config <module> show --json` once
+per module that has an unanswered keyed switch. Parked questions and builds are not in
+it, and the waits are only counted.
 
 `open_questions` lists questions, decisions, jobs and switches from the same read, with
 their ids and a count of each. Questions that hold stages come first, most stages

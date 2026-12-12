@@ -13,8 +13,8 @@ from moxi import modules
 from test_switch_landing import core
 from test_switch_shown import finished, folded, marked, recorded, ruled, verdict
 
-from moxi_rounds import (api, board, connector, index, listing, log, opening, paths,
-                         ruling, showing, switches)
+from moxi_rounds import (api, board, connector, index, landed, listing, log, next_step,
+                         opening, paths, ruling, showing, switches)
 from moxi_rounds.cli import main
 from connector_kit import call
 
@@ -153,6 +153,28 @@ def stored_switches() -> list[tuple[str, dict]]:
 def record(what="a row", how="fill it", **more):
     return switches.record(A, what=what, how=how, by="lead",
                            needs=more.pop("needs", "lead"), core=core(), **more)
+
+
+def test_a_listing_reads_each_module_once_however_many_keys_it_holds(rounds, monkeypatch):
+    for key in ("rounds:a.one", "rounds:a.two", "rounds:a.three",
+                "sessions:b.one", "sessions:b.two"):
+        record(key=key, what=None)
+    shows = []
+
+    def show(module):
+        shows.append(module)
+        return "[]"
+
+    monkeypatch.setattr(switches, "_show_module", show)
+    monkeypatch.setattr(switches, "CORE", switches.Core(
+        read=switches.read_key, timers=lambda module, name: []))
+
+    found = api.operator_items()["switches"]
+
+    assert {one["id"] for one in found} == {"N1", "N2", "N3", "N4", "N5"}
+    assert shows.count("rounds") == 1
+    assert shows.count("sessions") == 1
+    assert len(shows) == 2
 
 
 def test_recording_answering_and_marking_each_update_the_switch_row(rounds):
@@ -400,3 +422,35 @@ def test_the_close_is_the_operator_s_with_switches_else_owed_for_a_lead_step(rou
     made = board.part(showing.show(A, refresh=False), {})
     lead = board.close_cell(made, board.Items())
     assert (lead["state"], lead["word"], lead["by"]) == ("owed", "switch", "lead")
+
+
+def test_a_lead_key_the_core_reads_answered_off_agrees_across_the_surfaces(
+        rounds, monkeypatch):
+    record(key="rounds:a.b", what=None, how="set it", stage="B1")
+    made = finished_part(rounds)
+    view = made.state
+    answered_off = switches.Reading(
+        declared=True, value=False, default=False,
+        install={"question": "Turn it on?", "answered": True})
+    given = core(answered_off)
+    monkeypatch.setattr(switches, "CORE", given)
+
+    off = landed.off_of(view, "B1", core=given)
+    assert off.yours == () and off.answer == () and off.ruled_off == ()
+    assert off.leads == ("N1 rounds:a.b",)
+    assert [one.id for one in next_step.lead_steps(view, core=given)] == ["N1"]
+    switch_groups = [group for group in next_step._groups(made.found, {}, {})
+                     if group["step"] == "switch N1"]
+    assert len(switch_groups) == 1 and switch_groups[0]["by"] == "lead"
+    assert switch_groups[0]["step"] == "switch N1"
+    assert switch_groups[0]["then"] == [switches.mark_line(A, "N1")]
+    assert switch_groups[0]["switch"] == {
+        "id": "N1", "line": "rounds:a.b", "how": "set it", "turns": "on"}
+    assert switch_groups[0]["reads"] == [] and switch_groups[0]["write"] is None
+    waiting = api.waiting()
+    assert waiting["switches"] == []
+    assert api.operator_items()["switches"] == []
+    items = board.items_of(waiting, A)
+    assert board.switch_steps_owed(view, items) == ("N1",)
+    close = board.close_cell(made, items)
+    assert (close["state"], close["word"], close["by"]) == ("owed", "switch", "lead")

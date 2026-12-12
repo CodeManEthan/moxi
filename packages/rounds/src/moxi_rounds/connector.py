@@ -12,8 +12,9 @@ interface=2)` (`_interface`); no import statement in rounds names the host's pac
 only interface 1 is offered, the provider gives no section and its status row says so.
 When neither loads, importing this module raises `ImportError` with the reason.
 
-The section reads `moxi_rounds.api.operator_items()` and nothing else, so it runs no git
-and no other process. It shows the open questions, the decisions put to the operator and
+The section reads `moxi_rounds.api.operator_items()` and nothing else, so it runs no
+git. That read runs `moxi config <module> show --json` once for each module that has an
+unanswered keyed switch. It shows the open questions, the decisions put to the operator and
 the switches that are the operator's, titled
 `Questions and decisions for you`, in the shape the connector's interface gives the
 `questions` kind: the counts, switches among them when there are any; one line
