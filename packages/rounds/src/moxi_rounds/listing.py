@@ -104,7 +104,8 @@ COUNTS: tuple[tuple[str, str, Callable[[index.Summary, Project], int | None]], .
 def _step(summary: index.Summary, project: Project,
           opened: Callable[[], open_builds.OpenBuilds], *,
           seen: Mapping | None = None,
-          on_closed: Callable[[str], bool] | None = None) -> dict | None:
+          on_closed: Callable[[str], bool] | None = None,
+          read_git: bool = True) -> dict | None:
     """The step the round is at, as `{"step", "stage", "state"}`, or None for a round
     at no step. The index keeps it as the round's own log gives it. The log is read
     again where that is not the answer: where the step is one whose state git says,
@@ -112,7 +113,12 @@ def _step(summary: index.Summary, project: Project,
     caller read them already; and where a question of the round is parked until
     another round closes and that round has, since the question reads as open from
     then on and may hold the round at an earlier step. `on_closed` answers whether a
-    round is closed, `questions.is_closed` when left out."""
+    round is closed, `questions.is_closed` when left out.
+
+    With `read_git` false no open build is read: the step is read again with the
+    settings alone (`checking.seen_of` with `read_git` false), and a step git decides
+    is given as `{"step": None, "stage", "state": None, "read": False}`, its stage the
+    one whose build is open."""
     kept = next((item.body for item in summary.of(index.STEP)), None)
     if kept is None:
         return None
@@ -126,12 +132,17 @@ def _step(summary: index.Summary, project: Project,
             folded = states.fold(log.read_round(log.round_log(summary.log_dir)))
         except RoundsError:
             return None
-        if seen is None:
+        if seen is None and not read_git:
+            seen = checking.seen_of(folded, summary.name, settings=project.settings,
+                                    read_git=False)
+        elif seen is None:
             read = {one.build.stage: one for one in opened().builds
                     if one.round == summary.name}
             seen = checking.seen_of(folded, summary.name, settings=project.settings,
                                     read=read)
         at = steps.current(folded, name=summary.name, on_closed=on_closed, seen=seen)
+        if at is not None and at.unread and not read_git:
+            return {"step": None, "stage": at.stage, "state": None, "read": False}
         kept = {} if at is None else {"step": at.step, "stage": at.stage,
                                       "state": at.state}
     if kept.get("step") is None:
@@ -151,6 +162,8 @@ class Round:
     flow: str | None = None
     #: The step it is at, as `{"step", "stage", "state"}`: the first of its flow that
     #: is neither done nor skipped. None for a round at no step, and one that ended.
+    #: Listed with git not read, a step git decides is `{"step": None, "stage",
+    #: "state": None, "read": False}`.
     step: Mapping | None = None
     counts: tuple[tuple[str, int | None], ...] = ()
     #: What the verification of its design stands at, for a round whose design was
@@ -205,7 +218,8 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
            now: str | None = None, refresh: bool = True, given: Projects | None = None,
            read: open_builds.OpenBuilds | None = None,
            seen: Mapping[str, Mapping] | None = None,
-           on_closed: Callable[[str], bool] | None = None) -> Rounds:
+           on_closed: Callable[[str], bool] | None = None,
+           read_git: bool = True) -> Rounds:
     """The open rounds of every project, or of `project`, each with its flow and its
     counts; with `ended`, the rounds that are open no longer. `settings` is what
     `settings.load()` gives, read now when left out, and `now` the second the listing
@@ -217,6 +231,10 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
     are then not used); `read`, the open builds as `open_builds.read` read them; `seen`,
     by round name, what `checking.seen_of` read of a round's open builds; `on_closed`,
     whether a round, by name, is closed (`questions.is_closed` when left out).
+
+    With `read_git` false git is not read and no process starts: a round whose step git
+    decides has its step as `{"step": None, "stage", "state": None, "read": False}`,
+    `stage` the one whose build is open; a step the settings decide is read with them.
 
     Raises `Refused` when `project` names a round, and `UnknownProject` or `NoFolder`
     for a project with no rounds folder."""
@@ -247,7 +265,7 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
                     lead=leads.chosen(summary.lead, one.home.lead),
                     stalls=tuple(notices.stalled_rows(summary.name)),
                     step=_step(summary, one, opened, seen=seen.get(summary.name),
-                               on_closed=on_closed),
+                               on_closed=on_closed, read_git=read_git),
                     standing=next((item.body.get("standing")
                                    for item in summary.of(index.VERSION)), None),
                     counts=tuple((key, count(summary, one))

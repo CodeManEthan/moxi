@@ -80,7 +80,7 @@ def test_answer_is_served_by_default_and_is_a_write_tool(kit):  # noqa: F811
     assert "Required for words, correct, and explain" in answer["words"]["description"]
     assert "what the user said" in answer["said"]["description"]
     names = [one.name for one in provider.tools]
-    assert names == ["open_questions", "answer"]
+    assert names == ["open_questions", "answer", "list_rounds", "show_round"]
 
 
 def test_a_pick_is_recorded_through_the_connector_door(kit):  # noqa: F811
