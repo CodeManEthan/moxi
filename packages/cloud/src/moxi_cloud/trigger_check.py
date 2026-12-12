@@ -34,8 +34,9 @@ brief is a new line; round_on.json's time, or `never-on` and the current count, 
 `before-gate`; the session and where its first counted refusal stands in
 `refusals.jsonl` (`<at>#<n>`, its time and its place among the refusals of that time) for
 `refusals`; and the last full list's time (or `never`) for `not-fed`. The check's record,
-`check.json` in the gate's records folder, holds each key shown (told or printed) and how
-far `refusals.jsonl` has been counted. A line whose key is there is not shown again;
+`check.json` in the gate's records folder, holds each key shown (told or printed), how
+far `refusals.jsonl` has been seen, and how far each session has been counted. A line
+whose key is there is not shown again;
 `--all` prints every line found, shown before or not. A tell that raises leaves its line
 unshown, so the next check tries it again. One check runs at a time (`check.lock`).
 """
@@ -90,11 +91,13 @@ class Line:
 
 @dataclass(frozen=True)
 class Found:
-    """What the check found: every line, and how far `refusals.jsonl` was counted
-    (`(at, n)`: the last counted refusal's time and how many at that time)."""
+    """What the check found: every line, how far `refusals.jsonl` was seen, and how
+    far each session was counted (`(at, n)`: the last refusal's time and its place
+    among refusals at that time)."""
 
     lines: tuple[Line, ...]
     refusals_through: tuple[str, int] | None = None
+    refusals_by_session: dict[str, tuple[str, int]] = field(default_factory=dict)
 
 
 @dataclass
@@ -111,10 +114,12 @@ class Checked:
 
 def find(*, tell: tuple[str, ...], fresh_s: int, data: frozenset[str],
          refusals_after: tuple[str, int] | None = None,
+         refusals_by_session: Mapping[str, tuple[str, int] | None] | None = None,
          env: Mapping[str, str] | None = None, now: float | None = None) -> Found:
     """Every line the check finds now (see the module's docs), reading the ledger and
     the gate's records. `tell` is who hears every kind but `admitted`; `data` the data
-    repos; `refusals_after` where the last check stopped counting refusals."""
+    repos; `refusals_after` the starting place for a session not in
+    `refusals_by_session`."""
     from moxi import files
 
     now = time.time() if now is None else now
@@ -142,12 +147,13 @@ def find(*, tell: tuple[str, ...], fresh_s: int, data: frozenset[str],
             lines[kind].append(_trigger_line(kind, trigger, tell))
     if before:
         lines[BEFORE_GATE].append(_before_gate(len(before), since, tell))
-    counted, through = _refusals(files.read_records(records_dir / gate.REFUSALS),
-                                 refusals_after)
+    counted, through, by_session = _refusals_by_session(
+        files.read_records(records_dir / gate.REFUSALS), refusals_by_session or {},
+        refusals_after)
     lines[REFUSALS] += [_refusal_line(session, ones, first, tell)
                         for session, ones, first in counted]
     return Found(tuple(line for kind in KINDS for line in lines[kind]),
-                 through or refusals_after)
+                 through or refusals_after, by_session)
 
 
 def _kind(trigger: Mapping, admitted: Mapping, data_names: set[str]) -> str | None:
@@ -195,6 +201,35 @@ def _refusals(records: list[dict], after: tuple[str, int] | None,
         through = (at, at_count[at])
     return ([(session, ones, firsts[session]) for session, ones in by_session.items()],
             through)
+
+
+def _refusals_by_session(
+        records: list[dict], after: Mapping[str, tuple[str, int] | None],
+        default_after: tuple[str, int] | None,
+        ) -> tuple[list[tuple[str, list[dict], str]], tuple[str, int] | None,
+                   dict[str, tuple[str, int]]]:
+    """The refusals after each session's cursor, plus the last position seen overall
+    and for every session with new refusals."""
+    by_session: dict[str, list[dict]] = {}
+    firsts: dict[str, str] = {}
+    at_count: dict[str, int] = {}
+    through: tuple[str, int] | None = None
+    session_through: dict[str, tuple[str, int]] = {}
+    for one in records:
+        at = one.get("at") if isinstance(one.get("at"), str) else ""
+        at_count[at] = at_count.get(at, 0) + 1
+        position = (at, at_count[at])
+        through = position
+        session = one.get("session") if isinstance(one.get("session"), str) \
+            else "no session"
+        cursor = after[session] if session in after else default_after
+        if cursor and (at < cursor[0] or (at == cursor[0] and at_count[at] <= cursor[1])):
+            continue
+        by_session.setdefault(session, []).append(one)
+        firsts.setdefault(session, f"{at or 'unknown'}#{at_count[at]}")  # noqa: MX7 -- a key segment, not shown
+        session_through[session] = position
+    counted = [(session, ones, firsts[session]) for session, ones in by_session.items()]
+    return counted, through, session_through
 
 
 # -- the texts -----------------------------------------------------------------------
@@ -299,30 +334,47 @@ def _epoch(at: object) -> float | None:
 
 # -- the record ----------------------------------------------------------------------
 
-def _read_record(env: Mapping[str, str] | None) -> tuple[set[tuple[str, ...]],
-                                                         tuple[str, int] | None]:
+def _read_record(
+        env: Mapping[str, str] | None,
+        ) -> tuple[set[tuple[str, ...]], tuple[str, int] | None,
+                   dict[str, tuple[str, int] | None]]:
     try:
         held = json.loads((gate.state_dir(env) / RECORD).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return set(), None
+        return set(), None, {}
     if not isinstance(held, dict):
-        return set(), None
+        return set(), None, {}
     shown = {tuple(key) for key in held.get("shown") or ()
              if isinstance(key, list) and all(isinstance(part, str) for part in key)}
     through = held.get("refusals_through")
     if not (isinstance(through, list) and len(through) == 2
             and isinstance(through[0], str) and isinstance(through[1], int)):
         through = None
-    return shown, (through[0], through[1]) if through else None
+    sessions = held.get("refusals_by_session")
+    by_session: dict[str, tuple[str, int] | None] = {}
+    if isinstance(sessions, dict):
+        for session, position in sessions.items():
+            if not isinstance(session, str):
+                continue
+            if position is None:
+                by_session[session] = None
+            elif (isinstance(position, list) and len(position) == 2
+                  and isinstance(position[0], str) and isinstance(position[1], int)):
+                by_session[session] = (position[0], position[1])
+    return shown, (through[0], through[1]) if through else None, by_session
 
 
 def _write_record(shown: set[tuple[str, ...]], through: tuple[str, int] | None,
+                  by_session: Mapping[str, tuple[str, int] | None],
                   env: Mapping[str, str] | None) -> None:
     from moxi import files
 
     files.atomic_write(gate.state_dir(env) / RECORD, json.dumps(
         {"shown": sorted(list(key) for key in shown),
-         "refusals_through": list(through) if through else None}, indent=1) + "\n")
+         "refusals_through": list(through) if through else None,
+         "refusals_by_session": {
+             session: list(position) if position else None
+             for session, position in sorted(by_session.items())}}, indent=1) + "\n")
 
 
 # -- the run -------------------------------------------------------------------------
@@ -356,9 +408,10 @@ def run(*, show_all: bool = False, say: Callable[[str], None] = print,
     records_dir = gate.state_dir(env)
     files.private_dir(records_dir)
     with files.lock(records_dir / LOCK, timeout_s=LOCK_WAIT_S):
-        shown, after = _read_record(env)
+        shown, default_after, after = _read_record(env)
         found = find(tell=cloud.check_tell, fresh_s=cloud.check_fresh_s, data=data,
-                     refusals_after=after, env=env, now=now)
+                     refusals_after=default_after, refusals_by_session=after, env=env,
+                     now=now)
         comms = comms_api()
         if comms is not None:
             try:
@@ -366,7 +419,12 @@ def run(*, show_all: bool = False, say: Callable[[str], None] = print,
             except Exception as exc:  # noqa: BLE001 - a retry that breaks leaves the new lines to tell
                 log.warning("cloud's trigger check could not retry its tells: %s", exc)
         done = Checked(found.lines)
+        refusals_by_session = dict(after)
         for line in found.lines:
+            session = line.key[2] if line.kind == REFUSALS else None
+            if (session is not None and session not in refusals_by_session
+                    and line.key in shown):
+                shown.remove(line.key)
             new = line.key not in shown
             if not (new or show_all):
                 continue
@@ -377,11 +435,13 @@ def run(*, show_all: bool = False, say: Callable[[str], None] = print,
             if why is None:
                 shown.add(line.key)
                 done.shown.append(line)
+                if session is not None:
+                    refusals_by_session[session] = found.refusals_by_session[session]
             else:
                 done.failed.append((line, why))
-        through = after if any(line.kind == REFUSALS for line, _ in done.failed) \
-            else found.refusals_through
-        _write_record(shown, through, env)
+                if session is not None and session not in refusals_by_session:
+                    refusals_by_session[session] = default_after
+        _write_record(shown, found.refusals_through, refusals_by_session, env)
     if not done.shown and not done.failed and not show_all:
         before = len(found.lines)
         say("nothing new" + (f" ({before} line{'s' if before != 1 else ''} shown before; "

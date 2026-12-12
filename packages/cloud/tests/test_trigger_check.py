@@ -297,6 +297,31 @@ def test_a_refusals_tell_that_raises_is_tried_again_at_the_next_check(monkeypatc
     assert kinds(second) == ["refusals"] and len(working.calls) == 1
 
 
+def test_a_told_session_advances_while_another_refusals_tell_retries(monkeypatch):
+    class FailsSess2(Teller):
+        def tell(self, module, name, key, to, text):
+            if key[2] == "sess-2":
+                raise ValueError("comms said no")
+            return super().tell(module, name, key, to, text)
+
+    listed()
+    refuse("sess-1")
+    refuse("sess-2")
+    first_teller = FailsSess2()
+    monkeypatch.setattr(trigger_check, "comms_api", lambda: first_teller)
+    first, _ = run()
+    assert [line.key[2] for line in first.shown if line.kind == "refusals"] == ["sess-1"]
+    assert [line.key[2] for line, _ in first.failed] == ["sess-2"]
+
+    refuse("sess-1")
+    working = Teller()
+    monkeypatch.setattr(trigger_check, "comms_api", lambda: working)
+    second, _ = run()
+    assert [line.key[2] for line in second.shown if line.kind == "refusals"] == [
+        "sess-2", "sess-1"]
+    assert len(working.calls) == 2
+
+
 def test_refusals_sharing_a_second_with_the_last_counted_are_not_lost():
     records = [{"at": "2026-12-09T06:00:00Z", "session": "a"},
                {"at": "2026-12-09T06:00:01Z", "session": "a"},
