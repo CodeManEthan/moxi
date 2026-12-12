@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The run queue now declares every agent run after it chooses the rotation entry, for
+  the name that entry's launch takes. Each continuation gets its own declaration, while
+  a launch made again with the same request id reuses its still-unused declaration.
+- `moxi launcher queue add --declaration ID` remains accepted for older callers, but
+  warns that the value is not used and stores no declaration on the job.
+- The declaration guard now requires `--declaration` only on `moxi launcher run`; queued
+  jobs pass because the queue declares them when they launch.
+- `moxi launcher queue add --preset` refuses a rotation entry's own preset
+  (`entry-preset`), because a job-level preset applies on whichever entry takes it.
 - The waiter's bound and record tests now name the harness's pid, its start time, how
   long the run took and whether the harness still lives (and whether its child or its
   `ran` line was written) when an end is wrong, so a later failure shows which process
