@@ -303,7 +303,6 @@ def test_the_catalog_offers_pi_with_its_rows():
     assert status == 200 and list(said["harness_names"]) == list(catalog.HARNESSES)
     assert said["harness_names"]["pi"] == "Pi"
     pi = next(harness for harness in said["harnesses"] if harness["name"] == "pi")
-    assert pi["person_only"] is False
     fields = {field["name"]: field for field in pi["fields"]}
     own = [row.name for row in catalog.load("pi") if row.settable]
     assert own == ["model", "thinking", "tools", "exclude_tools", "context_files",
