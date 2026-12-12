@@ -27,8 +27,8 @@ repository's tracker: [CodeManEthan/moxi/issues](https://github.com/CodeManEthan
 
 - Linux. The core also has macOS and Windows code (launchd and Task Scheduler for
   daemons, the Windows folders and consoles), and the repository's CI runs its tests on
-  both, but those runs gate nothing and nobody runs Moxi there yet: treat macOS and
-  Windows as untested.
+  both. Those runs gate each release, and will gate each landing too, but nobody runs
+  Moxi there yet: treat macOS and Windows as untested.
 - Python 3.12 or later, and [uv](https://docs.astral.sh/uv/), which `moxi install` uses
   to add modules.
 - One third-party package, psutil. The core also carries copies of two released
@@ -134,9 +134,48 @@ commands:
   (`ui[gateway]`). `--costs` also measures each module's daemons. `--fix` ends each
   Moxi memory scope whose waiter is gone. `moxi doctor --clear <module> <key>` removes a
   record a program left for the doctor.
+  In an environment installed from a source tree that holds a source record (below), the
+  doctor's `install source` row on module `moxi`, right after its setup versions row,
+  compares the install with its branch: `ok` when it is level ("level with main at
+  7b8491c9d (updated 2026-12-09 03:09)"); a warning when it is behind ("behind main by 12
+  commits that change its packages, the oldest 3h old", the record's update line as the
+  fix), was built from uncommitted changes, can't be read in its repo by git, or is
+  being updated right now; and a failure when the record can't be read or an update
+  started and didn't finish within 10 minutes, since the environment may then hold mixed
+  code. Being behind is a warning, not a failure: a branch moves minutes before its
+  installs are updated.
 - `moxi help [<command>|<module>]` prints the command list, or one command's or module's
   help.
-- `moxi version` prints the versions of `moxi` and the modules it sees.
+- `moxi version` prints the versions of `moxi` and the modules it sees, and, with a
+  source record, one line per source tree: `source main 7b8491c9d (level)` or `source
+  main 7b8491c9d (behind by 12)`.
+
+An environment installed from a source tree (a checkout of this repository, installed with
+uv) can record which tree and commit it came from. Run with the environment's own Python
+after each update, `python -m moxi.source write --root ~/src/moxi` writes
+`moxi-source.json` in the environment's root: each tree's path, the repo it follows (its
+origin when that is a local path, else the tree itself), the branch it follows there, its
+commit, whether it held uncommitted changes under the installed paths, and those paths
+(by default the tree's uv workspace members, `pyproject.toml` and `uv.lock`).
+`--repo PATH`, `--branch NAME` and `--paths P ...` give those for the `--root` before
+them, so one write records an environment built from several trees, each with its own:
+
+```
+python -m moxi.source write \
+    --root ~/src/moxi --branch main --paths packages/moxi pyproject.toml uv.lock \
+    --root ~/src/addons --branch main --paths addon
+```
+
+With one `--root` they may also come before it. A root is the top of its checkout and
+its paths are relative to it, so a part installed from a subfolder is recorded as its
+checkout's top with the subfolder as a path; only commits that touch a source's paths
+count as its being behind. The record keeps the old record's file mode, or the umask's
+for a new one. `--update TEXT` gives the one line the doctor names as the fix (by default "update this
+environment from <root>"); `--state updating` before an update and `--state failed` after
+one that stopped keep the last finished record's sources. `moxi.source.carries(repo,
+commit)` answers whether the install holds a commit, and `moxi.source.behind()` how many
+commits on each source's branch since its commit change its paths, each by asking git in
+the source repo.
 
 A module that keeps an act for the person at the keyboard asks `moxi.terminal.agent()`,
 which names the harness whose session started the run (a row's name in the harness table
@@ -169,6 +208,7 @@ Moxi ships these rows:
 | `grok` | Grok Build | `grok` | `GROK_HOME` | `~/.grok` | `GROK_AGENT`, `GROK_SESSION_ID` |
 | `muse` | Muse Code | `muse` | | | `MUSE_SESSION_ID`, `MUSE_THREAD_ID`, `MUSE_TOOL_USE_ID` |
 | `antigravity` | Antigravity | `agy` | | | |
+| `pi` | Pi | `pi` | `PI_CODING_AGENT_DIR` | `~/.pi/agent` | `PI_CODING_AGENT`, `PI_SESSION_ID`, `PI_SESSION_FILE` |
 
 An empty folder cell means the harness has none: OpenCode has no single folder of its own, and Muse keeps its
 files in the system's standard user folders with no variable to move them. Antigravity's row means the agy
@@ -276,6 +316,31 @@ tool's environment, so run one by its path there, for example comms' daemon:
 
 On Windows a module's script is `Scripts\<script>.exe` in the same tool directory; in
 PowerShell, `& "$(uv tool dir)\moxi\Scripts\<script>.exe"`.
+
+### Other environments that use Moxi
+
+A project of yours may run Moxi packages from its own venv, as a library, and read the
+same config files as your `moxi`. After `moxi` is updated that copy can lag behind, and a
+key the new copy writes can stop it from starting. Register each such environment in the
+core's `dependents` setting, with the command that brings it level if it has one:
+
+```sh
+moxi config set moxi dependents --add '{ name = "gateway", env = "~/src/gateway/.venv", sync = "make -C ~/src/gateway sync" }'
+```
+
+The `dependents` key is itself new, and a copy of Moxi from before it refuses a core config
+that holds it. So bring each environment level first (run its sync command), then add its
+row.
+
+`moxi doctor moxi` (and `moxi doctor`) then shows a `dependent <name>` row for each: `ok`
+when its Moxi packages hold the same code as this install's, `warn` when they differ (by
+version, or by files at the same version), `fail` when that environment's own `moxi config
+<module> check` refuses your config. Only what differs is checked there, and the check
+writes nothing. The rows are on module `moxi`, so `moxi doctor comms` doesn't show them.
+The check reads the config files this `moxi` names: a service there that runs with its own
+`MOXI_HOME`, or a module's own config variable such as `MOXI_COMMS_CONFIG_HOME`, reads
+other files, which the row doesn't check. A module installed in a registered environment
+is not reported as installed outside this `moxi`.
 
 ## Times
 

@@ -1,14 +1,17 @@
 """What `moxi rounds queue` says of a repo's queue, as lines: whether a lander runs, a
 pause and its reason, a wait on something outside the queue, each running batch and its
 CI reading, the batch below a stacked batch, the stack's count when members wait at its
-cap, what keeps members from a batch beside a hunt (`beside_line`), or the CI run it
-waits on to end,
+cap, what keeps members from a batch beside a hunt and whether urgent ones stack on the
+beside batch (`beside_line`), or the CI run it waits on to end,
 each member still in the queue in the order it is taken, each build marked urgent that
 is out of it (ejected or left, as `still_urgent` reads its round), the target's last full run
 (and, where a batch was read by it, the candidate's ref), the newest landing and its
 candidate's run (a carried landing names the head it was carried onto), a running
-batch that has been carried and not yet landed (`carrying onto` that head), a full
-run still running at the newest head read, and the messages the lander could not send.
+batch whose carry's check runs (`carry check at` the merge, onto its head, for how long,
+and the check's log; started by a lander that has ended when none runs), one whose carry a
+process of an ended check holds (`carry held`), a running batch that has been carried and not yet landed
+(`carrying onto` that head), a full run still running at the newest head read, and the
+messages the lander could not send.
 After the target's last full run it names each test on the rolling flake list.
 
 Everything said is read from the queue file (`queue_file.read`); nothing is written.
@@ -20,7 +23,7 @@ from collections.abc import Callable
 
 from moxi import times
 
-from . import queue_file, queue_log, retesting, telling
+from . import queue_file, queue_log, retesting, telling, write
 
 #: How many of the messages that reached no name are listed, newest last.
 UNDELIVERED_SHOWN = 5
@@ -50,18 +53,18 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
                     "dealt with; urgent members still land meanwhile")
     if queue.waiting_on is not None:
         said.append(f"waiting: {queue.waiting_on.get('reason')}")
+    said.extend(move_lines(queue))
     for running in queue.running_batches():
         read = next((one for one in reversed(running.runs) if one.get("kind") == "read"),
                     None)
         run = read or {}
         reading = run.get("reading") or "not read yet"
         url = f"   {run['url']}" if run.get("url") else ""
-        if run.get("running"):
-            reading = f"still running: {_running(run)}"
-        carry = next((one for one in reversed(running.runs)
-                      if one.get("kind") == "carry" and one.get("carried")), None)
-        carrying = (f", carrying onto {str(carry.get('onto') or '')[:12]}"
-                    if carry is not None else "")
+        pending = _running(run)
+        if pending is not None:
+            reading = pending
+        carrying = _carrying(queue.repo, running, now_s,
+                             lander_runs=lander_runs or started is not None)
         stacked = f", on {running.on}" if running.on is not None else ""
         said.append(f"batch {running.id} on {running.main[:12]}: {len(running.members)} "
                     f"member(s), CI {reading}{stacked}{carrying}{url}")
@@ -70,7 +73,7 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
             and not any(one.source for one in running) and not queue.regrouped()):
         said.append(f"stack: {len(running)}/{batches_at_once} batches running; members "
                     "wait at batches_at_once")
-    beside = beside_line(queue)
+    beside = beside_line(queue, batches_at_once=batches_at_once)
     if beside is not None:
         said.append(beside)
     members = queue.queued()
@@ -81,8 +84,10 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
                  else "")
         urgent = (f", urgent (by {member.urgent_by or member.by})" if member.urgent
                    else "")
+        waits = _lock_waits(queue, member)
+        waiting = "" if not waits else ", " + "; ".join(waits)
         said.append(f"  {position}. {member.name} {member.stage} at {member.tip[:12]}"
-                    f"{urgent}{where}")
+                    f"{urgent}{where}{waiting}")
     out = [one for one in queue.members.values()
            if one.state in (queue_file.EJECTED, queue_file.LEFT) and one.urgent
            and (still_urgent is None or still_urgent(one.name, one.stage))]
@@ -115,10 +120,10 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
         said.append(landing)
     head_read = next((one for one in reversed(queue.head_runs)
                       if one.get("kind") == "read"), None)
-    if (head_read is not None and head_read.get("running")
+    if (head_read is not None and _running(head_read) is not None
             and queue.main_at(str(head_read.get("head"))) is None):
-        said.append(f"main's full run at {str(head_read.get('head'))[:12]}: still "
-                    f"running: {_running(head_read)}")
+        said.append(f"main's full run at {str(head_read.get('head'))[:12]}: "
+                    f"{_running(head_read)}")
     spell = spell_line(queue)
     if spell is not None:
         said.append(spell)
@@ -134,11 +139,75 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
     return said + told_lines(queue)
 
 
-def beside_line(queue: queue_file.Queue) -> str | None:
+def move_lines(queue: queue_file.Queue) -> list[str]:
+    """The queued-job move waits, open route, in-flight move and completed moves."""
+    waits: list[dict] = []
+    moves: list[dict] = []
+    cancels: dict[str, dict] = {}
+    routes: dict[str, dict] = {}
+    owed: set[tuple[str, str]] = set()
+    for event in queue.events:
+        move_id = event.get("move")
+        if not move_id:
+            continue
+        if event.get("event") == queue_file.CANCEL and event.get("purpose") == "move":
+            cancels[str(move_id)] = event
+            continue
+        if event.get("event") != queue_file.RUN:
+            continue
+        kind = event.get("kind")
+        if kind == "move wait":
+            waits.append(event)
+            if event.get("state") == "label under full":
+                owed.update((str(one[0]), str(one[1]))
+                            for one in event.get("job_keys") or ())
+        elif kind == "move route" and event.get("code") == 0:
+            routes[str(move_id)] = event
+        elif kind == "move unroute" and event.get("code") == 0:
+            routes.pop(str(move_id), None)
+        elif kind == "move":
+            moves.append(event)
+    found: list[str] = []
+    for route in routes.values():
+        found.append(f"queued-job route left on since {times.moment(route.get('at'))}: "
+                     f"{_move_place(route)}")
+    completed = {str(one.get("move")) for one in moves}
+    for move_id, cancel in cancels.items():
+        if move_id not in completed:
+            jobs = ", ".join(str(one.get("name")) for one in cancel.get("jobs") or ())
+            found.append(f"queued-job move in flight: {_move_place(cancel)}, "
+                         f"{cancel.get('state')}, {jobs or 'jobs unknown'}")
+    for wait in waits:
+        jobs = ", ".join(str(one.get("name")) for one in wait.get("jobs") or ())
+        count = wait.get("label_count")
+        found.append(f"queued-job move wait: {_move_place(wait)}, "
+                     f"{jobs or 'jobs unreadable'}: {wait.get('state')}"
+                     + ("" if count is None else f" ({count} on the label)"))
+    if owed:
+        found.append(f"queued-job waits owed after the switch: {len(owed)}")
+    for move in moves:
+        length = max(0.0, float(move.get("window_end_s") or 0)
+                     - float(move.get("window_start_s") or 0))
+        jobs = ", ".join(str(one.get("name")) for one in move.get("jobs") or ())
+        found.append(f"queued-job move: {_move_place(move)}, {jobs or 'jobs unknown'}: "
+                     f"{move.get('state')}, route window {times.duration(length)}")
+    return found
+
+
+def _move_place(event: dict) -> str:
+    """The candidate or target named by a move record."""
+    if event.get("batch") is not None:
+        return f"batch {event.get('batch')}"
+    return f"target at {str(event.get('head'))[:12]}"
+
+
+def beside_line(queue: queue_file.Queue, *, batches_at_once: int = 1) -> str | None:
     """While members wait and a hunt runs, what keeps the lander from building them a
     batch beside it: two or more hunts running, or a running tree with no halving that
-    holds the beside place. None when nothing waits, no hunt runs, or a beside batch may
-    start."""
+    holds the beside place. For a beside tree whose newest running batch is no source
+    group, it says urgent members stack on it, with the tree's count against
+    `batches_at_once`, or wait at that cap, and that the others wait until it ends. None
+    when nothing waits, no hunt runs, or a beside batch may start."""
     if not queue.waiting():
         return None
     trees = queue.trees()
@@ -151,6 +220,13 @@ def beside_line(queue: queue_file.Queue) -> str | None:
     holder = trees.beside_holder()
     if holder is None:
         return None
+    tree = trees.beside_tree()
+    if tree and tree[-1].source is None:
+        said = (f"beside: batch {holder.id}'s tree holds the beside place, "
+                f"{len(tree)}/{batches_at_once} batches running; ")
+        if len(tree) < batches_at_once:
+            return said + "urgent members stack on it, the others wait until it ends"
+        return said + "urgent members wait at batches_at_once, the others until it ends"
     return (f"beside: batch {holder.id}'s tree holds the beside place; members wait until "
             "it ends")
 
@@ -197,9 +273,47 @@ def landing_line(queue: queue_file.Queue) -> str | None:
             + (f" ({named})" if named else ""))
 
 
-def _running(read: dict) -> str:
-    """The runs a read event found still running, and since when."""
-    return f"run {', '.join(map(str, read['running']))}, since {times.moment(read.get('at'))}"
+def _carrying(repo: str, running: queue_file.Batch, now_s: float, *,
+              lander_runs: bool) -> str:
+    """What a running batch's line says of its carry: a check started with no end after
+    it (`carry check`) is in flight while a lander runs, with its log, and with none
+    running was started by a lander that has ended; a check whose end left a process
+    that could not be ended (`carry check ended` with `left`) holds the carry; else a
+    carry that passed is `carrying onto` its head."""
+    newest = next((one for one in reversed(running.runs)
+                   if one.get("kind") in ("carry", "carry check", "carry check ended",
+                                          "carry wait")), None)
+    kind = None if newest is None else newest.get("kind")
+    if newest is not None and kind == "carry check":
+        log = queue_file.queue_dir(repo) / "carry.log"
+        took = times.duration(start=newest.get("at"), end=now_s)
+        return (f", carry check at {str(newest.get('commit') or '')[:12]} onto "
+                f"{str(newest.get('onto') or '')[:12]} "
+                + (f"running for {took}" if lander_runs else
+                   f"started {took} ago by a lander that has ended")
+                + f" ({log})")
+    if newest is not None and kind == "carry check ended" and newest.get("left"):
+        return (f", carry held: pid {', '.join(map(str, newest['left']))} of the check at "
+                f"{str(newest.get('commit') or '')[:12]} still runs")
+    carry = next((one for one in reversed(running.runs)
+                  if one.get("kind") == "carry" and one.get("carried")), None)
+    return (f", carrying onto {str(carry.get('onto') or '')[:12]}"
+            if carry is not None else "")
+
+
+def _running(read: dict) -> str | None:
+    """What a read event still waits for, and since when."""
+    since = f", since {times.moment(read.get('at'))}"
+    if read.get("waiting"):
+        jobs = ", ".join(map(str, read["waiting"]))
+        return f"waiting for gating jobs {jobs}{since}"  # noqa: MX7 -- times.moment above
+    if read.get("cancelling"):
+        runs = ", ".join(map(str, read["cancelling"]))
+        return f"waiting for cancellation of run {runs}{since}"  # noqa: MX7 -- times.moment above
+    if read.get("running"):
+        runs = ", ".join(map(str, read["running"]))
+        return f"still running: run {runs}{since}"  # noqa: MX7 -- times.moment above
+    return None
 
 
 def spell_line(queue: queue_file.Queue) -> str | None:
@@ -257,6 +371,28 @@ def told_lines(queue: queue_file.Queue) -> list[str]:
         said += [f"    fix: {fix}" for fix in dict.fromkeys(
             fix for fix in map(_fix, sends) if fix is not None)]
     return said
+
+
+def _lock_waits(queue: queue_file.Queue, member: queue_file.Member) -> list[str]:
+    """The active read and write lock waits shown on one member's queue line."""
+    newest: dict[str, dict] = {}
+    for event in queue.events:
+        if (event.get("event") == queue_file.LOCK_WAIT
+                and event.get(write.ROUND) == member.name
+                and event.get("stage") == member.stage
+                and event.get("tip") == member.tip
+                and event.get("action") in ("read", "write")):
+            newest[str(event["action"])] = event
+    found = []
+    for action in ("read", "write"):
+        event = newest.get(action)
+        if event is None or event.get("state") != "waiting":
+            continue
+        holder = (f"pid {event['holder']}" if event.get("holder")
+                  else "another process")
+        since = event.get("since") or event.get("at") or "an unknown time"
+        found.append(f"{action} lock wait since {since}: {event.get('file')} ({holder})")  # noqa: MX7 -- since is a recorded timestamp
+    return found
 
 
 def _send(record: dict) -> str:

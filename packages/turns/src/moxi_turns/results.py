@@ -602,7 +602,14 @@ class SessionEvent:
       and `record_path`, the file the harness writes this session's records to (None
       where it has none); `deadline`, the `time.monotonic()` time by which the rows'
       answers must be back in turns' hands (the ask's arrival plus
-      `after_tool.wait_ms`), past which an answer is dropped whole.
+      `after_tool.wait_ms`), past which an answer is dropped whole. For a row that names
+      the call's tool (its `tools` option) on Claude Code, also `tool_input`, the
+      tool's input object, and `tool_response`, the tool's result as the harness held it
+      before the model's preview was made of it; when the two would not fit a 4 MiB
+      message they are None and `tool_io_dropped` is true. Every other row, every other
+      harness and every call of a tool no row names leaves all three None.
+    - On `ready`: `record_path`, the file the harness writes this session's records to
+      as the adapter knows it at the event (None where it knows none).
     - On `prompt`: `text`, the prompt as the harness gave it, except on the turn a
       steer the harness held opens, where it is the steer's text (the harness's prompt
       there only points at the text it holds); `origin`, its origin kind (`composer`,
@@ -611,7 +618,9 @@ class SessionEvent:
       `delivery_by` and `delivery_senders`, the `by` and `senders` of the turns delivery
       that is this prompt, both None for a prompt turns did not hand in (`senders` an
       empty tuple when the delivery named none); and `opens`, true when the prompt opens
-      a turn, false when it joins a main-loop turn already running.
+      a turn, false when it joins a main-loop turn already running; and `api`, the
+      request API of the session's model (Pi's `ctx.model.api`, such as
+      `anthropic-messages`), None where the harness names none.
     - On `usage`: `usage`, the harness's usage reading as given, unparsed, and
       `received_at`, when it arrived (Unix seconds).
     - On `codex_limits`: `payload`, the limits reading as given, unparsed, `received_at`,
@@ -653,6 +662,15 @@ class SessionEvent:
     #: On `prompt`, when a listener row asks for them: the session's recent turns, each
     #: a `(prompt, answer)` pair of text, oldest first; None when no row asked.
     recent_turns: tuple | None = None
+    #: On `after-tool`, for a row that names the call's tool: the tool's input object.
+    tool_input: dict[str, Any] | None = None
+    #: On `after-tool`, for a row that names the call's tool: the tool's result.
+    tool_response: Any = None
+    #: On `after-tool`, for a row that names the call's tool: true when the input and
+    #: result were left out because they would not fit a message.
+    tool_io_dropped: bool | None = None
+    #: On `prompt`: the request API of the session's model, where the harness names it.
+    api: str | None = None
 
 
 #: How a prompt waits for a child it fired: not at all, up to `wait_s`, or until the

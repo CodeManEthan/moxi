@@ -16,13 +16,13 @@ moxi install services
 - **A module's** daemons and timers, as each installed Moxi module declares them:
   `notes/snapshot`. They come and go with their module. Enable and disable flip the
   switch the module declares for them (`moxi config set`); one that declares none can be
-  stopped, not turned off.
+  stopped, not turned off. services' own timer is one of these too: `services/alerts`.
 - **A command you add**, which Moxi writes as a unit for your system's supervisor
   (systemd, launchd or the Windows Task Scheduler): `services/web`, or just `web`.
 - **A unit already on your system** that you adopt: a systemd user unit, a launchd agent
   in `~/Library/LaunchAgents`, or a scheduled task. Its own file is never written.
 
-Names are unique across projects.
+Names are unique across projects, and `alerts` is taken: it is services' own timer.
 
 ## Commands
 
@@ -32,12 +32,15 @@ moxi services show ID [--json]
 moxi services add NAME [--timer (--every N | --at TIME[,TIME...] [--days mon,...])]
                        [--cwd DIR] [--health "CMD ARGS"] [--project KEY]
                        [--launches-session] [--doc TEXT] [--enable] -- ARGV...
-moxi services add NAME --unit REF (--enable | --disable) [--timer] [--health "CMD ARGS"]
-                       [--project KEY] [--launches-session] [--doc TEXT]
+moxi services add NAME --unit REF (--enable | --disable)
+                       [--timer [--every N | --at TIME[,TIME...] [--days mon,...]]]
+                       [--health "CMD ARGS"] [--project KEY] [--launches-session]
+                       [--doc TEXT]
 moxi services remove ID
 moxi services start|stop|restart ID...
 moxi services enable|disable ID...
 moxi services watch [ID...] [--every-s SECONDS] [--json]
+moxi services alerts [--dry-run] [--json]
 ```
 
 A command you add starts off unless you give `--enable`. `stop` stops a daemon until the
@@ -46,6 +49,14 @@ on. Adopting a unit takes `--enable` or `--disable`, so the row says what is tru
 neither, `add` tells you what the supervisor reads now. On Windows an adopted task is a
 daemon, judged by whether its process runs, unless you give `--timer`; give it for a
 scheduled task, or for a launcher whose action starts a program and exits.
+
+An adopted timer may take `--every`, or `--at` with `--days`: the schedule its unit
+already runs on. Moxi records it on the row and never writes it into the unit, whose own
+schedule still decides when it runs; `list`, `show` and the page print it as they print a
+written timer's. The alerts pass counts a timer's silence by that period, so an adopted
+timer the gate wraps is counted only when it has one, and a schedule that is wrong makes
+the count early or late for that row alone. No verb changes it later: `remove` the row
+and `add` it again.
 
 A timer's `--at` times are times of day in either clock (`--at "9:00 AM, 5:30 PM"` or
 `--at 09:00,17:30`), and a schedule runs in the machine's own time zone. Every time
@@ -68,6 +79,35 @@ tree is not caught.
 Exit codes: 0 done; 1 an act failed, or the state read after it doesn't match; 2 asked
 wrongly; 3 refused; 75 busy, try again. Given several ids, a verb acts on each and exits
 with the worst.
+
+## Alerts
+
+services has one timer of its own, `alerts`, which runs a pass every 15 minutes once you
+turn it on (`moxi config set services alerts.enabled true`; it ships off). It needs the
+`comms` extra and a queue owner in comms (`moxi config set comms policy.queue_owner
+NAME`). Each pass runs `moxi doctor --json` as a child process, bounded at 300 s, and
+reads services' own verdicts, and tells the queue owner, under services' send-only name,
+when a doctor row reads `fail` (or a timer's last run failed) in two passes in a row. It
+reminds once a day while the row keeps failing and says once when it clears. A pass
+that can't run doctor, or a previous pass that did not finish, is told too. An alert the
+owner doesn't read now (its session is cold, or the send was refused) is copied to
+comms' connector identity and rings the operator's chat once, if ringing is on in comms.
+
+`moxi services alerts` runs one pass by hand; `--dry-run` prints what would be told and
+changes, sends and rings nothing. `moxi doctor services` shows the `alerts` row: `off`
+while the switch is off; `warn` without comms or a queue owner, or when a ring in the
+last day answered `off` or `failed`; `ok` with the last day's alerts counted by who
+read them. The pass keeps its record in `alerts.json` in services' state directory;
+losing it only starts the counts again.
+
+The timer is a row like any other: `moxi services list` shows it as `services/alerts`,
+`moxi services enable services/alerts` and `disable` set `alerts.enabled`, and its
+silence is counted like any timer's. A pass that crashed is told once, as `alerts pass`,
+never also as the row's last run. Its name is taken, so `moxi services add alerts` is
+refused. A row you added under that name before it was taken is hidden: `list`, `show`,
+the page and the pass read the timer in its place, `moxi doctor services` warns of it,
+and `moxi services remove alerts` removes it, leaving the timer and its switch as they
+are.
 
 ## One verdict per row
 
@@ -241,15 +281,17 @@ moxi install services
 ```
 
 The first line installs `moxi`, Moxi's core, which provides the `moxi` command; the
-second adds services beside it and offers its optional extras: `projects` (project keys
-on rows), `slots` (what stopping slots' server ends) and `ui` (the page). The repository's README, at
+second adds services beside it and offers its optional extras: `comms` (the alert pass's
+messages), `projects` (project keys on rows), `slots` (what stopping slots' server ends)
+and `ui` (the page). The repository's README, at
 [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), covers the `moxi` command and
 lists the other modules.
 
 ## Dependencies
 
 `moxi`, Moxi's core, and `psutil`, which reads a running daemon's uptime, memory and
-CPU time, and when the machine booted. The `projects` extra (`moxi-projects`) files rows
+CPU time, and when the machine booted. The `comms` extra (`moxi-comms`) carries the alert
+pass's messages, copies and rings. The `projects` extra (`moxi-projects`) files rows
 under projects, the `slots` extra (`moxi-slots`) says what stopping slots' server ends,
 and the `ui` extra (`moxi-ui`, the browser UI shell) adds the page.
 

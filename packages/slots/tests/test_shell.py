@@ -5,6 +5,7 @@ caps a server's panes, `start` and `run_job` writing the capped argv, and
 from __future__ import annotations
 
 import os
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -54,11 +55,23 @@ def plans(monkeypatch):
     return seen
 
 
+#: The stand-in `systemd-run`'s file name: on Windows a program is found on PATH only
+#: under an extension that PATHEXT names.
+SYSTEMD_RUN = "systemd-run.cmd" if sys.platform == "win32" else "systemd-run"
+
+
 @pytest.fixture
 def systemd_run(fence) -> dict[str, str]:
     """A launch env whose PATH holds a `systemd-run`; returns the env."""
-    tool = write_tool(fence.short / "sbin" / "systemd-run", "exit 0\n")
-    return {"PATH": f"{tool.parent}:/usr/bin:/bin"}
+    tool = write_tool(fence.short / "sbin" / SYSTEMD_RUN, "exit 0\n")
+    return {"PATH": os.pathsep.join([str(tool.parent), "/usr/bin", "/bin"])}
+
+
+def is_systemd_run(program: str, env: dict[str, str]) -> bool:
+    """Whether `program` names the `systemd-run` of `systemd_run`'s env by its path, as
+    the system spells it (Windows takes PATHEXT's case for the extension)."""
+    tool = os.path.join(env["PATH"].split(os.pathsep)[0], SYSTEMD_RUN)
+    return os.path.normcase(program) == os.path.normcase(tool)
 
 
 def never():
@@ -128,9 +141,9 @@ def test_a_bad_pane_figure_or_required_key_is_still_refused():
 def test_a_scope_plan_gives_systemd_runs_argv_by_its_path(plans, systemd_run):
     figures(4608, 2560)
     argv = shell.pane_argv(["claude", "--x"], systemd_run, above=never)
-    sbin = systemd_run["PATH"].split(":")[0]
-    assert argv[:argv.index("--")] == [
-        f"{sbin}/systemd-run", "--user", "--scope", "--quiet", "--expand-environment=no",
+    assert is_systemd_run(argv[0], systemd_run)
+    assert argv[1:argv.index("--")] == [
+        "--user", "--scope", "--quiet", "--expand-environment=no",
         f"--unit={UNIT}", f"--slice={SLICE}", "--description=moxi cap; no waiter",
         "-p", "MemoryMax=4608M", "-p", "MemorySwapMax=2560M", "-p", "OOMPolicy=continue"]
     binder = argv[argv.index("--") + 1:]
@@ -254,7 +267,7 @@ def test_start_and_run_job_write_the_capped_argv(server, plans, systemd_run, wri
             start()
     assert len(written) == 2
     for argv in written:
-        assert argv[0].endswith("/systemd-run") and f"--unit={UNIT}" in argv
+        assert is_systemd_run(argv[0], systemd_run) and f"--unit={UNIT}" in argv
         assert argv[-2:] == ["--", "sh"]
 
 
@@ -330,7 +343,8 @@ def test_the_shell_runs_under_the_cap_when_it_is_on(execs, plans, systemd_run,
     figures(4608, 2560)
     shell.main([])
     (argv,) = execs
-    assert argv[0].endswith("/systemd-run") and argv[-3:] == ["--", "/bin/zsh", "-l"]
+    assert is_systemd_run(argv[0], systemd_run)
+    assert argv[-3:] == ["--", "/bin/zsh", "-l"]
 
 
 def test_the_shell_reads_the_config_its_server_placed(execs, plans, systemd_run, home,
@@ -345,7 +359,7 @@ def test_the_shell_reads_the_config_its_server_placed(execs, plans, systemd_run,
     shell.main([])
     assert execs[-1] == ["/bin/zsh", "-l"]
     shell.main([f"{name}={where}"])
-    assert execs[-1][0].endswith("/systemd-run")
+    assert is_systemd_run(execs[-1][0], systemd_run)
     assert name not in str(execs[-1])
 
 

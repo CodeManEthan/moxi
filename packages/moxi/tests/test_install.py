@@ -28,6 +28,17 @@ def file_uri(path: str) -> str:
     """The `file://` URI of `path` made absolute on this system (a drive on Windows)."""
     return Path(os.path.abspath(path)).as_uri()
 
+
+def url_flags(*added: str) -> list[str]:
+    """The flags a uv call carries for a git or other URL requirement: one
+    `--no-sources-package` for each distribution of Moxi's workspace (`moxi`, `moxi-dev`
+    and each catalogued module's), with `added` joined."""
+    import moxi.catalogue as catalogue
+
+    found = {"moxi", "moxi-dev", *added,
+             *(entry.distribution for entry in catalogue.shipped().entries)}
+    return [flag for name in sorted(found) for flag in ("--no-sources-package", name)]
+
 # -- requirements --------------------------------------------------------------------------
 
 
@@ -128,7 +139,8 @@ def test_receipt_options_are_passed_back():
         receipt_options({"index": [{"url": "https://f", "explicit": True}]})
 
 
-def test_tool_command_re_runs_with_everything_the_receipt_holds(tmp_path):
+def test_tool_command_re_runs_with_everything_the_receipt_holds(tmp_path, monkeypatch):
+    monkeypatch.setattr(install._sources, "installed", lambda: {"moxi-comms"})
     prefix = tmp_path / "tools" / "moxi-comms"
     receipt = {"tool": {
         "requirements": [{"name": "moxi-comms", "extras": ["cache"]},
@@ -147,7 +159,7 @@ def test_tool_command_re_runs_with_everything_the_receipt_holds(tmp_path):
         "--with", "moxi-turns @ git+https://h/turns@v1", "--with-editable", "/src/x",
         "--constraints", str(tmp_path / "constraints.txt"),
         "--excludes", str(tmp_path / "excludes.txt"),
-        "--python", "3.12", "--find-links", "file:///w"]
+        "--python", "3.12", "--find-links", "file:///w", *url_flags()]
     assert (tmp_path / "constraints.txt").read_text() == "websockets<16\n"
     assert env == {"UV_TOOL_DIR": str(tmp_path / "tools"),
                    "UV_TOOL_BIN_DIR": str(Path("/b"))}  # the entry point's folder
@@ -349,7 +361,11 @@ class Fake:
                 self.receipt.append(entry)
             self._write_receipt()
         else:
-            texts = argv[5:] if argv[1:3] == ["pip", "install"] else argv[4:]
+            # The requirements, past the options and the names whose sources are ignored.
+            texts = [a for i, a in enumerate(argv)
+                     if i >= (5 if argv[1:3] == ["pip", "install"] else 4)
+                     and a != "--no-sources-package"
+                     and argv[i - 1] != "--no-sources-package"]
         for text in texts:
             self._install(_requirement(text))
         return 0
@@ -540,7 +556,7 @@ def test_install_from_puts_every_spec_into_the_same_run(fake, capsys):
     assert fake.runs == [["/fake/uv", "tool", "install", "moxi",
                           "--with", "moxi-comms @ git+https://h/comms@main",
                           "--with", "moxi-turns @ git+https://h/turns@main",
-                          "--find-links", "file:///w"]]
+                          "--find-links", "file:///w", *url_flags()]]
     # The next run keeps both sources from the receipt.
     moxi_install(capsys, "comms", "--with", "cache",
                  "--from", "moxi-cache @ git+https://h/cache@main")

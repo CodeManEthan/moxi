@@ -292,7 +292,8 @@ class Hosted:
         return bool(_until(done, timeout))
 
 
-def _registry(events: list, *, after_tool: bool = False, stop: bool = False):
+def _registry(events: list, *, after_tool: bool = False, stop: bool = False,
+              io_tools=()):
     left_out = {name for name, on in ((listeners.AFTER_TOOL, after_tool), ("stop", stop))
                 if not on}
 
@@ -306,7 +307,8 @@ def _registry(events: list, *, after_tool: bool = False, stop: bool = False):
 
     rows = [listeners.Listener("rec", frozenset(e for e in listeners.EVENTS
                                                 if e not in left_out),
-                               "rec.module:answer", _fn=answer)]
+                               "rec.module:answer", tools=frozenset(io_tools),
+                               _fn=answer)]
     return listeners.Registry(tuple(rows), order=("rec",))
 
 
@@ -327,7 +329,7 @@ def host(short_runtime, tmp_path, monkeypatch):
     made = []
 
     def start(*rest, after_tool=False, stop=False, hold_s=claude_host.HOLD_S, session_id=SID,
-              env=None, **kwargs):
+              env=None, io_tools=(), **kwargs):
         for name, value in (env or {}).items():
             monkeypatch.setenv(name, value)
         plan = parse(["--cwd", str(work), "--session-id", session_id, "--", *rest])
@@ -337,13 +339,14 @@ def host(short_runtime, tmp_path, monkeypatch):
                                     tick_s=0.1, out=open(os.devnull, "wb"),
                                     on_fatal=fatal.append, **kwargs)
         endpoint = Endpoint(harness, registry=_registry(events, after_tool=after_tool,
-                                                             stop=stop),
+                                                             stop=stop, io_tools=io_tools),
                             session_id=session_id, env=harness.env).open()
         harness.start()
         hosted = Hosted(records, work, harness, endpoint, events, fatal)
         made.append(hosted)
         return hosted
 
+    before = set(threading.enumerate())
     yield start
     for hosted in made:
         end_endpoint(hosted.endpoint)
@@ -355,6 +358,33 @@ def host(short_runtime, tmp_path, monkeypatch):
     for pid in children:
         if not _gone(pid):
             os.kill(pid, signal.SIGKILL)
+    join_run_threads(before)
+
+
+#: The names of the harness threads a host test's clean-up waits for: a run's reader,
+#: which removes the run's stdin FIFO once the run's process has exited, and the carry
+#: thread, which can start the next run and its reader.
+RUN_THREADS = ("turns-claude-run-", "turns-claude-carry")
+
+
+def join_run_threads(before: set[threading.Thread], timeout: float = WAIT_S) -> None:
+    """Wait until every run reader and carry thread not in `before` has ended, failing
+    the test with the name of one still alive after `timeout` seconds. The process's
+    exit or the run's `exited` flag comes before the reader's last removal, so neither
+    is enough: a thread left running acts inside the next test's fence. It looks again
+    after each join, as a carry thread can start a reader as it ends; and it holds the
+    threads themselves, since every host's first reader has the same name."""
+    deadline = time.monotonic() + timeout
+    while True:
+        left = [thread for thread in threading.enumerate()
+                if thread not in before and thread.name.startswith(RUN_THREADS)]
+        if not left:
+            return
+        for thread in left:
+            thread.join(max(0.0, deadline - time.monotonic()))
+            if thread.is_alive():
+                pytest.fail(f"{thread.name} was still running {timeout:.0f}s after the "
+                            f"test ended", pytrace=False)
 
 
 def records_children(records: Path) -> list[int]:
@@ -454,11 +484,42 @@ def test_after_tool_names_the_agent_and_answers_its_text(host):
     settings = json.loads(hosted.harness.settings_path.read_text())
     assert sorted(settings["hooks"]) == ["PostToolUse", "SessionStart", "Stop",
                                          "UserPromptSubmit"]
+    assert "--io-tool" not in settings["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
     hosted.ended(hosted.deliver("[[tool Bash]] [[subtool Read]]"))
     calls = hosted.named(listeners.AFTER_TOOL)
     assert [(c.tool, c.agent_id, c.point) for c in calls] == [
         ("Bash", None, "after"), ("Read", "agent-1", "after")]
+    # A row naming no tool gets no input or result, though Claude Code's hook had them.
+    assert [(c.tool_input, c.tool_response) for c in calls] == [(None, None)] * 2
     assert calls[0].record_path.endswith(f"{SID}.jsonl")
+    posted = hosted.hooks("PostToolUse")
+    assert json.loads(posted[0]["stdout"])["hookSpecificOutput"]["additionalContext"] == \
+        "after the call"
+
+
+@needs_endpoint
+def test_a_named_tools_input_and_response_reach_the_row_whole(host):
+    hosted = host(after_tool=True, io_tools=("RemoteTrigger",))
+    settings = json.loads(hosted.harness.settings_path.read_text())
+    command = settings["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
+    assert command.endswith('"--io-tool" "RemoteTrigger"')
+    hosted.ended(hosted.deliver("[[tool RemoteTrigger 150000]] [[tool Bash]]"))
+    trigger, bash = hosted.named(listeners.AFTER_TOOL)
+    assert (trigger.tool, trigger.tool_input, trigger.tool_io_dropped) == (
+        "RemoteTrigger", {"name": "RemoteTrigger"}, None)
+    assert trigger.tool_response == {"status": 200, "json": "x" * 150_000, "summary": "ok"}
+    assert (bash.tool, bash.tool_input, bash.tool_response, bash.tool_io_dropped) == (
+        "Bash", None, None, None)
+
+
+@needs_endpoint
+def test_a_named_tools_pair_past_the_cap_comes_flagged_and_is_counted(host):
+    hosted = host(after_tool=True, io_tools=("RemoteTrigger",))
+    hosted.ended(hosted.deliver(f"[[tool RemoteTrigger {codex_hooks.IO_MAX_BYTES}]]"))
+    (trigger,) = hosted.named(listeners.AFTER_TOOL)
+    assert (trigger.tool_input, trigger.tool_response, trigger.tool_io_dropped) == (
+        None, None, True)
+    assert hosted.endpoint.session()["after_tool_dropped"] == {"rec.module:answer": 1}
     posted = hosted.hooks("PostToolUse")
     assert json.loads(posted[0]["stdout"])["hookSpecificOutput"]["additionalContext"] == \
         "after the call"
@@ -1267,11 +1328,12 @@ def test_a_host_ended_by_sigterm_leaves_no_endpoint_fifo_or_lock(proc_host, shor
     session = _session(host)
     assert session is not None, host.out.read_text()
     try:
-        delivery = session.deliver("[[sleep 0.1]]")
+        # A subagent that never reports holds the run, so its FIFO is there to read.
+        delivery = session.deliver("[[bg subagent a1 0]] [[sleep 0.1]]")
         assert isinstance(delivery.wait_ended(WAIT_S), Ended), host.out.read_text()
     finally:
         session.close()
-    assert any(name.endswith(".in") for name in _left(short_runtime))
+    assert any(name.endswith(".in") for name in _left(short_runtime)), host.out.read_text()
     host.send_signal(signal.SIGTERM)
     assert _exit_code(host) == 0
     assert _left(short_runtime) == [], host.out.read_text()

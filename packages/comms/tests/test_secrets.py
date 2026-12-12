@@ -21,7 +21,7 @@ import sys
 import keyring.backend
 import keyring.errors
 import pytest
-from conftest import POSIX_MODES, write_config
+from conftest import POSIX_MODES, WINDOWS_ACL, widen_to_everyone, write_config
 
 from moxi_comms import config, paths, secrets
 from moxi_comms.record import RecordError
@@ -93,6 +93,25 @@ def test_a_store_that_cannot_be_read_is_loud_and_names_the_step(profile):
     path = store.write_secret(OWNER, SECRET_ID, "STORED-TOKEN")
     os.chmod(path, 0o644)
     assert stat.S_IMODE(path.stat().st_mode) == 0o644
+    env = {secrets.env_key(SECRET_ID): "FROM-THE-ENVIRONMENT"}
+
+    chain = secrets.build(["store", "env"], env=env, store=store)
+    with pytest.raises(secrets.SecretStepFailed) as e:
+        chain.get(SECRET_ID, owner=OWNER)
+    assert "token store step failed" in str(e.value)
+    assert "FROM-THE-ENVIRONMENT" not in str(e.value)
+
+
+@WINDOWS_ACL
+def test_on_windows_a_widened_holder_file_is_loud_and_names_the_step(profile):
+    """The twin of the 0644 test: a holder file whose access list admits everyone is
+    the store's own refusal, so the chain stops on it."""
+    from moxi import files
+
+    store = TokenStore(profile / "tokens")
+    path = store.write_secret(OWNER, SECRET_ID, "STORED-TOKEN")
+    widen_to_everyone(path)
+    assert not files.is_private(path)
     env = {secrets.env_key(SECRET_ID): "FROM-THE-ENVIRONMENT"}
 
     chain = secrets.build(["store", "env"], env=env, store=store)
@@ -296,6 +315,11 @@ class BrokenKeychain(FakeKeychain):
         raise keyring.errors.KeyringError("the keychain is locked")
 
 
+class LockedKeychain(FakeKeychain):
+    def get_password(self, service, username):
+        raise keyring.errors.KeyringLocked("the collection is locked")
+
+
 class ObservedKeychain(FakeKeychain):
     """The fake backend with each attempted operation counted."""
 
@@ -479,74 +503,54 @@ def test_a_keychain_backend_that_raises_is_a_failure_naming_the_step(profile):
         chain.get(SECRET_ID, owner=OWNER)
 
 
+@pytest.mark.parametrize(("platform", "hint"), [
+    ("darwin", "run `security unlock-keychain`"),
+    ("linux", "unlock the desktop keyring that holds the Secret Service collection"),
+])
+def test_a_locked_keychain_says_how_to_unlock_it(profile, monkeypatch, platform, hint):
+    monkeypatch.setattr(secrets.sys, "platform", platform)
+    chain = secrets.build(secrets.DEFAULT_CHAIN, env={}, store=TokenStore(profile / "tokens"),
+                          keychain=LockedKeychain())
+    with pytest.raises(secrets.SecretStepFailed) as raised:
+        chain.get(SECRET_ID, owner=OWNER)
+    assert "the keychain step failed (KeyringLocked: the collection is locked)." in str(
+        raised.value)
+    assert hint in str(raised.value)
+
+
+def test_only_a_locked_keychain_gets_the_unlock_line(profile, monkeypatch):
+    monkeypatch.setattr(secrets.sys, "platform", "darwin")
+    chain = secrets.build(secrets.DEFAULT_CHAIN, env={}, store=TokenStore(profile / "tokens"),
+                          keychain=BrokenKeychain())
+    with pytest.raises(secrets.SecretStepFailed) as raised:
+        chain.get(SECRET_ID, owner=OWNER)
+    assert "unlock" not in str(raised.value)
+    monkeypatch.setattr(secrets.sys, "platform", "win32")
+    chain = secrets.build(secrets.DEFAULT_CHAIN, env={}, store=TokenStore(profile / "tokens"),
+                          keychain=LockedKeychain())
+    with pytest.raises(secrets.SecretStepFailed) as raised:
+        chain.get(SECRET_ID, owner=OWNER)
+    assert "unlock" not in str(raised.value)
+
+
+def test_no_comms_test_reaches_the_real_keychain():
+    # A test that reached the real backend would write the box's own keychain (on a
+    # Windows runner, its Credential Manager). The suite's fence hands every test, and
+    # every child it starts, keyring's null backend, which the step reads as no keychain.
+    import keyring.backends.null
+
+    assert isinstance(keyring.get_keyring(), keyring.backends.null.Keyring)
+    assert secrets.KeychainResolver().backend() is None
+    assert os.environ["PYTHON_KEYRING_BACKEND"] == "keyring.backends.null.Keyring"
+    child = subprocess.run(
+        [sys.executable, "-c", "import keyring; print(type(keyring.get_keyring()).__module__)"],
+        capture_output=True, text=True, timeout=60, check=True)
+    assert child.stdout.strip() == "keyring.backends.null"
+
+
 def test_the_old_secrets_table_is_refused_naming_the_new_one():
     write_config(None, '[secrets]\nchain = ["store"]\n')
     with pytest.raises(config.ConfigError, match=r"rename the table \[credentials\]"):
         config.load()
     with pytest.raises(config.ConfigError, match=r"\[credentials\]"):
         config.check_text('[secrets]\nroles = ["calendar"]\n')
-
-
-def test_on_windows_the_store_is_private_under_the_profile_whatever_the_mode(tmp_path,
-                                                                             monkeypatch):
-    from moxi_comms import tokens
-
-    profile = tmp_path / "profile"
-    store = TokenStore(profile / "tokens")
-    store.write_secret(OWNER, SECRET_ID, "T")
-    store.path_for(OWNER).chmod(0o644)
-    monkeypatch.setattr(tokens, "_PLATFORM", "win32")
-    monkeypatch.setenv("USERPROFILE", str(profile))
-    monkeypatch.delenv("LOCALAPPDATA", raising=False)
-    assert tokens.private_file(store.path_for(OWNER))
-    assert store.read_secret(OWNER, SECRET_ID) == "T"
-    monkeypatch.setenv("USERPROFILE", str(tmp_path / "elsewhere"))
-    assert not tokens.private_file(store.path_for(OWNER))
-    with pytest.raises(tokens.TokenStoreError, match="outside it"):
-        store.read_secret(OWNER, SECRET_ID)
-
-
-def test_on_windows_a_store_reached_through_a_link_out_of_the_profile_is_outside_it(
-        tmp_path, monkeypatch, needs_symlinks):
-    # Spelled under the profile, the store's real place is outside it: the profile's
-    # access list doesn't reach it there.
-    from moxi_comms import tokens
-
-    profile, outside = tmp_path / "profile", tmp_path / "outside"
-    profile.mkdir()
-    outside.mkdir()
-    (profile / "tokens").symlink_to(outside, target_is_directory=True)
-    store = TokenStore(profile / "tokens")
-    store.write_secret(OWNER, SECRET_ID, "T")
-    monkeypatch.setattr(tokens, "_PLATFORM", "win32")
-    monkeypatch.setenv("USERPROFILE", str(profile))
-    monkeypatch.delenv("LOCALAPPDATA", raising=False)
-    assert not tokens.private_file(store.path_for(OWNER))
-    with pytest.raises(tokens.TokenStoreError, match="outside it"):
-        store.read_secret(OWNER, SECRET_ID)
-    # A link that stays inside the profile is inside.
-    (profile / "inner").mkdir()
-    (profile / "linked").symlink_to(profile / "inner", target_is_directory=True)
-    assert tokens.private_file(profile / "linked" / "operator")
-
-
-def test_on_windows_a_short_spelling_of_a_place_in_the_profile_is_inside_it(tmp_path,
-                                                                           monkeypatch):
-    # An 8.3 short name spells the same place as the long one; the real path is long.
-    from moxi_comms import tokens
-
-    real = os.path.realpath
-    long_dir = tmp_path / "profile-of-a-long-name"
-    short_dir = tmp_path / "PROFIL~1"
-
-    def realpath(path, **kwargs):
-        text = os.fspath(path)
-        if text == str(short_dir) or text.startswith(str(short_dir) + os.sep):
-            text = str(long_dir) + text[len(str(short_dir)):]
-        return real(text, **kwargs)
-
-    monkeypatch.setattr(os.path, "realpath", realpath)
-    target = short_dir / "tokens" / "operator"
-    assert tokens.private_file(target, {"USERPROFILE": str(long_dir)})
-    assert tokens.private_file(long_dir / "tokens" / "operator", {"USERPROFILE": str(short_dir)})
-    assert not tokens.private_file(target, {"USERPROFILE": str(tmp_path / "elsewhere")})

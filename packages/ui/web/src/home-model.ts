@@ -1,11 +1,50 @@
 // Home's row frame, worked out with no DOM so the tests can read it: what a row
 // component's report says, which rows show and in what order, and how a shown row
-// behaves under a click, and where the column stands beside a piece's side panel.
+// behaves under a click, what facts components report and what Home hands the rows that
+// take them, and where the column stands beside a piece's side panel.
 
 /** One part of a row's fact. */
 export interface RowPart {
   text: string;
   heavy: boolean;
+}
+
+/** One thing in a report that needs the user. */
+export interface RowItem {
+  /** What the item is about, unique in its report: a launch id, `questions`. */
+  key: string;
+  /** The thing, on one line: a session's name, `3 questions`. */
+  title: string;
+  /** The need in words. */
+  words: string;
+  /** On the needs scale: the item's own, else the report's. */
+  needs: number;
+  /** The harness's name; null for none. */
+  harness: string | null;
+  /** The harness's display name; null for none. */
+  harness_label: string | null;
+  model: string | null;
+  /** One dim line: a slot, an excerpt, a reset time; null for none. */
+  detail: string | null;
+  /** Where the item links; null for none. */
+  href: string | null;
+}
+
+/** One of a row's numbers: a count, or a meter of `value` out of `max`. */
+export interface RowFigure {
+  /** What is counted or measured, on one line. */
+  label: string;
+  value: number;
+  /** Null for none. */
+  unit: string | null;
+  /** Above 0 for a meter; null for a count. */
+  max: number | null;
+  /** Only on a meter: one mark on the same scale as `value`; null for none. */
+  tick: number | null;
+  /** The harness the figure belongs to; null for none. */
+  harness: string | null;
+  /** The harness's display name; null for none. */
+  harness_label: string | null;
 }
 
 /** A row component's report, as Home reads it. */
@@ -21,13 +60,89 @@ export interface RowReport {
   /** Only with `open`: Home draws no line, and the component, shown at the row's full
    * width, draws its own heading. */
   bare: boolean;
+  /** What needs the user; always empty while `needs` is 0. */
+  items: RowItem[];
+  /** At most `FIGURES_MAX`. */
+  figures: RowFigure[];
+}
+
+/** The most figures Home reads from one report. */
+export const FIGURES_MAX = 6;
+
+function oneLine(value: unknown): value is string {
+  return typeof value === "string" && value.trim() !== "" && !/[\r\n]/.test(value);
+}
+
+function finite(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+/** A string that is not empty, else null. */
+function text(value: unknown): string | null {
+  return typeof value === "string" && value !== "" ? value : null;
+}
+
+/** An `href` a link may carry: a path on this page's origin, or an http or https address. */
+function link(value: unknown): string | null {
+  if (typeof value !== "string" || value === "") return null;
+  try {
+    const { protocol } = new URL(value, "http://home.invalid/");
+    return protocol === "http:" || protocol === "https:" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The report's items: each with a `key`, a one-line `title` and `words`, its key not
+ * already taken by an item before it. An optional field of the wrong type reads as none. */
+function readItems(value: unknown, needs: number): RowItem[] {
+  if (needs === 0 || !Array.isArray(value)) return [];
+  const items: RowItem[] = [];
+  const keys = new Set<string>();
+  for (const raw of value) {
+    if (typeof raw !== "object" || raw === null) continue;
+    const { key, title, words } = raw as Record<string, unknown>;
+    if (typeof key !== "string" || key === "" || keys.has(key) || !oneLine(title) || text(words) === null) continue;
+    const item = raw as Record<string, unknown>;
+    keys.add(key);
+    items.push({
+      key, title, words: words as string,
+      needs: finite(item.needs) && item.needs > 0 ? item.needs : needs,
+      harness: text(item.harness), harness_label: text(item.harness_label), model: text(item.model),
+      detail: text(item.detail), href: link(item.href),
+    });
+  }
+  return items;
+}
+
+/** The report's figures, the first `FIGURES_MAX` with a one-line `label` and a finite
+ * `value`. An optional field of the wrong type reads as none, a `max` not above 0 too,
+ * and `tick` counts only with `max`. */
+function readFigures(value: unknown): RowFigure[] {
+  if (!Array.isArray(value)) return [];
+  const figures: RowFigure[] = [];
+  for (const raw of value) {
+    if (figures.length === FIGURES_MAX) break;
+    if (typeof raw !== "object" || raw === null) continue;
+    const figure = raw as Record<string, unknown>;
+    if (!oneLine(figure.label) || !finite(figure.value)) continue;
+    const max = finite(figure.max) && figure.max > 0 ? figure.max : null;
+    figures.push({
+      label: figure.label, value: figure.value, unit: text(figure.unit), max,
+      tick: max !== null && finite(figure.tick) ? figure.tick : null,
+      harness: text(figure.harness), harness_label: text(figure.harness_label),
+    });
+  }
+  return figures;
 }
 
 /**
  * Reads the `detail` of a `moxi-home-row` event. Null for `null` and for anything that is
  * not a report (no `parts` list), which both mean nothing to report. A part without a
  * text is left out; `needs` that is not a number above 0 reads as 0; `open` counts only
- * with `opens`, and `bare` only with `open`.
+ * with `opens`, and `bare` only with `open`. `items` are read only while `needs` is above
+ * 0, every one of them; `figures` up to `FIGURES_MAX`. An item or figure that breaks its
+ * type is left out, as a part without a text is.
  */
 export function readReport(detail: unknown): RowReport | null {
   if (typeof detail !== "object" || detail === null) return null;
@@ -38,10 +153,11 @@ export function readReport(detail: unknown): RowReport | null {
     if (typeof part?.text !== "string" || part.text === "") continue;
     parts.push({ text: part.text, heavy: part.heavy === true });
   }
-  const needs = typeof raw.needs === "number" && Number.isFinite(raw.needs) && raw.needs > 0 ? raw.needs : 0;
+  const needs = finite(raw.needs) && raw.needs > 0 ? raw.needs : 0;
   const opens = raw.opens === true;
   const open = opens && raw.open === true;
-  return { parts, time: typeof raw.time === "string" ? raw.time : "", needs, opens, open, bare: open && raw.bare === true };
+  return { parts, time: typeof raw.time === "string" ? raw.time : "", needs, opens, open, bare: open && raw.bare === true,
+           items: readItems(raw.items, needs), figures: readFigures(raw.figures) };
 }
 
 /** A row component on Home and what it last reported; null for nothing to report. */
@@ -126,4 +242,104 @@ export function readSide(detail: unknown): number {
  */
 export function sideMargin(width: number): string {
   return width > 0 ? `calc(50% - ${HALF_COLUMN_PX + width / 2}px)` : "";
+}
+
+/** A thing's state in a fact, drawn with `<moxi-ui-mark>`. */
+export type FactMark = "working" | "idle";
+
+/** What a facts component says of one thing, by its key. */
+export interface Fact {
+  /** A name to show for the thing. */
+  name?: string;
+  mark?: FactMark;
+  /** The state's word. */
+  words?: string;
+}
+
+/** One fact as a facts component reported it. */
+export interface KeyedFact extends Fact {
+  key: string;
+}
+
+/** What Home hands a row component for one key: the facts, and for a harness the figures
+ * every report gave that name it. */
+export interface HandedFact extends Fact {
+  figures?: RowFigure[];
+}
+
+/** The kinds of key Home joins facts by. */
+export type About = "session" | "harness";
+
+/**
+ * Reads the `detail` of a `moxi-home-facts` event: `{facts: [{key, name?, mark?, words?}]}`.
+ * Null for `null` and for anything without a `facts` list, which both mean nothing to
+ * report. A fact without a key, or with a key a fact before it took, is left out; so is a
+ * field of the wrong type, a `mark` other than `working` or `idle`, and a fact left with
+ * no field.
+ */
+export function readFacts(detail: unknown): KeyedFact[] | null {
+  if (typeof detail !== "object" || detail === null) return null;
+  const list = (detail as Record<string, unknown>).facts;
+  if (!Array.isArray(list)) return null;
+  const facts: KeyedFact[] = [];
+  const keys = new Set<string>();
+  for (const raw of list) {
+    if (typeof raw !== "object" || raw === null) continue;
+    const { key, name, mark, words } = raw as Record<string, unknown>;
+    if (typeof key !== "string" || key === "" || keys.has(key)) continue;
+    const fact: KeyedFact = { key };
+    if (oneLine(name)) fact.name = name;
+    if (mark === "working" || mark === "idle") fact.mark = mark;
+    if (text(words) !== null) fact.words = words as string;
+    if (Object.keys(fact).length === 1) continue;
+    keys.add(key);
+    facts.push(fact);
+  }
+  return facts;
+}
+
+/** A facts component's last report, with what it is about and its `order`. */
+export interface FactsSource {
+  about: About;
+  order: number;
+  facts: KeyedFact[] | null;
+}
+
+/**
+ * The facts Home hands every row component whose `about` is `about`, by key. Of two
+ * sources that give one field of one key, the one with the lower `order` wins, and of
+ * two with the same `order` the one that comes first. For `harness`, a key also gets
+ * `figures`: every figure of `reports` that names that harness, in the reports' order.
+ * The object has no prototype: a key with no fact reads as undefined, whatever it is.
+ */
+export function handedFacts(sources: readonly FactsSource[], about: About,
+                            reports: readonly (RowReport | null)[]): Record<string, HandedFact> {
+  const joined = new Map<string, HandedFact>();
+  const at = (key: string): HandedFact => {
+    let fact = joined.get(key);
+    if (fact === undefined) joined.set(key, (fact = {}));
+    return fact;
+  };
+  const ranked = sources.map((source, place) => ({ source, place }))
+    .filter((item) => item.source.about === about)
+    .sort((a, b) => a.source.order - b.source.order || a.place - b.place);
+  for (const { source } of ranked) {
+    for (const { key, ...fields } of source.facts ?? []) {
+      const fact = at(key);
+      if (fields.name !== undefined && fact.name === undefined) fact.name = fields.name;
+      if (fields.mark !== undefined && fact.mark === undefined) fact.mark = fields.mark;
+      if (fields.words !== undefined && fact.words === undefined) fact.words = fields.words;
+    }
+  }
+  if (about === "harness") {
+    for (const report of reports) {
+      for (const figure of report?.figures ?? []) {
+        if (figure.harness === null) continue;
+        const fact = at(figure.harness);
+        (fact.figures ??= []).push(figure);
+      }
+    }
+  }
+  // No prototype, so a key such as `constructor` finds only a fact.
+  return Object.assign(Object.create(null) as Record<string, HandedFact>, Object.fromEntries(joined));
 }

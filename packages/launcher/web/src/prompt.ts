@@ -30,10 +30,13 @@
 // `Agent <key> running in slot 3 · Open`. A pick sets the place only: an agent home applies
 // no seat, and the `Seat preset` trigger shows what it showed before.
 //
-// The chip reads `/api/catalog` and `/api/form`: its face is the harness, the model and
-// the effort the form is filled with, until one is set in its menu. A read of either that
-// failed is made again when the tab is shown again and when the button's menu opens. The menu is three
-// lists side by side, the harness first; `older…` opens a field for a model's full name.
+// The chip reads `/api/catalog` and `/api/form`: its face is ui's mark of the harness, then
+// the harness, the model and the effort the form is filled with, until one is set in its
+// menu. A read of either that failed is made again when the tab is shown again and when
+// the button's menu opens. The menu is three lists side by side, the harness first, each
+// harness led by its mark and its name whole, wrapped when the column is too narrow; in a
+// window 720 px or narrower the harness list runs the menu's width above the other two.
+// `older…` opens a field for a model's full name.
 // Another harness reads `/api/form` again for it and lets go of the model and the effort
 // set here and of the values filled from the last launch, which are the first harness's
 // own; the comms identity for the harness picked fills, unless one was set here.
@@ -413,7 +416,6 @@ import {
   parsePasts,
   parsePresets,
   parsePreview,
-  personOnly,
   same,
   // keep-sorted end
 } from "./panel.ts";
@@ -513,6 +515,7 @@ import {
   handoffAtLaunch,
   handoffAtPreset,
   handoffOf,
+  harnessName,
   hasEffort,
   inFlight,
   launchRequest,
@@ -941,6 +944,9 @@ const STYLES = css`
   .chip { padding: 8px 10px; border: 1px solid var(--moxi-border); border-radius: 7px; background: none;
           color: var(--moxi-text); font: 13px/1 var(--moxi-font-mono); white-space: nowrap; }
   .chip .v { margin-left: 8px; }
+  .chip moxi-ui-harness, .model .row moxi-ui-harness { margin-right: 7px; }
+  .model [data-list="harness"] .row { grid-template-columns: 20px auto 1fr; align-items: center; }
+  .model [data-list="harness"] .row .name { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
   .open > .chip { border-color: var(--moxi-border-strong); }
   .menu.model { top: calc(100% + 6px); width: 440px; max-width: calc(100vw - 66px); padding: 8px 0 4px; }
   .cols { display: grid; grid-template-columns: 1.3fr 1fr 1fr; }
@@ -1210,6 +1216,8 @@ const STYLES = css`
     .rec > button { display: flex; justify-content: space-between; width: 100%; padding: 6px 0; }
     .rec .card { left: 0; width: auto; right: 0; max-width: none; }
     .panel[data-sheet] { inset: 0; width: auto; border: 0; }
+    .cols { grid-template-columns: 1fr 1fr; }
+    .cols > [data-list="harness"] { grid-column: 1 / -1; margin-bottom: 6px; }
   }
 `;
 
@@ -1712,19 +1720,14 @@ export class LauncherPrompt extends LitElement {
     return this.#form?.harness ?? "";
   }
 
-  /** Whether the current harness may be started only by the person. */
-  get #personOnly(): boolean {
-    return personOnly(this.#catalog, this.harness);
-  }
-
   /** The rows this piece sets, over what `/api/form` fills: the brief, a brief file, a handoff, the place, the
    * model and the effort once the chip's menu set them, each value set in the panel, and
    * under those the values filled from the last launch. */
   get set(): Record<string, FormValue> {
     return { ...this.#fill, ...this.options, ...this.chosen,
-             ...(this.#personOnly ? {} : { brief: this.brief === "" ? null : this.brief }),
-             ...(this.#personOnly || this.briefFile === "" ? {} : { brief_file: this.briefFile }),
-             ...(this.#personOnly || this.handoff === null ? {} : { handoff: this.handoff }),
+             brief: this.brief === "" ? null : this.brief,
+             ...(this.briefFile === "" ? {} : { brief_file: this.briefFile }),
+             ...(this.handoff === null ? {} : { handoff: this.handoff }),
              ...(this.pick === null ? {} : pickValues(this.pick, this.#slug)) };
   }
 
@@ -1807,21 +1810,13 @@ export class LauncherPrompt extends LitElement {
     this.#form = form;
     this.#formChoice = choice;
     this.#base = base;
-    if (personOnly(this.#catalog, form.harness)) {
-      this.filled = {};
-      this.brief = "";
-      this.briefFile = "";
-      this.handoff = null;
-      this.sendFor = null;
-      this.recents = [];
-    }
     this.#refill();
     // A row the other harness has no place for in the panel is no longer set.
     if (other && this.fields.length > 0) {
       this.options = keptOptions(this.options, this.fields);
       this.pending = null;
     }
-    if (other && picked && !this.#personOnly && this.last !== null && this.fields.length > 0) {
+    if (other && picked && this.last !== null && this.fields.length > 0) {
       this.filled = pickedHarnessFill(lastFor(this.last, choice.kind), this.fields as PanelField[], form, this.#held());
     }
   }
@@ -2126,16 +2121,6 @@ export class LauncherPrompt extends LitElement {
   #setHarness(value: string): void {
     this.#launchOnce = null;
     this.older = false;
-    if (personOnly(this.#catalog, value)) {
-      this.preset = NO_PRESET;
-      this.filled = {};
-      this.brief = "";
-      this.briefFile = "";
-      this.handoff = null;
-      this.sendFor = null;
-      this.recents = [];
-      this.menu = "";
-    }
     if (value !== this.harness) void this.#readForm(value, false, true);
   }
 
@@ -2313,9 +2298,9 @@ export class LauncherPrompt extends LitElement {
       ${this.pick === null ? nothing : this.#where(this.pick)}
       <div class="box">
         ${this.#pastLine()}
-        ${this.#personOnly ? nothing : html`<textarea aria-label="What should the agent do?" placeholder="What should the agent do?"
+        <textarea aria-label="What should the agent do?" placeholder="What should the agent do?"
           .value=${this.brief} ?disabled=${this.briefFile !== ""}
-          @input=${(event: Event) => this.#edit((event.target as HTMLTextAreaElement).value)}></textarea>`}
+          @input=${(event: Event) => this.#edit((event.target as HTMLTextAreaElement).value)}></textarea>
         <div class="boxrow"><div class="left">${this.#plus()}${this.#chip()}${this.#optionsWord()}</div>${this.#button()}</div>
       </div>
       ${this.#resumeNote()}
@@ -2371,7 +2356,6 @@ export class LauncherPrompt extends LitElement {
    * for the default filled with no launch, and its list while it is open: each value with
    * `Clear`, then where the values came from. */
   #fillItem() {
-    if (this.#personOnly) return nothing;
     const rows = fillRows(this.#fill, this.fields as PanelField[], this.#home);
     const face = fillFace(rows);
     if (face === null || this.last === null) return nothing;
@@ -2392,7 +2376,6 @@ export class LauncherPrompt extends LitElement {
    * palette while it is open; nothing while no preset of its kind is listed or applied and
    * the presets file has no problem of its own to show. */
   #trigger(kind: Kind) {
-    if (this.#personOnly) return nothing;
     if (this.preset.kind !== kind && !this.presets.some((preset) => preset.kind === kind)
         && fileProblems(this.problems).length === 0) return nothing;
     const words = PALETTES[kind];
@@ -2718,19 +2701,21 @@ export class LauncherPrompt extends LitElement {
     const open = this.menu === "chip";
     return html`<span class=${open ? "anchor open" : "anchor"}><button type="button" class="chip"
       aria-haspopup="true" aria-expanded=${open ? "true" : "false"} aria-label="Harness and model"
-      ?disabled=${this.#onPast} @click=${this.#toggleChip}>${chipFace(this.harness, model, effort)}<span class="v"
+      ?disabled=${this.#onPast} @click=${this.#toggleChip}><moxi-ui-harness size="small" name=${this.harness}
+        label=${harnessName(this.harness)} model=${model || nothing}></moxi-ui-harness>${chipFace(this.harness, model, effort)}<span class="v"
       aria-hidden="true">▾</span></button>${open ? this.#chipMenu(model, effort ?? "") : nothing}</span>`;
   }
 
   #chipMenu(model: string, effort: string) {
     const menu = chipMenu(this.fields, this.harness, model, effort);
-    const list = (items: ChipItem[], pick: (value: string) => void) => items.map((item) =>
+    const list = (items: ChipItem[], pick: (value: string) => void, marked = false) => items.map((item) =>
       html`<button type="button" class="row" data-current=${item.current ? "true" : "false"}
-        @click=${() => pick(item.value)}><span aria-hidden="true">${item.current ? "✓" : ""}</span><span
-        class="name">${item.label}</span></button>`);
+        @click=${() => pick(item.value)}><span aria-hidden="true">${item.current ? "✓" : ""}</span>${marked
+        ? html`<moxi-ui-harness size="small" name=${item.value} label=${item.label} aria-hidden="true"></moxi-ui-harness>`
+        : nothing}<span class="name">${item.label}</span></button>`);
     return html`<div class="menu model" data-menu="chip">
       <div class="cols">
-        <div data-list="harness"><div class="hd">Harness</div>${list(menu.harness, (value) => this.#setHarness(value))}</div>
+        <div data-list="harness"><div class="hd">Harness</div>${list(menu.harness, (value) => this.#setHarness(value), true)}</div>
         <div data-list="model"><div class="hd">Model</div>${list(menu.model, (value) => this.#setChip("model", value))}
           <button type="button" class="row d" data-current=${menu.typed === "" ? "false" : "true"}
             @click=${this.#openOlder}><span aria-hidden="true">${menu.typed === "" ? "" : "✓"}</span><span
@@ -2748,7 +2733,7 @@ export class LauncherPrompt extends LitElement {
 
   /** The dim `+` at the left of the chip, and its menu while it is open. */
   #plus() {
-    if (this.fields.length === 0 || this.#personOnly) return nothing;
+    if (this.fields.length === 0) return nothing;
     const open = this.menu === "plus";
     return html`<span class=${open ? "anchor open" : "anchor"}><button type="button" class="plus" aria-haspopup="true"
       aria-expanded=${open ? "true" : "false"} aria-label=${PLUS_LABEL} @click=${this.#togglePlus}>+</button>${
@@ -3579,7 +3564,7 @@ export class LauncherPrompt extends LitElement {
   /** `Child presets` at the line's right end, while `/api/presets` lists a child and the
    * harness offers child forms, and its palette while it is open. */
   #childTrigger() {
-    if (this.#personOnly || this.childPresets.length === 0 || !childOffered(this.#catalog, this.harness)) return nothing;
+    if (this.childPresets.length === 0 || !childOffered(this.#catalog, this.harness)) return nothing;
     const open = this.menu === "children";
     return html`<span class="trig kids" data-item="child-presets"><span class=${open ? "anchor open" : "anchor"}><button
       type="button" class="pre" aria-haspopup="dialog" aria-expanded=${open ? "true" : "false"} ?disabled=${this.#onPast}
@@ -3990,7 +3975,7 @@ export class LauncherPrompt extends LitElement {
    * read's answer is kept, and one that fails leaves the list as it was. */
   #readRecents(query: string | null): void {
     const asked = (this.#recentsAsked += 1);
-    if (query === null || this.#personOnly) {
+    if (query === null) {
       this.recents = [];
       return;
     }
@@ -4063,7 +4048,7 @@ export class LauncherPrompt extends LitElement {
 
   /** `Run again` and the recents under the box; absent with none. */
   #recentLine() {
-    if (this.#personOnly || this.recents.length === 0) return nothing;
+    if (this.recents.length === 0) return nothing;
     const now = Date.now() / 1000;
     return html`<div class="again" data-recents><span class="k">${RUN_AGAIN}</span> <span class="items">${
       this.recents.map((recent) => this.#recent(recent, now))}</span></div>`;

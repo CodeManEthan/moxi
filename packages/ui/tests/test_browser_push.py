@@ -228,14 +228,19 @@ def test_the_servers_block_follows_a_running_server_a_crash_and_a_failed_start(
     expect(row.locator(".state")).to_have_text("running")
     expect(row).to_have_class("ok")
     expect(row).to_contain_text(re.compile(r"pid \d+, version 0\.1\.0, over (a private socket|TCP)"))
-    shell.kill("fixture")
+    # Each kill waits for the shell's own row and ends the pid that row names: the page
+    # shows what it last drew, and the shell may have moved since.
+    first = shell.wait_server("fixture", fixture_kit.Settled())
+    fixture_kit.end(first)
     expect(row).to_contain_text("crashed just now")
     expect(row).to_contain_text("1 crash")
     expect(row).to_have_class("warn")
     expect(row.locator(".state")).to_have_text("running")
     # The next start fails: the push upstream's reconnect meets a page server that exits 3.
+    # The flag is set once no start is in flight, so only the start after the kill reads it.
+    second = shell.wait_server("fixture", fixture_kit.Settled(first))
     fixture_kit.fail_start(shell)
-    shell.kill("fixture")
+    fixture_kit.end(second)
     # One failed start is no warning of its own: the row says not running, why, and when
     # it tries again. Its tone is the warning of the crash a moment before.
     expect(row).to_contain_text("The last start failed")
@@ -287,7 +292,13 @@ def test_three_failed_starts_in_a_row_turn_the_servers_row_to_fail(ui_shells, fi
                                                                   ui_contexts):
     shell = ui_shells(site=[fixture_site], failed_for=SHORT_WINDOW)
     fixture_kit.fail_start(shell)
-    page = ui_contexts(shell).pages[0]
+    context = ui_contexts(shell)
+    # The page asks the fixture's server for its block's script too, and a request of the
+    # page's that comes after a window has passed starts the server once more: on a slow
+    # machine that request can come after the third failed start. The page's requests
+    # for the fixture's files are refused here, so only this test's requests start it.
+    context.route("**/m/fixture/**", lambda route: route.abort())
+    page = context.pages[0]
     page.goto("/m/ui/modules")
     row = _servers_row(page)
     session = shell.session()
@@ -296,10 +307,14 @@ def test_three_failed_starts_in_a_row_turn_the_servers_row_to_fail(ui_shells, fi
     # is the servers block test's.
     for n in (1, 2, 3):
         # One start each window at most: a request inside the window gets the same 502 at
-        # once, and the first one after it starts the server again.
+        # once, and the first one after it starts the server again. The count is read
+        # before each request, so no request goes out once it reaches n.
         def failed_again(n=n) -> bool:
+            server = shell.server("fixture")
+            if server is not None and server["failed_in_row"] >= n:
+                return True
             session.get("/m/fixture/api/summary")
-            return shell.server("fixture")["failed_in_row"] >= n
+            return False
 
         wait_for(failed_again, PROC_WAIT_S, interval=0.1, what=f"failed start {n}")
     expect(row).to_contain_text("the last 3 starts failed")

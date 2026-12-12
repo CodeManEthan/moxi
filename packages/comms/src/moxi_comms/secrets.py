@@ -47,6 +47,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import sys
 from dataclasses import dataclass
 
 if os.name != "nt":
@@ -204,6 +205,29 @@ class EnvResolver(Resolver):
         return {"value": value, "note": ""}
 
 
+def _unlock_hint(e: Exception, platform: str | None = None) -> str:
+    """How to unlock the keychain, after a step failure that says it is locked, or "".
+
+    A locked keychain is the usual failure over SSH on macOS, where the login keychain
+    opens with the desktop session; on Linux it is the desktop keyring that holds the
+    Secret Service collection. Windows' Credential Manager has no lock of its own.
+    """
+    try:
+        from keyring.errors import KeyringLocked
+    except Exception:                                            # noqa: BLE001
+        return ""
+    if not isinstance(e, KeyringLocked):
+        return ""
+    platform = sys.platform if platform is None else platform
+    if platform == "darwin":
+        return " The login keychain is locked: run `security unlock-keychain`, then retry."
+    if platform.startswith("linux"):
+        return (" The keyring is locked: unlock the desktop keyring that holds the "
+                "Secret Service collection (log in to the desktop, or open it in your "
+                "keyring manager), then retry.")
+    return ""
+
+
 class KeychainResolver(Resolver):
     """Step 2: the user's keychain, through `keyring`.
 
@@ -243,7 +267,7 @@ class KeychainResolver(Resolver):
 
     def _failed(self, what: str, secret_id: str, e: Exception) -> SecretStepFailed:
         return SecretStepFailed(f"cannot {what} {secret_id}: the keychain step failed "
-                                f"({type(e).__name__}: {e}).")
+                                f"({type(e).__name__}: {e}).{_unlock_hint(e)}")
 
     def get(self, secret_id: str, *, owner=None) -> dict | None:
         backend = self.backend()

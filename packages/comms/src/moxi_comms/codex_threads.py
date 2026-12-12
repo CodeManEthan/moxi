@@ -28,6 +28,8 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from moxi import files
+
 from .paths import codex_threads_dir
 
 
@@ -93,8 +95,7 @@ def write(qualified: str, thread_id: str, **extra) -> str:
               "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
               **extra}
     target = path(qualified)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    os.chmod(target.parent, 0o700)
+    files.private_dir(target.parent)
     fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=f".{qualified}.")
     try:
         with os.fdopen(fd, "w") as fh:

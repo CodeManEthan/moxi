@@ -624,12 +624,21 @@ def _read(reader: _Reader, source, *, opencode: bool) -> bool:
 
 
 def carried_request(record) -> bool:
-    """Whether sessions mapped `record` from copied parent history in a Claude fork."""
+    """Whether sessions mapped `record` from copied parent history in a Claude or Pi fork:
+    a Claude record's `forkedFrom` object, or the carried fact sessions' Pi reader sets on
+    every record a Pi fork copied (`moxi_sessions.api.pi.is_carried`), which a read that
+    starts past the copy carries too."""
     from collections.abc import Mapping
 
+    harness = getattr(record, "harness", None)
     extra = getattr(record, "extra", None)
-    return (getattr(record, "harness", None) == "claude" and isinstance(extra, Mapping)
-            and isinstance(extra.get("forkedFrom"), Mapping))
+    if harness == "claude":
+        return isinstance(extra, Mapping) and isinstance(extra.get("forkedFrom"), Mapping)
+    if harness == "pi":
+        from moxi_sessions.api import pi
+
+        return pi.is_carried(record)
+    return False
 
 
 def _number(value) -> bool:

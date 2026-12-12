@@ -44,8 +44,6 @@ fresh naming why.
 `save` and `remove` write one entry through the presets file's locked writer, keeping
 every other byte; `moxi launcher presets set|remove rotation NAME` runs them.
 
-A harness only a person may start is refused by the code `person-only`, read from its
-catalog's `launched_by` and never from its name (`launched_by`).
 """
 
 from __future__ import annotations
@@ -91,13 +89,6 @@ MAX_RUNNING = (1, 20)
 #: The bounds of a queued run's wall clock, in seconds, and an entry's default.
 WALL_CLOCK_S = (60, 86400)
 WALL_CLOCK_DEFAULT_S = 14400
-#: A harness's `launched_by` that only a person may start.
-PERSON = "person"
-PERSON_ONLY = "person-only"
-PERSON_ONLY_WORDS = ("only a person may start {harness}: its catalog says launched_by = "
-                     "\"person\", so the queue never queues or launches it")
-
-
 @dataclass(frozen=True)
 class ForkBase:
     """One fork-base table of an entry, each key's default filled in. Values are taken as
@@ -218,37 +209,6 @@ def entries(found: presets.Presets) -> list[Entry]:
     return [entry(name, values) for name, values in found.rotation.items()]
 
 
-# -- the person-only fence --------------------------------------------------------------
-
-
-def launched_by(harness: str) -> str:
-    """Who may start `harness`, as its catalog says: `person`, or anyone. Read from the
-    catalog's `launched_by` (the module function when the catalog offers one, else the
-    loaded catalog's field); a catalog that says nothing is anyone's."""
-    reader = getattr(catalog, "launched_by", None)
-    if callable(reader):
-        return str(reader(harness) or "anyone")
-    try:
-        loaded = catalog.load(harness)
-    except ValueError:
-        return "anyone"
-    return str(getattr(loaded, "launched_by", None) or "anyone")
-
-
-def person_only(harness: str) -> bool:
-    return launched_by(harness) == PERSON
-
-
-class PersonOnly(Refused):
-    """A rotation entry or queued job names a harness only a person may start."""
-
-    code = PERSON_ONLY
-
-    def __init__(self, harness: str) -> None:
-        super().__init__("harness", PERSON_ONLY_WORDS.format(harness=harness),
-                         "start it yourself with moxi launcher run in your own terminal")
-
-
 # -- checking ---------------------------------------------------------------------------
 
 
@@ -275,14 +235,16 @@ def check_entry(item: Entry, found: presets.Presets, *,
                 check_account: AccountChecker | None = None,
                 available: Callable[[str], bool] | None = None) -> list[Problem]:
     """One entry's problems: an unknown key, a harness the catalog lacks
-    (`unknown-harness`), a person-only harness (`person-only`), a preset that is missing
-    or of another harness, a preset whose posture rows differ from `[defaults]` without
+    (`unknown-harness`), a preset that is missing or of another harness, a preset whose
+    posture rows differ from `[defaults]` without
     `off_posture` (`off-posture-preset`), a value of the wrong type or out of range, and
     what `check_rule` says of the limit rule. A `check_rule` that raises `LookupError`
     (usage missing) gives the warning `usage-missing`, any other raise `usage-error`.
     `wrap_marks` whose steer can't reach the entry's runs (`steer_unreachable`) give the
     warning `wrap-unreachable`; a preset run limit the entry's bound would cut short, the
-    warning `wall-clock-under-run-limit`. Each fork-base table is checked by
+    warning `wall-clock-under-run-limit`; a preset run limit nothing would enforce at
+    the entry's harness and target, the error `run-limit-unreachable`
+    (`run_limit_unreachable`). Each fork-base table is checked by
     `fork_base_problems`. `available` says which modules are here."""
     where, values = item.where, item.values
     out: list[Problem] = []
@@ -302,11 +264,6 @@ def check_entry(item: Entry, found: presets.Presets, *,
             f"name one of {', '.join(catalog.HARNESSES)} with harness = ...",
             "unknown-harness")
         harness = None
-    elif person_only(harness):
-        bad("harness" if "harness" in values else None,
-            PERSON_ONLY_WORDS.format(harness=harness),
-            "take the entry out with moxi launcher presets remove rotation " + item.name,
-            PERSON_ONLY)
     if "usage_account" in values and (
             not isinstance(values["usage_account"], str)
             or not values["usage_account"].strip()):
@@ -359,6 +316,12 @@ def check_entry(item: Entry, found: presets.Presets, *,
             "write a wall_clock_s above the run limit; until then a job that sets no "
             "--wall-clock-s, --run-limit-s or --preset of its own is passed over on it",
             "wall-clock-under-run-limit", WARNING)
+    if harness is not None:
+        why = run_limit_unreachable(item, found, harness)
+        if why:
+            bad("preset", why, "leave run_limit_s and run_limit_calls out of the preset "
+                "this entry runs from, or give the entry a harness and target where turns "
+                "judges its calls", "run-limit-unreachable")
     if harness is not None and isinstance(values.get("limit"), Mapping) \
             and values["limit"].get("wrap_marks"):
         why = steer_unreachable(harness, item.target, available=available)
@@ -538,6 +501,40 @@ def ref_commit(repo: str, ref: str) -> str | None:
     if found.returncode != 0:
         return None
     return found.stdout.strip() or None
+
+
+def preset_run_limits(found: presets.Presets | None,
+                      preset: str | None) -> dict[str, object]:
+    """The run-limit rows and identity a launch starting from `preset` gets: the
+    preset's own, else `[defaults]`'s."""
+    if found is None:
+        return {}
+    names = ("run_limit_s", "run_limit_calls", "identity")
+    out = {k: found.defaults[k] for k in names if k in found.defaults}
+    kind, _, name = (preset or "").partition(".")
+    held = found.table(kind).get(name) if kind in presets.KINDS and name else None
+    if held is not None:
+        out.update({k: held.values[k] for k in names if k in held.values})
+    return out
+
+
+def run_limit_unreachable(item: Entry, found: presets.Presets | None,
+                          harness: str) -> str | None:
+    """Why the run limit a run on `item` gets from its preset would not be enforced at
+    the entry's harness and target, or None (no limit, or one turns judges)."""
+    from . import run_limit
+
+    rows = preset_run_limits(found, item.preset)
+    try:
+        if not run_limit.is_limited(rows):
+            return None
+    except (TypeError, ValueError):
+        return None
+    why = run_limit.unreachable(harness, {**rows, "target": item.target})
+    if why is None:
+        return None
+    return (f"the run limit its preset sets would not be enforced on this entry's "
+            f"runs: {why}")
 
 
 def run_limit_of(item: Entry, found: presets.Presets) -> int | None:
@@ -808,15 +805,45 @@ def line(item: Entry, problems: Sequence[Problem] = ()) -> str:
             f"{item.max_running}, {accepts}, {rule}, wall clock {item.wall_clock_s} s, preset {item.preset or '-'}")
 
 
-__all__ = ["BUILDS_PER_DAY", "BUILDS_PER_DAY_DEFAULT", "FORK_BASE_KEYS",
-           "IGNORED",
-           "IGNORED_FORK_BASE_KEYS",
-           "KEYS",
-           "LIMIT_KEYS", "REF_WAIT_S", "UNREADABLE",
-           "ForkBase",
-           "fork_base", "fork_base_problems", "ref_commit", "MAX_RUNNING", "PERSON", "PERSON_ONLY", "TARGETS",
-           "WALL_CLOCK_DEFAULT_S", "WALL_CLOCK_S", "WORKS", "Entry", "NoEntry", "PersonOnly",
-           "Saved", "WARNING", "check", "check_entry", "entries", "entry", "launched_by",
-           "line", "off_posture_rows", "parse_value", "person_only", "remove",
-           "pair_holds", "preset_run_limit", "run_limit_of", "run_limit_value", "run_pair",
-           "save", "steer_unreachable", "wall_clock_ok"]
+__all__ = [
+    "BUILDS_PER_DAY",
+    "BUILDS_PER_DAY_DEFAULT",
+    "Entry",
+    "FORK_BASE_KEYS",
+    "ForkBase",
+    "IGNORED",
+    "IGNORED_FORK_BASE_KEYS",
+    "KEYS",
+    "LIMIT_KEYS",
+    "MAX_RUNNING",
+    "NoEntry",
+    "REF_WAIT_S",
+    "Saved",
+    "TARGETS",
+    "UNREADABLE",
+    "WALL_CLOCK_DEFAULT_S",
+    "WALL_CLOCK_S",
+    "WARNING",
+    "WORKS",
+    "check",
+    "check_entry",
+    "entries",
+    "entry",
+    "fork_base",
+    "fork_base_problems",
+    "line",
+    "off_posture_rows",
+    "pair_holds",
+    "parse_value",
+    "preset_run_limit",
+    "preset_run_limits",
+    "ref_commit",
+    "remove",
+    "run_limit_of",
+    "run_limit_unreachable",
+    "run_limit_value",
+    "run_pair",
+    "save",
+    "steer_unreachable",
+    "wall_clock_ok",
+]

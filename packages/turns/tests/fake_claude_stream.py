@@ -21,7 +21,9 @@ A message's text may hold steps, each `[[word args]]`, run in order in its turn:
                          after S seconds; 0 never reports
     [[child]]            a real process tree: a child in a session of its own whose own
                          child sits in a group of its own (pids in children.json)
-    [[tool NAME]]        a main-loop tool call: PostToolUse
+    [[tool NAME [N]]]    a main-loop tool call: PostToolUse, with `tool_input`
+                         `{"name": NAME}` and `tool_response` `{"status": 200, "json":
+                         <N characters, default 2>, "summary": "ok"}`
     [[subtool NAME]]     a subagent's tool call: PostToolUse with its agent id
     [[subprompt]]        a subagent's UserPromptSubmit
     [[compact]]          a compaction: SessionStart `compact`
@@ -261,7 +263,11 @@ class Stub:
                                   str(self.dir / "children.json")],
                                  start_new_session=True)
             elif word == "tool":
-                self.hook("PostToolUse", tool_name=args[0], tool_use_id="toolu-1")
+                size = int(args[1]) if len(args) > 1 else 2
+                self.hook("PostToolUse", tool_name=args[0], tool_use_id="toolu-1",
+                          tool_input={"name": args[0]},
+                          tool_response={"status": 200, "json": "x" * size,
+                                         "summary": "ok"})
             elif word == "subtool":
                 self.hook("PostToolUse", tool_name=args[0], tool_use_id="toolu-2",
                           agent_id="agent-1", agent_type="general-purpose")

@@ -250,7 +250,7 @@ class Job:
                     pass
         if self.shell.poll() is None:
             self.shell.kill()
-        self.shell.wait(timeout=30)
+        assert wait_for(lambda: self.shell.poll() is not None, timeout=30, between=self.drain)
         os.close(self.master)
 
 

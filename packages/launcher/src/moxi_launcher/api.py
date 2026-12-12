@@ -214,13 +214,11 @@ from moxi import files
 from moxi import harnesses as harness_table
 from moxi import modules as moxi_modules
 from moxi import store as core_store
-from moxi import terminal
 
 # keep-sorted start
 from . import caller
 from . import catalog
 from . import compose
-from . import fence
 from . import first
 from . import handoffs
 from . import identity
@@ -500,9 +498,11 @@ class ChildMark:
     caller launched (`caller.launch_child`): `of`, the parent's session id, empty for a
     caller's child with no parent; `name`, the child's name; `lifetime`, when it ends; the session
     name it runs under (`session_name`); `rows`, the catalog rows its child preset sets,
-    over the rows the fork copies; and `stamps`, variables the launcher sets on it itself
-    (turns' report duty among them), which a caller's `stamps` may not set. The new row
-    records `of`, `name` and `lifetime` as `child_of`, `child` and `lifetime`."""
+    over the rows the fork copies; `stamps`, variables the launcher sets on it itself
+    (turns' report duty among them), which a caller's `stamps` may not set; and
+    `children`, the children its own child preset turns on (`Child.as_json` each), which
+    its row records under `children`. The new row records `of`, `name` and `lifetime` as
+    `child_of`, `child` and `lifetime`."""
 
     of: str
     name: str
@@ -510,6 +510,7 @@ class ChildMark:
     session_name: str = ""
     rows: Mapping[str, object] = field(default_factory=dict)
     stamps: Mapping[str, str] = field(default_factory=dict)
+    children: Sequence[Mapping[str, object]] = ()
 
 
 @dataclass(frozen=True)
@@ -640,7 +641,7 @@ class LaunchResult:
 
 
 def launch(request, *, env: Mapping[str, str] | None = None,
-           warn: Callable[[str], None] | None = None, page: bool = False) -> LaunchResult:
+           warn: Callable[[str], None] | None = None) -> LaunchResult:
     """Launch what `request` asks for. Raises a refusal, with nothing written, before the
     row; returns the row's outcome after it. See the module's text for the order.
 
@@ -659,7 +660,6 @@ def launch(request, *, env: Mapping[str, str] | None = None,
     if remote is not None:
         _refuse_remote(resolved)
     reuse_parent = _reuse_parent(request, resolved, env)
-    _person_only(request, resolved, page=page)
     if resolved.target == "slot":
         # Crashed slots become park entries with reservations before any slot is chosen,
         # so the target's check and slots' choice both see them held.
@@ -1095,32 +1095,6 @@ def _parent_name(parent: store.LaunchRow | None) -> str | None:
     return identity.shown(parent.identity, parent.scope or None)
 
 
-def _person_only(request, resolved, *, page: bool) -> None:
-    """Apply the last person-only check before a launch writes anything."""
-    if not fence.person_only(resolved.harness):
-        return
-    if (getattr(request, "replay", False) or getattr(request, "filled", ())
-            or getattr(request, "declaration", None) is not None):
-        fence.refuse_person_only(resolved.harness)
-    if resolved.target not in fence.PAGE_TARGETS:
-        fence.refuse_person_only(resolved.harness)
-    if page:
-        fence.refuse_page_request(
-            resolved.harness,
-            seat=getattr(request, "seat", None),
-            project_preset=getattr(request, "project_preset", None),
-            values=getattr(request, "typed", None),
-            extra=getattr(request, "extra", ()),
-            left_out=getattr(request, "left_out", ()),
-            filled=getattr(request, "filled", ()),
-        )
-        if terminal.agent() is not None:
-            fence.refuse_person_only(resolved.harness)
-        return
-    if not terminal.keyboard() or terminal.agent() is not None:
-        fence.refuse_person_only(resolved.harness)
-
-
 def _named(request, resolved, env: Mapping[str, str] | None = None):
     """`resolved` with the launch's name: as it is for a replay, which keeps its row's
     name, and for a launch whose `name` row is set; else with the name its template
@@ -1177,8 +1151,9 @@ MODEL_PIN = "model-pin"
 _NOT_REPLAYED = ("mode", "not_applied", "off_posture", "sources", "filled", "stamps",
                  presets.INBOX, "round_step", NAME_SEQUENCE)
 #: What a child's fork does not take from the stored values besides: the children the
-#: session's launch turned on, so a child never fires children. A fork made by hand
-#: keeps them.
+#: session's launch turned on, so a child never fires its parent's children; it takes
+#: the ones its own child preset turns on (`ChildMark.children`) in their place. A fork
+#: made by hand keeps them.
 FORK_DROPS = ("children",)
 
 
@@ -1207,6 +1182,8 @@ def _recorded(request, resolved, values: Mapping[str, object]) -> Mapping[str, o
         return kept
     if resolved.children:
         values = {**values, "children": [child.as_json() for child in resolved.children]}
+    elif getattr(getattr(request, "child", None), "children", None):
+        values = {**values, "children": [dict(c) for c in request.child.children]}
     sources = dict(resolved.sources)
     for name in getattr(request, "left_out", None) or ():
         if not str(name).startswith(presets.CHILD_PREFIX):
@@ -1311,13 +1288,31 @@ def _fork_name(request: ReplayRequest) -> tuple[str | None, str | None]:
     """The comms name and scope a fork made by hand takes: its session's name with
     `-fork-` and a tag from the fork's request id (`builder@acme` forked as request
     `3f2a1b9c-...` is `builder-fork-3f2a1b9c@acme`), so each fork of one session has a
-    name of its own; (None, None) for a child fork, a session with no comms name, or
-    where comms is not installed."""
-    row = request.row
-    if request.child is not None or not row.identity or not slots.links("comms"):
+    name of its own; (None, None) for a session with no comms name, or where comms is
+    not installed. A child fork takes one only when a child of its own reports to it
+    (`child_comms_name`)."""
+    if request.child is not None and not reports_to_it(request.child.children):
+        return None, None
+    return child_comms_name(request.row, request.request_id)
+
+
+def reports_to_it(kids: Sequence[Mapping[str, object]]) -> bool:
+    """Whether any of a child's own children (`ChildMark.children`) reports to it through
+    comms, so it needs a comms name to receive the report."""
+    return any((dict(kid.get("report") or {})).get("to") == "parent"
+               and str(kid.get("route") or "session") == "session" for kid in kids)
+
+
+def child_comms_name(row: store.LaunchRow,
+                     request_id: str | None) -> tuple[str | None, str | None]:
+    """The comms name and scope a fork of `row`, or a child launched from it, takes:
+    `row`'s name with `-fork-` and a tag from `request_id`. Never a child's own granted
+    sender name, `<local>-<child>`: a child's name holds no hyphen. (None, None) for a
+    row with no comms name, or where comms is not installed."""
+    if not row.identity or not slots.links("comms"):
         return None, None
     local, at, domain = str(row.identity).partition("@")
-    tag = "".join(c for c in str(request.request_id or "").lower()
+    tag = "".join(c for c in str(request_id or "").lower()
                   if c.isascii() and c.isalnum())[:8] or uuid.uuid4().hex[:8]
     return f"{local}-{FORK_WORD}-{tag}{at}{domain}", row.scope or None  # noqa: MX7 -- at is the identity's @ separator
 
@@ -1328,9 +1323,10 @@ def _forked(request: ReplayRequest) -> Replayed:
     preset, start posture, brief or handoff. A fork made by hand takes a comms name of
     its own (`_fork_name`), checked as any launch's is, so the children it keeps start as
     in any session; a fork comms' wrapper can't run here takes none, with a warning.
-    A child fork (`request.child`) takes no comms name, its child preset's rows over
-    those, its session name, and the request's `brief` as its first turn, and takes none
-    of the row's children, which a fork made by hand keeps."""
+    A child fork (`request.child`) takes no comms name unless a child of its own reports
+    to it, its child preset's rows over those, its session name, and the request's
+    `brief` as its first turn, and takes none of the row's children, which a fork made
+    by hand keeps: it takes the children its own preset turns on in their place."""
     row = request.row
     if request.relaunch_of or request.resume_of:
         raise ValueError("a fork is not a relaunch or a resume")
@@ -1360,6 +1356,8 @@ def _forked(request: ReplayRequest) -> Replayed:
     if request.child is not None:
         values.update({str(k): v for k, v in dict(request.child.rows).items()})
         values.update(name=request.child.session_name, brief=request.brief or "")
+        if request.child.children:
+            values["children"] = [dict(kid) for kid in request.child.children]
     if request.slot is not None:
         values["slot"] = str(request.slot)
     model_pin = request.model_pin if request.model_pin and not values.get("model") else None
@@ -2007,6 +2005,7 @@ __all__ = [
     "TURNS_ENV",
     "alive",
     "check",
+    "child_comms_name",
     "child_env",
     "exit_code",
     "exit_session",
@@ -2022,6 +2021,7 @@ __all__ = [
     "prepare",
     "preview",
     "release_hold",
+    "reports_to_it",
     "reuse_mismatch",
     "running",
     "session_roots",

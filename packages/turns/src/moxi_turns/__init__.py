@@ -69,6 +69,9 @@ out of the harness. This package is turns' whole public API, the announcement's
                               # group moxi.turns.additions (a Contribution each;
                               # its mcp_servers McpServer(url, token_env) values);
                               # refuse(fragment) -> str | None skips one module's alone
+    names = turns.mcp_server_names(harness, *, cwd, env)
+                              # {server name: module}: each MCP server a launch of harness
+                              # registers through the additions; asks as the doctor does
     p = turns.start_plan(harness, env=None)   # StartPlan(harness, total, limit, ceiling,
                               # entries, skipped): the start list as a session would get
                               # it, each StartEntry(name, kind, share, size) with its
@@ -132,8 +135,14 @@ out of the harness. This package is turns' whole public API, the announcement's
     col.allowed_tools(entries)   # the tool names the list admits a call of there
     col.stamp(entries, start_dir)   # the TOOLS_ENV value; col.read_only is read-only's
                               # list
-    turns.run_limit_stamp(seconds, calls)  # the RUN_LIMIT_ENV value; zero means no
-                              # limit of that kind
+    turns.run_limit_stamp(seconds, calls, handoff_to=None)  # the RUN_LIMIT_ENV value;
+                              # zero means no limit of that kind; handoff_to, the launch's
+                              # hand-off file, which the run limit's warning names
+    turns.run_limit_reached(harness, session_id, *, env=None)   # True when turns refused
+                              # a call of that session for its run limit, False when its
+                              # record holds none, None when turns can't tell
+    turns.run_limit_covers(harness)   # whether turns' run-limit guard judges every call
+                              # of that harness
     turns.report_flight_s(env=None)   # the flight bound (report.flight_s), in seconds
     turns.CODEX_HOOK_LIMIT_S  # the most Codex lets a turns hook run, in seconds
     s.invocation(invocation)  # {state, end} of a child firing this session holds
@@ -167,8 +176,8 @@ _WHERE = {
                      "Session",
                      "Delivery", "Watch", "StopHandler", "TurnsError", "VersionError"),
                     "client"),
-    **dict.fromkeys(("launch_additions", "LaunchAdditions", "Contribution",
-                     "AdditionsRequest", "McpServer"), "additions"),
+    **dict.fromkeys(("launch_additions", "mcp_server_names", "LaunchAdditions",
+                     "Contribution", "AdditionsRequest", "McpServer"), "additions"),
     "codex_host_available": "codex_host",
     "codex_command_lookup": "codex_shell",
     "claude_host_refusal": "claude_host",
@@ -192,7 +201,8 @@ _WHERE = {
                      "ShellWord", "ShellRedirect", "ShellScript", "ShellMark"),
                     "guards.shell"),
     **dict.fromkeys(("tool_map", "Column", "TOOLS_ENV"), "tool_list"),
-    **dict.fromkeys(("RUN_LIMIT_ENV", "run_limit_stamp"), "run_limit"),
+    **dict.fromkeys(("RUN_LIMIT_ENV", "run_limit_stamp", "run_limit_reached",
+                     "run_limit_covers"), "run_limit"),
     **dict.fromkeys(("REPORT_ENV", "Duty"), "report"),
     "COMMANDS_ENV": "config",
     "report_flight_s": "config",
@@ -208,8 +218,8 @@ __all__ = [
     "opencode_host_available",
     "opencode_command_lookup",
     "codex_rate_limits", "CodexLimits", "start_plan", "StartPlan", "StartEntry",
-    "launch_additions", "LaunchAdditions", "Contribution", "AdditionsRequest",
-    "McpServer", "Session", "Delivery", "Watch", "StopHandler", "TurnsError", "VersionError",
+    "launch_additions", "mcp_server_names", "LaunchAdditions", "Contribution",
+    "AdditionsRequest", "McpServer", "Session", "Delivery", "Watch", "StopHandler", "TurnsError", "VersionError",
     "Facts", "Agents", "Agent", "OpenTurn", "Started", "Refused", "Lost", "Ended", "Ran",
     "Shells", "LeftShell", "Failed", "Ready", "TurnStarted", "TurnSteered", "TurnEnded",
     "DeliveryRef", "Gone", "StopFacts", "SessionEvent", "Fired", "HOLDS",
@@ -220,7 +230,8 @@ __all__ = [
     "Deny", "TouchedFile", "touched_files", "DIALECTS", "MARK_KINDS", "SCRIPT_SOURCES",
     "read_shell", "shell_scripts", "command_word_index", "ShellText", "ShellCommand",
     "ShellWord", "ShellRedirect", "ShellScript", "ShellMark", "tool_map", "Column",
-    "TOOLS_ENV", "RUN_LIMIT_ENV", "run_limit_stamp", "report_flight_s",
+    "TOOLS_ENV", "RUN_LIMIT_ENV", "run_limit_stamp", "run_limit_reached",
+    "run_limit_covers", "report_flight_s",
     "CODEX_HOOK_LIMIT_S",
 ]
 

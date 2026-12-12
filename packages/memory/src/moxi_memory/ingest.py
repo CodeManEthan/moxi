@@ -53,7 +53,11 @@ taken out. A Codex thread whose
 import marks say it was imported (it is listed in Codex's imports file, or its turns
 carry the import prefix) is skipped: the Claude Code transcript is the original. A
 compressed Codex rollout, which sessions doesn't read, is recorded in `sources` and counted
-by `not_read`.
+by `not_read`. Pi has no subagents, so each Pi session is a main session. A Pi fork's file
+starts with a copy of its parent's entries; the records sessions marks carried
+(`is_carried`) give no rows, so a fork's rows are its own turns and the copied part is
+found once, under the parent, and not at all when the parent's file is gone or in a
+folder memory doesn't read.
 
 **The walk** lists every folder of each harness, its roots in sessions' order (the live
 roots, any Cowork root, then the archive folders), through sessions' `corpus`, each from
@@ -690,7 +694,10 @@ class Ingest:
                 self._unread(src, role.main, why)
                 break
             read_any = True
-            got = rows.convert(batch.records, source_key=skey, main_id=role.main,
+            # A Pi fork's copy of its parent's entries lands once, under the parent.
+            records = [r for r in batch.records if not api.pi.is_carried(r)] \
+                if src.harness == "pi" else batch.records
+            got = rows.convert(records, source_key=skey, main_id=role.main,
                                agent_id=role.agent, label=label, policy=self.policy,
                                writer=api.writer, secret_calls=secret,
                                recall_fork=lambda tid, when, h=src.harness:

@@ -14,6 +14,7 @@ from urllib.parse import urlencode
 import pytest
 from conftest import ORIGIN
 from kit import CLAUDE, HTTPX, Running, echo_tool, http, initialize, provider, rpc
+from moxi_dev.testing import timed_slack
 from signin_kit import CALLBACK, CALLBACKS, Clock, pending_of, pkce, query_of
 
 from moxi_connector import cli, codes, grants
@@ -615,7 +616,9 @@ def test_the_verb_exits_75_when_the_connector_is_off_or_down(verb):
 
 # -- the whole sign-in over loopback, with a code from the control socket ---------------------
 
-def test_the_full_sign_in_over_loopback_with_a_code_from_the_control_socket(minting):
+def _full_sign_in(minting) -> float:
+    """The whole sign-in over loopback with a code from the control socket, each answer
+    asserted. Gives the token answer's seconds."""
     with minting(FakeGate()) as d:
         status, heads, _ = http(d.port, "POST", "/mcp", body=json.dumps(initialize()).encode(),
                                 headers={"User-Agent": CLAUDE,
@@ -647,7 +650,7 @@ def test_the_full_sign_in_over_loopback_with_a_code_from_the_control_socket(mint
             body=urlencode({"grant_type": "authorization_code", "code": back["code"],
                             "redirect_uri": CALLBACK, "client_id": client["client_id"],
                             "code_verifier": verifier}).encode())
-        assert time.perf_counter() - started < 1.0
+        took = time.perf_counter() - started
         assert status == 200 and heads["cache-control"] == "no-store", body
         access = json.loads(body)["access_token"]
         mcp = {"User-Agent": CLAUDE, "Authorization": f"Bearer {access}",
@@ -658,6 +661,22 @@ def test_the_full_sign_in_over_loopback_with_a_code_from_the_control_socket(mint
         assert status == 200 and "tools" in json.loads(body)["result"]["capabilities"]
         status, _, body = http(d.port, "POST", "/mcp", headers=mcp,
                                body=json.dumps(rpc("tools/list", rid=2)).encode())
-        assert [t["name"] for t in json.loads(body)["result"]["tools"]] == ["t0"]
+        assert [t["name"] for t in json.loads(body)["result"]["tools"]] == ["facilitate", "t0"]
         grant = next(iter(d.host.signin.store.view()["grants"].values()))
         assert grant["label"] == "loopback"
+    return took
+
+
+def test_the_full_sign_in_over_loopback_with_a_code_from_the_control_socket(minting):
+    took = _full_sign_in(minting)
+    # The token answer waits on nothing: far from the hang a waiting answer would be.
+    assert took < 5.0, took
+
+
+@pytest.mark.timed
+def test_the_full_sign_in_over_loopback_with_a_code_from_the_control_socket_in_time(
+        minting, timed_reading):
+    """As above, with the token answer within 1 s."""
+    took = _full_sign_in(minting)
+    timed_reading(took, 1.0, "s")
+    assert took < 1.0 * timed_slack(), took

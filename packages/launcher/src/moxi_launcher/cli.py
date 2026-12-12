@@ -364,7 +364,11 @@ def _preview(args: argparse.Namespace, prog: str) -> int:
         print("not applied in this mode: " + ", ".join(composition.not_applied))
     trust = composition.values.get("trust")
     if isinstance(trust, dict) and trust.get("line"):
-        print(f"folder trust: {trust['line']}")
+        line = str(trust["line"])
+        git = trust.get("git")
+        if isinstance(git, dict) and git.get("line"):
+            line += f"; {git['line']}"
+        print(f"folder trust: {line}")
     if composition.skills_hash is not None:
         print(f"skills kept: {composition.skills_hash}")
     if composition.first:
@@ -1055,12 +1059,49 @@ def _fire(args: argparse.Namespace, prog: str) -> int:
 def _child(args: argparse.Namespace, prog: str) -> int:
     from . import firing
 
+    if args.wait:
+        return _child_wait(args, prog)
+    if args.wait_s is not None:
+        print(f"{prog} child: --wait-s goes with --wait", file=sys.stderr)
+        return codes.USAGE
+    if not args.name:
+        print(f"{prog} child: name the child to fire, or --wait for this session's "
+              "children", file=sys.stderr)
+        return codes.USAGE
     try:
         invocation = firing.fire_one(args.name, prompt=args.text or "")
     except ValueError as exc:
         print(f"{prog} child: {exc}", file=sys.stderr)
         return codes.ERROR
     print(f"child {args.name} fired: {invocation}")
+    return codes.OK
+
+
+def _child_wait(args: argparse.Namespace, prog: str) -> int:
+    """`child --wait`: each child of this session as it stands once all have reported or
+    ended, or the bound passed; 1 when the bound passed first."""
+    from . import firing
+
+    if args.name:
+        print(f"{prog} child: --wait waits on every child this session fired, so it "
+              "takes no name", file=sys.stderr)
+        return codes.USAGE
+    wait_s = firing.WAIT_S if args.wait_s is None else args.wait_s
+    if wait_s < 0:
+        print(f"{prog} child: --wait-s takes seconds, 0 or more", file=sys.stderr)
+        return codes.USAGE
+    try:
+        states, done = firing.wait_children(wait_s=wait_s)
+    except ValueError as exc:
+        print(f"{prog} child: {exc}", file=sys.stderr)
+        return codes.ERROR
+    if not states:
+        print("no child fired by name in this session")
+    for name, state in states:
+        print(f"{name}: {state}")
+    if not done:
+        print(f"the wait ended after {wait_s:g} s with children still running")
+        return codes.ERROR
     return codes.OK
 
 
@@ -1591,11 +1632,17 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
     child = verbs.add_parser("child", help="fire one of this session's children",
                              description="Fire the child preset NAME, turned on for this "
                                          "session, now: it launches as its preset says and "
-                                         "reports as it says.")
-    child.add_argument("name", help="the child preset's name")
+                                         "reports as it says. With --wait, wait instead "
+                                         "until each child this session fired by name has "
+                                         "reported or ended, and print each one's state.")
+    child.add_argument("name", nargs="?", default="", help="the child preset's name")
     child.add_argument("text", nargs="?", default="", metavar="TEXT",
-                       help="what the child is fired for, which its brief takes as the "
-                            "prompt (a topic to recall, say)")
+                       help="what the child is fired for, which its first turn holds "
+                            "below its brief (a topic to recall, say)")
+    child.add_argument("--wait", action="store_true",
+                       help="wait on this session's children instead of firing one")
+    child.add_argument("--wait-s", type=float, metavar="SECONDS",
+                       help="with --wait, the most seconds to wait (default 300)")
     end_child = verbs.add_parser("end-child", help="internal: end a child session",
                                  description="Internal: revoke a child launch's granted "
                                              "sender and exit its session.")

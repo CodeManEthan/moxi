@@ -64,7 +64,7 @@ from dataclasses import dataclass
 
 __all__ = ["ADDRESS", "BACKLOG", "LISTENERS", "NOT_HOLDING", "PROBE_WAIT", "RETRY",
            "RETRY_FOR", "Taken", "UNIT_READ_WAIT", "Unusable", "answers", "bind",
-           "holder_uid", "inherited", "socket_unit_state", "take"]
+           "holder_pid", "holder_uid", "inherited", "socket_unit_state", "take"]
 
 #: The one address the endpoint serves on.
 ADDRESS = "127.0.0.1"
@@ -167,7 +167,7 @@ def take(port: int, *, env: MutableMapping[str, str] | None = None,
                 return Taken(None, "supervised", _supervised(port), unit=unit)
         if answers(port):
             uid = holder_uid(port)
-            whose = f"uid {uid}" if uid is not None else "a process whose uid isn't known"
+            whose = _whose(uid, holder_pid(port) if uid is None else None)
             if unit in NOT_HOLDING or _another_user(uid):
                 return Taken(None, "port-taken",
                              f"another process ({whose}) listens on {ADDRESS}:{port}",
@@ -276,6 +276,33 @@ def holder_uid(port: int, tables: Sequence[str] = _TCP_TABLES) -> int | None:
     return None
 
 
+def holder_pid(port: int) -> int | None:
+    """The pid of a process listening on `port` for 127.0.0.1, from psutil's connection
+    table, which shows it off Linux only for a process the reader may see; None when it
+    doesn't say."""
+    import psutil
+
+    try:
+        connections = psutil.net_connections(kind="tcp")
+    except (psutil.Error, OSError):
+        return None
+    for conn in connections:
+        laddr = conn.laddr
+        if (conn.status == psutil.CONN_LISTEN and laddr and laddr.port == port
+                and laddr.ip in ("127.0.0.1", "0.0.0.0", "::", "::ffff:127.0.0.1")
+                and conn.pid):
+            return conn.pid
+    return None
+
+
+def _whose(uid: int | None, pid: int | None) -> str:
+    if uid is not None:
+        return f"uid {uid}"
+    if pid is not None:
+        return f"pid {pid}, whose user isn't known"
+    return "a process whose uid isn't known"
+
+
 def inherited(*, env: MutableMapping[str, str] | None = None,
               activate: Activate | None = None,
               platform: str | None = None) -> socket.socket | None:
@@ -352,13 +379,16 @@ def _wrap(fds: list[int]) -> list[socket.socket]:
 
 
 def _not_loopback_listener(sock: socket.socket) -> str | None:
-    """Why `sock` isn't a TCP socket listening on 127.0.0.1, or None when it is."""
+    """Why `sock` isn't a TCP socket listening on 127.0.0.1, or None when it is. Whether
+    it listens is the core's `moxi.units.is_listener` read; a socket that read can't
+    answer for is refused, never taken on its address alone."""
     if sock.family != socket.AF_INET or sock.type != socket.SOCK_STREAM:
         return "isn't an IPv4 TCP socket"
+    from moxi.units import is_listener
+
     try:
         host = sock.getsockname()[0]
-        listening = (sock.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)
-                     if hasattr(socket, "SO_ACCEPTCONN") else 1)
+        listening = is_listener(sock)
     except OSError as exc:
         return f"can't be read: {exc}"
     if host != ADDRESS:

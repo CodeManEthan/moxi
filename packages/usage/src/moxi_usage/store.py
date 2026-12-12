@@ -9,8 +9,8 @@
 OpenCode session under the database's path), with its lane, rank, header facts, reuse
 keys and sessions' cursor. `requests` holds one row per request per file, keyed on
 `(file_id, key)`, with its token counts, the window the harness reported and whether a
-Claude fork carried it from its parent. An unknown count is NULL and its column is named
-in `unknown`; 0 means the harness wrote 0. `marks`
+Claude or Pi fork carried it from its parent. An unknown count is NULL and its column is
+named in `unknown`; 0 means the harness wrote 0. `marks`
 holds the compaction markers the harness wrote, one row per `(file_id, seq, kind)`, and
 `files.marks_read` is 1 when the index holds every marker of the reads that gave the
 file's requests. `prompts` holds the prompt ids a Claude transcript wrote, one row per
@@ -47,7 +47,7 @@ one raises `StoreError`.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -214,14 +214,8 @@ SELECT * FROM (
 WHERE claim_n = 1;
 """
 
-#: Version 6: source-root ownership. Existing rows stay NULL because a lane or store is
-#: not proof of account ownership; a later read records the root it actually listed.
-SCHEMA_6 = """
-ALTER TABLE files ADD COLUMN source_root TEXT;
-ALTER TABLE files ADD COLUMN usage_account_id TEXT;
-CREATE INDEX files_source_root ON files(harness, source_root);
-CREATE INDEX files_usage_account ON files(usage_account_id, harness, session_id);
-DROP VIEW claimed;
+#: Version 6's `claimed` view, which carries each file's source root and account.
+CLAIMED_6 = """
 CREATE VIEW claimed AS
 SELECT * FROM (
   SELECT r.*, f.harness, f.lane, f.kind, f.session_id, f.cwd, f.origin, f.project,
@@ -231,17 +225,36 @@ SELECT * FROM (
            AS claim_n
   FROM requests r JOIN files f ON f.id = r.file_id
   WHERE f.excluded IS NULL)
-WHERE claim_n = 1;
+WHERE claim_n = 1
 """
+
+
+def schema_6(conn: sqlite3.Connection) -> None:
+    """Version 6: source-root ownership. Existing rows stay NULL because a lane or store
+    is not proof of account ownership; a later read records the root it actually listed.
+
+    It adds `files.source_root` and `files.usage_account_id`, and their two indexes, only
+    where the store lacks them: a store an earlier build numbered differently can hold
+    them already. The `claimed` view is made again either way."""
+    have = _columns(conn, "files")
+    for name in ("source_root", "usage_account_id"):
+        if name not in have:
+            conn.execute(f"ALTER TABLE files ADD COLUMN {name} TEXT")
+    conn.execute("CREATE INDEX IF NOT EXISTS files_source_root "
+                 "ON files(harness, source_root)")
+    conn.execute("CREATE INDEX IF NOT EXISTS files_usage_account "
+                 "ON files(usage_account_id, harness, session_id)")
+    conn.execute("DROP VIEW IF EXISTS claimed")
+    conn.execute(CLAIMED_6)
 
 
 @dataclass(frozen=True)
 class Step:
-    """One schema step. `drops` is true for a step that removes indexed rows, which
-    refuses while an archive lane holding rows is offline (its rows could not be read
-    again)."""
+    """One schema step: SQL text, or a callable given the connection inside the step's
+    transaction. `drops` is true for a step that removes indexed rows, which refuses
+    while an archive lane holding rows is offline (its rows could not be read again)."""
 
-    sql: str
+    sql: str | Callable[[sqlite3.Connection], None]
     drops: bool = False
 
 
@@ -252,8 +265,10 @@ STEPS: tuple[Step, ...] = (
     Step(SCHEMA_3),
     Step(SCHEMA_4),
     Step(SCHEMA_5),
-    Step(SCHEMA_6),
+    Step(schema_6),
 )
+#: The step whose number gives `requests.carried` and `files.carried_read`.
+CARRIED_STEP = 4
 INDEX_VERSION = len(STEPS)
 
 
@@ -323,6 +338,9 @@ def migrate(conn: sqlite3.Connection, *, offline: Iterable[str] = (), force: boo
     drops rows and any of those lanes holds rows, it raises `MigrationRefused`, unless
     `force`, which runs it and names those lanes in `Migration.dropped`. A store newer than
     `steps` raises `moxi.store.StoreTooNew`.
+
+    Before the steps, `repair_carried` gives a store numbered past `CARRIED_STEP` the
+    carried columns it lacks.
     """
     import moxi.store
 
@@ -333,9 +351,44 @@ def migrate(conn: sqlite3.Connection, *, offline: Iterable[str] = (), force: boo
         dropped = tuple(lanes_with_rows(conn, offline))
         if dropped and not force:
             raise MigrationRefused(dropped, before, len(steps))
+    repair_carried(conn, known=len(steps))
     texts = [_with_version(step.sql, number) for number, step in enumerate(steps, 1)]
     after = moxi.store.migrate(conn, texts)
     return Migration(before, after, dropped if after != before else ())
+
+
+def repair_carried(conn: sqlite3.Connection, *, known: int = INDEX_VERSION) -> bool:
+    """Give a store whose version counts `CARRIED_STEP` as run, and whose `files` lacks
+    `carried_read`, the columns that step adds (`requests.carried`, `files.carried_read`,
+    each only where missing) and settle its rows as that step does. True when it changed
+    the store.
+
+    A store a build numbered differently can sit at version 4 or 5 without them, and no
+    step past its version adds them. A store below
+    `CARRIED_STEP`, or past `known` (a newer usage's), is left alone."""
+    import moxi.store
+
+    if not _needs_carried(conn, known):
+        return False
+    with moxi.store.transaction(conn):
+        if not _needs_carried(conn, known):         # another process repaired it first
+            return False
+        if "carried" not in _columns(conn, "requests"):
+            conn.execute("ALTER TABLE requests ADD COLUMN carried INTEGER NOT NULL DEFAULT 0")
+        conn.execute("ALTER TABLE files ADD COLUMN carried_read INTEGER NOT NULL DEFAULT 0")
+        conn.execute("UPDATE files SET carried_read = 1 "
+                     "WHERE excluded IS NOT NULL OR harness != 'claude'")
+    return True
+
+
+def _needs_carried(conn: sqlite3.Connection, known: int) -> bool:
+    version = _version(conn)
+    return (CARRIED_STEP <= version <= known and _has_table(conn, "files")
+            and "carried_read" not in _columns(conn, "files"))
+
+
+def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
 
 
 def open_index(*, env: Mapping[str, str] | None = None, path: str | Path | None = None,
@@ -354,10 +407,18 @@ def _version(conn: sqlite3.Connection) -> int:
     return int(conn.execute("PRAGMA user_version").fetchone()[0])
 
 
-def _with_version(sql: str, number: int) -> str:
-    return (f"{sql.rstrip().rstrip(';')};\n"
-            f"INSERT INTO meta (key, value) VALUES ('{META_INDEX_VERSION}', '{number}') "
-            "ON CONFLICT (key) DO UPDATE SET value = excluded.value;")
+def _with_version(sql: str | Callable[[sqlite3.Connection], None],
+                  number: int) -> str | Callable[[sqlite3.Connection], None]:
+    """The step that runs `sql` and writes `number` into `meta` as `index_version`."""
+    record = (f"INSERT INTO meta (key, value) VALUES ('{META_INDEX_VERSION}', '{number}') "
+              "ON CONFLICT (key) DO UPDATE SET value = excluded.value")
+    if not callable(sql):
+        return f"{sql.rstrip().rstrip(';')};\n{record};"
+
+    def step(conn: sqlite3.Connection) -> None:
+        sql(conn)
+        conn.execute(record)
+    return step
 
 
 def lanes_with_rows(conn: sqlite3.Connection, lanes: Iterable[str]) -> list[str]:
@@ -561,8 +622,10 @@ def request_row(request: Request, *, lane: str, path: str) -> RequestRow:
     else its `time`, else 0. A token count sessions reports unknown, or as null, is NULL
     and named in `unknown`; 0 stays 0. `context_window` is the window the harness
     reported, when it gave a whole number. Every other unknown fact is NULL, and an
-    unknown `sidechain` or `synthetic` is 0. `carried` is 1 only when sessions mapped a
-    Claude transcript's `forkedFrom` object into the request's `extra`.
+    unknown `sidechain` or `synthetic` is 0. `carried` is 1 only when sessions marked the
+    request as copied from a fork's parent: a Claude transcript's `forkedFrom` object in
+    the request's `extra`, or the carried fact sessions' Pi reader sets
+    (`moxi_sessions.api.pi.is_carried`), read on every read, never from a fork marker.
     """
     unknown = [column for column, name in TOKEN_COLUMNS.items()
                if not _is_count(getattr(request, name))]
@@ -583,9 +646,19 @@ def request_row(request: Request, *, lane: str, path: str) -> RequestRow:
         agent_id=_text(request.agent_id),
         unknown=",".join(unknown) or None,
         context_window=_count(request.context_window),
-        carried=1 if request.harness == "claude" and isinstance(request.extra, Mapping)
-        and isinstance(request.extra.get("forkedFrom"), Mapping) else 0,
+        carried=1 if _carried(request) else 0,
     )
+
+
+def _carried(request: Request) -> bool:
+    if request.harness == "claude":
+        return (isinstance(request.extra, Mapping)
+                and isinstance(request.extra.get("forkedFrom"), Mapping))
+    if request.harness == "pi":
+        from moxi_sessions.api import pi
+
+        return pi.is_carried(request)
+    return False
 
 
 def _seq(request: Request) -> int:
@@ -714,12 +787,18 @@ def delete_marks(conn: sqlite3.Connection, file_ids: Iterable[int]) -> int:
     return count
 
 
-def settle_marks(conn: sqlite3.Connection, *, lane: str) -> None:
-    """Every row of `lane` holds its markers: `marks_read = 1`, for a read of the lane's
-    one source from no cursor."""
+def settle_marks(conn: sqlite3.Connection, *, lane: str, path: str | None = None) -> None:
+    """Every row of `lane` (of `path` only, when given) holds its markers: `marks_read =
+    1`, for a read of the lane's one source from no cursor."""
     _require_transaction(conn)
-    conn.execute("UPDATE files SET marks_read = 1 WHERE lane = ? AND marks_read != 1",
-                 (lane,))
+    where, args = _lane_path(lane, path)
+    conn.execute(f"UPDATE files SET marks_read = 1 WHERE {where} AND marks_read != 1", args)
+
+
+def _lane_path(lane: str, path: str | None) -> tuple[str, tuple[str, ...]]:
+    if path is None:
+        return "lane = ?", (lane,)
+    return "lane = ? AND path = ?", (lane, path)
 
 
 # --- prompts ----------------------------------------------------------------------------
@@ -838,12 +917,14 @@ def delete_loads(conn: sqlite3.Connection, file_ids: Iterable[int], *,
     return count
 
 
-def settle_loads(conn: sqlite3.Connection, *, lane: str, version: int) -> None:
-    """Every row of `lane` holds its loads as `version` reads them, for a read of the
-    lane's one source from no cursor."""
+def settle_loads(conn: sqlite3.Connection, *, lane: str, version: int,
+                 path: str | None = None) -> None:
+    """Every row of `lane` (of `path` only, when given) holds its loads as `version` reads
+    them, for a read of the lane's one source from no cursor."""
     _require_transaction(conn)
-    conn.execute("UPDATE files SET loads_read = ? WHERE lane = ? AND loads_read != ?",
-                 (version, lane, version))
+    where, args = _lane_path(lane, path)
+    conn.execute(f"UPDATE files SET loads_read = ? WHERE {where} AND loads_read != ?",
+                 (version, *args, version))
 
 
 # --- the claim --------------------------------------------------------------------------
@@ -991,6 +1072,7 @@ __all__ = [
     "INDEX_FILE", "LOCK_FILE", "META_INDEX_VERSION", "META_LAST_PASS", "META_LANES",
     "META_PASS_STARTED",
     "CLAIM_ORDER", "STEPS", "INDEX_VERSION", "Step", "Migration", "MigrationRefused",
+    "CARRIED_STEP", "repair_carried",
     "FILE_COLUMNS", "ORDER_COLUMNS", "TOKEN_COLUMNS", "RequestRow",
     "index_path", "lock_path", "connect", "migrate", "open_index", "lanes_with_rows",
     "cursor_meta_key", "get_meta", "set_meta", "all_meta",

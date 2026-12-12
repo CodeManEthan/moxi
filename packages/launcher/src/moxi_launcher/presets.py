@@ -66,7 +66,6 @@ from moxi.paths import Layout
 
 # keep-sorted start
 from . import catalog
-from . import fence
 from . import slots
 from .catalog import BadValue
 from .catalog import NeedsModule
@@ -491,7 +490,9 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
     harness. Those contexts also reach a definition named by one level of `from`; an
     unattached definition is checked for the defaults harness. Each effective attachment
     is then resolved with defaults below the preset, exactly as a launch resolves it.
-    An attachment may not contain `from`, including one written by hand. A definition
+    An attachment may not contain `from`, including one written by hand. A child's own
+    children (`[child.A.child.B]`) are checked with it, as the launch that turns it on
+    checks them. A definition
     that reports to its caller, and its `[defaults]` attachment, are checked as
     `launch_child` checks them; that attachment turns it on for no preset. In per-where
     form a refusal is kept once per where, child, code and problem, however many
@@ -524,14 +525,21 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
                 caller: bool = False):
         """Every problem of one resolved child in one context, added under `where`;
         the `Child` when it has none. `check_child` runs first, so a refusal it
-        raises is kept beside the rest `check_child_problems` finds. `caller` checks
-        it as `launch_child` does."""
+        raises is kept beside the rest `check_child_problems` finds. The children its
+        own preset turns on are then checked as a launch checks them
+        (`with_own_children`). `caller` checks it as `launch_child` does."""
         conditions = lambda condition, h=harness: (  # noqa: E731 -- bound harness
             catalog.CONDITIONS[condition](h) is None)
         try:
-            return children.check_child(name, values, harness, available=avail,
-                                        conditions=conditions, origin=origin,
-                                        caller=caller)
+            child = children.check_child(name, values, harness, available=avail,
+                                         conditions=conditions, origin=origin,
+                                         caller=caller)
+            own = children.nested(values)
+            if not own:
+                return child
+            return children.with_own_children(
+                cat, child, own, harness=harness, available=avail,
+                conditions=conditions, has_parent_name=None, briefs=None)
         except children.ChildRefused as exc:
             add(where, exc)
             skipped_first = False
@@ -665,11 +673,6 @@ def _preset_problems(preset: Preset, defaults: Mapping[str, object], base_harnes
     `[defaults]` (`_value_rules`). A `REFUSED_UNCARRIED` row the preset leaves unset and
     takes from `[defaults]`, which its plain harness can't carry, is warned of here
     (`_inherited_uncarried`)."""
-    if fence.person_only(preset.harness):
-        try:
-            fence.refuse_person_only(preset.harness)
-        except fence.PersonOnly as exc:
-            return [Problem.of(preset.where, "harness", exc)]
     values, problems = _check_preset(preset, base_harness, avail)
     if any(p.level == ERROR for p in problems):
         return problems
@@ -856,12 +859,6 @@ def _check_defaults(table: Mapping[str, object], avail) -> tuple[dict, list[Prob
     problems: list[Problem] = []
     where = "defaults"
     for key, value in table.items():
-        if key == "harness" and fence.person_only(value):
-            try:
-                fence.refuse_person_only(value)
-            except fence.PersonOnly as exc:
-                problems.append(Problem.of(where, key, exc))
-            continue
         if key in PER_SEAT:
             problems.append(Problem(where, key, f"{key} can't be set in [defaults]: "
                                     f"{PER_SEAT[key]}", f"set {key} on each seat or "
@@ -2509,9 +2506,6 @@ def harness_of(request, *, presets: Presets | None = None,
     leaves `harness` out is refused when it is laid (`layered`)."""
     found = presets if presets is not None else read(env=env)
     preset = _named(request, found)
-    fence.refuse_person_only(found.defaults.get("harness"))
-    if preset is not None:
-        fence.refuse_person_only(preset.harness)
     if preset is not None and preset.harness in catalog.HARNESSES:
         return str(preset.harness)
     if found.defaults.get("harness") in catalog.HARNESSES:
@@ -2566,9 +2560,6 @@ def layered(request, *, harness: str | None = None, presets: Presets | None = No
     avail = _avail(available)
     found = presets if presets is not None else read(env=env)
     preset = _named(request, found)
-    fence.refuse_person_only(found.defaults.get("harness"))
-    if preset is not None:
-        fence.refuse_person_only(preset.harness)
     typed = dict(getattr(request, "typed", None) or {})
     extra = list(getattr(request, "extra", None) or ())
     if extra:
@@ -2717,8 +2708,6 @@ def resolve(request, *, presets: Presets | None = None,
     avail = _avail(available)
     laid = layered(request, presets=presets, env=env, available=avail)
     preset, harness, place = laid.preset, laid.harness, laid.place
-    if preset is not None or laid.sources.get("harness") != TYPED:
-        fence.refuse_person_only(harness)
     values, sources, chosen = dict(laid.values), dict(laid.sources), laid.chosen
     off_posture = bool(getattr(request, "off_posture", False))
     warnings = list(laid.warnings) + _settings_left_out()

@@ -130,12 +130,44 @@ def test_a_home_as_that_does_not_fit_refuses_the_component(decl, reason):
     assert placed == [] and reason in refused[0]["reason"]
 
 
-def test_the_modules_shape_sends_the_four_fields():
+@pytest.mark.parametrize("about", ["session", "harness"])
+def test_a_facts_component_and_a_row_keep_what_they_are_about(about):
+    facts = _one(_ok(home=True, home_as="facts", about=about, order=40))
+    assert (facts["home_as"], facts["about"], facts["order"]) == ("facts", about, 40)
+    assert _one(_ok(home=True, home_as="facts", about=about))["order"] == 500
+    row = _one(_ok(home=True, home_as="row", about=about))
+    assert (row["home_as"], row["about"]) == ("row", about)
+
+
+def test_a_component_with_no_about_carries_none():
+    assert _one(_ok(home=True, home_as="row"))["about"] is None
+    assert _one(_ok(home=True, home_as="main", about=None))["about"] is None
+    assert _one(_ok(home=True))["about"] is None
+
+
+@pytest.mark.parametrize("decl, reason", [
+    (_ok(home=True, home_as="facts"), "reports facts on Home but has no about"),
+    (_ok(home=True, home_as="facts", about=None), "reports facts on Home but has no about"),
+    (_ok(home=True, home_as="facts", about="project"), "its about is 'project', not one of harness, session"),
+    (_ok(home=True, home_as="row", about="Session"), "its about is 'Session'"),
+    (_ok(home=True, home_as="row", about=["session"]), "its about is"),
+    (_ok(home=True, home_as="main", about="session"), "not a facts or row component on Home"),
+    (_ok(home=True, about="session"), "not a facts or row component on Home"),
+    (_ok(about="harness"), "not a facts or row component on Home"),
+    (_ok(home_as="facts", about="session"), "not a block placed at home"),
+    (_ok(home=True, home_as="facts", about="session", place="inline"), "not a block placed at home"),
+])
+def test_an_about_that_does_not_fit_refuses_the_component(decl, reason):
+    placed, refused = check_components("usage", {"today": decl}, has_page=True, assets=ASSETS)
+    assert placed == [] and reason in refused[0]["reason"]
+
+
+def test_the_modules_shape_sends_every_field_a_component_carries():
     from moxi_ui.page import _COMPONENT
 
     row = _one(_ok(home=True, home_as="row", order=900))
     assert set(row) == set(_COMPONENT.items)
-    assert {"home_as", "group", "order", "band_unless"} <= set(_COMPONENT.items)
+    assert {"home_as", "about", "group", "order", "band_unless"} <= set(_COMPONENT.items)
 
 
 def _fake_run(listing, exports, calls):
@@ -232,6 +264,66 @@ def test_a_failed_refresh_is_run_again_on_a_look_with_a_growing_wait(tmp_path, m
         assert await retried() == 8.0, "the wait doubles up to its longest"
         assert await retried() == 8.0 and snap.current.exports.mounts == {"usage": export}
         assert not await refreshed(60.0), "a refresh that succeeded is not run again"
+
+    asyncio.run(asyncio.wait_for(body(), 10))
+
+
+def _timed_out_then(tmp_path, answers, views, **kwargs):
+    """A snapshot with a real clock whose listing times out while `answers` says "slow"
+    and answers after; `views` collects what `on_view` is given."""
+    import moxi_ui.snapshot as snapshot_mod
+
+    listing = {"modules": [{"name": "ui", "state": "present", "page": "moxi_ui.page:PAGE",
+                            "version": "1"}]}
+
+    def run(argv, *, timeout_s, cwd, env=None):
+        if (answers.pop(0) if answers else "ok") == "slow":
+            raise snapshot_mod.subprocess.TimeoutExpired(argv, timeout_s)
+        return SimpleNamespace(stdout=json.dumps(listing), returncode=0)
+
+    return ModuleSnapshot(cwd=tmp_path, dirs=[str(tmp_path)], on_view=views.append, run=run,
+                          **kwargs)
+
+
+async def _until(test, *, step_s=0.01):
+    while not test():
+        await asyncio.sleep(step_s)
+
+
+def test_a_failed_first_refresh_runs_again_when_its_wait_falls_due_with_no_request(tmp_path):
+    """A page that drew the failed first view sends nothing more, so no look comes: the
+    refresh still runs again, and the next view has the modules."""
+    views = []
+    snap = _timed_out_then(tmp_path, ["slow"], views, every=0.05)
+
+    async def body():
+        snap.start()
+        await snap.ready()
+        assert snap.current.error and snap.current.value["modules"] == []
+        await _until(lambda: snap.refreshes == 2)
+        assert snap.current.error is None
+        assert [m["name"] for m in views[-1].value["modules"]] == ["ui"]
+        await snap.aclose()
+
+    asyncio.run(asyncio.wait_for(body(), 10))
+
+
+def test_a_failed_refresh_at_its_longest_wait_runs_again_only_on_a_look(tmp_path, monkeypatch):
+    import moxi_ui.snapshot as snapshot_mod
+
+    monkeypatch.setattr(snapshot_mod, "RETRY_MAX", 0.2)
+    views = []
+    snap = _timed_out_then(tmp_path, ["slow"] * 4, views, every=0.05)
+
+    async def body():
+        snap.start()
+        await _until(lambda: snap.refreshes == 3)  # The start, then after 0.05 s and 0.1 s.
+        await asyncio.sleep(0.6)
+        assert snap.refreshes == 3 and snap.current.error, "the longest wait waits for a look"
+        snap.touch()
+        await _until(lambda: snap.refreshes == 4)
+        assert snap.current.error
+        await snap.aclose()
 
     asyncio.run(asyncio.wait_for(body(), 10))
 

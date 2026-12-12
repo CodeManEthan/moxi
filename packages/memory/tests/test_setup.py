@@ -74,7 +74,7 @@ def test_setup_and_teardown_on_a_fresh_env_with_no_harness_roots(spawned,
                                                                        settings_file):
     code, said = run()
     assert code == 0
-    for name in ("Claude Code", "Codex", "OpenCode"):
+    for name in ("Claude Code", "Codex", "OpenCode", "Pi"):
         assert f"memory: {name}: no sessions found" in said
     assert "not started through turns" not in said
     assert "auto memory" not in said            # no Claude Code here: nothing to turn off
@@ -125,6 +125,7 @@ def test_root_lines_name_harnesses_from_the_core_table():
     assert setup._harness_name("claude") == "Claude Code"
     assert setup._harness_name("codex") == "Codex"
     assert setup._harness_name("opencode") == "OpenCode"
+    assert setup._harness_name("pi") == "Pi"
     assert setup._harness_name("grok") == "Grok Build"
     assert setup._harness_name("copilot") == "Copilot CLI"
     assert setup._harness_name("unlisted") == "unlisted"

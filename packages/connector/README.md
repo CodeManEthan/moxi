@@ -45,6 +45,13 @@ That keeps every sign-in. Don't use `moxi connector disable` and `enable` for it
 `disable` revokes every grant, so the Claude apps are signed out and each needs a fresh
 code to sign in again.
 
+A stop first gives tool calls already in flight 5 seconds to finish. It then cuts the
+rest and gives each caller a `restarting` answer before the listener stops. A provider
+using interface 7 can make that answer exact with `ctx.tracks()` and `ctx.did(...)`: it
+names work already done so the app does not repeat it. An untracked tool that writes is
+reported as possibly partly done. A tool call that arrives during the drain is refused
+before the tool runs and told to try again in a few seconds.
+
 ## Setting it up
 
 1. `moxi connector enable`.
@@ -131,6 +138,36 @@ whole sections are dropped from the end and the last line names them. The connec
 serves `startup` while a module gives context or layered instructions are enabled, and
 `tools.withheld` can withhold it like any tool. `moxi connector status` has a `startup`
 row naming the sections it reads, or why it isn't served.
+
+### Facilitate mode
+
+Facilitate mode is for when the app only passes words between the user and the agents.
+The user turns it on and off by asking the app; the app then calls the connector's own
+tool `facilitate` with `on` true or false, and it answers `Facilitate mode is on.` or
+`Facilitate mode is off.` It is off by default. While it is on, every Moxi tool reply
+the app gets ends with this reminder, after one blank line, and a reply with a
+structured value also carries it as the value's `facilitate`:
+
+> Facilitate mode is on: you are only passing words between the user and the agents.
+> Give the user each agent's words as they are, and give the agents the user's words as
+> they are. Don't add your own opinions unless the user asks for them.
+
+The switch belongs to the sign-in, not to one chat: a call carries its grant and nothing
+that names the chat. Turned on, it stays on in every chat that uses that connector entry
+in the app, until the user turns it off or the sign-in is revoked; either chat can turn
+it off for all. An assistant given a connector entry of its own signs in as its own grant
+and has its own switch. A new sign-in starts off, and the switch outlives a restart of
+the connector. The connector keeps the grant ids that are on in
+`STATE/connector/facilitate/facilitate.json`, and `moxi connector status` names the
+sign-ins that are on.
+
+The connector can't check that the user asked for a call of `facilitate`: only the tool's
+description, which tells the app to call it when the user says so, holds the app to the
+user's word. The reminder holds no app to anything either: a model can still ignore it.
+`tools.withheld` can withhold `facilitate` like any tool. While it is withheld, facilitate
+mode is off for every sign-in, whatever its file holds: no reply carries the reminder and
+`moxi connector status` says off, and the file is kept, so each sign-in's switch is as it
+was once `facilitate` is served again.
 
 ### Layered startup instructions
 
@@ -264,8 +301,8 @@ mymodule = "moxi_mymodule.connector:PROVIDER"
 ```
 
 The connector refuses an entry whose name is not the declaring distribution's module. A
-provider imports nothing of the connector but `moxi_connector.provider`, its interfaces 1,
-2, 3 and 4, which is standard library only. A module that has the connector only through an
+provider imports nothing of the connector but `moxi_connector.provider`, its interfaces 1
+to 7, which is standard library only. A module that has the connector only through an
 extra reaches it with `moxi.modules.load("connector", interface=N).api`, never at its own
 import time.
 
@@ -305,10 +342,27 @@ A `Provider` holds:
   the session id or gives a note loads interface 3, and with only interface 2 offered
   builds its `Provider` without them.
 - `section` may instead be keyed in interface 4. A keyed section receives the validated
-  startup identifier in its `read(identifier)` call and is reserved for the
-  `last-handoff` kind. The connector never substitutes another identifier or calls the
-  unkeyed form for it. Interface 4 also exports the shared identifier validator and JSON
+  startup identifier in its `read(identifier)` call. Interface 4 keys only the
+  `last-handoff` kind; interface 6 lets a section of any kind be keyed. A read is joined
+  only by a call with the same module, kind and identifier, and the connector never
+  substitutes another identifier or calls the unkeyed form for it. Only `last-handoff`
+  goes in the Handoff block; a keyed section of any other kind shows in Start-up context
+  like an unkeyed one. Interface 4 also exports the shared identifier validator and JSON
   schema used by providers and tools.
+- `on_identified_session`, optional, interface 6: a plain function of two `str`, the
+  call's checked identifier and the chat's session id, returning a bool. When a provider
+  declares it, `startup` calls it in place of `on_chat_session`, under the same thread,
+  wait and logging rules. `False` says it didn't take the id for that identifier: the call
+  counts it as not taken, not as failed, and logs nothing. One that can't be called is
+  refused with a `warn` row, and the provider is handed no session id. A provider that
+  keys a section other than `last-handoff`, or takes the identifier with the session id,
+  loads interface 6, and with only interface 5 or older offered builds its `Provider`
+  without them.
+- `Ctx.tracks()` and `Ctx.did(text, key=None)`, interface 7: a tool declares that it
+  records its effects, then records each effect as it happens. A later `did` with the
+  same key replaces the earlier line. If a connector stop cuts the call, its restart
+  answer includes those bounded, scrubbed lines; a tracked call with none is safe to
+  retry. Providers built for older interfaces keep working and need no change.
 - `filekit`, interface 5: the one copy of the path rules, the safe read, the walk and the
   word search a provider that lets the chat read files uses (notes' and projects' file
   tools). It is standard library only and imports nothing of secrets: a provider passes
@@ -323,8 +377,11 @@ If a tool declares an output schema, its structured value carries everything a m
 needs and its text repeats that value. The provider declares only the success schema and
 keeps a `RENDERS` mapping from tool names to functions that render their values. The
 connector widens each schema in `tools/list` so either the success value or a refusal
-with `refusal` and `message` validates. The listed schema has `type: object` and `anyOf`
-at its root, with no root `properties`. A client that reads only root `properties` will
+with `refusal` and `message` validates, and so does any object holding a string
+`facilitate`. The connector reserves the key `facilitate` as it does `refusal` and
+`message`: while facilitate mode is on, the reminder replaces a provider's own value of
+it. The listed schema has `type: object` and `anyOf` at its root, with no root
+`properties`. A client that reads only root `properties` will
 not see the fields. A tool with no output schema carries no structured value on success,
 as `startup` does.
 
@@ -338,8 +395,10 @@ wall-clock context does not move those bindings.
 
 Each call gets a `Ctx`: the grant's id and label, the request id, `log(**fields)` to add
 fields to the call's log row (names that could carry a secret or a message body are
-refused), and `after_answer(fn)`, which runs `fn(written)` once it is known whether the
-answer reached the caller. No code, token or grant ever reaches a provider. Two providers
+refused, and so are the row's own fields the connector writes, `facilitate` and
+`reminded` among them), and `after_answer(fn)`, which runs `fn(written)` once it is known whether the
+answer reached the caller. Interface 7 adds the restart activity methods above. No code,
+token or grant ever reaches a provider. Two providers
 that declare one tool name both lose it.
 
 The connector scrubs every answer before it goes out: from the text and from every string

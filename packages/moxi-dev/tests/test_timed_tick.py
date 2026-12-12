@@ -1160,15 +1160,15 @@ def test_a_synced_tick_runs_on_the_verified_copy_and_files_its_tick_in_the_resul
     assert data["commit"] == main and data["exit"] == 0
 
 
-def test_a_synced_tick_whose_tree_hasnt_settled_exits_3_with_its_cause(synced_run, capsys):
+def test_a_synced_tick_whose_tree_hasnt_settled_exits_0_with_its_cause(synced_run, capsys):
     (synced_run.source / "a.txt").write_text("half synced\n")
-    assert synced_run.tick() == 3
+    assert synced_run.tick() == 0
     assert ("moxi-dev timed tick: host-a: not measured: tree not settled: differs a.txt"
             in capsys.readouterr().out)
     assert synced_run.uv.calls() == []
     _, data = synced_run.only_tick()
     assert data["not_settled"] == "differs a.txt" and data["failure"] is None
-    assert data["steps"]["tree"] == "not settled" and data["exit"] == 3
+    assert data["steps"]["tree"] == "not settled" and data["exit"] == 0
     assert data["commit"] is None
 
 
@@ -1273,7 +1273,7 @@ def test_the_win_py_rule_lets_private_dir_import_from_moxi():
 
 #: `tick.py`'s digest at this `TICK_VERSION`. A change to `tick.py` raises `TICK_VERSION`
 #: and pins its new digest here, since every machine's copy is as old as its schedule.
-TICK_DIGEST = (5, "dc26b67b846265175d80bef784d9c1ae03197869117624c516d8422c663a2c28")
+TICK_DIGEST = (6, "c4874c5a68201f27b1272452d78d024909df4117b1d0a8c4976f05c51ca91cae")
 
 
 def test_tick_py_is_pinned_beside_its_version():
@@ -1288,6 +1288,7 @@ def test_tick_py_is_pinned_beside_its_version():
 SHIPPED_TICK_DIGESTS = {
     3: "51dbe4129b55f396b9648583c8dc2df4e8f7b1756886669d17d3e07228b097bf",
     4: "921a731ae9d98b9fbecd817cbdc1efe6360a76ad567566fa1e07804a48155287",
+    5: "dc26b67b846265175d80bef784d9c1ae03197869117624c516d8422c663a2c28",
 }
 
 
@@ -1297,3 +1298,56 @@ def test_a_shipped_tick_version_is_never_reused_for_another_tick_py():
     assert tick.TICK_VERSION >= max(SHIPPED_TICK_DIGESTS)
     assert SHIPPED_TICK_DIGESTS.get(tick.TICK_VERSION, digest) == digest, (
         f"TICK_VERSION {tick.TICK_VERSION} already shipped for another tick.py: raise it")
+
+
+#: A `uv` whose `run ... moxi-dev ARGS` starts `moxi-dev`'s own `main` through `VERB_ENTRY`,
+#: and whose every other call (the run's `uv lock --check`) fails.
+UV_TO_VERB = r'''#!{python}
+import os, sys
+args = sys.argv[1:]
+if args[:1] == ["run"]:
+    rest = args[args.index("moxi-dev") + 1:]
+    os.execv(sys.executable, [sys.executable, {entry!r}, *rest])
+print("stand-in uv: refused", *args, flush=True)
+sys.exit(1)
+'''
+
+#: The `moxi-dev` entry with `memory_cap.tests` on and the run cap made by a watch, so
+#: the verb restarts itself capped on every system.
+VERB_ENTRY = r'''import sys
+from moxi import proc
+from moxi_dev import cli
+proc.cap_policy = lambda env=None: proc.Policy(tests=True)
+proc.capped_here = lambda: None
+proc.cap_plan = lambda cap, env=None: proc.CapPlan(cap, "watch", "test")
+sys.exit(cli.main(sys.argv[1:]))
+'''
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a tick on Windows hands on its lock's token")
+def test_the_ticks_run_restarted_in_its_memory_cap_finds_the_lock_descriptor_open(
+        source, tmp_path, monkeypatch, capsys):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    entry = tmp_path / "verb_entry.py"
+    entry.write_text(VERB_ENTRY)
+    uv = bin_dir / "uv"
+    uv.write_text(UV_TO_VERB.format(python=sys.executable, entry=str(entry)))
+    uv.chmod(0o755)
+    run_dir = schedule_json(tmp_path / "run", source, has_git=False, git=None,
+                            record_dir=str(tmp_path / "results"), uv=str(uv))
+    tree = run_dir / "tree"
+    (tree / ".moxi-dev" / "timed").mkdir(parents=True)
+    (tree / "pyproject.toml").write_text('[tool.uv.workspace]\nmembers = []\n')
+    (tree / tick.TREE_COMMIT).write_text(json.dumps({"format": 1, "commit": "a" * 40}))
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    run = tick.Tick(tick.read_settings(run_dir), by_hand=True, slack=1.0)
+    try:
+        assert run.lock()
+        run.run()
+    finally:
+        os.close(run.fd)
+    out = capsys.readouterr().out
+    assert "is not open on" not in out, out
+    assert "moxi-dev timed: uv.lock is stale" in out, out
+    assert run.run_exit == 2

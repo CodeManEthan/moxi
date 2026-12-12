@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+- The committer no longer stages in the work tree's index. A pass reads `HEAD` once,
+  stages, judges and drops in an index of its own built from that commit, runs the
+  pre-commit, prepare-commit-msg, commit-msg and post-commit hooks itself with `git hook
+  run`, makes the commit with `commit-tree` and lands it only while the branch still holds
+  the commit it started from (else it starts again once, then ends `index-busy`). Before,
+  a hook that unstaged a path from git's commit index, a failed undo, or a pass killed
+  after `git add` could leave its staging in the shared index, and every later pass then
+  left those paths out as "staged by someone else". A path a hook takes back out is now
+  left out as "dropped by a git hook". A prepare step's `ctx.git` reads the pass's own
+  index. After landing, the work tree's index is caught up under git's index lock; what
+  can't be is kept as a debt in the state file, shown in the pass's line and a doctor
+  record, and paid first by the next pass that holds the committer's lock, throttled ones
+  included, to the index of the work tree the commit landed from, found again after a
+  move. The `stranded` record an older committer kept is released once and no longer
+  written. `index-busy` names its cause; only git's index lock counts toward the
+  stale-lock record. Automatic maintenance no longer runs under the pass's index; the
+  pass runs `git maintenance run --auto` once after landing. The unborn-branch,
+  split-index and linked-worktree tests also run on Windows.
+- The committer pushes a branch too far ahead of its remote in pieces. A push was one
+  `git push` capped at 120 s, all or nothing, so a pile bigger than that never went up
+  and every try failed the same way while the pile grew. Now a push that runs out of
+  time or drops its connection while the remote answers `git ls-remote` halves the next
+  piece, a fast-forward push of an older commit on the branch's first-parent line, and a
+  piece that went up in under 60 s doubles it; one piece goes per pass until the branch
+  is level. A single commit too big for 120 s gets twice the time on each try, up to
+  1920 s. After any failed push the committer reads the remote's tip and moves the
+  remote-tracking ref to it when it is on the branch, so a push the server finished, or a
+  push from another clone, is counted, not retried. Resizing a piece writes the doctor's
+  warn row and opens no push record. The spec's state entry keeps `push_step`;
+  `moxi repo specs --json` gains `push_step`, and `CommitResult` gains `pushed_part`
+  (`moxi repo commit --json` and the result's line show it). A branch still going up in
+  pieces stays in the push set, and in the doctor's push rows, after HEAD leaves it.
+- A push a pre-push hook refused reads as `the pre-push hook refused the push: <its first
+  line>`, with its lines in the push record, and one killed at the time limit while the
+  hook ran reads as `the pre-push hook ran past <limit> s judging <n> commits of
+  <branch>`. Both read as `<remote> did not answer within 120 s` before.
 - The Git hooks page draws an act's answer once it has read the repos again after it.
   It drew the answer first, so the read landing a moment later could move the confirm
   under a press of its new button: after `This changed since you looked:`, a press of

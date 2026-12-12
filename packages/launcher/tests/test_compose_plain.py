@@ -5,6 +5,7 @@ batch-file refusal."""
 from __future__ import annotations
 
 import dataclasses
+import json
 import stat
 import sys
 from pathlib import Path
@@ -19,6 +20,7 @@ import launcher_fake_turns as fake_turns
 from launcher_fake_harness import FAKE_HARNESS, Harness
 from moxi_launcher import api, catalog, cli, compose, presets, store, targets
 from moxi_launcher.api import LaunchRequest
+from moxi_launcher.codex_trust import NO_ENTRY, TRUSTED, Trust
 from moxi_launcher.compose import Composition, Context, common, plain
 
 from test_presets import NONE, write
@@ -68,6 +70,51 @@ def test_an_argv_first_turn_follows_the_command_and_its_args(work):
     assert list(got.argv[:2]) == ["toy", text] and got.prompt == text
     assert got.argv[2:] == ("-m", "m1", "--permission-mode", "default", "--cwd", str(work))
     assert got.argv[1].startswith("Brief from launcher")
+
+
+def test_a_flag_first_turn_follows_its_flag_and_sets_the_composition_prompt(
+        monkeypatch, work, toy):
+    modes = dict(toy.modes)
+    modes["interactive"] = dataclasses.replace(
+        modes["interactive"], prompt="flag", prompt_flag="--prompt-interactive")
+    patched = dataclasses.replace(toy, modes=modes)
+    real = catalog.load
+    monkeypatch.setattr(catalog, "load", lambda h: patched if h == "toy" else real(h))
+    got = plain.compose(values(work, target="terminal"), ctx(brief="do it"))
+    text = common.first_turn("ann", brief="do it")
+    assert list(got.argv[:3]) == ["toy", "--prompt-interactive", text]
+    assert got.prompt == text and got.brief_file is None
+
+
+def test_workspace_trust_precedes_rows_and_merges_one_inline_settings_object(
+        monkeypatch, work):
+    trust_row = """
+[settings]
+type = "string"
+default = ""
+posture = true
+doc = "Session settings."
+fork = "copy"
+flag = "--settings"
+modes = ["interactive"]
+"""
+    kit.install(
+        monkeypatch,
+        meta='[catalog.trust]\nflag = "--settings"\nkey = "trustedWorkspaces"\n'
+             'saved = "~/.toy/settings.json"',
+        rows=trust_row)
+    record = Trust(NO_ENTRY, TRUSTED, "trusted for this launch")
+    got = compose.compose(
+        values(work, target="slot", settings='{"theme":"dark"}'),
+        ctx(plain_trust=record, trusted_workspaces=(str(work),),
+            user_settings={"theme": "dark"}))
+    assert list(got.argv[:2]) == ["toy", "--settings"]
+    assert list(got.argv[3:]) == ["--permission-mode", "default", "--cwd", str(work)]
+    assert json.loads(got.argv[2]) == {
+        "theme": "dark", "trustedWorkspaces": [str(work)]}
+    assert got.settings_file is None
+    assert got.values["settings"] == '{"theme":"dark"}'
+    assert got.values["trust"] == record.recorded()
 
 
 def test_a_file_first_turn_goes_in_the_brief_run_file(work):
@@ -255,6 +302,19 @@ def test_a_batch_file_without_an_argv_first_turn_is_taken(monkeypatch):
     monkeypatch.setattr(targets.shutil, "which", lambda command, path=None: "C:\\t\\toy.cmd")
     comp = Composition("toy", "single", "headless", ("toy", "--prompt-file", "f"), {}, {})
     assert targets.get("headless").prepare(comp, {"PATH": ""}) == "C:\\t\\toy.cmd"
+
+
+def test_a_flag_first_turn_to_a_batch_file_names_the_non_batch_remedy(monkeypatch):
+    monkeypatch.setattr(targets.shutil, "which",
+                        lambda command, path=None: "C:\\tools\\agy.cmd")
+    comp = Composition(
+        "antigravity", "interactive", "terminal",
+        ("agy", "--prompt-interactive", "hi"), {}, {}, prompt="hi")
+    with pytest.raises(targets.BatchPrompt) as caught:
+        targets.command_of(comp, {"PATH": ""})
+    assert caught.value.hint == (
+        "install a non-batch agy command to pass the first turn safely")
+    assert "without a brief" not in caught.value.hint
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex"])

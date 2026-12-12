@@ -12,8 +12,11 @@ from moxi_turns.guards.run import GuardRunner, decide
 
 
 @pytest.fixture(autouse=True)
-def fresh_counts():
+def fresh_counts(monkeypatch, tmp_path):
     rl._reset()
+    marks = tmp_path / "run-limit-marks"
+    monkeypatch.setattr(rl, "store_dir", lambda harness, env=None: marks / harness)
+    monkeypatch.setattr(rl, "_warn_settings", lambda env: (80, ""))
     yield
     rl._reset()
 
@@ -162,10 +165,10 @@ def test_the_report_exception_needs_the_listed_command(monkeypatch):
     assert denied(report) == "run limit reached (0 calls, 100 s): finish now"
 
 
-def test_the_shipped_guard_covers_claude_calls_and_runs_by_the_stamp():
+def test_the_shipped_guard_covers_claude_and_pi_calls_and_runs_by_the_stamp():
     guard = {item.name: item for item in GUARDS}["run-limit"]
     assert guard.problems() == []
-    assert guard.calls == {"claude": ("*",)}
+    assert guard.calls == {"claude": ("*",), "pi": ("*",)}
     assert (guard.judge, guard.on_error, guard.sessions, guard.switch) == (
         "moxi_turns.run_limit:judge", "deny", "moxi_turns.run_limit:stamped", None)
 
@@ -287,3 +290,252 @@ def test_the_runners_copy_of_the_run_limit_stand_in_is_the_guards():
     assert found is not None and found.group(1) == rl.NO_GUARD
     assert f"'{rl.GUARD_ID}'" in source and f"'{rl.STAND_IN}'" in source
     assert f"'{rl.REPORT_COMMAND}'" in source
+
+
+# -- the warning and the reached read --------------------------------------------------
+
+
+def admitted(the_call):
+    """`judge` then `admit`, as the runner calls them."""
+    return rl.judge(the_call) or rl.admit(the_call)
+
+
+def test_the_warning_lands_once_a_turn_at_its_percent_then_the_limit_refuses(monkeypatch):
+    from moxi_turns.guards import Allow
+
+    monkeypatch.setattr(rl, "_clock", lambda: 100.75)
+    answers = [admitted(call(calls=6)) for _ in range(7)]
+    assert answers[:4] == [None] * 4
+    assert isinstance(answers[4], Allow)
+    assert answers[4].line == rl.WARNING_REPORT.replace("{limit}", "6 calls")
+    assert "write your hand-off into your report" in answers[4].line
+    assert answers[5] is None
+    assert isinstance(answers[6], Deny)
+    assert answers[6].reason == "run limit reached (6 calls, 0 s): finish now"
+    # The next turn warns again at its own fifth call.
+    again = [admitted(call(calls=6, started_at=200.0)) for _ in range(5)]
+    assert again[:4] == [None] * 4 and isinstance(again[4], Allow)
+
+
+def test_the_seconds_bound_warns_at_its_percent(monkeypatch):
+    from moxi_turns.guards import Allow
+
+    clock = [100.0]
+    monkeypatch.setattr(rl, "_clock", lambda: clock[0])
+    assert admitted(call(seconds=100)) is None
+    clock[0] = 180.0
+    warned = admitted(call(seconds=100))
+    assert isinstance(warned, Allow) and "100 seconds" in warned.line
+    assert admitted(call(seconds=100)) is None
+
+
+def test_warn_percent_zero_gives_no_warning(monkeypatch):
+    monkeypatch.setattr(rl, "_clock", lambda: 100.75)
+    monkeypatch.setattr(rl, "_warn_settings", lambda env: None)
+    answers = [admitted(call(calls=6)) for _ in range(7)]
+    assert answers[:6] == [None] * 6 and isinstance(answers[6], Deny)
+
+
+def test_the_warning_names_the_launchs_handoff_file(monkeypatch):
+    monkeypatch.setattr(rl, "_clock", lambda: 100.75)
+    stamped = rl.run_limit_stamp(5400, 6, handoff_to="/q/job/3.md")
+    assert rl.read_stamp(stamped) == rl.Stamp(5400, 6, "/q/job/3.md")
+    assert rl.read_stamp(rl.run_limit_stamp(0, 6)).handoff_to is None
+    env = {rl.RUN_LIMIT_ENV: stamped}
+    line = [admitted(call(env=env)) for _ in range(5)][4].line
+    assert line == ("the run limit stops your tools at 6 calls or 5400 seconds; finish "
+                    "the smallest safe unit, commit it, write your hand-off to /q/job/3.md "
+                    "with its first line `state: left`, `state: blocked: <why>` or "
+                    "`state: done`, and stop")
+
+
+def test_the_warning_text_setting_fills_its_placeholders():
+    limit = rl.Stamp(60, 6, "/h.md")
+    assert rl.warning(limit, "{calls}/{seconds}/{limit}/{handoff}") == \
+        "6/60/6 calls or 60 seconds//h.md"
+    assert rl.warning(rl.Stamp(60, 0), "to {handoff}") == "to your report"
+
+
+def test_the_warning_settings_read_from_turns_config(monkeypatch):
+    from moxi_turns import config
+
+    monkeypatch.undo()
+    monkeypatch.setattr(config, "load", lambda env=None: {
+        rl.WARN_PERCENT_KEY: 50, rl.WARNING_TEXT_KEY: "at {calls}"})
+    assert rl._warn_settings({}) == (50, "at {calls}")
+    monkeypatch.setattr(config, "load", lambda env=None: {
+        rl.WARN_PERCENT_KEY: 0, rl.WARNING_TEXT_KEY: ""})
+    assert rl._warn_settings({}) is None
+
+    def broken(env=None):
+        raise ValueError("bad config")
+
+    monkeypatch.setattr(config, "load", broken)
+    assert rl._warn_settings({}) == (rl.WARN_PERCENT_DEFAULT, "")
+
+
+def test_the_runner_adds_the_warning_line_to_the_admitted_call(monkeypatch, tmp_path):
+    monkeypatch.setattr(rl, "_clock", lambda: 100.75)
+    by_name = {item.name: item for item in GUARDS}
+    loaded = Loaded(on=(
+        On(Found(rl.GUARD_ID, by_name["run-limit"], "module", module="turns"),
+           ("sessions",)),))
+    env = {rl.RUN_LIMIT_ENV: rl.run_limit_stamp(0, 2)}
+    runner = _runner("claude", env, loaded, tmp_path)
+    try:
+        runner.reload()
+        decision = decide(runner.entries, "Read", None, {})
+        first = runner.ask(call(env=env), decision.ask)
+        second = runner.ask(call(env=env), decision.ask)
+        third = runner.ask(call(env=env), decision.ask)
+        assert first.deny is None and first.lines == ()
+        assert second.deny is None
+        assert second.lines == (rl.WARNING_REPORT.replace("{limit}", "2 calls"),)
+        assert third.deny == "run limit reached (2 calls, 0 s): finish now"
+    finally:
+        runner.close()
+
+
+def test_run_limit_reached_reads_the_sessions_mark(monkeypatch, tmp_path):
+    monkeypatch.setattr(rl, "_clock", lambda: 100.75)
+    assert rl.run_limit_reached("claude", "s1") is False
+    assert [denied(call(calls=1)) for _ in range(2)][1] is not None
+    assert rl.run_limit_reached("claude", "s1") is True
+    assert rl.run_limit_reached("claude", "s2") is False
+    assert rl.run_limit_reached("codex", "s1") is False
+    assert rl.run_limit_reached("grok", "s1") is None
+    assert rl.run_limit_reached("claude", "") is None
+    blocked = tmp_path / "blocked"
+    blocked.write_text("not a folder")
+    monkeypatch.setattr(rl, "store_dir", lambda harness, env=None: blocked)
+    assert rl.run_limit_reached("claude", "s1") is None
+
+
+def test_the_api_names_the_reached_read_and_the_guards_harnesses():
+    assert moxi_turns.run_limit_reached is rl.run_limit_reached
+    assert moxi_turns.run_limit_covers("claude") is True
+    assert moxi_turns.run_limit_covers("codex") is False
+    assert moxi_turns.run_limit_covers("opencode") is False
+    assert moxi_turns.run_limit_covers("pi") is True
+
+
+def test_a_pi_sessions_refusal_is_marked_and_read_back(monkeypatch):
+    monkeypatch.setattr(rl, "_clock", lambda: 100.75)
+    assert rl.run_limit_reached("pi", "pi-s1") is False
+    pi_call = call(calls=1, session_id="pi-s1")
+    pi_call = ToolCall(**{**pi_call.__dict__, "harness": "pi", "tool": "read"})
+    assert [denied(pi_call) for _ in range(2)][1] is not None
+    assert rl.run_limit_reached("pi", "pi-s1") is True
+    assert rl.run_limit_reached("claude", "pi-s1") is False
+    rl.mark_refused("pi", "pi-s2")
+    assert rl.run_limit_reached("pi", "pi-s2") is True
+
+
+def test_a_codemode_call_and_each_call_its_script_makes_count_on_pi():
+    def pi(tool, tool_use_id):
+        base = call(calls=2, session_id="pi-s3")
+        return ToolCall(**{**base.__dict__, "harness": "pi", "tool": tool,
+                           "tool_use_id": tool_use_id})
+
+    assert denied(pi("codemode", "c1")) is None
+    assert denied(pi("read", "c1/1")) is None
+    assert denied(pi("bash", "c1/2")).startswith("run limit reached (2 calls,")
+
+
+# -- every run-limit refusal marks the session -----------------------------------------
+
+
+def _bad_stamp(the_call):
+    return ToolCall(**{**the_call.__dict__, "env": {rl.RUN_LIMIT_ENV: "bad"}})
+
+
+@pytest.mark.parametrize("step", ["judge", "admit"])
+@pytest.mark.parametrize("kind", ["bad stamp", "no turn"])
+def test_a_fail_closed_refusal_marks_the_session(step, kind):
+    the_call = _bad_stamp(call(calls=5)) if kind == "bad stamp" \
+        else call(started_at=None, calls=5)
+    answer = getattr(rl, step)(the_call)
+    assert answer.reason == (rl.BAD_STAMP if kind == "bad stamp" else rl.NO_TURN)
+    assert rl.run_limit_reached("claude", "s1") is True
+    assert rl.run_limit_reached("claude", "s2") is False
+
+
+def test_the_stand_in_judge_marks_what_it_refuses_and_not_the_report_command():
+    env = {rl.RUN_LIMIT_ENV: rl.run_limit_stamp(1, 1),
+           tool_list.TOOLS_ENV: tool_list.stamp(["read", rl.REPORT_COMMAND], "/work")}
+    report = ToolCall(harness="codex", session_id="s1", agent_id=None, tool="Bash",
+                      input={"command": "moxi turns report 'done'"}, env=env)
+    assert rl.stand_in_judge(report) is None
+    assert rl.run_limit_reached("codex", "s1") is False
+    ls = ToolCall(**{**report.__dict__, "input": {"command": "ls"}})
+    assert rl.stand_in_judge(ls).reason == rl.NO_GUARD
+    assert rl.run_limit_reached("codex", "s1") is True
+
+
+def test_the_runners_missing_guard_refusal_marks_once_the_table_loaded(tmp_path):
+    env = {rl.RUN_LIMIT_ENV: rl.run_limit_stamp(1, 1)}
+    read_call = ToolCall(harness="claude", session_id="s1", agent_id=None, tool="Read",
+                         env=env, turn_started_at=100.0)
+    runner = _runner("claude", env, Loaded(), tmp_path)
+    try:
+        # Before the table loads the refusal is the endpoint starting: no mark.
+        assert runner.ask(read_call, [rl.GUARD_ID]).deny == rl.NO_GUARD
+        assert rl.run_limit_reached("claude", "s1") is False
+        runner.reload()
+        assert runner.ask(read_call, [rl.GUARD_ID]).deny == rl.NO_GUARD
+        assert rl.run_limit_reached("claude", "s1") is True
+    finally:
+        runner.close()
+
+
+def test_codexs_stand_in_entry_marks_the_session(tmp_path):
+    from types import SimpleNamespace
+
+    from moxi_turns.codex import CodexHarness
+
+    env = {rl.RUN_LIMIT_ENV: rl.run_limit_stamp(1, 1)}
+    runner = _runner("codex", env, Loaded(), tmp_path)
+    try:
+        runner.reload()
+        host = SimpleNamespace(guards=runner, name="codex", session_id="thread-1",
+                               endpoint=SimpleNamespace(env=env))
+        frame = {"tool_name": "Read", "tool_input": {}, "tool_use_id": "exec-1"}
+        assert CodexHarness.pre_tool(host, frame) == {"deny": rl.NO_GUARD}
+        assert rl.run_limit_reached("codex", "thread-1") is True
+    finally:
+        runner.close()
+
+
+def test_the_guards_only_pings_stand_in_entry_marks_the_session(tmp_path):
+    from moxi_turns import guards_ping
+
+    env = {rl.RUN_LIMIT_ENV: rl.run_limit_stamp(1, 1)}
+    ping = guards_ping.Ping("codex", env=env)
+    ping.guards = _runner("codex", env, Loaded(), tmp_path)
+    try:
+        line = ping.judge({"session_id": "s-9", "tool_name": "Read", "tool_input": {}})
+        assert rl.NO_GUARD in line
+        assert rl.run_limit_reached("codex", "s-9") is True
+    finally:
+        ping.close()
+
+
+def test_the_claude_endpoints_refusal_path_marks_its_session():
+    from types import SimpleNamespace
+
+    from moxi_turns import claude_leg as leg
+    from moxi_turns.claude_endpoint import ClaudeHarness
+
+    known = SimpleNamespace(endpoint=SimpleNamespace(
+        ledger=SimpleNamespace(session_id="s-known"), env={}))
+    assert ClaudeHarness.handle(known, leg.PATH_RUN_LIMIT_REFUSED,
+                                {"session_id": "s-body"}) == {}
+    assert rl.run_limit_reached("claude", "s-known") is True
+    assert rl.run_limit_reached("claude", "s-body") is False
+    unknown = SimpleNamespace(endpoint=SimpleNamespace(
+        ledger=SimpleNamespace(session_id=None), env={}))
+    assert ClaudeHarness.handle(unknown, leg.PATH_RUN_LIMIT_REFUSED,
+                                {"session_id": "s-body"}) == {}
+    assert rl.run_limit_reached("claude", "s-body") is True
+    with pytest.raises(leg.BadRequest):
+        ClaudeHarness.handle(unknown, leg.PATH_RUN_LIMIT_REFUSED, {})
