@@ -1489,7 +1489,11 @@ class _Tick:
             declaration_id = declare.declare_queued(
                 name, owner=job.notify or job.actor, by=job.actor,
                 env=self.env).declaration_id
-        request = dataclasses.replace(request, declaration=declaration_id)
+        sequence_identity = (resolved.identity
+                             if resolved.sources.get("identity") == presets.FILLED
+                             else None)
+        request = dataclasses.replace(request, declaration=declaration_id,
+                                      sequence_identity=sequence_identity)
         if current.get("declaration") != declaration_id:
             marked = queue_store.mark_last_run(
                 self.conn, job.seq, expect=("launching",), declaration=declaration_id)

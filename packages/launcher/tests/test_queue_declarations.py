@@ -8,7 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from moxi_launcher import api, presets, queue, queue_store, rotation, store, targets, tick
+from moxi_launcher import (agent_names, api, presets, queue, queue_store, rotation, slots,
+                           store, targets, tick)
 
 
 class Room:
@@ -139,6 +140,40 @@ def test_each_lane_gets_a_declaration_for_its_own_name(tmp_path):
     assert (second_declaration.name, second_declaration.owner,
             second_declaration.actor, second_declaration.request_id) == (
                 "worker-b", "second-actor", "second-actor", second.request_id)
+
+
+def test_a_sequence_name_is_drawn_once_for_the_declaration_and_launch(
+        tmp_path, monkeypatch):
+    presets.path().parent.mkdir(parents=True, exist_ok=True)
+    presets.path().write_text("""\
+[project.workers]
+harness = "codex"
+
+[rotation.first]
+harness = "codex"
+preset = "project.workers"
+""")
+    monkeypatch.setattr(slots, "links", lambda name: name == "comms")
+    monkeypatch.setattr(presets, "mode_of",
+                        lambda *args, **kwargs: ("exec", False, []))
+    names = iter(("workers-lead", "workers-helper"))
+    drawn = []
+
+    def next_name(*args, **kwargs):
+        name = next(names)
+        drawn.append(name)
+        return name, True
+
+    monkeypatch.setattr(agent_names, "next_name", next_name)
+    add_job(tmp_path, "job")
+    launcher = Launcher()
+
+    run_tick(launcher)
+
+    declaration = declarations()[0]
+    assert drawn == ["workers-lead"]
+    assert launcher.accepted == [(declaration.declaration_id, "workers-lead")]
+    assert launcher.requests[0].sequence_identity == "workers-lead"
 
 
 def test_an_old_job_declaration_is_ignored_when_another_lane_takes_it(tmp_path):
