@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The connector provider serves two read-only tools beside `open_questions`:
+  `list_rounds`, the rounds of every project or of one, open or closed, a page at a time,
+  found by the starts of words in their names, reading no git; and `show_round`, one
+  round's summary or one of its parts (`stages`, `rulings`, `questions`, `waits`,
+  `decisions`) a page at a time. Each answer opens with a source line and a one-sentence
+  summary, stays under 6,000 characters, and sends no path, commit id, login or command.
+  `listing.rounds` and `checking.seen_of` take `read_git=False`, which starts no process.
 - A build report carries a fourth list, its switches: `switches = "listed"` with
   `[[switch]]` rows, or `"none"`; blank is refused. `moxi rounds verdict` refuses a build
   report that leaves a switch of its stage unrestated, misnames a switch, gives the lead a
