@@ -178,9 +178,9 @@ class Duty:
     nothing_found: str = ""
     deliver_nothing_found: bool = False
     checklist: tuple[str, ...] = ()
-    stream_findings: bool = False
     at_limit: str = "checked"
     await_by: str | None = None
+    stream_findings: bool = False
 
     def stamp(self) -> str:
         """The value of `MOXI_TURNS_REPORT` for this duty. `checklist`,

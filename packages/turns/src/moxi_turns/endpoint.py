@@ -1090,8 +1090,9 @@ class Endpoint:
         under `Report from NAME:` and the invocation ends `passed`. In flight with no
         hold open: `while-running` hands it in as its own way; a late `with-prompt`
         report goes where its `late_report` says (`at-once` as `while-running`,
-        `next-prompt` kept for the next prompt, `log` logged only). Ended or unknown:
-        logged, and goes nowhere. A hand-in the endpoint takes is settled at once.
+        `next-prompt` kept for the next prompt, `wake` hidden until a tool result or its
+        short wake line, `log` logged only). Ended or unknown: logged, and goes nowhere.
+        A hand-in the endpoint takes is settled at once.
 
         The invocation's end and the report's placement are one step under the
         endpoint's lock, which a hold takes to end: a hold that runs out meanwhile sees
@@ -2193,8 +2194,8 @@ class Endpoint:
 
     def _place_child_report(self, invocation: str, text: str, child: str) -> bool:
         """Place a subagent child's accepted report by its invocation: into its open
-        hold, kept for the next prompt, logged, or handed in while running; then end
-        the invocation `passed`."""
+        hold, kept for the next prompt, hidden for a wake, logged, or handed in while
+        running; then end the invocation `passed`."""
         taken = self.invocations.ended(
             invocation, "passed", "the subagent's report was placed", by="endpoint")
         if not taken["taken"]:
@@ -2209,6 +2210,9 @@ class Endpoint:
         elif meta is not None and meta.delivery == "with-prompt" \
                 and meta.late_report == "next-prompt":
             self._late_reports.append(f"Report from {child}:\n{text}")
+        elif meta is not None and meta.delivery == "with-prompt" \
+                and meta.late_report == "wake":
+            self._keep_wake_item(child, "report", text)
         elif meta is not None and meta.delivery == "with-prompt" \
                 and meta.late_report == "log":
             log.info("report.late-logged session=%s invocation=%s child=%s",

@@ -172,7 +172,7 @@ def _hand_args(fn, ref, senders, report, report_kind=None) -> dict:
     args = {"ref": ref, "by": DELIVERY_BY, "senders": senders}
     if report is not None and takes_report(fn):
         args["report"] = report
-        if report_kind is not None and takes_report_kind(fn):
+        if report_kind == "finding" and takes_report_kind(fn):
             args["report_kind"] = report_kind
     return args
 

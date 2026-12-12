@@ -687,19 +687,19 @@ class Fired:
     else `wait_s`; `lifetime`, `until-report` (a newer firing of the same child supersedes
     an open one) or `with-parent`; `delivery`, `with-prompt` or `while-running`, and
     `late_report`, where a `with-prompt` report that arrives after its prompt has gone
-    goes. turns registers the invocation whatever the hold, and keeps the prompt until
-    each hold has ended."""
+    goes; and `life_s`, the open invocation's bound from `launched`. turns registers the
+    invocation whatever the hold, and keeps the prompt until each hold has ended."""
 
     invocation: str
     child: str
     hold: str = "until-report"
     wait_s: float = 0.0
     launch_s: float | None = None
-    #: Once `launched` arrives, how long the invocation may stay open; None for no bound.
-    life_s: float | None = None
     lifetime: str = "until-report"
     delivery: str = "while-running"
     late_report: str = "at-once"
+    #: Once `launched` arrives, how long the invocation may stay open; None for no bound.
+    life_s: float | None = None
 
 
 _KINDS: dict[str, type[_Value]] = {

@@ -57,6 +57,16 @@ describe('the after-tool ask', () => {
     expect(r.text).toBe('ok')
   })
 
+  test('a finding rides the tool result as context and never becomes a prompt', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    w.answers['/ask/after-tool'] = { context: 'Finding from sub:\nthe hidden fact' }
+    const r = await $.tool.call({ tool: 'Read', tool_use_id: 'u1', file_path: '/x' })
+    expect(r.context).toEqual(['Finding from sub:\nthe hidden fact'])
+    expect(contextAsks(w)).toEqual([])
+    expect(w.submits).toEqual([])
+  })
+
   test('the ask is made only once the tool has run', async ($: E, on) => {
     const w = world(on)
     await attached($, w)
@@ -424,5 +434,18 @@ describe('what the context asks carry', () => {
     await w.line({ op: 'submit', delivery: 'd1', kind: 'deliver', text: 'from comms', nonce: 'n1' })
     expect(contextAsks(w)).toHaveLength(1)
     expect(contextAsks(w)[0]!.origin).toBeNull()
+  })
+
+  test('a wake exposes only its short line and keeps the finding in added context', async ($: E, on) => {
+    const w = world(on)
+    w.classicInSubmit = text => $.classic.UserPromptSubmit({ prompt: text })
+    w.answers['/ask/context'] = { context: 'Finding from sub:\nthe hidden fact' }
+    await attached($, w)
+    await w.line({ op: 'submit', delivery: 'wake-1', kind: 'deliver', text: 'Message from sub', nonce: 'n1' })
+    expect(w.submits).toEqual(['Message from sub'])
+    expect(contextAsks(w)).toEqual([{
+      event: 'prompt', source: null, session_id: expect.any(String), text: 'Message from sub', origin: null, opens: true,
+    }])
+    expect(JSON.stringify(contextAsks(w))).not.toContain('the hidden fact')
   })
 })

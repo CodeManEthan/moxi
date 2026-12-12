@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A granted sender may post a streamed finding beside its final report. Store schema
+  step 9 records each granted post as `report` or `finding` (older rows become reports),
+  the daemon payload marks findings, and the Claude and Codex adapters hand that mark
+  to turns while leaving final-report calls backward compatible. The `session` report
+  route now has `finding(claim, invocation, text)`.
 - A claim holder's file is removed once: the first close that asks for removal does
   it, a close that comes while it runs waits for it to finish and removes nothing,
   and a later close removes nothing. Two closes of one holder no longer race to

@@ -157,6 +157,20 @@ def test_a_final_report_uses_the_same_wake_without_leaving_it_in_flight(parent):
         "row text\n\nReport from sub:\nthe final report"
 
 
+def test_a_finding_and_final_report_share_one_wake_in_arrival_order(parent):
+    parent.harness.auto = False
+    parent.register_child("w5", "sub", delivery="with-prompt", late_report="wake")
+    parent.place_report("w5", "the finding", kind="deliver", report_kind="finding")
+    parent.invocations.accepted("w5")
+    parent.place_report("w5", "the report", kind="deliver")
+    _wait_submitted(parent.harness)
+    assert len(parent.harness.submitted) == 1
+    wake = parent.harness.submitted[0]
+    assert parent.prompt(wake.text, None, delivery_id=wake.id) == (
+        "row text\n\nFinding from sub:\nthe finding\n\nReport from sub:\nthe report")
+    assert parent.invocations.state("w5") == {"state": ENDED, "end": "passed"}
+
+
 def test_register_invocation_registers_without_a_prompt(parent):
     answer = parent.register_child("t5", "sub", delivery="while-running")
     assert answer["state"] == "open"
@@ -175,9 +189,9 @@ def _wait_forked(harness, count=1):
     assert len(harness.forked) >= count
 
 
-def _fork(ep, harness, spec=SPEC):
-    ep.register_child(str(spec["invocation"]), "sub", delivery="while-running",
-                      launch_s=30)
+def _fork(ep, harness, spec=SPEC, *, delivery="while-running", late_report="at-once"):
+    ep.register_child(str(spec["invocation"]), "sub", delivery=delivery,
+                      late_report=late_report, launch_s=30)
     d = ep.fork("do it", by="launcher", name="sub", report=dict(spec))
     ep.invocations.launched(str(spec["invocation"]), d.id)
     _wait_forked(harness)
@@ -192,6 +206,20 @@ def test_a_subagent_answer_is_checked_and_placed(parent):
     assert ep.fork_ended(d.id, "found: the thing") == "accepted"
     assert ep.wait(d.id, "ended", 5).answer == "found: the thing"
     assert ep.invocations.state("s1")["end"] == "passed"
+
+
+def test_a_subagent_final_report_uses_the_hidden_wake(parent):
+    ep, harness = parent, parent.harness
+    harness.auto = False
+    d = _fork(ep, harness, delivery="with-prompt", late_report="wake")
+    ep.fork_started(d.id, "a1")
+    assert ep.fork_ended(d.id, "found: the thing") == "accepted"
+    _wait_submitted(harness)
+    wake = harness.submitted[0]
+    assert wake.text == "Message from sub"
+    assert ep.prompt(wake.text, None, delivery_id=wake.id) == (
+        "row text\n\nReport from sub:\nfound: the thing")
+    assert ep.invocations.state("s1") == {"state": ENDED, "end": "passed"}
 
 
 def test_a_refused_subagent_answer_goes_back_as_the_next_round(parent):

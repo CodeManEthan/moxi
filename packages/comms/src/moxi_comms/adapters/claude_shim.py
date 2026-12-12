@@ -522,7 +522,7 @@ def report_kw(fn, batch: list) -> dict:
         return {}
     out = {"report": report}
     kind = report_kind_of(batch[0])
-    if kind is not None and takes_report_kind(fn):
+    if kind == "finding" and takes_report_kind(fn):
         out["report_kind"] = kind
     return out
 
