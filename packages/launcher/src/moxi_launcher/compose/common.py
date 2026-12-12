@@ -278,8 +278,10 @@ class Context:
     its Codex wrapper's per-launch settings and its headless flags, and
     `comms_codex_resume` whether that wrapper resumes a thread it is told to (read only
     for a resume). `comms_has_policy` says whether comms has policy directors, so its
-    wrappers take `--no-policy-directors` (`presets.comms_has_policy`). `is_windows` picks
-    the command line limit.
+    wrappers take `--no-policy-directors` (`presets.comms_has_policy`). `pi_leg` is
+    turns' answer to whether it can serve a Pi run's endpoint here
+    (`pi_leg_available()`), asked for a headless Pi launch with turns, else None.
+    `is_windows` picks the command line limit.
 
     A replay of a stored launch sets the rest. `posture` is the start posture the
     launch lines show in place of the values' own (a relaunch's), which the values,
@@ -319,6 +321,7 @@ class Context:
     comms_codex_resume: bool = False
     comms_headless: bool = False
     comms_has_policy: bool = False
+    pi_leg: bool | None = None
     windows: bool = os.name == "nt"
     posture: str | None = None
     resume: bool = False

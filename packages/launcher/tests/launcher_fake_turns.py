@@ -160,6 +160,11 @@ def codex_host_available():
     return bool(script().get("codex_host", True))
 
 
+def pi_leg_available():
+    """turns can serve a Pi run's endpoint, unless the script's `pi_leg` key is false."""
+    return bool(script().get("pi_leg", True))
+
+
 def wait_ready(*, session_id=None, pid=None, harness_pid=None, descendant_of_pid=None,
                timeout_s):
     record("wait_ready", session_id=session_id, pid=pid, harness_pid=harness_pid,

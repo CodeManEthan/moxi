@@ -1,0 +1,165 @@
+"""The Pi composer: a launch's values in, its argv and stamped environment out.
+
+The mode follows from the target: `interactive` (`pi`, its TUI) in this terminal or a
+slot, `print` (`pi -p`) headless. A Pi launch takes no comms name (`presets.mode_of`
+refuses one).
+
+    pi [-p] --session-id <U> --append-system-prompt <F> [--model M] [--thinking T]
+      [--tools A,B] [--exclude-tools C] [--no-context-files] [--no-skills]
+      [--no-prompt-templates] [--no-mcp] [--session-dir D] [-e <turns' extension>]
+      [extra flags] [-- <first turn>]
+
+**The session id** is minted before the start and passed as `--session-id`, so the
+launch is found by it from the first moment. A resume (`Context.resume`) passes
+`--session <U>` in its place, which opens the session it names. A fork is not built yet
+and is refused (`NotYet`).
+
+**The first turn** (`common.first_turn`, its header line first) is Pi's message: the
+last word, after `--`, so no word of it is read as a flag. Pi sends it as the session's
+first turn in both modes; a headless launch with none is refused (`NoBrief`).
+
+**The seat** (the identity block, the instructions and the launch lines) goes in the
+system prompt file, `<runs>/<request id>.prompt.md`, written before the start and passed
+as `--append-system-prompt <file>`.
+
+**turns.** With turns installed, its launch additions for Pi (the `-e` that loads its
+extension, the endpoint and the guard table's record in the environment) go after the
+rows. A headless launch is refused at start where turns can't serve a Pi run's endpoint
+(`Context.pi_leg`, turns' own answer, false on Windows): it would run unguarded.
+
+**Compaction.** With the launcher's `compaction.enabled` off, the mode's control
+(`compaction_off` in Pi's catalog) is stamped, and the launch counts as controlled only
+when turns' additions load the extension that reads it (`-e`); otherwise `compose()`
+adds its warning and the launch goes ahead.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+from .. import catalog, run_limit, tool_limit
+from . import common
+from .common import Composition, Context, NoBrief, NotYet, PromptFile
+
+HARNESS = "pi"
+#: The flag that opens a session by id: a resume's, in the place of `--session-id`.
+RESUME_FLAG = "--session"
+#: The flag that gives Pi the seat's system prompt file.
+PROMPT_FLAG = "--append-system-prompt"
+#: The word that ends Pi's flags; the first turn follows it.
+END = "--"
+#: turns' flag that loads its extension, which reads the compaction control.
+EXTENSION_FLAG = "-e"
+#: The rows in the order they are composed.
+ORDER = ("session_id", "model", "thinking", "tools", "exclude_tools", "context_files",
+         "skill_discovery", "prompt_templates", "mcp", "session_dir")
+#: What a headless launch where turns can't serve Pi's endpoint is refused with.
+UNSERVED = ("a headless Pi launch would run unguarded: turns can't serve a Pi run's "
+            "endpoint on this system")
+UNSERVED_HINT = "launch Pi in a terminal or a slot, where it runs with turns' notice"
+
+
+def mode(values: Mapping[str, object], ctx: Context) -> str:
+    """The launch's mode: `print` headless, else `interactive`; the resolver's when the
+    context carries it."""
+    if ctx.mode is not None:
+        if ctx.mode not in catalog.MODES[HARNESS]:
+            raise ValueError(f"pi has no mode {ctx.mode!r}")
+        return ctx.mode
+    return "print" if (values.get("target") or "terminal") == "headless" else "interactive"
+
+
+def compose(values: Mapping[str, object], ctx: Context) -> Composition:
+    """Compose one Pi launch. Pure: reads only `values` and `ctx`."""
+    values = common.with_defaults(HARNESS, values)
+    asked = values
+    values = tool_limit.composed(HARNESS, values)
+    if not ctx.session_id:
+        raise ValueError("a Pi launch needs its session id")
+    if ctx.fork_of:
+        raise NotYet("fork", "a fork of a Pi session is not built yet",
+                     "resume the session, or launch a new one")
+    if values.get("identity") and "comms" in ctx.modules:
+        raise NotYet("identity", "a Pi launch with an identity needs comms' Pi wrapper "
+                     "(moxi comms pi), which this comms does not offer",
+                     "launch without an identity")
+    if values.get("skills"):
+        raise NotYet("skills", "a Pi launch keeps no skills by name",
+                     "leave skills out, or set skill_discovery off")
+    mode_ = mode(values, ctx)
+    turns = "turns" in ctx.modules
+    if mode_ == "print" and turns and ctx.pi_leg is False:
+        raise NotYet("target", UNSERVED, UNSERVED_HINT)
+    warnings = []
+    if values.get("identity"):
+        warnings.append(f"identity {values['identity']} is ignored: comms is not installed")
+    cwd = common.cwd_of(values)
+
+    text = common.first_turn(ctx.actor, brief=ctx.brief,
+                             handoff=values.get("handoff") or None,
+                             handoff_text=ctx.handoff_text, relaunched=ctx.relaunched,
+                             handoff_to=values.get("handoff_to") or None,
+                             context_handoff=ctx.context_handoff)
+    launch = common.launch_lines(cwd=cwd if ctx.stable_prefix else None,
+                                 session_id=ctx.session_id,
+                                 posture=ctx.posture_of(values))
+    if ctx.stable_prefix:
+        text = common.with_launch_lines(text, launch)
+    if mode_ == "print" and text is None:
+        raise NoBrief("brief", "a headless launch needs a brief or a handoff to run",
+                      "give it --brief, --brief-file or --handoff")
+
+    block = common.identity_block(
+        cwd="" if ctx.stable_prefix else cwd, project_key=ctx.project_key,
+        handoff_dir=ctx.handoff_dir,
+        agent_role=common.agent_role(str(values.get("agent") or ""), found=ctx.role_found),
+        keep_warm=values.get("keep_warm") == "on")
+    prompt_file = PromptFile(common.prompt_path(ctx.runs_dir, ctx.request_id),
+                             common.seat_text(block, ctx.instructions,
+                                              "" if ctx.stable_prefix else launch))
+
+    owned = {} if ctx.resume else {"session_id": ctx.session_id}
+    fit = catalog.fit(HARNESS, mode_, {**values, **owned}, ctx.chosen)
+    extra = [str(token) for token in values.get(catalog.EXTRA) or ()]
+    catalog.refuse_passthrough(HARNESS, extra, mode_)
+    additions = ctx.additions if turns else None
+
+    rows = catalog.load(HARNESS).rows
+    flags: list[str] = [RESUME_FLAG, ctx.session_id] if ctx.resume else []
+    for name in ORDER:
+        if name in fit.applied:
+            flags += rows[name].tokens(mode_, fit.applied[name], cwd=cwd)
+    flags += [PROMPT_FLAG, prompt_file.path]
+    if additions is not None:
+        flags += list(additions.argv)
+    argv = [HARNESS] + (["-p"] if mode_ == "print" else []) + flags + extra
+    if text is not None:
+        argv += [END, text]
+
+    if additions is not None:
+        warnings += list(additions.notes)
+    env = common.stamps(ctx.request_id, turns=turns, additions=additions,
+                        warn_at=str(values.get("warn_at") or "") or None,
+                        notes_dir=str(values.get("notes_dir") or "") or None,
+                        granted=common.commands(values),
+                        options=ctx.options(values))
+    controlled = False
+    if not ctx.compaction_enabled:
+        control = catalog.load(HARNESS).modes[mode_].compaction_off
+        if control is not None:
+            env.update(control.env)
+            controlled = additions is not None and EXTENSION_FLAG in additions.argv
+    env.update(tool_limit.stamps(HARNESS, values, cwd))
+    env.update(run_limit.stamps(values))
+    recorded = common.recorded(HARNESS, asked, mode_, fit.not_applied)
+    common.check_sizes(argv, values=recorded, brief=ctx.brief, env=env, prompt=text,
+                       is_windows=ctx.windows)
+    return Composition(harness=HARNESS, mode=mode_,
+                       target=str(values.get("target") or "terminal"), argv=tuple(argv),
+                       env=env, values=recorded, prompt=text, brief=ctx.brief,
+                       prompt_file=prompt_file, not_applied=fit.not_applied,
+                       warnings=tuple(warnings), compaction_controlled=controlled)
+
+
+__all__ = ["END", "EXTENSION_FLAG", "HARNESS", "ORDER", "PROMPT_FLAG", "RESUME_FLAG",
+           "UNSERVED", "UNSERVED_HINT", "compose", "mode"]

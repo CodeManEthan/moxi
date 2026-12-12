@@ -1,7 +1,7 @@
 """The composers: one launch's resolved values in, its argv and environment out.
 
 `compose(values, ctx)` is pure. It picks the harness's composer (`compose.claude`,
-`compose.codex`, or `compose.plain` for every plain harness, `catalog.plain`), which
+`compose.codex`, `compose.pi`, or `compose.plain` for every plain harness, `catalog.plain`), which
 works out the launch's mode, applies the modes rule, spells every row the mode takes in
 its fixed order, places the opening prompt before every flag, stamps the environment and
 refuses what is past a size limit. `values` are the launch's
@@ -14,8 +14,9 @@ its own `--settings` gives when the launcher merges per-run settings), a Codex
 launch's folder trust (`codex_trust`, which reads Codex's config) and full model window
 from its models cache, the skills a launch with a `skills` row would see
 (`skills.installed`), the handoff
-folder, turns' Codex host, and, for a Claude launch without comms, turns' launch
-additions, which write nothing.
+folder, turns' Codex host, for a Claude launch without comms and for a Pi launch,
+turns' launch additions, which write nothing, and for a headless Pi launch with turns,
+whether turns can serve its endpoint here (`pi_leg`).
 
 `build(request, resolved)` is the two together, and is what both `preview` and the launch
 call, so for one request, its ids given, `preview` shows the argv that runs. A replay of a
@@ -37,8 +38,8 @@ from moxi import modules as moxi_modules
 from moxi import paths
 from moxi.paths import Layout
 
-from .. import catalog, codex_trust, first, handoffs, presets, settings, skills, slots
-from . import claude, codex, common, plain
+from .. import catalog, codex_trust, first, handoffs, presets, settings, skills, slots, store
+from . import claude, codex, common, pi, plain
 from .common import (Additions, Composition, Context, NoBrief, NotYet, PromptFile,
                      SettingsFile, TooLong, TurnsAdditions, Unreadable, child_env, first_turn,
                      identity_block, scrub, stamps, write_prompt)
@@ -51,7 +52,9 @@ LINKS = ("turns", "comms", "slots", "projects", "notes", "usage")
 TURNS_INTERFACE = 2
 #: turns' Codex host, its own process.
 HOST = presets.CODEX_HOST
-COMPOSERS = {"claude": claude, "codex": codex}
+#: The harnesses a launch asks turns' launch additions for, without comms.
+ADDITIONS = ("claude", "pi")
+COMPOSERS = {"claude": claude, "codex": codex, "pi": pi}
 
 
 def compose(values: Mapping[str, object], ctx: Context) -> Composition:
@@ -169,12 +172,16 @@ def context(values: Mapping[str, object], *, request_id: str,
             harness, cwd=values.get("cwd") or None, env=launch_env)
     host = host_script() if harness == "codex" else None
     additions = None
-    if harness == "claude" and "turns" in links and not comms:
+    if harness in ADDITIONS and "turns" in links and not comms:
         granted = common.commands(values)
         base = {**scrub(launch_env, moxi_modules.session_env()),
                 **stamps(request_id, turns=True, granted=granted)}
         additions = launch_additions(cwd=str(values.get("cwd") or ""), env=base,
-                                     session_id=session_id, granted=granted)
+                                     session_id=session_id, granted=granted,
+                                     harness=harness)
+    pi_leg = None
+    if harness == "pi" and "turns" in links and values.get("target") == "headless":
+        pi_leg = pi_leg_available()
 
     return Context(request_id=request_id, session_id=session_id, mode=mode, actor=who,
                    modules=links, chosen=frozenset(chosen), project_key=project_key,
@@ -194,13 +201,23 @@ def context(values: Mapping[str, object], *, request_id: str,
                                        and presets.comms_codex_resume()),
                    comms_headless=comms and harness in presets.comms_headless(comms_api),
                    comms_has_policy=comms and presets.comms_has_policy(comms_api),
-                   **dict(replay or {}))
+                   pi_leg=pi_leg, **dict(replay or {}))
+
+
+def pi_leg_available() -> bool:
+    """Whether turns can serve a Pi run's endpoint here: turns' own answer
+    (`pi_leg_available()`), false from a turns that can't be reached or does not offer
+    it, so a headless Pi launch is never taken as guarded when turns can't say it is."""
+    api = first.turns_api(quiet=True)
+    available = getattr(api, "pi_leg_available", None) if api is not None else None
+    return bool(available()) if callable(available) else False
 
 
 def launch_additions(*, cwd: str, env: Mapping[str, str], session_id: str | None,
-                     granted: Iterable[str] = common.COMMANDS) -> Additions:
-    """turns' launch additions for a Claude launch without comms, asked once, with the
-    commands the launch grants (`common.commands`), which turns renders into its own
+                     granted: Iterable[str] = common.COMMANDS,
+                     harness: str = "claude") -> Additions:
+    """turns' launch additions for a `harness` launch (Claude without comms, or Pi),
+    asked once, with the commands the launch grants (`common.commands`), which turns renders into its own
     `MOXI_TURNS_COMMANDS`. turns'
     own error, or its `ValueError` for a harness or command it does not know, is a
     `TurnsAdditions` refusal, so `preview` and the launch say it in one line."""
@@ -214,7 +231,7 @@ def launch_additions(*, cwd: str, env: Mapping[str, str], session_id: str | None
     caught = (ValueError,) + ((turns_error,) if isinstance(turns_error, type)
                               and issubclass(turns_error, BaseException) else ())
     try:
-        got = call("claude", cwd=cwd, env=dict(env), session_id=session_id,
+        got = call(harness, cwd=cwd, env=dict(env), session_id=session_id,
                    commands=tuple(granted))
     except caught as exc:
         raise TurnsAdditions(None, f"turns could not give this launch its additions: "
@@ -254,7 +271,7 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
     request_id = getattr(request, "request_id", None) or str(uuid.uuid4())
     session_id = getattr(request, "session_id", None)
     replay = _replay(request)
-    if (values.get("harness") or "claude") == "claude" and not session_id:
+    if (values.get("harness") or "claude") in store.MINTED and not session_id:
         session_id = str(uuid.uuid4())
     if replay is None and (getattr(resolved, "scratch", False)
                            or (values.get("scratch") and not values.get("cwd"))):
@@ -336,9 +353,10 @@ def _read(row: str, name: object) -> str | None:
                          f"fix the path, or leave {row} out") from exc
 
 
-__all__ = ["COMPOSERS", "HOST", "LINKS", "TURNS_INTERFACE", "Additions", "Composition",
+__all__ = ["ADDITIONS", "COMPOSERS", "HOST", "LINKS", "TURNS_INTERFACE", "Additions", "Composition",
            "Context", "NoBrief", "NotYet", "PromptFile", "SettingsFile", "TooLong",
            "TurnsAdditions", "Unreadable",
            "build", "compose", "context", "child_env", "first_turn", "host_script",
-           "identity_block", "installed", "launch_additions", "moxi_command", "scrub", "stamps",
+           "identity_block", "installed", "launch_additions", "moxi_command",
+           "pi_leg_available", "scrub", "stamps",
            "write_prompt"]
