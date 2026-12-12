@@ -7,14 +7,15 @@ as they were in its parent. `pay(where, parent, commit)` sets each of those path
 is someone else's staging and is left as it is.
 
 It writes the shared index only under git's own lock, `<git dir>/index.lock`, created
-exclusively, so no git writes that index while it does: it copies the index, edits the
-copy with `update-index --index-info`, refreshes the copy so its entries carry the work
-tree files' stat data, and writes the copy's bytes into the lock file,
-which then replaces the index (`moxi.files.replace`, which on Windows tries a refused
-rename again), as git itself writes an index. When the lock stays held
-past `INDEX_WAIT_S`, it changes nothing and says so. `catch_up` does the same for a debt
-and, in the same hold, releases an old `stranded` record: a path whose shared entry still
-holds the blob the record names is set to `HEAD`'s entry.
+exclusively, so no git writes that index while it does: it copies the index, edits the copy
+with `update-index --index-info`, refreshes the copy so its entries carry the work tree
+files' stat data (`--unmerged` before `--refresh`, so a path left in conflict doesn't fail
+it), and writes the copy's bytes into the lock file, which then replaces the index
+(`moxi.files.replace`, which on Windows tries a refused rename again), as git itself writes
+an index. When the lock stays held past `INDEX_WAIT_S`, it changes nothing and says so.
+`catch_up` does the same for a debt and, in the same hold, releases an old `stranded`
+record: a path whose shared entry still holds the blob the record names is set to `HEAD`'s
+entry.
 
 A debt names the commit, its parent and the ref its landing moved. `settle(top, ref,
 commit)` says whether it is due (the ref holds the commit) or can't come due: it opens a
@@ -27,7 +28,7 @@ The git calls of a catch-up, every one on the copy:
 | step | call |
 |---|---|
 | read | `ls-files -s -z`; `diff-tree -r -z --raw --no-renames <parent> <commit>` (`--root <commit>` without a parent); `ls-tree -r -z --full-tree HEAD` |
-| write | `update-index -z --index-info`; `update-index -q --refresh` |
+| write | `update-index -z --index-info`; `update-index -q --unmerged --refresh` |
 | settle | `rev-parse -q --verify <ref>^{commit}`; `merge-base --is-ancestor <commit> <tip>` (`cat-file -e` when it fails); `-c core.filesRefLockTimeout=… -c reftable.lockTimeout=… update-ref --stdin` (`start`, `verify <ref> <tip>`, `prepare`, `abort`) |
 """
 
@@ -231,7 +232,8 @@ def catch_up(top, git_dir, own_dir, *, owed: tuple[str | None, str] | None = Non
                        extra_env=own_index_env(copy))
             if done.returncode != 0:
                 raise GitFailed(("update-index",), done.returncode, done.stderr)
-            done = git(top, "update-index", "-q", "--refresh", extra_env=own_index_env(copy))
+            done = git(top, "update-index", "-q", "--unmerged", "--refresh",
+                       extra_env=own_index_env(copy))
             if done.returncode != 0:
                 raise GitFailed(("update-index",), done.returncode, done.stderr)
             fd = lock["fd"]

@@ -312,6 +312,43 @@ def test_after_a_commit_git_sees_no_changed_file(demo):
     assert git(repo, "diff", "--name-only").stdout == ""
 
 
+def test_a_pass_commits_through_a_conflicted_shared_index(demo):
+    repo = demo.repo()
+    write(repo, "c.txt", "base\n")
+    git(repo, "add", "c.txt")
+    git(repo, "commit", "-q", "-m", "base")
+    git(repo, "checkout", "-q", "-b", "side")
+    write(repo, "c.txt", "side\n")
+    git(repo, "commit", "-q", "-am", "side")
+    git(repo, "checkout", "-q", "main")
+    write(repo, "c.txt", "main\n")
+    git(repo, "commit", "-q", "-am", "main")
+    merge = git(repo, "merge", "side", check=False)
+    assert merge.returncode != 0
+    assert git(repo, "diff", "--name-only", "--diff-filter=U").stdout.splitlines() == ["c.txt"]
+
+    write(repo, "notes/a.md", "one\n")
+    first = moxi_repo.commit(spec(repo))
+    assert first.status == "committed", first
+    assert first.detail == "", first
+    assert first.files == ("notes/a.md",)
+    assert "owed" not in committer.read_state(repo / ".git")
+    assert "notes/a.md" not in staged(repo)
+    assert "notes/a.md" not in git(repo, "diff-files", "--name-only").stdout.splitlines()
+    assert git(repo, "diff", "--name-only", "--diff-filter=U").stdout.splitlines() == ["c.txt"]
+
+    write(repo, "notes/b.md", "two\n")
+    second = moxi_repo.commit(spec(repo))
+    assert second.status == "committed", second
+    assert second.detail == "", second
+    assert second.files == ("notes/b.md",)
+    assert "owed" not in committer.read_state(repo / ".git")
+    assert "notes/b.md" not in staged(repo)
+    assert "notes/b.md" not in git(repo, "diff-files", "--name-only").stdout.splitlines()
+    assert {"notes/a.md", "notes/b.md"} <= set(in_head(repo))
+    assert git(repo, "diff", "--name-only", "--diff-filter=U").stdout.splitlines() == ["c.txt"]
+
+
 def test_renames_and_deletions_commit_and_leave_the_index_in_step(demo):
     repo = demo.repo()
     write(repo, "notes/old.md", PAIRED)
