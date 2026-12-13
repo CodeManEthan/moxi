@@ -587,7 +587,8 @@ next prompt, logs only, or sends by `wake`. A wake adds waiting findings and rep
 once to the next main-loop tool result while a turn runs. While those items wait, the
 floor map the runner gates on names `WAKE_FLOOR_ROW` at 0, so the trip is made even
 when every listener row is below the context; the row leaves the map once the items
-are taken. When the session is idle or
+are taken. An answer past the harness's wait leaves them queued, and a context ask
+the runner abandons puts back any it had taken. When the session is idle or
 the turn ends with items waiting, it opens one turn whose visible prompt is only
 `Message from <child>` and whose added context carries the items; the delivery is
 withdrawn if a tool result drained them first. `while-running` slips a report into the

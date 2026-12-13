@@ -722,6 +722,50 @@ def test_a_long_context_ask_runs_once_while_the_runner_polls(claude):
         SLOW_CONTEXT_RELEASE.set()
 
 
+def test_an_abandoned_wake_prompt_puts_the_finding_back(claude):
+    """A wake prompt the runner abandons before taking the answer puts its items back."""
+    started = threading.Event()
+    release = threading.Event()
+    done = threading.Event()
+
+    def block(event):
+        started.set()
+        release.wait(2)
+        done.set()
+        return "row text"
+
+    registry = Registry((Listener("slow", frozenset({"prompt"}),
+                                  f"{__name__}:block", _fn=block),))
+    ep, runner = claude(registry=registry)
+    try:
+        ep.register_child("w1", "sub", delivery="with-prompt", late_report="wake")
+        ep.place_report("w1", "kept", kind="deliver", report_kind="finding")
+        line = None
+        for _ in range(4):
+            got = runner.next_line(timeout=2)
+            if got.get("op") == "submit":
+                line = got
+                break
+        assert line is not None and line["text"] == "Message from sub"
+        assert runner.enter(line["nonce"], draft=False, agents=0)["verdict"] == "pass"
+        first = runner.post(leg.PATH_CONTEXT, {
+            "event": "prompt", "session_id": "s-1", "text": "Message from sub",
+            "wait_ms": 50, "abandon_ms": 80})
+        assert first["pending"] is True and started.wait(1)
+        deadline = time.monotonic() + 1
+        while ep.harness._context_tasks and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ep.harness._context_tasks == {}
+        release.set()
+        assert done.wait(2)
+        deadline = time.monotonic() + 2
+        while not ep._wake_items and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ep.after_tool("Read") == "Finding from sub:\nkept"
+    finally:
+        release.set()
+
+
 def test_an_abandoned_context_ask_is_forgotten_at_its_bound(claude):
     SLOW_CONTEXT_STARTED.clear()
     SLOW_CONTEXT_RELEASE.clear()

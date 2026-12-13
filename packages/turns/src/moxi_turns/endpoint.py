@@ -142,6 +142,10 @@ AWAIT_MARGIN_S = 0.5
 #: The after-tool floor row sent at 0 while hidden wake items wait, and left out once
 #: they are taken. Not a listener row: an ask that names it asks no listener.
 WAKE_FLOOR_ROW = "turns.wake"
+#: How long past this endpoint's own bound a harness still waits for an after-tool
+#: or prompt answer. Past that the answer is not shown, so wake items are not taken
+#: for it.
+RUNNER_ASK_MARGIN_S = 1.0
 
 #: A delivery's states: held behind a turn or the load gate; handed to `submit` and not
 #: yet tied; a steer handed to `append` and not yet confirmed; a fork handed to `fork`
@@ -462,6 +466,8 @@ class Endpoint:
         self._wake_floor_due = False
         #: Serializes floor sends so the last one re-reads the latest map.
         self._floor_send = threading.Lock()
+        #: Wake items taken for a prompt answer the runner has not accepted yet.
+        self._wake_loan: list[tuple[str, str, str]] | None = None
         #: The one queued `Message from <child>` delivery, while one exists.
         self._wake_delivery: str | None = None
         #: A child fork's report refusals by agent, and each retry round's round before it.
@@ -856,7 +862,9 @@ class Endpoint:
         The event's `own` is true when the origin is on `prompt.own_origins`, read now.
         `delivery_id` is the delivery the adapter handed in as this prompt, whose `by` and
         `senders` the event carries as `delivery_by` and `delivery_senders` (None for a
-        prompt turns did not hand in). When that delivery is a steer the harness held
+        prompt turns did not hand in). A wake prompt includes its hidden items only while
+        this call is still inside `prompt_wait_s` plus `RUNNER_ASK_MARGIN_S`; past that
+        they stay queued. When that delivery is a steer the harness held
         (`on_steer_held`), the event's `text` is the steer's text: the harness's prompt
         only points at the text it holds, and the listeners read what the steer says, as
         they read a delivery's prompt. `opens` is true when the prompt opens a turn, false
@@ -890,22 +898,21 @@ class Endpoint:
         with self._lock:
             late, self._late_reports = self._late_reports, []
             duty, self._note_at_prompt = self._note_at_prompt, None
-            is_wake = delivery_id is not None and delivery_id == self._wake_delivery
-            wake = self._take_wake_items() if is_wake else None
-            if is_wake:
-                self._wake_delivery = None
-        self._flush_wake_floor()
-        parts = [t for t in (duty, context, *late, wake) if t]
+        base = [t for t in (duty, context, *late) if t]
         if hold_later:
             holding, fired_at = self._hold_register(fired) if fired else ([], 0.0)
             later = self._keep_later(holding, fired_at) if holding else None
+            wake = self._finish_wake_prompt(started, delivery_id)
+            parts = [t for t in (*base, wake) if t]
             if later is not None and not parts:
                 parts = [later.line()]
             return turns_listeners.JOIN.join(parts) or None, later
         if not fired:
-            return turns_listeners.JOIN.join(parts) or None
+            wake = self._finish_wake_prompt(started, delivery_id)
+            return turns_listeners.JOIN.join([*base, *([wake] if wake else [])]) or None
         lines = self._hold(fired, started)
-        return turns_listeners.JOIN.join([*parts, *lines]) or None
+        wake = self._finish_wake_prompt(started, delivery_id)
+        return turns_listeners.JOIN.join([*base, *([wake] if wake else []), *lines]) or None
 
     def _recent_turns(self) -> tuple | None:
         """The session's recent turns for this prompt, when a `prompt` row asks for
@@ -1241,6 +1248,58 @@ class Endpoint:
             f"{'Finding' if kind == 'finding' else 'Report'} from {child}:\n{text}"
             for child, kind, text in items)
 
+    def _answer_on_time(self, started: float, bound_s: float) -> bool:
+        """Whether a harness still waiting since `started` can show this answer."""
+        return time.monotonic() - started <= bound_s + RUNNER_ASK_MARGIN_S
+
+    def _finish_wake_prompt(self, started: float, delivery_id: str | None) -> str | None:
+        """Take a wake prompt's hidden items when the harness can still show them.
+
+        The delivery is cleared either way: this prompt was that wake. Past the
+        harness's wait the items stay queued. Taken items are held as `_wake_loan`
+        until the runner accepts the answer or abandons it."""
+        with self._lock:
+            is_wake = delivery_id is not None and delivery_id == self._wake_delivery
+            items = list(self._wake_items)
+            wake = (self._take_wake_items()
+                    if is_wake and self._answer_on_time(started, self.prompt_wait_s)
+                    else None)
+            if is_wake:
+                self._wake_delivery = None
+            if wake is not None:
+                self._wake_loan = items
+        self._flush_wake_floor()
+        return wake
+
+    def _finish_wake_tool(self, started: float) -> str | None:
+        """Take hidden items for a main-loop tool result the harness can still show."""
+        with self._lock:
+            if not self._answer_on_time(started, self.after_tool_wait_s):
+                return None
+            wake = self._take_wake_items()
+        self._flush_wake_floor()
+        return wake
+
+    def detach_wake_loan(self) -> list[tuple[str, str, str]] | None:
+        """The wake items the last prompt answer took, and not yet accepted or put back."""
+        with self._lock:
+            loan = self._wake_loan
+            self._wake_loan = None
+            return loan
+
+    def restore_wake_loan(self, loan: list[tuple[str, str, str]] | None) -> None:
+        """Put `loan` back at the front of the hidden queue. A runner that abandoned
+        the answer that carried them calls this."""
+        if not loan:
+            return
+        with self._lock:
+            was_empty = not self._wake_items
+            self._wake_items = list(loan) + self._wake_items
+            self._wake_waiting = True
+            if was_empty:
+                self._wake_floor_due = True
+        self._flush_wake_floor()
+
     def _queue_wake(self) -> None:
         """Under the endpoint lock, queue the one visible wake line when needed."""
         if not self._wake_items or self._wake_delivery is not None:
@@ -1271,18 +1330,18 @@ class Endpoint:
         after-tool point (`pre`). Asks the after-tool rows `rows` names (every one when
         None), bounded together by `after_tool.wait_ms`; returns their texts joined, which
         the model reads after the tool. Floors are the harness's to apply: this asks
-        what it is given. `record_path` is the file the call's agent writes its records
+        what it is given. Hidden wake items ride a main-loop call only while it is still
+        inside `after_tool.wait_ms` plus `RUNNER_ASK_MARGIN_S`; past that they stay
+        queued. `record_path` is the file the call's agent writes its records
         to, when the harness knows it per call; else the harness's `record_path`.
         `tool_input` and `tool_response` are the call's input and the tool's result, for
         a tool in `after_tool_io`, or `tool_io_dropped` when they would not fit a
         message; they reach only the rows naming the tool."""
         if self._gone is not None:
             return None
-        with self._lock:
-            wake = self._take_wake_items() if agent_id is None else None
-        self._flush_wake_floor()
+        started = time.monotonic()
         if not self._after_tool.rows:
-            return wake
+            return None if agent_id else self._finish_wake_tool(started)
         if record_path is None:
             record_path = getattr(self.harness, "record_path", None)
         main = not agent_id
@@ -1307,6 +1366,7 @@ class Endpoint:
                             else None,
                             tool_io_dropped=True if named and tool_io_dropped else None)
         heard = self._after_tool.ask(event, rows, reply_text_rows=askers)
+        wake = None if agent_id else self._finish_wake_tool(started)
         return turns_listeners.JOIN.join(t for t in (wake, heard) if t) or None
 
     def load(self) -> None:
@@ -3151,5 +3211,6 @@ def _moved(reading: Reading, version_seen: int | None) -> str | None:
 
 
 __all__ = ["COMMAND_RATE_S", "COMMAND_WAIT_S", "SETTLED_KEPT", "PENDING_TTL_S",
-           "SHELL_REPORT_MARGIN_S", "HOLD_STEP_S", "WAKE_FLOOR_ROW", "Endpoint",
+           "SHELL_REPORT_MARGIN_S", "HOLD_STEP_S", "RUNNER_ASK_MARGIN_S",
+           "WAKE_FLOOR_ROW", "Endpoint",
            "Handed", "LaterHold", "fork_note", "package_version"]

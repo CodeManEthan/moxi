@@ -66,8 +66,9 @@ step came with leg 4.
 its floor in tokens (0 for a row with no floor, or before its first read). While hidden
 findings or reports wait, the map also names `WAKE_FLOOR_ROW` at 0, so the main-loop
 trip is made even when every listener row is above the context; the row is absent once
-those items are taken, and the endpoint adds their text and asks no listener for that
-id. An empty map means no row: the runner never asks `/ask/after-tool`. After a tool
+those items are taken. An answer past the runner's wait leaves them queued. The
+endpoint adds their text and asks no listener for that id. An empty map means no row:
+the runner never asks `/ask/after-tool`. After a tool
 call the runner asks the rows the floors let through: on the main loop (no `agentId`),
 a row whose floor is above the context's tokens from the last `session.measure` is
 skipped; an agent's call, or a context not known yet (none since the last SessionStart),
@@ -309,8 +310,9 @@ hook ran. The first ask also carries `abandon_ms`, the runner's outer bound. The
 runs the event once. While it is unfinished, it answers
 `{"ok": true, "ask": <id>, "pending": true}`; the runner polls with
 `{ask: <id>, wait_ms}`. If the runner abandons an ask after receiving its id, it sends
-`{ask: <id>, cancel: true}` and the endpoint answers `{cancelled: true | false}`. The
-final answer is `{"ok": true, "context": "<text>" | null}`, the event's
+`{ask: <id>, cancel: true}` and the endpoint answers `{cancelled: true | false}`. A
+cancelled ask, or one its abandon timer drops, puts back any wake items its answer had
+taken. The final answer is `{"ok": true, "context": "<text>" | null}`, the event's
 `additionalContext`. One request waits no more than 20 seconds, below Claude Code's
 30-second mod HTTP limit. The whole ready wait stays inside `listen.wait_ms`, and the
 whole prompt wait inside `prompt_wait_ms`.

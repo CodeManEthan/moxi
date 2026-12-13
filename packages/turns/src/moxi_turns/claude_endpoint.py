@@ -241,6 +241,8 @@ class _ContextTask:
     done: threading.Event = field(default_factory=threading.Event)
     context: str | None = None
     error: Exception | None = None
+    #: Wake items the prompt answer took, until the runner accepts or abandons it.
+    loan: list[tuple[str, str, str]] | None = None
 
 
 class ClaudeHarness(Harness):
@@ -826,8 +828,13 @@ class ClaudeHarness(Harness):
             if isinstance(ask, bool) or not isinstance(ask, int):
                 raise leg.BadRequest('a context cancellation needs "ask", a whole number')
             with self._lock:
-                cancelled = self._context_tasks.pop(ask, None) is not None
-            return {"cancelled": cancelled}
+                task = self._context_tasks.pop(ask, None)
+                loan = None if task is None else task.loan
+                if task is not None:
+                    task.loan = None
+            if loan:
+                self.endpoint.restore_wake_loan(loan)
+            return {"cancelled": task is not None}
         if ask is None:
             ask = next(self._context_ids)
             task = _ContextTask()
@@ -846,8 +853,12 @@ class ClaudeHarness(Harness):
             if abandon_ms is not None:
                 def abandon() -> None:
                     with self._lock:
-                        if self._context_tasks.get(ask) is task:
-                            self._context_tasks.pop(ask, None)
+                        if self._context_tasks.get(ask) is not task:
+                            return
+                        self._context_tasks.pop(ask, None)
+                        loan = task.loan
+                        task.loan = None
+                    self.endpoint.restore_wake_loan(loan)
 
                 timer = threading.Timer(abandon_ms / 1000, abandon)
                 timer.daemon = True
@@ -859,6 +870,16 @@ class ClaudeHarness(Harness):
                 except Exception as exc:  # noqa: BLE001 -- returned on the polling request
                     task.error = exc
                 finally:
+                    task.loan = self.endpoint.detach_wake_loan()
+                    with self._lock:
+                        abandoned = self._context_tasks.get(ask) is not task
+                        if abandoned:
+                            loan = task.loan
+                            task.loan = None
+                        else:
+                            loan = None
+                    if loan:
+                        self.endpoint.restore_wake_loan(loan)
                     task.done.set()
 
             threading.Thread(target=answer, daemon=True,
@@ -878,7 +899,10 @@ class ClaudeHarness(Harness):
             return {"ask": ask, "pending": True}
         with self._lock:
             self._context_tasks.pop(ask, None)
+            loan = task.loan
+            task.loan = None
         if task.error is not None:
+            self.endpoint.restore_wake_loan(loan)
             raise task.error
         return {"context": task.context}
 

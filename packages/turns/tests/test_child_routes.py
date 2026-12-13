@@ -105,6 +105,65 @@ def test_hold_none_with_a_while_running_report_is_handed_in(parent):
     assert parent.invocations.state("t4")["end"] == "passed"
 
 
+def _jump_clock(monkeypatch, jump_s: float):
+    """Move `endpoint.time.monotonic` forward once, on the first call of `jump`."""
+    import moxi_turns.endpoint as endpoint_mod
+
+    real = time.monotonic
+    state = {"extra": 0.0, "used": False}
+
+    def mono():
+        return real() + state["extra"]
+
+    def jump() -> None:
+        if not state["used"]:
+            state["used"] = True
+            state["extra"] += jump_s
+
+    monkeypatch.setattr(endpoint_mod.time, "monotonic", mono)
+    return jump
+
+
+def test_a_late_after_tool_answer_leaves_the_wake_items(parent, monkeypatch):
+    """An after-tool answer past the harness's wait does not take the hidden items."""
+    parent.register_child("w1", "sub", delivery="with-prompt", late_report="wake")
+    parent.turn_started("turn-1")
+    parent.place_report("w1", "kept", kind="deliver", report_kind="finding")
+    parent._after_tool.rows = {
+        "late:after": Listener("late", frozenset({"after-tool"}), "listener_targets:after")}
+    jump = _jump_clock(monkeypatch, parent.after_tool_wait_s + 1.0 + 0.05)
+
+    def late(event, rows, reply_text_rows=None):
+        jump()
+        return "heard"
+
+    monkeypatch.setattr(parent._after_tool, "ask", late)
+    assert parent.after_tool("Read") == "heard"
+    assert parent.after_tool("Read") == "Finding from sub:\nkept\n\nheard"
+
+
+def test_a_late_wake_prompt_leaves_the_items_for_the_next_tool(parent, monkeypatch):
+    """A wake prompt answered past the harness's wait does not take the hidden items."""
+    import moxi_turns.endpoint as endpoint_mod
+
+    parent.harness.auto = False
+    parent.register_child("w2", "sub", delivery="with-prompt", late_report="wake")
+    parent.place_report("w2", "kept", kind="deliver", report_kind="finding")
+    _wait_submitted(parent.harness)
+    wake = parent.harness.submitted[0]
+    jump = _jump_clock(monkeypatch, parent.prompt_wait_s + 1.0 + 0.05)
+    real = endpoint_mod.turns_listeners.ask_prompt
+
+    def late_ask(*args, **kwargs):
+        jump()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(endpoint_mod.turns_listeners, "ask_prompt", late_ask)
+    assert parent.prompt(wake.text, None, delivery_id=wake.id) == "row text"
+    parent.turn_started("turn-1")
+    assert parent.after_tool("Read") == "Finding from sub:\nkept"
+
+
 def test_a_wake_finding_rides_one_main_loop_tool_result_and_changes_no_state(parent):
     parent.register_child("w1", "sub", delivery="with-prompt", late_report="wake")
     parent.turn_started("turn-1")
