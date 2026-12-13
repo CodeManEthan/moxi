@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `moxi rounds quiet -- COMMAND ...` now keeps install updates apart from checks,
+  finishes, verdicts and merge-queue lander passes with live process tickets. Both sides
+  announce before they read, nested rounds commands share their holder's ticket, and a
+  process that sees an update or a changed install record starts fresh. A lander starts
+  its successor without inheriting the old ticket. Hand install updates can use the same
+  gate, which waits politely for 30 minutes by default and exits 75 without running the
+  command if live work remains at its give-up time.
 - A queue project's optional `ci.move` table can move named jobs that have waited on a
   full runner label to an online, idle runner with another label. The lander cancels
   the run, waits for it to end, runs the route command, reruns its cancelled jobs once,

@@ -23,8 +23,9 @@ detached process outside the caller's job on Windows), its output appended to it
 the core. Either way it runs the interpreter that started it, `python -m moxi rounds
 land --repo KEY`, in the repo's root, with the starter's `PATH`, `HOME`, git's and gh's
 credentials (`SSH_AUTH_SOCK`, `GH_TOKEN`, `GITHUB_TOKEN`, `GH_CONFIG_DIR`), the XDG
-roots and every `MOXI_` variable (`ENV_KEPT`, `KEPT_PREFIX`), since a user unit starts
-from the user manager's environment and not the caller's. Its output goes to
+roots and every `MOXI_` variable (`ENV_KEPT`, `KEPT_PREFIX`) except
+`MOXI_ROUNDS_QUIET_TICKET`, since a user unit starts from the user manager's environment
+and not the caller's. Its output goes to
 `lander.log` in the repo's queue folder.
 
 **When it exits** (`run`): when `settled` says nothing keeps it: no member waits, no
@@ -41,6 +42,11 @@ own lander, which finds the lock free. So while a member waits, a lander
 runs, or the next command that reads the queue starts one.
 
 Each pass of its loop is `step`, run every `POLL_S` while it holds the lock.
+The lander reads the install's source record when it starts. Before each pass it writes
+its quiet-gate ticket, reads pending and the record, and passes the ticket to every
+command the pass starts. If an update is live or the record changed, it removes the
+ticket, releases the lander lock, waits for the update to clear, starts its successor
+through `ensure`, and exits. A successful pass removes its ticket before the next wait.
 
 **A carry's check** runs in a thread of the lander, beside its passes
 (`batching._Pass.start_carry`), in the carry worktree `batching.CARRY_PLACE`, its tag in that
@@ -69,7 +75,7 @@ from pathlib import Path
 
 from moxi import files, proc
 
-from . import batching, folders, queue_file, telling
+from . import batching, folders, queue_file, quiet, telling
 from . import settings as own
 
 #: The lander lock's file and the lander's log, in the repo's queue folder.
@@ -136,10 +142,12 @@ def seen_running(repo: str, env=None) -> bool:
 
 def lander_env(env=None) -> dict[str, str]:
     """The environment a lander is started with: `ENV_KEPT` and every `MOXI_` variable
-    of `env` (the process's own when left out)."""
+    of `env` (the process's own when left out), except the quiet ticket of the process
+    that starts it. Each lander pass takes its own ticket."""
     source = os.environ if env is None else env
     return {key: value for key, value in source.items()
-            if key in ENV_KEPT or key.startswith(KEPT_PREFIX)}
+            if (key in ENV_KEPT or key.startswith(KEPT_PREFIX))
+            and key != quiet.TICKET_ENV}
 
 
 def argv(repo: str) -> list[str]:
@@ -193,7 +201,7 @@ def start(repo: str, *, env=None, spawn: Callable[[list[str], dict], None] | Non
 def ensure(repo: str, *, env=None, spawn=None) -> Started | None:
     """Start a lander for `repo` when something keeps one (`settled`) and none holds
     the lock; what was started, None when nothing was."""
-    if settled(repo, queue_file.read(repo, env)) or held(repo):
+    if settled(repo, queue_file.read(repo, env)) or held(repo, env):
         return None
     return start(repo, env=env, spawn=spawn)
 
@@ -220,14 +228,27 @@ def run(repo: str, *, say: Callable[[str], None] = print,
         step: Callable[[str], None] | None = None, poll_s: float = POLL_S,
         sleep: Callable[[float], None] = time.sleep, env=None) -> str:
     """Run the lander for `repo` until nothing keeps it; why it stopped, in words.
-    `step(repo)` is one pass of its work, run every `poll_s` while it holds the lock."""
+    `step(repo)` is one pass of its work, run every `poll_s` while it holds the lock.
+
+    Each pass takes a quiet ticket and compares the install's source record with the
+    one read when this lander started. On a live update or a changed record, the pass
+    does no work: this lander releases its lock, waits for the update to clear, starts
+    its successor through `ensure`, and exits."""
     step = step or (lambda _repo: None)
+    start_stamp = quiet.record_stamp()
+    blocked = False
     with holding(repo, env=env) as taken:
         if not taken:
             say(f"another lander holds {repo}'s lock: nothing to do")
             return "held"
         say(f"lander of {repo}: started, pid {os.getpid()}")
-        _work(repo, step=step, poll_s=poll_s, sleep=sleep, env=env)
+        try:
+            _work(repo, step=step, poll_s=poll_s, sleep=sleep, env=env,
+                  start_stamp=start_stamp)
+        except _QuietBlocked:
+            blocked = True
+    if blocked:
+        return _after_update(repo, say=say, env=env)
     while True:
         # Read again after the release: a member that joined while this lander was on
         # its way out is taken now, or by the lander its finish started.
@@ -239,12 +260,40 @@ def run(repo: str, *, say: Callable[[str], None] = print,
                 say(f"lander of {repo}: another lander took the lock, exiting")
                 return "handed"
             say(f"lander of {repo}: a member joined as it exited; going on")
-            _work(repo, step=step, poll_s=poll_s, sleep=sleep, env=env)
+            try:
+                _work(repo, step=step, poll_s=poll_s, sleep=sleep, env=env,
+                      start_stamp=start_stamp)
+            except _QuietBlocked:
+                blocked = True
+        if blocked:
+            return _after_update(repo, say=say, env=env)
 
 
-def _work(repo, *, step, poll_s, sleep, env) -> None:
+def _after_update(repo: str, *, say: Callable[[str], None], env) -> str:
+    """Wait for an install update, ask `ensure` for a successor, and stop."""
+    quiet.wait_clear(env=env)
+    successor = ensure(repo, env=env)
+    how = "successor started" if successor is not None else "no successor needed"
+    say(f"lander of {repo}: install update found; {how}, exiting")
+    return "updated"
+
+
+class _QuietBlocked(Exception):
+    """This lander's install changed before a pass could begin."""
+
+
+def _work(repo, *, step, poll_s, sleep, env, start_stamp) -> None:
     while True:
-        step(repo)
+        try:
+            ticket = quiet.enter("land", start_stamp, repo=repo, env=env)
+        except quiet.Blocked:
+            raise _QuietBlocked from None
+        try:
+            with quiet.passing(ticket):
+                step(repo)
+        finally:
+            if ticket is not None:
+                quiet.remove(ticket.path)
         if settled(repo, queue_file.read(repo, env), env=env):
             return
         sleep(poll_s)

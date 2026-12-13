@@ -3,7 +3,8 @@ check it, read its CI, and land it.
 
 Every pass reads the queue file and git afresh and does the next thing they call for,
 so a lander killed anywhere is finished by the next one. The lander's records name it
-`rounds` (`LANDER`).
+`rounds` (`LANDER`). The lander holds a quiet-gate ticket around the whole call to
+`step`, so every command and candidate check the pass starts inherits that ticket.
 
 **Take** (`take`): every urgent member that waits, in join order, and no other; else,
 unless the queue is paused, every member that waits, in join order.
