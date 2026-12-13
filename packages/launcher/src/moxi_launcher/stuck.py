@@ -165,15 +165,18 @@ def _inputs(conn: sqlite3.Connection, row: store.LaunchRow,
 
 def _marked(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str,
             newest_request_at: float | None) -> bool:
-    for request_id in store.chain(conn, row.request_id):
-        for run in store.runs(conn, request_id=request_id):
-            if run.session_id != session_id:
-                continue
-            if any(event.kind == KIND and (newest_request_at is None
-                                           or _epoch(event.at) > newest_request_at)
-                   for event in store.run_events(conn, run.run_id)):
-                return True
-    return False
+    marks = conn.execute(
+        "WITH RECURSIVE chain(id) AS (SELECT ? UNION "
+        "SELECT CASE n.k WHEN 0 THEN l.relaunch_of ELSE l.resume_of END "
+        "FROM launches l JOIN chain c ON l.request_id = c.id "
+        "CROSS JOIN (SELECT 0 AS k UNION ALL SELECT 1) n "
+        "WHERE (CASE n.k WHEN 0 THEN l.relaunch_of ELSE l.resume_of END) IS NOT NULL) "
+        "SELECT e.at FROM chain c JOIN runs r ON r.request_id = c.id "
+        "JOIN run_events e ON e.run_id = r.run_id "
+        "WHERE r.session_id = ? AND e.kind = ?",
+        (row.request_id, session_id, KIND))
+    return any(newest_request_at is None or _epoch(at) > newest_request_at
+               for (at,) in marks)
 
 
 def _pane(row: store.LaunchRow, slots_api: Any, secrets_api: Any) -> dict[str, Any]:

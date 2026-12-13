@@ -586,6 +586,24 @@ def test_unhandled_hands_wait_five_seconds_then_ten(rig, reads, peers):
     assert peer.handed() == [mid, mid, mid]
 
 
+def test_a_relook_before_backoff_ends_releases_at_the_due_time(
+        rig, reads, peers):
+    reads[REVIEWER_Q] = cache.WARM
+    peer = peers()
+    mid = post(rig, [REVIEWER_Q], "release this when its backoff ends")
+    assert wait_until(lambda: peer.handed() == [mid])
+
+    peer.turn(unhandled=[mid], hand_in_failed=True, turned=False)
+    rig.clock.advance(1)
+    peer.activity(kind="relook")
+    assert peer.handed() == [mid]
+
+    rig.clock.advance(4)
+    with rig.daemon._backoff_cond:
+        rig.daemon._backoff_cond.notify_all()
+    assert wait_until(lambda: peer.handed() == [mid, mid])
+
+
 def test_one_messages_backoff_does_not_hold_another_message(rig, reads, peers):
     reads[REVIEWER_Q] = cache.WARM
     peer = peers()
@@ -709,6 +727,37 @@ def test_launcher_absence_or_read_error_leaves_the_backoff_as_the_only_hold(
     assert peer.handed() == [mid]
     if launcher == "read-error":
         assert "could not read whether launcher marks session" in caplog.text
+
+
+@pytest.mark.parametrize("launcher", ["older", "busy"])
+def test_an_unreadable_launcher_logs_once_while_a_row_backs_off(
+        rig, reads, peers, monkeypatch, caplog, launcher):
+    from moxi import modules
+
+    if launcher == "older":
+        api = SimpleNamespace()
+    else:
+        def stuck(session_id):
+            assert session_id
+            raise RuntimeError("launcher store busy")
+
+        api = SimpleNamespace(stuck=stuck)
+    monkeypatch.setattr(modules, "load",
+                        lambda name: SimpleNamespace(ok=True, api=api))
+    reads[REVIEWER_Q] = cache.WARM
+    peer = peers()
+    mid = post(rig, [REVIEWER_Q], "keep this in backoff")
+    assert wait_until(lambda: peer.handed() == [mid])
+    peer.turn(unhandled=[mid], hand_in_failed=True, turned=False)
+
+    with caplog.at_level(logging.WARNING, logger="comms.daemon"):
+        peer.ready("compact")
+        peer.ready("compact")
+
+    warnings = [record.getMessage() for record in caplog.records
+                if "could not read whether launcher marks session" in record.getMessage()]
+    assert len(warnings) == 1
+    assert peer.handed() == [mid]
 
 
 def test_an_unhandled_id_this_binding_was_not_handed_is_ignored(rig, reads, peers):

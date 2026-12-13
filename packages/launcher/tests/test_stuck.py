@@ -21,6 +21,11 @@ class Cache:
                                reason=self.reason)
 
 
+class UnreadCache:
+    def last_requests(self, harness, session_id, **options):
+        pytest.fail("an unmarked session must not read request transcripts")
+
+
 class Slots:
     def __init__(self, text="first\nsecret\nlast"):
         self.text = text
@@ -184,6 +189,12 @@ def test_the_api_reads_only_a_current_stuck_mark(conn, monkeypatch):
     assert api.stuck(SID) is True
 
     cache.newest_at = store.parse_time(TIMES[4]).timestamp()
+    assert api.stuck(SID) is False
+
+
+def test_the_api_does_not_read_requests_for_an_unmarked_session(conn, monkeypatch):
+    monkeypatch.setattr(stuck, "_cache_api", lambda: UnreadCache())
+
     assert api.stuck(SID) is False
 
 

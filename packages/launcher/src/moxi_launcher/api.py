@@ -1785,6 +1785,8 @@ def stuck(session_id: str, *, timeout_s: float = 1.0) -> bool:
     with store.reading(timeout=timeout_s) as conn:
         if conn is None or (row := store.resolve(conn, session_id)) is None:
             return False
+        if not stuck_read._marked(conn, row, session_id, None):
+            return False
         found = stuck_read.read(conn, row, session_id)
         return found.stuck and stuck_read._marked(
             conn, row, session_id, found.newest_request_at)
