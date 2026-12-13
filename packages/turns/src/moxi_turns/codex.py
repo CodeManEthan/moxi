@@ -282,6 +282,7 @@ class CodexHarness(Harness):
     name = "codex"
     can = frozenset({"deliver", "only-if-idle", "steer", "stop-handler", "compact",
                      "agents", "shells", "stop-shells", "guards", "after-tool", "usage",
+                     "reply-text",
                      "mcp-token", "environ", "keep"})
     mod_version = None
 
@@ -623,8 +624,6 @@ class CodexHarness(Harness):
             if context is not None:
                 rows = [rid for rid, floor in self.endpoint.floors.values().items()
                         if context >= floor]
-                if not rows:
-                    return {}
         text = self.endpoint.after_tool(
             tool, tool_use_id=_text(frame.get("tool_use_id")), agent_id=agent_id,
             point="after", rows=rows, record_path=self._record_path(frame))

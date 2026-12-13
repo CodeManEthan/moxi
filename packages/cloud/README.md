@@ -98,8 +98,8 @@ has no bound.
 | `cli_wait_s` | `120` | how long, in seconds, `start --cli` lets `claude --cloud` run on a private terminal |
 | `triggers_guard.round` | `false` | the trigger gate's round half: a cloud build starts only from a commissioned stage of a round (needs turns and rounds) |
 | `triggers_guard.setup` | `false` | the trigger gate's setup half: a trigger's environment and sources must carry your loadout (needs turns) |
-| `triggers_check.tell` | `[]` | the comms names `moxi cloud triggers check` tells of skipped rounds, non-builds, refusals and a ledger not fed; empty prints only |
-| `triggers_check.fresh_s` | `3600` | seconds the trigger ledger stays fresh after a full `RemoteTrigger` list; past them the check says it isn't fed |
+| `triggers_check.tell` | `[]` | the comms names `moxi cloud triggers check` tells of skipped rounds, non-builds, refusals, each list page that did not feed the ledger and a ledger no page fed recently; empty prints only |
+| `triggers_check.fresh_s` | `3600` | seconds the trigger ledger stays fresh after a `RemoteTrigger` list page feeds it; past them the check says it isn't fed |
 
 The `env` default asks Claude Code for the 1-hour prompt cache, which needs Claude Code
 2.1.242 or later. A subscription within its included usage already gets the 1-hour cache.
@@ -151,10 +151,11 @@ Calls that only read or fire a trigger already judged pass without the gate read
 anything: `list`, `get`, `list_runs`, `get_run_log`, `create_webhook_trigger`, a `run`
 with no body, and an `update` that sets only its name, schedule, enabled state or MCP
 connections. A `create` is judged whole. With the round half on, an `update` or `run`
-that changes the brief or the sources must send both, so the brief is judged against the
-repositories it will run with; the setup half alone judges only the environment and the
-sources it sets. An action or a body field the gate doesn't know is refused until cloud
-names it.
+that changes the brief or the sources must send both, plus
+`job_config.ccr.environment_id`, so the brief is judged against the repositories it will
+run with and RemoteTrigger accepts the partial `job_config`; the setup half alone judges
+only the environment and the sources it sets. An action or a body field the gate doesn't
+know is refused until cloud names it.
 
 In a shell command, the gate reads Claude Code's `Bash` and `PowerShell` calls and each
 other harness's shell call, Pi's `bash` and `powershell` among them. A `PowerShell` call,
@@ -199,11 +200,17 @@ result (turns' `tools` option). On a `list`, `get`, `create` or `update` the row
 each trigger it finds to `triggers/ledger.jsonl`, one line each time a trigger changes:
 its id, name, when and how it was made, its environment, its repos, the lines of its
 brief that say what it is, and the same hash of the brief the gate's admissions hold. It
-keeps no brief text. A `list` also writes a line saying a full list was read. A result
-that doesn't read writes one line saying why; so does a result turns dropped for passing
-the 4 MiB it carries in a message. The doctor warns while the newest ledger line is
-unread and counts the dropped ones. The row reads nothing else, rounds included, and a
-fault in it never stops the call.
+keeps no brief text. `RemoteTrigger list` returns only the newest page. Each `list` writes
+a line saying whether that page fed the ledger and, for a newest-first page, the trigger
+ids in page order. A whole list feeds the ledger. Otherwise a page feeds it only when
+its oldest trigger was on an earlier newest-first page, which proves nothing sat between
+the page and what the ledger already held. The first page does not feed unless it is the
+whole list. A page that does not feed still keeps its ids, so the next page can reach
+back to it. A result that doesn't read writes one line saying why; so does a result turns
+dropped for passing the 4 MiB it carries in a message. The doctor warns while the newest
+ledger line is unread, counts the dropped ones, and says when a list page last fed the
+ledger. The row reads nothing else, rounds included, and a fault in it never stops the
+call.
 
 `moxi cloud triggers check` joins the ledger with `admitted.jsonl` by brief hash and finds:
 
@@ -217,8 +224,10 @@ fault in it never stops the call.
 - **admitted**: each build an admission covers, with its stage and the session that sent
   it. This one goes to the round's lead the admission names;
 - **refusals**: how many calls the gate refused per session since the last check;
-- **not fed**: no full `RemoteTrigger` list reached the ledger within
-  `triggers_check.fresh_s`, since an empty check would otherwise read as all clear.
+- **not fed**: one line for each `list` page that did not feed the ledger, keyed by that
+  list's time, even if a later page fed it before the check ran; and a separate line when
+  no page fed it within `triggers_check.fresh_s`, since an empty check would otherwise
+  read as all clear. Both lines name the one-page limit and say to run `list` more often.
 
 With comms installed, each line goes through comms' teller under cloud's reserved name
 `cloud`, to `triggers_check.tell` (or the lead), and is tried again while comms can't be
@@ -228,8 +237,11 @@ a new brief is a new line. `--all` prints every line again. The check reads no r
 
 What the ledger can't see: a trigger no `RemoteTrigger` result in a session with this row
 has shown. A trigger made on claude.ai, in the Claude app or by a session on a machine
-without cloud and turns is seen only when a later `list` runs here. Codex and OpenCode
-have no `RemoteTrigger`, and their events carry no input or result.
+without cloud and turns is seen only when a later `list` page reaches it. A trigger older
+than the newest page is known only when its own `create`, `update` or `get` result reached
+the row, or a chain of newest-first pages reached back to it. More triggers made between
+two lists than one page holds leave a gap, which the check reports as not fed. Codex and
+OpenCode have no `RemoteTrigger`, and their events carry no input or result.
 
 ## Notes
 
@@ -247,5 +259,42 @@ gate (an error when a switch is on and turns is missing, or the round half is on
 rounds is missing or too old), the setup half's checks (a warning for each one left
 off by an empty `loadout_repo` or an `environment` that is not an `env_` id), the trigger
 ledger's row (a warning when it isn't registered with turns or its newest line is
-unread, else how many triggers the ledger holds and when a full list last fed it), and
+unread, else how many triggers the ledger holds and when a list page last fed it; while
+none has, the row names the one-page limit), and
 the results turns dropped before they reached the ledger (a warning naming how many).
+
+## Notes in a session
+
+With notes at interface 2 (`moxi install cloud --with notes`), a session gets its
+project's notes export by default. `moxi cloud start --notes NAME` (repeatable, or a
+comma list) gives it other projects' exports too, and `--no-own-notes` leaves its own
+out. The same choices are `api.start(notes=, own_notes=)`, and a launch picker builds
+on `api.notes_choices()`. A start inside your notes repo is refused: a session there
+would get every note.
+
+For a start made by hand, put `run moxi cloud setup --no-own-notes` in the task to leave
+the project's own notes out. If that flag is dropped, a GitHub export gets an `attach:`
+line, while an export on your own server is cloned without an attachment approval.
+
+In the session, `moxi cloud setup` brings the project's own export in however the
+session started, unless the launch left it out. `moxi cloud notes NAME` pulls another
+project's export in; an export on your own git server is cloned from its URL, and
+every line that names one says the bound: this session can read and write every repo
+the environment's token for that host can. Give each environment a token that reads
+and writes only the exports its sessions should get, with write access to each export
+whose notes a session should send home; a read-only token leaves a session's notes
+unpushed, which the watcher's doctor row shows.
+
+Notes written in a session come home on their own only while the session's notes
+watcher runs. It does from the session's start or resume where the session reads
+Moxi's session-start hook, and otherwise after any shell command, `moxi cloud setup`
+or `moxi cloud notes`. Where the session reads no hook, after it resumes from idle or
+in a session that runs none of those, what is written stays in the session until one
+runs. `moxi cloud doctor` in the session shows whether the watcher and the hook run.
+The watcher commits only what the watcher itself commits, scanned with the
+credentials set; a commit an agent makes by hand on the session branch is not pushed
+by the watcher, and its doctor row says so.
+
+The watcher pushes its commits to `notes-cloud/<id>`. The id contains only lowercase
+ASCII letters, digits and hyphens. Landing reads that branch prefix as the contract for
+notes written in a cloud session.

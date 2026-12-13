@@ -27,8 +27,9 @@ line that is not a JSON object are skipped (the next write first ends a torn lin
 never joins the line after it), and a line of an unknown `v` or `kind` is
 left out of the fold. A key is kept for its `keep_days` after its last line; after that it
 reads as never told. A write under the lock that finds the file's first key past its keep
-rewrites the file without every key past its keep; a rewrite that fails leaves the file as
-it was and is tried at the next write.
+rewrites the file without every key past its keep. When the rewrite raises, the hold reads
+the file again, so its records and fold match the file, and a file the rewrite did not
+replace is tried again at the next write.
 
 **The heads-up.** A key told with `heads_up` (a one-line subject) owes one heads-up per
 named recipient (a name in `to`) whose delivery, in a send that posted, reads
@@ -53,9 +54,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
-import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -106,6 +107,10 @@ _KINDS = ("key", "resolved", "try", "outcome", "ended")
 _DAY_S = 86400.0
 _REFUSED_OUTCOMES = ("refused", "blocked")
 
+# The control characters (Unicode's `Cc`, a set the standard never changes), which no key
+# segment or heads-up subject holds.
+_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f]")
+
 # The clock and the wait every call reads, here so a test can move them.
 _clock = time.time
 _sleep = time.sleep
@@ -134,7 +139,7 @@ def _segments(value, *, what: str) -> tuple[str, ...]:
         if not isinstance(segment, str) or not segment:
             raise ValueError(f"each segment of a {what} is a non-empty string, not "
                              f"{segment!r}")
-        if any(unicodedata.category(ch) == "Cc" for ch in segment):
+        if _CONTROL.search(segment):
             raise ValueError(f"a {what} segment holds no control characters: {segment!r}")
     if sum(len(segment) for segment in value) > KEY_MAX_CHARS:
         raise ValueError(f"a {what}'s segments hold at most {KEY_MAX_CHARS} characters "
@@ -248,26 +253,31 @@ def _line_key(line) -> tuple[str, ...] | None:
         return None
 
 
-def _readable(line) -> bool:
-    """Whether the fold reads `line`: this version, a known kind, a key, a time."""
-    return (line.get("v") == LINE_VERSION and line.get("kind") in _KINDS
-            and _line_key(line) is not None and _epoch(line.get("at")) is not None)
+def _reads(line, key) -> bool:
+    """Whether the fold reads `line`, whose key is `key` (`_line_key`): this version, a
+    known kind, a key, a time."""
+    return (key is not None and line.get("v") == LINE_VERSION
+            and line.get("kind") in _KINDS and _epoch(line.get("at")) is not None)
+
+
+def _fold_in(gens: dict, line: dict, key: tuple) -> None:
+    """One step of the fold: a line the fold reads, of `key`, into `gens`."""
+    if line["kind"] == "key":
+        gens.pop(key, None)
+        gens[key] = [line]
+    elif key in gens:
+        gens[key].append(line)
 
 
 def _generations(records: list) -> dict:
     """key -> its lines from its newest readable `key` line on, ordered by that line's
     place in the file (newest key last). Lines before a key's first `key` line, and lines
-    the fold doesn't read, are left out."""
+    the fold doesn't read, are left out. Each line's key is checked once."""
     gens: dict = {}
     for line in records:
-        if not _readable(line):
-            continue
         key = _line_key(line)
-        if line["kind"] == "key":
-            gens.pop(key, None)
-            gens[key] = [line]
-        elif key in gens:
-            gens[key].append(line)
+        if _reads(line, key):
+            _fold_in(gens, line, key)
     return gens
 
 
@@ -534,19 +544,43 @@ def _held(module: str, *, env=None) -> Iterator[_Held]:
 
 
 class _Held:
-    """The record under its lock: what it held when read, and the lines written since."""
+    """The record under its lock: what it held when read, and the lines written since.
+    Its fold is made once, from the lines read, and each line this hold writes is folded
+    in as it is written; a rewrite folds the kept lines again. Nothing of it outlives the
+    hold: the next hold reads the file again."""
 
     def __init__(self, module: str, path: Path, records: list):
         self.module = module
         self.path = path
-        self.records = records
         self.pruned = False
         self.mended = False
+        self._index(records, [_line_key(each) for each in records])
+
+    def _index(self, records: list, keys: list) -> None:
+        """The hold's fold of `records`, whose keys (`_line_key`) are `keys`: each key's
+        generation and the place of its newest readable `key` line."""
+        self.records, self.keys = records, keys
+        self.gens: dict = {}
+        self.starts: dict = {}
+        for place, (line, key) in enumerate(zip(records, keys, strict=True)):
+            self._fold(place, line, key)
+
+    def _fold(self, place: int, line: dict, key) -> None:
+        if _reads(line, key):
+            if line["kind"] == "key":
+                self.starts[key] = place
+            _fold_in(self.gens, line, key)
+
+    def _reread(self) -> None:
+        """Fold the file as it is now. A rewrite's raise can come after the file was
+        already replaced, and the hold's records then match the file."""
+        records = files.read_records(self.path)
+        self._index(records, [_line_key(each) for each in records])
 
     def generation(self, key: tuple, now: float) -> list:
-        """`key`'s lines, or none when it has none or is past its keep."""
-        gen = _generations(self.records).get(key)
-        return gen if gen and _kept(gen, now) else []
+        """A copy of `key`'s lines, or none when it has none or is past its keep."""
+        gen = self.gens.get(key)
+        return list(gen) if gen and _kept(gen, now) else []
 
     def write(self, key: tuple, seen: tuple, line: dict, *, durable: bool = False) -> bool:
         """Write `line` for `key` only when the key's newest line is still the one its
@@ -562,7 +596,10 @@ class _Held:
         self._prune()
         self._mend()
         files.append_record(self.path, line, max_bytes=None, durable=durable)
+        key = _line_key(line)
         self.records.append(line)
+        self.keys.append(key)
+        self._fold(len(self.records) - 1, line, key)
 
     def _mend(self) -> None:
         """Once per hold: when the file's last byte is not a newline (a writer killed
@@ -587,28 +624,26 @@ class _Held:
             return
         self.pruned = True
         now = _clock()
-        starts: dict = {}               # key -> the place of its newest readable key line
-        for place, each in enumerate(self.records):
-            if _readable(each) and each["kind"] == "key":
-                starts[_line_key(each)] = place
-        gens = _generations(self.records)
+        starts, gens, keys = self.starts, self.gens, self.keys
         first = next((place for place, each in enumerate(self.records)
-                      if _readable(each)), None)
+                      if _reads(each, keys[place])), None)
         if first is None:
             return
-        first_key = _line_key(self.records[first])
+        first_key = keys[first]
         if starts.get(first_key) == first and _kept(gens[first_key], now):
             return
         kept = {each for each, gen in gens.items() if _kept(gen, now)}
-        keep = [each for place, each in enumerate(self.records)
-                if _line_key(each) in kept and place >= starts[_line_key(each)]]
+        places = [place for place, key in enumerate(keys)
+                  if key in kept and place >= starts[key]]
+        keep = [self.records[place] for place in places]
         text = "".join(json.dumps(each, separators=(",", ":"), ensure_ascii=False) + "\n"
                        for each in keep)
         try:
             files.atomic_write(self.path, text)
         except OSError:
+            self._reread()
             return
-        self.records = keep
+        self._index(keep, [keys[place] for place in places])
 
 
 def _mark(gen: list) -> tuple:
@@ -1017,7 +1052,7 @@ def _subject(value) -> str:
     """A heads-up's subject: one line of text, or `ValueError`."""
     if not isinstance(value, str) or not value.strip():
         raise ValueError("heads_up must be the alert's subject, a line of text")
-    if any(unicodedata.category(ch) == "Cc" for ch in value):
+    if _CONTROL.search(value):
         raise ValueError("heads_up is one line, with no control characters")
     if len(value) > SUBJECT_MAX_CHARS:
         raise ValueError(f"heads_up holds at most {SUBJECT_MAX_CHARS} characters")
@@ -1161,8 +1196,10 @@ def retry_told(module: str, *, prefix=None, recheck=None, hold_s: float = 0.0
     now = _clock()
     gens = _generations(_read(module))
     for key, gen in gens.items():
+        # Owed is read on the fold just made, so a key that owes none (past its bound,
+        # or each heads-up keyed) costs no read of its own; `send_heads_ups` reads again.
         if ((lead is None or selects(lead, key)) and isinstance(gen[0].get("heads_up"), str)
-                and _kept(gen, now)):
+                and _kept(gen, now) and _owed_heads_ups(key, gen, gens, now)):
             send_heads_ups(module, key)
     gens = _generations(_read(module))
     return tuple(_told(module, gens[key], now) for key in gens

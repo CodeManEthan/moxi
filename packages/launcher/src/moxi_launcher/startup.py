@@ -120,7 +120,7 @@ SCREENS = {
 #: The screens a harness can draw mid-run that only a person may answer, by harness,
 #: by the name slots declares the screen under.
 HELD = {
-    "antigravity": ("AGY_FILE_ACCESS",),
+    "antigravity": ("AGY_FILE_ACCESS", "AGY_CARD"),
 }
 
 #: The hint of Claude Code's two first-run screens.

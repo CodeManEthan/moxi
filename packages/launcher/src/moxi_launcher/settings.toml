@@ -170,6 +170,17 @@ label = "Tell this agent when a relaunch fails"
 line = "A comms name, used when the launch has no director to tell."
 common = true
 
+[relaunch.stuck]
+type = "enum"
+values = ["off", "tell"]
+default = "off"
+doc = "What the launcher does when two inputs to one session go unanswered with no model request since the first: off records that it is stuck, keeps redacted pane evidence and sends it no more expiry clears; tell also tells the launch's directors and the operator."
+read = "use"
+label = "A session stops taking input"
+line = "Off still records the stuck mark, keeps redacted pane evidence and sends the session no more expiry clears."
+choices = { off = "record it and stop expiry clears", tell = "also tell its directors and the operator" }
+group = "Relaunch"
+
 [relaunch.pass_env]
 type = "list"
 default = []
