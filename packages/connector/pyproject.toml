@@ -62,15 +62,23 @@ connector = "moxi_connector.module"
 # loopback, behind a TLS relay whose certificate cryptography makes on the spot.
 # moxi-ui's testing extra is how a package here brings its tests a browser; the test
 # imports Playwright and cryptography itself, so both are named too.
-# tests/test_join_comms.py reaches comms' test rig and tests/test_join_read_tools.py
-# imports memory and sessions' APIs.
+# The join tests reach cache, launcher, memory, notes, projects, rounds, secrets,
+# sessions and usage. Secrets' personal-data set checks displayed text; its re2 engine
+# keeps the fallback scanner's process and thread out of comms' teardown.
 dev = [
     "cryptography>=46",
+    "moxi-cache",
     "moxi-comms",
     "moxi-dev",
+    "moxi-launcher",
     "moxi-memory",
+    "moxi-notes",
+    "moxi-projects",
+    "moxi-rounds",
+    "moxi-secrets[personal-data,re2]",
     "moxi-sessions",
     "moxi-ui[testing]",
+    "moxi-usage",
     "playwright>=1.56,<2",
     "pytest",
 ]
