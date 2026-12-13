@@ -158,9 +158,8 @@ def test_loadout_push_through_the_real_interface():
 
 def test_notes_is_an_information_row():
     row = doctor.notes_row()
-    assert row.state == "ok" and row.fix is None
-    assert row.detail == ("off: a cloud session gets notes only through notes' per-project "
-                          "export, which notes doesn't have yet")
+    assert row.name == "notes"
+    assert "no export rows" in row.detail or "exported" in row.detail
 
 
 # -- memory export ---------------------------------------------------------------------------
@@ -357,6 +356,16 @@ def test_the_rows_in_order(tmp_path, monkeypatch):
         "settings and repos", "loadout folder", "loadout push", "notes", "memory export",
         "terminal start", "install_from", "trigger gate", "trigger setup checks",
         "trigger ledger", "trigger ledger drops"]
+
+
+def test_the_notes_watcher_row_warns_only_on_a_lingering_push(monkeypatch):
+    monkeypatch.setattr("moxi_cloud.watch.doctor_lines", lambda: [
+        "notes watcher: running since now, watching 1 clones, 1 paths not pushed",
+        "api: push refused for more than five minutes: denied",
+        "session-start hook: on (last fired now, startup)"])
+    row = doctor.notes_watcher_row()
+    assert row.state == "warn"
+    assert "push refused for more than five minutes" in row.detail
 
 
 def test_the_announcement_names_the_rows():

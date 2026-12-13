@@ -262,3 +262,39 @@ ledger's row (a warning when it isn't registered with turns or its newest line i
 unread, else how many triggers the ledger holds and when a list page last fed it; while
 none has, the row names the one-page limit), and
 the results turns dropped before they reached the ledger (a warning naming how many).
+
+## Notes in a session
+
+With notes at interface 2 (`moxi install cloud --with notes`), a session gets its
+project's notes export by default. `moxi cloud start --notes NAME` (repeatable, or a
+comma list) gives it other projects' exports too, and `--no-own-notes` leaves its own
+out. The same choices are `api.start(notes=, own_notes=)`, and a launch picker builds
+on `api.notes_choices()`. A start inside your notes repo is refused: a session there
+would get every note.
+
+For a start made by hand, put `run moxi cloud setup --no-own-notes` in the task to leave
+the project's own notes out. If that flag is dropped, a GitHub export gets an `attach:`
+line, while an export on your own server is cloned without an attachment approval.
+
+In the session, `moxi cloud setup` brings the project's own export in however the
+session started, unless the launch left it out. `moxi cloud notes NAME` pulls another
+project's export in; an export on your own git server is cloned from its URL, and
+every line that names one says the bound: this session can read and write every repo
+the environment's token for that host can. Give each environment a token that reads
+and writes only the exports its sessions should get, with write access to each export
+whose notes a session should send home; a read-only token leaves a session's notes
+unpushed, which the watcher's doctor row shows.
+
+Notes written in a session come home on their own only while the session's notes
+watcher runs. It does from the session's start or resume where the session reads
+Moxi's session-start hook, and otherwise after any shell command, `moxi cloud setup`
+or `moxi cloud notes`. Where the session reads no hook, after it resumes from idle or
+in a session that runs none of those, what is written stays in the session until one
+runs. `moxi cloud doctor` in the session shows whether the watcher and the hook run.
+The watcher commits only what the watcher itself commits, scanned with the
+credentials set; a commit an agent makes by hand on the session branch is not pushed
+by the watcher, and its doctor row says so.
+
+The watcher pushes its commits to `notes-cloud/<id>`. The id contains only lowercase
+ASCII letters, digits and hyphens. Landing reads that branch prefix as the contract for
+notes written in a cloud session.
