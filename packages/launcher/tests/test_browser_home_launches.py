@@ -24,6 +24,7 @@ from datetime import datetime, time as day_time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
+from moxi import harnesses
 from playwright.sync_api import expect
 
 import launcher_page_kit as kit
@@ -44,6 +45,10 @@ ROW, HEALTH = "launcher.launches", "ui.health"
 HOUR = r"\d{1,2}[:.]\d{2}(\s?[AaPp][Mm])?"
 #: The rows one page of the launch log holds.
 PAGE = 50
+#: How far apart two edges that touch may read: a browser reports a box's edges as floats
+#: (Firefox's in its own layout units), so a box that starts where another ends can read a
+#: hair before that end.
+EDGE_PX = 0.5
 
 
 def _id(name: str) -> str:
@@ -172,7 +177,15 @@ def test_each_launch_shows_its_time_name_how_and_state_word(ui_shell, ui_times, 
     expect(row.locator(".time")).to_have_text(re.compile(f"^{HOUR}$"))
     ui_times.check(_component(ui_page))
     expect(row.locator(".name")).to_have_text("kestrel-lead")
-    expect(row.locator(".how")).to_have_text("project preset kestrel · claude · opus · high")
+    shown = harnesses.display_name("claude", env=ui_shell.env)
+    expect(row.locator(".how")).to_have_text(f"project preset kestrel · {shown} · opus · high")
+    # The row is led by the harness's mark, after its time and before its name.
+    mark = row.get_by_role("img", name=f"{shown} · opus")
+    expect(mark).to_have_text("Cl")
+    time_box, mark_box, name_box = (found.bounding_box() for found in (
+        row.locator(".time"), mark, row.locator(".name")))
+    assert time_box["x"] + time_box["width"] <= mark_box["x"] + EDGE_PX, (time_box, mark_box)
+    assert mark_box["x"] + mark_box["width"] <= name_box["x"] + EDGE_PX, (mark_box, name_box)
     expect(row.locator("[data-field='state']")).to_have_text("running")
     expect(_launch(ui_page, gone).locator("[data-field='state']")).to_have_text("ended")
     expect(_launch(ui_page, failed).locator("[data-field='state']")).to_have_text("failed")

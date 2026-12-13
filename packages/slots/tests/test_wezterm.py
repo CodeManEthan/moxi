@@ -19,7 +19,7 @@ from moxi import files, ipc, paths, proc
 from moxi.doctor import Row
 from moxi_slots import (backend, doctor, health, places, registry, server, settings,
                         setup as slots_setup, support, trampoline, watcher, wezterm, worker)
-from moxi_slots.errors import TmuxError, TryAgain
+from moxi_slots.errors import Refused, TmuxError, TryAgain
 from moxi_slots.model import ENDED, FREE, MISSING, OCCUPIED, Last, RunEnd
 from moxi_slots.panes import ServerNow
 from moxi_slots.registry import BackendRow, JobRecord, ProcRef, Registry, Row as SlotRow
@@ -599,7 +599,10 @@ def test_reconcile_ignores_default_workspace_and_checks_server_identity():
     live_pids = {20, 21, 40}
     listing = wezterm.reconcile(
         reg, panes, clients, srv, shell="cmd.exe",
-        alive_fn=lambda ref: ref is not None and ref.pid in live_pids)
+        alive_fn=lambda ref: ref is not None and ref.pid in live_pids,
+        home_fn=lambda server_now, pane_ids, shell: {
+            pane_id: wezterm.HomeRead(idle=True) for pane_id in pane_ids
+        })
 
     assert listing.ok
     s1 = listing.find(1)
@@ -614,24 +617,83 @@ def test_reconcile_ignores_default_workspace_and_checks_server_identity():
     assert {d.kind for d in listing.drift} == {"no-session", "no-row"}
 
 
-@pytest.mark.parametrize(("shell", "title", "at_prompt"), [
-    # cmd.exe: WezTerm's process-name title before cmd sets one, then cmd's own path.
-    ("C:\\WINDOWS\\system32\\cmd.exe", "cmd.exe", True),
-    ("C:\\WINDOWS\\system32\\cmd.exe", "C:\\WINDOWS\\system32\\cmd.exe", True),
-    ("cmd.exe", "C:\\WINDOWS\\system32\\cmd.exe", True),
-    ("C:\\WINDOWS\\system32\\cmd.exe", "Administrator: C:\\WINDOWS\\system32\\cmd.exe", True),
-    # cmd.exe while a command runs: "<its title> - <command line>".
-    ("C:\\WINDOWS\\system32\\cmd.exe", "C:\\Windows\\system32\\cmd.exe - python x.py", False),
-    ("C:\\WINDOWS\\system32\\cmd.exe",
-     "C:\\WINDOWS\\system32\\cmd.exe - C:\\WINDOWS\\system32\\cmd.exe", False),
-    ("cmd.exe", "my own title - ping  -n 5 127.0.0.1", False),
-    ("cmd.exe", "my own title", False),
-    ("cmd.exe", "", False),
-    # PowerShell sets no title: WezTerm names the newest process in the pane.
-    ("powershell.exe", "powershell.exe", True),
-    ("powershell.exe", "PING.EXE", False),
-])
-def test_reconcile_reads_home_shell_from_title(shell, title, at_prompt):
+def test_read_homes_matches_panes_case_insensitively_and_reads_direct_children(monkeypatch):
+    mux = proc.ProcId(100, 1000.0)
+    idle_shell = proc.ProcId(201, 1001.0)
+    busy_shell = proc.ProcId(202, 1002.0)
+    shell_child = proc.ProcId(301, 1003.0)
+    background_child = proc.ProcId(302, 1004.0)
+    child_reads = {
+        mux: [idle_shell, busy_shell],
+        idle_shell: [],
+        busy_shell: [shell_child, background_child],
+    }
+    monkeypatch.setattr(proc, "children", child_reads.get)
+    monkeypatch.setattr(proc, "process_env", lambda pid: {
+        201: {"WEZTERM_PANE": "1"},
+        202: {"wezterm_pane": "2"},
+    }[pid])
+    monkeypatch.setattr(proc, "cmdline", lambda pid: {
+        301: [r"C:\\Program Files\\PowerShell\\7\\pwsh.exe", "-Command", "sleep"],
+        302: [r"C:\\Windows\\System32\\PING.EXE"],
+    }[pid])
+
+    homes = wezterm.read_homes(
+        ServerNow(mux.pid, mux.started, "boot1:100@1000000"),
+        ["1", "2"],
+        "pwsh.exe",
+    )
+
+    assert homes["1"] == wezterm.HomeRead(idle=True)
+    assert homes["2"] == wezterm.HomeRead(
+        idle=False,
+        children=("pwsh.exe", "PING.EXE"),
+    )
+
+
+def test_read_homes_names_each_way_the_process_read_cannot_tell(monkeypatch):
+    mux = proc.ProcId(100, 1000.0)
+    first = proc.ProcId(201, 1001.0)
+    second = proc.ProcId(202, 1002.0)
+    third = proc.ProcId(203, 1003.0)
+    unreadable = proc.ProcId(204, 1004.0)
+    monkeypatch.setattr(proc, "children", lambda found: (
+        [first, second, third, unreadable] if found == mux else None
+    ))
+    monkeypatch.setattr(proc, "process_env", lambda pid: {
+        201: {"WEZTERM_PANE": "1"},
+        202: {"WEZTERM_PANE": "1"},
+        203: {"WEZTERM_PANE": "3"},
+        204: None,
+    }[pid])
+
+    assert wezterm.read_homes(None, ["1"], "cmd.exe")["1"].why == (
+        "the mux server's identity is unknown"
+    )
+    assert wezterm.read_homes(ServerNow(100, None), ["1"], "cmd.exe")["1"].why == (
+        "the mux server's identity is unknown"
+    )
+    homes = wezterm.read_homes(ServerNow(100, 1000.0), ["1", "2", "3"], "cmd.exe")
+    assert homes["1"].why == "two processes carry pane 1"
+    assert homes["2"].why == "no process in the mux server carries pane 2"
+    assert homes["2"].unmatched
+    assert homes["3"].why == "the home shell's children can't be read"
+    assert not homes["1"].unmatched and not homes["3"].unmatched
+
+    monkeypatch.setattr(proc, "children", lambda found: None)
+    assert wezterm.read_homes(ServerNow(100, 1000.0), ["1"], "cmd.exe")["1"].why == (
+        "the mux server's children can't be read"
+    )
+
+
+def test_read_homes_reads_an_unproved_shell_busy_without_reading_processes(monkeypatch):
+    monkeypatch.setattr(proc, "children", lambda found: pytest.fail("read processes"))
+    assert wezterm.read_homes(ServerNow(100, 1000.0), ["1"], "bash.exe") == {
+        "1": wezterm.HomeRead(idle=False),
+    }
+
+
+def test_reconcile_reads_registered_and_unregistered_homes_once_from_processes():
     srv = ServerNow(pid=100, start_time=1000.0, server_id="boot1:100@1000000")
     reg = Registry(rows={
         1: SlotRow(created=100.0,
@@ -639,18 +701,25 @@ def test_reconcile_reads_home_shell_from_title(shell, title, at_prompt):
                                       window_id="1", home_tab_id="1", home_pane_id="1")),
     })
     panes = [
-        wezterm.WezPane("1", "1", "1", "moxi-slot-1", wezterm.HOME_TITLE, title, 80, 24),
-        wezterm.WezPane("2", "2", "2", "moxi-slot-2", wezterm.HOME_TITLE, title, 80, 24),
+        wezterm.WezPane("1", "1", "1", "moxi-slot-1", wezterm.HOME_TITLE,
+                        "a title the person set", 80, 24),
+        wezterm.WezPane("2", "2", "2", "moxi-slot-2", wezterm.HOME_TITLE,
+                        "cmd.exe", 80, 24),
     ]
-    listing = wezterm.reconcile(reg, panes, [], srv, shell=shell)
+    calls = []
+
+    def read(server_now, pane_ids, shell):
+        calls.append((server_now, tuple(pane_ids), shell))
+        return {"1": wezterm.HomeRead(idle=True), "2": wezterm.HomeRead(idle=False)}
+
+    listing = wezterm.reconcile(reg, panes, [], srv, shell="cmd.exe", home_fn=read)
 
     s1 = listing.find(1)
     assert s1 is not None and s1.state == FREE
-    assert s1.home_runs_shell is at_prompt
-    assert s1.idle is at_prompt
+    assert s1.home_runs_shell and s1.idle
     (s2,) = listing.unregistered
-    assert s2.home_runs_shell is at_prompt
-    assert s2.idle is at_prompt
+    assert not s2.home_runs_shell and not s2.idle
+    assert calls == [(srv, ("1", "2"), "cmd.exe")]
 
 
 # -- server wrapper & IPC watcher ping ---------------------------------------------------
@@ -832,6 +901,7 @@ def test_doctor_rows_wezterm_covers_every_windows_check(fence, monkeypatch):
     assert rows["run worker"].state == "warn" and "slot 1" in rows["run worker"].detail
     assert rows["jobs"].state == "warn" and "build" in rows["jobs"].detail
     assert rows["home tabs"].state == "warn" and "slot 1" in rows["home tabs"].detail
+    assert "whose home tab is gone" in rows["home tabs"].fix
     assert rows["run ends"].state == "warn" and "failed home move" in rows["run ends"].detail
 
     # Below ConPTY build fails system row.
@@ -844,6 +914,7 @@ def _doctor_world(fence, monkeypatch, *, run=None, info=True):
     configs written, a private runtime directory, a supervised server whose unit is
     active, and slot 1 with run worker endpoint `run-1`."""
     monkeypatch.setattr(support, "system", lambda *a: support.WINDOWS)
+    monkeypatch.delenv("COMSPEC", raising=False)
     monkeypatch.setattr(wezterm, "windows_build_number", lambda: 19045)
     exe, mux = _make_fake_wezterm(fence.short / "wbin")
     record("wezterm", str(exe))
@@ -923,6 +994,113 @@ def test_doctor_shell_row_says_a_windows_shell_is_not_found(fence, monkeypatch):
     row = _doctor()["shell"]
     assert row.state == "fail" and "not found" in row.detail and str(missing) in row.detail
     assert "windows_shell" in row.fix
+
+
+def test_doctor_shell_row_warns_when_slots_cannot_see_the_shells_programs(
+        fence, monkeypatch):
+    _doctor_world(fence, monkeypatch)
+    shell = fence.short / "nu.exe"
+    shell.write_text("#!/bin/sh\n", encoding="utf-8")
+    shell.chmod(0o755)
+    record("windows_shell", str(shell))
+
+    row = _doctor()["shell"]
+
+    assert row.state == "warn"
+    assert str(shell) in row.detail
+    assert "starts programs slots can't see" in row.detail
+    assert "every home tab reads busy" in row.detail
+    assert "--force" in row.detail
+
+
+def _doctor_home_tabs_with_read(fence, monkeypatch, home_read, *, comspec=None):
+    panes_json = json.dumps([
+        {"window_id": 1, "tab_id": 1, "pane_id": 7, "workspace": "moxi-slot-1",
+         "tab_title": wezterm.HOME_TITLE, "title": "person-set title",
+         "size": {"cols": 80, "rows": 24}},
+    ])
+
+    def fake_run(argv, timeout_s, env, stdin_data=None):
+        if "--help" in argv:
+            return subprocess.CompletedProcess(argv, 0, _help_output(argv).encode(), b"")
+        if "list-clients" in argv:
+            return subprocess.CompletedProcess(argv, 0, b"[]", b"")
+        if "list" in argv:
+            return subprocess.CompletedProcess(argv, 0, panes_json.encode(), b"")
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    _doctor_world(fence, monkeypatch, run=fake_run)
+    if comspec is not None:
+        monkeypatch.setenv("COMSPEC", comspec)
+    calls = []
+
+    def unknown(server_now, pane_ids, shell):
+        calls.append((server_now, tuple(pane_ids), shell))
+        return {"7": home_read}
+
+    monkeypatch.setattr(wezterm, "read_homes", unknown)
+    return _doctor()["home tabs"], calls
+
+
+def test_doctor_home_tabs_row_gives_an_unmatched_pane_both_ways_out(fence, monkeypatch):
+    row, calls = _doctor_home_tabs_with_read(
+        fence,
+        monkeypatch,
+        wezterm.HomeRead(
+            idle=False,
+            why="no process in the mux server carries pane 7",
+            unmatched=True,
+        ),
+    )
+    assert row.state == "warn"
+    assert "slot 1: no process in the mux server carries pane 7" in row.detail
+    assert calls and calls[-1][0] == ServerNow(200, 10.0, "b1:200@10000")
+    assert calls[-1][1:] == (("7",), "cmd.exe")
+    assert row.fix == (
+        "if slot 1's home shell has exited, run `moxi slots remove 1 --force` then "
+        "`moxi slots create 1`; if `WEZTERM_PANE` was changed in it, set it back to 7"
+    )
+
+
+def test_doctor_home_tabs_row_reads_comspec(fence, monkeypatch):
+    comspec = r"C:\Windows\system32\cmd.exe"
+    row, calls = _doctor_home_tabs_with_read(
+        fence,
+        monkeypatch,
+        wezterm.HomeRead(idle=True),
+        comspec=comspec,
+    )
+
+    shell_row = _doctor()["shell"]
+
+    assert row.state == "ok"
+    assert calls[-1][1:] == (("7",), comspec)
+    assert shell_row.state == "ok"
+    assert shell_row.detail == f"{comspec} (from COMSPEC)"
+
+
+def test_doctor_home_tabs_row_gives_an_unreadable_read_no_fix(fence, monkeypatch):
+    row, _ = _doctor_home_tabs_with_read(
+        fence,
+        monkeypatch,
+        wezterm.HomeRead(idle=False, why="two processes carry pane 7"),
+    )
+    assert row.state == "warn"
+    assert "slot 1: two processes carry pane 7" in row.detail
+    assert row.fix is None
+
+
+def test_doctor_home_tabs_row_names_busy_children_without_a_fix(fence, monkeypatch):
+    row, _ = _doctor_home_tabs_with_read(
+        fence,
+        monkeypatch,
+        wezterm.HomeRead(idle=False, children=("ssh-agent.exe", "helper.exe")),
+    )
+    assert row.state == "warn"
+    assert "slot 1's home shell has child processes" in row.detail
+    assert "ssh-agent.exe, helper.exe" in row.detail
+    assert "reads busy" in row.detail
+    assert row.fix is None
 
 
 def test_doctor_server_mode_row_reads_the_supervisors_unit_state(fence, monkeypatch):
@@ -1052,12 +1230,51 @@ def test_remove_keeps_a_slot_whose_panes_were_not_closed(fence, monkeypatch, fai
     _fake_mux(monkeypatch, fence, answers)
     monkeypatch.setattr(support, "system", lambda *a: support.WINDOWS)
     monkeypatch.setattr(backend, "_wezterm_instance", None)
+    monkeypatch.setattr(wezterm, "read_homes", lambda server_now, pane_ids, shell: {
+        pane_id: wezterm.HomeRead(idle=True) for pane_id in pane_ids
+    })
     registry.write(Registry(rows={1: SlotRow(created=1.0, backend=BackendRow(
         kind="wezterm", server="b1:200@10000", window_id="1", home_tab_id="1",
         home_pane_id="1"))}))
     with pytest.raises(error):
         slots.remove([1])
     assert 1 in registry.read().rows
+
+
+def test_remove_refuses_a_busy_home_and_takes_an_idle_one(fence, monkeypatch):
+    from moxi_slots import slots
+
+    panes = json.dumps([
+        {"window_id": 1, "tab_id": 1, "pane_id": 1, "workspace": "moxi-slot-1",
+         "tab_title": wezterm.HOME_TITLE, "title": "a title slots ignores",
+         "size": {"cols": 80, "rows": 24}},
+    ])
+
+    def answers(args):
+        if args[0] == "list":
+            return 0, panes, ""
+        return 0, "[]" if args[0] == "list-clients" else "", ""
+
+    _fake_mux(monkeypatch, fence, answers)
+    monkeypatch.setattr(support, "system", lambda *a: support.WINDOWS)
+    monkeypatch.setattr(backend, "_wezterm_instance", None)
+    registry.write(Registry(rows={1: SlotRow(created=1.0, backend=BackendRow(
+        kind="wezterm", server="b1:200@10000", window_id="1", home_tab_id="1",
+        home_pane_id="1"))}))
+    idle = {"value": False}
+    monkeypatch.setattr(wezterm, "read_homes", lambda server_now, pane_ids, shell: {
+        pane_id: wezterm.HomeRead(
+            idle=idle["value"],
+            children=() if idle["value"] else ("PING.EXE",),
+        )
+        for pane_id in pane_ids
+    })
+
+    with pytest.raises(Refused, match="not idle"):
+        slots.remove([1])
+    idle["value"] = True
+    assert slots.remove([1]).removed == (1,)
+    assert 1 not in registry.read().rows
 
 
 def test_remove_drops_a_slot_when_no_server_answers_or_its_pane_is_gone(fence,

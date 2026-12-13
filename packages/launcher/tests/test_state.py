@@ -228,6 +228,28 @@ def test_a_refused_notice_is_named_by_its_recipients(conn):
     assert "notice refused by boss" in got.lines()[1]
 
 
+def test_operator_tells_are_shown_and_a_failed_ring_marks_only_its_line_red(conn):
+    run = ran(conn, "held", kind="relaunch", mode="director")
+    store.add_run_event(conn, run.run_id, "operator",
+                        {"key": ["stuck", "r1", SID], "copy": "sent",
+                         "ring": "failed", "why": "chat address stale"})
+    got = read(conn)
+    assert not got.red
+    [told] = got.operators
+    assert told.red and told.copy == "sent" and told.ring == "failed"
+    assert got.lines()[-1] == (f"operator: red, stuck/r1/{SID}: copy sent, ring failed "
+                              "(chat address stale)")
+    assert got.as_json()["operators"][0]["ring"] == "failed"
+
+
+def test_a_rung_operator_tell_is_not_red(conn):
+    run = ran(conn, "held", kind="relaunch", mode="director")
+    store.add_run_event(conn, run.run_id, "operator",
+                        {"key": ["held", "person", SID], "copy": "sent",
+                         "ring": "rung"})
+    assert read(conn).lines()[-1].startswith("operator: held/person/")
+
+
 # -- the recycle part --------------------------------------------------------------------
 
 

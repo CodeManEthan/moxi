@@ -50,7 +50,8 @@ class Turn:
     #: The session's turn number this turn took when it opened.
     turn_number: int = 0
     #: The wall-clock time (Unix seconds) the ledger opened the turn. A turn held for its
-    #: tie keeps it once tied.
+    #: tie keeps it once tied. For a carried turn it is the time of the carry, not of the
+    #: turn's start.
     started_at: float = 0.0
     #: The turns command the harness ran this turn for (`compact`), or None.
     command: str | None = None
@@ -59,6 +60,8 @@ class Turn:
     answer: str | None = None
     #: The harness's error for this turn, or None where it gave none.
     error: str | None = None
+    #: The ACP stop reason for this turn, or None on another transport.
+    stop_reason: str | None = None
     #: The turn's events wait for a decision about which delivery, if any, it took:
     #: the ledger has it open or ended, `watch()` has not seen it yet.
     held: bool = False
@@ -67,6 +70,16 @@ class Turn:
     #: The harness was told the turn may end (a Codex Stop answered unblocked). The turn
     #: stays open until the harness says it ended, but takes no more steers.
     ending: bool = False
+    #: The turn was opened at a carry (`Endpoint.turn_carried`): a load of the harness's
+    #: plugin took it over from an earlier load, and its start was never seen here.
+    carried: bool = False
+    #: True when the person's own prompt opened or joined this turn.
+    own: bool = False
+    #: The turn's visible assistant text captured at its end for asking `turn` rows, or
+    #: None when none was read.
+    reply_text: str | None = None
+    #: The `id()`s of `turn` rows that asked for `reply_text` at this turn's end.
+    reply_text_askers: frozenset[int] = field(default_factory=frozenset, repr=False)
 
 
 class TurnLedger:
@@ -104,11 +117,12 @@ class TurnLedger:
         return True
 
     def started(self, turn_id: str | None, delivery_id: str | None, *,
-                held: bool = False, command: str | None = None) -> tuple[Turn | None, Turn]:
+                held: bool = False, command: str | None = None,
+                own: bool = False) -> tuple[Turn | None, Turn]:
         """A main-loop turn started. Returns `(previous, turn)`: `previous` is a turn left
         open without an end (a missed end), which this closes with outcome `error`.
         `held`: the turn's events wait for the tie. `command`: the turns command the
-        harness runs this turn for."""
+        harness runs this turn for. `own`: the person's own prompt opened the turn."""
         previous = None
         if self.open is not None:
             previous = self.open
@@ -116,7 +130,7 @@ class TurnLedger:
         self.turn_number += 1
         self.open = Turn(turn_id, self.session_id, delivery_id, held=held,
                          turn_number=self.turn_number, started_at=time.time(),
-                         command=command)
+                         command=command, own=own)
         self.version += 1
         return previous, self.open
 

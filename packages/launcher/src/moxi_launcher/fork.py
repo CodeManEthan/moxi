@@ -16,7 +16,8 @@ each launch are composed again. So a fork has no start posture and no preset, an
 headless fork may carry its own brief. A fork made by hand of a session with a comms name
 takes a name of its own, the session's with `-fork-` and a tag of its request id
 (`api._fork_name`), so the children it keeps start as in any session; a child's fork
-takes none. Its row records `fork_of`, the session id it
+takes one only when a child its own preset turns on reports to it, so the report has a
+name to reach. Its row records `fork_of`, the session id it
 copies, which makes its launch kind `fork`.
 
 **Its model** is the one the session forked runs, so the fork shares its prompt cache: the
@@ -58,7 +59,8 @@ id is minted, and for a Codex fork into a slot once its host is ready.
 **A child session** is a fork a child preset fired (`firing.launch_child`): `start`
 with `child`, an `api.ChildMark`, gives it the child preset's rows, its session name,
 turns' report duty among its stamps, and a brief as its first turn, and its row records
-`child_of`, `child` and `lifetime`. A caller's child launched with no parent records
+`child_of`, `child` and `lifetime`, and the children its own preset turns on under
+`children` in place of its parent's. A caller's child launched with no parent records
 `child` alone. Either mark makes the row a child launch (`child_launch`): park leaves
 it running, crash discovery settles its slot and restore drops its entry, so its slot is
 never reserved for it and it is never brought back.

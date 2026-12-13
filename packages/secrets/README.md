@@ -33,8 +33,15 @@ A caller always names the sets it wants. There is no default set.
   Telegram bot tokens, xAI API keys (`xai-` and 80 letters, digits or `_`), Meta AI API
   keys (`LLM|`, 15 or 16 digits, `|`, and 27 to 40 letters, digits, `_` or `-`), `sk-`
   keys of any vendor (16 or more characters after `sk-`, entropy above 2.5, OpenSSH's
-  security-key type names left out), URL credentials, private key headers, ntfy tokens
-  and `Authorization: Bearer` values. A URL password made only of letters and underscores
+  security-key type names left out), URL credentials, private key headers, ntfy tokens,
+  Discord webhook URLs (`discord.com` or `discordapp.com`, `/api/webhooks/`, an
+  optional API version, the id and a token of 20 or more characters; the token is the
+  secret), `Authorization: Bearer` values, and Bearer tokens after the scheme word alone
+  (`-H 'Bearer ...'`, `token: Bearer ...`): 20 or more token characters, entropy above
+  3.5, holding a capital or a digit (the rule's allowlist, which strict mode doesn't
+  read), so words and paths after the word stay quiet. An
+  `Authorization: Bearer` line gives a hit of each of the two Bearer rules on the same
+  token. A URL password made only of letters and underscores
   holding `pass`, `changeme` or `xxx`, optionally in brackets, braces, `$` or `%`, counts
   as a placeholder; any digit or other symbol makes it a hit. gitleaks' decoding passes
   (base64, hex, percent-encoding) aren't run in-process.

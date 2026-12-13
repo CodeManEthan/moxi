@@ -10,7 +10,7 @@ import sys
 
 import pytest
 
-from claim_kit import wait_for
+from claim_kit import wait_for, wait_for_claim
 from moxi import exit as moxi_exit
 from moxi_comms import claimfile
 from moxi_comms.claimhold import (CLAIM_SOCKET_ENV, NOT_INSIDE, ClaimServer, MethodUnknown,
@@ -73,8 +73,23 @@ def test_a_child_root_is_inside_its_binding_and_refused_on_the_self_only_one(ser
     assert out[str(archivist.socket_path)] == "archivist"
     assert out[str(operator.socket_path)] == NOT_INSIDE
     assert out["env"] == str(archivist.socket_path)
-    assert wait_for(lambda: all(r["pid"] != child.pid
-                                for r in claimfile.read(archivist.holder.key)["roots"]))
+    wait_for_claim(archivist.holder.key,
+                   lambda record: all(r["pid"] != child.pid for r in record["roots"]))
+
+
+def test_a_claim_read_mid_replace_is_polled_again(monkeypatch):
+    key = "archivist"
+    reads = [None, {"roots": [{"pid": 42}]}]
+
+    def read(read_key):
+        assert read_key == key
+        return reads.pop(0)
+
+    monkeypatch.setattr(claimfile, "read", read)
+    record = wait_for_claim(key, lambda row: all(root["pid"] != 7
+                                                  for root in row["roots"]))
+    assert record == {"roots": [{"pid": 42}]}
+    assert reads == []
 
 
 def test_any_other_child_of_the_holder_is_inside_no_binding(servers):

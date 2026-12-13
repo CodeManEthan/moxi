@@ -252,6 +252,28 @@ def test_each_session_shows_its_latest_message_and_its_time_or_when_it_was_launc
     ui_times.check(_component(ui_page))
 
 
+def test_each_session_is_led_by_its_harness_mark_with_its_model_and_its_name(
+        ui_page, ui_shell, launches):
+    from moxi import harnesses
+
+    stamped, _ = launches.seed("20261201-1614-hd-draft", said=False)
+    _joined(ui_shell, stamped)
+    _opened(ui_page)
+    row = _session(ui_page, stamped)
+    shown = harnesses.display_name("claude", env=ui_shell.env)
+    mark = _component(ui_page).get_by_role("img", name=f"{shown} · opus")
+    expect(mark).to_have_text("Cl")
+    # The mark leads the row, at its first line.
+    mark_box, name_box = mark.bounding_box(), row.locator(".name").bounding_box()
+    assert mark_box is not None and name_box is not None
+    assert mark_box["x"] + mark_box["width"] <= name_box["x"]
+    assert abs((mark_box["y"] + mark_box["height"] / 2) - (name_box["y"] + name_box["height"] / 2)) < 3
+    # The name loses the date and time it leads with; the tooltip keeps the whole launch.
+    expect(row.locator(".name")).to_have_text("hd-draft")
+    expect(row).to_have_attribute("title", f"20261201-1614-hd-draft · launch {stamped}")
+    expect(row.locator(".where")).to_have_text(re.compile(r"^opus · slot 3 · "))
+
+
 # --- the three cases ---------------------------------------------------------------------
 
 def test_the_three_cases_read_in_their_order_and_the_uncovered_one_raises_the_row(
@@ -407,7 +429,7 @@ def test_without_sessions_cache_turns_or_comms_a_session_shows_when_it_was_launc
         expect(_line(page).locator(".fact")).to_have_text("1 running")
         row = _session(page, request_id)
         expect(row.locator(".name")).to_have_text("planner")
-        expect(row.locator(".where")).to_have_text("slot 3 · page")
+        expect(row.locator(".where")).to_have_text("opus · slot 3 · page")
         expect(row.locator(".time")).to_have_text(re.compile(f"^{HOUR}$"))
         expect(row.locator(".rest")).to_have_text("launched")
         expect(row.locator(".fact")).to_have_count(0)

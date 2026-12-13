@@ -38,6 +38,18 @@ starts, so the earlier invocation runs to its own end first. The parent is told
 `launched` with the running child's launch and session; a hand-in turns refuses tells
 `launch-failed`. A child whose endpoint can't be reached is ended and a new one launched.
 
+**A child fired by name** (`fire_one`, `moxi launcher child NAME`) is one of the
+children on the caller's own launch row, so a child whose own preset turns children on
+fires them from inside itself, and they report to it. Each such firing is noted in
+`STATE/fired/<request id>.jsonl`, and `wait_children` (`moxi launcher child --wait`) reads
+those notes back: it waits until the newest firing of each child has reported or ended,
+or its bound passes, and gives each child's state (`WAIT_STATES`). A firing at a prompt
+that a status line reads (`listen_status.noted`) is noted there too, marked `prompted`;
+the wait leaves those out.
+
+**A child's slot list** (`slot = [18, 19]`) is settled at its launch: the first of them
+that is free (`free_slot`), or the launch fails naming them.
+
 Each word to the parent is a turns call naming the parent by its session id. turns
 registers the invocation once every `prompt` row has answered, which may come after this
 process's first word; a call answered `unknown` is asked again until the launch bound the
@@ -65,7 +77,7 @@ import logging
 import os
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -80,6 +92,14 @@ log = logging.getLogger("moxi.launcher.firing")
 
 #: Where a firing's job waits for its process, under the launcher's state folder.
 JOBS = "fires"
+#: Where each launch's firings by name are noted, one file a launch.
+FIRED = "fired"
+#: How long `moxi launcher child --wait` waits at most, by default, in seconds.
+WAIT_S = 300.0
+#: A child's state as the wait gives it: fired (no launch yet), running, reported, ended.
+WAIT_STATES = ("fired", "running", "reported", "ended")
+#: The invocation ends that mean the child's report came.
+_REPORTED_ENDS = ("passed", "nothing-found")
 #: How often a word answered `unknown`, or a report in flight, is asked again, in seconds.
 STEP_S = 0.1
 #: The ends this process tells.
@@ -123,6 +143,10 @@ class Job:
     #: The parent's recent turns for a fresh child that asks for them, oldest first,
     #: each a `(prompt, answer)` pair or a mapping with `prompt` and `answer`.
     recent_turns: tuple = ()
+    #: What started this firing: a person's prompt or the main agent's ask.
+    source: str = "prompt"
+    #: Whether a prompt firing is recorded for a visible child status line.
+    note_prompted: bool = False
 
     @property
     def name(self) -> str:
@@ -493,13 +517,22 @@ def _duty(turns: Any, job: Job, grant: str | None) -> dict[str, str]:
     report = job.child.get("report") or {}
     if report.get("to") != "parent":
         return {}
+    from . import feed
+
+    await_by = (feed.BY[feed.REPLY]
+                if job.source == feed.PROMPT
+                and job.child.get("parent_replies") == "feed-and-wait" else None)
     duty = turns.Duty(child=job.name, parent=job.parent, invocation=job.invocation,
                       target="parent", grant=grant,
                       fields=tuple(str(f) for f in report.get("fields") or ()),
                       references=tuple(str(r) for r in report.get("references") or ()),
+                      checklist=tuple(str(item) for item in report.get("checklist") or ()),
                       tries=int(report.get("tries") or 1),
                       nothing_found=str(report.get("nothing_found") or ""),
-                      deliver_nothing_found=bool(report.get("deliver_nothing_found")))
+                      deliver_nothing_found=bool(report.get("deliver_nothing_found")),
+                      await_by=await_by,
+                      stream_findings=bool(report.get("stream_findings")),
+                      at_limit=str(report.get("at_limit") or "checked"))
     return {str(turns.REPORT_ENV): duty.stamp()}
 
 
@@ -628,9 +661,50 @@ def place(settings: Mapping[str, Any], harness: str) -> str | None:
         conditions=lambda name: catalog.CONDITIONS[name](harness) is None)
 
 
+def free_slot(numbers: Sequence[str], *, slots_api: Any = None) -> str:
+    """The first of the slot `numbers` that is free, as the slot target judges one
+    (`targets.Slot.check`): registered, and launchable or gone with no hold (made again
+    at its start). A slot that is not registered, or can't be read, is not free. Raises
+    `LaunchFailed` naming them all when none is. `slots_api` stands in for slots'."""
+    from . import slots
+
+    found_api = slots_api if slots_api is not None else slots.api()
+    listed = ", ".join(str(n) for n in numbers)
+    if found_api is None:
+        raise LaunchFailed(f"slots can't be loaded here, so none of slots {listed} is free")
+    for number in numbers:
+        try:
+            found = found_api.show(int(number))
+        except Exception as exc:  # noqa: BLE001 -- a slot that can't be read is not free
+            log.info("firing.slot-unread slot=%s: %s", number, exc)
+            continue
+        if found is None or getattr(found, "created", None) is None:
+            continue
+        if getattr(found, "launchable", False) or (
+                getattr(found, "state", None) == "missing"
+                and getattr(found, "hold", None) is None):
+            return str(number)
+    raise LaunchFailed(f"none of slots {listed} is free")
+
+
+def with_free_slot(rows: Mapping[str, object], target: str, *,
+                   slots_api: Any = None) -> dict[str, object]:
+    """A child's `rows` with a `slot` list made one slot: the first free one
+    (`free_slot`) when it launches into a slot (`target` "slot"), else dropped. Other
+    rows, and a single `slot`, are kept. Raises `LaunchFailed` when none is free."""
+    out = dict(rows)
+    if isinstance(out.get(children.SLOT), list):
+        if target == "slot":
+            out[children.SLOT] = free_slot(out[children.SLOT], slots_api=slots_api)
+        else:
+            out.pop(children.SLOT)
+    return out
+
+
 def launch_child(job: Job, brief: str, *, turns: Any = None, comms: Any = None,
                  start: Callable[..., Any] | None = None,
-                 fresh_launch: Callable[..., Any] | None = None) -> Launched:
+                 fresh_launch: Callable[..., Any] | None = None,
+                 slots_api: Any = None) -> Launched:
     """Launch the fired child into the first place of its `target` list that runs here
     (`place`: a slot, else headless), its first turn `brief` (a fresh child's context
     ahead of it). A fork copies its parent; a fresh child is a launch of its
@@ -639,8 +713,12 @@ def launch_child(job: Job, brief: str, *, turns: Any = None, comms: Any = None,
     first, for the new launch's request id; the grant goes in turns' report duty with
     the firing's invocation, which the launch stamps on the child. Its row records
     `child_of`, `child` and `lifetime`. Raises `LaunchFailed` with the reason, the grant
-    revoked, when anything refuses. `start` stands in for `fork.start`, `fresh_launch`
-    for `api.launch`."""
+    revoked, when anything refuses. A `slot` list takes its first free slot
+    (`free_slot`) in a slot, and is dropped headless. The children its own preset turns
+    on go on its mark (`ChildMark.children`), so its row records them; a fresh child one
+    of them reports to takes a comms name of its own (`api.child_comms_name`), as a
+    child fork does. `start` stands in for `fork.start`, `fresh_launch` for
+    `api.launch`, `slots_api` for slots' API."""
     from . import api, fork
 
     settings = job.child
@@ -658,6 +736,8 @@ def launch_child(job: Job, brief: str, *, turns: Any = None, comms: Any = None,
     if parent_row is None:
         raise LaunchFailed(f"the parent's launch {job.parent_request} is not in the "
                            "launch log")
+    rows = with_free_slot(dict(settings.get("rows") or {}), target, slots_api=slots_api)
+    own_children = tuple(c for c in settings.get("children") or () if isinstance(c, Mapping))
     turns = _turns(turns)
     report = settings.get("report") or {}
     request_id = str(uuid.uuid4())
@@ -665,17 +745,20 @@ def launch_child(job: Job, brief: str, *, turns: Any = None, comms: Any = None,
              if report.get("to") == "parent" else None)
     try:
         stamps = _duty(turns, job, grant)
-        rows = {**dict(settings.get("rows") or {}),
-                **children.tool_rows(settings, parent_row.values)}
+        rows = {**rows, **children.tool_rows(settings, parent_row.values)}
         mark = api.ChildMark(
             of=job.parent, name=job.name, lifetime=str(settings.get("lifetime") or ""),
             session_name=children.session_name(
                 job.name, str(parent_row.values.get("name") or "")),
-            rows=rows, stamps=stamps)
+            rows=rows, stamps=stamps, children=own_children)
         if start_kind == "fresh":
             typed = {**rows, "harness": str(rows.get("harness") or parent_row.harness),
                      "target": target, "cwd": job.cwd, "name": mark.session_name,
                      "brief": first_turn(job, brief)}
+            identity, scope = (api.child_comms_name(parent_row, request_id)
+                               if api.reports_to_it(own_children) else (None, None))
+            if identity is not None:
+                typed.update(identity=identity, scope=scope or "")
             request = api.LaunchRequest(typed=typed, cwd=job.cwd,
                                         request_id=request_id, child=mark)
             result = (fresh_launch or api.launch)(request)
@@ -826,9 +909,11 @@ def fire(invocation: str, *, turns: Any = None,
                            {k: v for k, v in job.child.items()
                             if k not in ("preset", "origin")},
                            str(job.child.get("origin") or children.USER))
-    facts = children.BriefFacts(prompt=job.prompt, session=job.parent, harness=job.harness,
-                                cwd=job.cwd, child=job.name,
-                                recent_turns=recent_turns(job))
+    facts = children.BriefFacts(
+        prompt=job.prompt, session=job.parent, harness=job.harness,
+        cwd=job.cwd, child=job.name, recent_turns=recent_turns(job),
+        fire_heading=(children.ASK_HEADING if job.source == "ask"
+                      else children.FIRE_HEADING))
     brief = children.build_brief(child, facts)
     if brief.outcome == children.DECLINED:
         _end_word(turns, job, DECLINED, None, deadline=deadline, clock=clock, sleep=sleep)
@@ -837,9 +922,15 @@ def fire(invocation: str, *, turns: Any = None,
         _end_word(turns, job, LAUNCH_FAILED, brief.reason, deadline=deadline, clock=clock,
                   sleep=sleep)
         return 0
+    brief_text = brief.text or ""
+    if job.child.get("refire") == "feed" \
+            and job.child.get("lifetime") == "until-report":
+        from .feed import FEED_NOTICE
+
+        brief_text = f"{brief_text.rstrip()}\n\n{FEED_NOTICE}"
     if later is not None:
         try:
-            launched = hand_later(turns, job, later[0], later[1], brief.text or "")
+            launched = hand_later(turns, job, later[0], later[1], brief_text)
         except LaunchFailed as exc:
             _end_word(turns, job, LAUNCH_FAILED, str(exc), deadline=deadline, clock=clock,
                       sleep=sleep)
@@ -853,7 +944,7 @@ def fire(invocation: str, *, turns: Any = None,
         return 0
     try:
         launched = (launch or (lambda j, text: launch_child(j, text, turns=turns)))(
-            job, brief.text or "")
+            job, brief_text)
     except Exception as exc:  # noqa: BLE001 -- every failure is the firing's end
         _end_word(turns, job, LAUNCH_FAILED, str(exc) or type(exc).__name__,
                   deadline=deadline, clock=clock, sleep=sleep)
@@ -874,10 +965,11 @@ def fire(invocation: str, *, turns: Any = None,
 
 
 def fire_one(name: str, *, prompt: str = "",
-             env: Mapping[str, str] | None = None) -> str:
+             env: Mapping[str, str] | None = None) -> str | None:
     """Fire one of this session's children by name (`moxi launcher child NAME`): mint
     its invocation, register it with this session's endpoint, and start its firing.
-    Returns the invocation id. Raises `ValueError` with the reason when this process
+    Returns the invocation id, or None when a feed queues the ask. Raises `ValueError`
+    with the reason when this process
     runs in no launched session, the child is not on for it, or turns can't register
     it."""
     from . import listeners
@@ -909,23 +1001,160 @@ def fire_one(name: str, *, prompt: str = "",
         pass
     launch_s = flight_s + 90.0
     child_name = str(child.get("name") or child.get("preset") or name)
+    job = Job(invocation=invocation, parent=str(session_obj.session_id),
+              parent_request=row.request_id, harness=row.harness,
+              cwd=str(row.cwd), prompt=prompt, child=dict(child),
+              launch_s=launch_s, flight_s=flight_s, source="ask")
+    queued = False
+    if child.get("refire") == "feed" \
+            and child.get("lifetime") == "until-report":
+        from . import feed
+
+        queued = not feed.submit(job, feed.ASK, env=whole)
+    if queued:
+        getattr(session_obj, "close", lambda: None)()
+        return None
     try:
         session_obj.register_invocation(
             invocation, child_name, hold="none",
             lifetime=str(child.get("lifetime") or "until-report"),
             delivery=str(child.get("delivery") or "while-running"),
             late_report=str(child.get("late_report") or "at-once"),
-            launch_s=launch_s)
+            launch_s=launch_s, life_s=children.report_life_s(child, row.values))
+        start(job, env=whole)
+        note_fired(row.request_id, invocation, child_name, env=whole)
+    except Exception:
+        if child.get("refire") == "feed" and child.get("lifetime") == "until-report":
+            from . import feed
+
+            feed.reset_current(job.parent, job.name, invocation, env=whole)
+        raise
     finally:
-        closer = getattr(session_obj, "close", None)
-        if closer is not None:
-            closer()
-    job = Job(invocation=invocation, parent=str(session_obj.session_id),
-              parent_request=row.request_id, harness=row.harness,
-              cwd=str(row.cwd), prompt=prompt, child=dict(child),
-              launch_s=launch_s, flight_s=flight_s)
-    start(job, env=whole)
+        getattr(session_obj, "close", lambda: None)()
     return invocation
+
+
+def fired_path(request_id: str, env: Mapping[str, str] | None = None) -> Path:
+    """Where a launch's firings by name are noted, `STATE/fired/<request id>.jsonl`."""
+    return Layout(MODULE).state_dir(env) / FIRED / f"{request_id}.jsonl"
+
+
+def note_fired(request_id: str, invocation: str, child: str, *, prompted: bool = False,
+               env: Mapping[str, str] | None = None) -> None:
+    """Note one firing of the launch `request_id`'s child `child`, with the time it was
+    noted (`at`, Unix seconds): one by name, or with `prompted` one at a prompt
+    (`listen_children`). Logged, never raises, since the firing has started."""
+    from moxi import files
+
+    note: dict[str, Any] = {"invocation": invocation, "child": child, "at": time.time()}
+    if prompted:
+        note["prompted"] = True
+    try:
+        files.append_record(fired_path(request_id, env), note)
+    except (OSError, ValueError) as exc:
+        log.warning("firing.not-noted invocation=%s: %s", invocation, exc)
+
+
+def firings(request_id: str, env: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
+    """Every noted firing of the launch `request_id`'s children, oldest first, each with
+    `child`, `invocation`, `at` (0 when it was noted without one) and `prompted`."""
+    out: list[dict[str, Any]] = []
+    try:
+        lines = fired_path(request_id, env).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        try:
+            note = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(note, dict) and note.get("child") and note.get("invocation"):
+            at = note.get("at")
+            out.append({"child": str(note["child"]), "invocation": str(note["invocation"]),
+                        "at": float(at) if isinstance(at, (int, float)) else 0.0,
+                        "prompted": note.get("prompted") is True})
+    return out
+
+
+def fired_by(request_id: str, env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The newest firing by name of each child of the launch `request_id`: child name to
+    invocation, in the order the children were first fired. Firings at a prompt are not
+    among them."""
+    out: dict[str, str] = {}
+    for note in firings(request_id, env):
+        if not note["prompted"]:
+            out[note["child"]] = note["invocation"]
+    return out
+
+
+def wait_state(answer: Mapping[str, Any] | None, *, launched: bool) -> str:
+    """A child's state (`WAIT_STATES`) from its invocation's state as turns answers it,
+    and whether a launch of it carries that invocation."""
+    state = (answer or {}).get("state")
+    if state == "open":
+        return "running" if launched else "fired"
+    if state == "in-flight":
+        return "reported"
+    if state == "ended" and (answer or {}).get("end") in _REPORTED_ENDS:
+        return "reported"
+    return "ended"
+
+
+def wait_children(*, wait_s: float = WAIT_S, env: Mapping[str, str] | None = None,
+                  turns: Any = None, clock: Callable[[], float] = time.monotonic,
+                  sleep: Callable[[float], None] = time.sleep
+                  ) -> tuple[list[tuple[str, str]], bool]:
+    """`moxi launcher child --wait`: wait until the newest firing by name of each child of
+    this session's launch (`fired_by`) has reported or ended, or `wait_s` passes. Returns
+    each child's name and state (`WAIT_STATES`), in firing order, and whether every one
+    had reported or ended. Its endpoint answers each invocation's state; a child is
+    `running` once a launch of it carries that invocation. Raises `ValueError` with the
+    reason when this process runs in no launched session turns can reach."""
+    from . import listeners
+
+    whole = dict(os.environ if env is None else env)
+    request_id = whole.get(listeners.REQUEST_ENV)
+    if not request_id:
+        raise ValueError("this process runs in no launched session")
+    turns = _turns(turns)
+    if turns is None:
+        raise ValueError("turns can't be loaded")
+    fired = fired_by(request_id, whole)
+    deadline = clock() + max(0.0, float(wait_s))
+    while True:
+        states = _states_now(turns, request_id, fired)
+        done = all(state in ("reported", "ended") for _, state in states)
+        if done or clock() >= deadline:
+            return states, done
+        sleep(min(STEP_S * 10, max(0.0, deadline - clock())))
+
+
+def _states_now(turns: Any, request_id: str,
+                fired: Mapping[str, str]) -> list[tuple[str, str]]:
+    if not fired:
+        return []
+    with contextlib.closing(store.connect(create=False)) as conn:
+        ids = [sid for sid, _ in store.session_ids(conn, request_id)]
+        row = store.get(conn, request_id)
+        if row is not None and row.session_id:
+            ids.append(row.session_id)
+        rows = store.children_of(conn, ids)
+    launched = {str(duty_of(r, turns).get("invocation") or "") for r in rows}
+    session_obj = turns.find(pid=os.getpid())
+    if session_obj is None:
+        raise ValueError("this process runs in no session turns can reach")
+    try:
+        out = []
+        for child, invocation in fired.items():
+            try:
+                answer = session_obj.invocation(invocation)
+            except Exception as exc:  # noqa: BLE001 -- an unread state is asked again
+                log.info("firing.wait-unread invocation=%s: %s", invocation, exc)
+                answer = {"state": "open"}
+            out.append((child, wait_state(answer, launched=invocation in launched)))
+        return out
+    finally:
+        getattr(session_obj, "close", lambda: None)()
 
 
 def end(request_id: str) -> int:
@@ -941,10 +1170,10 @@ def end(request_id: str) -> int:
     return 0
 
 
-__all__ = ["BY", "DECLINED", "GRANTS_INTERFACE", "JOBS", "Job", "LAUNCH_FAILED", "LaunchFailed", "Launched",
-           "END_GRACE_KEY", "FORCED", "HELD_STEP_S", "RUN_OPEN", "STEP_S", "WITH_PARENT", "duty_of", "end",
-           "end_child", "end_grace_s", "end_orphaned_children", "fire", "hand_later",
+__all__ = ["BY", "DECLINED", "FIRED", "GRANTS_INTERFACE", "JOBS", "Job", "LAUNCH_FAILED", "LaunchFailed", "Launched",
+           "END_GRACE_KEY", "FORCED", "HELD_STEP_S", "RUN_OPEN", "STEP_S", "WAIT_S", "WAIT_STATES", "WITH_PARENT", "duty_of", "end",
+           "end_child", "end_grace_s", "end_orphaned_children", "fire", "fired_by", "fired_path", "firings", "free_slot", "hand_later",
            "job_path", "context_text", "fire_one", "first_turn", "launch_child", "launch_subagent",
-           "orphaned_children", "place",
+           "note_fired", "orphaned_children", "place",
            "process_env", "read_job", "revoke_grant", "run_log", "start", "start_end",
-           "tell", "write_job"]
+           "tell", "wait_children", "wait_state", "with_free_slot", "write_job"]

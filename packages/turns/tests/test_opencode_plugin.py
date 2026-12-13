@@ -15,6 +15,7 @@ OpenCode 2 alike."""
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -242,7 +243,9 @@ def test_each_kind_of_refusal_is_recorded_before_it_is_thrown(turns_env, tmp_pat
          "outcome": "refused", "text": seen.STAND_IN_REASONS["no_nested_agents"],
          "text_bytes": len(seen.STAND_IN_REASONS["no_nested_agents"].encode())},
     ]
-    assert all(isinstance(record["at"], float) for record in records)
+    # A refusal stamped on a whole second is written with no fraction and reads as an int.
+    assert all(isinstance(record["at"], (int, float)) and not isinstance(record["at"], bool)
+               and math.isfinite(record["at"]) for record in records)
 
 
 @needs_node

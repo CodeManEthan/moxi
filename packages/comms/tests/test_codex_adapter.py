@@ -13,6 +13,7 @@ import json
 import time
 
 import pytest
+from claim_kit import wait_for_claim
 from moxi import modules
 
 from conftest import LAUNCHES, clock_reads_warm, cursor_of, frame_kinds, wait_until
@@ -278,6 +279,7 @@ def test_a_refused_delivery_is_unhandled_at_once_and_not_put_back(rig, launch, f
     assert len(adapter.fake.delivered) == 1, "not handed again at once"
     adapter.fake.answer = "start"
     adapter.fake.start_turn()
+    rig.clock.advance(5)
     adapter.fake.end_turn("answer")              # the next release point
     rows = delivered(adapter.fake, 2)
     assert "try again" in rows[1].text and rows[1].steer is False
@@ -377,6 +379,18 @@ def test_a_turn_that_ended_before_the_watch_sets_turned(rig, launch):
 def test_a_register_before_the_launch_reports_a_new_session(rig, launch):
     adapter = launch(start=False)
     assert adapter.session_report(register=True)["new_session"] is True
+
+
+def test_the_default_exit_hook_sets_the_stop_event_and_signals_nothing(tmp_path):
+    """The default ends nothing by signal: on Windows a signal to its own process is
+    TerminateProcess, which skips every `finally`. It sets the event the wrapper waits on."""
+    agent = CodexAgent(qualified=IDENTITY, name="planner", scope="proj-a",
+                       cwd=str(tmp_path), thread_file=codex_threads.path(IDENTITY))
+    adapter = CodexAdapter(agent, find=fake_find(FakeSession()), harness_pid=4242,
+                           autoreconnect=False)
+    assert not adapter.exit_requested.is_set()
+    adapter.exit_hook()
+    assert adapter.exit_requested.is_set()
 
 
 def test_the_session_going_away_ends_the_launch(rig, launch):
@@ -763,7 +777,7 @@ def test_a_headless_launch_hands_in_the_brief_first_and_mail_after_its_turn(
 
 def test_the_claim_records_headless_and_the_rule(rig, headless):
     adapter = headless("idle=5m", "cold")
-    record = claimfile.read(adapter.claims.key)
+    record = wait_for_claim(adapter.claims.key)
     assert (record["claim"]["headless"], record["claim"]["exit"]) == (True,
                                                                      ["idle=5m", "cold"])
     assert headless_default_claim(headless)["exit"] == ["done"]
@@ -771,7 +785,7 @@ def test_the_claim_records_headless_and_the_rule(rig, headless):
 
 def headless_default_claim(headless):
     other = headless(name="writer", session=FakeSession("thread-2"))
-    return claimfile.read(other.claims.key)["claim"]
+    return wait_for_claim(other.claims.key)["claim"]
 
 
 @pytest.mark.parametrize("answer", ["refuse", ("lose", "the endpoint went away")])
@@ -1026,7 +1040,7 @@ def test_a_launch_with_a_person_has_no_watch_and_refuses_end(rig, launch):
     adapter = launch()
     assert adapter.exit_watch is None and adapter.headless_step() is None
     assert adapter.claims.end_answer()["not_headless"] is True
-    assert "headless" not in (claimfile.read(adapter.claims.key)["claim"] or {})
+    assert "headless" not in (wait_for_claim(adapter.claims.key)["claim"] or {})
 
 
 def test_an_end_asked_before_the_bind_ends_the_session_once_the_watch_starts(
@@ -1048,7 +1062,7 @@ def test_an_end_asked_before_the_bind_ends_the_session_once_the_watch_starts(
 @pytest.fixture
 def served(headless, caplog):
     """A headless adapter run by the wrapper's `serve` on a thread, over a stand-in host
-    (a child process, `serve`'s handle a pidfd on it). `.ends()` reads the end lines
+    (a child process, `serve`'s handle a `moxi.proc.Handle` on it). `.ends()` reads the end lines
     logged so far."""
     import logging
     import os
@@ -1057,7 +1071,7 @@ def served(headless, caplog):
     import threading
 
     from moxi_comms.adapters import codex_wrapper
-    from moxi_comms.adapters.terminal import pidfd_open
+    from moxi import proc as moxi_proc
 
     caplog.set_level(logging.INFO)
     hosts: list = []
@@ -1066,7 +1080,7 @@ def served(headless, caplog):
     def build(*rule, find=None, **kwargs):
         host = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
         hosts.append(host)
-        handle = pidfd_open(host.pid)
+        handle = moxi_proc.Handle.open(host.pid, moxi_proc.identity(host.pid))
         handles.append(handle)
         adapter = headless(*rule, start=False, **kwargs)
         if find is not None:
@@ -1086,7 +1100,7 @@ def served(headless, caplog):
             host.kill()
         host.wait()
     for handle in handles:
-        os.close(handle)
+        handle.close()
 
 
 @LAUNCHES

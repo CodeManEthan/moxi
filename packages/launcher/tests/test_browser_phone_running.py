@@ -17,6 +17,7 @@ import sys
 import uuid
 
 import pytest
+from moxi import harnesses
 from moxi_dev.testing import wait_for
 from playwright.sync_api import expect
 
@@ -38,6 +39,8 @@ RUNNING = "/m/launcher" + ROUTE
 ANSWER = "The login form is fixed."
 #: Seconds within which the phone's first reads carry what a joiner pass read.
 PASS_MS = 30_000
+#: How often the phone's row reads the route again while it is shown (`running.ts`).
+POLL_MS = 30_000
 
 
 @pytest.fixture(scope="module")
@@ -150,17 +153,24 @@ def test_the_phone_alone_shows_the_row_open_with_the_count_by_its_label_and_wher
     expect(_entry(page).get_by_role("button")).to_have_count(0)
 
     # The phone's reads alone start the feed and its joiner: the loud session is the third
-    # case, heavy, and the covered one says only that it is kept warm.
+    # case, heavy, and the covered one says only that it is kept warm. A read can land while
+    # the joiner's pass for these launches runs, and then the page has the pass's facts at
+    # its next read, a poll after that read. The pass has ended by the time the desk has the
+    # cache's until, so the page's wait for the fact runs a poll and its own wait from then.
     row = _session(page, loud)
-    expect(row.locator(".fact.strong")).to_have_text(
-        f"goes cold at {kit.clock_text(_cold_at(shell, loud), ui_times)}, est.", timeout=PASS_MS)
+    cold = kit.clock_text(_cold_at(shell, loud), ui_times)
+    expect(row.locator(".fact.strong")).to_have_text(f"goes cold at {cold}, est.",
+                                                     timeout=POLL_MS + WAIT_MS)
     expect(row.locator(".lead.strong")).to_have_text("waiting on 1 subagent")
     expect(row.locator(".name")).to_have_text("planner")
-    expect(row.locator(".rest")).to_have_text("slot 3 · page")
+    expect(row.locator(".rest")).to_have_text("opus · slot 3 · page")
+    # Each session is led by its harness's mark, named as the gateway sends the harness.
+    shown = harnesses.display_name("claude", env=shell.env)
+    expect(_entry(page).get_by_role("img", name=f"{shown} · opus")).to_have_count(2)
     other = _session(page, kept)
     expect(other.locator(".fact")).to_have_text("kept warm", timeout=PASS_MS)
     expect(other.locator(".strong")).to_have_count(0)
-    expect(other.locator(".rest")).to_have_text("slot 3 · page")
+    expect(other.locator(".rest")).to_have_text("opus · slot 3 · page")
     # The loud one comes first.
     rows = _entry(page).locator("moxi-ui-row")
     assert rows.evaluate_all("rows => rows.map((row) => row.dataset.request)") == [loud, kept]
@@ -196,6 +206,7 @@ def test_the_running_route_answers_the_phone_without_the_message_and_the_stream_
     (entry,) = [entry for entry in data["sessions"] if entry["request_id"] == request_id]
     assert entry["activity"]["text"] is None and entry["activity"]["by"] == "agent"
     assert entry["activity"]["at"] and entry["name"] == "planner"
+    assert entry["harness_name"] == harnesses.display_name("claude", env=shell.env)
     assert entry["where"] == {"target": "slot", "slot": "3", "project_key": None,
                               "folder": "page"}
     assert entry["cache"]["state"] == "warm" and entry["started_at"]

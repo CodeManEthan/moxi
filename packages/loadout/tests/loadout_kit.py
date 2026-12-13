@@ -20,6 +20,12 @@ DIR_FORM = "copy" if sys.platform == "win32" else "link"
 UI_STEP = ("log out and back in" if sys.platform in ("darwin", "win32")
            else "moxi ui stop")
 
+#: The fix ui's line gives when git is on the terminal's PATH and not the job's: on macOS
+#: Moxi writes the terminal's PATH into the browser shell's unit, so it is ui's install;
+#: elsewhere the PATH to set (`moxi_ui.terminal.check`).
+GIT_PATH_STEP = ("moxi install ui in your own terminal" if sys.platform == "darwin"
+                 else "PATH, with git's folder on it,")
+
 
 def configure(loadout_dir: Path) -> Path:
     """Make `loadout_dir` the configured loadout folder; return it."""

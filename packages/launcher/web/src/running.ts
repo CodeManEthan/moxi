@@ -2,7 +2,8 @@
 // sessions run now, and reports that line to Home with a `moxi-home-row` event; with
 // nothing running it reports null and Home shows no row. Home sets the attribute `open` to
 // show it in place: then it lists the first four sessions in the row's order, each as a
-// `<moxi-ui-row>` with `Open`, and `All sessions (N)` under them.
+// `<moxi-ui-row>` with `Open`, led by ui's `<moxi-ui-harness>` mark of its harness, and
+// `All sessions (N)` under them.
 //
 // It reads `/api/running` each time it is connected and each time the document is shown
 // again. At the desk it follows the topic `running`; on the phone, which has no stream, it
@@ -38,6 +39,9 @@ export class LauncherRunning extends LitElement {
     a:hover { text-decoration: underline; }
     :focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: 2px; }
     .foot { padding: 6px 0 2px; font-size: 13px; line-height: 18px; }
+    .s { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+    .s moxi-ui-row { flex: 1; min-width: 0; }
+    .s moxi-ui-harness { margin-top: 7px; }
   `;
 
   static properties = {
@@ -107,12 +111,14 @@ export class LauncherRunning extends LitElement {
   #row(entry: RunningEntry, desk: boolean, sessions: boolean) {
     const row = rowAttrs(entry, times, desk);
     const opens = openPlace(entry, sessions);
-    return html`<moxi-ui-row data-request=${entry.request_id} name=${row.name} where=${row.where ?? nothing}
+    return html`<div class="s"><moxi-ui-harness name=${entry.harness} label=${entry.harness_name}
+        model=${entry.model ?? nothing}></moxi-ui-harness><moxi-ui-row data-request=${entry.request_id}
+        title=${row.title} name=${row.name} where=${row.where ?? nothing}
         fact=${row.fact ?? nothing} ?fact-heavy=${row.factHeavy} lead=${row.lead ?? nothing}
         ?lead-heavy=${row.leadHeavy} time=${row.time ?? nothing} said-by=${row.saidBy ?? nothing}
         rest=${row.rest ?? nothing}>${desk
       ? html`<a slot="acts" href=${hrefOf(opens)} @click=${(event: MouseEvent) => this.#go(event, opens)}>Open</a>`
-      : nothing}</moxi-ui-row>`;
+      : nothing}</moxi-ui-row></div>`;
   }
 
   #go(event: MouseEvent, where: Place): void {

@@ -4,16 +4,19 @@ what `moxi rounds queue` and the doctor say."""
 
 from __future__ import annotations
 
+import calendar
+import os
 import subprocess
 import sys
 import time
 
+import psutil
 import pytest
 from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S
 from test_queue_join import ROUND, configure, ready, repo, round_log  # noqa: F401 -- fixtures
 
-from moxi_rounds import doctor, joining, lander, queue_file
+from moxi_rounds import doctor, joining, lander, queue_file, queue_view
 from moxi_rounds.cli import main
 
 REPO = "proj-a"
@@ -208,6 +211,67 @@ def test_queue_resume_lifts_a_pause(repo, configure, capsys, started):
     assert queue_file.read(REPO).paused is None
 
 
+def test_the_queue_names_a_carrys_check_in_flight_and_then_the_carry_that_passed():
+    head, merge = "h" * 40, "k" * 40
+    batch = {"event": queue_file.BATCH, "state": queue_file.BUILT, "id": "hhh-1", "n": 1,
+             "main": "b" * 40, "branch": "queue-hhh-1", "candidate": "c" * 40,
+             "members": [{"round": ROUND, "stage": "B1", "tip": "t" * 40}]}
+    read = {"event": queue_file.RUN, "batch": "hhh-1", "kind": "read",
+            "reading": "green", "runs": ["101"]}
+    check = {"event": queue_file.RUN, "batch": "hhh-1", "kind": "carry check",
+             "at": "2026-12-10T05:00:00Z", "onto": head, "commit": merge,
+             "base": "b" * 40, "check_kind": "scoped", "argv": ["check"],
+             "place": "/q/.queue-carry", "tag": "rounds-check-1"}
+    now_s = calendar.timegm((2026, 12, 10, 5, 14, 30, 0, 0, 0))
+
+    said = queue_view.lines(queue_file.fold(REPO, [batch, read, check]),
+                            lander_runs=True, now_s=now_s)
+
+    log = queue_file.queue_dir(REPO) / "carry.log"
+    assert (f"batch hhh-1 on {'b' * 12}: 1 member(s), CI green, carry check at "
+            f"{merge[:12]} onto {head[:12]} running for 14m ({log})") in said
+    carry = {"event": queue_file.RUN, "batch": "hhh-1", "kind": "carry",
+             "carried": True, "onto": head, "commit": merge}
+    said = queue_view.lines(queue_file.fold(REPO, [batch, read, check, carry]),
+                            lander_runs=True, now_s=now_s)
+    assert (f"batch hhh-1 on {'b' * 12}: 1 member(s), CI green, "
+            f"carrying onto {head[:12]}") in said
+    assert not any("carry check at" in line for line in said)
+
+
+def test_the_queue_says_no_carrys_check_runs_once_its_end_or_its_landers_is_known():
+    head, merge = "h" * 40, "k" * 40
+    batch = {"event": queue_file.BATCH, "state": queue_file.BUILT, "id": "hhh-1", "n": 1,
+             "main": "b" * 40, "branch": "queue-hhh-1", "candidate": "c" * 40,
+             "members": [{"round": ROUND, "stage": "B1", "tip": "t" * 40}]}
+    check = {"event": queue_file.RUN, "batch": "hhh-1", "kind": "carry check",
+             "at": "2026-12-10T05:00:00Z", "onto": head, "commit": merge,
+             "base": "b" * 40, "check_kind": "scoped", "argv": ["check"],
+             "place": "/q/.queue-carry", "tag": "rounds-check-1"}
+    ended = {"event": queue_file.RUN, "batch": "hhh-1", "kind": "carry check ended",
+             "onto": head, "commit": merge, "tag": "rounds-check-1",
+             "why": "the lander that started it ended"}
+    now_s = calendar.timegm((2026, 12, 10, 5, 14, 30, 0, 0, 0))
+    log = queue_file.queue_dir(REPO) / "carry.log"
+
+    def line(records, *, lander_runs: bool = True) -> str:
+        said = queue_view.lines(queue_file.fold(REPO, [batch, *records]),
+                                lander_runs=lander_runs, now_s=now_s)
+        (found,) = [one for one in said if one.startswith("batch hhh-1 ")]
+        return found
+
+    assert line([check], lander_runs=False) == (
+        f"batch hhh-1 on {'b' * 12}: 1 member(s), CI not read yet, carry check at "
+        f"{merge[:12]} onto {head[:12]} started 14m ago by a lander that has ended "
+        f"({log})")
+    assert "running" not in line([check, ended])
+    assert "carry" not in line([check, ended])
+    assert line([check, {**ended, "left": [4321]}]).endswith(
+        f", carry held: pid 4321 of the check at {merge[:12]} still runs")
+    assert "running for 14m" in line([check, {**ended, "left": [4321]}, {
+        **check, "tag": "rounds-check-2"}])
+
+
 def test_queue_without_a_repo_shows_every_queue_project(repo, configure, capsys):
     assert main(["queue"]) == 0
     assert "queue of proj-a" in capsys.readouterr().out
@@ -274,6 +338,20 @@ def test_with_systemd_run_the_lander_starts_in_a_transient_user_unit(repo, monke
 
 
 # -- the doctor --------------------------------------------------------------------------
+
+def test_a_lander_gone_during_the_command_line_read_is_not_running(
+        monkeypatch, tmp_path):
+    lock = tmp_path / "lander.lock"
+    monkeypatch.setattr(lander, "lock_file", lambda _repo, _env=None: lock)
+    lock.write_text(f"{os.getpid()}\n", encoding="utf-8")
+
+    def gone(_process):
+        raise SystemError("the process ended during the read")
+
+    monkeypatch.setattr(psutil.Process, "cmdline", gone)
+
+    assert not lander.seen_running(REPO)
+
 
 def test_the_doctor_warns_of_a_waiting_member_with_no_lander(repo, configure):
     join()

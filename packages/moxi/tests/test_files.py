@@ -9,6 +9,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import textwrap
 import threading
 import time
@@ -154,11 +155,25 @@ HOLDER = textwrap.dedent("""
 
 def hold(path: Path, seconds: float = 30.0) -> subprocess.Popen:
     """A real process that holds the lock on `path` until killed or `seconds` pass, with
-    `own_pid` the pid it reports itself."""
+    `own_pid` the pid it reports itself. A holder that never says so is waited for, and
+    its exit code and stderr go in the failure."""
+    err = tempfile.TemporaryFile()
     proc = subprocess.Popen([sys.executable, "-c", HOLDER, str(path), str(seconds)],
-                            stdout=subprocess.PIPE, text=True)
-    said, _, pid = proc.stdout.readline().strip().partition(" ")
-    assert said == "held"
+                            stdout=subprocess.PIPE, stderr=err, text=True)
+    line = proc.stdout.readline()
+    said, _, pid = line.strip().partition(" ")
+    if said != "held":
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=PROC_WAIT_S)
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        err.seek(0)
+        stderr = err.read().decode(errors="replace")
+        err.close()
+        pytest.fail(f"the holder of {path} said {line!r} and exited {proc.returncode};"
+                    f" its stderr:\n{stderr}")
+    err.close()
     proc.own_pid = int(pid)
     return proc
 
@@ -465,9 +480,10 @@ def test_another_thread_of_a_standalone_caller_waits_its_turn(core):
     one = threading.Thread(target=first)
     one.start()
     inside.wait(10)
-    started = time.monotonic()
+    started = time.perf_counter()
     second(0.2)
-    assert time.monotonic() - started >= 0.2
+    # the second thread's wait is a timed Lock.acquire, which waits the full time
+    assert time.perf_counter() - started >= 0.2
     two = threading.Thread(target=second, args=(None,))
     two.start()
     time.sleep(0.3)
@@ -476,6 +492,24 @@ def test_another_thread_of_a_standalone_caller_waits_its_turn(core):
     one.join(10)
     two.join(10)
     assert events == ["first in", "second timed out", "first out", "second in"]
+
+
+def test_gate_waits_again_when_a_timed_acquire_returns_early(core, monkeypatch):
+    timeouts = []
+
+    class EarlyGate:
+        def acquire(self, *, timeout):
+            timeouts.append(timeout)
+            time.sleep(timeout / 2)
+            return False
+
+    monkeypatch.setitem(files._gates, os.path.abspath(core), EarlyGate())
+    started = time.monotonic()
+    with pytest.raises(files.LockTimeout):
+        with files.lock(core, nested=True, timeout_s=0.2):
+            pass
+    assert time.monotonic() - started >= 0.2
+    assert len(timeouts) > 1
 
 
 def test_a_thread_still_waiting_to_take_the_lock_covers_no_other(core, holder):
@@ -1031,6 +1065,57 @@ APPENDER = textwrap.dedent("""
         files.append_record(sys.argv[1], {"w": sys.argv[2], "i": i, "pad": "p" * 40},
                             max_bytes=4000)
 """)
+
+
+def hold_delete_access(path: Path, *, release_s: float) -> threading.Thread:
+    """Hold Windows DELETE access to `path`, with full sharing, for `release_s`."""
+    import _winapi
+    import ctypes
+    from ctypes import wintypes
+
+    create = ctypes.WinDLL("kernel32", use_last_error=True).CreateFileW
+    create.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                       wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    create.restype = wintypes.HANDLE
+    handle = create(str(path), 0x00010000, 7, None, 3, 0, None)
+    if handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    def let_go() -> None:
+        time.sleep(release_s)
+        _winapi.CloseHandle(handle)
+
+    thread = threading.Thread(target=let_go, daemon=True)
+    thread.start()
+    return thread
+
+
+@WINDOWS
+def test_an_append_waits_for_a_rollover_delete_handle(tmp_path):
+    log = tmp_path / "r.jsonl"
+    log.write_text("")
+    thread = hold_delete_access(log, release_s=0.1)
+    try:
+        files.append_record(log, {"i": 1})
+    finally:
+        thread.join(5)
+    assert not thread.is_alive()
+    assert files.read_records(log) == [{"i": 1}]
+
+
+@WINDOWS
+def test_an_append_raises_when_a_rollover_delete_handle_outlasts_the_retry(
+        tmp_path, monkeypatch):
+    log = tmp_path / "r.jsonl"
+    log.write_text("")
+    monkeypatch.setattr(files, "REPLACE_RETRY", 0.01)
+    thread = hold_delete_access(log, release_s=3)
+    try:
+        with pytest.raises(PermissionError):
+            files.append_record(log, {"i": 1})
+    finally:
+        thread.join(5)
+    assert not thread.is_alive()
+    assert files.read_records(log) == []
 
 
 def test_concurrent_appenders_write_whole_lines(tmp_path):

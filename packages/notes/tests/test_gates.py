@@ -120,10 +120,10 @@ def test_an_amend_leaves_the_file_as_the_amended_commit_had_it(root):
 @pytest.mark.parametrize("var", ["GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS",
                                  "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"])
 def test_the_users_pathspec_variables_change_nothing(root, var):
-    write(root, "a[1].md", secret())
-    write(root, "a1.md", "fine\n")
-    write(root, "A[1].md", "fine\n")
-    sh(root, "add", "a[1].md", "a1.md", "A[1].md")
+    for name, contents in (("a[1].md", secret()), ("a1.md", "fine\n"),
+                           ("A[1].md", "fine\n")):
+        blob = sh(root, "hash-object", "-w", "--stdin", stdin_data=contents).stdout.strip()
+        sh(root, "update-index", "--add", "--cacheinfo", f"100644,{blob},{name}")
     done = commit(root, env={var: "1"})
     assert done.returncode == 0, done.stderr
     assert tree(root) >= {"a1.md", "A[1].md"} and "a[1].md" not in tree(root)

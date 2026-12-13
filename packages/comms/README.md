@@ -154,6 +154,19 @@ name starts. A name that has never had a session needs `--new-name` on the
 send; without it the send is refused. `moxi comms help <term>` explains any word a session
 meets.
 
+If a hand to a running session comes back unhandled without a turn, the daemon keeps
+the message queued and schedules another hand when its 5-second wait ends, even if the
+session stays idle. The wait doubles after each unhandled hand, up to 10 minutes,
+separately for each name and message. An answered turn or a binding to a new session id
+clears the wait; reconnecting an adapter to the same session does not. When launcher is
+installed, comms also hands no queued rows to a session launcher marks stuck. If
+launcher is absent, cannot be read, or the binding has no session id, only the retry
+wait applies. These holds apply at every
+`relaunch.stuck` setting, including `off`, and neither drops the queued rows. Both
+govern only comms handing mail to a session: a session that reads its own mail through
+the connector's `check_messages` gets every unread message whatever its wait or stuck
+mark, and that read clears the message's wait.
+
 ## Features
 
 | | status |
@@ -231,15 +244,18 @@ and the refusal names what holds it. While the grant stands, no session binds th
 no program registers it and nobody mails it. `claim` hands the grant's credential to
 the first caller, once, and stores only its hash. A grant still unclaimed past the
 bound it was given is revoked. A second claim, a revoked grant or an unknown one is
-refused `grant-refused`. `deliver` posts one message from that sender to its
+refused `grant-refused`. `deliver` posts one final report from that sender to its
 recipient, with `[no reply]`, and hands the invocation id to the recipient with the
-message. The result says whether the daemon accepted it, why nothing was posted, or
-that the post left and no answer came back. turns posts that message through the
+message. A finding post carries the same invocation and stays distinct from the final
+report in the store and in each adapter hand-in. The result says whether the daemon
+accepted it, why nothing was posted, or that the post left and no answer came back.
+turns posts that message through the
 entry point group `moxi.turns.report_routes`: comms' entry there is `session`, the
 object `moxi_comms.grants:ROUTE`. Its `claim(grant)` answers one string that carries
 the grant id and the credential, kept only in the memory of the process that claimed,
 and its `deliver(claim, invocation, text)` answers None when the daemon accepted the
-post and the reason otherwise. A post that left and got no answer answers its reason
+post and the reason otherwise; `finding(claim, invocation, text)` does the same for a
+streamed finding. A post that left and got no answer answers its reason
 too, since turns can only count it refused: the parent may then see the report both
 posted and told undeliverable.
 `revoke_grant` revokes one grant and frees
@@ -249,7 +265,8 @@ process is gone, one whose launch has ended, or one still unclaimed past the bou
 was given. A launch the launcher does not list is left alone. That list omits a launch
 that failed before it had a process, and it keeps only the newest launches, so those
 wait for `revoke_grant`.
-This is interface 4.
+This is interface 4. `comms.db` schema step 9 adds the granted post's kind; existing
+rows become final reports at the next write.
 
 A module that has to tell someone something once, from outside every session, uses the
 **teller**, `moxi_comms.api.tell` (comms' API, interface 4): it sends under the module's
@@ -258,6 +275,17 @@ and its outcome after, and tries a send again for an hour (`bound_s`) while comm
 can't be reached. The module's next call of `retry_told` carries on what is still owed,
 `told_records` reads the record back, and `moxi doctor` shows a `told:` row for each
 module that has one.
+
+Comms API interface 7 adds the operator tell. A module that has to tell the operator
+directly uses `moxi_comms.api.tell_operator(module, name, key, text, ring_line)`: it
+tells `text` through the teller, once per key, to the connector identity (`claude-app` by
+default), whose mail the Claude apps read, and, only when that copy is new, rings the chat
+once with `ring_line` (at most 120 characters). A ring that is too soon by 65 seconds or less is
+waited out and tried once more; `off` and `failed` are returned and not tried again. It
+answers the copy's state and the ring's answer, so two callers that tell one key ring the
+chat once. While comms' config can't be read there is no connector identity: nothing is
+sent and the answer says so. While the chat's recorded address is stale the ring reads
+`off`, and the copy waits in the connector identity's mail.
 
 Comms API interface 5 adds a generic queue-notice owner. `[policy] queue_owner` is a
 qualified standing comms identity; its shipped default is empty, so Moxi builds in no
@@ -682,6 +710,19 @@ That installs `moxi-comms[connector]`, which brings the host, comms' own `secret
 (secrets with its personal-data set) and python-stdnum, the validators that set runs
 with.
 
+`send`, `send_and_wait` and `check_messages` put up to five unread late replies or
+urgent messages first in their answers. Each says why it came first, how old it is and
+whether it may repeat because an earlier answer was cut before the connector wrote it.
+`agents` takes no mail, but says how many late replies and urgent messages wait.
+
+`check_messages` reads the remaining unread mail newest first by default. Set `order` to
+`oldest` for the earlier order. Its answer gives each message's age, the page's age
+range, the total still waiting and an exact `clear_upto` message id. Set `clear_upto`
+only when you ask the app to clear older mail, and only to the bound from its last
+written `check_messages` answer. A clear marks ordinary mail at or below that id read
+after the clear answer is written. It keeps urgent mail and replies to the name's asks,
+and every cleared message remains in `moxi comms history`.
+
 comms also gives the connector's `startup` tool, which a new chat calls first, its
 `mail` section, titled `Mail for you`: one line naming that name, how many messages wait
 for it, how old the oldest is and who sent them (`You are claude-app in comms. 2 messages
@@ -726,6 +767,8 @@ next `check_messages`. A ring is one run of the `claude` command on this machine
   (`1 more waits for check_messages`) and left for `check_messages`. When nothing can be
   carried, or the chat sets can't run, the ring is one fixed notice line instead, with
   the count and up to three senders' names (none while redaction can't run).
+  A ring chooses unread late replies and urgent mail before the older pushed buffer. It
+  never takes a reply while that chat's `send_and_wait` is waiting for it.
 - **How it is read.** A ring the CLI accepted marks the messages it carried read, and
   `check_messages` doesn't return them. Every other end leaves them unread, and
   `check_messages` returns them: a refused ring; one whose outcome is unknown (a

@@ -10,7 +10,8 @@
 // The row's line counts the sessions. An uncovered one, closed at the desk, takes the
 // line's fact and the count moves to the right end. Opened, the list shows the first four
 // in order (uncovered first, the soonest cold first; then the latest activity first) and
-// a link to all of them.
+// a link to all of them. Each row is led by the mark of its harness, with its model after
+// its name.
 //
 // Every string here goes into the page as text.
 
@@ -51,6 +52,8 @@ export interface Activity {
 export interface RunningEntry {
   request_id: string;
   harness: string;
+  /** The name a person knows the harness by; the harness itself when the route sent none. */
+  harness_name: string;
   session_id: string | null;
   name: string;
   identity: string | null;
@@ -58,6 +61,9 @@ export interface RunningEntry {
   seat: string | null;
   where: Where;
   started_at: string;
+  /** The model and effort the launch was made with; null where it set none. */
+  model: string | null;
+  effort: string | null;
   cache: Cache | null;
   waits: Waits | null;
   covered: boolean;
@@ -83,9 +89,11 @@ export interface RowReport {
   open?: true;
 }
 
-/** What one session's `<moxi-ui-row>` carries: each attribute, null when it is not set. */
+/** What one session's `<moxi-ui-row>` carries: each attribute, null when it is not set;
+ * `title` is the row's tooltip. */
 export interface RowAttrs {
   name: string;
+  title: string;
   where: string | null;
   fact: string | null;
   factHeavy: boolean;
@@ -141,9 +149,11 @@ function parseActivity(value: unknown): Activity | null {
 function parseEntry(value: unknown): RunningEntry | null {
   if (!isTable(value) || typeof value.request_id !== "string" || typeof value.name !== "string") return null;
   const where = isTable(value.where) ? value.where : {};
+  const harness = text(value.harness) ?? "";
   return {
     request_id: value.request_id,
-    harness: text(value.harness) ?? "",
+    harness,
+    harness_name: text(value.harness_name) || harness,
     session_id: text(value.session_id),
     name: value.name,
     identity: text(value.identity),
@@ -151,6 +161,8 @@ function parseEntry(value: unknown): RunningEntry | null {
     where: { target: text(where.target) ?? "", slot: text(where.slot), project_key: text(where.project_key),
              folder: text(where.folder) ?? "" },
     started_at: text(value.started_at) ?? "",
+    model: text(value.model) || null,
+    effort: text(value.effort) || null,
     cache: parseCache(value.cache),
     waits: parseWaits(value.waits),
     covered: value.covered === true,
@@ -246,6 +258,66 @@ export function whereText(where: Where): string {
   return [runsWhere(where), place].filter(Boolean).join(" · ");
 }
 
+/** `name` without the date and time a launch name template puts first: each leading
+ * part made only of digits, the first of them at least four long (`20261201-1614-hd-draft`
+ * gives `hd-draft`, `2026-12-01_0414 x` gives `x`). A name that does not lead with one is
+ * kept whole; one that is only a date and time gives "". */
+export function withoutStamp(name: string): string {
+  const stamp = /^\d{4,}(?:[-_. ]\d+)*(?:[-_. ]+|$)/.exec(name);
+  return stamp === null ? name : name.slice(stamp[0].length).trim();
+}
+
+/** What names a launch, as a running entry or a launch log row carries it: its launch
+ * name (`names.shown`), its comms identity, the last segment of its folder and when it
+ * started. */
+export interface Naming {
+  name: string;
+  identity: string | null;
+  folder: string;
+  started_at: string;
+}
+
+/** Whether `name` is the launcher's own fallback for a launch with no name and no comms
+ * identity: its folder's name and the time it started (`names.shown`). */
+function isFolderAndTime(naming: Naming): boolean {
+  const { folder, name } = naming;
+  if (naming.identity !== null || folder === "" || !name.startsWith(`${folder} `)) return false;
+  return /^\d{2}:\d{2}$/.test(name.slice(folder.length + 1));
+}
+
+/** What a launch is called on Home: its comms identity; else its launch name without the
+ * date and time it leads with; else, when that leaves nothing or the launch has no name of
+ * its own, its folder and the time it started in the shown zone and clock
+ * (`moxi · 04:13 PM`). */
+export function shownName(naming: Naming, times: Times): string {
+  if (naming.identity) return naming.identity;
+  const named = isFolderAndTime(naming) ? "" : withoutStamp(naming.name);
+  if (named !== "") return named;
+  return [naming.folder, clock(naming.started_at, times)].filter(Boolean).join(" · ") || naming.name;
+}
+
+/** What a running session is called on its row (`shownName`). */
+export function sessionName(entry: RunningEntry, times: Times): string {
+  return shownName({ name: entry.name, identity: entry.identity, folder: entry.where.folder,
+                     started_at: entry.started_at }, times);
+}
+
+/** The last segment of a folder's path, either separator; "" for none. */
+export function folderOf(cwd: string): string {
+  const parts = cwd.split(/[\\/]+/).filter((part) => part !== "");
+  return parts.length === 0 ? "" : parts[parts.length - 1];
+}
+
+/** The row's tooltip: the launch's full name, and its request id when that differs. */
+export function sessionTitle(entry: RunningEntry): string {
+  return entry.name === entry.request_id ? entry.name : `${entry.name} · launch ${entry.request_id}`;
+}
+
+/** Where a session runs, led by its model: `opus · slot 4 · moxi`. */
+export function modelAndWhere(entry: RunningEntry): string {
+  return [entry.model, whereText(entry.where)].filter(Boolean).join(" · ");
+}
+
 function stamp(at: string | null): number {
   const when = at === null ? NaN : Date.parse(at);
   return Number.isNaN(when) ? -Infinity : when;
@@ -281,26 +353,27 @@ export function rowReport(value: Running | null, times: Times, { desk, open }: {
   const needs = loud ? WAITING : 0;
   if (!desk) return { parts: [], time: count, needs, opens: true, open: true };
   if (loud && !open) {
-    return { parts: [{ text: `${loud.identity ?? loud.name} ${goesCold(loud.cache as Cache, times)}`, heavy: true }],
+    return { parts: [{ text: `${sessionName(loud, times)} ${goesCold(loud.cache as Cache, times)}`, heavy: true }],
              time: count, needs, opens: true };
   }
   return { parts: [{ text: count }], needs, opens: true };
 }
 
-/** One session's row. At the desk: its name, where, the case's fact and lead, the time of
- * its latest message (else of its launch) and that message, or `launched`. On the phone
- * (`desk` false): its name, the fact cut short, the lead, and where it runs on line two,
- * with no time and no message. */
+/** One session's row. At the desk: its name (`sessionName`), its model and where it
+ * runs, the case's fact and lead, the time of its latest message (else of its launch) and
+ * that message, or `launched`. On the phone (`desk` false): its name, the fact cut short,
+ * the lead, and its model and where it runs on line two, with no time and no message. The
+ * tooltip is `sessionTitle`. */
 export function rowAttrs(entry: RunningEntry, times: Times, desk: boolean): RowAttrs {
   const fact = factOf(entry, times, !desk);
   const lead = leadOf(entry);
-  const base = { name: entry.name, fact: fact?.text ?? null, factHeavy: fact?.heavy ?? false, lead,
-                 leadHeavy: lead !== null };
-  if (!desk) return { ...base, where: null, time: null, saidBy: null, rest: whereText(entry.where) || null };
+  const base = { name: sessionName(entry, times), title: sessionTitle(entry), fact: fact?.text ?? null,
+                 factHeavy: fact?.heavy ?? false, lead, leadHeavy: lead !== null };
+  if (!desk) return { ...base, where: null, time: null, saidBy: null, rest: modelAndWhere(entry) || null };
   const activity = entry.activity;
   return {
     ...base,
-    where: whereText(entry.where) || null,
+    where: modelAndWhere(entry) || null,
     time: clock(activity?.at ?? entry.started_at, times) || null,
     saidBy: activity?.by === "you" ? "you" : null,
     rest: activity ? activity.text || null : "launched",

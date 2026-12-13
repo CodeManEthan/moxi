@@ -14,12 +14,15 @@
 // long as the last page read was a full one.
 //
 // Each launch has an address on Home, `#launch-<request id>`, which opens its row
-// (`launch-address.ts`).
+// (`launch-address.ts`). Each row is led by the mark of its harness, and named as Home
+// names a running session (`shownName`), its launch's full name and request id in its
+// tooltip.
 //
 // Every string here goes into the page as text.
 
 import type { LaunchRow } from "./feed.ts";
 import type { LaunchItem, LaunchesView, Past } from "./panel.ts";
+import { folderOf, shownName } from "./running-model.ts";
 import type { TimeAt, Times } from "/m/ui/client.js";
 
 /** How many launches the list shows before `All launches`. */
@@ -43,8 +46,15 @@ export interface HomeLaunch {
   request: string;
   /** The time of day for a launch made today, else its date. */
   time: string;
+  /** What it is called on Home (`shownName`), and the tooltip that names it in full. */
   name: string;
-  /** Its preset, harness, model and effort, those it has. */
+  title: string;
+  /** Its harness, the name a person knows that by, and its model; null for none. */
+  harness: string;
+  harnessName: string;
+  model: string | null;
+  /** Its preset, harness (by the name a person knows it by), model and effort, those it
+   * has. */
   how: string;
   /** Its state in a word: the launch state before the session started (`spawning`,
    * `failed`, with `(stale)` beside a stale one), else `running` while the session is live
@@ -113,8 +123,13 @@ export function homeLaunch(item: LaunchItem, times: Times, now: TimeAt,
   return {
     request: item.request,
     time: launchTime(item.at, times, now),
-    name: item.name,
-    how: [presetWords(item.preset), item.harness, item.model, item.effort].filter((part) => part).join(" · "),
+    name: shownName({ name: item.name, identity: item.identity, folder: folderOf(item.cwd), started_at: item.at },
+                    times),
+    title: `${item.name} · launch ${item.request}`,
+    harness: item.harness,
+    harnessName: item.harnessName,
+    model: item.model,
+    how: [presetWords(item.preset), item.harnessName, item.model, item.effort].filter((part) => part).join(" · "),
     word: stateWord(item),
     failed: item.state === "failed",
     reason: item.reason,

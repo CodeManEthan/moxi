@@ -155,7 +155,7 @@ from . import claude, codex, cowork
 from .errors import Unreadable
 from .find import Listed, Listing, sources
 from .read import last_turn_title, typed_title, window
-from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE,
+from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE, PI,
                     UNKNOWN, Marker, Message, Request)
 from .view import TEXT_MAX, view_row
 from .writer import PERSON, opening, writer
@@ -450,7 +450,7 @@ def read_head(listed: Listed, imports: Any = None) -> Head | None:
                 name = None
                 spawn = header.spawn
                 settled = head.meta is not None
-            elif source.harness in (MUSE, GROK, ANTIGRAVITY):
+            elif source.harness in (MUSE, GROK, ANTIGRAVITY, PI):
                 header = file_header(source, fh, end)
                 name, spawn, settled = None, None, True
             else:
@@ -862,9 +862,9 @@ _AUDIT_END_BYTES = (NOTIFICATION.encode(), b'"tool_use_result"')
 #: The catalog entry gatherer and subagent-end reader each harness uses. Catalog methods
 #: own the Codex call because it also returns the count of unopened compressed rollouts.
 GATHERERS = {CLAUDE: "claude", CODEX: "codex", OPENCODE: "opencode", MUSE: "muse",
-             GROK: "grok", ANTIGRAVITY: "antigravity"}
+             GROK: "grok", ANTIGRAVITY: "antigravity", PI: "pi"}
 SUBAGENT_ENDS = {CLAUDE: "claude", CODEX: "codex", OPENCODE: None, MUSE: None,
-                 GROK: None, ANTIGRAVITY: None}
+                 GROK: None, ANTIGRAVITY: None, PI: None}
 
 #: What one line tells of one subagent: `(how, at, status, interim, position)`.
 Told = tuple[str, float | None, str | None, bool, int]
@@ -1395,7 +1395,7 @@ class Catalog:
                     unreadable = compressed if unreadable is None else unreadable + compressed
                     root_entries, unopened = self._codex_entries(listing)
                     parts += unopened
-                elif harness in (MUSE, GROK, ANTIGRAVITY):
+                elif harness in (MUSE, GROK, ANTIGRAVITY, PI):
                     root_entries = _grok_entries(listing)
                 else:
                     raise ValueError(f"{harness!r} is not a harness sessions reads")

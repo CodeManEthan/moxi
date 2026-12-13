@@ -19,7 +19,7 @@ from moxi_slots.errors import PaneCapError, Refused, TmuxError, TryAgain
 from moxi_slots.model import ENDED, FAILED, STARTED, UNCONFIRMED, Last, RunEnd
 from moxi_slots.panes import ServerNow
 from moxi_slots.registry import BackendRow, JobRecord, ProcRef, Registry, Row as SlotRow
-from slots_kit import record
+from slots_kit import record, wait_for
 
 
 def _start_async_thread(coro_factory):
@@ -309,10 +309,21 @@ def test_run_worker_auth_exact_argv_env_terminal_names_and_trusted_end(fence, tm
     sid = "b1:500@100000"
     endpoint = "run-1-test"
     watcher_events: list[tuple[str, dict]] = []
+    events_lock = threading.Lock()
 
     def fake_watcher(method: str, params: dict[str, object]) -> dict:
-        watcher_events.append((method, dict(params)))
+        with events_lock:
+            watcher_events.append((method, dict(params)))
         return {"ok": True}
+
+    def seen() -> list[tuple[str, dict]]:
+        """A copy of the watcher calls so far; the worker makes them from its own threads."""
+        with events_lock:
+            return list(watcher_events)
+
+    def forget() -> None:
+        with events_lock:
+            watcher_events.clear()
 
     pane_env = {"TERM": "xterm-pane", "WEZTERM_PANE": "77",
                 "WEZTERM_UNIX_SOCKET": "/pane/wez.sock", "PANE_ONLY": "must-not-leak"}
@@ -323,7 +334,11 @@ def test_run_worker_auth_exact_argv_env_terminal_names_and_trusted_end(fence, tm
     _t, stop_worker, errors = _start_async_thread(lambda ev: rw.serve(stop_event=ev))
     try:
         _wait_ipc(endpoint)
-        assert any(m == "register_worker" and p["slot"] == 1 for m, p in watcher_events)
+        # The worker registers on a thread of its own once its endpoint is up, so the
+        # endpoint can answer before the registration reaches the watcher.
+        wait_for(lambda: any(m == "register_worker" for m, _ in seen()),
+                 what="the worker to register with the watcher")
+        assert any(m == "register_worker" and p["slot"] == 1 for m, p in seen())
 
         # Write registry row with tok-good.
         reg = Registry(rows={
@@ -353,7 +368,7 @@ def test_run_worker_auth_exact_argv_env_terminal_names_and_trusted_end(fence, tm
         batch = tmp_path / "bad.cmd"
         batch.write_text("#!/bin/sh\n", encoding="utf-8")
         batch.chmod(0o755)
-        watcher_events.clear()
+        forget()
         with ipc.connect(addr, timeout_s=2.0) as client:
             ans = client.call("launch", {
                 "slot": 1, "server": sid, "token": "tok-good",
@@ -362,7 +377,7 @@ def test_run_worker_auth_exact_argv_env_terminal_names_and_trusted_end(fence, tm
                 "cwd": str(tmp_path),
             }, timeout_s=2.0)
         assert ans["status"] == "refused" and ans["reason"] == "batch-argv"
-        assert watcher_events == []
+        assert seen() == []
 
         # Missing command registers run, answers failed, writes end and reports end.
         with ipc.connect(addr, timeout_s=2.0) as client:
@@ -373,7 +388,7 @@ def test_run_worker_auth_exact_argv_env_terminal_names_and_trusted_end(fence, tm
                 "cwd": str(tmp_path),
             }, timeout_s=2.0)
         assert ans["status"] == "failed" and "no-such-binary-xyz" in ans["line"]
-        assert [m for m, _ in watcher_events] == ["register_run", "report_end"]
+        assert [m for m, _ in seen()] == ["register_run", "report_end"]
 
         # Exact argv (quotes, trailing backslash, %, &, spaces, non-ASCII), cwd & env.
         out_file = tmp_path / "captured.json"
@@ -389,7 +404,7 @@ def test_run_worker_auth_exact_argv_env_terminal_names_and_trusted_end(fence, tm
         reg.rows[1].last = Last(at=11.0, label="work2", run="tok-real",
                                 server=sid, status_trusted=True)
         registry.write(reg)
-        watcher_events.clear()
+        forget()
 
         with ipc.connect(addr, timeout_s=2.0) as client:
             ans = client.call("launch", {
@@ -408,12 +423,9 @@ def test_run_worker_auth_exact_argv_env_terminal_names_and_trusted_end(fence, tm
         assert ans["status"] == "started" and isinstance(ans["pid"], int)
 
         # Wait for the child to exit and report its trusted exit code 7.
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            if any(m == "report_end" for m, _ in watcher_events):
-                break
-            time.sleep(0.03)
-        assert any(m == "report_end" and p["status"] == 7 for m, p in watcher_events)
+        wait_for(lambda: any(m == "report_end" for m, _ in seen()),
+                 what="the worker to report the child's end")
+        assert any(m == "report_end" and p["status"] == 7 for m, p in seen())
 
         captured = json.loads(out_file.read_text(encoding="utf-8"))
         assert captured["argv"] == weird_args
@@ -778,6 +790,9 @@ def _one_slot_world(monkeypatch, sid: str, *, worker_proc: ProcRef | None,
     """Slot 1 with a home tab (pane 10) and a run tab (pane 20) on server `sid`."""
     monkeypatch.setattr(support, "system", lambda *a: support.WINDOWS)
     monkeypatch.setattr(wezterm, "live_server", lambda timeout_s=2.0: ServerNow(1, 100.0, sid))
+    monkeypatch.setattr(wezterm, "read_homes", lambda server_now, pane_ids, shell: {
+        pane_id: wezterm.HomeRead(idle=True) for pane_id in pane_ids
+    })
     monkeypatch.setattr(watcher, "ensure", lambda wait_s=5.0: 1)
     panes_json = json.dumps([
         {"window_id": 1, "tab_id": 1, "pane_id": 10, "workspace": "moxi-slot-1",
@@ -918,8 +933,13 @@ def test_reconcile_reads_a_launch_being_placed_as_occupied_until_its_bound():
             backend=BackendRow(kind="wezterm", server=sid, home_pane_id="10",
                                run_pane_id="20", worker_proc=ProcRef(5, 1.0), **be_fields),
         )})
-        return wezterm.reconcile(reg, panes, [], ServerNow(1, 1.0, sid), now=1000.0,
-                                 shell="cmd.exe", alive_fn=lambda ref: ref is not None).find(1).state
+        return wezterm.reconcile(
+            reg, panes, [], ServerNow(1, 1.0, sid), now=1000.0, shell="cmd.exe",
+            alive_fn=lambda ref: ref is not None,
+            home_fn=lambda server_now, pane_ids, shell: {
+                pane_id: wezterm.HomeRead(idle=True) for pane_id in pane_ids
+            },
+        ).find(1).state
 
     assert listing(990.0) == "occupied"
     assert listing(1000.0 - wezterm.LAUNCH_IN_FLIGHT_S - 1) == "ended"

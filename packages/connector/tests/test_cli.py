@@ -140,7 +140,8 @@ def test_status_json_of_a_running_process(make_host, fake, config_file, no_tunne
     got = json.loads(capsys.readouterr().out)
     assert got["enabled"] is True and got["url"] == "https://door.example.net/mcp"
     assert got["process"]["port"] == d.port
-    assert got["process"]["tools"] == [{"name": "echo", "provider": "demo"}]
+    assert got["process"]["tools"] == [{"name": "facilitate", "provider": "connector"},
+                                       {"name": "echo", "provider": "demo"}]
     assert got["last_call"]["status"] == 401
     names = {r["name"]: r["state"] for r in got["rows"]}
     assert names["process"] == "ok" and names["mint gate"] == "fail"

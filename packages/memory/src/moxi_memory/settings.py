@@ -10,6 +10,7 @@ names only harnesses memory reads, `index.tail_chars` is at least 1, `redact.set
 and `export.sets` each name at least one set, `export.dirs` maps each project folder to
 an export folder, both absolute or starting with `~`, the counts in `FLOORS` are at
 least their floor, and the chat recall's counts lie in their ranges (`RANGES`).
+`weigh.glue` is the optional replacement for the packaged English glue list.
 
 memory reads no environment variable of its own. Its folders move with the core's root
 variables like every module's (`moxi.paths.Layout`): `state_dir()` holds the session table,
@@ -30,12 +31,13 @@ MODULE = "memory"
 SCHEMA_RESOURCE = "settings.toml"
 
 #: The harnesses memory can index, by sessions' names for them.
-HARNESSES = ("claude", "codex", "opencode")
+HARNESSES = ("claude", "codex", "opencode", "pi")
 #: The least each of these counts may be.
 FLOORS = {"recall.max_points": 1, "recall.prefetch_hits": 0}
 
-#: The inclusive range each of the chat recall's counts may take.
-RANGES = {"recall.chat.running_max": (1, 5),
+#: The inclusive range each bounded setting may take.
+RANGES = {"prompt_note.wait_ms": (100, 1500),
+          "recall.chat.running_max": (1, 5),
           "recall.chat.drop_after_s": (60, 86400)}
 
 _schema: Schema | None = None

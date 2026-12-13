@@ -9,23 +9,24 @@ every setting before it writes anything:
 
 - the brief: given and not empty (`no-brief`);
 - the harnesses: an ordered list of names the catalog has, none twice, or `any` alone;
-  never one only a person may start (`person-only`);
 - each typed row (`model`, `effort`, `add_dir`, `max_budget_usd`, `run_limit_s`,
   `run_limit_calls`) by the catalog's own check of that row, on every harness the job may
   run on: each of its list, or for `any` each harness with an entry in rotation that
   takes the job's work (none checked when no entry does). A row one of them lacks or
-  refuses is refused naming that harness, even when another offers it; a run limit on a
-  harness turns can't hold to one is refused `not-yet`. `--model` and `--preset` take a
+  refuses is refused naming that harness, even when another offers it; a run limit that
+  would not be enforced on a harness at the job's target is refused
+  `run-limit-unreachable`. `--model` and `--preset` take a
   one-harness list (`needs-one-harness`);
 - the target: `headless` or `slot`; `terminal` is refused (`no-terminal`), since a tick
   has no terminal;
-- the preset: one that exists and launches the job's harness; one whose posture rows
-  differ from `[defaults]` only as a rotation entry's own preset with `off_posture`
-  (`off-posture-preset`);
+- the preset: one that exists and launches the job's harness; a rotation entry's own is
+  refused (`entry-preset`), since the job-level preset would apply wherever it lands;
+  one whose posture rows differ from `[defaults]` is refused (`off-posture-preset`);
 - the folder: one that exists (`no-cwd`);
 - who is told: where comms is installed, a configured comms queue owner, `--notify` or
   `queue.notify_default` (`no-notify`);
-- the declaration: one the launcher's declaration check takes;
+- a supplied declaration: accepted with a warning but not checked or kept, because the
+  queue declares each run after it chooses the entry;
 - a round's step (`--round`, `--step`, `--stage`; `moxi_launcher.round_step`): rounds'
   facts for it, the job's folder its worktree or the round's folder (a typed `--cwd`
   refused, `round-cwd`), held alone with `--one-per folder` for a round's own step
@@ -145,6 +146,9 @@ _ID = re.compile(r"^[A-Za-z0-9._-]+$")
 DEVICE_NAMES = frozenset(["CON", "PRN", "AUX", "NUL",
                           *(f"COM{n}" for n in range(10)), *(f"LPT{n}" for n in range(10))])
 _ANY = "any"
+#: The warning for an obsolete declaration supplied to an agent queue job.
+DECLARATION_WARNING = ("the queue declares each run for the lane that takes it; the "
+                       "supplied --declaration value is not kept and stays unused")
 
 
 class QueueRefused(catalog.Refused):
@@ -269,17 +273,18 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
                                    f"give --harness with one harness beside {flag}",
                                    row=name, exit_code=codes.USAGE)
         may_run_on = harnesses if harnesses is not None else _rotation_harnesses(work, env)
+        target = asked.target if asked.target is not None else settings.get("target")
+        settings["target"] = _target(target)
         for name in TYPED_ROWS:
             if settings.get(name) is not None:
-                settings[name] = check_row(may_run_on, name, settings[name])
+                settings[name] = check_row(may_run_on, name, settings[name],
+                                           settings["target"])
         if found_step is not None:
             _tier_ok(found_step, may_run_on, own_model=settings.get("model"))
             settings[round_step.ROUND_STEP] = found_step.mark()
             settings[round_step.ROUND_TIER] = round_step.tier_of(found_step)
         if step_key is not None:
             settings[PULLED] = list(step_key)
-        target = asked.target if asked.target is not None else settings.get("target")
-        settings["target"] = _target(target)
         if asked.wall_clock_s is not None:
             settings["wall_clock_s"] = _wall_clock(asked.wall_clock_s)
         if asked.keep_open:
@@ -326,9 +331,6 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
                                "config set launcher queue.notify_default NAME, or set "
                                "comms policy.queue_owner")
         _notify_on(settings, asked.notify_on)
-        if asked.declaration is not None:
-            _declaration_ok(asked.declaration, preset, here, env)
-            settings["declaration"] = asked.declaration
         if asked.reuse is False:
             settings["reuse"] = False
         if base is not None:
@@ -339,6 +341,9 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         _id_ok(job_id)
         settings["after"] = [_bind(conn, dep) for dep in asked.after]
         warnings = _entries_ok(work, harnesses, env)
+        if asked.declaration is not None:
+            warnings.append({"code": "declaration-not-used",
+                             "said": DECLARATION_WARNING})
         job_dir = str(settings.get("cwd") or here)
         job = queue_store.add(conn, job_id=job_id, by=asked.by or _actor(env),
                               work=work, harness=harness_column(harnesses),
@@ -470,8 +475,7 @@ def _brief(path: str | None, here: str, base: queue_store.Job | None) -> str:
 def harness_list(value: str | Sequence[str] | None) -> list[str] | None:
     """The harnesses a job may run on, in its order, from `--harness`'s text (`a,b`, or
     `any`) or a stored list; None for `any`. Refuses a name the catalog lacks, a name
-    twice and `any` beside a name (`bad-value`), and a harness only a person may start
-    (`person-only`)."""
+    twice and `any` beside a name (`bad-value`)."""
     if value is None:
         return None
     names = ([n.strip() for n in value.split(",")] if isinstance(value, str)
@@ -492,9 +496,6 @@ def harness_list(value: str | Sequence[str] | None) -> list[str] | None:
             raise QueueRefused("bad-value", f"the harness {name} is named twice",
                                "name each harness once, in the order you prefer them",
                                row="harness", exit_code=codes.USAGE)
-    for name in names:
-        if rotation.person_only(name):
-            raise rotation.PersonOnly(name)
     return names
 
 
@@ -651,10 +652,12 @@ def _rotation_harnesses(work: str, env: Mapping[str, str] | None) -> list[str]:
     return out
 
 
-def check_row(harnesses: Sequence[str], name: str, value: object) -> object:
+def check_row(harnesses: Sequence[str], name: str, value: object,
+              target: str | None = None) -> object:
     """`value` checked by the catalog's row `name` of each harness of `harnesses`, the
     harnesses a job may run on. A harness that lacks the row, or refuses the value, refuses
-    it naming that harness; no harness checks nothing."""
+    it naming that harness; no harness checks nothing. A run limit is checked as the job
+    would run on `target` (headless when None)."""
     checked = value
     for one in harnesses:
         row = catalog.row(one, name)
@@ -666,7 +669,7 @@ def check_row(harnesses: Sequence[str], name: str, value: object) -> object:
         try:
             checked = row.check(value)
             if name in run_limit.LIMITS:
-                run_limit.refuse(one, {name: checked})
+                run_limit.refuse(one, {name: checked, "target": target or "headless"})
         except catalog.Refused as exc:
             raise QueueRefused(exc.code, f"{one}'s {name}: {exc.problem}", exc.hint,
                                row=name, exit_code=exc.exit_code) from None
@@ -742,9 +745,8 @@ def _in_git(path: str) -> bool:
 
 
 def _preset_ok(preset: str, harness: str | None, env: Mapping[str, str] | None) -> None:
-    """Refuse a preset that is missing, of another harness, or setting posture rows
-    other than `[defaults]` when no rotation entry takes it as its own off-posture
-    preset."""
+    """Refuse a preset that is missing, of another harness, a rotation entry's own,
+    or setting posture rows other than `[defaults]`."""
     from . import presets
 
     found = presets.read(env=env)
@@ -762,8 +764,14 @@ def _preset_ok(preset: str, harness: str | None, env: Mapping[str, str] | None) 
     if harness is not None and own != harness:
         raise QueueRefused("preset-harness", f"preset {preset} launches {own}, not "
                            f"{harness}", "name a preset of the job's harness", row="preset")
-    if rotation.off_posture_rows(held, found.defaults, str(own)) and not any(
-            item.preset == preset and item.off_posture for item in rotation.entries(found)):
+    entry = next((item for item in rotation.entries(found) if item.preset == preset), None)
+    if entry is not None:
+        raise QueueRefused(
+            "entry-preset", f"preset {preset} is rotation entry {entry.name}'s own preset",
+            "a queued job's --preset applies wherever it lands; leave --preset out, so "
+            "the entry that takes it supplies its own; for an --again copy, queue a new "
+            "job without --again", row="preset")
+    if rotation.off_posture_rows(held, found.defaults, str(own)):
         raise off_posture(preset)
 
 
@@ -808,30 +816,6 @@ def _queue_owner(comms: Any) -> str:
         return str(read() or "")
     except Exception:  # noqa: BLE001 -- unreadable policy supplies no owner
         return ""
-
-
-def _declaration_ok(declaration: str, preset: str | None, here: str,
-                    env: Mapping[str, str] | None) -> None:
-    """The launcher's declaration check, now: the declaration is there and unused, and,
-    when the job names its preset, for the name that preset's launch takes."""
-    from . import api, presets
-
-    name = None
-    if preset is not None:
-        kind, _, preset_name = preset.partition(".")
-        request = api.LaunchRequest(seat=preset_name if kind == "seat" else None,
-                                    project_preset=preset_name if kind == "project"
-                                    else None, cwd=here)
-        name = api.launch_name(presets.resolve(request, env=env))
-    check_one = api._declaration_check(declaration, name)
-
-    def unused(found):
-        refused = check_one(found)
-        if preset is None and isinstance(refused, api.DeclarationOtherName):
-            return None
-        return refused
-
-    api._check_declaration(declaration, unused, env)
 
 
 def _default_id(conn, brief_file: str | None, base: queue_store.Job | None, *,
@@ -1247,6 +1231,8 @@ def remove(job_id: str, *, end: bool = False,
             state="removed", reason="removed by hand",
             events=[queue_store.NewEvent("removed", detail),
                     *tick.notices(conn, job, text, f"removed:{job.seq}")])
+        if new is None and "ended" in detail:
+            new = _settled_by_hand(conn, job)
     finally:
         conn.close()
     if new is None:
@@ -1254,6 +1240,19 @@ def remove(job_id: str, *, end: bool = False,
                            "moxi launcher queue show " + job_id, exit_code=codes.TEMPFAIL)
     lines.append(f"removed {job_id}")
     return Said(tuple(lines), {"outcome": "removed", "job": new.as_json()})
+
+
+def _settled_by_hand(conn, job: queue_store.Job) -> queue_store.Job | None:
+    """`job` as its run's settling left it, when that settling read the run as ended by
+    hand: a run `remove` ended can be settled `removed` by its waiter before `remove`
+    writes, and that end is the one asked for. None for any other end."""
+    now = queue_store.get(conn, job.seq)
+    if now is None or now.state != "removed":
+        return None
+    run, was = now.last_run or {}, job.last_run or {}
+    if not run.get("ended_by_hand") or run.get("request_id") != was.get("request_id"):
+        return None
+    return now
 
 
 def run_still_runs(conn, job: queue_store.Job) -> bool:
