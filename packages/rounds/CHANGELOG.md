@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- A stage that names target systems is now proved on them before it finishes. The
+  `ci` table takes `systems`, the full run's jobs that test each of macOS and Windows,
+  and `systems_reference`, the branch of the target's reference run. Once `moxi rounds
+  check` finds such a build's tip checked, it prints the git commands that push the tip
+  to its proof ref, `<full_ref prefix><B12>-<branch>`, and remove it; rounds pushes
+  nothing. `moxi rounds check ROUND B<n> --systems` reads that proof run on each target
+  system, excuses the failures the reference run shares on the same system, and records
+  `systems.read`; the check step and join's or finish's gate 3 hold until that read is
+  met at the tip, whatever `check_by` is. Commission and the design's fold refuse such a
+  stage when its repo declares no `ci`, its `ci.systems` misses a target system, or gh
+  is not on PATH. The commission block's target-systems line now names the proof ref.
 - Rulings and questions carry tags: short index words of lower-case letters, digits and
   `-`, up to 8 each. `rule --tags LIST` and `ask --tags LIST` take them on every form,
   and a design's `[[question]]` takes `tags`. An answer or a pick takes its question's
