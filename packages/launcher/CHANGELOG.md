@@ -4,6 +4,9 @@
 
 - `moxi_launcher.api.stuck(session_id)` reads whether a launched session's current
   request-free stretch carries a stuck mark, so another module can hold work for it.
+- A queued Antigravity run adds its own hand-off folder to agy's workspace through
+  `--add-dir`. The plain-harness catalog's `reach` field names that path-list row; the
+  launch records and previews the folder, while harnesses without `reach` are unchanged.
 - The run queue now declares every agent run after it chooses the rotation entry, for
   the name that entry's launch takes. Each continuation gets its own declaration, while
   a launch made again with the same request id reuses its still-unused declaration.
