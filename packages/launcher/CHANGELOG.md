@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A join pass's deadline starts once it has loaded the modules it reads through, so a
+  cold first pass on a slow or loaded machine reads its launches instead of running
+  out of time while importing.
 - The run queue now declares every agent run after it chooses the rotation entry, for
   the name that entry's launch takes. Each continuation gets its own declaration, while
   a launch made again with the same request id reuses its still-unused declaration.
