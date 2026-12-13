@@ -55,6 +55,12 @@ install step is read from this environment's source record (`install_steps.carry
 the mark is refused while that record does not carry the landing, and the refusal
 names the record's commit.
 
+**Lines.** A switch due when `record` writes it, or given a stage that has landed by
+`restate`, sends a Still off line to the `landed_to` names; a mark that closes the last
+open step of a landed stage, or of the switches with no stage once they are due, sends
+an On line (`landed` makes and sends both). `owed_by` says who owes an open step as
+those lines and the lists of what waits on the operator name it.
+
 **The core.** `Core` holds the two reads of the core: `read`, a key's value, default
 and install mark from `moxi config <module> show --json`, and `timers`, the timers
 `moxi.units.switched_timers` says the key switches. A key that switches a timer is the
@@ -64,13 +70,16 @@ The fold reads neither: what is open, due and closed comes from the log alone.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import sys
+import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
+from typing import Any
 
-from . import corrections, ending, folders, places, pointers, questions, write
+from . import corrections, ending, folders, places, pointers, questions, telling, write
 from . import settings as own
 from . import stages as planned
 from . import state as states
@@ -111,6 +120,11 @@ DONE = "done"
 RULED_OFF = "off"
 NOT_SWITCH = "not a switch"
 LEFT = "left"
+
+#: Who owes a turn-on step that waits on the operator's answer (`owed_by`).
+ANSWER_OWED = "answer"
+MARK_OWED = "mark"
+STEP_OWED = "step"
 
 #: What a ruling of a switch applies to: no stage.
 BLOCKS = "none"
@@ -209,6 +223,34 @@ class Switch:
             shown.update(kind=self.kind, landing=self.landing, repo=self.repo,
                          prefix=self.prefix, host=self.host)
         return shown
+
+
+def from_body(switch_id: str, body: Mapping) -> Switch:
+    """The switch an index `body` describes, with every field that determines its
+    open state carried through. Older bodies that lack those fields keep their log
+    defaults."""
+    key = body.get("key")
+    what = body.get("what")
+    how = body.get("how")
+    answer = body.get("answer")
+    turned = body.get("turned")
+    install = body.get("install")
+    return Switch(
+        id=switch_id,
+        key=key if isinstance(key, str) else None,
+        what=what if isinstance(what, str) else None,
+        how=how if isinstance(how, str) else None,
+        needs=body.get("needs") if body.get("needs") in NEEDS else LEAD,
+        stage=body.get("stage") if isinstance(body.get("stage"), str) else None,
+        by=body.get("by") if isinstance(body.get("by"), str) else None,
+        at=body.get("at") if isinstance(body.get("at"), str) else None,
+        raised=0,
+        install=install if isinstance(install, bool) else None,
+        answer=answer if answer in ANSWERS else None,
+        answered_by=(body.get("answered_by")
+                     if isinstance(body.get("answered_by"), str) else None),
+        turned=turned if turned in ANSWERS else None,
+    )
 
 
 # -- the fold ----------------------------------------------------------------------------
@@ -459,9 +501,26 @@ def parse_show(text: str, name: str) -> Reading:
     return Reading(declared=False, problem=f"the installed module declares no {name}")
 
 
-def read_key(module: str, name: str) -> Reading:
-    """Read the key `name` of `module` on this machine, as `moxi config <module> show
-    --json` prints it. Reads only."""
+#: One listing's show text, on the thread that opened it; unset outside one.
+_SHOWS = threading.local()
+
+
+@contextlib.contextmanager
+def one_show_per_module():
+    """While this is open, `module_show` runs `moxi config <module> show --json` once
+    per module and reuses that text for every later key of the module. A listing
+    inside another keeps the outer one's text."""
+    previous = getattr(_SHOWS, "cached", None)
+    _SHOWS.cached = {}
+    try:
+        yield
+    finally:
+        _SHOWS.cached = previous
+
+
+def _show_module(module: str) -> str:
+    """The text of `moxi config <module> show --json`. A run that fails gives a JSON
+    error, which `parse_show` reads as a key that shows nothing."""
     from moxi import proc
 
     argv = [sys.executable, "-m", "moxi", "config", module, "show", "--json"]
@@ -470,10 +529,30 @@ def read_key(module: str, name: str) -> Reading:
     except UnfencedTest:
         raise
     except Exception as exc:  # noqa: BLE001 -- any failure is a read that shows nothing
-        return Reading(declared=False, problem=f"{' '.join(argv[2:])}: {exc}")
-    out = ran.stdout.decode("utf-8", "replace") if isinstance(ran.stdout, bytes) \
+        return json.dumps({"error": f"{' '.join(argv[2:])}: {exc}"})
+    return ran.stdout.decode("utf-8", "replace") if isinstance(ran.stdout, bytes) \
         else str(ran.stdout or "")
-    return parse_show(out, name)
+
+
+def module_show(module: str) -> str:
+    """The text of one `moxi config <module> show --json`. Inside
+    `one_show_per_module`, the first call for a module runs it and every later call
+    reuses that text; outside, every call runs it."""
+    cached = getattr(_SHOWS, "cached", None)
+    if cached is None:
+        return _show_module(module)
+    found = cached.get(module)
+    if found is None:
+        found = _show_module(module)
+        cached[module] = found
+    return found
+
+
+def read_key(module: str, name: str) -> Reading:
+    """Read the key `name` of `module` on this machine, as `moxi config <module> show
+    --json` prints it. Reads only. Inside `one_show_per_module`, one show covers every
+    key of that module."""
+    return parse_show(module_show(module), name)
 
 
 def fenced_timers(module: str, name: str) -> list[str]:
@@ -506,33 +585,43 @@ def _core(core: Core | None) -> Core:
     return CORE if core is None else core
 
 
+@dataclass(frozen=True)
+class Obligation:
+    """Who owes an open switch and what remains: an `answer`, its `step`, or the
+    `mark` of an install question the core already reads answered off; and `how` that
+    step is done (`step_how`), None for a mark."""
+
+    by: str
+    what: str
+    how: str | None = None
+
+
 def is_fenced(one: Switch, core: Core | None = None) -> bool:
     """Whether the core keeps `one`'s key for the operator: it switches a timer."""
     return one.key is not None and bool(_core(core).timers(one.module, one.name))
 
 
 def answer_of(one: Switch, reading: Reading | None) -> str | None:
-    """The operator's answer for `one`: the one on record, or, for a key the core reads
-    answered as an install question, that answer."""
-    if one.answer is not None:
-        return one.answer
+    """The operator's answer for `one`: an answer the core reads for its install
+    question, else the one on record."""
     if reading is not None and reading.answered:
         return ON if reading.reads_on else OFF
-    return None
+    return one.answer
 
 
 def owner(one: Switch, *, fenced: bool, reading: Reading | None = None) -> str | None:
     """Who owes `one`'s open step, `operator` or `lead`; None once it is closed. A
     turn-on step is the operator's for a key the core keeps for the operator
-    (`fenced`), for `needs = "operator"`, and while no answer stands; the lead's with
-    an `on`. A turn-off step is the lead's unless only the operator can do it."""
+    (`fenced`), for `needs = "operator"`, and while no answer stands; the lead's once
+    an answer stands, an `on` to turn it on and an `off` (on record or read from the
+    core) to mark. A turn-off step is the lead's unless only the operator can do it."""
     if one.step is None:
         return None
     if one.needs == OPERATOR:
         return OPERATOR
     if one.step == OFF:
         return LEAD
-    if fenced or answer_of(one, reading) != ON:
+    if fenced or answer_of(one, reading) is None:
         return OPERATOR
     return LEAD
 
@@ -541,6 +630,90 @@ def asks(one: Switch, reading: Reading | None = None) -> bool:
     """Whether `one` waits on the operator's answer: it is open and no answer stands,
     on record or read answered from the core."""
     return one.is_open and answer_of(one, reading) is None
+
+
+def reading_of(one: Switch, core: Core | None = None) -> Reading | None:
+    """What the core reads of `one`'s key on this machine; None for a keyless one."""
+    return None if one.key is None else _core(core).read(one.module, one.name)
+
+
+def operator_owned(one: Switch, core: Core | None = None) -> bool:
+    """Whether `one`'s open step is the operator's whatever the core reads of its key:
+    it needs the operator, or it turns on a key the core keeps for the operator. Reads
+    only the fence, never the key."""
+    if one.step is None:
+        return False
+    return one.needs == OPERATOR or (one.step == ON and is_fenced(one, core))
+
+
+def step_how(one: Switch, reading: Reading | None = None) -> str | None:
+    """How `one`'s open step is done, given what the core reads of its key (`reading`,
+    None when it was not read): its own `how` for a turn-on step; for a turn-off step
+    of a key, `moxi config answer MODULE KEY off` for an install question and
+    `moxi config unset MODULE KEY` for a key that is none; None for a keyless turn-off
+    step, a key whose kind no read or event has shown, a closed switch, and an off the
+    core reads answered, which is left only to mark."""
+    if one.step is None:
+        return None
+    if reading is not None and reading.answered and answer_of(one, reading) == OFF:
+        return None
+    if one.step == ON:
+        return one.how
+    if one.key is None:
+        return None
+    declared = reading is not None and reading.declared
+    if (reading.is_question if declared else one.install is True):
+        return f"moxi config answer {one.module} {one.name} {OFF}"
+    if (declared and not reading.is_question) or (not declared and one.install is False):
+        return f"moxi config unset {one.module} {one.name}"
+    return None
+
+
+_UNREAD = object()
+
+
+def obligation(one: Switch, core: Core | None = None, *, due: bool = True,
+               reading: Reading | None | object = _UNREAD) -> Obligation | None:
+    """Who owes `one` and what they owe. This is the one actionable-state derivation
+    every surface uses: a keyed switch reads the core first, whose answered install
+    question wins over an answer on record; otherwise the log's answer, `turned` and
+    `install` fields decide its step. Before it is due only an unanswered switch asks
+    for the operator's answer. A due switch the core reads answered off needs only its
+    mark and carries no `how`; a turn-off step carries the turn-off `how` of
+    `step_how`, or none. `reading` is what the core read of its key, when the caller
+    has read it already (None: not read)."""
+    if one.step is None:
+        return None
+    if reading is _UNREAD:
+        reading = reading_of(one, core)
+    how = step_how(one, reading)
+    if not due:
+        return (Obligation(OPERATOR, ANSWER_OWED, how)
+                if asks(one, reading) else None)
+    fenced = (one.step == ON and one.needs != OPERATOR and is_fenced(one, core))
+    who = owner(one, fenced=fenced, reading=reading)
+    if who is None:
+        return None
+    if (reading is not None and reading.answered
+            and answer_of(one, reading) == OFF):
+        return Obligation(who, MARK_OWED)
+    if who == OPERATOR and asks(one, reading) and one.needs != OPERATOR and not fenced:
+        return Obligation(who, ANSWER_OWED, how)
+    return Obligation(who, STEP_OWED, how)
+
+
+def owed_by(one: Switch, core: Core | None = None) -> str | None:
+    """Who owes `one`'s open step, as the lines that name it say: `owner`'s answer, with
+    `ANSWER_OWED` for a turn-on step of the operator's only because it waits on the
+    operator's answer (an agent could turn it on, and no answer stands, on record or
+    read from the core); None once it is closed. A lead key the core reads answered
+    `off` is the lead's to mark. Reads the core only as far as it must: the fence for a
+    turn-on step not the operator's by `needs`, then the key for an answer when none is
+    on record."""
+    found = obligation(one, core)
+    if found is None:
+        return None
+    return ANSWER_OWED if found.what == ANSWER_OWED else found.by
 
 
 def mark_line(name: str, switch_id: str) -> str:
@@ -632,10 +805,11 @@ def install_entry(state: states.State, *, stage: str, landing: str, repo: str,
 
 def record(target: str, *, how: str, needs: str, by: str, key: str | None = None,
            what: str | None = None, stage: str | None = None, settings=None,
-           core: Core | None = None, wait_s: float = write.WAIT_S,
-           at: str | None = None) -> Written:
+           core: Core | None = None, comms: Any = telling.LOAD,
+           wait_s: float = write.WAIT_S, at: str | None = None) -> Written:
     """Record a switch of the round `target`: `key` (`MODULE:KEY`) or `what`, `how` it
-    is turned on, who it `needs` and the `stage` it lands with.
+    is turned on, who it `needs` and the `stage` it lands with. A switch due at once
+    (its stage landed already) sends its Still off line (`landed.tell_still_off`).
 
     Raises `BadArgument` for a value that can't be used, `NoRound` for a round never
     opened, and `Refused` when the round has ended, the stage is not in its plan, an
@@ -654,6 +828,7 @@ def record(target: str, *, how: str, needs: str, by: str, key: str | None = None
     if stage is not None and STAGE.fullmatch(stage) is None:
         raise BadArgument(f"{stage!r} is not a stage", "give it as B<n>")
     how, what = _line("--how", how), _line("--what", what)
+    settings = own.load() if settings is None else settings
     name, slug, home = _where(target, settings)
     module, _colon, key_name = (key or "").partition(":")
     timers = _core(core).timers(module, key_name) if key is not None else []
@@ -684,16 +859,21 @@ def record(target: str, *, how: str, needs: str, by: str, key: str | None = None
     except NoLog:
         raise NoRound(name) from None
     event = written.events[0]
-    return _written(name, written, event["id"], event=event)
+    done = _written(name, written, event["id"], event=event)
+    if done.due:
+        _tell_still_off(name, written, done.switch, settings=settings, core=core,
+                        comms=comms)
+    return done
 
 
 def restate(target: str, switch_id: str, *, by: str, how: str | None = None,
             needs: str | None = None, stage: str | None = None, settings=None,
-            core: Core | None = None, wait_s: float = write.WAIT_S,
-            at: str | None = None) -> Written:
+            core: Core | None = None, comms: Any = telling.LOAD,
+            wait_s: float = write.WAIT_S, at: str | None = None) -> Written:
     """Say a switch of the round `target` again: attach its `stage`, or restate `how`
     or `needs`. Refused as `record` refuses, and for a switch the round does not
-    hold."""
+    hold. A stage attached that has landed already sends the switch's Still off line,
+    once for that stage."""
     if ID.fullmatch(switch_id or "") is None:
         raise BadArgument(f"{switch_id!r} is not a switch's id", "give it as N<n>")
     if how is None and needs is None and stage is None:
@@ -705,6 +885,7 @@ def restate(target: str, switch_id: str, *, by: str, how: str | None = None,
     if stage is not None and STAGE.fullmatch(stage) is None:
         raise BadArgument(f"{stage!r} is not a stage", "give it as B<n>")
     how = _line("--how", how)
+    settings = own.load() if settings is None else settings
     name, slug, home = _where(target, settings)
     again = f"moxi rounds switch {name} {switch_id} --needs {needs}"
     timers: list[str] = []
@@ -742,7 +923,11 @@ def restate(target: str, switch_id: str, *, by: str, how: str | None = None,
             event=changed, wait_s=wait_s, at=at)
     except NoLog:
         raise NoRound(name) from None
-    return _written(name, written, switch_id, event=written.events[0])
+    done = _written(name, written, switch_id, event=written.events[0])
+    if stage is not None and done.due:
+        _tell_still_off(name, written, done.switch, settings=settings, core=core,
+                        comms=comms)
+    return done
 
 
 # -- marking a step done -----------------------------------------------------------------
@@ -814,10 +999,12 @@ def marked_entry(one: Switch, reading: Reading | None, *, record: str | None,
 
 
 def mark(target: str, switch_id: str, *, by: str, record: str | None = None,
-         settings=None, core: Core | None = None, wait_s: float = write.WAIT_S,
-         at: str | None = None, carry=None) -> Written:
+         settings=None, core: Core | None = None, comms: Any = telling.LOAD,
+         wait_s: float = write.WAIT_S, at: str | None = None,
+         carry=None) -> Written:
     """Mark the step of the switch `switch_id` of the round `target` done, reading its
-    key on this machine (`marked_entry` says what is written).
+    key on this machine (`marked_entry` says what is written). A mark that closes the
+    last open step of a landed stage sends its On line (`landed.tell_on`).
 
     An install step with no pointer is read with `install_steps.carry` unless `carry`
     is that read already. Raises `BadArgument` for an id that can't be one, `NoRound`
@@ -826,6 +1013,7 @@ def mark(target: str, switch_id: str, *, by: str, record: str | None = None,
     closed already is returned with `found` set, and nothing is written."""
     if ID.fullmatch(switch_id or "") is None:
         raise BadArgument(f"{switch_id!r} is not a switch's id", "give it as N<n>")
+    settings = own.load() if settings is None else settings
     name, slug, home = _where(target, settings)
     try:
         before = write.look(write.Where(home.project, home.rounds_dir, slug),
@@ -866,14 +1054,99 @@ def mark(target: str, switch_id: str, *, by: str, record: str | None = None,
         raise NoRound(name) from None
     if not written.events:
         return _written(name, written, switch_id, event=None, found=True)
-    return _written(name, written, switch_id, event=written.events[0])
+    done = _written(name, written, switch_id, event=written.events[0])
+    _tell_on(name, written, done.switch, settings=settings, comms=comms)
+    return done
 
 
-__all__ = ["RECORDED", "CHANGED", "MARKED", "ANSWERED", "ID", "ITEM", "KEY", "STAGE",
-           "LEAD", "OPERATOR", "NONE", "NEEDS", "INSTALL", "DIRECTOR", "ON", "OFF",
-           "ANSWERS", "OPEN", "DONE", "RULED_OFF", "NOT_SWITCH", "LEFT", "BLOCKS",
-           "READ_S", "Switch", "of_round", "find", "open_of", "is_due", "steps_of",
-           "of_stage", "next_id", "item", "Reading", "parse_show", "read_key",
-           "fenced_timers", "Core", "CORE", "is_fenced", "answer_of", "owner", "asks",
-           "mark_line", "rule_line", "Written", "record", "restate", "install_entry",
-           "marked_entry", "mark"]
+# -- the lines it sends ------------------------------------------------------------------
+
+def _tell_still_off(name: str, written, one: Switch | None, *, settings,
+                    core: Core | None, comms: Any) -> None:
+    """Send the Still off line of `one`, due as the write left the log; what was
+    written stands whatever happens here."""
+    from . import landed
+
+    if one is None:
+        return
+    after = states.fold(written.round_events)
+    landed.tell_still_off(name, one, to=landed.names_of(after, one.stage, settings),
+                          core=core, comms=comms)
+
+
+def _tell_on(name: str, written, one: Switch | None, *, settings, comms: Any) -> None:
+    """Send the On line the mark `written` owes, when it closed the last open step of
+    `one`'s stage; what was written stands whatever happens here."""
+    from . import landed
+
+    if one is None:
+        return
+    after = states.fold(written.round_events)
+    landed.tell_on(name, after, one, int(written.events[0].get("n") or 0),
+                   to=landed.names_of(after, one.stage, settings), comms=comms)
+
+
+__all__ = [
+    "ANSWERED",
+    "ANSWER_OWED",
+    "ANSWERS",
+    "answer_of",
+    "asks",
+    "BLOCKS",
+    "CHANGED",
+    "CORE",
+    "Core",
+    "DIRECTOR",
+    "DONE",
+    "fenced_timers",
+    "find",
+    "ID",
+    "INSTALL",
+    "install_entry",
+    "is_due",
+    "is_fenced",
+    "ITEM",
+    "item",
+    "KEY",
+    "LEAD",
+    "LEFT",
+    "MARKED",
+    "MARK_OWED",
+    "mark",
+    "marked_entry",
+    "mark_line",
+    "module_show",
+    "NEEDS",
+    "next_id",
+    "NONE",
+    "NOT_SWITCH",
+    "OFF",
+    "ON",
+    "one_show_per_module",
+    "OPEN",
+    "OPERATOR",
+    "operator_owned",
+    "Obligation",
+    "obligation",
+    "of_round",
+    "of_stage",
+    "open_of",
+    "owed_by",
+    "owner",
+    "parse_show",
+    "READ_S",
+    "Reading",
+    "reading_of",
+    "read_key",
+    "RECORDED",
+    "record",
+    "restate",
+    "RULED_OFF",
+    "rule_line",
+    "STAGE",
+    "STEP_OWED",
+    "step_how",
+    "steps_of",
+    "Switch",
+    "Written",
+]
