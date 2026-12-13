@@ -22,7 +22,7 @@ from moxi_turns import claude_leg as leg
 from moxi_turns import claude_endpoint, claude_stale, client, listeners, protocol
 from moxi_turns.claude_endpoint import ClaudeHarness
 from moxi_turns import endpoint as endpoint_mod
-from moxi_turns.endpoint import Endpoint
+from moxi_turns.endpoint import WAKE_FLOOR_ROW, Endpoint
 from moxi_turns.listeners import Listener, Registry
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32",
@@ -720,6 +720,50 @@ def test_a_long_context_ask_runs_once_while_the_runner_polls(claude):
         assert SLOW_CONTEXT_CALLS == ["prompt"]
     finally:
         SLOW_CONTEXT_RELEASE.set()
+
+
+def test_an_abandoned_wake_prompt_puts_the_finding_back(claude):
+    """A wake prompt the runner abandons before taking the answer puts its items back."""
+    started = threading.Event()
+    release = threading.Event()
+    done = threading.Event()
+
+    def block(event):
+        started.set()
+        release.wait(2)
+        done.set()
+        return "row text"
+
+    registry = Registry((Listener("slow", frozenset({"prompt"}),
+                                  f"{__name__}:block", _fn=block),))
+    ep, runner = claude(registry=registry)
+    try:
+        ep.register_child("w1", "sub", delivery="with-prompt", late_report="wake")
+        ep.place_report("w1", "kept", kind="deliver", report_kind="finding")
+        line = None
+        for _ in range(4):
+            got = runner.next_line(timeout=2)
+            if got.get("op") == "submit":
+                line = got
+                break
+        assert line is not None and line["text"] == "Message from sub"
+        assert runner.enter(line["nonce"], draft=False, agents=0)["verdict"] == "pass"
+        first = runner.post(leg.PATH_CONTEXT, {
+            "event": "prompt", "session_id": "s-1", "text": "Message from sub",
+            "wait_ms": 50, "abandon_ms": 80})
+        assert first["pending"] is True and started.wait(1)
+        deadline = time.monotonic() + 1
+        while ep.harness._context_tasks and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ep.harness._context_tasks == {}
+        release.set()
+        assert done.wait(2)
+        deadline = time.monotonic() + 2
+        while not ep._wake_items and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ep.after_tool("Read") == "Finding from sub:\nkept"
+    finally:
+        release.set()
 
 
 def test_an_abandoned_context_ask_is_forgotten_at_its_bound(claude):
@@ -1729,6 +1773,42 @@ def test_after_tool_floors_usage_and_the_prompt_through_the_leg(claude):
     assert [(c[0], c[2], c[3], c[4]) for c in seen] == [
         ("usage", None, None, reading), ("prompt", "hi there", "composer", None)]
     assert all(c[1] == ep.harness.cwd for c in seen)
+
+
+def test_a_waiting_finding_publishes_a_floor_and_rides_the_tool_result(claude):
+    """While hidden items wait, the floor map names `WAKE_FLOOR_ROW` at 0, so a runner
+    whose other rows are below the context still asks; the ask names only that row
+    and the finding comes back as context. Once the items are taken the row leaves."""
+    import listener_targets
+
+    listener_targets.CALLS.clear()
+    listener_targets.FLOOR["value"] = 50_000
+    registry = Registry((
+        Listener("usage", frozenset({"after-tool"}), "listener_targets:after",
+                 "listener_targets:floor"),))
+    ep, runner = claude(registry=registry)
+    runner.post(leg.PATH_CONTEXT, {"event": "ready", "source": "startup",
+                                   "session_id": "s-1"})
+    floors = runner.next_line(timeout=2)
+    assert floors == {"op": "floors", "rows": {"listener_targets:after": 50_000}}
+    ep.turn_started("turn-1")
+    ep.register_child("w1", "sub", delivery="with-prompt", late_report="wake")
+    ep.place_report("w1", "the hidden finding", kind="deliver", report_kind="finding")
+    published = runner.next_line(timeout=2)
+    assert published == {"op": "floors", "rows": {
+        "listener_targets:after": 50_000, WAKE_FLOOR_ROW: 0}}
+    answer = runner.post(leg.PATH_AFTER_TOOL, {
+        "call": {"tool": "Read", "tool_use_id": "u1", "agentId": None, "is_error": False},
+        "rows": [WAKE_FLOOR_ROW]})
+    assert answer == {"ok": True, "context": "Finding from sub:\nthe hidden finding"}
+    assert [c for c in listener_targets.CALLS if c[0] == "after"] == []
+    assert ep.invocations.state("w1") == {"state": "open", "end": None}
+    cleared = runner.next_line(timeout=2)
+    assert cleared == {"op": "floors", "rows": {"listener_targets:after": 50_000}}
+    assert WAKE_FLOOR_ROW not in ep.gate_floors()
+    assert runner.post(leg.PATH_AFTER_TOOL, {
+        "call": {"tool": "Read", "tool_use_id": "u2", "agentId": None},
+        "rows": []}) == {"ok": True, "context": None}
 
 
 def test_an_after_tool_events_cwd_is_the_launch_dir_not_the_calls(claude):

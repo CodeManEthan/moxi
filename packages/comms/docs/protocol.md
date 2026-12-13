@@ -472,8 +472,8 @@ Newline-delimited JSON-RPC 2.0 at `RUNTIME/comms/daemon.sock` (0600, in a 0700
 directory; Moxi's short socket path for it when that one is too long). Each adapter's
 claim socket speaks the same wire. Every connection opens with `rpc.hello`: the client
 offers a range of comms wire versions, and the daemon answers the highest common one and
-its capabilities (`connector`, `expiry`, `granted-senders`, `interrupt`, `mcp`,
-`remove`, `reserved-names`, `scoped-senders`, `unread`), or refuses with
+its capabilities (`connector`, `expiry`, `grant-findings`, `granted-senders`,
+`interrupt`, `mcp`, `remove`, `reserved-names`, `scoped-senders`, `unread`), or refuses with
 -32001 naming both ranges. The wire is version 1. A version is raised only for a
 breaking change; an addition is a new capability, which a client tests by name. A verb
 or adapter refused at its hello says which side is older and the cure: restart the
@@ -524,7 +524,9 @@ the daemon refuses it `grant-refused` when the grant is revoked, the credential 
 not match, line zero names anyone but the recipient, or `report` is missing. The
 invocation id is handed to the recipient with the message and is not part of the
 message text. A client sends under a granted sender only to a daemon whose hello
-lists `granted-senders`.
+lists `granted-senders`. A client posts a finding only when the hello also lists
+`grant-findings`; a daemon that does not list it refuses the finding and posts
+nothing, so the send is not stored as a final report.
 
 An adapter's methods, on the connection that holds its binding: `bind` (answers the
 identity, a fresh binding token and `high`, the catch-up boundary), `unread`, `open_digest`,

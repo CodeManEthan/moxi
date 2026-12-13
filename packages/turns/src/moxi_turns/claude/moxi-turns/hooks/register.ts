@@ -30,7 +30,8 @@
 //            table never holds question mode.
 //   guards   {op, table, guards_ok, stand_in}   the guard table again, at each ready; it
 //            replaces the one held
-//   floors   {op, rows}    every after-tool row's floor, at each change; replaces the map
+//   floors   {op, rows}    every after-tool row's floor, at each change, including
+//            WAKE_FLOOR_ROW at 0 while hidden wake items wait; replaces the map
 //   failed   {op, leg, error}   the endpoint could not start: its only line
 //   submit   {op, delivery, kind, text, nonce, note?}
 //            opens the submit's window and calls $.prompt.submit with the line
@@ -344,7 +345,11 @@
 // through, bounded by `after_tool_wait_ms` plus 1 s: on the main loop (no `agentId`) a row is skipped while
 // the context's tokens, from the last `session.measure` or turn-end reading since the last
 // SessionStart, are below its floor; an agent's call, or a context not known, skips none.
-// With every row skipped no trip is made. The answer's `context` goes into the result's
+// With every row skipped no trip is made. While hidden findings or reports wait, the
+// map also names the row turns.wake at floor 0 (`WAKE_FLOOR_ROW`), so the trip is made
+// and names that row even when every listener row is below the context; the row is
+// absent once those items are taken. The endpoint adds their text and asks no listener
+// for that id. The answer's `context` goes into the result's
 // `context` after the guards' lines. The trip is timed as the hook-time event `after-tool`
 // and left out of the tool.call event's own time. For a tool the hello's `after_tool_io`
 // names, `call` also carries `tool_input`, the call's input, and `tool_response`, the

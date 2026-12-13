@@ -1501,7 +1501,8 @@ class Daemon:
         if found is not None:
             return self._send_scoped(conn, found, token, content)
         if grant is not None:
-            return self._send_granted(grant, token, content, params.get("report"))
+            return self._send_granted(grant, token, content, params.get("report"),
+                                      params.get("report_kind"))
         with self._lock, self._db() as db:
             if self._stopping:
                 raise DaemonStopping()
@@ -1605,7 +1606,7 @@ class Daemon:
                  row["module"], found.parent)
         return {"message_id": str(message.id)}
 
-    def _send_granted(self, row, token, content: str, invocation) -> dict:
+    def _send_granted(self, row, token, content: str, invocation, kind) -> dict:
         """A `send` under a granted sender (`grants.py`): its claim's credential, to
         its recipient alone, with the invocation id in `report`. A revoked grant, a
         wrong credential, a send that names anyone else, or a send that names no
@@ -1620,6 +1621,11 @@ class Daemon:
         if not isinstance(invocation, str) or not invocation.strip():
             raise Refusal(f"{name} sends a report, and this send names none",
                           code=wire.GRANT_REFUSED, name=name)
+        kind = "report" if kind is None else kind
+        if kind not in grants_mod.POST_KINDS:
+            raise Refusal(f"{name} sends a report or finding, and report_kind is not one "
+                          f"of {', '.join(grants_mod.POST_KINDS)}",
+                          code=wire.GRANT_REFUSED, name=name)
         ml = parse_machine_line(content)
         named = {identity_of(t) for t in ml.recipients} if ml is not None else set()
         recipient = row["recipient"]
@@ -1630,7 +1636,7 @@ class Daemon:
                           "posted", code=wire.GRANT_REFUSED, name=name)
         message = self.record.post_as_granted(
             name, self._names_channel(), content, grant_id=row["id"],
-            invocation=invocation)
+            invocation=invocation, kind=kind)
         log.info("send %s under %s, granted to %s", message.id, name, recipient)
         return {"message_id": str(message.id)}
 
@@ -3889,6 +3895,13 @@ class Daemon:
             report = None
         if isinstance(report, str) and report:
             payload["report"] = report
+            try:
+                report_kind = self.record.report_kind_of(msg.id)
+            except Exception:  # noqa: BLE001 - the delivery stands without the field
+                log.exception("report kind fill-in failed for msg=%s; using report", msg.id)
+                report_kind = "report"
+            if report_kind == "finding":
+                payload["report_kind"] = report_kind
         if ml.thread_mark:
             # "one-left" or "last", the thread mark the send verb wrote on a reply in an
             # open thread; absent otherwise.

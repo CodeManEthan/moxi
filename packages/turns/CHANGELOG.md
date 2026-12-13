@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- A reporting child's stamp takes `stream_findings`; `moxi turns report --finding`
+  posts one unchecked finding without changing its candidate, tries or invocation
+  state. `late_report = "wake"` keeps findings and final reports hidden: they ride the
+  next main-loop tool result once, or one visible `Message from <child>` turn whose
+  added context is built as it enters and which is withdrawn when nothing still waits.
+  While items wait, the floor map a runner gates on includes `WAKE_FLOOR_ROW` at 0, so
+  the main-loop trip is made even when every listener row is below its floor; the row
+  leaves the map once the items are taken. An after-tool or prompt answer past the
+  harness's wait leaves those items queued, and a context ask the runner abandons
+  puts back any it had taken.
+  A firing may carry `life_s`, counted from `launched`; it caps only an open invocation,
+  while an accepted report keeps the flight bound.
 - A reporting child's stamp takes a `checklist` (built-in items `assumptions` and
   `claims`, or `Heading: what to check`, each item marked true, false, no record or not
   applicable), `await_by` (the stop waits for a steer from that sender) and `at_limit`
