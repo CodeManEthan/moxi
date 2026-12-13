@@ -34,7 +34,7 @@ import threading
 import time
 
 import pytest
-from conftest import clock_reads_warm, cursor_of, frame_kinds, wait_until
+from conftest import clock_reads_warm, cursor_of, frame_kinds, store_rows, wait_until
 from turns_endpoint import (CLAUDE, FakeEndpoint, drop, gone, hold, late, lose, refuse,
                             refuse_later)
 
@@ -1256,18 +1256,22 @@ def test_a_synthetic_limit_reply_holds_the_next_hand_in(rig, adapter, endpoints,
     ep = endpoints(); a = adapter(); assert found(a, ep)
     a.shim.directors = ("planner@proj-a",)
     send(rig, "first held"); assert wait_until(lambda: len(ep.texts) == 1)
+    resets_at = time.time() + 3600
     ep.end_turn("error", error="You've hit your weekly limit", synthetic=True,
-                error_kind="rate_limit", resets_at=time.time() + 3600)
+                error_kind="rate_limit", resets_at=resets_at)
     assert wait_until(lambda: a.limit_hold)
     send(rig, "second held"); assert wait_until(lambda: len(a.shim.queue) == 1)
     code, out = send(rig, "interrupt held", "--interrupt"); assert code == 0, out
     time.sleep(0.4)
     assert len(ep.texts) == 1, "nothing more is handed in under the hold"
     assert cursor_of(REVIEWER) is None, "no row is acked under the hold"
+    rows = store_rows(REVIEWER)
+    assert len(rows) == 3 and all(st in ("waiting", "handed") for _, _, st in rows), rows
     assert wait_until(lambda: len(told) == 1), "one notice is told"
     (args, kw) = told[0]
     assert args[1] == "comms-notices" and args[3] == ("planner@proj-a",)
     assert "rate_limit" in args[4] and "weekly limit" in args[4], args[4]
+    assert claude_adapter._moment(resets_at) in args[4], args[4]
     # A real request resumes delivery.
     ep.start_turn(); ep.end_turn("answer")
     assert wait_until(lambda: len(ep.texts) >= 2), "queued mail goes in at the answered turn"
@@ -1298,8 +1302,8 @@ def test_the_stated_reset_passing_hands_one_probe(rig, adapter, endpoints, monke
 
 def test_no_reset_stated_backs_off_and_an_answer_resets_it(rig, adapter, endpoints, monkeypatch):
     _stub_tell(monkeypatch)
-    monkeypatch.setattr(claude_adapter, "LIMIT_HOLD_FIRST_S", 0.6)
-    monkeypatch.setattr(claude_adapter, "LIMIT_HOLD_MAX_S", 1.2)
+    monkeypatch.setattr(claude_adapter, "LIMIT_HOLD_FIRST_S", 0.4)
+    monkeypatch.setattr(claude_adapter, "LIMIT_HOLD_MAX_S", 0.6)
     ep = endpoints(); a = adapter(); assert found(a, ep)
     send(rig, "backoff one"); assert wait_until(lambda: len(ep.texts) == 1)
     t0 = time.monotonic()
@@ -1308,16 +1312,146 @@ def test_no_reset_stated_backs_off_and_an_answer_resets_it(rig, adapter, endpoin
     send(rig, "backoff two"); assert wait_until(lambda: len(a.shim.queue) == 1)
     assert wait_until(lambda: len(ep.texts) == 2, timeout=5)
     first = time.monotonic() - t0
-    assert first >= 0.5, first
+    assert 0.3 <= first < 0.7, first
+    send(rig, "backoff three"); assert wait_until(lambda: len(a.shim.queue) == 1)
     t1 = time.monotonic()
     ep.end_turn("error", error="overloaded", synthetic=True, error_kind="overloaded")
     assert wait_until(lambda: a.limit_hold)
-    send(rig, "backoff three")
     assert wait_until(lambda: len(ep.texts) == 3, timeout=5)
     second = time.monotonic() - t1
-    assert second >= 1.0, (first, second)
+    assert 0.5 <= second < 1.0, (first, second)
+    send(rig, "backoff four"); assert wait_until(lambda: len(a.shim.queue) == 1)
+    t2 = time.monotonic()
+    ep.end_turn("error", error="overloaded", synthetic=True, error_kind="overloaded")
+    assert wait_until(lambda: a.limit_hold)
+    assert a._hold_step == 0.6, a._hold_step
+    assert wait_until(lambda: len(ep.texts) == 4, timeout=5)
+    third = time.monotonic() - t2
+    assert 0.5 <= third < 1.0, (second, third)
     ep.end_turn("answer")
     assert wait_until(lambda: not a.limit_hold and a._hold_step == claude_adapter.LIMIT_HOLD_FIRST_S)
+
+
+def test_an_ended_before_its_turn_ended_arms_the_hold_once(
+        rig, adapter, endpoints, monkeypatch):
+    _stub_tell(monkeypatch)
+    monkeypatch.setattr(claude_adapter, "LIMIT_HOLD_FIRST_S", 0.8)
+    monkeypatch.setattr(claude_adapter, "LIMIT_HOLD_MAX_S", 3.0)
+    ep = endpoints(); a = adapter(); assert found(a, ep)
+    send(rig, "ended first"); assert wait_until(lambda: len(ep.texts) == 1)
+    send(rig, "probe after ended first")
+    assert wait_until(lambda: len(a.shim.queue) == 1)
+    real_turn_ended = a._turn_ended
+
+    def delayed(event):
+        time.sleep(0.4)
+        real_turn_ended(event)
+
+    monkeypatch.setattr(a, "_turn_ended", delayed)
+    t0 = time.monotonic()
+    ep.end_turn("error", error="overloaded", synthetic=True, error_kind="overloaded")
+    assert wait_until(lambda: a.limit_hold)
+    time.sleep(0.6)
+    assert a._hold_step == 1.6, a._hold_step
+    assert wait_until(lambda: len(ep.texts) == 2, timeout=5)
+    first = time.monotonic() - t0
+    assert 0.65 <= first < 1.3, first
+
+
+def test_a_persons_own_synthetic_turn_holds_mail(rig, adapter, endpoints, monkeypatch):
+    told = _stub_tell(monkeypatch)
+    ep = endpoints(); a = adapter(); assert found(a, ep)
+    ep.start_turn()
+    assert wait_until(lambda: a.turn_open)
+    ep.end_turn("error", error="You've hit your weekly limit", synthetic=True,
+                error_kind="rate_limit", resets_at=time.time() + 3600)
+    assert wait_until(lambda: a.limit_hold)
+    send(rig, "held after the persons turn")
+    assert wait_until(lambda: len(a.shim.queue) == 1)
+    time.sleep(0.4)
+    assert ep.texts == [], "the person's own synthetic turn holds the next hand-in"
+    assert wait_until(lambda: len(told) == 1)
+
+
+def test_a_second_synthetic_turn_in_one_episode_tells_no_second_notice(
+        rig, adapter, endpoints, monkeypatch):
+    told = _stub_tell(monkeypatch)
+    ep = endpoints(); a = adapter(); assert found(a, ep)
+    send(rig, "notice one"); assert wait_until(lambda: len(ep.texts) == 1)
+    ep.end_turn("error", error="limit", synthetic=True, error_kind="rate_limit",
+                resets_at=time.time() + 0.3)
+    assert wait_until(lambda: len(told) == 1)
+    send(rig, "notice probe"); assert wait_until(lambda: len(a.shim.queue) == 1)
+    assert wait_until(lambda: len(ep.texts) == 2, timeout=5)
+    ep.end_turn("error", error="limit", synthetic=True, error_kind="rate_limit",
+                resets_at=time.time() + 3600)
+    assert wait_until(lambda: a.limit_hold)
+    time.sleep(0.4)
+    assert len(told) == 1, told
+
+
+def test_the_empty_queue_look_releases_the_waiting_row(
+        rig, adapter, endpoints, monkeypatch):
+    _stub_tell(monkeypatch)
+    ep = endpoints(); a = adapter(); assert found(a, ep)
+    send(rig, "waiting row"); assert wait_until(lambda: len(ep.texts) == 1)
+    ep.end_turn("error", error="limit", synthetic=True, error_kind="rate_limit",
+                resets_at=time.time() + 0.3)
+    assert wait_until(lambda: a.limit_hold)
+    assert not a.shim.queue, "the unhandled row waits at the daemon, not in the shim"
+    assert wait_until(lambda: len(ep.texts) == 2, timeout=5), \
+        "the deadline's look releases the waiting row as one probe"
+    assert "waiting row" in ep.texts[1]
+
+
+def test_interrupt_mail_is_not_steered_into_a_running_turn_under_a_hold(
+        rig, adapter, endpoints, monkeypatch):
+    _stub_tell(monkeypatch)
+    ep = endpoints(); a = adapter(); assert found(a, ep)
+    send(rig, "hold for interrupt"); assert wait_until(lambda: len(ep.texts) == 1)
+    ep.end_turn("error", error="limit", synthetic=True, error_kind="rate_limit",
+                resets_at=time.time() + 3600)
+    assert wait_until(lambda: a.limit_hold)
+    ep.start_turn()
+    assert wait_until(lambda: a.turn_open)
+    interrupt(rig, "interrupt under hold")
+    assert wait_until(lambda: len(a.shim.queue) == 1)
+    time.sleep(0.4)
+    assert len(ep.texts) == 1 and not [c for c in ep.calls if c[0] == "steer"], ep.calls
+    ep.end_turn("answer")
+    assert wait_until(lambda: len(ep.texts) == 2), "the answered turn releases it"
+
+
+def test_the_hold_deadline_waits_when_the_endpoint_is_gone(
+        rig, adapter, endpoints, monkeypatch):
+    _stub_tell(monkeypatch)
+    ep = endpoints(); a = adapter(); assert found(a, ep)
+    send(rig, "gone one"); assert wait_until(lambda: len(ep.texts) == 1)
+    ep.end_turn("error", error="limit", synthetic=True, error_kind="rate_limit",
+                resets_at=time.time() + 0.3)
+    assert wait_until(lambda: a.limit_hold)
+    send(rig, "gone probe"); assert wait_until(lambda: len(a.shim.queue) == 1)
+    ep.go_away("a plugin reload")
+    assert wait_until(lambda: a.session is None)
+    time.sleep(0.6)
+    assert a.limit_hold, "the probe waits for an endpoint"
+    assert len(a.shim.queue) == 1, a.shim.queue
+    assert len(ep.texts) == 1, "no digest is handed to a gone endpoint"
+    again = endpoints()
+    assert found(a, again)
+    assert wait_until(lambda: len(again.texts) == 1, timeout=5), \
+        "the probe goes in once an endpoint is back"
+
+
+def test_the_notice_names_the_backoff_cap_from_the_bound(
+        rig, adapter, endpoints, monkeypatch):
+    told = _stub_tell(monkeypatch)
+    monkeypatch.setattr(claude_adapter, "LIMIT_HOLD_MAX_S", 2700.0)
+    ep = endpoints(); a = adapter(); assert found(a, ep)
+    send(rig, "cap notice"); assert wait_until(lambda: len(ep.texts) == 1)
+    ep.end_turn("error", error="overloaded", synthetic=True, error_kind="overloaded")
+    assert wait_until(lambda: len(told) == 1)
+    assert "every 45 min" in told[0][0][4], told[0][0][4]
 
 
 def test_a_non_synthetic_error_replays_as_today(rig, adapter, endpoints):

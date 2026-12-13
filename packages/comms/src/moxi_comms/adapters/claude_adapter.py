@@ -326,6 +326,10 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
         self._hold_step: float = LIMIT_HOLD_FIRST_S
         self._hold_notified = False
         self._hold_resets_at: float | None = None
+        #: The turn the standing hold was armed for, so the same turn's second
+        #: report (its delivery's `Ended` and its watch's `TurnEnded`, in either
+        #: order) does not arm it again.
+        self._hold_armed_turn_id: str | None = None
         shim.handover = self._handover
         shim.endpoint = False
         if exit_rule is not None:
@@ -689,7 +693,7 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
                 self._set_limit_hold(
                     synthetic=getattr(event, "synthetic", False),
                     error_kind=getattr(event, "error_kind", None), error=error,
-                    resets_at=getattr(event, "resets_at", None),
+                    resets_at=getattr(event, "resets_at", None), turn_id=event.turn_id,
                     holds_mail=boundary_named or any(h is not None for h in named))
             if boundary_named:
                 # The boundary digest's own turn: it settles, and the next one goes in.
@@ -718,12 +722,18 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
         return self._hold_deadline is not None
 
     def _set_limit_hold(self, *, synthetic, error_kind, error, resets_at,
-                        holds_mail: bool) -> None:
+                        holds_mail: bool, turn_id=None) -> None:
         """Arm the limit hold from a synthetic turn's end, under the lock, before
         any boundary flush. A stated reset in the future is the deadline; a past
-        one counts as none stated, as does none, and takes the backoff step."""
+        one counts as none stated, as does none, and takes the backoff step. One
+        turn arms it once: its delivery's `Ended` and its watch's `TurnEnded`
+        both report the same turn, in either order."""
         if not synthetic:
             return
+        if (self._hold_deadline is not None and self._hold_started is not None
+                and turn_id == self._hold_armed_turn_id):
+            return
+        self._hold_armed_turn_id = turn_id
         now_wall = time.time()
         if self._hold_started is None:
             self._hold_started = now_wall
@@ -750,6 +760,7 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
         self._hold_deadline = None
         self._hold_started = None
         self._hold_resets_at = None
+        self._hold_armed_turn_id = None
         self._hold_step = LIMIT_HOLD_FIRST_S
         self._hold_notified = False
         self.shim.delivery_hold = False
@@ -769,7 +780,7 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
             deadline_wall = time.time() + max(self._hold_deadline - self._clock(), 0.0) \
                 if self._hold_deadline is not None else time.time()
             when = (f"no reset stated; it tries again at {_moment(deadline_wall)}, "
-                    f"backing off to every 30 min")
+                    f"backing off to every {LIMIT_HOLD_MAX_S / 60:g} min")
         text = (f"comms holds mail for {name}: its turn ended on {kind}{words} with no "  # noqa: MX7 -- `when` is already a times.moment reading
                 f"model request, and {when}. A successful request ends the hold sooner.")  # noqa: MX7 -- `when` is already a times.moment reading
         log.info("%s", text)
@@ -790,14 +801,22 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
 
     def _hold_expired(self) -> bool:
         """The hold's deadline passed with no turn open: clear the hold (the
-        episode stays open) and make one probe or one release point."""
+        episode stays open) and make one probe or one release point. The probe
+        waits for the idle tick's guards (an endpoint, no open headless brief,
+        no boundary digest still waiting, no blocked shim); while one fails
+        the hold stands and the mail stays queued."""
         if self._hold_deadline is None or self.turn_open:
             return False
         if self._clock() < self._hold_deadline:
             if self.shim.queue:
                 self._notify_limit_hold()
             return False
+        if (self.session is None or headless_mod.BRIEF_REF in self.hands
+                or self.boundary is not None or self.shim.awaiting_completion
+                or self.shim.blocked):
+            return False
         self._hold_deadline = None
+        self._hold_armed_turn_id = None
         self.shim.delivery_hold = False
         if self.shim.queue:
             self.shim.on_turn_boundary(idle=True)
@@ -918,6 +937,7 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
                             error_kind=getattr(result, "error_kind", None),
                             error=getattr(result, "error", None),
                             resets_at=getattr(result, "resets_at", None),
+                            turn_id=getattr(result, "turn_id", None),
                             holds_mail=True)
                     if hand.boundary:
                         self.shim.on_turn_boundary(failed=not handled, answered=handled)
