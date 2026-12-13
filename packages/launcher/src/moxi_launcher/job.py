@@ -120,6 +120,10 @@ session's transcript when it wrote none.
 Each run ends with its outcome and tells whom `notices` says. As it starts, each job
 deletes ended runs older than `records.keep_days`.
 
+An outside relaunch (mode `outside`) uses `outside.OutsideJob`: it skips the wait and
+turns exit, makes the last safety reads, and closes the launch's checked process tree
+before returning to this job's name, respawn and first-turn steps.
+
 **A launch through the page server** is no run: its record is its launch row. The
 launcher's page server writes what it was asked for as a request file,
 `STATE/runs/<request id>.request.json` (0600, made only if it is not there, so a ticket
@@ -1676,7 +1680,14 @@ def run(kind: str, run_id: str, *, signals: bool = False, **seams: Any) -> str:
     signal (SIGTERM, SIGINT, SIGHUP) is noted for the job to act on at its next step."""
     conn = store.connect(create=False)
     try:
-        job = JOBS[kind](conn, run_id, **seams)
+        job_class = JOBS[kind]
+        if kind == "relaunch":
+            recorded = store.get_run(conn, run_id)
+            if recorded is not None and recorded.mode == "outside":
+                from .outside import OutsideJob
+
+                job_class = OutsideJob
+        job = job_class(conn, run_id, **seams)
         if signals:
             for name in ("SIGTERM", "SIGINT", "SIGHUP"):
                 if hasattr(signal, name):
