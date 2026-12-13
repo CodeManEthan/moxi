@@ -20,6 +20,9 @@ index. It holds these tables:
   from its start, whatever its time, until a read reaches its end or the source is gone
   (`read_waiting`, `write_waiting`, `waiting_sessions`). A compressed Codex rollout,
   which sessions never reads, is never one.
+- `prompt_notes`, one row per prompt covered by the prompt-note switches: what the
+  listener returned and why, its timing and counts, but no prompt or note text. A write
+  removes rows older than 90 days.
 
 **Requests.** A walk, a full read, a rebuild or a relabel someone asked for is never lost
 to a held writer lock. The child started for it records it here before it tries the
@@ -56,6 +59,8 @@ STATE_DB = "state.db"
 #: deadline. A step is well under a microsecond, so the check costs nothing and a long
 #: statement is stopped within a millisecond or so of its deadline.
 PROGRESS_STEPS = 1000
+#: How long prompt-note trial records stay in the state store.
+PROMPT_NOTE_KEEP_S = 90 * 86400
 
 #: The store's schema, one migration step per entry (`moxi.store.migrate`).
 #:
@@ -129,6 +134,28 @@ SCHEMA = (
     ALTER TABLE sessions ADD COLUMN cwd TEXT;
     ALTER TABLE sessions ADD COLUMN main_cwd TEXT;
     """,
+    """
+    CREATE TABLE prompt_notes (
+        harness TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        at REAL NOT NULL,
+        identity TEXT,
+        own INTEGER NOT NULL,
+        delivered INTEGER NOT NULL,
+        shown TEXT NOT NULL CHECK (shown IN ('note', 'reminder', 'none')),
+        why TEXT NOT NULL CHECK (why IN (
+            'weighed', 'partial', 'nothing', 'late', 'no-index', 'unreadable',
+            'unbound', 'error'
+        )),
+        elapsed_ms INTEGER NOT NULL,
+        parts_count INTEGER NOT NULL,
+        new_count INTEGER NOT NULL,
+        common INTEGER NOT NULL,
+        uncounted INTEGER NOT NULL,
+        closest TEXT NOT NULL
+    );
+    CREATE INDEX prompt_notes_by_at ON prompt_notes (at);
+    """,
 )
 
 #: The kinds of request, lowest first. Each does all the work of the kinds below it: a
@@ -141,6 +168,26 @@ KINDS = ("walk", "all", "rebuild", "relabel")
 class Late(Exception):
     """A bounded call didn't finish in its time: the store stayed locked, or a statement
     ran past its deadline. Nothing it would have written was kept."""
+
+
+class PromptNote(NamedTuple):
+    """One prompt-note record. `shown` is what memory's listener returned, not a claim
+    that turns displayed it."""
+
+    harness: str
+    session_id: str
+    at: float
+    identity: str | None
+    own: bool
+    delivered: bool
+    shown: str
+    why: str
+    elapsed_ms: int
+    parts_count: int
+    new_count: int
+    common: int
+    uncounted: int
+    closest: str
 
 
 def path(env: Mapping[str, str] | None = None) -> Path:
@@ -217,6 +264,26 @@ def bounded(conn: sqlite3.Connection, seconds: float) -> Iterator[sqlite3.Connec
 def _is_late(exc: Exception) -> bool:
     text = str(exc).lower()
     return "interrupted" in text or "locked" in text or "busy" in text
+
+
+# -- prompt-note records ---------------------------------------------------------------
+
+def write_prompt_note(conn: sqlite3.Connection, record: PromptNote, *,
+                      now: float | None = None) -> None:
+    """Write `record` and remove records older than 90 days, in one transaction."""
+    from moxi import store
+
+    cutoff = (time.time() if now is None else now) - PROMPT_NOTE_KEEP_S
+    with store.transaction(conn):
+        conn.execute("DELETE FROM prompt_notes WHERE at < ?", (cutoff,))
+        conn.execute(
+            "INSERT INTO prompt_notes (harness, session_id, at, identity, own, delivered, "
+            "shown, why, elapsed_ms, parts_count, new_count, common, uncounted, closest) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (record.harness, record.session_id, record.at, record.identity,
+             int(record.own), int(record.delivered), record.shown, record.why,
+             record.elapsed_ms, record.parts_count, record.new_count, record.common,
+             record.uncounted, record.closest))
 
 
 # -- the rebuild entry ----------------------------------------------------------------
@@ -429,8 +496,9 @@ def attach(conn: sqlite3.Connection, alias: str = "state",
     return True
 
 
-__all__ = ["STATE_DB", "SCHEMA", "KINDS", "Late", "Entry", "Request", "path", "connect",
-           "bounded", "write_entry", "clear_entry", "read_entry", "ask", "read_request",
+__all__ = ["STATE_DB", "SCHEMA", "KINDS", "PROMPT_NOTE_KEEP_S", "Late", "PromptNote",
+           "Entry", "Request", "path", "connect", "bounded", "write_prompt_note",
+           "write_entry", "clear_entry", "read_entry", "ask", "read_request",
            "take_request", "peek", "write_unfinished", "clear_unfinished",
            "read_unfinished", "attach", "Waiting", "read_waiting", "write_waiting",
            "has_waiting", "waiting_sessions"]
