@@ -1,0 +1,21 @@
+{
+  "tip": "27174a0fe1dca72bd476dc298b45b2fc8b3e7a2a",
+  "base": "e29bea146f106e07bd745981e43490368cf06004",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base e29bea146f106e07bd745981e43490368cf06004",
+  "exit": 1,
+  "packages": {
+    "slots": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/slots/tests/test_live_launch.py::test_a_missing_cwd_or_unknown_program_fails_and_never_starts",
+    "packages/slots/tests/test_live_runs.py::test_an_exit_with_status_0_is_recorded_with_the_pane_death_time"
+  ],
+  "environment_failures": [],
+  "failure_text": {
+    "packages/slots/tests/test_live_launch.py::test_a_missing_cwd_or_unknown_program_fails_and_never_starts": "    def test_a_missing_cwd_or_unknown_program_fails_and_never_starts(server, base, tmp_path):\n        slots.create()\n        placed = go(1, \"true\", env=base, cwd=tmp_path / \"gone\")\n        assert placed.exec == \"failed\"\n        assert placed.exec_line.startswith(f\"failed: cwd: {tmp_path / 'gone'}: \")\n>       assert placed.dead_status == 127\nE       AssertionError: assert None == 127\nE        +  where None = Placed(slot=1, pane_id='%1', window_id='@1', exec='failed', exec_line='failed: cwd: /var/tmp/pytest-of-checker/pytest-0/popen-gw0/test_a_missing_cwd_or_unknown_0/gone: No such file or directory', dead_status=None, made_new=False).dead_status\n\ntests/test_live_launch.py:294: AssertionError",
+    "packages/slots/tests/test_live_runs.py::test_an_exit_with_status_0_is_recorded_with_the_pane_death_time": "    def wait_for(check, timeout: float = PROC_WAIT_S, what: str = \"the condition\"):\n        deadline = time.monotonic() + timeout\n        while time.monotonic() < deadline:\n            if value := check():\n                return value\n            time.sleep(0.02)\n>       raise AssertionError(f\"timed out waiting for {what}\")\nE       AssertionError: timed out waiting for slot 1's ended record\n\ntests/slots_kit.py:108: AssertionError"
+  },
+  "duration_s": 267,
+  "notes": "Only slots in scope (web skipped: no browser suite in scope; Chromium symlinked 1243->1248 and verified launching). git 2.43.0 (PPA blocked); no old-git failures. Exit 1 came solely from 2 slots tests that each passed alone on rerun (flaky)."
+}
