@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `moxi cloud watch` no longer fails on a system without `os.getuid` or `SIGHUP`:
+  every clone there counts as the watcher's own, and the watcher stops on `SIGTERM`
+  and `SIGINT`.
 - A project's notes reach its cloud sessions (interface 2): `moxi cloud start
   --notes NAME [--no-own-notes]`, `api.start(notes=, own_notes=)` and
   `api.notes_choices()`. `moxi cloud notes` pulls an export in mid-session,
