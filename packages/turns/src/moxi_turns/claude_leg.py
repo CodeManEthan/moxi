@@ -63,11 +63,16 @@ the ask to Claude Code. A runner of leg 3 would match ask entries at tool calls,
 step came with leg 4.
 
 `floors` names every after-tool row (a listener row naming `after-tool`) by its id, with
-its floor in tokens (0 for a row with no floor, or before its first read). An empty map
-means no row: the runner never asks `/ask/after-tool`. After a tool call the runner asks
-the rows the floors let through: on the main loop (no `agentId`), a row whose floor is
-above the context's tokens from the last `session.measure` is skipped; an agent's call,
-or a context not known yet (none since the last SessionStart), skips none.
+its floor in tokens (0 for a row with no floor, or before its first read). While hidden
+findings or reports wait, the map also names `WAKE_FLOOR_ROW` at 0, so the main-loop
+trip is made even when every listener row is above the context; the row is absent once
+those items are taken. An answer past the runner's wait leaves them queued. The
+endpoint adds their text and asks no listener for that id. An empty map means no row:
+the runner never asks `/ask/after-tool`. After a tool
+call the runner asks the rows the floors let through: on the main loop (no `agentId`),
+a row whose floor is above the context's tokens from the last `session.measure` is
+skipped; an agent's call, or a context not known yet (none since the last SessionStart),
+skips none.
 `after_tool_wait_ms` is `after_tool.wait_ms`, the bound the endpoint keeps on the rows.
 `after_tool_io` names the tools some after-tool row names (its `tools` option); a runner
 that finds none forwards no call's input or result.
@@ -133,8 +138,9 @@ Then, in any order:
         holds. Sent before the `ready`'s `/ask/context` answer.
     {"op": "floors", "rows": {"<row id>": n, ...}}
         Every after-tool row's floor, sent each time one changes: at a `ready` (before
-        its `/ask/context` answer) or after a call of the row's listener. It replaces the
-        map the runner holds.
+        its `/ask/context` answer), after a call of the row's listener, or when hidden
+        wake items start or stop waiting (which adds or drops `WAKE_FLOOR_ROW`). It
+        replaces the map the runner holds.
     {"op": "fork", "delivery": id, "text": "…", "round_timeout_ms"?: n, "name"?: "…"}
         Start a fork of the main loop with `text` as its task (the `fork` request). The
         runner spawns it with `$.agent.spawn({subagentType: "fork", prompt: <warm-up>,
@@ -195,17 +201,21 @@ Requests (runner and gate to endpoint, `POST` on `mod.sock`)
 `/report` — one report from the runner's ordered queue. Each carries `seq`, the queue's
 own count from 1 for this load, and `kind`:
 
-    session        {session_id, mod_version, transcript_path?}
+    session        {session_id, mod_version, transcript_path?, turn_id?}
                                                     the runner's `$.session.id()`; a
                                                     runner loaded again in a running
                                                     session adds the `transcript_path` of
                                                     its last ready, kept in its session
                                                     record, when that ready's session id is
-                                                    this one
+                                                    this one, and `turn_id`, the main-loop
+                                                    turn the record held open (a carried
+                                                    turn, which the runner takes as open)
     turn.start     {turn_id, prompted}              a main-loop `turn.start`; `prompted`
                                                     is true when the prompt that opened it
                                                     is one whose `prompt` ask the runner
                                                     made (an older runner sends none)
+    turn.uncarried {turn_id}                        the carried turn is not open: 2 s on,
+                                                    the session record no longer held it
     turn.complete  {turn_id, reason, is_aborted, answer}
                                                     a main-loop `turn.complete`; `answer`
                                                     is its final visible text
@@ -304,8 +314,9 @@ hook ran. The first ask also carries `abandon_ms`, the runner's outer bound. The
 runs the event once. While it is unfinished, it answers
 `{"ok": true, "ask": <id>, "pending": true}`; the runner polls with
 `{ask: <id>, wait_ms}`. If the runner abandons an ask after receiving its id, it sends
-`{ask: <id>, cancel: true}` and the endpoint answers `{cancelled: true | false}`. The
-final answer is `{"ok": true, "context": "<text>" | null}`, the event's
+`{ask: <id>, cancel: true}` and the endpoint answers `{cancelled: true | false}`. A
+cancelled ask, or one its abandon timer drops, puts back any wake items its answer had
+taken. The final answer is `{"ok": true, "context": "<text>" | null}`, the event's
 `additionalContext`. One request waits no more than 20 seconds, below Claude Code's
 30-second mod HTTP limit. The whole ready wait stays inside `listen.wait_ms`, and the
 whole prompt wait inside `prompt_wait_ms`.
@@ -493,14 +504,15 @@ PATHS = (PATH_REPORT, PATH_LIVE, PATH_AGENTS, PATH_RECENT, PATH_REPLY, PATH_STOP
 
 #: The report kinds.
 R_SESSION, R_TURN_START, R_TURN_COMPLETE = "session", "turn.start", "turn.complete"
+R_TURN_UNCARRIED = "turn.uncarried"
 R_SUBMIT_CLOSE, R_SUBMIT_BOUND = "submit.close", "submit.bound"
 R_APPEND_DONE, R_APPEND_FAILED, R_APPEND_HELD = "append.done", "append.failed", "append.held"
 R_COMMAND_DONE = "command.done"
 R_FORK_STARTED, R_FORK_DONE, R_FORK_RELEASED, R_FORK_LOST = (
     "fork.started", "fork.done", "fork.released", "fork.lost")
-REPORTS = (R_SESSION, R_TURN_START, R_TURN_COMPLETE, R_SUBMIT_CLOSE, R_SUBMIT_BOUND,
-           R_APPEND_DONE, R_APPEND_FAILED, R_APPEND_HELD, R_COMMAND_DONE, R_FORK_STARTED,
-           R_FORK_DONE, R_FORK_RELEASED, R_FORK_LOST)
+REPORTS = (R_SESSION, R_TURN_START, R_TURN_COMPLETE, R_TURN_UNCARRIED, R_SUBMIT_CLOSE,
+           R_SUBMIT_BOUND, R_APPEND_DONE, R_APPEND_FAILED, R_APPEND_HELD, R_COMMAND_DONE,
+           R_FORK_STARTED, R_FORK_DONE, R_FORK_RELEASED, R_FORK_LOST)
 
 #: A submit window's ends: the three of every submit, and a held steer's `carried`.
 END_RESOLVE, END_DROP, END_FAIL, END_CARRIED = "resolve", "drop", "fail", "carried"
@@ -681,7 +693,7 @@ __all__ = ["LEG", "STOP_AFTER_CLEAR", "NOT_STOPPED_AFTER_CLEAR", "LINE_HELLO", "
            "PATH_GATE_ENTRY", "PATH_GATE_COMMAND", "PATH_HOOK_TIMES", "PATH_RUN_LIMIT_REFUSED",
            "PATH_HOLD", "PATH_HOLD_RELEASE",
            "PATHS", "R_SESSION",
-           "R_TURN_START", "R_TURN_COMPLETE", "R_SUBMIT_CLOSE", "R_SUBMIT_BOUND", "R_APPEND_DONE",
+           "R_TURN_START", "R_TURN_COMPLETE", "R_TURN_UNCARRIED", "R_SUBMIT_CLOSE", "R_SUBMIT_BOUND", "R_APPEND_DONE",
            "R_APPEND_FAILED", "R_APPEND_HELD",
            "R_COMMAND_DONE", "R_FORK_STARTED", "R_FORK_DONE", "R_FORK_RELEASED", "R_FORK_LOST", "REPORTS", "END_RESOLVE", "END_DROP", "END_FAIL", "END_CARRIED", "ENDS",
            "GATE_CODES", "NONCE_LINE", "LATE", "MAX_BODY",

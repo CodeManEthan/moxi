@@ -36,10 +36,12 @@ OPTIONAL = {
              "session's first turn once it is ready, Codex session ids are learned, a Codex "
              "seat gets its instructions in start context and a seat's waiting handoff is "
              "pointed to at its start. Without it the brief is the harness's opening prompt.",
-    "comms": "Identities: a launch may take a comms name, a scope, directors and the "
+    "comms": "Identities and notices: a launch may take a comms name, a scope, directors and the "
              "with: posture, a headless one too where comms' wrapper takes it, with its "
-             "headless_exit rule, and the launcher's console name is reserved. Without it "
-             "every launch is a plain harness launch.",
+             "headless_exit rule, and the launcher's console name is reserved; stuck-session "
+             "and failed-relaunch notices go to agents and the operator through comms. "
+             "Without it every launch is a plain harness launch and those notices are only "
+             "recorded.",
     "slots": "Slots: a launch may start in a numbered slot (--target slot, "
              "--slot), and the startup screens it is set to answer are answered there. "
              "Without it a launch starts in this terminal or headless.",
@@ -72,9 +74,9 @@ OPTIONAL = {
                  "Claude apps is told which agent sessions run now, in which projects, "
                  "each line through secrets' chat redaction; it brings the secrets "
                  "extra with it, and while secrets can't redact the section is off.",
-    "secrets": "secrets' chat redaction with its personal-data set, which the work "
-               "section of the connector's startup tool needs. Without it that section "
-               "is off.",
+    "secrets": "Chat redaction with its personal-data set, for the connector's startup "
+               "work section and a stuck session's pane evidence. Without it that section "
+               "is off and no pane text is kept.",
     "fleet": "The fleet lead: the lead_fleet row stamps the variable that makes a launch "
              "the fleet lead, whose start text gives its role, its task paths and the "
              "Moxi modules installed. A fork drops it. Without it the row isn't offered.",

@@ -651,7 +651,7 @@ def seen_of(state: states.State, name: str, *, settings,
     read from git when asked when it is left out. With `read_git` false only what sits
     under no stage is given, read from the settings and the files: no open build is
     read, so no process starts, and each step git decides reads as unread."""
-    from . import closing, skips, steps, versions
+    from . import closing, skips, steps, system_check, versions
 
     found: dict = {}
     ratify = closing.RATIFY_DEFAULT
@@ -746,7 +746,7 @@ def seen_of(state: states.State, name: str, *, settings,
             actions=tuple(own.build_setting(settings, build.repo, "finish")),
             shares=tuple(now.shares), ratify=ratify, private=private,
             first_commit_at=first_at, head_at=head_at, check_from_at=check_at,
-            render=render)
+            render=render, systems=system_check.now_of(settings, build.repo))
     return found
 
 

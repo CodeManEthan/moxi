@@ -120,6 +120,7 @@ class PiHarness(Harness):
     name = NAME
     can = frozenset({"deliver", "only-if-idle", "steer", "stop-handler", "clear", "exit",
                      "compact", "agents", "stop-shells", "guards", "after-tool", "usage",
+                     "reply-text",
                      "environ", "keep"})
     live_wait_s = LIVE_WAIT_S
 
@@ -192,7 +193,7 @@ class PiHarness(Harness):
             "prompt_wait_ms": int(round(ep.prompt_wait_s * 1000)),
             "endpoint_version": ep.version, "pid": os.getpid(), "guards": table,
             "after_tool_wait_ms": int(ep.after_tool_wait_s * 1000),
-            "floors": ep.floors.values(), "after_tool_io": list(ep.after_tool_io),
+            "floors": ep.gate_floors(), "after_tool_io": list(ep.after_tool_io),
             **health})
 
     def handle(self, path: str, body: dict[str, Any]) -> dict[str, Any]:

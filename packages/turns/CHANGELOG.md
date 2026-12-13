@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- A reporting child's stamp takes `stream_findings`; `moxi turns report --finding`
+  posts one unchecked finding without changing its candidate, tries or invocation
+  state. `late_report = "wake"` keeps findings and final reports hidden: they ride the
+  next main-loop tool result once, or one visible `Message from <child>` turn whose
+  added context is built as it enters and which is withdrawn when nothing still waits.
+  While items wait, the floor map a runner gates on includes `WAKE_FLOOR_ROW` at 0, so
+  the main-loop trip is made even when every listener row is below its floor; the row
+  leaves the map once the items are taken. An after-tool or prompt answer past the
+  harness's wait leaves those items queued, and a context ask the runner abandons
+  puts back any it had taken.
+  A firing may carry `life_s`, counted from `launched`; it caps only an open invocation,
+  while an accepted report keeps the flight bound.
+- `moxi_turns.adapter_capabilities(harness)` reads the capabilities declared by turns'
+  adapter for a harness, or an empty set when turns has no adapter for it. Adapters that
+  can put the main loop's visible assistant text on listener events now declare the
+  `reply-text` capability.
+- A turn open while Claude's runner is loaded again is carried to the new endpoint, so a
+  reload no longer reads the session idle mid-turn. The runner keeps the open turn's id in
+  its session record (`turn_id`, written at `turn.start` alongside its report and cleared
+  first at `turn.complete`) and names it on the `session` report; the endpoint opens it
+  with no delivery before the session id is known. The new `turn.uncarried` report drops
+  it when the record no longer holds it 2 s on. The endpoint also ends a carried turn as
+  `error` when the transcript's last record ends the turn and nothing has moved for 5 s,
+  or after 600 s with no report or ask from the runner and no transcript write. A turn
+  end with no turn open now goes out as `turn.ended` with no deliveries, on every
+  harness, in place of being dropped. The runner is 0.3.17.
 - A reporting child's stamp takes a `checklist` (built-in items `assumptions` and
   `claims`, or `Heading: what to check`, each item marked true, false, no record or not
   applicable), `await_by` (the stop waits for a steer from that sender) and `at_limit`

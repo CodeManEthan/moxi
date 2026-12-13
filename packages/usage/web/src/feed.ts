@@ -373,6 +373,9 @@ export interface Status {
 /** One limits window. */
 export interface Window {
   harness: string;
+  /** The usage account the reading belongs to; null when it names none. */
+  usage_account_id?: string | null;
+  usage_account_name?: string | null;
   limit_id: string;
   label: string;
   state: string;
