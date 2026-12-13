@@ -226,6 +226,34 @@ def test_a_daemon_with_no_granted_senders_posts_nothing(monkeypatch):
     assert messages() == 0
 
 
+def test_a_daemon_from_before_findings_refuses_one_and_still_posts_a_report(monkeypatch):
+    """A daemon that grants sends but does not list findings must not store a finding."""
+    sent = []
+
+    class Before:
+        capabilities = (grants.GRANTED_CAPABILITY,)
+
+        def connect(self):
+            return self
+
+        def send(self, *args, **kwargs):
+            sent.append(kwargs.get("report_kind"))
+            return {"message_id": "m-1"}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(grants, "DaemonClient", lambda path: Before())
+    _grant_id, got = claimed()
+    finding = grants.deliver(got, "inv-1", "the streamed finding", kind="finding")
+    assert finding.outcome == REFUSED and finding.message_id is None
+    assert "finding" in (finding.reason or "")
+    assert sent == []
+    report = grants.deliver(got, "inv-1", "the report")
+    assert report.outcome == POSTED and report.message_id == "m-1"
+    assert sent == ["report"]
+
+
 def test_a_post_that_gets_no_answer_says_so(monkeypatch):
     class Silent:
         capabilities = (grants.GRANTED_CAPABILITY,)

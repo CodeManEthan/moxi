@@ -49,6 +49,9 @@ GRANT_REFUSED = "grant-refused"
 POSTED, REFUSED, UNKNOWN = "posted", "refused", "unknown"
 #: The daemon capability a granted send needs.
 GRANTED_CAPABILITY = "granted-senders"
+#: The daemon capability a finding needs. Without it a finding would be stored as a
+#: final report, so a client posts none until the hello lists this.
+FINDING_CAPABILITY = "grant-findings"
 #: What a granted post carries to turns.
 POST_KINDS = GRANT_POST_KINDS
 #: Why a sweep revokes a grant. One grant can meet more than one, joined in this order.
@@ -551,6 +554,9 @@ def _post_granted(row, credential: str, content: str, invocation: str, kind: str
             return Delivery(REFUSED, str(exc))
         if GRANTED_CAPABILITY not in (client.capabilities or ()):
             return Delivery(REFUSED, "the comms daemon has no granted senders")
+        if kind == "finding" and FINDING_CAPABILITY not in (client.capabilities or ()):
+            return Delivery(REFUSED, "the comms daemon does not take findings; "
+                            "restart it before streaming them")
         try:
             answer = client.send(row["name"], credential, content, report=invocation,
                                  report_kind=kind)
