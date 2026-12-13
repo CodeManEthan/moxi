@@ -240,15 +240,18 @@ and the refusal names what holds it. While the grant stands, no session binds th
 no program registers it and nobody mails it. `claim` hands the grant's credential to
 the first caller, once, and stores only its hash. A grant still unclaimed past the
 bound it was given is revoked. A second claim, a revoked grant or an unknown one is
-refused `grant-refused`. `deliver` posts one message from that sender to its
+refused `grant-refused`. `deliver` posts one final report from that sender to its
 recipient, with `[no reply]`, and hands the invocation id to the recipient with the
-message. The result says whether the daemon accepted it, why nothing was posted, or
-that the post left and no answer came back. turns posts that message through the
+message. A finding post carries the same invocation and stays distinct from the final
+report in the store and in each adapter hand-in. The result says whether the daemon
+accepted it, why nothing was posted, or that the post left and no answer came back.
+turns posts that message through the
 entry point group `moxi.turns.report_routes`: comms' entry there is `session`, the
 object `moxi_comms.grants:ROUTE`. Its `claim(grant)` answers one string that carries
 the grant id and the credential, kept only in the memory of the process that claimed,
 and its `deliver(claim, invocation, text)` answers None when the daemon accepted the
-post and the reason otherwise. A post that left and got no answer answers its reason
+post and the reason otherwise; `finding(claim, invocation, text)` does the same for a
+streamed finding. A post that left and got no answer answers its reason
 too, since turns can only count it refused: the parent may then see the report both
 posted and told undeliverable.
 `revoke_grant` revokes one grant and frees
@@ -258,7 +261,8 @@ process is gone, one whose launch has ended, or one still unclaimed past the bou
 was given. A launch the launcher does not list is left alone. That list omits a launch
 that failed before it had a process, and it keeps only the newest launches, so those
 wait for `revoke_grant`.
-This is interface 4.
+This is interface 4. `comms.db` schema step 9 adds the granted post's kind; existing
+rows become final reports at the next write.
 
 A module that has to tell someone something once, from outside every session, uses the
 **teller**, `moxi_comms.api.tell` (comms' API, interface 4): it sends under the module's

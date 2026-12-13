@@ -5,8 +5,8 @@ A launcher that starts a session as a child of another, or for a caller, stamps 
 target (`parent` or `caller`), the parent's session id (a `caller` target's is optional),
 the first invocation's id (`invocations`), the grant id of its granted sender, the
 report's format (`fields`, `references`, `checklist`), `tries`, the nothing-found text and
-switch, what its time limit does (`at_limit`) and the sender whose steer its stop awaits
-(`await_by`).
+switch, whether it streams findings (`stream_findings`), what its time limit does
+(`at_limit`) and the sender whose steer its stop awaits (`await_by`).
 The child's endpoint then owes its target one report for that invocation, and is the one
 place it is accepted:
 
@@ -15,6 +15,8 @@ place it is accepted:
   one, and answers that it is held and checked when the agent stops (`HELD`; a Claude
   Code fork is also told to end with one word, `HELD_ONE_WORD`); nothing goes anywhere
   yet. With no invocation open the command is refused `no-report-owed`.
+- With `stream_findings` true, `moxi turns report --finding` posts one unchecked finding
+  through the route's `finding` call. It changes no candidate, try or invocation state.
 - At each Stop of the main loop, before the `stop` listeners and the session's stop
   handler, the endpoint checks the candidate (`check`). While refusals are left (`tries`)
   a failing candidate refuses the stop with the reason, on a second try too. One that
@@ -70,6 +72,8 @@ entry point group `moxi.turns.report_routes` (`ROUTES_GROUP`), named by the rout
 - `deliver(claim: str, invocation: str, text: str) -> str | None`: posts the report to the
   grant's recipient at once, carrying the invocation id; None when posted, else the
   refusal's reason. It may raise, which counts as a refusal.
+- `finding(claim: str, invocation: str, text: str) -> str | None`: the same post marked as
+  a finding. A route without this call takes reports but refuses findings.
 
 A **reference kind** says which references in a report must point to something real. turns
 ships `path` (a backticked token holding a `/` or `\\`, real when that file or folder
@@ -117,6 +121,8 @@ TARGETS = ("parent", "caller")
 HELD = "report held: the check runs when you stop. Stop now."
 #: The answer to a Claude Code fork's candidate (`Reporter.end_in_one_word`).
 HELD_ONE_WORD = "report held: the check runs when you stop. End with one word."
+#: The answer after a finding was posted.
+FINDING_SENT = "finding sent"
 NO_REPORT_OWED = "no-report-owed"
 #: The refusal of a stop with no candidate.
 NOT_SENT = "no report sent: run moxi turns report"
@@ -174,14 +180,16 @@ class Duty:
     checklist: tuple[str, ...] = ()
     at_limit: str = "checked"
     await_by: str | None = None
+    stream_findings: bool = False
 
     def stamp(self) -> str:
-        """The value of `MOXI_TURNS_REPORT` for this duty. `checklist`, `at_limit` and
-        `await_by` are left out at their defaults."""
+        """The value of `MOXI_TURNS_REPORT` for this duty. `checklist`,
+        `stream_findings`, `at_limit` and `await_by` are left out at their defaults."""
         raw = asdict(self)
         raw["fields"], raw["references"] = list(self.fields), list(self.references)
         raw["checklist"] = list(self.checklist)
-        for key, default in (("checklist", []), ("at_limit", "checked"), ("await_by", None)):
+        for key, default in (("checklist", []), ("stream_findings", False),
+                             ("at_limit", "checked"), ("await_by", None)):
             if raw[key] == default:
                 del raw[key]
         return json.dumps(raw, separators=(",", ":"))
@@ -239,10 +247,14 @@ def read_duty(env: Mapping[str, str]) -> Duty | None:
     at_limit = data.get("at_limit", "checked")
     if at_limit not in AT_LIMIT:
         raise DutyError(f"{REPORT_ENV}: at_limit is one of " + ", ".join(AT_LIMIT))
+    stream_findings = data.get("stream_findings", False)
+    if not isinstance(stream_findings, bool):
+        raise DutyError(f"{REPORT_ENV}: stream_findings is true or false")
     return Duty(child=text("child"), parent=parent, invocation=invocation,
                 target=target, grant=text("grant", optional=True), fields=names("fields"),
                 references=names("references"), tries=tries, nothing_found=nothing,
-                deliver_nothing_found=deliver, checklist=checklist, at_limit=at_limit,
+                deliver_nothing_found=deliver, checklist=checklist,
+                stream_findings=stream_findings, at_limit=at_limit,
                 await_by=text("await_by", optional=True))
 
 
@@ -275,6 +287,9 @@ def duty_text(duty: Duty) -> str:
                      f"{marks}. Mark an item not applicable when there is no logical way "
                      "to look into it, and write `- none` alone under a heading with no "
                      f"items. The headings: {items}.")
+    if duty.stream_findings:
+        parts.append("Send each finding as you get it with `moxi turns report --finding "
+                     "\"<text>\"`; findings are sent at once and are not checked.")
     if duty.await_by:
         parts.append("Your stop is refused until the main agent's reply has reached you.")
     if duty.at_limit == "as-is":
@@ -571,6 +586,26 @@ class Reporter:
                  self.duty.invocation, len(text))
         return HELD_ONE_WORD if self._one_word else HELD
 
+    def finding(self, text: str) -> str:
+        """Post one unchecked finding while this invocation is open. It changes no
+        candidate, refusal count or invocation state. Raises `NoReportOwed` or
+        `ValueError` when findings are not available."""
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("a finding is non-empty text")
+        if len(text) > TEXT_MAX:
+            raise ValueError(f"a finding is at most {TEXT_MAX} characters")
+        if not self.duty.stream_findings:
+            raise ValueError("this report duty does not stream findings")
+        with self._s.lock:
+            if self._s.state != "open":
+                raise NoReportOwed(NO_REPORT_OWED)
+        reason = self._post(text, finding=True)
+        if reason is not None:
+            raise ValueError(reason)
+        log.info("report.finding session=%s invocation=%s chars=%d", self._session(),
+                 self.duty.invocation, len(text))
+        return FINDING_SENT
+
     def move(self, invocation: str) -> None:
         """A later invocation's turn starts (a child that lives with its parent takes each
         later brief as a turn of its own): the duty moves to `invocation`, with a fresh
@@ -790,15 +825,20 @@ class Reporter:
         self._tell("report.ended", "undeliverable", reason)
         self._record("undeliverable", reason)
 
-    def _post(self, text: str) -> str | None:
+    def _post(self, text: str, *, finding: bool = False) -> str | None:
         """Post through the route; None when posted, else why not."""
         if self._route is None:
             return f"no report route {SESSION_ROUTE!r} is installed"
         credential = self.claim()
         if credential is None:
             return "no granted sender was claimed"
+        post = getattr(self._route, "finding", None) if finding else \
+            getattr(self._route, "deliver", None)
+        if post is None:
+            return (f"the report route {SESSION_ROUTE!r} takes no findings" if finding
+                    else f"the report route {SESSION_ROUTE!r} takes no reports")
         try:
-            refused = self._route.deliver(credential, self.duty.invocation, text)
+            refused = post(credential, self.duty.invocation, text)
         except Exception as exc:
             return f"the post failed: {exc}"
         return refused if isinstance(refused, str) and refused else None
@@ -851,6 +891,7 @@ __all__ = [
     "BUILT_IN_ITEMS",
     "Duty",
     "DutyError",
+    "FINDING_SENT",
     "HELD",
     "HELD_ONE_WORD",
     "KINDS_GROUP",

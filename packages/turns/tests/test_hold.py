@@ -54,8 +54,9 @@ def test_a_report_placed_by_its_invocation_is_attached_under_its_heading(parent)
 def test_the_cap_ends_an_open_invocation_capped(parent, monkeypatch):
     register = parent.invocations.register
 
-    def register_after_word(invocation, child, *, launch_s, lifetime):
-        registered = register(invocation, child, launch_s=launch_s, lifetime=lifetime)
+    def register_after_word(invocation, child, *, launch_s, lifetime, life_s=None):
+        registered = register(invocation, child, launch_s=launch_s, lifetime=lifetime,
+                              life_s=life_s)
         if registered:
             assert parent.invocations.launched(invocation, "launch-2")["taken"] is True
         return registered
