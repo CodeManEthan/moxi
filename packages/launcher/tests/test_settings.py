@@ -107,21 +107,26 @@ def test_a_key_set_in_the_file_wins():
     assert current["first.wait_s"] == 120
 
 
-@pytest.mark.parametrize(("key", "name", "words"), [
-    ("pass_env", "MOXI_USAGE_STATE_HOME", "canonical store"),
-    ("director_pass_env", "MOXI_USAGE_STATE_HOME", "canonical store"),
-    ("pass_env", "CLAUDE_CONFIG_DIR", "recorded account"),
-    ("director_pass_env", "CLAUDE_CONFIG_DIR", "recorded account"),
-])
-def test_relaunch_cannot_pass_an_owned_root(key, name, words):
-    text = f'[relaunch]\n{key} = ["{name}"]\n'
-    with pytest.raises(ConfigError, match=words):
+@pytest.mark.parametrize("key", ["pass_env", "director_pass_env"])
+def test_relaunch_cannot_pass_the_usage_state_home(key):
+    text = f'[relaunch]\n{key} = ["MOXI_USAGE_STATE_HOME"]\n'
+    with pytest.raises(ConfigError, match="canonical store"):
         settings.check(text)
     path = Layout("launcher").config_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
-    with pytest.raises(ConfigError, match=words):
+    with pytest.raises(ConfigError, match="canonical store"):
         settings.current()
+
+
+@pytest.mark.parametrize("key", ["pass_env", "director_pass_env"])
+def test_a_relaunch_pass_env_may_list_the_harness_home_and_still_loads(key):
+    text = f'[relaunch]\n{key} = ["CLAUDE_CONFIG_DIR"]\n'
+    settings.check(text)
+    path = Layout("launcher").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    assert settings.current()[f"relaunch.{key}"] == ["CLAUDE_CONFIG_DIR"]
 
 
 # -- page fields: how the settings page shows each key --------------------------------------

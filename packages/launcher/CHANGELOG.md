@@ -13,11 +13,15 @@
   before that, the pair keeps its old resolution and `moxi doctor` names it
   as a warning. When a launch names no account, the list's default wins over
   an inherited `CLAUDE_CONFIG_DIR`; the printed line names an inherited folder
-  that lost, and the launch row records it. A relaunch, repair or resume
-  keeps its recorded account and environment, and `CLAUDE_CONFIG_DIR` is now
-  refused in `relaunch.pass_env` and `relaunch.director_pass_env`. The
-  queue's room check asks about the account the job will launch on, holding
-  `unlisted` launches under the entry's limit rule over no readings.
+  that lost, under the harness's own home variable, and the launch row
+  records it. A relaunch, repair or resume keeps its recorded account and
+  environment, which is applied after `relaunch.pass_env` and
+  `relaunch.director_pass_env`; `moxi doctor` names a `CLAUDE_CONFIG_DIR`
+  entry in either list as removable. The queue's room check asks about the
+  account the job will launch on, by a configured account's id and, with no
+  configured row of the harness, accountless or with the entry's own
+  `usage_account`, holding `unlisted` launches under the entry's limit rule
+  over no readings.
   `moxi doctor` also warns when a launcher or queue service's own environment
   carries `CLAUDE_CONFIG_DIR`, read from the systemd service's effective
   environment or the launchd plist's `EnvironmentVariables`; a Task

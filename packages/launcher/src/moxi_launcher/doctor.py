@@ -72,6 +72,7 @@ from . import firing
 from . import joiner
 from . import presets
 from . import rotation
+from . import settings
 from . import store
 from . import usage_client
 # keep-sorted end
@@ -100,6 +101,8 @@ def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
     yield from account_conflict_rows()
     if (service_row := account_service_row()) is not None:
         yield service_row
+    if (pass_env_row := account_pass_env_row()) is not None:
+        yield pass_env_row
     cache = joiner.cache_api()
     if cache is not None:
         yield keep_warm_row(cache)
@@ -259,6 +262,27 @@ def _launchd_profile_dirs() -> list[tuple[str, str]]:
         if isinstance(value, str) and value:
             found.append((str(body.get("Label") or label), value))
     return found
+
+
+def account_pass_env_row() -> Row | None:
+    """Warn when a relaunch pass list names a harness home variable, which the
+    recorded account's environment is applied after, so it is removable."""
+    from moxi.config import ConfigError
+
+    try:
+        current = settings.current()
+    except (ConfigError, OSError):
+        return None
+    found = [key for key in ("relaunch.pass_env", "relaunch.director_pass_env")
+             if "CLAUDE_CONFIG_DIR" in current[key]]
+    if not found:
+        return None
+    detail = (f"{', '.join(found)} lists CLAUDE_CONFIG_DIR; a relaunch, repair or "
+              "resume applies its row's recorded account after the pass list, so "
+              "the entry does not change the account")
+    return Row(MODULE, "account.relaunch-pass-env", "warn", detail,
+               "remove CLAUDE_CONFIG_DIR from relaunch.pass_env and "
+               "relaunch.director_pass_env")
 
 
 def account_service_row() -> Row | None:

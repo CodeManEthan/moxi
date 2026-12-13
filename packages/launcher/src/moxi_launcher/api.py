@@ -1969,7 +1969,7 @@ def _result(composition: Composition, request_id: str, session_id: str | None,
         mode=composition.mode, reason=started.reason, pid=started.pid,
         argv=composition.argv, warnings=warnings,
         line=(started.line or f"launch {request_id} {started.state}")
-             + _account_note(composition.values),
+             + _account_note(composition.values, composition.harness),
         outcome=started.outcome, slot=started.slot, base=base, finding=started.finding,
         slot_made=started.slot_made)
 
@@ -1982,17 +1982,20 @@ def _stored(row: store.LaunchRow) -> LaunchResult:
         mode=row.values.get("mode"), reason=row.reason, pid=row.pid, duplicate=True,
         argv=tuple(row.argv), slot=row.slot,
         line=f"launch {row.request_id} was already made; it is {row.state}{reason}, and "
-             "nothing was started again" + _account_note(row.values))
+             "nothing was started again" + _account_note(row.values, row.harness))
 
 
-def _account_note(values: Mapping[str, object]) -> str:
+def _account_note(values: Mapping[str, object], harness: str) -> str:
     """The printed note when an inherited harness folder lost to account resolution."""
     inherited = values.get(accounts.INHERITED_PROFILE_DIR)
     if not inherited:
         return ""
     account = values.get(accounts.ACCOUNT) or accounts.UNLISTED
     source = values.get(accounts.ACCOUNT_SOURCE) or "account resolution"
-    return (f"; inherited CLAUDE_CONFIG_DIR {inherited} not used; account {account} "
+    facts = harness_table.built_in().get(harness) or harness_table.known().get(harness)
+    variable = facts.own_dir_env if facts is not None and facts.own_dir_env \
+        else "CLAUDE_CONFIG_DIR"
+    return (f"; inherited {variable} {inherited} not used; account {account} "
             f"from {source}")
 
 

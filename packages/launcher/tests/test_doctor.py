@@ -108,6 +108,28 @@ def test_pre_list_preset_and_rotation_account_pins_are_warned(tmp_path):
         found["account.rotation.queue"].detail)
 
 
+def test_a_harness_home_in_a_relaunch_pass_env_is_one_doctor_warning():
+    from moxi_launcher import settings
+
+    path = paths.Layout("launcher").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('[relaunch]\npass_env = ["CLAUDE_CONFIG_DIR"]\n'
+                    'director_pass_env = ["CLAUDE_CONFIG_DIR"]\n',
+                    encoding="utf-8")
+    assert settings.current()["relaunch.pass_env"] == ["CLAUDE_CONFIG_DIR"]
+    row = doctor.account_pass_env_row()
+    assert row is not None
+    assert (row.name, row.state) == ("account.relaunch-pass-env", "warn")
+    assert "relaunch.pass_env" in row.detail
+    assert "relaunch.director_pass_env" in row.detail
+    assert "CLAUDE_CONFIG_DIR" in row.detail
+    assert row.fix is not None and "remove CLAUDE_CONFIG_DIR" in row.fix
+
+
+def test_no_harness_home_in_a_relaunch_pass_env_says_nothing():
+    assert doctor.account_pass_env_row() is None
+
+
 def test_a_service_profile_dir_is_one_doctor_warning(monkeypatch):
     monkeypatch.setattr(
         doctor, "_service_profile_dirs",

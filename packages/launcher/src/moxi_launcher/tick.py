@@ -1149,7 +1149,9 @@ class _Tick:
         return changed or job
 
     def _room(self, item: rotation.Entry, job: queue_store.Job) -> room.Answer:
-        """Room for the account this job would launch on, not an accountless default."""
+        """Room for the account this job would launch on: a configured core account
+        by its id, and otherwise as before the list, accountless or with the entry's
+        own `usage_account`."""
         selected = None
         recorded = (_run_account_choice(job.last_run, item.harness)
                     if job.state in ("launching", "running") else None)
@@ -1187,8 +1189,12 @@ class _Tick:
                 self.answers[key] = room.no_readings(item.harness, item.limit,
                                                      account=accounts.UNLISTED)
             else:
+                configured_ids = {row.id for row in
+                                  accounts.configured(item.harness, self.env)}
+                ask_account = (account_id if account_id in configured_ids
+                               else item.usage_account)
                 self.answers[key] = room.ask(
-                    item.harness, item.limit, usage_account=account_id,
+                    item.harness, item.limit, usage_account=ask_account,
                     api=self.usage_api)
             self.shown[item.name] = self.answers[key]
         return self.answers[key]

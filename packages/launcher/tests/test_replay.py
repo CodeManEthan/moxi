@@ -514,6 +514,29 @@ def test_a_replay_keeps_its_recorded_account_after_the_default_and_shell_move(
         "CLAUDE_CONFIG_DIR": str(backup)}
 
 
+def test_a_relaunch_pass_env_harness_home_does_not_beat_the_recorded_account(
+        work, harness, no_exec, monkeypatch, tmp_path):
+    main = tmp_path / "accounts" / "main"
+    backup = tmp_path / "accounts" / "backup"
+    rows = [
+        {"id": "main", "harness": "claude", "name": "Main", "home": str(main)},
+        {"id": "backup", "harness": "claude", "name": "Backup",
+         "home": str(backup), "default": True},
+    ]
+    config.set_value("moxi", "accounts", rows, by="test")
+    api.launch(request(work))
+    first_row = row("r1")
+    assert first_row.values[accounts.ACCOUNT] == "backup"
+    settings_file('[relaunch]\npass_env = ["CLAUDE_CONFIG_DIR"]\n')
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "replaying"))
+    api.launch(ReplayRequest(first_row, relaunch_of="r1", request_id="r2", actor="ann"))
+    assert no_exec[-1]["env"]["CLAUDE_CONFIG_DIR"] == str(backup)
+    replayed = row("r2")
+    assert replayed.values[accounts.ACCOUNT] == "backup"
+    assert replayed.values[accounts.ACCOUNT_ENV] == {
+        "CLAUDE_CONFIG_DIR": str(backup)}
+
+
 def test_a_replay_refuses_usage_state_home_without_usage_interface_7(
         work, harness, no_exec, monkeypatch, tmp_path):
     from types import SimpleNamespace

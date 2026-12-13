@@ -1134,6 +1134,55 @@ def test_the_queue_rooms_and_launches_on_the_core_default_without_a_usage_row(
     assert launcher.requests[0].stamps == {}
 
 
+def test_the_room_check_asks_accountless_when_no_core_row_is_configured(
+        brief, tmp_path):
+    class StrictUsage(Usage):
+        def room(self, harness, rule, *, usage_account=None):
+            if usage_account not in (None, "ultra", "max"):
+                raise ValueError(f"unknown usage account {usage_account!r}")
+            return super().room(harness, rule, usage_account=usage_account)
+
+    usage = StrictUsage()
+    write_rotation(("a1", HARNESS_A, 1))
+    add(brief, tmp_path, "--id", "j")
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    job = find("j")
+    assert job.state == "running"
+    assert usage.asked_accounts == [None]
+
+
+def test_the_room_check_asks_with_the_rotation_usage_account_when_no_core_row(
+        brief, tmp_path):
+    class StrictUsage(Usage):
+        ACCOUNT_ENV = "MOXI_USAGE_ACCOUNT"
+
+        def account_home(self, harness, account, *, env=None):
+            if account != "max":
+                raise ValueError(f"unknown usage account {account!r}")
+            return SimpleNamespace(usage_account_id="max", harness=harness,
+                                   variable="CLAUDE_CONFIG_DIR", value="/accounts/max",
+                                   source_root="/accounts/max/projects")
+
+        def room(self, harness, rule, *, usage_account=None):
+            if usage_account not in (None, "ultra", "max"):
+                raise ValueError(f"unknown usage account {usage_account!r}")
+            self.asked_accounts.append(usage_account)
+            return {"has_room": False, "wrap": False, "reason": "at-mark",
+                    "why": "5h at 93%", "room_at": "14:20"}
+
+    usage = StrictUsage()
+    write_rotation(("a1", HARNESS_A, 1))
+    rotation.save("a1", {"usage_account": "max"},
+                  check_account=lambda harness, account: [])
+    add(brief, tmp_path, "--id", "j")
+    run_tick(usage, Launcher())
+    job = find("j")
+    assert job.state != "running"
+    assert usage.asked_accounts == ["max"]
+    assert "usage-error" not in (job.reason or "")
+
+
 def test_an_unlisted_queue_launch_applies_the_rule_over_no_readings(brief, tmp_path):
     main = tmp_path / "accounts" / "main"
     outside = tmp_path / "outside"

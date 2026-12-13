@@ -538,7 +538,7 @@ When a launch names no account, the list's default wins over a `CLAUDE_CONFIG_DI
 the launch inherits from whoever started it. A person's own terminal running the
 harness directly is not a launch and keeps its folder. When an inherited folder
 names a different account than the one resolved, the launch's printed line names
-both (`inherited CLAUDE_CONFIG_DIR <folder> not used; account <id> from <source>`),
+both (`inherited <the harness's home variable> <folder> not used; account <id> from <source>`),
 and the launch row records the inherited folder beside the account. `moxi doctor`
 also warns when a launcher or queue service's own environment carries
 `CLAUDE_CONFIG_DIR` (a systemd service's effective environment, or a launchd
@@ -547,11 +547,15 @@ environment, so there is nothing to warn about there), since every launch it
 starts would print that line.
 
 A relaunch, repair or resume keeps its row's recorded account and its recorded
-environment, whatever the list or the relaunching shell says now. `CLAUDE_CONFIG_DIR`
-is refused in `relaunch.pass_env` and `relaunch.director_pass_env`, since it would
-override the record. The queue's room check asks about the account the job will
-launch on, by the same order; an `unlisted` launch is checked under the entry's
-limit rule over no readings, as an account with no readings is.
+environment, whatever the list or the relaunching shell says now. Its recorded
+account's environment is applied after `relaunch.pass_env` and
+`relaunch.director_pass_env`, so a `CLAUDE_CONFIG_DIR` entry there does not
+change the account; `moxi doctor` names such an entry as removable. The queue's
+room check asks about the account the job will launch on, by the same order,
+asking usage by a configured account's id and, with no configured row of the
+harness, accountless or with the entry's own `usage_account` as before; an
+`unlisted` launch is checked under the entry's limit rule over no readings, as
+an account with no readings is.
 
 **Writing a seat or project preset.** `moxi launcher presets set seat|project NAME
 ROW=VALUE ... [--unset ROW ...]` writes the rows it is given to one preset, making it

@@ -326,6 +326,28 @@ def test_the_list_default_wins_and_the_losing_inherited_dir_is_recorded(
             "the accounts list's default") in result.line
 
 
+def test_a_codex_launch_names_codex_home_when_the_inherited_home_loses(
+        work, harness, no_exec, tmp_path):
+    main = tmp_path / "profiles" / "main"
+    backup = tmp_path / "profiles" / "backup"
+    inherited = tmp_path / "profiles" / "inherited"
+    config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "codex", "name": "Main", "home": str(main)},
+        {"id": "backup", "harness": "codex", "name": "Backup",
+         "home": str(backup), "default": True},
+    ], by="test")
+    caller = {**os.environ, "CODEX_HOME": str(inherited)}
+    result = api.launch(request(work, harness="codex", sid=None, brief=BRIEF),
+                        env=caller)
+    assert no_exec[-1]["env"]["CODEX_HOME"] == str(backup)
+    values = row().values
+    assert values[launch_accounts.ACCOUNT] == "backup"
+    assert values[launch_accounts.INHERITED_PROFILE_DIR] == str(inherited)
+    assert (f"inherited CODEX_HOME {inherited} not used; account backup from "
+            "the accounts list's default") in result.line
+    assert "CLAUDE_CONFIG_DIR" not in result.line
+
+
 def test_a_typed_account_wins_and_an_unknown_id_lists_the_accounts(
         work, harness, no_exec, tmp_path):
     main = tmp_path / "profiles" / "main"
