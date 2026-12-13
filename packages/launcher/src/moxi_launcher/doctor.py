@@ -56,7 +56,7 @@ import time
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
-from moxi import harnesses as harness_table
+from moxi import harnesses as harness_table, modules
 from moxi.doctor import Row
 from moxi.store import StoreError
 
@@ -65,6 +65,8 @@ from . import cachetimers
 from . import catalog
 from . import firing
 from . import joiner
+from . import live
+from . import notices
 from . import presets
 from . import rotation
 from . import store
@@ -79,6 +81,7 @@ KEEP_WARM = "keep-warm.timer"
 #: The queue's switch row name, and its timer's PATH row name.
 QUEUE = "queue"
 QUEUE_PATH = "queue.path"
+RELAUNCH_FALLBACK = "relaunch.fallback"
 #: The restart of cache's watcher: by services where it runs the watcher, else by hand.
 RESTART = ("moxi services restart cache/watch, or without services stop moxi cache watch "
            "and start it again")
@@ -91,6 +94,7 @@ def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
         yield from catalog_rows(catalog.diff(harness, read=read))
     yield queue_row()
     yield queue_path_row()
+    yield relaunch_fallback_row()
     yield usage_store_row()
     cache = joiner.cache_api()
     if cache is not None:
@@ -211,6 +215,51 @@ def queue_row() -> Row:
                    "on; nobody is told if it stops (watch.enabled is off)",
                    "moxi config set launcher watch.enabled true")
     return Row(MODULE, QUEUE, "ok", "on; the watch tells the queue owner if it stops")
+
+
+def relaunch_fallback_row() -> Row:
+    """Whether a failed live launch has an awake agent recipient besides itself."""
+    from moxi.config import ConfigError
+
+    from . import settings
+
+    try:
+        current = settings.current()
+    except (ConfigError, OSError) as exc:
+        return Row(MODULE, RELAUNCH_FALLBACK, "warn",
+                   f"the launcher's config can't be read: {exc}")
+    fallback = str(current[RELAUNCH_FALLBACK] or "").strip()
+    if fallback:
+        return Row(MODULE, RELAUNCH_FALLBACK, "ok",
+                   f"failed relaunch notices can fall back to {fallback}")
+    comms = None
+    if modules.available("comms"):
+        found = modules.load("comms", interface=4)
+        comms = found.api if found.ok else None
+    try:
+        with store.reading() as conn:
+            rows = [] if conn is None else live.live(conn)
+    except (StoreError, sqlite3.Error, OSError):
+        rows = []
+    for launch in rows:
+        if not launch.identity:
+            continue
+        names = notices.directors(launch)
+        if comms is not None:
+            names = notices.recipients(
+                comms, names, notices.policy_directors(launch, comms))
+            names = notices.without_identity(
+                comms, names, launch.identity or "", launch.scope)
+        else:
+            own = f"{launch.identity}@{launch.scope}" if launch.scope else launch.identity
+            names = [name for name in names if name not in (launch.identity, own)]
+        if not names:
+            return Row(MODULE, RELAUNCH_FALLBACK, "warn",
+                       f"a failed relaunch of {launch.identity} reaches only the operator's mail; "
+                       "set relaunch.fallback",
+                       "moxi config set launcher relaunch.fallback NAME")
+    return Row(MODULE, RELAUNCH_FALLBACK, "ok",
+               "every live launch has an awake agent recipient besides itself")
 
 
 def queue_path_row() -> Row:

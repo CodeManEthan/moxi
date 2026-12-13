@@ -55,6 +55,8 @@ INTERNAL_ENV = {
     "MOXI_TURNS_PI_MCP": "the MCP servers one Pi launch adds, each by its URL and the name "
                          "of its token's variable, which turns' Pi extension registers "
                          "with Pi",
+    "MOXI_TURNS_REFUSE": "the calls a parent session reserves for its running children, "
+                         "which turns' tool-list guard refuses there",
 }
 #: Per-launch stamps turns' launch additions render, so a launcher scrubs them from what
 #: it inherits and stamps its own. turns also reads them, so they stay in INTERNAL_ENV.
@@ -68,6 +70,8 @@ SESSION_ENV = {
     "MOXI_TURNS_GUARDS_SEEN": "the record of the last guard table one Claude or Pi "
                               "launch names, stamped per launch",
     "MOXI_TURNS_PI_MCP": "the MCP servers one Pi launch adds, stamped per launch",
+    "MOXI_TURNS_REFUSE": "the calls one launch reserves for its children, stamped per "
+                         "launch",
     "MOXI_TURNS_TOOLS": "the tool list one launch is limited to, stamped per launch",
     "MOXI_TURNS_RUN_LIMIT": "the seconds and tool calls each turn is limited to, stamped "
                             "per launch",

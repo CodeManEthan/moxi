@@ -856,7 +856,7 @@ class CodexAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
             self.hands.clear()
             self.turn_open = False
         if ids:
-            self.report_turn_end(unhandled=ids)
+            self.report_turn_end(unhandled=ids, hand_in_failed=True)
         self.log.info("the codex session of %s ended: %s", self.agent.qualified, reason)
         if not self._stop.is_set():
             self.exit_hook()
@@ -1085,7 +1085,7 @@ class CodexAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
                          self.agent.qualified,
                          "was refused" if kind == "Refused" else "was lost", reason,
                          len(hand.ids))
-        self.report_turn_end(unhandled=hand.ids)
+        self.report_turn_end(unhandled=hand.ids, hand_in_failed=True)
 
     def on_delivered(self, text: str, high: int, identity, count: int, receipt) -> None:
         if self._daemon is not None:

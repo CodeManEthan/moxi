@@ -108,10 +108,12 @@ def session_report(runner, session_id, session_file=None) -> dict:
     return runner.report(leg.R_SESSION, session_id=session_id, mod_version="0.1.0", **kept)
 
 
-def turn_start(runner, turn_id, delivery=None) -> dict:
+def turn_start(runner, turn_id, delivery=None, prompted=None) -> dict:
     """`turn.start` at Pi's agent_start, with the open window's delivery when the run is
-    the one its submit started."""
+    the one its submit started, and whether a `prompt` ask came before it."""
     kept = {} if delivery is None else {"delivery": delivery}
+    if prompted is not None:
+        kept["prompted"] = prompted
     return runner.report(leg.R_TURN_START, turn_id=turn_id, **kept)
 
 
@@ -379,6 +381,20 @@ def test_a_prompt_the_person_typed_is_their_own_and_a_programs_is_not(pi, source
     ep, runner = pi(registry=recording("prompt"))
     ask_prompt(runner, "hi", origin=source)
     assert [(e.origin, e.own) for e in EVENTS] == [(origin, own)]
+
+
+def test_a_run_no_prompt_asked_for_is_never_own_after_a_blocked_own_prompt(pi):
+    ep, runner = pi(registry=recording("turn"))
+    # The person's prompt is asked, then blocked: no run starts. A background task's
+    # notice then starts a run with no prompt ask before it.
+    ask_prompt(runner, "blocked", origin="interactive")
+    turn_start(runner, "T1", prompted=False)
+    runner.turn_complete("T1", answer="notice handled")
+    # The person's next prompt opens its own run.
+    ask_prompt(runner, "typed", origin="interactive")
+    turn_start(runner, "T2", prompted=True)
+    runner.turn_complete("T2", answer="answered")
+    assert [(e.turn_id, e.own) for e in recorded(2)] == [("T1", False), ("T2", True)]
 
 
 def test_a_held_prompt_answers_at_once_with_the_hold_and_a_context(pi):

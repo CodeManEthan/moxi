@@ -1103,8 +1103,8 @@ def test_a_new_adapter_whose_bind_is_refused_says_mail_has_stopped_and_why(
         rig, fake_claude, turns_plugins):
     """A new adapter that can't bind (another session took the name meanwhile) keeps
     the claim file: the session is told that mail has stopped and why, and doctor names
-    it."""
-    from moxi_comms import checks, claimfile as cf
+    it. The why is read from the new adapter's word, waited for in full."""
+    from moxi_comms import checks, claimfile as cf, listener
 
     script, out, release = fake_claude
     sid = "5e55a1d0-0000-4000-8000-0000000000b2"
@@ -1116,7 +1116,8 @@ def test_a_new_adapter_whose_bind_is_refused_says_mail_has_stopped_and_why(
         kill_adapter(rig, adapter)
         rig.shim(name=NAME, global_=True)
         assert binding(rig) is not None
-        said = prompt(env)
+        said = " ".join((listener.respawn_gone_adapter(env, wait_s=PROC_WAIT_S)
+                         or "").split())
         assert said.startswith(f"comms: mail has stopped for {NAME}. This session's "
                                "comms adapter is gone, and a new one could not bind "
                                "it:"), said
