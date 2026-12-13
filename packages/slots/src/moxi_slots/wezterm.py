@@ -151,6 +151,23 @@ class WezClient:
     idle_s: float | None
 
 
+@dataclass(frozen=True)
+class HomeRead:
+    """What the process read says about one home pane.
+
+    `idle` is true only when the matched home shell has no live direct child. `why`
+    names a read that could not tell. `children` names the direct children that make a
+    conclusive read busy, so doctor can expose a shell setup that stays busy forever.
+    `unmatched` is true when no mux child carries the pane: its shell exited and the
+    pane is held, or `WEZTERM_PANE` was changed in it.
+    """
+
+    idle: bool
+    why: str | None = None
+    children: tuple[str, ...] = ()
+    unmatched: bool = False
+
+
 def workspace_name(number: int) -> str:
     return f"{WORKSPACE_PREFIX}{number}"
 
@@ -671,25 +688,89 @@ def _shell_basename(shell_path: str) -> str:
     return base[:-4] if base.endswith(".exe") else base
 
 
-def _home_pane_runs_shell(pane: WezPane, shell_path: str) -> bool:
-    """Whether the home pane's reported title says the configured home shell is at its
-    prompt.
+_CHILD_READ_SHELLS = frozenset({
+    "cmd",
+    "powershell",
+    "pwsh",
+})
 
-    WezTerm reports the title the shell set or, until it sets one, the file name of the
-    newest process in the pane ("cmd.exe" at the prompt, "PING.EXE" while PowerShell runs
-    ping). cmd.exe sets its own path as its title, and "<that title> - <command line>"
-    while a command runs, so for cmd a title with a " - " part reads as busy.
+
+def _env_value(env: Mapping[str, str], name: str) -> str | None:
+    """The value of environment name `name`, comparing names without case."""
+    wanted = name.casefold()
+    return next((value for key, value in env.items() if key.casefold() == wanted), None)
+
+
+def _child_name(child: proc.ProcId) -> str:
+    """A direct child's executable name, or its pid when its command line can't be read."""
+    argv = proc.cmdline(child.pid)
+    if not argv or not argv[0]:
+        return f"pid {child.pid}"
+    return os.path.basename(argv[0].replace("\\", "/")) or f"pid {child.pid}"
+
+
+def read_homes(server_now: ServerNow | None, pane_ids: Sequence[str], shell: str
+               ) -> dict[str, HomeRead]:
+    """Read each home pane's shell through the mux server's process children.
+
+    A pane is idle only when exactly one mux child carries its `WEZTERM_PANE` value and
+    that shell has no live direct child. Every unknown result is busy and carries the
+    reason doctor shows. Shells not proved to start their programs as Windows children
+    are busy without a process read.
     """
-    title = pane.title.strip().lower()
-    base = _shell_basename(shell_path)
-    if base == "cmd":
-        if " - " in title:
-            return False
-        title = title.removeprefix("administrator: ")
-        return title == "command prompt" or _shell_basename(title) == "cmd"
-    if _shell_basename(title) == base or base in title:
-        return True
-    return base in ("powershell", "pwsh") and "powershell" in title
+    panes = tuple(dict.fromkeys(pane_ids))
+    if not panes:
+        return {}
+    if _shell_basename(shell) not in _CHILD_READ_SHELLS:
+        return {pane_id: HomeRead(idle=False) for pane_id in panes}
+    if server_now is None or server_now.start_time is None:
+        return {
+            pane_id: HomeRead(idle=False, why="the mux server's identity is unknown")
+            for pane_id in panes
+        }
+
+    mux_children = proc.children(proc.ProcId(server_now.pid, server_now.start_time))
+    if mux_children is None:
+        return {
+            pane_id: HomeRead(idle=False, why="the mux server's children can't be read")
+            for pane_id in panes
+        }
+
+    matches: dict[str, list[proc.ProcId]] = {pane_id: [] for pane_id in panes}
+    for child in mux_children:
+        env = proc.process_env(child.pid)
+        pane_id = None if env is None else _env_value(env, "WEZTERM_PANE")
+        if pane_id in matches:
+            matches[pane_id].append(child)
+
+    reads: dict[str, HomeRead] = {}
+    for pane_id in panes:
+        found = matches[pane_id]
+        if not found:
+            reads[pane_id] = HomeRead(
+                idle=False,
+                why=f"no process in the mux server carries pane {pane_id}",
+                unmatched=True,
+            )
+            continue
+        if len(found) > 1:
+            reads[pane_id] = HomeRead(
+                idle=False,
+                why=f"two processes carry pane {pane_id}",
+            )
+            continue
+        shell_children = proc.children(found[0])
+        if shell_children is None:
+            reads[pane_id] = HomeRead(
+                idle=False,
+                why="the home shell's children can't be read",
+            )
+            continue
+        reads[pane_id] = HomeRead(
+            idle=not shell_children,
+            children=tuple(_child_name(child) for child in shell_children),
+        )
+    return reads
 
 
 def _client_workspace(client: WezClient, pane_workspace: Mapping[str, str]) -> str:
@@ -708,7 +789,9 @@ def _client_workspace(client: WezClient, pane_workspace: Mapping[str, str]) -> s
 def reconcile(reg: Registry, wez_panes: Sequence[WezPane],
               wez_clients: Sequence[WezClient], current_server: ServerNow | None, *,
               now: float | None = None, shell: str | None = None,
-              alive_fn: Callable[[ProcRef | None], bool] = _proc_alive) -> Listing:
+              alive_fn: Callable[[ProcRef | None], bool] = _proc_alive,
+              home_fn: Callable[[ServerNow | None, Sequence[str], str],
+                                Mapping[str, HomeRead]] | None = None) -> Listing:
     """Join WezTerm workspaces, clients and registry rows into a `Listing`.
 
     Ignores every workspace outside `moxi-slot-<n>` (and `moxi-jobs`, read elsewhere),
@@ -719,6 +802,12 @@ def reconcile(reg: Registry, wez_panes: Sequence[WezPane],
     now = time.time() if now is None else now
     if shell is None:
         shell, _ = settings.resolved_windows_shell()
+    home_reader = read_homes if home_fn is None else home_fn
+    home_reads = home_reader(
+        current_server,
+        tuple(pane.pane_id for pane in wez_panes if pane.tab_title == HOME_TITLE),
+        shell,
+    )
     pane_ws = {p.pane_id: p.workspace for p in wez_panes}
     by_slot: dict[int, list[WezPane]] = {}
     for pane in wez_panes:
@@ -744,7 +833,9 @@ def reconcile(reg: Registry, wez_panes: Sequence[WezPane],
 
         if row is None:
             home_panes = [p for p in ws_panes if p.tab_title == HOME_TITLE]
-            home_runs = len(home_panes) == 1 and _home_pane_runs_shell(home_panes[0], shell)
+            home_runs = (len(home_panes) == 1
+                         and home_reads.get(home_panes[0].pane_id,
+                                            HomeRead(idle=False)).idle)
             unregistered.append(Slot(
                 number=number, name=None, state=FREE, hold=None, launchable=False,
                 idle=attached == 0 and home_runs and len(ws_panes) == len(home_panes),
@@ -783,7 +874,8 @@ def reconcile(reg: Registry, wez_panes: Sequence[WezPane],
             tabs.setdefault(pane.tab_id, []).append(pane)
         home_tabs = [g for g in tabs.values() if g[0].tab_title == HOME_TITLE]
         home_runs = (len(home_tabs) == 1 and len(home_tabs[0]) == 1
-                     and _home_pane_runs_shell(home_tabs[0][0], shell))
+                     and home_reads.get(home_tabs[0][0].pane_id,
+                                        HomeRead(idle=False)).idle)
 
         has_run = (last is not None and last.server == server_id_now
                    and last.run is not None)
@@ -1221,13 +1313,22 @@ def doctor_rows_wezterm() -> Iterator[Row]:
 
     # 8. resolved home shell
     shell_problem = settings.windows_shell_problem()
+    resolved_shell: str | None = None
     if shell_problem is not None:
         yield _row("shell", "fail",
                    f"{shell_problem}, so every slot's home tab fails to start",
                    settings.WINDOWS_SHELL_FIX)
     else:
-        shell, source = settings.resolved_windows_shell()
-        yield _row("shell", "ok", f"{shell} (from {source})")
+        resolved_shell, source = settings.resolved_windows_shell()
+        if _shell_basename(resolved_shell) not in _CHILD_READ_SHELLS:
+            yield _row(
+                "shell",
+                "warn",
+                f"{resolved_shell} (from {source}) starts programs slots can't see; "
+                "every home tab reads busy, so `moxi slots remove` needs `--force`",
+            )
+        else:
+            yield _row("shell", "ok", f"{resolved_shell} (from {source})")
 
     # 9. run worker script + stale workers
     try:
@@ -1279,20 +1380,76 @@ def doctor_rows_wezterm() -> Iterator[Row]:
         except (TmuxError, TryAgain, RegistryError):
             yield _row("home tabs", "off", "not checked: mux list could not be read")
         else:
-            missing_homes = []
+            missing_homes: list[str] = []
+            home_panes: dict[int, WezPane] = {}
             sid = info.get("server_id")
             for num, row in sorted(reg_now.rows.items()):
                 if row.backend is None or row.backend.server != sid:
                     continue
                 ws = workspace_name(num)
                 ws_panes = [p for p in panes_now if p.workspace == ws]
-                if ws_panes and not any(p.tab_title == HOME_TITLE for p in ws_panes):
+                homes = [p for p in ws_panes if p.tab_title == HOME_TITLE]
+                if ws_panes and not homes:
                     missing_homes.append(f"slot {num}")
-            if missing_homes:
+                elif len(homes) == 1:
+                    home_panes[num] = homes[0]
+
+            read_problems: list[str] = []
+            unmatched_homes: list[tuple[int, str]] = []
+            if resolved_shell is not None and home_panes:
+                raw_pid = info.get("pid")
+                raw_started = info.get("started")
+                mux = ServerNow(
+                    pid=raw_pid if isinstance(raw_pid, int) and not isinstance(raw_pid, bool)
+                    else 0,
+                    start_time=(float(raw_started)
+                                if isinstance(raw_started, (int, float))
+                                and not isinstance(raw_started, bool) else None),
+                    server_id=sid if isinstance(sid, str) else None,
+                )
+                reads = read_homes(
+                    mux,
+                    tuple(pane.pane_id for pane in home_panes.values()),
+                    resolved_shell,
+                )
+                for num, pane in home_panes.items():
+                    home_read = reads.get(pane.pane_id, HomeRead(
+                        idle=False,
+                        why=f"no process read was returned for pane {pane.pane_id}",
+                    ))
+                    if home_read.why is not None:
+                        read_problems.append(f"slot {num}: {home_read.why}")
+                        if home_read.unmatched:
+                            unmatched_homes.append((num, pane.pane_id))
+                    elif home_read.children:
+                        noun = "process" if len(home_read.children) == 1 else "processes"
+                        read_problems.append(
+                            f"slot {num}'s home shell has child {noun} "
+                            f"({', '.join(home_read.children)}), so it reads busy"
+                        )
+
+            if missing_homes or read_problems:
+                details: list[str] = []
+                if missing_homes:
+                    details.append(
+                        f"home tab '{HOME_TITLE}' is gone in {', '.join(missing_homes)}"
+                    )
+                details.extend(read_problems)
+                fixes: list[str] = []
+                if missing_homes:
+                    fixes.append(
+                        "recreate each slot whose home tab is gone with "
+                        "`moxi slots remove N --force` then `moxi slots create N`"
+                    )
+                for num, pane_id in unmatched_homes:
+                    fixes.append(
+                        f"if slot {num}'s home shell has exited, run "
+                        f"`moxi slots remove {num} --force` then `moxi slots create {num}`; "
+                        f"if `WEZTERM_PANE` was changed in it, set it back to {pane_id}"
+                    )
                 yield _row("home tabs", "warn",
-                           f"home tab '{HOME_TITLE}' is gone in {', '.join(missing_homes)}",
-                           "recreate the slot with `moxi slots remove N --force` then "
-                           "`moxi slots create N`")
+                           "; ".join(details),
+                           "; ".join(fixes) or None)
             else:
                 yield _row("home tabs", "ok", "all live slots have their home tab")
     else:

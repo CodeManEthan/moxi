@@ -6,7 +6,7 @@ An internal entry, spawned and never typed: comms' Claude wrapper execs it once 
 bound its name and forked its adapter. The host serves a turns endpoint whose harness is
 `claude` and whose pid is the host's own, so `turns.find(pid=<host>)` finds it. It
 offers `deliver`, `only-if-idle`, `steer`, `stop-handler`, `exit`, `agents`,
-`after-tool` and `usage`; no `clear` and no `compact`.
+`after-tool`, `usage` and `reply-text`; no `clear` and no `compact`.
 
 The run. A delivered turn runs in a `claude -p --input-format stream-json
 --output-format stream-json --verbose --replay-user-messages` run on the session, in
@@ -556,7 +556,7 @@ class ClaudeHostHarness(Harness):
 
     name = "claude"
     can = frozenset({"deliver", "only-if-idle", "steer", "stop-handler", "exit",
-                     "agents", "after-tool", "usage"})
+                     "agents", "after-tool", "usage", "reply-text"})
     mod_version = None
     #: The first run's SessionStart raises the session's Ready (`answer_hook`).
     ready_at_load = False
@@ -830,8 +830,10 @@ class ClaudeHostHarness(Harness):
 
     def post_tool(self, frame: dict) -> dict:
         """A PostToolUse: the after-tool rows the floors let through, their text as
-        context. For a tool some row names, the frame carries the call's `tool_input` and
-        `tool_response` as Claude Code gave them, or `tool_io_dropped`."""
+        context. While hidden wake items wait, `Endpoint.gate_floors` names
+        `WAKE_FLOOR_ROW` at 0, so this trip is made even when every listener row is
+        above the context. For a tool some row names, the frame carries the call's
+        `tool_input` and `tool_response` as Claude Code gave them, or `tool_io_dropped`."""
         tool = frame.get("tool_name")
         if not isinstance(tool, str) or not tool:
             return {}
@@ -840,7 +842,7 @@ class ClaudeHostHarness(Harness):
         if agent_id is None:
             context = self.context_tokens()
             if context is not None:
-                rows = [rid for rid, floor in self.endpoint.floors.values().items()
+                rows = [rid for rid, floor in self.endpoint.gate_floors().items()
                         if context >= floor]
                 if not rows:
                     return {}

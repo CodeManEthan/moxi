@@ -35,9 +35,9 @@ with no writer at work is unreadable, and said so as any other.
 
 What a file lists is what `showing` gives for the same state: the questions each with
 who asked it and when, the rulings each with its pointer, the operator's words kept
-with it, the question or decision it answers with the option it chose, and what it
-replaces or takes back. A finished stage with an open install step is read in the
-flow as landed, not installed yet, with the step's id and how, the same line
+with it, the question or decision it answers with the option it chose, what it
+replaces or takes back, and its tags. A finished stage with an open install step is
+read in the flow as landed, not installed yet, with the step's id and how, the same line
 `showing.stage_line` gives `show`. A finished stage with any other open switch stays
 landed, still off.
 
@@ -353,6 +353,8 @@ def _questions_by_state(listed: list, heading: str) -> list[str]:
                      for option in one.get("options", ())]
             if "retired" in one:
                 said.append(f"retired: {', '.join(one['retired'])}")
+            if "tags" in one:
+                said.append(f"tags: {', '.join(one['tags'])}")
             for line in said:
                 lines += _item(line, indent="  ")
     return lines
@@ -375,7 +377,7 @@ def _rulings(shown_as: dict) -> list[str]:
 def _ruling_facts(one: dict, *, kind: bool) -> list[str]:
     """What is said of one ruling under its sentence: its pointer, who recorded it and
     when, what it rules, replaces and takes back, what replaced it or took it back,
-    and why."""
+    why, and its tags when it carries some."""
     said = [f"record: {one['record']}"]
     if kind:
         said.append(f"kind: {one['kind']}")
@@ -387,6 +389,8 @@ def _ruling_facts(one: dict, *, kind: bool) -> list[str]:
         if one.get(key) is not None]
     if one["reason"] is not None:
         said.append(f"reason: {one['reason']}")
+    if one.get("tags"):
+        said.append(f"tags: {', '.join(one['tags'])}")
     return said
 
 

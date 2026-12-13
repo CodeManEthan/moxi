@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The contract check counts `words` among the core modules another module may import.
 - The core's table of modules another module may import (`CORE_MODULES`) holds
   `owned`.
 - The contract check counts `accounts` among the core modules another module may import,

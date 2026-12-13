@@ -17,8 +17,8 @@ that says so, before the start's layer one and roster or the prompt's deltas, wh
 gets as any session does. When no new adapter can be started, or its bind is refused,
 the line says that mail has stopped and why. The daemon replaces a gone adapter first,
 at once (`adapters.respawn`), and that adapter leaves the line in a one-shot note in the
-session's runtime directory; the next start or prompt prints it in the same place, once
-(`take_note`), unless the event started a new adapter itself and has a line of its own.
+session's runtime directory. A refusal note is printed once before the next event's own
+line; an ordinary note is printed only when the event has no line (`take_note`).
 
 **comms' tools.** A session whose launch carries comms' MCP entry (the wrapper stamped
 the token and the URL, `moxi_comms.mcp.additions.carries`) gets layer one's tools form at
@@ -108,18 +108,19 @@ def session_dir_of(env) -> Path | None:
     return session_dir if session_dir.is_dir() else None
 
 
-def take_note(env) -> str | None:
-    """The line a new adapter the daemon started left for this session
-    (`respawn.NOTE`), taken once: the note is renamed away before it is read, so two
-    events at once print it once, and removed. None when there is none."""
+def take_note(env, name: str | None = None) -> str | None:
+    """The line in this session's respawn note `name` (`respawn.NOTE` by default),
+    taken once: the note is renamed away before it is read, so two events at once print
+    it once, and removed. None when there is none."""
     from .adapters.respawn import NOTE
 
     session_dir = session_dir_of(env)
     if session_dir is None:
         return None
-    taken = session_dir / f".{NOTE}.taken.{os.getpid()}"
+    name = NOTE if name is None else name
+    taken = session_dir / f".{name}.taken.{os.getpid()}"
     try:
-        os.rename(session_dir / NOTE, taken)
+        os.rename(session_dir / name, taken)
     except OSError:
         return None
     try:
@@ -152,9 +153,16 @@ def answer(event) -> str | None:
     elif state is not None:
         text, _online = shim_roster.delta(socket_path, state, env=env,
                                           timeout=QUERY_TIMEOUT)
+    from .adapters import respawn
+
     line = respawn_gone_adapter(env, wait_s=max(0.0, deadline - time.monotonic()))
-    note = take_note(env)
-    if line is None:
+    refused = take_note(env, respawn.REFUSED_NOTE)
+    note = take_note(env, respawn.NOTE)
+    if refused is not None:
+        following = line if line is not None else note
+        line = (refused if following is None or following == refused
+                else f"{refused}\n{following}")
+    elif line is None:
         line = note
     if line is None:
         return text
@@ -170,11 +178,13 @@ def respawn_gone_adapter(env, *, wait_s: float = QUERY_TIMEOUT) -> str | None:
 
     The new adapter (`adapters.respawn`) binds the same name from the claim file. Its
     start and its word are waited for at most `wait_s` together, inside turns' bound;
-    one that comes later still binds. A respawn that can't run or whose bind fails leaves the claim file, so the
-    next start or prompt tries again and says the same. A headless session's adapter is
-    not replaced: the line says the session ends with it (`headless_ended_line`). On
-    Windows the session's wrapper replaces its adapter itself (`session.Keeper`), so
-    none is started here and the gone adapter is only logged at info."""
+    one that comes later still binds. A respawn that can't run or whose bind fails leaves
+    the claim file, so the next start or prompt tries again and says the same. A refusal
+    that comes after this wait is kept in a one-shot note and said at the next event. A
+    headless session's adapter is not replaced: the line says the session ends with it
+    (`headless_ended_line`). On Windows the session's wrapper replaces its adapter itself
+    (`session.Keeper`), so none is started here and the gone adapter is only logged at
+    info."""
     from . import claimfile
     from .adapters import respawn
     from .claimhold import CLAIM_SOCKET_ENV

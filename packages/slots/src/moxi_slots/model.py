@@ -180,7 +180,8 @@ class Slot:
     is None, and `launchable` False, for a session with no registry row. `crashed` is
     whether the last run was going when its tmux server went down (see `runs.crashed`);
     it is read, never acted on, by slots. `home_runs_shell` says the one home pane is
-    running the shell it started with, or has died.
+    ready for an unnamed start: on tmux it runs the shell it started with or has died;
+    on native Windows its live, supported shell has no direct child process.
     """
 
     number: int
