@@ -27,15 +27,18 @@ The first version.
   are optional extras.
 - The trigger ledger: with turns, an after-tool row naming `RemoteTrigger` writes each
   trigger a `list`, `get`, `create` or `update` result shows to `triggers/ledger.jsonl`
-  (no brief text, the brief's hash and declaration lines), and a line for each full list.
+  (no brief text, the brief's hash and declaration lines), and a line for each list page.
+  Because `list` returns only the newest page, a page feeds the ledger when it is newest
+  first and reaches back to a trigger an earlier page held, or when it is the whole list.
   `moxi cloud triggers check [--all]` joins it with the admissions by brief hash and
   tells, once each, the builds no admission covers (one counting line for those made
   before the round half was first on), each declared non-build, the refusals per session
-  since the last check and a ledger not fed within `triggers_check.fresh_s`, to
-  `triggers_check.tell`, and each admitted build to its round's lead, through comms'
-  teller under the new reserved name `cloud`; without comms it prints. `moxi doctor
-  cloud` shows the row's registration, warns while its newest ledger line is unread, and
-  shows the results turns dropped.
+  since the last check, each list page that did not feed the ledger, and a ledger no page
+  fed within `triggers_check.fresh_s`, to `triggers_check.tell`, and each admitted build
+  to its round's lead, through comms' teller under the new reserved name `cloud`; without
+  comms it prints. `moxi doctor cloud` shows the row's registration, warns while its
+  newest ledger line is unread, names the one-page limit until a page feeds the ledger,
+  and shows the results turns dropped.
 - The trigger gate judges Pi's `bash` and `powershell` calls by their `command`, a
   `codemode` script's nested calls included: `powershell` read as PowerShell, `bash` as a
   POSIX shell. Pi's row is declared to turns only while turns' guard table lists Pi, so the

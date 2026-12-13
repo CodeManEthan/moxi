@@ -145,6 +145,7 @@ def test_an_update_or_run_that_sets_brief_or_sources_must_carry_both(sent, sets)
         found = triggers.judge_call(action, sent, facts())
         assert found.refused
         assert sets in found.text() and "together" in found.text()
+        assert "job_config.ccr.environment_id" in found.text()
 
 
 # -- the round half ------------------------------------------------------------------

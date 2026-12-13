@@ -384,10 +384,11 @@ def test_the_ledger_row_says_what_fed_it(monkeypatch):
     monkeypatch.setattr(modules, "extensions",
                         lambda group: [types.SimpleNamespace(name="cloud")])
     row = doctor.trigger_ledger_row()
-    assert row.state == "ok" and "no full RemoteTrigger list has fed it yet" in row.detail
+    assert row.state == "ok" and "no RemoteTrigger list page has fed it yet" in row.detail
+    assert "list returns only the newest page" in row.detail
     ledger.record("list", {"status": 200, "json": '{"data": [{"id": "trig_1", "name": "a"}]}'})
     row = doctor.trigger_ledger_row()
-    assert "holds 1 trigger, and a full RemoteTrigger list last fed it" in row.detail
+    assert "holds 1 trigger, and a RemoteTrigger list page last fed it" in row.detail
 
 
 def test_the_ledger_row_warns_while_its_latest_result_is_unread(monkeypatch):
