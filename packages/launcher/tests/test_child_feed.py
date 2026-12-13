@@ -1,0 +1,403 @@
+"""A reporting child's feed queue, feeder, reply rows and first-turn context."""
+
+from __future__ import annotations
+
+import os
+from contextlib import contextmanager
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+from moxi import files
+
+from moxi_launcher import children, cli, feed, firing, listen_children, listeners, presets, store
+
+
+PARENT = "parent-session"
+CHILD = "probe"
+
+
+@pytest.fixture
+def feed_env(tmp_path):
+    root = tmp_path / "env"
+    return {**os.environ, "HOME": str(root / "home"),
+            "MOXI_HOME": str(root / "moxi"),
+            "XDG_STATE_HOME": str(root / "state"),
+            "XDG_CONFIG_HOME": str(root / "config"),
+            "XDG_DATA_HOME": str(root / "data"),
+            "XDG_CACHE_HOME": str(root / "cache")}
+
+
+def child(**values):
+    settings = {key: list(spec.default) if isinstance(spec.default, list) else spec.default
+                for key, spec in children.KEYS.items()}
+    settings.pop("from", None)
+    settings.update(name=CHILD, brief="Look.", lifetime="until-report", refire="feed",
+                    parent_replies="feed", rows={})
+    settings.update(values)
+    settings["report"] = {key: spec.default for key, spec in children.REPORT_KEYS.items()}
+    settings["report"].update(values.get("report", {}))
+    return settings
+
+
+def job(invocation="inv-1", *, source=feed.PROMPT, text="Look into this"):
+    return firing.Job(invocation=invocation, parent=PARENT, parent_request="launch-1",
+                      harness="claude", cwd="/work", prompt=text, child=child(),
+                      launch_s=90.0, flight_s=10.0, source=source)
+
+
+def read_state(env):
+    return feed._read(PARENT, CHILD, env)  # noqa: SLF001 -- the queue file is the seam
+
+
+def test_the_first_prompt_claims_the_empty_feed(feed_env):
+    assert feed.submit(job(), feed.PROMPT, env=feed_env, at=12.0)
+    state = read_state(feed_env)
+    assert state["current"] == "inv-1" and state["current_at"] == 12.0
+    assert state["launch_s"] == 90.0 and state["queue"] == []
+
+
+def test_a_second_prompt_and_an_ask_queue_in_order_and_start_one_feeder(feed_env):
+    spawned = []
+    assert feed.submit(job(), feed.PROMPT, env=feed_env, spawn=lambda *_: None)
+    assert not feed.submit(job("inv-2", text="second"), feed.PROMPT, env=feed_env,
+                           at=13.0, spawn=lambda *args: spawned.append(args))
+    assert not feed.submit(job("inv-3", source=feed.ASK, text="recall it"), feed.ASK,
+                           env=feed_env, at=14.0,
+                           spawn=lambda *args: spawned.append(args))
+    assert [entry["kind"] for entry in read_state(feed_env)["queue"]] == \
+        [feed.PROMPT, feed.ASK]
+    assert len(spawned) == 2
+
+
+def test_a_reply_queues_only_while_a_firing_or_work_waits(feed_env):
+    assert not feed.append_reply(PARENT, "launch-1", CHILD, "answer", env=feed_env)
+    feed.submit(job(), feed.PROMPT, env=feed_env, spawn=lambda *_: None)
+    assert feed.append_reply(PARENT, "launch-1", CHILD, "answer", env=feed_env,
+                             spawn=lambda *_: None)
+    assert read_state(feed_env)["queue"][0]["kind"] == feed.REPLY
+    feed.ended(PARENT, CHILD, "inv-1", env=feed_env, spawn=lambda *_: None)
+    state = read_state(feed_env)
+    state["queue"] = []
+    feed._write(state, feed_env)  # noqa: SLF001 -- arrange an ended empty feed
+    assert not feed.append_reply(PARENT, "launch-1", CHILD, "late", env=feed_env)
+
+
+def test_entry_text_has_its_kind_heading_sender_and_formatted_time(monkeypatch):
+    monkeypatch.setattr(feed.times, "moment", lambda at, **_kw: f"moment-{at:g}")
+    entry = {"kind": feed.ASK, "text": "Where was it?", "at": 17.0}
+    assert feed.format_entry(entry) == \
+        "The main agent asks:\nWhere was it?\n\nSent: moment-17"
+
+    seen = []
+
+    class Session:
+        def steer(self, text, *, by):
+            seen.append((text, by))
+            return SimpleNamespace(wait_started=lambda _wait_s:
+                                   SimpleNamespace(KIND="started"))
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(feed, "_session_of", lambda _row, _turns: Session())
+    assert feed._steer(entry, SimpleNamespace(request_id="child-1"), object()) == "started"
+    assert seen == [(feed.format_entry(entry), feed.BY[feed.ASK])]
+
+
+def queued_state(env, entry, *, current="inv-old"):
+    state = feed._empty(PARENT, CHILD, "launch-1")  # noqa: SLF001 -- queue fixture
+    state.update(current=current, current_at=1.0, launch_s=90.0, flight_s=10.0,
+                 queue=[entry])
+    feed._write(state, env)  # noqa: SLF001 -- queue fixture
+
+
+def entry(kind=feed.PROMPT, *, source=feed.PROMPT):
+    return feed._entry(kind, "next", None if kind == feed.REPLY else job(source=source),
+                       22.0)  # noqa: SLF001 -- queue fixture
+
+
+def test_an_open_fork_retries_a_refused_steer_then_removes_the_entry(
+        feed_env, monkeypatch):
+    queued_state(feed_env, entry())
+    monkeypatch.setattr(feed, "_invocation", lambda *_args: ("open", {}))
+    monkeypatch.setattr(feed, "_child_row", lambda *_args: object())
+    answers = iter(("refused", "started"))
+    monkeypatch.setattr(feed, "_steer", lambda *_args: next(answers))
+    slept = []
+    assert feed.run(PARENT, CHILD, turns=object(), env=feed_env,
+                    sleep=lambda seconds: slept.append(seconds)) == 0
+    assert slept == [feed.STEP_S] and read_state(feed_env)["queue"] == []
+
+
+class ParentSession:
+    def __init__(self):
+        self.registered = []
+        self.ended = []
+
+    def register_invocation(self, invocation, child_name, **facts):
+        self.registered.append((invocation, child_name, facts))
+
+    def report_ended(self, invocation, end, reason=None, *, by=None):
+        self.ended.append((invocation, end, reason, by))
+
+    def close(self):
+        pass
+
+
+class Turns:
+    def __init__(self, parent=None):
+        self.parent = parent or ParentSession()
+
+    def find(self, *, session_id):
+        return self.parent if session_id == PARENT else None
+
+
+def test_an_ended_fork_fires_a_queued_prompt_without_holding_the_feed_lock(
+        feed_env, monkeypatch):
+    front = entry()
+    queued_state(feed_env, front, current=None)
+    turns = Turns()
+    started = []
+
+    def start(next_job, *, env):
+        with files.lock(feed.lock_path(PARENT, CHILD, env), timeout_s=0):
+            started.append(next_job)
+
+    monkeypatch.setattr(firing, "start", start)
+    monkeypatch.setattr(firing, "note_fired", lambda *_args, **_kw: None)
+    assert feed.run(PARENT, CHILD, turns=turns, env=feed_env,
+                    sleep=lambda _seconds: None) == 0
+    assert len(started) == 1 and started[0].source == feed.PROMPT
+    assert len(turns.parent.registered) == 1 and read_state(feed_env)["queue"] == []
+
+
+def test_a_spawn_failure_ends_the_registration_and_restores_the_front_entry(
+        feed_env, monkeypatch):
+    front = entry(feed.ASK, source=feed.ASK)
+    queued_state(feed_env, front, current=None)
+    turns = Turns()
+    monkeypatch.setattr(firing, "start",
+                        lambda *_args, **_kw: (_ for _ in ()).throw(OSError("no spawn")))
+    assert not feed._fire_front(PARENT, CHILD, front, turns, feed_env)
+    state = read_state(feed_env)
+    assert state["current"] is None and state["queue"][0]["id"] == front["id"]
+    assert turns.parent.ended[0][1:] == (firing.LAUNCH_FAILED, "no spawn", "launcher")
+
+
+def test_an_in_flight_fork_waits_for_its_end_before_the_next_fire(
+        feed_env, monkeypatch):
+    front = entry()
+    queued_state(feed_env, front)
+    states = iter((("in-flight", {}), ("ended", {})))
+    monkeypatch.setattr(feed, "_invocation", lambda *_args: next(states))
+    fired = []
+
+    def fire_front(*args):
+        fired.append(args[2]["id"])
+        feed._remove_front(PARENT, CHILD, args[2], feed_env)  # noqa: SLF001
+        return True
+
+    monkeypatch.setattr(feed, "_fire_front", fire_front)
+    slept = []
+    assert feed.run(PARENT, CHILD, turns=object(), env=feed_env,
+                    sleep=lambda seconds: slept.append(seconds)) == 0
+    assert slept == [feed.STEP_S] and fired == [front["id"]]
+
+
+def test_a_reply_is_dropped_after_the_current_fork_ends(feed_env, monkeypatch):
+    front = entry(feed.REPLY)
+    queued_state(feed_env, front)
+    monkeypatch.setattr(feed, "_invocation", lambda *_args: ("ended", {}))
+    assert feed.run(PARENT, CHILD, turns=object(), env=feed_env,
+                    sleep=lambda _seconds: None) == 0
+    assert read_state(feed_env)["queue"] == []
+
+
+def test_an_unknown_registration_expires_at_its_launch_bound(feed_env, monkeypatch):
+    front = entry()
+    queued_state(feed_env, front)
+    monkeypatch.setattr(feed, "_invocation", lambda *_args: ("unknown", {}))
+    fired = []
+
+    def fire_front(*args):
+        fired.append(args[2]["id"])
+        feed._remove_front(PARENT, CHILD, args[2], feed_env)  # noqa: SLF001
+        return True
+
+    monkeypatch.setattr(feed, "_fire_front", fire_front)
+    assert feed.run(PARENT, CHILD, turns=object(), env=feed_env, clock=lambda: 91.0,
+                    sleep=lambda _seconds: None) == 0
+    assert fired == [front["id"]]
+
+
+def test_a_duplicate_feeder_exits_without_reading_turns(feed_env, monkeypatch):
+    class NoTurns:
+        def find(self, **_kwargs):
+            raise AssertionError("duplicate feeder read turns")
+
+    class Busy:
+        def __enter__(self):
+            raise files.LockTimeout(feed.feeder_lock_path(PARENT, CHILD, feed_env), 42)
+
+        def __exit__(self, *_args):
+            pass
+
+    original = feed.files.lock
+    monkeypatch.setattr(feed.files, "lock", lambda path, **kwargs: Busy()
+                        if path == feed.feeder_lock_path(PARENT, CHILD, feed_env)
+                        else original(path, **kwargs))
+    assert feed.run(PARENT, CHILD, turns=NoTurns(), env=feed_env) == 0
+
+
+def test_the_empty_check_releases_the_feeder_claim_while_the_feed_lock_is_held(
+        monkeypatch, feed_env):
+    order = []
+
+    class Claim:
+        def __enter__(self):
+            order.append("feeder-enter")
+
+        def __exit__(self, *_args):
+            order.append("feeder-exit")
+
+    @contextmanager
+    def feed_lock():
+        order.append("feed-enter")
+        yield
+        order.append("feed-exit")
+
+    def lock(path, **_kwargs):
+        return Claim() if path == feed.feeder_lock_path(PARENT, CHILD, feed_env) \
+            else feed_lock()
+
+    monkeypatch.setattr(feed.files, "lock", lock)
+    monkeypatch.setattr(feed, "_read", lambda *_args: {"queue": []})
+    assert feed.run(PARENT, CHILD, turns=object(), env=feed_env) == 0
+    assert order == ["feeder-enter", "feed-enter", "feeder-exit", "feed-exit"]
+
+
+class Closed:
+    def close(self):
+        pass
+
+
+def event(*, own=True, reply_text=None):
+    return SimpleNamespace(own=own, reply_text=reply_text, session_id=PARENT, harness="claude",
+                           env={listeners.REQUEST_ENV: "launch-1"}, child_of=None,
+                           child=None, lifetime=None)
+
+
+def test_reply_rows_feed_only_the_new_suffix_of_an_own_turn(monkeypatch):
+    row = SimpleNamespace(request_id="launch-1", values={"children": [child()]},
+                          child_of=None, child=None, lifetime=None)
+    monkeypatch.setattr(listeners, "open_store", lambda: Closed())
+    monkeypatch.setattr(listeners, "claim", lambda _event, _conn: row)
+    sent = []
+    monkeypatch.setattr(feed, "append_reply",
+                        lambda _parent, _request, _child, text, **_kw: sent.append(text) or True)
+    listen_children._replied.clear()  # noqa: SLF001 -- listener process state
+    listen_children.after_tool(event(reply_text="First"))
+    listen_children.turn(event(reply_text="First and second"))
+    listen_children.after_tool(event(own=False, reply_text="background"))
+    assert sent == ["First", " and second"]
+    assert listen_children._replied == {}  # noqa: SLF001 -- ended turn clears it
+
+
+def test_parent_instructions_join_the_start_context(monkeypatch):
+    row = SimpleNamespace(values={"children": [child(parent_instructions="Answer now."),
+                                               child(name="manual", trigger="none",
+                                                     parent_instructions="Use recall.")]})
+    monkeypatch.setattr(listeners, "open_store", lambda: Closed())
+    monkeypatch.setattr(store, "get", lambda _conn, _request: row)
+    start_event = SimpleNamespace(event="start", env={listeners.REQUEST_ENV: "launch-1"})
+    monkeypatch.setattr(listeners, "claim", lambda _event, _conn: row)
+    got = listen_children.start(start_event)
+    assert got is not None and got.splitlines()[:2] == ["Answer now.", "Use recall."]
+    assert "moxi launcher child manual" in got
+
+
+def test_feed_and_wait_awaits_a_reply_only_for_a_prompt():
+    duties = []
+
+    class Duty:
+        def __init__(self, **facts):
+            duties.append(facts)
+
+        def stamp(self):
+            return "duty"
+
+    turns = SimpleNamespace(Duty=Duty, REPORT_ENV="REPORT")
+    for source in (feed.PROMPT, feed.ASK):
+        next_job = job(source=source)
+        next_job = replace(next_job, child=child(
+            parent_replies="feed-and-wait", report={"to": "parent"}))
+        firing._duty(turns, next_job, None)  # noqa: SLF001 -- duty stamp is the seam
+    assert duties[0]["await_by"] == feed.BY[feed.REPLY]
+    assert duties[1]["await_by"] is None
+
+
+def test_feed_notice_and_ask_heading_are_added_to_an_ask_started_fork(
+        feed_env, monkeypatch):
+    next_job = job(source=feed.ASK, text="Find the old decision")
+    firing.write_job(next_job, feed_env)
+    monkeypatch.setattr(firing, "_earlier", lambda _job: [])
+    launched_text = []
+
+    class Session:
+        def launched(self, *_args, **_kwargs):
+            return {"state": "open", "end": None}
+
+        def close(self):
+            pass
+
+    turns = SimpleNamespace(find=lambda **_kwargs: Session())
+    launch = lambda _job, text: launched_text.append(text) or firing.Launched("child-1", "sid")
+    assert firing.fire(next_job.invocation, turns=turns, launch=launch, env=feed_env) == 0
+    assert children.ASK_HEADING in launched_text[0]
+    assert "Find the old decision" in launched_text[0]
+    assert launched_text[0].endswith(feed.FEED_NOTICE)
+
+
+def test_with_parent_warns_but_feed_capability_gaps_refuse():
+    warning_child = children.Child(
+        "probe", {"lifetime": "with-parent", "refire": "feed"}, children.USER)
+    assert "has no effect" in children.warnings(warning_child)[0]
+
+    runs = {"target": ["slot"], "trigger": "prompt-submit", "hold": "until-report",
+            "delivery": "with-prompt", "lifetime": "until-report",
+            "report": {"to": "parent"}}
+    problems = children.check_child_problems(
+        "probe", {**runs, "harness": "opencode", "refire": "feed"}, "claude",
+        available=lambda _name: True, conditions=lambda _name: True,
+        briefs=lambda _name: True)
+    assert any(problem.code == "not-yet" and "cannot steer" in problem.problem
+               for problem in problems)
+    problems = children.check_child_problems(
+        "probe", {**runs, "parent_replies": "feed"}, "opencode",
+        available=lambda _name: True, conditions=lambda _name: True,
+        briefs=lambda _name: True)
+    assert any(problem.code == "not-yet" and "cannot read" in problem.problem
+               for problem in problems)
+
+
+def test_preset_check_prints_the_with_parent_warning():
+    path = presets.path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('[child.probe]\nlifetime = "with-parent"\nrefire = "feed"\n',
+                    encoding="utf-8")
+    found = presets.check(available=lambda _name: True)
+    warnings = [problem for problem in found if problem.code == "child-warning"]
+    assert len(warnings) == 1 and "has no effect" in warnings[0].problem
+
+
+def test_child_command_says_when_an_ask_was_queued(monkeypatch, capsys):
+    monkeypatch.setattr(firing, "fire_one", lambda *_args, **_kwargs: None)
+    assert cli.main(["child", CHILD, "find it"]) == 0
+    assert capsys.readouterr().out == f"child {CHILD} queued for its running fork\n"
+
+
+def test_feed_paths_hash_both_session_and_child(feed_env):
+    path = feed.state_path("../../parent", "../child", feed_env)
+    assert path.parent.name == feed.FEEDS and path.name.endswith(".json")
+    assert "parent" not in path.name and "child" not in path.name

@@ -117,6 +117,8 @@ _STATUS_LABEL = re.compile(r"[A-Za-z0-9_-]+(?: [A-Za-z0-9_-]+){0,5}")
 _STATUS_TAG = re.compile(r"[A-Za-z0-9_-]{1,40}")
 #: The heading line the fire text goes under, below a brief that does not hold it.
 FIRE_HEADING = "The text that fired you:"
+#: The heading for the fire text of a child started by its parent's by-name ask.
+ASK_HEADING = "The main agent asks:"
 #: The contexts that put the fire text in a fresh child's first turn ahead of its brief.
 _CONTEXT_HOLDS_TEXT = frozenset({"prompt", "recent-turns"})
 #: The prefix `--leave-out` takes a child out by.
@@ -163,6 +165,14 @@ KEYS: Mapping[str, KeySpec] = MappingProxyType({
                        doc="The parent event that starts this child."),
     "trigger_prompts": KeySpec(_ENUM, "own", ("own", "own-and-deliveries"),
                                doc="Which submitted prompts trigger the child."),
+    "refire": KeySpec(_ENUM, "replace", ("replace", "feed"),
+                      doc="Replace an earlier firing, or feed work into its running turn."),
+    "parent_replies": KeySpec(_ENUM, "none", ("none", "feed", "feed-and-wait"),
+                              doc="Whether the parent's own-turn replies feed the child.",
+                              label="Parent replies"),
+    "parent_instructions": KeySpec(_STR, "", doc="Start context given to the parent while "
+                                                   "this child is on.",
+                                  label="Parent instructions"),
     "hold": KeySpec(_ENUM, "none", ("none", "timed", "until-report"),
                     doc="How long the parent waits after starting the child."),
     "hold_s": KeySpec(_INT, 10, low=1, high=600,
@@ -209,6 +219,11 @@ _SUBAGENT_ROWS = frozenset({"tool_limit", "tool_limit_list"})
 #: The harnesses a launch runs no children on: a child there is refused `child-needs`, and
 #: the page server's catalog sends such a harness no child form.
 NO_CHILDREN = frozenset({"codex"})
+#: Harnesses whose turns endpoint can steer a running turn. Child presets currently run
+#: only on catalogued harnesses, so Pi's adapter is not named here.
+STEER_HARNESSES = frozenset({"claude", "codex"})
+#: Harnesses from which turns can read visible reply text, at least at turn end.
+REPLY_TEXT_HARNESSES = frozenset({"claude", "codex"})
 #: The values this launcher can't run yet, by key: a child naming one is refused
 #: `not-yet`, naming the value. Every value of every key runs now, so it is empty.
 NOT_YET: Mapping[str, frozenset] = MappingProxyType({})
@@ -751,6 +766,18 @@ def check_child_problems(name: str, values: Mapping[str, object], harness: str, 
         refuse("not-yet", "lifetime = 'with-parent' is not built yet on the subagent "
                "route, whose child ends with its round",
                "set lifetime = \"until-report\", or route = \"session\"")
+    if not reads_refused("refire", "lifetime", "harness") \
+            and settings["refire"] == "feed" \
+            and settings["lifetime"] == "until-report" \
+            and child_harness not in STEER_HARNESSES:
+        refuse("not-yet", f"refire = 'feed' is not built yet on {child_harness}, where "
+               "turns cannot steer a running turn", _hint_leave_out(name))
+    if not reads_refused("parent_replies") \
+            and settings["parent_replies"] != "none" \
+            and harness not in REPLY_TEXT_HARNESSES:
+        refuse("not-yet", f"parent_replies = {settings['parent_replies']!r} is not built "
+               f"yet on {harness}, where turns cannot read the turn's text",
+               _hint_leave_out(name))
     if not reads_refused(parent_refuse.KEY) and settings[parent_refuse.KEY]:
         try:
             parent_refuse.check(settings[parent_refuse.KEY], harness)
@@ -977,6 +1004,7 @@ class BriefFacts:
     child: str
     recent_turns: tuple = ()
     caller_text: str | None = None
+    fire_heading: str = FIRE_HEADING
 
 
 @dataclass(frozen=True)
@@ -1027,10 +1055,12 @@ def build_brief(child: Child, facts: BriefFacts, *, entries: Iterable | None = N
     got = _brief(child, facts, entries=entries, bound_s=bound_s)
     if got.outcome != BUILT:
         return got
-    return Brief(BUILT, with_fire_text(got.text or "", facts.prompt, child.settings))
+    return Brief(BUILT, with_fire_text(got.text or "", facts.prompt, child.settings,
+                                       heading=facts.fire_heading))
 
 
-def with_fire_text(brief: str, text: str, settings: Mapping[str, object]) -> str:
+def with_fire_text(brief: str, text: str, settings: Mapping[str, object], *,
+                   heading: str = FIRE_HEADING) -> str:
     """`brief` with the fire text `text` below it, after a blank line and `FIRE_HEADING`;
     `brief` as it is when `text` is empty, when the child is a fresh one whose context
     puts it ahead of the brief (`first_turn`), or when the brief is a `brief_from`
@@ -1043,7 +1073,17 @@ def with_fire_text(brief: str, text: str, settings: Mapping[str, object]) -> str
     from_builder = not settings.get("brief") and not settings.get("brief_file")
     if from_builder and quotes_fire_text(brief, text):
         return brief
-    return f"{brief.rstrip()}\n\n{FIRE_HEADING}\n{text}"
+    return f"{brief.rstrip()}\n\n{heading}\n{text}"
+
+
+def warnings(child: Child) -> tuple[str, ...]:
+    """Warnings for one resolved child. `refire` has no effect on a child that already
+    takes each firing as its next turn (`lifetime = "with-parent"`)."""
+    if child.settings.get("lifetime") == "with-parent" \
+            and child.settings.get("refire") != "replace":
+        return ("refire has no effect with lifetime = \"with-parent\"; each firing is "
+                "already handed to the running child",)
+    return ()
 
 
 def quotes_fire_text(brief: str, text: str) -> bool:
@@ -1256,6 +1296,7 @@ def customization(cat: Catalogue, name: str) -> dict[str, object]:
 
 __all__ = [
     # keep-sorted start
+    "ASK_HEADING",
     "BRIEFS_GROUP",
     "BRIEF_BOUND_S",
     "BUILT",
@@ -1276,12 +1317,14 @@ __all__ = [
     "NAME_FORM",
     "NOT_YET",
     "NO_CHILDREN",
+    "REPLY_TEXT_HARNESSES",
     "REPORT_KEYS",
     "SLOT",
     "STATUS",
     "STATUS_LABEL",
     "STATUS_PARENT_TOOLS",
     "STATUS_TAGS",
+    "STEER_HARNESSES",
     "Saved",
     "TABLE",
     "USER",
@@ -1306,6 +1349,7 @@ __all__ = [
     "show",
     "target_here",
     "tool_rows",
+    "warnings",
     "with_fire_text",
     "with_own_children",
     # keep-sorted end
