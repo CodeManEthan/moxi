@@ -46,15 +46,25 @@ VERSIONS = (1, 1)
 #: version. `mcp` is the adapter method `mcp_token`, which registers the hash of the
 #: session's token for comms' tools; an adapter calls it only when the hello lists it.
 #: `connector` is the read `replies_to`, the replies one identity can read to one message,
-#: which comms' connector provider asks only when the hello lists it. `remove` is the
-#: method that withdraws a message, so a daemon that lists `delete` instead is older.
+#: which comms' connector provider asks only when the hello lists it. `unread` is the
+#: binding-owned read of that identity's handed and queued mail. `remove` is the method
+#: that withdraws a message, so a daemon that lists `delete` instead is older.
 #: `scoped-senders` is a `send` under a module's scoped sender (`scoped.py`), held to its
 #: parent alone; a client sends under one only when the hello lists it.
 #: `granted-senders` is a `send` under a granted sender (`grants.py`), to its recipient
 #: alone, carrying the invocation id in `report`; a client sends under one only when
 #: the hello lists it.
-CAPABILITIES = frozenset({"remove", "expiry", "interrupt", "reserved-names", "mcp",
-                          "connector", "scoped-senders", "granted-senders"})
+CAPABILITIES = frozenset({
+    "connector",
+    "expiry",
+    "granted-senders",
+    "interrupt",
+    "mcp",
+    "remove",
+    "reserved-names",
+    "scoped-senders",
+    "unread",
+})
 
 # -- error codes -------------------------------------------------------------------------
 NAME_HELD = 1101

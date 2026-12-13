@@ -99,7 +99,7 @@ def phone(gw, ui_browser, ui_times):
                                                                  ignore_https_errors=True),
                                       service_workers="block", **ui_times.context_args)
         context.set_default_timeout(WAIT_MS)
-        page = pair_page(context, shell)
+        page = pair_page(context, shell, worker=False)
         yield page
         panel = page.locator("moxi-services-page")
         if panel.count():

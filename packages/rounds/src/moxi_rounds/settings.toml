@@ -412,7 +412,7 @@ line = "[lanes.<name>] tables, <name> a machine of moxi machines: shared_lock."
 [watched_paths_guard.enabled]
 type = "bool"
 default = false
-doc = "Run the watched-paths guard, which turns enforces: an agent's write of a file a project's watched_paths match (Claude Code's Write or Edit, Codex's apply_patch) gets one line after it, naming the entry's note and the skills to load. It never refuses, and it sees no shell command's write and no OpenCode write. Naming rounds.watched-paths on turns' guards.run runs it too. Off, a project's watched_paths say nothing."
+doc = "Run the watched-paths guard, which turns enforces: an agent's write of a file a project's watched_paths match (Claude Code's Write or Edit, Codex's apply_patch, Pi's write or edit) gets one line after it, naming the entry's note and the skills to load. It never refuses, and it sees no shell command's write and no OpenCode write. Naming rounds.watched-paths on turns' guards.run runs it too. Off, a project's watched_paths say nothing."
 read = "use"
 label = "Watched-paths guard"
 line = "Tells an agent when it writes a file a project's watched_paths name, with the skills to load. Off, nothing is said."

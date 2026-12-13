@@ -246,6 +246,8 @@ def reported(path: Path, head: str, verdict: str = "publishable", *,
             'model = "a-model"', 'stage = "B1"', f'head = "{head}"']
     if kind == report_block.STEP:
         keys.append('step = "render"')
+    else:
+        keys.append('switches = "none"')
     listed = "".join(
         f'\n\n[[finding]]\nid = "{id_}"\nseverity = "{severity}"\nstate = "{state}"\n'
         'text = "the run button is cut at 390 px"'

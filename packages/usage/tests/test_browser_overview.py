@@ -22,6 +22,9 @@ from playwright.sync_api import expect
 
 from tab_shells import DEAREST, SESSIONS, open_tab, seed_shell, view_of
 
+_browser = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
+press = _browser.press
+
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
                                  reason="usage's page is checked in a browser on Linux; the "
@@ -187,11 +190,11 @@ def test_a_windows_line_opens_its_working_and_close_shuts_it(page):
     panel = overview(page)
     view = view_of(panel)
     line = view.locator('[data-part=others] a[data-limit="codex/codex/10080"]')
-    line.click()
+    press(line)
     expect(page).to_have_url(re.compile(r"/m/usage/limit/codex/codex/10080$"))
     expect(line).to_have_attribute("aria-expanded", "true")
     expect(view.locator("[data-part=others] [data-part=opened]")).to_be_visible()
-    line.click()
+    press(line)
     expect(page).to_have_url(re.compile(r"/m/usage/$"))
     expect(view.locator("[data-part=opened]")).to_have_count(0)
 
@@ -223,9 +226,9 @@ def test_what_the_rest_buys_opens_its_working_and_closes_it(page):
     buys = view_of(panel).locator("[data-group=buys]")
     expect(buys.locator("[data-part=buys] b")).to_have_text(re.compile(r"^40% left buys about"))
     how = buys.get_by_role("button", name="how this is worked out")
-    how.click()
+    press(how)
     expect(buys.locator("[data-part=working] li").first).to_be_visible()
-    buys.get_by_role("button", name="Close").click()
+    press(buys.get_by_role("button", name="Close"))
     expect(buys.locator("[data-part=working]")).to_have_count(0)
     expect(how).to_have_attribute("aria-expanded", "false")
 
@@ -241,12 +244,12 @@ def test_the_daily_chart_switches_between_cost_and_tokens_and_its_splits(page):
     split = chart.get_by_role("radiogroup", name="Split")
     for name in ("By kind", "By model", "By project"):
         expect(split.get_by_role("radio", name=name)).to_be_visible()
-    split.get_by_role("radio", name="By model").click()
+    press(split.get_by_role("radio", name="By model"))
     expect(chart.locator("[data-part=legend] li")).to_contain_text(["claude-sonnet-4-5", "claude-haiku-4-5"])
-    chart.get_by_role("radiogroup", name="Chart shows").get_by_role("radio", name="Tokens").click()
+    press(chart.get_by_role("radiogroup", name="Chart shows").get_by_role("radio", name="Tokens"))
     expect(chart.locator("svg[data-part=chart]").first).to_have_attribute("aria-label", re.compile("token", re.I))
     # The page's choices are held for the document's life: Cost again leaves the split.
-    chart.get_by_role("radiogroup", name="Chart shows").get_by_role("radio", name="Cost").click()
+    press(chart.get_by_role("radiogroup", name="Chart shows").get_by_role("radio", name="Cost"))
     expect(split.get_by_role("radio", name="By model")).to_have_attribute("aria-checked", "true")
 
 
@@ -280,7 +283,7 @@ def test_the_dearest_session_over_the_chart_opens_its_tab(page):
     panel = overview(page)
     top = view_of(panel).locator("[data-part=dearest-session]")
     expect(top).to_have_text(re.compile(rf"^Dearest session\s*fix the tests\s*{MONEY}$"))
-    top.get_by_role("link", name="fix the tests").click()
+    press(top.get_by_role("link", name="fix the tests"))
     expect(page).to_have_url(re.compile(rf"/m/usage/sessions/claude/{DEAREST}$"))
     expect(panel.get_by_role("tab", name="fix the tests")).to_have_attribute("aria-selected", "true")
 
@@ -295,13 +298,13 @@ def test_the_calendar_has_a_column_a_window_and_its_table_a_row_a_day(page):
     assert columns == 13
     days = cells.evaluate_all("nodes => nodes.map((node) => node.dataset.day)")
     today = days[-1]
-    calendar.get_by_role("button", name="Table").click()
+    press(calendar.get_by_role("button", name="Table"))
     table = calendar.locator("table[data-part=calendar-table]")
     expect(table.locator("thead th")).to_have_text(["Day", "Window", "Est. cost"])
     # A row a day up to today, as the chart has a cell a day.
     expect(table.locator("tbody tr")).to_have_count(len(days))
     expect(table.locator(f'tbody tr[data-row="{today}"] td').nth(2)).to_have_text(re.compile(MONEY))
-    calendar.get_by_role("button", name="Chart").click()
+    press(calendar.get_by_role("button", name="Chart"))
     expect(cells.first).to_be_visible()
 
 
@@ -317,7 +320,7 @@ def test_the_calendar_puts_each_day_in_the_same_window_as_the_windows_tab(page):
     on_overview = view_of(panel).locator("[data-group=calendar]")
     expect(on_overview.locator("svg rect[data-day]").first).to_be_visible()
     first = columns_of(on_overview)
-    panel.get_by_role("tab", name="Windows").click()
+    press(panel.get_by_role("tab", name="Windows"))
     on_windows = view_of(panel).locator("[data-part=calendar]")
     expect(on_windows.locator("rect[data-day]").first).to_be_visible()
     second = columns_of(view_of(panel).locator("[data-part=calendar-group]"))
@@ -325,7 +328,7 @@ def test_the_calendar_puts_each_day_in_the_same_window_as_the_windows_tab(page):
     # `now` sits under the open window's column, the last, on both tabs.
     for calendar in (on_windows, on_overview):
         if calendar is on_overview:
-            panel.get_by_role("tab", name="Overview").click()
+            press(panel.get_by_role("tab", name="Overview"))
         now = calendar.locator("text.now")
         expect(now).to_have_text("now")
         last = calendar.locator("rect[data-day]").evaluate_all(
@@ -342,11 +345,11 @@ def test_the_windows_dearest_sessions_each_open_their_tab_and_all_sessions_opens
     expect(links.first).to_have_text("fix the tests")
     expect(links.nth(1)).to_have_text("tidy the notes")
     expect(dearest.locator(".foot")).to_have_text(re.compile(rf"^4 sessions, {MONEY} in all\. All sessions$"))
-    links.nth(1).click()
+    press(links.nth(1))
     expect(page).to_have_url(re.compile(r"/m/usage/sessions/claude/[0-9a-f-]+$"))
     expect(view_of(panel).locator("[data-part=session-name]")).to_have_text("tidy the notes")
     page.go_back()
-    view_of(panel).get_by_role("link", name="All sessions").click()
+    press(view_of(panel).get_by_role("link", name="All sessions"))
     expect(page).to_have_url(re.compile(r"/m/usage/sessions$"))
     expect(view_of(panel)).to_have_attribute("data-tab", "sessions")
 

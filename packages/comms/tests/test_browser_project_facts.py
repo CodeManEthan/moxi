@@ -28,10 +28,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import expect
 
-pytestmark = [pytest.mark.browser, pytest.mark.timeout(240, method="thread"),
-              pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                 reason="the Projects page is checked in a browser on Linux; "
-                                        "the Windows and macOS runs are owed")]
+pytestmark = [pytest.mark.browser, pytest.mark.timeout(240, method="thread")]
 
 #: The modules the full install holds besides the core and ui.
 FULL = ("projects", "sessions", "usage", "comms", "repo")

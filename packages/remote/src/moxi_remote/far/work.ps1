@@ -331,30 +331,41 @@ function Remote-Prepare([string]$WorkRaw, [string]$Job, [string]$FromName,
     [IO.Directory]::CreateDirectory((Join-Path $RunDir 'tmp')) | Out-Null
     $Count = [int64]$TarBytes
     if ($Count -gt 0) {
-      $TarPath = Join-Path $RunDir 'tree.tar'
-      $Output = [IO.File]::Open($TarPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write,
-        [IO.FileShare]::None)
-      try {
-        $Buffer = New-Object byte[] 65536
-        $Left = $Count
-        while ($Left -gt 0) {
-          $ReadTask = $RemoteInput.ReadAsync(
-            $Buffer, 0, [Math]::Min($Buffer.Length, $Left))
-          if (-not $ReadTask.Wait([int]([double]$SilenceText * 1000))) {
-            Remote-Fail "the shipped tree stalled for $SilenceText seconds"
-          }
-          $Read = $ReadTask.Result
-          if ($Read -eq 0) { Remote-Fail 'the shipped tree ended early' }
-          $Output.Write($Buffer, 0, $Read); $Left -= $Read
-        }
-      } finally { $Output.Dispose() }
+      Remote-Native
       # Windows' own tar, whatever PATH finds first: a GNU tar there (Git's, under its sh)
-      # reads the drive letter in the archive path as a remote host.
+      # reads the drive letter in the archive path as a remote host. It reads the tree
+      # from this process's stdin itself: a PowerShell read of a redirected stdin stops
+      # receiving bytes now and then, and a native reader of the same handle does not.
       $TarExe = [IO.Path]::Combine([Environment]::SystemDirectory, 'tar.exe')
       if (-not [IO.File]::Exists($TarExe)) { $TarExe = 'tar.exe' }
-      & $TarExe -xf $TarPath -C $Tree
-      if ($LASTEXITCODE -ne 0) { Remote-Fail 'tar could not extract the shipped tree' }
-      [IO.File]::Delete($TarPath)
+      $Info = New-Object Diagnostics.ProcessStartInfo
+      $Info.FileName = $TarExe
+      $Info.Arguments = '-xf - -C "' + $Tree + '"'
+      $Info.UseShellExecute = $false
+      $Tar = [Diagnostics.Process]::Start($Info)
+      # The silence clock restarts whenever tar has read or written a byte; one progress
+      # line a second goes to stderr while it does.
+      $Silence = [double]$SilenceText
+      $Clock = [Diagnostics.Stopwatch]::StartNew()
+      $Moved = $Clock.Elapsed.TotalSeconds; $Told = $Moved; $Seen = [uint64]0
+      while (-not $Tar.WaitForExit(250)) {
+        $Counters = New-Object MoxiRemote.IoCounters
+        if ([MoxiRemote.Native]::GetProcessIoCounters($Tar.Handle, [ref]$Counters)) {
+          $Now = $Counters.ReadTransferCount + $Counters.WriteTransferCount +
+            $Counters.OtherTransferCount
+          if ($Now -ne $Seen) { $Seen = $Now; $Moved = $Clock.Elapsed.TotalSeconds }
+        }
+        $At = $Clock.Elapsed.TotalSeconds
+        if ($Moved -gt $Told -and $At - $Told -ge 1) {
+          [Console]::Error.WriteLine('moxi-remote-progress'); $Told = $At
+        }
+        if ($At - $Moved -ge $Silence) {
+          try { $Tar.Kill() } catch {}
+          [void]$Tar.WaitForExit(5000)
+          Remote-Fail "the shipped tree stalled for $SilenceText seconds"
+        }
+      }
+      if ($Tar.ExitCode -ne 0) { Remote-Fail 'tar could not extract the shipped tree' }
       if ($NamesText) { Remote-Rename $Tree $NamesText }
     }
     $Done = $true
@@ -388,6 +399,7 @@ namespace MoxiRemote {
     [DllImport("kernel32.dll")] public static extern bool SetInformationJobObject(IntPtr j, int c, IntPtr i, uint l);
     [DllImport("kernel32.dll")] public static extern bool AssignProcessToJobObject(IntPtr j, IntPtr p);
     [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll")] public static extern bool GetProcessIoCounters(IntPtr p, out IoCounters c);
   }
 }
 '@
@@ -528,6 +540,18 @@ function Remote-Run([string]$WorkRaw, [string]$RunDir, [string]$Cwd,
   $Info.WorkingDirectory = $Here
   $Info.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $Wrapper + '"'
   $Process = New-Object Diagnostics.Process; $Process.StartInfo = $Info
+  # The lifeline reads the near side's heartbeat with Windows' own findstr on this
+  # process's stdin, never with a PowerShell read: a .NET read of an sshd stdin that starts
+  # while the pipe is empty is never woken by the bytes that arrive after it. The pattern
+  # matches no heartbeat, so findstr writes nothing; each byte it reads shows in its I/O
+  # counters, and it exits when stdin closes.
+  $ReaderExe = [IO.Path]::Combine([Environment]::SystemDirectory, 'findstr.exe')
+  if (-not [IO.File]::Exists($ReaderExe)) { $ReaderExe = 'findstr.exe' }
+  $ReaderInfo = New-Object Diagnostics.ProcessStartInfo
+  $ReaderInfo.FileName = $ReaderExe; $ReaderInfo.UseShellExecute = $false
+  $ReaderInfo.Arguments = '/x /c:moxi-remote-heartbeat'
+  $ReaderInfo.WorkingDirectory = [Environment]::SystemDirectory
+  $Reader = New-Object Diagnostics.Process; $Reader.StartInfo = $ReaderInfo
   $Job = Remote-NewJob
   try {
     if (-not $Process.Start()) { Remote-Fail 'could not start the command' }
@@ -535,18 +559,25 @@ function Remote-Run([string]$WorkRaw, [string]$RunDir, [string]$Cwd,
       try { $Process.Kill() } catch {}; Remote-Fail 'could not put the command in its process job'
     }
     $Process.StandardInput.Close()
+    if (-not $Reader.Start()) { Remote-Fail 'could not start the heartbeat reader' }
+    if (-not [MoxiRemote.Native]::AssignProcessToJobObject($Job, $Reader.Handle)) {
+      try { $Reader.Kill() } catch {}
+      Remote-Fail 'could not put the heartbeat reader in its process job'
+    }
     Add-Content -LiteralPath (Join-Path $FullRun 'moxi-work.marker') -Encoding UTF8 -Value @(
       "pid=$($Process.Id)", "started=$($Process.StartTime.ToUniversalTime().ToString('o'))")
+    # The command waits for this gate, so it runs only once the reader reads.
     [IO.File]::WriteAllText((Join-Path $FullRun 'tmp\.remote-gate'), '')
-    $Buffer = New-Object byte[] 1
-    $ReadTask = $RemoteInput.ReadAsync($Buffer, 0, 1)
+    $Read = [uint64]0
     $LastBeat = [Diagnostics.Stopwatch]::StartNew()
     $Whole = [Diagnostics.Stopwatch]::StartNew()
     $Reason = $null
     while (-not $Process.HasExited) {
-      if ($ReadTask.IsCompleted) {
-        if ($ReadTask.Result -eq 0) { $Reason = 'lost'; break }
-        $LastBeat.Restart(); $ReadTask = $RemoteInput.ReadAsync($Buffer, 0, 1)
+      if ($Reader.HasExited) { $Reason = 'lost'; break }
+      $Counters = New-Object MoxiRemote.IoCounters
+      if ([MoxiRemote.Native]::GetProcessIoCounters($Reader.Handle, [ref]$Counters) -and
+          $Counters.ReadTransferCount -ne $Read) {
+        $Read = $Counters.ReadTransferCount; $LastBeat.Restart()
       }
       if ($LastBeat.Elapsed.TotalSeconds -ge [double]$SilenceText) { $Reason = 'lost'; break }
       if ($Whole.Elapsed.TotalSeconds -ge [double]$TimeoutText) { $Reason = 'timeout'; break }
@@ -557,6 +588,8 @@ function Remote-Run([string]$WorkRaw, [string]$RunDir, [string]$Cwd,
   } finally {
     [MoxiRemote.Native]::CloseHandle($Job) | Out-Null
     if (-not $Process.HasExited) { $Process.WaitForExit(5000) | Out-Null }
+    try { if (-not $Reader.HasExited) { $Reader.Kill(); $Reader.WaitForExit(5000) | Out-Null } }
+    catch {}
     Remote-TakeWithin $FullRun 15 | Out-Null
   }
   $global:LASTEXITCODE = $Code

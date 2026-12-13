@@ -96,8 +96,28 @@ def test_the_guard_is_declared_as_turns_reads_it():
     assert (g.name, g.who, g.judge, g.switch, g.on_error) == (
         "transcript-read", "any", "moxi_sessions.readguard:judge",
         "guard.transcript_read", "allow")
-    assert g.calls == {"claude": ("Read", "Grep", "Glob", "Bash"), "codex": ("Bash",)}
+    assert g.calls == {"claude": ("Read", "Grep", "Glob", "Bash"), "codex": ("Bash",),
+                       "pi": ("read", "grep", "find", "ls", "bash", "powershell")}
     assert g.problems() == []
+    assert readguard.CALLS["pi"] == g.calls["pi"]
+
+
+def test_a_row_turns_guard_table_does_not_list_is_left_out(monkeypatch):
+    from moxi_sessions import guards
+
+    monkeypatch.setattr(loader(), "HARNESSES",
+                        tuple(h for h in loader().HARNESSES if h != "pi"))
+    try:
+        importlib.reload(guards)
+        (g,) = guards.GUARDS
+        assert g.calls == {"claude": ("Read", "Grep", "Glob", "Bash"), "codex": ("Bash",)}
+        assert g.problems() == []
+        assert "pi" in readguard.CALLS
+    finally:
+        monkeypatch.undo()
+        importlib.reload(guards)
+    (g,) = guards.GUARDS
+    assert g.calls["pi"] == readguard.CALLS["pi"] and g.problems() == []
 
 
 def test_the_entry_point_loads_through_turns_loader_and_is_off_by_default(own_config):
@@ -211,6 +231,134 @@ def test_codex_shell_calls_under_its_root_are_refused(home):
     assert not refused("Bash", {"command": "cat README.md"}, home, harness="codex")
 
 
+def pi_refusal(tool, tool_input, home, **kw) -> str | None:
+    answer = readguard.judge(call(tool, tool_input, home=home, harness="pi", **kw))
+    if answer is None:
+        return None
+    assert isinstance(answer, turns.Deny)
+    return answer.reason
+
+
+def test_pis_read_under_any_root_is_refused_and_elsewhere_runs(home):
+    rollout = str(home / ".codex/sessions/2026/11/07/rollout.jsonl")
+    database = str(home / ".local/share/opencode/opencode.db")
+    reason = pi_refusal("read", {"path": transcript(home)}, home)
+    assert reason is not None and "this read names" in reason
+    assert "moxi sessions read <session>`" in reason and "--harness" not in reason
+    reason = pi_refusal("read", {"path": rollout}, home)
+    assert reason is not None
+    assert "moxi sessions read <session> --harness codex" in reason
+    reason = pi_refusal("read", {"path": database}, home)
+    assert reason is not None
+    assert "moxi sessions read <session> --harness opencode" in reason
+    assert pi_refusal("read", {"path": "~/.claude/projects/-work-project/x.jsonl"},
+                      home) is not None
+    assert pi_refusal("read", {"path": "/work/project/README.md"}, home) is None
+    assert pi_refusal("read", {"path": str(home / ".claude/settings.json")}, home) is None
+    assert pi_refusal("read", {}, home) is None
+
+
+@pytest.mark.parametrize("tool", ["grep", "find", "ls"])
+def test_pis_grep_find_and_ls_are_judged_by_path_or_work_dir(home, tool):
+    project = str(home / ".claude/projects/-work-project")
+    tool_input = {"pattern": "x"} if tool != "ls" else {}
+    assert pi_refusal(tool, {**tool_input, "path": project}, home) is not None
+    assert pi_refusal(tool, {**tool_input, "path": str(home / ".codex/sessions")},
+                      home) is not None
+    assert pi_refusal(tool, tool_input, home, cwd=project) is not None
+    assert pi_refusal(tool, {**tool_input, "path": "/work/project"}, home) is None
+    assert pi_refusal(tool, tool_input, home) is None  # the working directory, elsewhere
+    # A path above a root passes: only the path is judged, never a pattern.
+    assert pi_refusal(tool, {**tool_input, "path": str(home)}, home) is None
+
+
+@pytest.mark.parametrize("tool", ["read", "grep", "find", "ls"])
+def test_pis_path_tools_read_a_path_as_pi_does(home, tool):
+    named = Path(transcript(home))
+    if tool != "read":
+        named = named.parent
+    tilde = "~/" + named.relative_to(home).as_posix()
+    for given in ("@" + str(named), "@" + tilde, named.as_uri(), "@" + named.as_uri()):
+        assert pi_refusal(tool, {"path": given}, home) is not None, given
+    # A URL with a host: on Windows a share, no file under the root. Elsewhere Node
+    # refuses it, so the core's reader can't place it and the call is refused; sessions'
+    # own reader read it as naming no path, and the call ran.
+    elsewhere = pi_refusal(tool, {"path": "file://elsewhere" + named.as_uri()[7:]}, home)
+    if os.name == "nt":
+        assert elsewhere is None
+    else:
+        assert elsewhere is not None and "can't place" in elsewhere
+    # Node reads a fullwidth `localhost` host as `localhost`, so this names the file.
+    assert pi_refusal(tool, {"path": "file://\uff4cocalhost" + named.as_uri()[7:]},
+                      home) is not None
+    assert pi_refusal(tool, {"path": "@/work/project/README.md"}, home) is None
+    assert pi_refusal(tool, {"path": "@@" + str(named)}, home) is None  # only one @ goes
+    if tool != "read":  # a bare `@` is the working directory
+        assert pi_refusal(tool, {"path": "@"}, home, cwd=str(named)) is not None
+        assert pi_refusal(tool, {"path": "@"}, home) is None
+
+
+@pytest.mark.parametrize("tool", ["read", "grep", "find", "ls"])
+def test_a_pi_path_the_core_reader_can_t_place_is_refused(home, tool):
+    # Node refuses each of these URLs, so Pi opens nothing there; the guard can't tell
+    # where the call points and refuses it rather than let it run.
+    for given in ("file:///w/%zz", "file:///w/a%2Fb", "@file:///w/%ff"):
+        reason = pi_refusal(tool, {"path": given}, home)
+        assert reason is not None, given
+        assert "can't place" in reason and repr(given) in reason, reason
+        assert "moxi sessions read <session>" in reason
+    # A shell word is the shell's to read, not Pi's reader's: it names no transcript.
+    assert pi_refusal("bash", {"command": "cat 'file:///w/%zz'"}, home) is None
+
+
+@pytest.mark.parametrize("tool", ["read", "grep", "find", "ls"])
+def test_pis_path_tools_read_odd_spaces_as_plain_ones(tmp_path, tool):
+    root = tmp_path / "Some One" / ".claude" / "projects"
+    for space in (" ", " ", " ", "　"):
+        given = str(root / "-p" / "a.jsonl").replace(" ", space)
+        got = readguard.decide(turns.ToolCall(harness="pi", session_id=SESSION,
+                                              agent_id=None, tool=tool,
+                                              tool_use_id="toolu_1", input={"path": given},
+                                              cwd=str(tmp_path), env={}),
+                               roots=[("claude", str(root))], archives=(), cowork_roots=())
+        assert got is not None, repr(space)
+
+
+def test_a_pi_find_is_judged_by_its_path_alone(home):
+    assert pi_refusal("find", {"pattern": ".claude/projects/**/*.jsonl",
+                               "path": str(home)}, home) is None
+
+
+def test_pis_bash_and_powershell_commands_are_judged(home):
+    t = word(transcript(home))
+    reason = pi_refusal("bash", {"command": f"cat {t}"}, home)
+    assert reason is not None and "moxi sessions read <session>" in reason
+    assert pi_refusal("bash", {"command": f"bash -lc 'cat {t}'"}, home) is not None
+    assert pi_refusal("bash", {"command": f"moxi sessions find {t}"}, home) is None
+    assert pi_refusal("bash", {"command": "cat README.md"}, home) is None
+    reason = pi_refusal("powershell", {"command": f"Get-Content {t}"}, home)
+    assert reason is not None and "moxi sessions read <session>" in reason
+    rollout = word(home / ".codex/sessions/2026/11/07/rollout.jsonl")
+    reason = pi_refusal("powershell", {"command": f"Get-Content '{rollout}'"}, home)
+    assert reason is not None and "--harness codex" in reason
+    assert pi_refusal("powershell", {"command": f"moxi sessions find {t}"}, home) is None
+    assert pi_refusal("powershell", {"command": "Get-Content README.md"}, home) is None
+
+
+def test_each_harness_s_tools_are_its_own(home):
+    t = transcript(home)
+    for tool, tool_input in (("Read", {"file_path": t}), ("Grep", {"path": t}),
+                             ("Glob", {"pattern": t}), ("Bash", {"command": f"cat {word(t)}"})):
+        assert pi_refusal(tool, tool_input, home) is None, tool
+    for tool, tool_input in (("read", {"path": t}), ("grep", {"path": t}),
+                             ("find", {"path": t}), ("ls", {"path": t}),
+                             ("bash", {"command": f"cat {word(t)}"}),
+                             ("powershell", {"command": f"Get-Content {word(t)}"})):
+        assert not refused(tool, tool_input, home), tool
+        assert not refused(tool, tool_input, home, harness="codex"), tool
+    assert pi_refusal("codemode", {"code": f"read({{path: '{word(t)}'}})"}, home) is None
+
+
 def test_a_shell_c_script_is_judged_as_commands_of_its_own(home):
     t = word(transcript(home))
     assert refused("Bash", {"command": f"bash -lc 'cat {t}'"}, home)
@@ -285,9 +433,10 @@ def windows_rules(monkeypatch):
     monkeypatch.setattr(readguard, "own_moxi", lambda: "C:\\venv\\Scripts\\moxi")
 
 
-def win_refused(tool, tool_input, *, env=None, cwd="C:\\work\\project", archives=()):
+def win_refused(tool, tool_input, *, env=None, cwd="C:\\work\\project", archives=(),
+                harness="claude"):
     env = {"USERPROFILE": WIN_HOME} if env is None else env
-    got = readguard.decide(turns.ToolCall(harness="claude", session_id=SESSION,
+    got = readguard.decide(turns.ToolCall(harness=harness, session_id=SESSION,
                                           agent_id=None, tool=tool, tool_use_id="toolu_1",
                                           input=tool_input, cwd=cwd, env=env),
                            roots=[("claude", WIN_ROOT)], archives=archives)
@@ -307,6 +456,42 @@ def test_windows_paths_under_a_root_are_refused_in_either_spelling_and_any_case(
     assert win_refused("Grep", {"pattern": "x"}, cwd=WIN_ROOT + "\\-p")
     assert win_refused("Glob", {"pattern": "**\\*.jsonl", "path": WIN_ROOT})
     assert not win_refused("Glob", {"pattern": "C:\\Users\\Some One\\*\\x.jsonl"})
+
+
+@pytest.mark.parametrize("tool", ["read", "grep", "find", "ls"])
+def test_pis_file_url_is_read_as_nodes_url_parser_reads_it(home, tool):
+    named = Path(transcript(home))
+    if tool != "read":
+        named = named.parent
+    rest = named.relative_to(home).as_posix()
+    # The parser drops a tab, LF or CR and reads a backslash as a separator before it
+    # takes `..` away: each of these names the transcript.
+    for given in (f"{home.as_uri()}/x/.\t./{rest}", f"{home.as_uri()}/x/.\n./{rest}",
+                  f"{home.as_uri()}/x/.\r./{rest}", f"{home.as_uri()}/x/..\\{rest}",
+                  f"{home.as_uri()}/x/.%2e/{rest}", f"{named.as_uri()}\t"):
+        assert pi_refusal(tool, {"path": given}, home) is not None, given
+
+
+@pytest.fixture
+def pi_windows(windows_rules):
+    """The guard reading paths as it does on Windows; the core's reader, told the guard's
+    rule, finds Pi's home as Pi finds it there (`USERPROFILE`)."""
+
+
+@pytest.mark.parametrize("tool", ["read", "grep", "find", "ls"])
+def test_pis_path_tools_read_shell_drive_paths_as_pi_does_on_windows(pi_windows, tool):
+    tail = "/Users/Some One/.claude/projects/-p" + ("/a.jsonl" if tool == "read" else "")
+    for given in ("/c" + tail, "/C" + tail, "/mnt/c" + tail, "/cygdrive/c" + tail,
+                  "@/c" + tail, "file:///C:" + tail.replace(" ", "%20"),
+                  "@file:///c:" + tail, "@~\\" + tail[len("/Users/Some One/"):]):
+        assert win_refused(tool, {"path": given}, harness="pi"), given
+    for given in ("/d" + tail, "//c" + tail, "/c" + tail.replace("/", "\\"),
+                  "file://server/C:" + tail):
+        assert not win_refused(tool, {"path": given}, harness="pi"), given
+    # A URL with no drive and no host: Node refuses it on Windows, so the core's reader
+    # can't place it and the call is refused (sessions' own reader read it as naming no
+    # path, and the call ran).
+    assert win_refused(tool, {"path": "file://" + tail}, harness="pi")
 
 
 def test_windows_shell_words_are_read_as_git_bash_reads_them(windows_rules):
@@ -331,6 +516,83 @@ def test_windows_home_is_home_else_the_profile(windows_rules):
     assert win_refused("Read", tilde, env={"HOME": WIN_HOME})
     assert not win_refused("Read", tilde, env={"HOME": "C:\\elsewhere", "USERPROFILE": WIN_HOME})
     assert not win_refused("Read", tilde, env={"PATH": "x"})
+
+
+@pytest.mark.parametrize("tool", ["read", "grep", "find", "ls"])
+def test_a_pi_path_tools_tilde_is_the_profile_on_windows_even_with_home_apart(pi_windows,
+                                                                              tool):
+    apart = dict(HOME="C:\\elsewhere", USERPROFILE=WIN_HOME)
+    for given in ("~\\.claude\\projects\\-p\\a.jsonl", "~/.claude/projects/-p/a.jsonl",
+                  "@~/.claude/projects/-p/a.jsonl"):
+        assert win_refused(tool, {"path": given}, harness="pi", env=apart), given
+    # HOME alone is not where Pi looks on Windows.
+    assert not win_refused(tool, {"path": "~/.claude/projects/-p/a.jsonl"}, harness="pi",
+                           env=dict(HOME=WIN_HOME, USERPROFILE="C:\\elsewhere"))
+
+
+@pytest.mark.parametrize("tool", ["read", "grep", "find", "ls"])
+def test_a_pi_tilde_with_no_home_pi_finds_is_refused_on_windows(pi_windows, monkeypatch,
+                                                                tool):
+    monkeypatch.setattr("moxi.paths._WINDOWS", False)  # no profile folder to fall back on
+    # Pi reads `~` as USERPROFILE on Windows, never HOME: with none, the core's reader
+    # can't place the path and the call is refused.
+    assert win_refused(tool, {"path": "~\\.claude\\projects\\-p\\a.jsonl"}, harness="pi",
+                       env=dict(HOME=WIN_HOME))
+    # A leading `$HOME` or `${HOME}` is taken as Pi's home too, so with none it is
+    # refused the same way.
+    for given in ("$HOME\\.claude\\projects\\-p\\a.jsonl", "${HOME}/.claude/projects/-p",
+                  "$HOME"):
+        reason = readguard.decide(turns.ToolCall(
+            harness="pi", session_id=SESSION, agent_id=None, tool=tool,
+            tool_use_id="toolu_1", input={"path": given}, cwd="C:\\work\\project",
+            env=dict(HOME=WIN_HOME)), roots=[("claude", WIN_ROOT)], archives=())
+        assert reason is not None, given
+        assert "can't place" in reason and repr(given) in reason, reason
+    assert not win_refused(tool, {"path": "C:\\work\\a.py"}, harness="pi",
+                           env=dict(HOME=WIN_HOME))
+    # `$HOMEX` is no home: a relative path, joined to the working directory.
+    assert not win_refused(tool, {"path": "$HOMEX\\a.py"}, harness="pi",
+                           env=dict(HOME=WIN_HOME))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Pi's home on Windows is the profile folder")
+@pytest.mark.parametrize("tool", ["read", "grep", "find", "ls"])
+def test_a_pi_home_path_is_refused_when_pi_home_is_relative(tool):
+    for given in ("$HOME/x", "${HOME}/x"):
+        reason = readguard.decide(turns.ToolCall(
+            harness="pi", session_id=SESSION, agent_id=None, tool=tool,
+            tool_use_id="toolu_1", input={"path": given}, cwd="/work/project",
+            env=dict(HOME="relative")), roots=[("claude", "/home/you/.claude/projects")],
+            archives=())
+        assert reason is not None, given
+        assert "can't place" in reason and repr(given) in reason, reason
+
+
+def test_a_claude_read_and_a_pi_shell_word_still_follow_home_on_windows(pi_windows):
+    apart = dict(HOME="C:\\elsewhere", USERPROFILE=WIN_HOME)
+    tilde = "~/.claude/projects/-p/a.jsonl"
+    assert not win_refused("Read", {"file_path": tilde}, env=apart)
+    assert not win_refused("bash", {"command": f"cat {tilde}"}, harness="pi", env=apart)
+    home_is_profile = dict(HOME=WIN_HOME, USERPROFILE="C:\\elsewhere")
+    assert win_refused("Read", {"file_path": tilde}, env=home_is_profile)
+    assert win_refused("bash", {"command": f"cat {tilde}"}, harness="pi",
+                       env=home_is_profile)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Pi's home on Windows is the profile folder")
+def test_a_pi_path_tools_tilde_follows_home_on_posix(home):
+    elsewhere = home.parent / "elsewhere"
+    tilde = "~/.claude/projects/-work-project/" + f"{SESSION}.jsonl"
+    roots = [("claude", str(home / ".claude/projects"))]
+
+    def decided(env):
+        return readguard.decide(turns.ToolCall(
+            harness="pi", session_id=SESSION, agent_id=None, tool="read", tool_use_id="t1",
+            input={"path": tilde}, cwd="/work/project", env=env), roots=roots, archives=())
+
+    got = decided(dict(HOME=str(home), USERPROFILE=str(elsewhere)))
+    assert got is not None and transcript(home) in got
+    assert decided(dict(HOME=str(elsewhere), USERPROFILE=str(home))) is None
 
 
 def test_a_windows_archive_dir_is_compared_as_written_without_regard_to_case(

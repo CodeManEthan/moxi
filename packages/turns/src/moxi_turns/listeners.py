@@ -37,7 +37,8 @@ named options. The events:
   so a listener cannot loop the Stop; the stop handler is asked as at any Stop.
 - `turn` (a main-loop turn ended) and `gone` (the endpoint is ending); answers ignored.
 - `after-tool`: a tool call ran; the text answer is added to what the model reads after
-  it.
+  it. A row whose `tools` option names the call's tool also gets the call's input and
+  the tool's result (below).
 - `usage`: a usage reading from the harness, as given; answers ignored.
 - `codex_limits`: a Codex rate-limits reading, as given; answers ignored.
 - `invocation`: an invocation of the session (a child it fired) ended, with the id, the
@@ -46,7 +47,7 @@ named options. The events:
 The name `tool` is kept for a later turns: a registration naming it is refused whole, so
 no module ships one early.
 
-The options, each naming a function `"package.module:function"`:
+The options, each but `tools` naming a function `"package.module:function"`:
 
 - `floor`: called with a `SessionEvent`, it returns a token count below which the main
   loop's events skip the row (an `after-tool` row's).
@@ -58,6 +59,24 @@ The options, each naming a function `"package.module:function"`:
 - `recent_turns`: called with the session's environment, it returns how many of the
   session's recent turns the row wants on each prompt's event (0 for none); turns reads
   them live from the harness and puts them on the event as `recent_turns`.
+- `reply_text`: on an `after-tool` or `turn` row, called with the session's environment,
+  it returns true when the row wants the main loop's visible assistant text in the
+  current turn so far on main-loop `after-tool` and `turn` events; turns reads it live
+  from the harness and puts it on the event as `reply_text` for the rows that asked. On
+  a row naming neither `after-tool` nor `turn`, `reply_text` is ignored and named in the
+  doctor.
+- `tools`: on an `after-tool` row, tool names (a list of strings, or one string). For a
+  call of a named tool on Claude Code, the row's event carries the call's input as
+  `tool_input` and the tool's result as `tool_response`, the result as the harness held
+  it before Claude Code made the model's preview of it. A call whose input and result
+  would not fit the 4 MiB the runner's leg and `moxi.ipc` carry in a message is still
+  asked about, with neither, and `tool_io_dropped` true; turns logs that once per row per
+  endpoint and counts it for the doctor (`AfterTool.dropped`). Every other row, and every
+  call of a tool no row names, gets the event without them, and the harness forwards
+  neither for such a call. Codex and OpenCode forward neither for any call. A name
+  holding `"`, `$`, a backquote, `%`, `!`, a backslash or a control character refuses the
+  row: Claude Code's hook command can't carry it. On a row
+  that does not name `after-tool`, `tools` is ignored and named in the doctor.
 
 An option this turns doesn't know is ignored and named in the doctor. A row grows
 only by optional trailing items; this turns reads a longer row as its first three items
@@ -142,6 +161,7 @@ from pathlib import Path
 
 from moxi import names
 
+from .codex_hooks import UNSAFE_CHARS
 from .results import Fired, SessionEvent
 
 log = logging.getLogger("moxi.turns.listeners")
@@ -165,7 +185,9 @@ EVENTS = (
 #: Event names kept for a later turns; a registration naming one is refused.
 RESERVED = ("tool",)
 #: The options a row's third item may name.
-OPTIONS = ("floor", "wait_ms", "recent_turns")
+OPTIONS = ("floor", "wait_ms", "recent_turns", "reply_text", "tools")
+#: The options that name a function.
+_FUNCTION_OPTIONS = ("floor", "wait_ms", "recent_turns", "reply_text")
 #: The events whose answers turns passes back.
 CONTEXT_EVENTS = (
     "prompt",
@@ -181,8 +203,9 @@ AFTER_WORKERS = 4
 #: The after-tool event's name.
 AFTER_TOOL = "after-tool"
 #: The most start context each harness takes, in characters: Claude's under Claude
-#: Code's 10,000-character preview, Codex's about its 2,500-token spill.
-START_CEILINGS = {"claude": 9500, "codex": 9000, "opencode": 9500}
+#: Code's 10,000-character preview, Codex's about its 2,500-token spill, and Pi's as
+#: Claude's, since Pi's extension puts it in as one custom message the model reads whole.
+START_CEILINGS = {"claude": 9500, "codex": 9000, "opencode": 9500, "pi": 9500}
 #: The ceiling for any other harness.
 DEFAULT_CEILING = min(START_CEILINGS.values())
 
@@ -204,6 +227,12 @@ class Listener:
     #: with the session's environment, it returns how many recent turns the row wants
     #: on each prompt's event (0 for none).
     recent_turns: str | None = None
+    #: On an `after-tool` row, the tools whose calls carry their input and result to it.
+    tools: frozenset[str] = frozenset()
+    #: The row's reply-text function, `"package.module:function"`, or None: called with
+    #: the session's environment, it returns true when the row wants `reply_text` on
+    #: main-loop `after-tool` and `turn` events.
+    reply_text: str | None = None
     _fn: Callable[[SessionEvent], object] | None = field(default=None, repr=False)
     _floor_fn: Callable[[SessionEvent], object] | None = field(default=None, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
@@ -319,8 +348,10 @@ def load(entries: Iterable | None = None, *, order: Iterable[str] | None = None,
             broken.append(Broken(name, f"its registration does not load: "
                                        f"{type(exc).__name__}: {exc}"))
             continue
-        listeners.extend(Listener(name, events, target, floor, wait_ms, recent)
-                         for events, target, floor, wait_ms, recent in rows)
+        listeners.extend(Listener(name, events, target, floor, wait_ms, recent, tools,
+                                  reply_text)
+                         for events, target, floor, wait_ms, recent, reply_text, tools
+                         in rows)
         notices.extend(Notice(name, reason) for reason in said)
     for b in broken:
         log.warning("listeners of %s are off: %s", b.module, b.reason)
@@ -342,11 +373,12 @@ def _start_settings(env) -> tuple[tuple[str, ...] | None, int]:
 
 
 def _rows(module) -> tuple[list[tuple[frozenset[str], str, str | None, str | None,
-                                      str | None]],
+                                      str | None, str | None, frozenset[str]]],
                           list[str]]:
-    """The rows of a `LISTENERS` as `(events, target, floor, wait_ms, recent_turns)`,
-    and what the doctor should say of what was ignored: options this turns doesn't
-    know, and rows longer than three items."""
+    """The rows of a `LISTENERS` as `(events, target, floor, wait_ms, recent_turns,
+    reply_text, tools)`, and what the doctor should say of what was ignored: options this
+    turns doesn't know, `tools` on a row not naming `after-tool`, `reply_text` on a row
+    naming neither `after-tool` nor `turn`, and rows longer than three items."""
     rows = getattr(module, "LISTENERS", None)
     if not isinstance(rows, (tuple, list)):
         raise ValueError("it defines no LISTENERS tuple")
@@ -359,7 +391,7 @@ def _rows(module) -> tuple[list[tuple[frozenset[str], str, str | None, str | Non
         if len(row) > 3:
             longer += 1
         events, target = row[0], row[1]
-        floor, wait_ms, recent, unknown_options = _options(
+        floor, wait_ms, recent, reply_text, tools, unknown_options = _options(
             row, row[2] if len(row) > 2 else None)
         said.extend(f"this turns doesn't know option {k!r} (row {target!r}); it is "
                     "ignored" for k in unknown_options)
@@ -377,7 +409,15 @@ def _rows(module) -> tuple[list[tuple[frozenset[str], str, str | None, str | Non
         if not isinstance(target, str) or not _TARGET.fullmatch(target):
             raise ValueError(f"the row {row!r} has target {target!r}; use "
                              '"package.module:function"')
-        out.append((events, target, floor, wait_ms, recent))
+        if tools and AFTER_TOOL not in events:
+            said.append(f"option 'tools' is for a row naming {AFTER_TOOL} (row "
+                        f"{target!r}); it is ignored")
+            tools = frozenset()
+        if reply_text and not (events & {AFTER_TOOL, "turn"}):
+            said.append(f"option 'reply_text' is for a row naming {AFTER_TOOL} or turn "
+                        f"(row {target!r}); it is ignored")
+            reply_text = None
+        out.append((events, target, floor, wait_ms, recent, reply_text, tools))
     if longer:
         said.append(f"{longer} of its rows carry more than (events, target, options); "
                     "this turns is older than the row and reads only its first three "
@@ -385,25 +425,71 @@ def _rows(module) -> tuple[list[tuple[frozenset[str], str, str | None, str | Non
     return out, said
 
 
-def _options(row, options) -> tuple[str | None, str | None, str | None, list[str]]:
-    """A row's floor, prompt-wait and recent-turns functions from its options table,
-    and the option names this turns doesn't know. A table that isn't one, or an option
-    that isn't a target, refuses the row."""
+def _options(row, options) -> tuple[str | None, str | None, str | None, str | None,
+                                    frozenset[str], list[str]]:
+    """A row's floor, prompt-wait, recent-turns and reply-text functions and its tools
+    from its options table, and the option names this turns doesn't know. A table that
+    isn't one, a function option that isn't a target, or `tools` that isn't tool names
+    refuses the row, as does a tool name holding a character the host's PostToolUse
+    command can't carry (one of `codex_hooks.UNSAFE_CHARS` or a control character)."""
     if options is None:
-        return None, None, None, []
+        return None, None, None, None, frozenset(), []
     if not isinstance(options, Mapping):
         raise ValueError(f"the row {row!r} has a third item that is not a table of "
                          "options; use {\"floor\": \"package.module:function\"}")
     named = []
-    for key in OPTIONS:
+    for key in _FUNCTION_OPTIONS:
         value = options.get(key)
         if value is not None and (not isinstance(value, str)
                                   or not _TARGET.fullmatch(value)):
             raise ValueError(f"the row {row!r} has {key} {value!r}; use "
                              '"package.module:function"')
         named.append(value)
-    floor, wait_ms, recent = named
-    return floor, wait_ms, recent, sorted(str(k) for k in options if k not in OPTIONS)
+    floor, wait_ms, recent, reply_text = named
+    tools = options.get("tools")
+    if isinstance(tools, str):
+        tools = (tools,)
+    if tools is None:
+        tools = ()
+    if not isinstance(tools, (tuple, list, frozenset, set)) \
+            or not all(isinstance(t, str) and t for t in tools):
+        raise ValueError(f"the row {row!r} has tools {options.get('tools')!r}; use a "
+                         'list of tool names, ["RemoteTrigger"]')
+    for tool in tools:
+        bad = next((c for c in tool if c in UNSAFE_CHARS or ord(c) < 32), None)
+        if bad is not None:
+            raise ValueError(f"the row {row!r} names the tool {tool!r}, holding {bad!r}, "
+                             "which Claude Code's hook command can't carry; a tool name "
+                             f"holds none of {''.join(sorted(UNSAFE_CHARS))} and no "
+                             "control character")
+    return (floor, wait_ms, recent, reply_text, frozenset(tools),
+            sorted(str(k) for k in options if k not in OPTIONS))
+
+
+def wants_reply_text(listener: Listener, env: Mapping[str, str]) -> bool:
+    """Whether `listener`'s `reply_text` function (called with `env`) returns True. False
+    when the row has none, or when it does not import, raises, or answers something other
+    than a bool (logged). Never raises."""
+    if listener.reply_text is None:
+        return False
+    try:
+        value = _import(listener.reply_text)(env)
+    except Exception as exc:  # noqa: BLE001 - one row's fault costs its own reply text
+        log.warning("the reply_text %s of row %s failed: %s: %s; it adds nothing",
+                    listener.reply_text, listener.target, type(exc).__name__, exc)
+        return False
+    if value is None:
+        return False
+    if not isinstance(value, bool):
+        log.warning("the reply_text %s of row %s answered %r, not a bool; it adds nothing",
+                    listener.reply_text, listener.target, value)
+        return False
+    return value
+
+
+def reply_text_wanted(registry: Registry, event: str, env: Mapping[str, str]) -> bool:
+    """Whether any row naming `event` wants `reply_text` for this session."""
+    return builtins.any(wants_reply_text(ls, env) for ls in registry.naming(event))
 
 
 def recent_turns_wanted(registry: Registry, env: Mapping[str, str]) -> int:
@@ -706,7 +792,8 @@ After = Callable[[Listener, SessionEvent], None]
 
 
 def ask(registry: Registry, event: SessionEvent, wait_s: float, *,
-        wait: bool = False, after: After | None = None) -> str | None:
+        wait: bool = False, after: After | None = None,
+        reply_text_listeners: Iterable[int] | None = None) -> str | None:
     """Ask every listener that names `event.event`, bounded together by `wait_s`.
 
     A `ready` or `start` event is the start moment: every `ready` row is told, and the
@@ -716,14 +803,19 @@ def ask(registry: Registry, event: SessionEvent, wait_s: float, *,
     running on, unless `wait` asks it to wait for them up to `wait_s` too (the endpoint's
     own end, so a `gone` call is not cut off by the process exiting). `after`, when given,
     is called in each listener's thread once its call returned (the endpoint reads floors
-    there).
+    there). When `reply_text_listeners` is given (the `id()`s of rows that asked for
+    `reply_text`), every other row gets `reply_text` None.
     """
     if event.event in ("ready", "start"):
         return _start(registry, event, wait_s, after)
     chosen = registry.naming(event.event)
     if not chosen:
         return None
-    answers, done, threads = _launch(chosen, event, after)
+    if reply_text_listeners is None:
+        answers, done, threads = _launch(chosen, event, after)
+    else:
+        answers, done, threads = _launch(chosen, event, after,
+                                         reply_text_listeners=reply_text_listeners)
     context = event.event in CONTEXT_EVENTS
     if not (context or wait):
         return None
@@ -890,14 +982,20 @@ def _kill_group(proc: subprocess.Popen) -> None:
             pass
 
 
-def _launch(chosen: list[Listener], event: SessionEvent, after: After | None = None):
+def _launch(chosen: list[Listener], event: SessionEvent, after: After | None = None, *,
+            reply_text_listeners: Iterable[int] | None = None):
     answers: list[object] = [None] * len(chosen)
     done = [False] * len(chosen)
+    allowed = None if reply_text_listeners is None else frozenset(reply_text_listeners)
     # Each call gets its own copy of the environment, so no listener changes another's.
-    threads = [threading.Thread(target=_call,
-                                args=(ls, replace(event, env=dict(event.env)), answers,
-                                      done, i, after),
-                                name=f"turns-listener-{ls.module}", daemon=True)
+    threads = [threading.Thread(
+        target=_call,
+        args=(ls,
+              replace(event, env=dict(event.env),
+                      reply_text=event.reply_text
+                      if allowed is None or id(ls) in allowed else None),
+              answers, done, i, after),
+        name=f"turns-listener-{ls.module}", daemon=True)
                for i, ls in enumerate(chosen)]
     for t in threads:
         t.start()
@@ -989,6 +1087,10 @@ class _Lane:
 class AfterTool:
     """One endpoint's after-tool rows, each on a lane of its own (the rule above).
 
+    An asked event's `tool_input`, `tool_response` and `tool_io_dropped` reach only the
+    rows whose `tools` name its tool; every other row's event has all three None. A
+    dropped pair a row names is logged once per row and counted in `dropped`.
+
     `after` is called in the row's thread once its listener returned, before the thread
     is free again; `clock` stands in for `time.monotonic` (tests)."""
 
@@ -1002,18 +1104,34 @@ class AfterTool:
         self._lanes = {rid: _Lane(rid) for rid in self.rows}
         self._jobs = itertools.count(1)
         self._said: set[tuple[str, str]] = set()
+        self._dropped: dict[str, int] = {}
         self._closed = False
 
-    def ask(self, event: SessionEvent, ids: Iterable[str] | None = None) -> str | None:
+    @property
+    def io_tools(self) -> tuple[str, ...]:
+        """The tools some row names, sorted: the calls whose input and result the
+        harness forwards."""
+        return tuple(sorted(set().union(*(ls.tools for ls in self.rows.values()))))
+
+    def dropped(self) -> dict[str, int]:
+        """For each row that has had one, how many calls of a tool it names came without
+        their input and result because they would not fit a message."""
+        with self._cond:
+            return dict(self._dropped)
+
+    def ask(self, event: SessionEvent, ids: Iterable[str] | None = None, *,
+            reply_text_rows: Iterable[str] | None = None) -> str | None:
         """Ask the rows `ids` names (every row when None) about one tool call, bounded
         together by `wait_s` from now. Returns their texts joined, or None. An id that
-        names no row is skipped. Never raises."""
+        names no row is skipped. When `reply_text_rows` is given, only the row ids it
+        names keep `event.reply_text`; every other row gets None. Never raises."""
         t0 = self._clock()
         deadline = t0 + self.wait_s
         wanted = None if ids is None else set(i for i in ids if isinstance(i, str))
         chosen = [rid for rid in self.rows if wanted is None or rid in wanted]
         if not chosen:
             return None
+        reply_allowed = None if reply_text_rows is None else frozenset(reply_text_rows)
         futures: dict[str, concurrent.futures.Future] = {}
         with self._cond:
             if self._closed:
@@ -1024,7 +1142,9 @@ class AfterTool:
                 for rid in list(pending):
                     lane = self._lanes[rid]
                     if lane.free():
-                        futures[rid] = self._start(lane, self.rows[rid], event, deadline)
+                        futures[rid] = self._start(
+                            lane, self.rows[rid], event, deadline,
+                            keep_reply_text=reply_allowed is None or rid in reply_allowed)
                         pending.remove(rid)
                     elif deadline <= now or lane.hung(now):
                         self._say(rid, "busy", f"every thread of after-tool row {rid} was "
@@ -1054,13 +1174,26 @@ class AfterTool:
         return JOIN.join(texts) if texts else None
 
     def _start(self, lane: _Lane, listener: Listener, event: SessionEvent,
-               deadline: float) -> concurrent.futures.Future:
+               deadline: float, *, keep_reply_text: bool = True) -> concurrent.futures.Future:
         """Under the condition: admit one job on `lane` and hand it to a thread."""
         job = next(self._jobs)
         lane.running[job] = deadline
         future: concurrent.futures.Future = concurrent.futures.Future()
-        lane.jobs.put((job, listener, replace(event, env=dict(event.env), deadline=deadline),
-                       future))
+        reply_text = event.reply_text if keep_reply_text else None
+        if event.tool is not None and event.tool in listener.tools:
+            if event.tool_io_dropped:
+                self._dropped[lane.id] = self._dropped.get(lane.id, 0) + 1
+                if (lane.id, "dropped") not in self._said:
+                    self._said.add((lane.id, "dropped"))
+                    log.warning("after-tool row %s got a call of %s without its input and "
+                                "result: they would not fit a message", lane.id, event.tool)
+            row_event = replace(event, env=dict(event.env), deadline=deadline,
+                                reply_text=reply_text)
+        else:
+            row_event = replace(event, env=dict(event.env), deadline=deadline,
+                                tool_input=None, tool_response=None, tool_io_dropped=None,
+                                reply_text=reply_text)
+        lane.jobs.put((job, listener, row_event, future))
         if lane.idle == 0 and lane.threads < AFTER_WORKERS:
             lane.threads += 1
             lane.idle += 1
@@ -1238,4 +1371,5 @@ __all__ = ["GROUP", "EVENTS", "RESERVED", "OPTIONS", "CONTEXT_EVENTS", "JOIN",
            "Broken", "Notice", "Registry", "Entry", "Plan", "SessionEvent", "After",
            "default_order", "start_ceiling", "load", "plan", "is_file_entry", "cut",
            "share_out", "ask", "after_rows", "AfterTool", "Floors", "CYCLE_READY_SOURCES",
-           "FORK_SOURCE", "is_claude_fork", "prompt_wait_ms", "recent_turns_wanted"]
+           "FORK_SOURCE", "is_claude_fork", "prompt_wait_ms", "recent_turns_wanted",
+           "reply_text_wanted", "wants_reply_text"]

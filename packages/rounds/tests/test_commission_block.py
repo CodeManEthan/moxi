@@ -101,10 +101,14 @@ def test_the_block_says_the_build_its_dirs_commands_and_who_finishes_after_what(
     assert said[:2] == [f"round {ROUND}   stage B1   flow full",
                         f"repo proj-a   branch work   base {base}   target main"]
     assert said[4] == "         (logs and probes only: removed when the build ends)"
-    assert said[5:] [:6] == [
+    assert said[5:] [:7] == [
         "you run three commands, from the worktree: moxi rounds claim (first), moxi rounds "
         "next, moxi rounds finish",
         "a question for the operator: tell your lead",
+        "a setting you add that is off by default, or a step the work needs after landing "
+        "before it runs as built, is a switch: record it when you add it, moxi rounds "
+        f"switch {ROUND} (--key MODULE:KEY | --what TEXT) --how TEXT --needs "
+        "lead|operator --stage B1",
         "finish: merge into main, by builder, after its verification is recorded "
         "publishable by the checker.",
         "        You do not record a verdict or mark a finding.",
@@ -112,6 +116,58 @@ def test_the_block_says_the_build_its_dirs_commands_and_who_finishes_after_what(
         "rulings this build follows: none"]
     assert "slices: 1a the log and its fold (40 min)" in said
     assert any(line.startswith("skipped by the operator: verify-design (C") for line in said)
+
+
+def with_systems(round_dir, systems='["windows"]'):
+    """Freeze a design whose B1 names `systems`, and skip its verification."""
+    text = ("# A design\n\n```toml rounds\n"
+            + STAGE.replace('after = []', f'after = []\nsystems = {systems}', 1)
+            + "\n```\n")
+    (round_dir / "design.md").write_text(text, encoding="utf-8")
+    freezing.freeze(ROUND, by="scout")
+    rule("skip:verify-design")
+
+
+CI = """\
+    [projects.proj-a]
+    check = {{ command = "true", timeout_s = 60 }}
+    ci = {{ workflows = [".github/workflows/ci.yml"], local = "none", remote = "origin", ref = "ci/{{branch}}"{more} }}
+    """
+
+
+def test_a_stage_with_target_systems_gets_their_line_after_who_finishes(
+        round_dir, machines_record, write_config, capsys):
+    write_config(CI.format(more=', full_ref = "full/{branch}"'))
+    machines_record.add("win-box", os="windows", roles=["test"], shell="powershell")
+    with_systems(round_dir)
+
+    said = commission(capsys).splitlines()
+
+    at = said.index("        You do not record a verdict or mark a finding.")
+    assert said[at + 1] == ("target systems: windows: prove the fix on win-box with moxi "
+                            "remote run; before finish your lead pushes full/work at "
+                            "your tip")
+    assert said[at + 2] == "reads: nothing named"
+
+
+def test_the_target_systems_line_has_no_push_where_the_repo_names_no_full_ref(
+        round_dir, machines_record, write_config, capsys):
+    write_config(CI.format(more=""))
+    machines_record.add("win-box", os="windows", roles=["test"], shell="powershell")
+    with_systems(round_dir)
+
+    said = commission(capsys).splitlines()
+
+    assert [line for line in said if line.startswith("target systems:")] == [
+        "target systems: windows: prove the fix on win-box with moxi remote run"]
+
+
+def test_a_stage_with_no_target_system_gets_no_line(round_dir, capsys):
+    ready(round_dir)
+
+    said = commission(capsys).splitlines()
+
+    assert not any(line.startswith("target systems:") for line in said)
 
 
 def test_a_repo_with_generated_files_gives_the_builder_merge_target_and_when(

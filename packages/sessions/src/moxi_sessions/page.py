@@ -290,7 +290,7 @@ LIMIT_WINDOW = lb.Out("table", items={
 #: * `tool_result`: `call_id`, `is_error`, `size_bytes`.
 #: * `marker`: `marker`, and its fields: `trigger` and `pre_tokens` (compaction),
 #:   `duration_ms` (turn_end), `title` and `title_source` (title), `model`, `provider` and
-#:   `service_tier` (settings).
+#:   `service_tier` (settings), `parent` (fork: the parent session's id).
 #: * `request`: `request_id`, `model`, `response_model`, `provider`, `service_tier`, the
 #:   token counts, `cost_usd`, `context_window`, `sidechain`, `synthetic`, `final`.
 #: * `limits`: `limit_id`, `limit_name`, `plan_type`, `windows`.
@@ -331,6 +331,7 @@ RECORD = lb.Out("table", items={
     "duration_ms": _MAYBE_INT,
     "title": _MAYBE_SAYS,
     "title_source": _MAYBE,
+    "parent": _MAYBE,
     # request (and a marker's settings, and a user message's model)
     "request_id": _TEXT,
     "model": _MAYBE,

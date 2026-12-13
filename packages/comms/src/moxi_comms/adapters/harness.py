@@ -280,7 +280,11 @@ class HarnessAdapter:
             stop_facts=lambda fields: self.stop_facts(fields), log=self.log,
             moment="turn end", check="reply check", start="",
             form=lambda: self.layer_form)
-        self.exit_hook = exit_hook or (lambda: os.kill(os.getpid(), signal.SIGTERM))
+        #: Set when the session ends on the harness's side (`exit_hook`'s default): the
+        #: wrapper waits on it and stops, running every `finally`. A signal to its own
+        #: process would be TerminateProcess on Windows, which runs none.
+        self.exit_requested = threading.Event()
+        self.exit_hook = exit_hook or self.exit_requested.set
         self._make_holder()
         # The claim socket's `mail` answers the replies this session owes from the
         # ledger; the holder keeps the last refusal itself.

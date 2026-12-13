@@ -37,7 +37,7 @@ RETIRED = {
 
 def test_every_key_has_its_default():
     read = settings.read()
-    assert read["harnesses"] == ["claude", "codex", "opencode"]
+    assert read["harnesses"] == ["claude", "codex", "opencode", "pi"]
     assert read["index.include_subagents"] is False
     assert read["index.tail_chars"] == 1000
     assert read["redact.sets"] == ["credentials", "broad"]

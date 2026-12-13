@@ -9,9 +9,10 @@ import subprocess
 import sys
 
 import pytest
+from moxi import owned
 
 from moxi_rounds import (builds, dropping, listing, log, opening, places, showing, stages,
-                         state, sweeping)
+                         state)
 from moxi_rounds.cli import main
 from moxi_rounds.errors import Refused
 
@@ -237,7 +238,7 @@ def test_where_the_processes_cant_be_read_the_drop_says_the_gate_was_not_run(
     def unreadable(**_how):
         raise OSError("no /proc")
 
-    monkeypatch.setattr(sweeping, "_process_table", unreadable)
+    monkeypatch.setattr(owned, "process_table", unreadable)
     scratch, _proc = scratch_in_use
 
     dropped = operator_drops()
