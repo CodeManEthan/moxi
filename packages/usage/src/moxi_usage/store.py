@@ -28,7 +28,8 @@ the `claimed` view picks: among the copies in files that are not excluded, the o
 file has the earliest `first_ts`, then the largest `size`, then the lowest `rank`, then
 the first `path` (OpenCode's session id and the row id after that, so a tie still has one
 answer). Reports read `requests.won` instead of the view, because the view partitions
-every request in the index on every read. The rule that keeps the two the same: a key's
+every request in the index on every read; `claimed_within` gives the view's rows under a
+filter by numbering only the copies of the keys the filter meets. The rule that keeps the two the same: a key's
 claim is worked out again in the same transaction as any change to a copy of it, or to the
 order or exclusion of a file that holds one. So every write here takes a `touched` set and
 adds the keys it changed; the caller runs `claim(conn, touched)` before its transaction
@@ -948,6 +949,29 @@ def claim(conn: sqlite3.Connection, keys: Iterable[int]) -> int:
         conn.execute("DELETE FROM temp.claim_keys")
 
 
+def claimed_within(where: str, args: Sequence[Any]) -> tuple[str, list[Any]]:
+    """A `SELECT` whose rows are the `(file_id, key)` of the `claimed` view's rows that
+    meet `where`, and its arguments. `where` is a condition over a request `r` and its
+    file `f`, with `args` for its `?`s.
+
+    The view numbers every request in the index before any filter applies, so reading it
+    for one session takes seconds on a large index. This numbers only the copies of the
+    keys that have a copy meeting `where` (every copy of such a key, so each key's claim
+    is the view's), then keeps the first copy where it meets `where` too: the view's rows
+    under the same filter, at a cost that follows the filter's rows."""
+    sql = (
+        "SELECT file_id, key FROM ("
+        " SELECT r.file_id, r.key,"
+        f" ROW_NUMBER() OVER (PARTITION BY r.key ORDER BY {CLAIM_ORDER}) AS claim_n,"
+        f" ({where}) AS hit"
+        " FROM requests r JOIN files f ON f.id = r.file_id"
+        " WHERE f.excluded IS NULL AND r.key IN ("
+        "  SELECT r.key FROM requests r JOIN files f ON f.id = r.file_id"
+        f"  WHERE f.excluded IS NULL AND ({where})))"
+        " WHERE claim_n = 1 AND hit")
+    return sql, [*args, *args]
+
+
 def claim_all(conn: sqlite3.Connection) -> int:
     """Work out every key's claim, requests' and loads', as a rebuild ends. Returns how
     many rows changed."""
@@ -1080,6 +1104,7 @@ __all__ = [
     "request_row", "unknown_columns", "upsert_requests", "delete_requests",
     "COMPACTION", "MarkRow", "mark_row", "marker_line", "upsert_marks", "delete_marks",
     "settle_marks", "add_prompts", "delete_prompts", "claim", "claim_all", "check",
+    "claimed_within",
     "LOAD_CLAIM_ORDER", "UNSURE", "LoadRow", "LOAD_COLUMNS", "load_row", "upsert_loads",
     "delete_loads", "settle_loads",
 ]

@@ -4,6 +4,8 @@ import json
 import math
 from types import SimpleNamespace
 
+import pytest
+
 import moxi.store
 from moxi_usage import accounts, index, jobs, readings, store
 
@@ -27,19 +29,19 @@ def configured(tmp_path, harness="codex", *, plan=True):
 
 
 def add_file(root, session, requests, *, harness="codex", account="main", lane=None,
-             path=None):
+             path=None, **fields):
     conn = store.open_index()
     touched = set()
     lane = lane or f"account:{account}"
     path = str(path or (root / f"{session}.jsonl"))
+    facts = {"rank": 0, "size": 100, "first_ts": min(row.ts for row in requests), **fields}
     try:
         with moxi.store.transaction(conn):
             file_id = store.upsert_file(
-                conn, lane=lane, path=path, touched=touched, harness=harness, rank=0,
-                kind="main", session_id=session, size=100, mtime_ns=200, dev=3, ino=4,
-                cursor="cursor-1", first_ts=min(row.ts for row in requests),
-                last_ts=max(row.ts for row in requests), read_at=300,
-                source_root=accounts.normalize(root), usage_account_id=account)
+                conn, lane=lane, path=path, touched=touched, harness=harness,
+                kind="main", session_id=session, mtime_ns=200, dev=3, ino=4,
+                cursor="cursor-1", last_ts=max(row.ts for row in requests), read_at=300,
+                source_root=accounts.normalize(root), usage_account_id=account, **facts)
             store.upsert_requests(conn, file_id, requests, touched=touched)
             store.claim(conn, touched)
     finally:
@@ -390,3 +392,223 @@ def test_source_observation_extends_when_the_same_session_grows(tmp_path):
             math.nextafter(200.0, math.inf))
     finally:
         conn.close()
+
+
+def count_copies(monkeypatch):
+    """Record the run id of every token copy and every windows pass the ingest makes."""
+    made = {"tokens": [], "windows": []}
+    copy, finish = jobs._copy_tokens, jobs._finish_windows
+
+    def counted_copy(conn, index_conn, run_id, *args):
+        made["tokens"].append(run_id)
+        return copy(conn, index_conn, run_id, *args)
+
+    def counted_finish(conn, index_conn, run_id, *args):
+        made["windows"].append(run_id)
+        return finish(conn, index_conn, run_id, *args)
+
+    monkeypatch.setattr(jobs, "_copy_tokens", counted_copy)
+    monkeypatch.setattr(jobs, "_finish_windows", counted_finish)
+    return made
+
+
+def test_a_second_pass_copies_nothing_for_complete_source_sessions(tmp_path,
+                                                                   monkeypatch):
+    root = configured(tmp_path, "muse", plan=False)
+    add_file(root, "one", [request(1, 100), request(2, 110)], harness="muse")
+    add_file(root, "two", [request(3, 200)], harness="muse")
+    made = count_copies(monkeypatch)
+    assert jobs.ingest_source_sessions() == 2
+    assert len(made["tokens"]) == 2
+
+    made["tokens"].clear()
+    made["windows"].clear()
+    assert jobs.ingest_source_sessions() == 0
+    assert made == {"tokens": [], "windows": []}
+    conn = readings.open_store()
+    try:
+        assert conn.execute("SELECT count(*) FROM usage_job_tokens").fetchone()[0] == 3
+        states = {row[0] for row in conn.execute("SELECT telemetry_state FROM usage_jobs")}
+        assert states == {"complete"}
+    finally:
+        conn.close()
+
+
+def test_only_the_source_session_whose_end_moved_is_copied_again(tmp_path, monkeypatch):
+    root = configured(tmp_path, "muse", plan=False)
+    path = root / "growing.jsonl"
+    add_file(root, "growing", [request(1, 100)], harness="muse", path=path)
+    add_file(root, "still", [request(5, 150)], harness="muse")
+    jobs.ingest_source_sessions()
+    made = count_copies(monkeypatch)
+    add_file(root, "growing", [request(1, 100), request(2, 200)], harness="muse",
+             path=path)
+    assert jobs.ingest_source_sessions() == 0
+    grown = jobs._source_run_id("muse", accounts.normalize(root), "growing")
+    assert made["tokens"] == [grown]
+    conn = readings.open_store()
+    try:
+        assert conn.execute(
+            "SELECT count(*) FROM usage_job_tokens WHERE run_id = ?", (grown,)
+        ).fetchone()[0] == 2
+        assert conn.execute(
+            "SELECT ended_at, indexed_at, telemetry_state FROM usage_jobs "
+            "WHERE run_id = ?", (grown,)).fetchone()[:] == (
+                math.nextafter(200.0, math.inf), math.nextafter(200.0, math.inf),
+                "complete")
+    finally:
+        conn.close()
+
+
+def test_a_pending_source_session_is_copied_again(tmp_path, monkeypatch):
+    root = configured(tmp_path, "muse", plan=False)
+    add_file(root, "broken", [request(1, 100)], harness="muse")
+    jobs.ingest_source_sessions()
+    conn = readings.open_store()
+    try:
+        conn.execute("UPDATE usage_jobs SET telemetry_state = 'pending'")
+        conn.commit()
+    finally:
+        conn.close()
+    made = count_copies(monkeypatch)
+    jobs.ingest_source_sessions()
+    assert len(made["tokens"]) == 1
+
+
+def test_a_complete_source_session_waiting_on_an_after_reading_finishes_its_window(
+        tmp_path, monkeypatch):
+    root = configured(tmp_path, "muse")
+    add_muse_reading(root, 50, 10)
+    add_file(root, "waits", [request(1, 100)], harness="muse")
+    jobs.ingest_source_sessions()
+    assert window_after() == (None, "no-after-reading")
+
+    made = count_copies(monkeypatch)
+    add_muse_reading(root, 200, 12)
+    jobs.ingest_source_sessions()
+    assert made["tokens"] == []
+    assert len(made["windows"]) == 1
+    assert window_after()[0] == 12
+
+    made["windows"].clear()
+    jobs.ingest_source_sessions()
+    assert made == {"tokens": [], "windows": []}
+
+
+def add_muse_reading(root, observed, used):
+    conn = readings.open_store()
+    try:
+        row = readings.Reading(
+            "muse", "codex", 300, "primary", used, 1000, observed, "app-server",
+            session_id="limits", plan_type="pro", source_root=str(root),
+            usage_account_id="main")
+        assert readings.store(conn, [row], now=observed, days=8) == 1
+    finally:
+        conn.close()
+
+
+def window_after():
+    conn = readings.open_store()
+    try:
+        row = conn.execute(
+            "SELECT after_percent, rejection_reason FROM usage_job_windows").fetchone()
+        return tuple(row)
+    finally:
+        conn.close()
+
+
+def test_the_ingest_keeps_to_the_lanes_it_is_given(tmp_path, monkeypatch):
+    root = configured(tmp_path, "muse", plan=False)
+    add_file(root, "mine", [request(1, 100)], harness="muse")
+    made = count_copies(monkeypatch)
+    assert jobs.ingest_source_sessions(lanes=[]) == 0
+    assert jobs.ingest_source_sessions(lanes=["account:other"]) == 0
+    assert made["tokens"] == []
+    assert jobs.ingest_source_sessions(lanes=["account:main"]) == 1
+    assert len(made["tokens"]) == 1
+
+
+def test_a_reap_pass_sweeps_only_its_own_lanes(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(jobs, "ingest_source_sessions",
+                        lambda *, lanes=None, env=None: seen.append(lanes) or 0)
+    configured(tmp_path, "muse", plan=False)
+    index.pass_(lanes=["account:main"], projects=None)
+    index.pass_(projects=None)
+    assert seen == [["account:main"], None]
+
+
+def claim_fixture(tmp_path):
+    """Three sessions of one root and one of another, whose files hold copies of the
+    same keys at different claim orders, with an excluded file that would win them."""
+    root = configured(tmp_path, "muse", plan=False)
+    other = tmp_path / "other-home" / "muse" / "sessions"
+    add_file(root, "a", [request(1, 100), request(2, 110), request(3, 120),
+                         request(4, 130)], harness="muse", path=root / "a.jsonl")
+    # an archive copy of a's later half, read first: it claims 3 and 4 back for a
+    add_file(root, "a", [request(3, 121), request(4, 131)], harness="muse",
+             path=root / "a-copy.jsonl", first_ts=95)
+    # b repeats a's keys 2 and 3 from an earlier start, so it claims 2; 3 stays a-copy's
+    add_file(root, "b", [request(2, 111), request(3, 122), request(5, 140)],
+             harness="muse", first_ts=96)
+    # c ties b's start and loses 5 to b's larger size
+    add_file(root, "c", [request(5, 141), request(6, 150)], harness="muse",
+             first_ts=96, size=50)
+    # another root's copy of key 1 starts first, so a loses key 1
+    add_file(other, "a", [request(1, 101)], harness="muse", account="other",
+             lane="account:other", first_ts=10)
+    # an excluded file would claim everything, but the claim leaves it out
+    add_file(root, "x", [request(key, 90 + key) for key in range(1, 7)], harness="muse",
+             first_ts=1, excluded="imported")
+    return root, other
+
+
+VIEW = ("SELECT c.file_id, c.key FROM claimed c WHERE c.harness = ? "
+        "AND c.usage_account_id = ? AND c.source_root = ? AND c.session_id = ? "
+        "AND c.ts >= ? AND c.ts < ? ORDER BY c.ts, c.seq, c.key")
+
+
+@pytest.mark.parametrize("bounds", [(0, 1000), (105, 125), (121, 122), (500, 600)])
+def test_the_narrowed_claim_read_returns_the_views_rows(tmp_path, bounds):
+    root, other = claim_fixture(tmp_path)
+    conn = store.connect()
+    try:
+        assert store.check(conn) == []
+        accounts_ = [SimpleNamespace(harness="muse", id="main",
+                                     source_root=accounts.normalize(root)),
+                     SimpleNamespace(harness="muse", id="other",
+                                     source_root=accounts.normalize(other))]
+        compared = 0
+        for account in accounts_:
+            for session in ("a", "b", "c", "x"):
+                args = (account.harness, account.id, account.source_root, session,
+                        *bounds)
+                want = [tuple(row) for row in conn.execute(VIEW, args)]
+                claimed, given = jobs._session_claims(account, *bounds, session)
+                got = [tuple(row) for row in conn.execute(
+                    f"SELECT c.file_id, c.key FROM ({claimed}) c JOIN requests r "
+                    "ON r.file_id = c.file_id AND r.key = c.key "
+                    "ORDER BY r.ts, r.seq, r.key", given)]
+                assert got == want, (account.id, session)
+                compared += len(want)
+        if bounds == (0, 1000):
+            # the window matters: a keeps only key 2's loss to b and key 1's to other
+            keys = {row[1] for row in conn.execute(
+                VIEW, ("muse", "main", accounts.normalize(root), "a", *bounds))}
+            assert keys == {3, 4}
+            assert compared == 6
+    finally:
+        conn.close()
+
+
+def test_a_source_session_copies_the_same_rows_the_claimed_view_gives(tmp_path):
+    root, _other = claim_fixture(tmp_path)
+    jobs.ingest_source_sessions(lanes=["account:main"])
+    conn = readings.open_store()
+    try:
+        copied = {(row[0], int(row[1])) for row in conn.execute(
+            "SELECT j.session_id, t.source_request_key FROM usage_job_tokens t "
+            "JOIN usage_jobs j ON j.run_id = t.run_id")}
+    finally:
+        conn.close()
+    assert copied == {("a", 3), ("a", 4), ("b", 2), ("b", 5), ("c", 6)}

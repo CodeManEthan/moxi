@@ -17,7 +17,7 @@ import hashlib
 import json
 import math
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -144,31 +144,53 @@ def finish_job(start: JobStart, ended_at: float, outcome: str,
         return _set_failure(start.run_id, "index-error", "error", str(exc), env)
 
 
-def ingest_source_sessions(*, env: Mapping[str, str] | None = None) -> int:
+def ingest_source_sessions(*, lanes: Iterable[str] | None = None,
+                           env: Mapping[str, str] | None = None) -> int:
     """Record newly indexed unqueued Muse, Grok and Antigravity source sessions.
 
     A row is made only when the index's exact source root still resolves to its one
     configured account.  The deterministic id makes every index pass idempotent.
+    ``lanes`` keeps the sessions of those index lanes, the ones a pass just read; None
+    takes every lane.
+
+    A session whose observation is already complete for the same start and end is left
+    alone: its tokens are not copied again, and its windows are worked out again only
+    while one of them has a before reading and waits for its after reading.  So a pass
+    copies only new sessions and sessions whose end moved.
     """
     from . import store
+    from .settings import current
 
+    wanted = None if lanes is None else sorted(set(lanes))
+    if wanted is not None and not wanted:
+        return 0
+    settings = current(env)
     index_conn = store.connect(env=env)
     readings_conn = _open_store(env)
     added = 0
     try:
+        in_lanes = ("" if wanted is None
+                    else f"AND f.lane IN ({','.join('?' * len(wanted))}) ")
         rows = index_conn.execute(
             "SELECT f.harness, f.source_root, f.usage_account_id, f.session_id, "
             "min(r.ts), max(r.ts) "
             "FROM files f JOIN requests r ON r.file_id = f.id "
             "WHERE f.harness IN ('muse', 'grok', 'antigravity') "
             "AND f.source_root IS NOT NULL AND f.usage_account_id IS NOT NULL "
-            "AND f.session_id IS NOT NULL AND f.excluded IS NULL "
-            "GROUP BY f.harness, f.source_root, f.usage_account_id, f.session_id"
-        ).fetchall()
+            "AND f.session_id IS NOT NULL AND f.excluded IS NULL " + in_lanes +
+            "GROUP BY f.harness, f.source_root, f.usage_account_id, f.session_id",
+            wanted or ()).fetchall()
+        done = {row["run_id"]: row for row in readings_conn.execute(
+            "SELECT run_id, started_at, ended_at, indexed_at FROM usage_jobs "
+            "WHERE kind = 'source-session' AND telemetry_state != 'pending'")}
+        waiting = {row[0] for row in readings_conn.execute(
+            "SELECT DISTINCT w.run_id FROM usage_job_windows w "
+            "JOIN usage_jobs j ON j.run_id = w.run_id WHERE j.kind = 'source-session' "
+            "AND w.before_reading_id IS NOT NULL AND w.after_reading_id IS NULL")}
         for harness, source_root, account_id, session_id, started, ended in rows:
             if started is None or ended is None:
                 continue
-            account = accounts.resolve(harness, source_root, env=env)
+            account = accounts.resolve(harness, source_root, settings, env=env)
             if account is None or account.id != account_id:
                 continue
             queued = readings_conn.execute(
@@ -180,6 +202,14 @@ def ingest_source_sessions(*, env: Mapping[str, str] | None = None) -> int:
                 continue
             run_id = _source_run_id(harness, source_root, session_id)
             source_end = math.nextafter(float(ended), math.inf)
+            held = done.get(run_id)
+            if (held is not None and held["ended_at"] == source_end
+                    and held["indexed_at"] == source_end
+                    and held["started_at"] <= float(started)):
+                if run_id in waiting:
+                    _finish_windows(readings_conn, index_conn, run_id, account,
+                                    held["started_at"], source_end, session_id)
+                continue
             if _ensure_source_job(readings_conn, run_id, account, float(started),
                                   source_end, session_id):
                 added += 1
@@ -275,13 +305,12 @@ def _ingest_run(run_id: str, *, env: Mapping[str, str] | None) -> JobResult:
 
 def _copy_tokens(conn: Any, index_conn: Any, run_id: str, account: Any,
                  started: float, ended: float, session_id: str) -> tuple[int, str]:
+    claimed, args = _session_claims(account, started, ended, session_id)
     rows = index_conn.execute(
-        "SELECT c.*, f.id AS source_file_id, f.dev AS source_dev, f.ino AS source_ino, "
-        "f.cursor AS source_cursor FROM claimed c JOIN files f ON f.id = c.file_id "
-        "WHERE c.harness = ? AND c.usage_account_id = ? AND c.source_root = ? "
-        "AND c.session_id = ? AND c.ts >= ? AND c.ts < ? ORDER BY c.ts, c.seq, c.key",
-        (account.harness, account.id, account.source_root, session_id, started, ended)
-    ).fetchall()
+        "SELECT r.*, f.id AS source_file_id, f.dev AS source_dev, f.ino AS source_ino, "
+        f"f.cursor AS source_cursor FROM ({claimed}) c JOIN requests r "
+        "ON r.file_id = c.file_id AND r.key = c.key JOIN files f ON f.id = r.file_id "
+        "ORDER BY r.ts, r.seq, r.key", args).fetchall()
     import moxi.store
 
     states: set[str] = set()
@@ -363,11 +392,10 @@ def _finish_windows(conn: Any, index_conn: Any, run_id: str, account: Any,
     _begin_windows(conn, job, account)
     rows = conn.execute("SELECT * FROM usage_job_windows WHERE run_id = ?", (run_id,)
                         ).fetchall()
+    claimed, args = _session_claims(account, started, ended, session_id)
     final_request = index_conn.execute(
-        "SELECT max(ts) FROM claimed WHERE harness = ? AND usage_account_id = ? "
-        "AND source_root = ? AND session_id = ? AND ts >= ? AND ts < ?",
-        (account.harness, account.id, account.source_root, session_id, started, ended)
-    ).fetchone()[0]
+        f"SELECT max(r.ts) FROM ({claimed}) c JOIN requests r "
+        "ON r.file_id = c.file_id AND r.key = c.key", args).fetchone()[0]
     plan_mismatch = False
     if job["plan_epoch_id"] is not None:
         epoch = conn.execute("SELECT mismatch FROM account_plan_epochs WHERE id = ?",
@@ -450,11 +478,26 @@ def _has_request(index_conn: Any, account: Any, after: float | None,
                  before: float | None) -> bool:
     if after is None or before is None or before <= after:
         return False
-    return index_conn.execute(
-        "SELECT 1 FROM claimed WHERE harness = ? AND usage_account_id = ? "
-        "AND source_root = ? AND ts > ? AND ts < ? LIMIT 1",
-        (account.harness, account.id, account.source_root, after, before)
-    ).fetchone() is not None
+    from . import store
+
+    claimed, args = store.claimed_within(
+        "f.harness = ? AND f.usage_account_id = ? AND f.source_root = ? "
+        "AND r.ts > ? AND r.ts < ?",
+        (account.harness, account.id, account.source_root, after, before))
+    return index_conn.execute(f"SELECT 1 FROM ({claimed}) LIMIT 1", args
+                              ).fetchone() is not None
+
+
+def _session_claims(account: Any, started: float, ended: float,
+                    session_id: str) -> tuple[str, list[Any]]:
+    """The `(file_id, key)` rows of the session's claimed requests in `[started, ended)`
+    under the account's source root, and their arguments."""
+    from . import store
+
+    return store.claimed_within(
+        "f.harness = ? AND f.usage_account_id = ? AND f.source_root = ? "
+        "AND f.session_id = ? AND r.ts >= ? AND r.ts < ?",
+        (account.harness, account.id, account.source_root, session_id, started, ended))
 
 
 def _known_windows(conn: Any, job: Any, account: Any) -> list[tuple[str, int]]:
