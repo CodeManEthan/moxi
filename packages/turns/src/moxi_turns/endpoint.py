@@ -26,7 +26,10 @@ Codex or OpenCode host). This module is its harness-free core; an adapter
 - asks the `after-tool` rows after a tool call (`after_tool`) and keeps each row's floor
   (`floors`), which it reads at each `ready` and after each call of the row's listener,
   and hands the harness each time one changes (`Harness.floors_changed`, when the
-  adapter has it). Every listener event carries the session's launch directory, `cwd`,
+  adapter has it). While hidden wake items wait, that map also names `WAKE_FLOOR_ROW`
+  at 0, so a harness that skips the main-loop trip until a floor is met still makes it;
+  the row is absent once the items are taken. Every listener event carries the session's
+  launch directory, `cwd`,
   which a shell `cd` does not move (`SessionEvent`).
 
 turns decides nothing about content or timing: it delivers what it is handed, when it is
@@ -136,6 +139,9 @@ HOLD_STEP_S = 0.2
 #: What a reporting child's Stop keeps of `stop_handler.wait_ms` after its wait for an
 #: awaited steer, so its answer still reaches the harness inside the bound.
 AWAIT_MARGIN_S = 0.5
+#: The after-tool floor row sent at 0 while hidden wake items wait, and left out once
+#: they are taken. Not a listener row: an ask that names it asks no listener.
+WAKE_FLOOR_ROW = "turns.wake"
 
 #: A delivery's states: held behind a turn or the load gate; handed to `submit` and not
 #: yet tied; a steer handed to `append` and not yet confirmed; a fork handed to `fork`
@@ -449,6 +455,13 @@ class Endpoint:
         self._late_reports: list[str] = []
         #: Findings and reports waiting for a main-loop tool result or one wake turn.
         self._wake_items: list[tuple[str, str, str]] = []
+        #: True while hidden wake items wait. `gate_floors` reads it without this lock;
+        #: only a keep or a take writes it, and each is followed by a send.
+        self._wake_waiting = False
+        #: A keep or a take changed whether items wait; `_flush_wake_floor` sends then.
+        self._wake_floor_due = False
+        #: Serializes floor sends so the last one re-reads the latest map.
+        self._floor_send = threading.Lock()
         #: The one queued `Message from <child>` delivery, while one exists.
         self._wake_delivery: str | None = None
         #: A child fork's report refusals by agent, and each retry round's round before it.
@@ -881,6 +894,7 @@ class Endpoint:
             wake = self._take_wake_items() if is_wake else None
             if is_wake:
                 self._wake_delivery = None
+        self._flush_wake_floor()
         parts = [t for t in (duty, context, *late, wake) if t]
         if hold_later:
             holding, fired_at = self._hold_register(fired) if fired else ([], 0.0)
@@ -1141,62 +1155,63 @@ class Endpoint:
         first (the flight bound) leaves the report going nowhere."""
         if report_kind not in ("report", "finding"):
             raise ValueError("report_kind is report or finding")
-        with self._lock:
-            if self._gone is not None:
-                return None
-            state = self.invocations.state(invocation)["state"]
-            hold = self._holds.get(invocation)
-            meta = self._fired_meta.get(invocation)
-            if report_kind == "finding":
-                valid = state in (turns_invocations.OPEN, turns_invocations.IN_FLIGHT)
-                if valid and meta is not None and meta.delivery == "with-prompt":
-                    if meta.late_report == "wake":
-                        self._keep_wake_item(meta.child, report_kind, text)
-                    elif meta.late_report == "next-prompt":
-                        self._late_reports.append(f"Finding from {meta.child}:\n{text}")
-                    elif meta.late_report == "log":
-                        log.info("finding.late-logged session=%s invocation=%s child=%s "
-                                 "(%d characters)", self.ledger.session_id, invocation,
-                                 meta.child, len(text))
-                    else:
-                        return None
-                elif valid:
+        with self._publishing_wake_floor():
+            with self._lock:
+                if self._gone is not None:
                     return None
-                d = self._new(kind, text, ref, by=by, senders=tuple(senders))
-                self._settle(d, started=Started(None), ended=Ended(None, "answer"))
-                if not valid:
-                    log.info("finding.nowhere session=%s invocation=%s: it is %s; its "
-                             "text goes nowhere (%d characters)", self.ledger.session_id,
-                             invocation, state, len(text))
-                return d
-            passed = False
-            if state == turns_invocations.IN_FLIGHT:
-                passed = self.invocations.ended(
-                    invocation, "passed", "placed with the prompt"
-                    if hold is not None and hold.open else "handed in", by="endpoint",
-                    tell=False)["taken"]
-                if not passed:
-                    state = self.invocations.state(invocation)["state"]
-            into_hold = (passed and hold is not None and hold.open)
-            late = (passed and not into_hold
-                    and meta is not None and meta.delivery == "with-prompt"
-                    and meta.late_report in ("next-prompt", "log", "wake"))
-            d = None
-            if into_hold or not passed or late:
-                if into_hold:
-                    hold.text = text
-                elif late and meta is not None and meta.late_report == "next-prompt":
-                    self._late_reports.append(f"Report from {meta.child}:\n{text}")
-                    log.info("report.late-kept session=%s invocation=%s child=%s",
-                             self.ledger.session_id, invocation, meta.child)
-                elif late and meta is not None and meta.late_report == "wake":
-                    self._keep_wake_item(meta.child, report_kind, text)
-                elif late:
-                    log.info("report.late-logged session=%s invocation=%s child=%s "
-                             "(%d characters)", self.ledger.session_id, invocation,
-                             meta.child if meta else "?", len(text))
-                d = self._new(kind, text, ref, by=by, senders=tuple(senders))
-                self._settle(d, started=Started(None), ended=Ended(None, "answer"))
+                state = self.invocations.state(invocation)["state"]
+                hold = self._holds.get(invocation)
+                meta = self._fired_meta.get(invocation)
+                if report_kind == "finding":
+                    valid = state in (turns_invocations.OPEN, turns_invocations.IN_FLIGHT)
+                    if valid and meta is not None and meta.delivery == "with-prompt":
+                        if meta.late_report == "wake":
+                            self._keep_wake_item(meta.child, report_kind, text)
+                        elif meta.late_report == "next-prompt":
+                            self._late_reports.append(f"Finding from {meta.child}:\n{text}")
+                        elif meta.late_report == "log":
+                            log.info("finding.late-logged session=%s invocation=%s child=%s "
+                                     "(%d characters)", self.ledger.session_id, invocation,
+                                     meta.child, len(text))
+                        else:
+                            return None
+                    elif valid:
+                        return None
+                    d = self._new(kind, text, ref, by=by, senders=tuple(senders))
+                    self._settle(d, started=Started(None), ended=Ended(None, "answer"))
+                    if not valid:
+                        log.info("finding.nowhere session=%s invocation=%s: it is %s; its "
+                                 "text goes nowhere (%d characters)", self.ledger.session_id,
+                                 invocation, state, len(text))
+                    return d
+                passed = False
+                if state == turns_invocations.IN_FLIGHT:
+                    passed = self.invocations.ended(
+                        invocation, "passed", "placed with the prompt"
+                        if hold is not None and hold.open else "handed in", by="endpoint",
+                        tell=False)["taken"]
+                    if not passed:
+                        state = self.invocations.state(invocation)["state"]
+                into_hold = (passed and hold is not None and hold.open)
+                late = (passed and not into_hold
+                        and meta is not None and meta.delivery == "with-prompt"
+                        and meta.late_report in ("next-prompt", "log", "wake"))
+                d = None
+                if into_hold or not passed or late:
+                    if into_hold:
+                        hold.text = text
+                    elif late and meta is not None and meta.late_report == "next-prompt":
+                        self._late_reports.append(f"Report from {meta.child}:\n{text}")
+                        log.info("report.late-kept session=%s invocation=%s child=%s",
+                                 self.ledger.session_id, invocation, meta.child)
+                    elif late and meta is not None and meta.late_report == "wake":
+                        self._keep_wake_item(meta.child, report_kind, text)
+                    elif late:
+                        log.info("report.late-logged session=%s invocation=%s child=%s "
+                                 "(%d characters)", self.ledger.session_id, invocation,
+                                 meta.child if meta else "?", len(text))
+                    d = self._new(kind, text, ref, by=by, senders=tuple(senders))
+                    self._settle(d, started=Started(None), ended=Ended(None, "answer"))
         if passed:
             self.invocations.tell_end(invocation)
         else:
@@ -1207,7 +1222,10 @@ class Endpoint:
 
     def _keep_wake_item(self, child: str, kind: str, text: str) -> None:
         """Under the endpoint lock, keep one hidden item and queue its wake when idle."""
+        if not self._wake_items:
+            self._wake_floor_due = True
         self._wake_items.append((child, kind, text))
+        self._wake_waiting = True
         turn = self.ledger.open
         if turn is None:
             self._queue_wake()
@@ -1217,6 +1235,8 @@ class Endpoint:
         items, self._wake_items = self._wake_items, []
         if not items:
             return None
+        self._wake_waiting = False
+        self._wake_floor_due = True
         return turns_listeners.JOIN.join(
             f"{'Finding' if kind == 'finding' else 'Report'} from {child}:\n{text}"
             for child, kind, text in items)
@@ -1260,6 +1280,7 @@ class Endpoint:
             return None
         with self._lock:
             wake = self._take_wake_items() if agent_id is None else None
+        self._flush_wake_floor()
         if not self._after_tool.rows:
             return wake
         if record_path is None:
@@ -1319,10 +1340,50 @@ class Endpoint:
                                    after=self.floors.after_call,
                                    reply_text_listeners=reply_text_listeners)
 
-    def _floors_changed(self, values: dict[str, int]) -> None:
+    def gate_floors(self) -> dict[str, int]:
+        """Each after-tool row's floor, plus `WAKE_FLOOR_ROW` at 0 while hidden items wait.
+
+        A harness that skips the main-loop after-tool trip until some row's floor is
+        met still makes the trip then. The row is absent once the items are taken.
+        `Floors.values` stays the listener rows alone."""
+        out = self.floors.values()
+        if self._wake_waiting:
+            out[WAKE_FLOOR_ROW] = 0
+        return out
+
+    def _send_floors(self) -> None:
+        """Hand the harness the gate map. Re-reads it under `_floor_send`, so the last
+        sender sees the latest listener floors and whether wake items wait."""
         tell = getattr(self.harness, "floors_changed", None)
-        if tell is not None:
-            tell(values)
+        if tell is None:
+            return
+        with self._floor_send:
+            try:
+                tell(self.gate_floors())
+            except Exception:  # noqa: BLE001 - a send's fault costs the line
+                log.exception("the floors could not be sent")
+
+    def _flush_wake_floor(self) -> None:
+        """Send the floor map when a keep or a take changed whether items are waiting.
+
+        Outside the endpoint lock: a floors line is not written under it."""
+        with self._lock:
+            due = self._wake_floor_due
+            self._wake_floor_due = False
+        if due:
+            self._send_floors()
+
+    @contextlib.contextmanager
+    def _publishing_wake_floor(self):
+        """Flush a wake-floor change once the caller's endpoint lock is released."""
+        try:
+            yield
+        finally:
+            self._flush_wake_floor()
+
+    def _floors_changed(self, _values: dict[str, int]) -> None:
+        """A listener floor changed. The snapshot is ignored: the send re-reads."""
+        self._send_floors()
 
     def turn_started(self, turn_id: str | None, delivery_id: str | None = None, *,
                      held: bool = False, command: str | None = None,
@@ -2164,42 +2225,43 @@ class Endpoint:
             outcome = "error"
         settled: list[Handed] = []
         final_answer = answer
-        with self._lock:
-            d = self._deliveries.get(delivery_id)
-            if d is None or d.spec.kind != "fork" or d.state == _DONE:
-                return "retired"
-            spec = d.spec.report
-            if not isinstance(spec, Mapping):
-                self._settle(d, started=Started(None) if d.started is None else None,
-                             ended=Ended(None, outcome, answer=answer))
-                return "accepted"
-            verdict = self._check_fork_answer(d, answer)
-            if verdict == "retry":
-                agent = d.agent
-                retry = self._new("fork", self._fork_retry_text(d), d.ref, keep=d.keep,
-                                  by=d.spec.by, agent_id=agent,
-                                  round_timeout_s=d.spec.round_timeout_s,
-                                  name=d.spec.name, fresh=d.spec.fresh, report=spec,
-                                  tools=d.spec.tools, model=d.spec.model)
-                retry.state = _FORKING
-                retry.handed_at = time.monotonic()
-                self._fork_chain[retry.id] = delivery_id
-                if defer_retry:
-                    self._fork_retries[delivery_id] = retry.id
-                else:
-                    self._worker.put(self._handoff(retry, self.harness.fork))
-                return verdict
-            # Accepted or finally failed: settle this round and every round it retried.
-            chain = [d]
-            seen = delivery_id
-            while seen in self._fork_chain:
-                seen = self._fork_chain.pop(seen)
-                earlier = self._deliveries.get(seen)
-                if earlier is not None:
-                    chain.append(earlier)
-            settled = chain
-            if verdict in ("failed", "retired"):
-                final_answer = None
+        with self._publishing_wake_floor():
+            with self._lock:
+                d = self._deliveries.get(delivery_id)
+                if d is None or d.spec.kind != "fork" or d.state == _DONE:
+                    return "retired"
+                spec = d.spec.report
+                if not isinstance(spec, Mapping):
+                    self._settle(d, started=Started(None) if d.started is None else None,
+                                 ended=Ended(None, outcome, answer=answer))
+                    return "accepted"
+                verdict = self._check_fork_answer(d, answer)
+                if verdict == "retry":
+                    agent = d.agent
+                    retry = self._new("fork", self._fork_retry_text(d), d.ref, keep=d.keep,
+                                      by=d.spec.by, agent_id=agent,
+                                      round_timeout_s=d.spec.round_timeout_s,
+                                      name=d.spec.name, fresh=d.spec.fresh, report=spec,
+                                      tools=d.spec.tools, model=d.spec.model)
+                    retry.state = _FORKING
+                    retry.handed_at = time.monotonic()
+                    self._fork_chain[retry.id] = delivery_id
+                    if defer_retry:
+                        self._fork_retries[delivery_id] = retry.id
+                    else:
+                        self._worker.put(self._handoff(retry, self.harness.fork))
+                    return verdict
+                # Accepted or finally failed: settle this round and every round it retried.
+                chain = [d]
+                seen = delivery_id
+                while seen in self._fork_chain:
+                    seen = self._fork_chain.pop(seen)
+                    earlier = self._deliveries.get(seen)
+                    if earlier is not None:
+                        chain.append(earlier)
+                settled = chain
+                if verdict in ("failed", "retired"):
+                    final_answer = None
         for handed in settled:
             with self._lock:
                 if handed.state != _DONE:
@@ -3089,5 +3151,5 @@ def _moved(reading: Reading, version_seen: int | None) -> str | None:
 
 
 __all__ = ["COMMAND_RATE_S", "COMMAND_WAIT_S", "SETTLED_KEPT", "PENDING_TTL_S",
-           "SHELL_REPORT_MARGIN_S", "HOLD_STEP_S", "Endpoint",
+           "SHELL_REPORT_MARGIN_S", "HOLD_STEP_S", "WAKE_FLOOR_ROW", "Endpoint",
            "Handed", "LaterHold", "fork_note", "package_version"]

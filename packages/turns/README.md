@@ -584,7 +584,10 @@ reads is its `delivery`: `with-prompt` rides the prompt it held for, and a repor
 arrives after that prompt has gone is a late report, which its `late_report` sends
 `at-once` into the running turn (or as a turn of its own), keeps for the session's
 next prompt, logs only, or sends by `wake`. A wake adds waiting findings and reports
-once to the next main-loop tool result while a turn runs. When the session is idle or
+once to the next main-loop tool result while a turn runs. While those items wait, the
+floor map the runner gates on names `WAKE_FLOOR_ROW` at 0, so the trip is made even
+when every listener row is below the context; the row leaves the map once the items
+are taken. When the session is idle or
 the turn ends with items waiting, it opens one turn whose visible prompt is only
 `Message from <child>` and whose added context carries the items; the delivery is
 withdrawn if a tool result drained them first. `while-running` slips a report into the

@@ -258,6 +258,21 @@ describe('the floors', () => {
     expect(afterAsks(w)).toEqual([])
   })
 
+  test('a waiting finding rides the tool result when every listener floor skips', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w, { floors: { 'usage.rows:after': 50_000, 'turns.wake': 0 } })
+    await measure($, 1200, ['context'])
+    w.answers['/ask/after-tool'] = { context: 'Finding from sub:\nthe hidden fact' }
+    const r = await $.tool.call({ tool: 'Read', tool_use_id: 'u1', file_path: '/x' })
+    expect(afterAsks(w)).toEqual([{
+      call: { tool: 'Read', tool_use_id: 'u1', agentId: null, is_error: false },
+      rows: ['turns.wake'],
+    }])
+    expect(r.context).toEqual(['Finding from sub:\nthe hidden fact'])
+    expect(contextAsks(w)).toEqual([])
+    expect(w.submits).toEqual([])
+  })
+
   test('an agent\'s call is never gated', async ($: E, on) => {
     const w = world(on)
     await attached($, w, { floors: { 'usage.rows:after': 50_000 } })

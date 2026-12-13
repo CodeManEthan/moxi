@@ -92,9 +92,11 @@ submits nothing. The host's endpoint is the session's one endpoint. A Claude Cod
 host's run starts in turn is not the host's child, so its endpoint is the full one.
 
 After-tool and usage: the hello carries each after-tool row's floor, and a `floors` line
-follows each change. The runner asks `/ask/after-tool` after a call ran, naming the rows
-the floors let through on the main loop (every row for an agent's call), and the
-endpoint asks those rows (`Endpoint.after_tool`), with the call's `record_path` (below).
+follows each change. While hidden wake items wait the map also names `WAKE_FLOOR_ROW`
+at 0, and omits it once they are taken. The runner asks `/ask/after-tool` after a call
+ran, naming the rows the floors let through on the main loop (every row for an agent's
+call), and the endpoint asks those rows (`Endpoint.after_tool`), with the call's
+`record_path` (below).
 The hello's `after_tool_io` names the tools some row names; for a call of one the ask
 carries the call's input and the tool's result, which reach only the rows naming it.
 It posts `/report/usage` with each
@@ -338,7 +340,7 @@ class ClaudeHarness(Harness):
             "endpoint_version": ep.version, "pid": os.getpid(),
             "stop_after_clear": leg.STOP_AFTER_CLEAR, "guards": table,
             "after_tool_wait_ms": int(ep.after_tool_wait_s * 1000),
-            "floors": ep.floors.values(), "after_tool_io": list(ep.after_tool_io),
+            "floors": ep.gate_floors(), "after_tool_io": list(ep.after_tool_io),
             **health})
 
     def handle(self, path: str, body: dict[str, Any]) -> dict[str, Any]:

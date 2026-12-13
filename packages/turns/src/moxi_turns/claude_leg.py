@@ -63,11 +63,15 @@ the ask to Claude Code. A runner of leg 3 would match ask entries at tool calls,
 step came with leg 4.
 
 `floors` names every after-tool row (a listener row naming `after-tool`) by its id, with
-its floor in tokens (0 for a row with no floor, or before its first read). An empty map
-means no row: the runner never asks `/ask/after-tool`. After a tool call the runner asks
-the rows the floors let through: on the main loop (no `agentId`), a row whose floor is
-above the context's tokens from the last `session.measure` is skipped; an agent's call,
-or a context not known yet (none since the last SessionStart), skips none.
+its floor in tokens (0 for a row with no floor, or before its first read). While hidden
+findings or reports wait, the map also names `WAKE_FLOOR_ROW` at 0, so the main-loop
+trip is made even when every listener row is above the context; the row is absent once
+those items are taken, and the endpoint adds their text and asks no listener for that
+id. An empty map means no row: the runner never asks `/ask/after-tool`. After a tool
+call the runner asks the rows the floors let through: on the main loop (no `agentId`),
+a row whose floor is above the context's tokens from the last `session.measure` is
+skipped; an agent's call, or a context not known yet (none since the last SessionStart),
+skips none.
 `after_tool_wait_ms` is `after_tool.wait_ms`, the bound the endpoint keeps on the rows.
 `after_tool_io` names the tools some after-tool row names (its `tools` option); a runner
 that finds none forwards no call's input or result.
@@ -133,8 +137,9 @@ Then, in any order:
         holds. Sent before the `ready`'s `/ask/context` answer.
     {"op": "floors", "rows": {"<row id>": n, ...}}
         Every after-tool row's floor, sent each time one changes: at a `ready` (before
-        its `/ask/context` answer) or after a call of the row's listener. It replaces the
-        map the runner holds.
+        its `/ask/context` answer), after a call of the row's listener, or when hidden
+        wake items start or stop waiting (which adds or drops `WAKE_FLOOR_ROW`). It
+        replaces the map the runner holds.
     {"op": "fork", "delivery": id, "text": "…", "round_timeout_ms"?: n, "name"?: "…"}
         Start a fork of the main loop with `text` as its task (the `fork` request). The
         runner spawns it with `$.agent.spawn({subagentType: "fork", prompt: <warm-up>,
