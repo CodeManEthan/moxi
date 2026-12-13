@@ -215,6 +215,13 @@ def test_a_passing_report_is_announced_then_posted_then_let_through(tmp_path):
     assert r.at_stop() is None and len(parent.calls) == 1
 
 
+def test_a_finding_is_refused_when_the_duty_does_not_stream_them(tmp_path):
+    r, _, route = reporter(tmp_path)
+    with pytest.raises(ValueError, match="this report duty does not stream findings"):
+        r.finding("Found: one")
+    assert route.findings == [] and route.posts == [] and r.owes
+
+
 def test_a_finding_posts_without_a_candidate_try_or_invocation_end(tmp_path):
     r, parent, route = reporter(tmp_path, duty(stream_findings=True))
     assert r.finding("Found: one") == rp.FINDING_SENT
@@ -621,6 +628,17 @@ def test_report_hands_the_text_to_its_own_session(monkeypatch, capsys, tmp_path)
     assert own.sent[-1] == ("Found: now", True)
     assert turns_cli.main(["report"]) == 2
     assert turns_cli.main(["report", "x", "--file", str(note)]) == 2
+
+
+@_POSIX
+def test_report_finding_exits_refused_when_the_duty_does_not_stream(pair, monkeypatch,
+                                                                   capsys):
+    _, child, route = pair
+    session = Session(child.address, child.session(), endpoint_dir=child.dir)
+    monkeypatch.setattr(turns_cli, "_own_session", lambda: session)
+    assert turns_cli.main(["report", "--finding", "Found: one"]) == 3
+    assert "this report duty does not stream findings" in capsys.readouterr().err
+    assert route.findings == []
 
 
 def test_report_refused_or_with_no_session(monkeypatch, capsys):
