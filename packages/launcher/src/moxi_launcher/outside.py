@@ -165,7 +165,7 @@ class OutsideJob(job.RelaunchJob):
         assert run is not None and row is not None
         if row.harness != "claude" or row.target != "slot" or not row.slot:
             self.end("held", "not-slot", "the launch is not a Claude slot launch")
-        if self.platform == "win32" or os.name == "nt":
+        if self.platform == "win32":
             self.end("held", "platform", "the outside close is not built for Windows")
         if not run.handoff_path:
             self.end("held", "no-handoff-folder",
