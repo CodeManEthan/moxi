@@ -18,6 +18,16 @@
   adapter for a harness, or an empty set when turns has no adapter for it. Adapters that
   can put the main loop's visible assistant text on listener events now declare the
   `reply-text` capability.
+- A turn open while Claude's runner is loaded again is carried to the new endpoint, so a
+  reload no longer reads the session idle mid-turn. The runner keeps the open turn's id in
+  its session record (`turn_id`, written at `turn.start` alongside its report and cleared
+  first at `turn.complete`) and names it on the `session` report; the endpoint opens it
+  with no delivery before the session id is known. The new `turn.uncarried` report drops
+  it when the record no longer holds it 2 s on. The endpoint also ends a carried turn as
+  `error` when the transcript's last record ends the turn and nothing has moved for 5 s,
+  or after 600 s with no report or ask from the runner and no transcript write. A turn
+  end with no turn open now goes out as `turn.ended` with no deliveries, on every
+  harness, in place of being dropped. The runner is 0.3.17.
 - A reporting child's stamp takes a `checklist` (built-in items `assumptions` and
   `claims`, or `Heading: what to check`, each item marked true, false, no record or not
   applicable), `await_by` (the stop waits for a steer from that sender) and `at_limit`
