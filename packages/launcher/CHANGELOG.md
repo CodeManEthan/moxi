@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The README's child presets section shows the feed, reply, parent-refusal,
+  instructions and report keys composed into one read-and-search helper fork, and a
+  test checks that preset clean and fires, feeds, refuses and delivers as it says.
 - A queued round job on Antigravity adds its round stage's scratch folder to agy's
   workspace through `--add-dir`, after its hand-off folder, when the job runs in the
   open build's worktree. When no folder is passed, the launch's reach line says why.
