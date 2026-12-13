@@ -374,7 +374,7 @@ def test_on_windows_a_terminal_is_a_keyboard_only_as_a_console_or_the_pty_pipe(m
     handle must be a console's or the pty pipe."""
     asked = []
     monkeypatch.setattr(_record, "console", lambda fd: asked.append(fd) or False)
-    monkeypatch.setattr(_record, "pty_pipe", lambda fd: False)
+    monkeypatch.setattr(_record, "pty_pipe", lambda fd, *, is_output: False)
     leader, follower = os.openpty()
     try:
         with os.fdopen(follower, "rb", closefd=False) as fh:
@@ -396,7 +396,7 @@ def test_the_console_test_is_false_off_windows_and_for_a_bad_descriptor():
 
 
 def test_a_pipe_counts_only_on_windows(monkeypatch):
-    monkeypatch.setattr(_record, "pty_pipe", lambda fd: True)
+    monkeypatch.setattr(_record, "pty_pipe", lambda fd, *, is_output: True)
     monkeypatch.setattr(_record, "console", lambda fd: False)
     r, w = os.pipe()
     try:

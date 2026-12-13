@@ -153,8 +153,12 @@ Only a user-scope install reads `endpoint.json`. A launcher can instead load the
 for one launch with `--plugin-dir`: the argv `moxi_turns.launch_additions("claude", ...)`
 returns carries both, and its environment names the endpoint command in
 `MOXI_TURNS_ENDPOINT`. It names the copy's folders when the copy is current, and the
-package's own otherwise. Such a launch writes nothing, so it works from a read-only
-install with no setup run, and many can start at once.
+package's own when no copy was placed. The copy belongs to the environment that placed
+it. When it is behind, a launch from that environment tries the core lock once, places
+the copy again and writes its endpoint file before using it. If the lock is held or a
+different environment owns the shared copy, the launch warns once and uses its package
+folders without changing the copy. A read-only install with no setup run still works,
+and endpoint writes are atomic.
 
 A Pi launch loads turns' extension the same way: the argv
 `moxi_turns.launch_additions("pi", ...)` returns starts with `-e` and the absolute path

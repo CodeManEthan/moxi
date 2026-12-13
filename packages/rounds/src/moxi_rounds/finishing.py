@@ -41,7 +41,8 @@ tip as read (its head, once the branch is gone), in this order:
    worktree, then its scratch folder, then delete the branch with `git branch -d`,
    unless the repo's `keep_branch` is set or its worktree was kept. With no such merge
    the work is not on the target: the worktree and the branch stay, and only the scratch
-   folder is removed. Each removal obeys the removal rule (`removal`), and a scratch
+   folder is removed. On every path, the build's shots, its folder in the `shots`
+   store, are removed (`render_step.remove_sets`). Each removal obeys the removal rule (`removal`), and a scratch
    folder a process came to use after step 1 is not moved
    (`sweeping.remove_build_dirs`). A folder kept, or a branch git won't delete, is named
    with why in `Finished`, and the finish stands: a later sweep takes the folder once
@@ -122,7 +123,7 @@ from moxi import proc
 
 from . import (builds, checking, ci_refs, finish_actions, finish_gates, finish_lock,
                folders, gitreads, landed, open_builds, places, questions, rebuilding,
-               removal, sweeping, write)
+               removal, render_step, sweeping, write)
 from . import settings as own
 from . import state as states
 from .errors import RoundsError, Refused, UnfencedTest, Unmet
@@ -651,7 +652,18 @@ def _clean_up(state: states.State, name: str, build: builds.Build, tip: str,
               done: list[Action], root: Path, *, settings, env) -> _Cleaned:
     """Step 6: remove what the finish of `build` at `tip` leaves, under the removal
     rule, and give what was done; `branch` is said on the result, and `branch_kept`
-    says why the branch stays whenever it does. Nothing here undoes the finish."""
+    says why the branch stays whenever it does. The build's shots go whatever became
+    of the merge, since the build has ended either way. Nothing here undoes the
+    finish."""
+    cleaned = _clean_dirs(state, name, build, tip, done, root, settings=settings, env=env)
+    project, slug = folders.split(name)
+    removed, kept = render_step.remove_sets(project, slug, build.stage, env=env)
+    return replace(cleaned, removed=cleaned.removed + removed, kept=cleaned.kept + kept)
+
+
+def _clean_dirs(state: states.State, name: str, build: builds.Build, tip: str,
+                done: list[Action], root: Path, *, settings, env) -> _Cleaned:
+    """`_clean_up`'s worktree, scratch folder and branch."""
     commissioned = checking.commission_of(state, build)
     merged = any(one.kind == own.MERGE and one.state in (OK, FOUND) for one in done)
     recorded = {kind: Path(places.expand_home(commissioned[kind]))

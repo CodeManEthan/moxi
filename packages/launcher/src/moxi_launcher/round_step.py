@@ -36,6 +36,8 @@ from . import catalog, presets
 
 #: The rounds read API interface that offers `step_launch` and `queue_work`.
 ROUNDS_INTERFACE = 2
+#: The rounds read API interface whose `stage_build` gives an open build's folders.
+STAGE_BUILD_INTERFACE = 7
 #: The settings key and launch row value that marks a round step's job or launch.
 ROUND_STEP = "round_step"
 #: The settings key holding a round step job's tier and its models, as last read.
@@ -139,6 +141,17 @@ def rounds_api() -> Any | None:
     return found.api if found.ok else None
 
 
+def stage_build_api() -> Any | None:
+    """rounds' read API at `STAGE_BUILD_INTERFACE`, or None: rounds not installed, or
+    an older rounds without that interface."""
+    from moxi import modules
+
+    if not modules.available("rounds"):
+        return None
+    found = modules.load("rounds", interface=STAGE_BUILD_INTERFACE)
+    return found.api if found.ok else None
+
+
 def facts(round_name: str | None, step: str | None, stage: str | None = None, *,
           api: Any = ...) -> Step:
     """The facts of `step` of `round_name` (on `stage` for a stage's step), checked: its
@@ -222,6 +235,7 @@ def no_tier_model(found: Step, harness: str) -> StepRefused:
 
 
 __all__ = ["BriefRound", "NO_TIER_MODEL", "PLACE_ROWS", "ROUNDS_INTERFACE", "ROUND_CWD",
-           "ROUND_STEP", "ROUND_TIER", "Step", "StepRefused", "brief_round", "facts",
+           "ROUND_STEP", "ROUND_TIER", "STAGE_BUILD_INTERFACE", "Step", "StepRefused",
+           "brief_round", "facts",
            "from_json", "job_model", "no_tier_model", "place_typed", "refuse_place",
-           "rounds_api", "tier_model", "tier_of"]
+           "rounds_api", "stage_build_api", "tier_model", "tier_of"]
