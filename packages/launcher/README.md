@@ -179,7 +179,9 @@ shipped one) is refused unless you add `--off-posture`. Put the posture you work
 **Grok, and other plain harnesses.** Grok is a plain harness: its catalog file says
 everything a launch needs (the command, its modes, the targets each mode runs in, where
 the first turn goes, the Moxi modules its launches use, whether unknown flags pass on, and
-any environment names taken out of the child's), and one general composer launches it.
+any environment names taken out of the child's). A catalog may also name `reach`, one
+path-list row that takes folders the launcher itself tells a plain harness it may write.
+One general composer launches it.
 `moxi launcher run --harness grok --target slot --model grok-4.7` starts it in a slot; in
 a terminal or a slot the first turn is the first word after `grok`, and headless it is
 written to a run file, `<id>.brief.md` (readable by you only, swept with the run log),
@@ -265,6 +267,11 @@ session only). Nothing past those rows is passed on. `mode`, `terminal_sandbox`,
 `skip_permissions` and `settings` are permission posture rows, so setting one off its
 default needs `--off-posture`: Moxi can't tell which keys a settings object sets, so the
 whole row counts.
+
+For a queued Antigravity run, the launcher adds the folder containing that run's own
+hand-off destination to `add_dir`, after any folders the row already holds and once only.
+This lets agy write the hand-off file the launcher named without an outside-workspace
+card. No other harness catalog names a `reach` row, so their launches are unchanged.
 
 **Where it runs.** `--target terminal` (the default) becomes the harness in this terminal:
 on Linux and macOS the launcher execs it, on Windows it starts the harness and waits for it.
@@ -2088,6 +2095,8 @@ the folders of the jobs it deletes. A folder that can't be made fails that job
 `handoff-folder`. The first line is read as UTF-8, with or without a byte-order mark. The
 first turn names it through the general `handoff_to` launch
 row and says its first line is `state: left`, `state: blocked: <why>`, or `state: done`.
+For Antigravity, the destination's folder is also passed once as `--add-dir`, so agy can
+write the file without asking about a path outside its worktree.
 `blocked` fails and is told before any exit-status outcome; `left` continues after a
 completed turn, while an ordinary nonzero exit fails. Three unasked hand-offs in a row
 from runs that made no commit fail `hand-off-loop`. A run's commits are those on the

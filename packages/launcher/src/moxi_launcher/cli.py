@@ -369,6 +369,9 @@ def _preview(args: argparse.Namespace, prog: str) -> int:
         if isinstance(git, dict) and git.get("line"):
             line += f"; {git['line']}"
         print(f"folder trust: {line}")
+    reach = composition.values.get("reach")
+    if isinstance(reach, dict) and reach.get("line"):
+        print(f"reach: {reach['line']}")
     if composition.skills_hash is not None:
         print(f"skills kept: {composition.skills_hash}")
     if composition.first:

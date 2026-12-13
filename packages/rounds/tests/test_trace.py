@@ -80,13 +80,18 @@ def commitment(id_) -> str:
 
 PLAN = (stage("B1"), stage("B2"), stage("B3"))
 
+#: A ruling search by words that no ruling of these tests matches.
+SEARCH = '[[search]]\nwords = "zebrafinch"'
+
 _folds = iter(range(1, 1000))
 
 
-def fold(round_dir, *entries, plan=PLAN, **how):
-    """Write `design.md` with the plan's stages and `entries`, and freeze it."""
+def fold(round_dir, *entries, plan=PLAN, search=SEARCH, **how):
+    """Write `design.md` with the plan's stages, `entries` and `search`, the block's
+    ruling search (None for none), and freeze it."""
+    searches = () if search is None else (search,)
     text = (f"# A design\n\nDraft {next(_folds)}.\n\n```toml rounds\n"
-            + "\n\n".join([*plan, *entries]) + "\n```\n")
+            + "\n\n".join([*plan, *entries, *searches]) + "\n```\n")
     (round_dir / "design.md").write_text(text, encoding="utf-8")
     return freezing.freeze(ROUND, by="scout", **how)
 
@@ -222,7 +227,8 @@ def test_a_version_with_a_row_for_everything_it_owes_passes(opened):
 
     assert frozen.event["trace"] == {
         "asked": True, "passes": True, "missing": [], "commitments": [],
-        "unrecorded": [], "unplaced": [], "stale": []}
+        "unrecorded": [], "unplaced": [], "stale": [], "unsearched": None,
+        "unread": [], "unfound": []}
     assert result(round_dir) == tracing.Result()
     assert tracing.passes(folded(round_dir)) and tracing.is_asked(folded(round_dir))
 
@@ -326,14 +332,15 @@ def test_every_clause_that_fails_is_recorded_at_once(round_dir):
     assert frozen.event["trace"] == {
         "asked": True, "passes": False, "missing": [left, later],
         "commitments": ["R1"], "unrecorded": [first], "unplaced": ["R2"],
-        "stale": [{"id": first, "replaced_by": later, "revoked_by": None}]}
+        "stale": [{"id": first, "replaced_by": later, "revoked_by": None}],
+        "unsearched": None, "unread": [], "unfound": []}
 
 
 def test_a_version_that_fails_is_frozen_and_the_freezing_says_what_fails(
         round_dir, capsys):
     plain = rule()
     (round_dir / "design.md").write_text(
-        "```toml rounds\n" + "\n\n".join([*PLAN, commitment("R1")]) + "\n```\n",
+        "```toml rounds\n" + "\n\n".join([*PLAN, commitment("R1"), SEARCH]) + "\n```\n",
         encoding="utf-8")
     capsys.readouterr()
 
@@ -639,7 +646,8 @@ def test_the_result_its_ids_and_the_stale_rows_are_shown_and_in_the_note(
     assert found["trace"] == {
         "version": 1, "asked": True, "passes": False, "missing": [left, later],
         "commitments": ["R1"], "unrecorded": [first], "unplaced": ["R2"],
-        "stale": [row_data], "stale_now": [row_data]}
+        "stale": [row_data], "unsearched": None, "unread": [], "unfound": [],
+        "stale_now": [row_data]}
     assert found["versions"][0]["trace"]["missing"] == [left, later]
 
 

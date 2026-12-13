@@ -1346,17 +1346,20 @@ class Floors:
 
     def _set(self, new: dict[str, tuple[_Read, int]]) -> None:
         """Take each row's value from its read, unless a newer read has begun for the row
-        since."""
+        since. A change is handed to `send` after this lock is released."""
+        snapshot: dict[str, int] | None = None
         with self._lock:
             new = {rid: value for rid, (read, value) in new.items()
                    if self._reads.get(rid) is read}
             changed = builtins.any(self._values.get(rid) != v for rid, v in new.items())
             self._values.update(new)
             if changed and self._send is not None:
-                try:
-                    self._send(dict(self._values))
-                except Exception:  # noqa: BLE001 - a send's fault costs the line
-                    log.exception("the floors could not be sent")
+                snapshot = dict(self._values)
+        if snapshot is not None:
+            try:
+                self._send(snapshot)
+            except Exception:  # noqa: BLE001 - a send's fault costs the line
+                log.exception("the floors could not be sent")
 
     def _say(self, rid: str, kind: str, what: str) -> None:
         with self._lock:
