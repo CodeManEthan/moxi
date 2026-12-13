@@ -225,6 +225,7 @@ class Screen:
     items: Items | None = None
     ruled: bool = True
     answerable: bool = True
+    card: bool = False
 
 
 @dataclass(frozen=True)
@@ -294,13 +295,19 @@ AGY_FILE_ACCESS = Screen(
     phrases=("Allow access to this file?", "No, deny access"),
     option="Yes, allow access", move=True, then="gone", marker=">", ruled=True,
     answerable=False)
+AGY_CARD = Screen(
+    name="AGY_CARD",
+    phrases=("↑/↓ Navigate", "esc to cancel"),
+    option="(any)", move=True, then="gone", marker=">", ruled=True,
+    answerable=False, card=True)
 AGY_TRUST_DIR = Screen(
     name="AGY_TRUST_DIR",
     phrases=("Accessing workspace:", "Do you trust the contents of this project?",
              "Antigravity CLI requires permission to read, edit, and execute files here."),
     option="Yes, I trust this folder", move=True, then="gone", marker=">", ruled=False,
     answerable=False)
-SCREENS = {"AGY_FILE_ACCESS": AGY_FILE_ACCESS,
+SCREENS = {"AGY_CARD": AGY_CARD,
+           "AGY_FILE_ACCESS": AGY_FILE_ACCESS,
            "AGY_TRUST_DIR": AGY_TRUST_DIR,
            "CLAUDE_TRUST_DIR": CLAUDE_TRUST_DIR,
            "CLAUDE_DEV_CHANNELS": CLAUDE_DEV_CHANNELS,
