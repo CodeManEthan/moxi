@@ -494,6 +494,24 @@ def test_another_thread_of_a_standalone_caller_waits_its_turn(core):
     assert events == ["first in", "second timed out", "first out", "second in"]
 
 
+def test_gate_waits_again_when_a_timed_acquire_returns_early(core, monkeypatch):
+    timeouts = []
+
+    class EarlyGate:
+        def acquire(self, *, timeout):
+            timeouts.append(timeout)
+            time.sleep(timeout / 2)
+            return False
+
+    monkeypatch.setitem(files._gates, os.path.abspath(core), EarlyGate())
+    started = time.monotonic()
+    with pytest.raises(files.LockTimeout):
+        with files.lock(core, nested=True, timeout_s=0.2):
+            pass
+    assert time.monotonic() - started >= 0.2
+    assert len(timeouts) > 1
+
+
 def test_a_thread_still_waiting_to_take_the_lock_covers_no_other(core, holder):
     """While one thread of a standalone caller waits for another process's hold, a
     second thread's nested call waits too; it never yields on a lock nobody here holds."""

@@ -914,6 +914,7 @@ def _doctor_world(fence, monkeypatch, *, run=None, info=True):
     configs written, a private runtime directory, a supervised server whose unit is
     active, and slot 1 with run worker endpoint `run-1`."""
     monkeypatch.setattr(support, "system", lambda *a: support.WINDOWS)
+    monkeypatch.delenv("COMSPEC", raising=False)
     monkeypatch.setattr(wezterm, "windows_build_number", lambda: 19045)
     exe, mux = _make_fake_wezterm(fence.short / "wbin")
     record("wezterm", str(exe))
@@ -1012,7 +1013,7 @@ def test_doctor_shell_row_warns_when_slots_cannot_see_the_shells_programs(
     assert "--force" in row.detail
 
 
-def _doctor_home_tabs_with_read(fence, monkeypatch, home_read):
+def _doctor_home_tabs_with_read(fence, monkeypatch, home_read, *, comspec=None):
     panes_json = json.dumps([
         {"window_id": 1, "tab_id": 1, "pane_id": 7, "workspace": "moxi-slot-1",
          "tab_title": wezterm.HOME_TITLE, "title": "person-set title",
@@ -1029,6 +1030,8 @@ def _doctor_home_tabs_with_read(fence, monkeypatch, home_read):
         return subprocess.CompletedProcess(argv, 0, b"", b"")
 
     _doctor_world(fence, monkeypatch, run=fake_run)
+    if comspec is not None:
+        monkeypatch.setenv("COMSPEC", comspec)
     calls = []
 
     def unknown(server_now, pane_ids, shell):
@@ -1057,6 +1060,23 @@ def test_doctor_home_tabs_row_gives_an_unmatched_pane_both_ways_out(fence, monke
         "if slot 1's home shell has exited, run `moxi slots remove 1 --force` then "
         "`moxi slots create 1`; if `WEZTERM_PANE` was changed in it, set it back to 7"
     )
+
+
+def test_doctor_home_tabs_row_reads_comspec(fence, monkeypatch):
+    comspec = r"C:\Windows\system32\cmd.exe"
+    row, calls = _doctor_home_tabs_with_read(
+        fence,
+        monkeypatch,
+        wezterm.HomeRead(idle=True),
+        comspec=comspec,
+    )
+
+    shell_row = _doctor()["shell"]
+
+    assert row.state == "ok"
+    assert calls[-1][1:] == (("7",), comspec)
+    assert shell_row.state == "ok"
+    assert shell_row.detail == f"{comspec} (from COMSPEC)"
 
 
 def test_doctor_home_tabs_row_gives_an_unreadable_read_no_fix(fence, monkeypatch):

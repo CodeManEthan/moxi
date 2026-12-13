@@ -35,8 +35,9 @@ HARNESSES = ("claude", "codex", "opencode", "pi")
 #: The least each of these counts may be.
 FLOORS = {"recall.max_points": 1, "recall.prefetch_hits": 0}
 
-#: The inclusive range each of the chat recall's counts may take.
-RANGES = {"recall.chat.running_max": (1, 5),
+#: The inclusive range each bounded setting may take.
+RANGES = {"prompt_note.wait_ms": (100, 1500),
+          "recall.chat.running_max": (1, 5),
           "recall.chat.drop_after_s": (60, 86400)}
 
 _schema: Schema | None = None

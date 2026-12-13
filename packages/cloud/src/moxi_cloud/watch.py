@@ -264,8 +264,11 @@ def _is_data_repo(clone_path: str, env) -> bool:
 
 
 def _owned_by_watcher(path: str) -> bool:
+    own = getattr(os, "getuid", None)
+    if own is None:
+        return True
     try:
-        return os.stat(path).st_uid == os.getuid()
+        return os.stat(path).st_uid == own()
     except OSError:
         return False
 
@@ -455,7 +458,10 @@ def run_loop(env=None, starter: str = "script") -> int:
     stop = {"flag": False}
     def _sig(*_):
         stop["flag"] = True
-    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    for sig in (signal.SIGTERM, signal.SIGINT,
+                getattr(signal, "SIGHUP", None)):
+        if sig is None:
+            continue
         try:
             signal.signal(sig, _sig)
         except (ValueError, OSError):
