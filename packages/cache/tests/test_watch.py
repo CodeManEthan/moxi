@@ -16,7 +16,7 @@ from moxi import paths as core_paths
 from moxi.accounts import Account
 from moxi.config import ConfigError
 
-from moxi_cache import api, records, watch
+from moxi_cache import api, records, timer, watch
 from moxi_cache.clock import Clock
 
 A = "aaaaaaaa-1111-4111-8111-111111111111"
@@ -1031,6 +1031,31 @@ def test_one_accounts_failed_list_leaves_the_others_and_keeps_its_own_records(tm
     w.tick()
     assert rec(B)["seen_at"] == fake.t and w.held == set()
     assert reading_file()["unread"] == []
+
+
+def test_turns_does_not_revive_a_failed_accounts_held_session(tmp_path):
+    w, fake, listed, (_main, spare) = several(
+        tmp_path, {"main": [entry(11, A)], "spare": [entry(12, B)]},
+        hosted=Hosted([watch.Live(77, B)]))
+    write_transcript(B, root=spare.home_dir / "projects",
+                     lines=[assistant_line(60, now=fake.t, tier="1h")])
+    w.tick()
+    before = rec(B)
+    listed.docs["spare"] = watch.AgentsUnreadable("spare failed")
+    fake.t += 3610
+    w.listings["spare"].ask = True
+
+    assert w.tick() == [watch.Live(11, A)]
+    assert rec(B) == before
+    assert set(w.current) == {A} and w.held == {B}
+    subscription = timer.Subscription("probe", timer.CONFIG, 0.0, ("probe",), "probe")
+
+    def asked(_argv, *, output):
+        raise AssertionError(f"the held session was asked; output would be {output}")
+
+    clock_timer = timer.Timer(modules=[subscription], alive=lambda _pid, _started: True,
+                              spawn=asked, log_file=tmp_path / "timer.jsonl")
+    assert clock_timer.tick(w.current, w.tick_at, held=w.held) == []
 
 
 def test_a_shape_one_account_does_not_know_halts_that_account_alone(tmp_path):

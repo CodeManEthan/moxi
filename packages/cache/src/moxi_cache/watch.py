@@ -448,8 +448,10 @@ class Watcher:
                     unsafe.append(live.session)
                     continue
                 unique.setdefault(live.session, (live, listing.account))
+        self.held = {live.session for listing in listings if listing.failure is not None
+                     for live in listing.live or ()} - set(unique)
         for live in self._hosted:
-            if live.session not in unique:
+            if live.session not in unique and live.session not in self.held:
                 if records.record_path(live.session, self.records_dir) is None:
                     unsafe.append(live.session)
                     continue
@@ -457,8 +459,6 @@ class Watcher:
         self.say("unsafe", None if not unsafe else
                  "`claude agents --json` listed session ids that cannot name a record file "
                  f"({', '.join(map(repr, sorted(set(unsafe))))}); they get no clock record")
-        self.held = {live.session for listing in listings if listing.failure is not None
-                     for live in listing.live or ()} - set(unique)
         for gone in set(self.seen) - set(unique) - self.held:
             del self.seen[gone]
         self._remove_others(set(unique) | self.held)
