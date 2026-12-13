@@ -369,6 +369,9 @@ def _preview(args: argparse.Namespace, prog: str) -> int:
         if isinstance(git, dict) and git.get("line"):
             line += f"; {git['line']}"
         print(f"folder trust: {line}")
+    reach = composition.values.get("reach")
+    if isinstance(reach, dict) and reach.get("line"):
+        print(f"reach: {reach['line']}")
     if composition.skills_hash is not None:
         print(f"skills kept: {composition.skills_hash}")
     if composition.first:
@@ -1956,7 +1959,8 @@ def _queue_parsers(verbs) -> None:
     add.add_argument("--again", metavar="JOB", help="copy an ended job's brief and "
                      "settings, then lay the flags given over them")
     add.add_argument("--declaration", metavar="ID",
-                     help="the mark moxi launcher declare gave; its first run uses it")
+                     help="accepted for compatibility but not used; the queue declares "
+                          "each run for the lane that takes it")
     add.add_argument("--no-reuse", action="store_true",
                      help="launch every run fresh: never fork a fork base, hold for one or "
                           "count toward building one")

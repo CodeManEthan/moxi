@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- A reporting child's stamp takes `stream_findings`; `moxi turns report --finding`
+  posts one unchecked finding without changing its candidate, tries or invocation
+  state. `late_report = "wake"` keeps findings and final reports hidden: they ride the
+  next main-loop tool result once, or one visible `Message from <child>` turn whose
+  added context is built as it enters and which is withdrawn when nothing still waits.
+  While items wait, the floor map a runner gates on includes `WAKE_FLOOR_ROW` at 0, so
+  the main-loop trip is made even when every listener row is below its floor; the row
+  leaves the map once the items are taken. An after-tool or prompt answer past the
+  harness's wait leaves those items queued, and a context ask the runner abandons
+  puts back any it had taken.
+  A firing may carry `life_s`, counted from `launched`; it caps only an open invocation,
+  while an accepted report keeps the flight bound.
 - A reporting child's stamp takes a `checklist` (built-in items `assumptions` and
   `claims`, or `Heading: what to check`, each item marked true, false, no record or not
   applicable), `await_by` (the stop waits for a steer from that sender) and `at_limit`
@@ -10,6 +22,24 @@
   steers under: a steer the child has not seen refuses the stop once, quoted; a stop let
   through marks the turn ending on every harness; steers from other sessions are refused
   once the turn has run past its run limit's seconds.
+- The tool-list guard takes parent refusals: a launch stamps `MOXI_TURNS_REFUSE`
+  (`refuse_stamp`, entries `command:<words>` and `tool:<name>`, checked by
+  `refuse_entry_problem`) with the calls it reserves for its children, and the guard
+  refuses a matching call of that session, its agents included, naming the child and the
+  `moxi launcher child` command that asks it. Command names compare by basename without
+  `.exe`; known command launchers and intervening option words are normalized. Every
+  fork agent turns starts is exempt from its parent's refusals, whether or not it has a
+  tool list. A refusal stamp that does not read refuses every call. The variable is a
+  session stamp, so a launch's scrub drops it. A Claude Code fork's start note now reads
+  only the tool list's own stamp.
+- Main-loop `after-tool` and `turn` listener events carry `own` (true when the person's
+  own prompt opened or joined the turn, false otherwise; None for a subagent's `after-tool`;
+  never for a turn that Claude Code's runner or Pi's extension says no asked prompt opened,
+  through the new `prompted` on `turn.start`)
+  and, for a row whose `reply_text` option asks for it, `reply_text` (the main loop's
+  visible assistant text in the current turn so far, read live from the harness). Claude
+  Code's runner (0.3.16, on leg 6 with the new `reply` line and `/reply` path) and headless
+  host give both; Codex and Pi give `reply_text` on `turn`; OpenCode gives none.
 - Claude's endpoint keeps a record of the session commands it takes, in the new
   `commands` store (`commands/<session id>.jsonl` under turns' state directory): a
   `taken` line when it takes a `clear`, `exit` or `compact`, and a `settled` line with

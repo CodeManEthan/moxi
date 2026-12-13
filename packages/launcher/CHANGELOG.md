@@ -12,10 +12,44 @@
   launches load turns' Pi extension and switch off Pi's automatic compaction. A headless
   launch is refused where turns cannot serve Pi's endpoint, because it would run
   unguarded; terminal and slot launches still start there with turns' notice.
+- A queued Antigravity run adds its own hand-off folder to agy's workspace through
+  `--add-dir`. The plain-harness catalog's `reach` field names that path-list row; the
+  launch records and previews the folder, while harnesses without `reach` are unchanged.
+- A join pass's deadline starts once it has loaded the modules it reads through, so a
+  cold first pass on a slow or loaded machine reads its launches instead of running
+  out of time while importing.
+- The run queue now declares every agent run after it chooses the rotation entry, for
+  the name that entry's launch takes. Each continuation gets its own declaration, while
+  a launch made again with the same request id reuses its still-unused declaration.
+- `moxi launcher queue add --declaration ID` remains accepted for older callers, but
+  warns that the value is not used and stores no declaration on the job.
+- The declaration guard now requires `--declaration` only on `moxi launcher run`; queued
+  jobs pass because the queue declares them when they launch.
+- `moxi launcher queue add --preset` refuses a rotation entry's own preset
+  (`entry-preset`), because a job-level preset applies on whichever entry takes it.
 - A queued fix job, read from the rounds fixed line in its brief, spends
   `queue.context_handoffs` only for a context end whose run made no known commit. A run
   that committed records `spent: false` on its `context_handoff` and continues. Every
   other job spends on each context end, and a record with no `spent` key still counts.
+- A child preset takes `parent_refuse`, a list of `command:<words>` and `tool:<name>`
+  entries (default `[]`). The launch that turns the child on stamps the list on the
+  parent session through turns' tool-list guard, which refuses those calls there and
+  names `moxi launcher child NAME` instead; the child's own launch never carries the
+  stamp. An entry outside the form is refused `child-key`, and the key needs turns
+  (`child-needs`). A parent harness turns' tool-list guard does not judge (every plain
+  harness, a launch without turns, and Codex) is refused `not-yet`, so the key is never
+  stamped where nothing enforces it.
+- A module can retire a shipped child preset with a marker that is hidden from preset
+  lists and the page. Turning it on refuses the whole launch as `retired-child`; a user
+  preset that starts from it is reported by `presets check` with the module's migration
+  text and a copy-keys remedy. A user's own table of that name still works normally.
+- The retired `subconscious` and `subconscious_route` options now point to a child preset
+  of your own instead of memory's former shipped preset.
+- exit-session reads a session's background shells through the core's
+  `moxi.proc.children` and `moxi.proc.cmdline`. A child that has ended but is not yet
+  reaped is no longer listed, and a child whose start time the system refuses makes the
+  child list unreadable, so the exit holds `unreadable` rather than missing a shell.
+- The preset sheet keeps the caret in Name when its names line arrives.
 - A queued Antigravity slot run held at agy's file-access card is told to its notify
   name and the chains behind it once per showing, and `queue list` marks it held. The
   waiter presses nothing and ends nothing.
@@ -346,6 +380,13 @@
   the object's `cold_failed` says why the cold-lead half failed. A tick that takes the queue's lock writes
   `queue-tick.json`. `queue.enabled`'s doc and the doctor's new `queue` row name
   `watch.enabled`.
+- Two unanswered inputs after the newest model request of a session or its subagents now
+  mark the session stuck, keep only a secrets-redacted pane capture, and stop later expiry
+  clears. `relaunch.stuck` ships `off`; `tell` also tells awake directors and the operator.
+  Relaunch notices exclude the old live session they describe, try `relaunch.fallback`,
+  and use the operator copy when no agent remains. Cold-lead alerts follow the same route
+  and tell whoever can relaunch the lead. Doctor warns about a live launch with no awake
+  agent route, and `moxi launcher show` lists each operator copy and ring result.
 - Automatic context compaction is off by default for launches. Claude gets
   `DISABLE_AUTO_COMPACT=1` plus per-run `autoCompactEnabled: false` and
   `idleCompaction: false` settings. Codex has no true off switch, so each launch uses

@@ -352,8 +352,11 @@ class Rpc:
             invocation = invocations.check_id(params.get("report"))
         except ValueError as exc:
             raise invalid(f"report: {exc}") from None
-        return self.ep.place_report(invocation, text, kind=kind, ref=ref,
-                                    by=_by(params), senders=_senders(params))
+        report_kind = params.get("report_kind", "report")
+        if report_kind not in ("report", "finding"):
+            raise invalid("report_kind is report or finding")
+        return self.ep.place_report(invocation, text, kind=kind, report_kind=report_kind,
+                                    ref=ref, by=_by(params), senders=_senders(params))
 
     async def _report_accepted(self, conn, params: dict) -> dict:
         return self.ep.invocations.accepted(_invocation(params))
@@ -380,6 +383,8 @@ class Rpc:
                 wait_s=float(params.get("wait_s") or 0),
                 launch_s=(float(params["launch_s"]) if params.get("launch_s") is not None
                           else None),
+                life_s=(float(params["life_s"]) if params.get("life_s") is not None
+                        else None),
                 lifetime=str(params.get("lifetime") or "until-report"),
                 delivery=str(params.get("delivery") or "while-running"),
                 late_report=str(params.get("late_report") or "at-once"))
@@ -399,10 +404,14 @@ class Rpc:
         reporter = self.ep.reporter
         if reporter is None:
             return {"held": False, "reason": report.NO_REPORT_OWED, "invocation": None}
+        finding = _bool(params, "finding")
         try:
-            answer = reporter.hold(text)
+            answer = reporter.finding(text) if finding else reporter.hold(text)
         except report.NoReportOwed:
             return {"held": False, "reason": report.NO_REPORT_OWED,
+                    "invocation": reporter.duty.invocation}
+        except ValueError as exc:
+            return {"held": False, "reason": str(exc),
                     "invocation": reporter.duty.invocation}
         return {"held": True, "reason": answer, "invocation": reporter.duty.invocation}
 

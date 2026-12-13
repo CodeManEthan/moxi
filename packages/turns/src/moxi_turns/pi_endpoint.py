@@ -63,8 +63,8 @@ from moxi import doctor as moxi_doctor
 
 from . import claude_leg as leg
 from . import listeners as turns_listeners
-from .claude_endpoint import (Life, _opt_str, _outcome, _stop_facts, after_tool_ask,
-                              guard_ask, load_table, mod_sock_path)
+from .claude_endpoint import (Life, _opt_bool, _opt_str, _outcome, _stop_facts,
+                              after_tool_ask, guard_ask, load_table, mod_sock_path)
 from .guards import seen as guards_seen
 from .guards.run import GuardRunner
 from .harness import CommandRequest, Delivery, Harness, Live
@@ -200,7 +200,7 @@ class PiHarness(Harness):
             "prompt_wait_ms": int(round(ep.prompt_wait_s * 1000)),
             "endpoint_version": ep.version, "pid": os.getpid(), "guards": table,
             "after_tool_wait_ms": int(ep.after_tool_wait_s * 1000),
-            "floors": ep.floors.values(), "after_tool_io": list(ep.after_tool_io),
+            "floors": ep.gate_floors(), "after_tool_io": list(ep.after_tool_io),
             **health})
 
     def handle(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -386,12 +386,13 @@ class PiHarness(Harness):
             self._learn(_opt_str(body, "session_id"))
         elif kind == leg.R_TURN_START:
             turn_id, delivery = _opt_str(body, "turn_id"), _opt_str(body, "delivery")
+            prompted = _opt_bool(body, "prompted")
             w = self._window
             if w is not None and delivery is not None and w.delivery == delivery:
                 self._window = None
-                ep.turn_started(turn_id, delivery)
+                ep.turn_started(turn_id, delivery, prompted=prompted)
             else:
-                ep.turn_started(turn_id)
+                ep.turn_started(turn_id, prompted=prompted)
         elif kind == leg.R_TURN_COMPLETE:
             answer = body.get("answer")
             ep.turn_ended(_opt_str(body, "turn_id"), _outcome(body),

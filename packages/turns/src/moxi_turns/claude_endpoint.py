@@ -92,9 +92,11 @@ submits nothing. The host's endpoint is the session's one endpoint. A Claude Cod
 host's run starts in turn is not the host's child, so its endpoint is the full one.
 
 After-tool and usage: the hello carries each after-tool row's floor, and a `floors` line
-follows each change. The runner asks `/ask/after-tool` after a call ran, naming the rows
-the floors let through on the main loop (every row for an agent's call), and the
-endpoint asks those rows (`Endpoint.after_tool`), with the call's `record_path` (below).
+follows each change. While hidden wake items wait the map also names `WAKE_FLOOR_ROW`
+at 0, and omits it once they are taken. The runner asks `/ask/after-tool` after a call
+ran, naming the rows the floors let through on the main loop (every row for an agent's
+call), and the endpoint asks those rows (`Endpoint.after_tool`), with the call's
+`record_path` (below).
 The hello's `after_tool_io` names the tools some row names; for a call of one the ask
 carries the call's input and the tool's result, which reach only the rows naming it.
 It posts `/report/usage` with each
@@ -239,6 +241,8 @@ class _ContextTask:
     done: threading.Event = field(default_factory=threading.Event)
     context: str | None = None
     error: Exception | None = None
+    #: Wake items the prompt answer took, until the runner accepts or abandons it.
+    loan: list[tuple[str, str, str]] | None = None
 
 
 class ClaudeHarness(Harness):
@@ -285,6 +289,7 @@ class ClaudeHarness(Harness):
         self._last_seq = 0
         self._report_replies: OrderedDict[int, dict[str, Any]] = OrderedDict()
         self._asks = itertools.count(1)
+        self._live_lock = threading.Lock()
         self._live: dict[int, list] = {}
         self._context_ids = itertools.count(1)
         self._context_tasks: dict[int, _ContextTask] = {}
@@ -337,13 +342,13 @@ class ClaudeHarness(Harness):
             "endpoint_version": ep.version, "pid": os.getpid(),
             "stop_after_clear": leg.STOP_AFTER_CLEAR, "guards": table,
             "after_tool_wait_ms": int(ep.after_tool_wait_s * 1000),
-            "floors": ep.floors.values(), "after_tool_io": list(ep.after_tool_io),
+            "floors": ep.gate_floors(), "after_tool_io": list(ep.after_tool_io),
             **health})
 
     def handle(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         if path == leg.PATH_REPORT:
             return self.report(body)
-        if path in (leg.PATH_LIVE, leg.PATH_AGENTS, leg.PATH_RECENT):
+        if path in (leg.PATH_LIVE, leg.PATH_AGENTS, leg.PATH_RECENT, leg.PATH_REPLY):
             self._live_answer(body)
             return {}
         if path == leg.PATH_STOP:
@@ -422,6 +427,13 @@ class ClaudeHarness(Harness):
         return tuple((str(t[0]), str(t[1])) for t in turns
                      if isinstance(t, (list, tuple)) and len(t) >= 2)
 
+    def reply_text(self) -> str | None:
+        """The main loop's visible assistant text in the current turn so far, from the
+        runner's messages; None when there is none."""
+        answer = self._ask_runner(leg.LINE_REPLY, "reply text")
+        text = answer.get("text")
+        return text if isinstance(text, str) and text else None
+
     def _busy_agents(self, agents: Any) -> bool:
         """What the gate read of the subagents keeps the session busy: its entries, judged,
         hold one pending, running or waiting, or could not be read whole; an older gate's
@@ -475,7 +487,7 @@ class ClaudeHarness(Harness):
         answer. Raises when the line is closed, the answer is late or it names an error."""
         ask = next(self._asks)
         slot: list = [threading.Event(), None]
-        with self._lock:
+        with self._live_lock:
             self._live[ask] = slot
         try:
             if not self._lines.write({"op": op, "ask": ask, **extra}):
@@ -483,7 +495,7 @@ class ClaudeHarness(Harness):
             if not slot[0].wait(LIVE_WAIT_S):
                 raise TimeoutError(f"the runner did not answer {what} within {LIVE_WAIT_S} s")
         finally:
-            with self._lock:
+            with self._live_lock:
                 self._live.pop(ask, None)
         answer = slot[1] or {}
         if answer.get("error") is not None:
@@ -673,13 +685,14 @@ class ClaudeHarness(Harness):
             self._learn(_opt_str(body, "session_id"))
         elif kind == leg.R_TURN_START:
             turn_id = _opt_str(body, "turn_id")
+            prompted = _opt_bool(body, "prompted")
             w = self._window
             if w is None:
-                ep.turn_started(turn_id)
+                ep.turn_started(turn_id, prompted=prompted)
                 return
             if w.held_set:
                 ep.turn_released(w.held)   # only the last can be the delivery's
-            ep.turn_started(turn_id, held=True)
+            ep.turn_started(turn_id, held=True, prompted=prompted)
             w.held, w.held_set = turn_id, True
         elif kind == leg.R_TURN_COMPLETE:
             # A turn with no final text ends with no answer (None), as on Codex.
@@ -771,7 +784,7 @@ class ClaudeHarness(Harness):
     # -- asks ---------------------------------------------------------------------------
 
     def _live_answer(self, body: dict[str, Any]) -> None:
-        with self._lock:
+        with self._live_lock:
             slot = self._live.get(body.get("ask"))
         if slot is not None:
             slot[1] = body
@@ -815,8 +828,13 @@ class ClaudeHarness(Harness):
             if isinstance(ask, bool) or not isinstance(ask, int):
                 raise leg.BadRequest('a context cancellation needs "ask", a whole number')
             with self._lock:
-                cancelled = self._context_tasks.pop(ask, None) is not None
-            return {"cancelled": cancelled}
+                task = self._context_tasks.pop(ask, None)
+                loan = None if task is None else task.loan
+                if task is not None:
+                    task.loan = None
+            if loan:
+                self.endpoint.restore_wake_loan(loan)
+            return {"cancelled": task is not None}
         if ask is None:
             ask = next(self._context_ids)
             task = _ContextTask()
@@ -835,8 +853,12 @@ class ClaudeHarness(Harness):
             if abandon_ms is not None:
                 def abandon() -> None:
                     with self._lock:
-                        if self._context_tasks.get(ask) is task:
-                            self._context_tasks.pop(ask, None)
+                        if self._context_tasks.get(ask) is not task:
+                            return
+                        self._context_tasks.pop(ask, None)
+                        loan = task.loan
+                        task.loan = None
+                    self.endpoint.restore_wake_loan(loan)
 
                 timer = threading.Timer(abandon_ms / 1000, abandon)
                 timer.daemon = True
@@ -848,6 +870,16 @@ class ClaudeHarness(Harness):
                 except Exception as exc:  # noqa: BLE001 -- returned on the polling request
                     task.error = exc
                 finally:
+                    task.loan = self.endpoint.detach_wake_loan()
+                    with self._lock:
+                        abandoned = self._context_tasks.get(ask) is not task
+                        if abandoned:
+                            loan = task.loan
+                            task.loan = None
+                        else:
+                            loan = None
+                    if loan:
+                        self.endpoint.restore_wake_loan(loan)
                     task.done.set()
 
             threading.Thread(target=answer, daemon=True,
@@ -867,7 +899,10 @@ class ClaudeHarness(Harness):
             return {"ask": ask, "pending": True}
         with self._lock:
             self._context_tasks.pop(ask, None)
+            loan = task.loan
+            task.loan = None
         if task.error is not None:
+            self.endpoint.restore_wake_loan(loan)
             raise task.error
         return {"context": task.context}
 
@@ -1194,6 +1229,11 @@ def find_record(session_id: str, env: Mapping[str, str] | None = None) -> list[P
 def _opt_str(body: dict[str, Any], key: str) -> str | None:
     value = body.get(key)
     return value if isinstance(value, str) and value else None
+
+
+def _opt_bool(body: dict[str, Any], key: str) -> bool | None:
+    value = body.get(key)
+    return value if isinstance(value, bool) else None
 
 
 def _outcome(body: dict[str, Any]) -> str:

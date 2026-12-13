@@ -1006,7 +1006,8 @@ class Catalog:
     are made: `modes`, its `[catalog.modes.*]` tables in file order; `composer`, `plain`
     for the general composer or None for the harness's own; `command`, the program a plain
     launch runs; `links`, the Moxi modules its launches use (None for every one);
-    `passthrough`, whether unknown flags pass on;
+    `passthrough`, whether unknown flags pass on; `reach`, the path-list row that takes
+    folders the launcher tells a plain harness it may write;
     `env_remove`, the names taken out of the child's environment; `search`, per system,
     the folders its installers use; `signin`, how its sign-in is read; and `trust`, how
     a plain harness settles folder trust (each None when its file says nothing of it)."""
@@ -1021,6 +1022,7 @@ class Catalog:
     command: str | None = None
     links: tuple[str, ...] | None = None
     passthrough: bool = True
+    reach: str | None = None
     env_remove: tuple[str, ...] = ()
     search: Mapping[str, tuple[str, ...]] = field(
         default_factory=lambda: MappingProxyType({}))
@@ -1205,7 +1207,8 @@ def parse_text(text: str, *, harness: str, source: str = "catalog") -> Catalog:
 
 #: The `[catalog]` table's fields.
 META_FIELDS = ("harness", "checked", "help", "composer", "command", "links",
-               "passthrough", "env_remove", "modes", "search", "signin", "trust")
+               "passthrough", "reach", "env_remove", "modes", "search", "signin",
+               "trust")
 #: The systems `[catalog.search]` and `[catalog.signin.keychain]` name.
 SYSTEMS = ("linux", "macos", "windows")
 #: The fields of `[catalog.signin]`.
@@ -1423,6 +1426,15 @@ def _meta(meta, harness, source, mode_names: Sequence[str], rows: Mapping[str, R
     passthrough = meta.get("passthrough", True)
     if not isinstance(passthrough, bool):
         raise bad(f"[catalog] passthrough is {passthrough!r}, not a bool")
+    reach = meta.get("reach")
+    if reach is not None:
+        if composer != PLAIN:
+            raise bad("[catalog] reach is only for a plain harness")
+        if not isinstance(reach, str) or reach not in rows:
+            raise bad(f"[catalog] reach {reach!r} names no harness row")
+        reach_row = rows[reach]
+        if reach_row.type != "list" or reach_row.items != "path":
+            raise bad(f"[catalog] reach {reach!r} is not a list of paths")
     env_remove = meta.get("env_remove", [])
     if not _str_list(env_remove) or not all(_ENV_NAME.fullmatch(n) for n in env_remove):
         raise bad("[catalog] env_remove is not a list of environment names")
@@ -1451,7 +1463,7 @@ def _meta(meta, harness, source, mode_names: Sequence[str], rows: Mapping[str, R
     return {"checked": checked, "helps": tuple(helps),
             "modes": MappingProxyType(tables), "composer": composer, "command": program,
             "links": None if links is None else tuple(links),
-            "passthrough": passthrough, "env_remove": tuple(env_remove),
+            "passthrough": passthrough, "reach": reach, "env_remove": tuple(env_remove),
             "search": _search(meta.get("search"), bad),
             "signin": _signin(meta.get("signin"), bad), "trust": trust}
 

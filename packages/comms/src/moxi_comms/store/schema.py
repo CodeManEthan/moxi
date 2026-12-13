@@ -5,7 +5,8 @@ adds `mcp_tokens`, the hashes of the per-session tokens comms' tools take, versi
 adds `reserved.holder`, which says who holds a send-only name, version 5 adds
 `scoped`, the words modules declare for scoped senders, version 6 adds `spans`, the
 session ids each binding served and when, version 7 adds `grants` and `grant_posts`,
-and version 8 adds durable expiry notices. Each table names what it holds; the rules
+version 8 adds durable expiry notices, and version 9 marks a granted post as a report or
+finding. Each table names what it holds; the rules
 about who writes which table live in
 `store/__init__.py`.
 
@@ -52,6 +53,8 @@ SCOPED_STATES = ("active", "conflict")
 REVOKED_WHY = ("session-ended", "name-lost", "superseded", "port-taken", "uninstall")
 #: What the queue owner's attempt for one expired recipient came to.
 EXPIRY_NOTICE_STATES = ("pending", "queued", "delivered", "refused")
+#: What a granted post carries to turns.
+GRANT_POST_KINDS = ("report", "finding")
 
 
 def _among(column: str, values) -> str:
@@ -332,8 +335,15 @@ FROM dropped d LEFT JOIN messages m ON m.id = d.message_id
 WHERE d.reason = 'expired';
 """
 
+#: Version 9: whether a granted post is the child's final report or a streamed finding.
+#: Older rows are final reports.
+V9 = f"""
+ALTER TABLE grant_posts ADD COLUMN kind TEXT NOT NULL DEFAULT 'report'
+    {_among("kind", GRANT_POST_KINDS)};
+"""
+
 #: The steps, oldest first; the store's `user_version` counts those run.
-STEPS = (V1, V2, V3, V4, V5, V6, V7, V8)
+STEPS = (V1, V2, V3, V4, V5, V6, V7, V8, V9)
 
 #: The tables the steps make, in the order above.
 TABLES = ("meta", "rooms", "messages", "queue", "digests", "cursors", "bindings",
@@ -345,6 +355,7 @@ __all__ = [
     "BINDING_KINDS",
     "DROP_REASONS",
     "EXPIRY_NOTICE_STATES",
+    "GRANT_POST_KINDS",
     "IDENTITY_KINDS",
     "IDENTITY_STATUSES",
     "ID_BASE",
@@ -368,5 +379,6 @@ __all__ = [
     "V6",
     "V7",
     "V8",
+    "V9",
     # keep-sorted end
 ]

@@ -668,7 +668,7 @@ def test_memory_offers_export_as_interface_3():
 
     from moxi_memory import api, module
 
-    assert module.INTERFACES == frozenset({2, 3})
+    assert module.INTERFACES == frozenset({2, 3, 4})
     moxi.modules.reset()
     found = moxi.modules.load("memory", interface=3)
     assert found.ok, found.reason

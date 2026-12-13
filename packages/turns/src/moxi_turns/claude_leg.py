@@ -63,11 +63,16 @@ the ask to Claude Code. A runner of leg 3 would match ask entries at tool calls,
 step came with leg 4.
 
 `floors` names every after-tool row (a listener row naming `after-tool`) by its id, with
-its floor in tokens (0 for a row with no floor, or before its first read). An empty map
-means no row: the runner never asks `/ask/after-tool`. After a tool call the runner asks
-the rows the floors let through: on the main loop (no `agentId`), a row whose floor is
-above the context's tokens from the last `session.measure` is skipped; an agent's call,
-or a context not known yet (none since the last SessionStart), skips none.
+its floor in tokens (0 for a row with no floor, or before its first read). While hidden
+findings or reports wait, the map also names `WAKE_FLOOR_ROW` at 0, so the main-loop
+trip is made even when every listener row is above the context; the row is absent once
+those items are taken. An answer past the runner's wait leaves them queued. The
+endpoint adds their text and asks no listener for that id. An empty map means no row:
+the runner never asks `/ask/after-tool`. After a tool
+call the runner asks the rows the floors let through: on the main loop (no `agentId`),
+a row whose floor is above the context's tokens from the last `session.measure` is
+skipped; an agent's call, or a context not known yet (none since the last SessionStart),
+skips none.
 `after_tool_wait_ms` is `after_tool.wait_ms`, the bound the endpoint keeps on the rows.
 `after_tool_io` names the tools some after-tool row names (its `tools` option); a runner
 that finds none forwards no call's input or result.
@@ -121,14 +126,21 @@ Then, in any order:
         Read `$.agent.list()` and `$.prompt.read()` and answer on `/live`.
     {"op": "agents", "ask": n}
         Read `$.agent.list()` and answer on `/agents`, each entry as the engine gives it.
+    {"op": "recent", "ask": n, "count": k}
+        Read the last `k` `(prompt, answer)` pairs from `$.session.messages({as: "api"})`
+        and answer on `/recent`.
+    {"op": "reply", "ask": n}
+        Read the main loop's visible assistant text in the current turn so far from
+        `$.session.messages({as: "api"})` and answer on `/reply`.
     {"op": "guards", "table": [<entry>, ...], "guards_ok": bool, "stand_in": [...]}
         The guard table again, read at a `ready` (start, resume, clear, compaction), with
         `guards_ok` and `stand_in` as on the first line; it replaces the one the runner
         holds. Sent before the `ready`'s `/ask/context` answer.
     {"op": "floors", "rows": {"<row id>": n, ...}}
         Every after-tool row's floor, sent each time one changes: at a `ready` (before
-        its `/ask/context` answer) or after a call of the row's listener. It replaces the
-        map the runner holds.
+        its `/ask/context` answer), after a call of the row's listener, or when hidden
+        wake items start or stop waiting (which adds or drops `WAKE_FLOOR_ROW`). It
+        replaces the map the runner holds.
     {"op": "fork", "delivery": id, "text": "…", "round_timeout_ms"?: n, "name"?: "…"}
         Start a fork of the main loop with `text` as its task (the `fork` request). The
         runner spawns it with `$.agent.spawn({subagentType: "fork", prompt: <warm-up>,
@@ -196,7 +208,10 @@ own count from 1 for this load, and `kind`:
                                                     its last ready, kept in its session
                                                     record, when that ready's session id is
                                                     this one
-    turn.start     {turn_id}                        a main-loop `turn.start`
+    turn.start     {turn_id, prompted}              a main-loop `turn.start`; `prompted`
+                                                    is true when the prompt that opened it
+                                                    is one whose `prompt` ask the runner
+                                                    made (an older runner sends none)
     turn.complete  {turn_id, reason, is_aborted, answer}
                                                     a main-loop `turn.complete`; `answer`
                                                     is its final visible text
@@ -272,6 +287,13 @@ is `$.agent.list()` unmapped, each `{id, type, description, status, parentId?,
 teammateId?}`; the endpoint maps the states. `entries` is null when the list could not be
 read: the list is then not complete, which counts as busy. Answer `{"ok": true}`.
 
+`/recent` — `{ask, turns}`, the answer to a `recent` line: the last `count` `(prompt,
+answer)` pairs read from `$.session.messages({as: "api"})`. Answer `{"ok": true}`.
+
+`/reply` — `{ask, text}`, the answer to a `reply` line: the main loop's visible assistant
+text in the current turn so far, read from `$.session.messages({as: "api"})`, or null
+when there is none. Answer `{"ok": true}`.
+
 `/ask/stop` — `{turn_id, session_id, stop_hook_active, task_types, crons}` at a main-loop
 `classic.Stop`. Answer `{"ok": true, "reason": "<text>" | null}`: a reason holds the turn
 open (`block`), null lets it end. The endpoint answers within `stop_handler.wait_ms`.
@@ -288,8 +310,9 @@ hook ran. The first ask also carries `abandon_ms`, the runner's outer bound. The
 runs the event once. While it is unfinished, it answers
 `{"ok": true, "ask": <id>, "pending": true}`; the runner polls with
 `{ask: <id>, wait_ms}`. If the runner abandons an ask after receiving its id, it sends
-`{ask: <id>, cancel: true}` and the endpoint answers `{cancelled: true | false}`. The
-final answer is `{"ok": true, "context": "<text>" | null}`, the event's
+`{ask: <id>, cancel: true}` and the endpoint answers `{cancelled: true | false}`. A
+cancelled ask, or one its abandon timer drops, puts back any wake items its answer had
+taken. The final answer is `{"ok": true, "context": "<text>" | null}`, the event's
 `additionalContext`. One request waits no more than 20 seconds, below Claude Code's
 30-second mod HTTP limit. The whole ready wait stays inside `listen.wait_ms`, and the
 whole prompt wait inside `prompt_wait_ms`.
@@ -386,7 +409,8 @@ whose `hello` names another `leg`.
 - `turn.start` carries `delivery`, the open window's delivery when the run is the one its
   submit started (the first `input` with source `extension` and the submit's text), and
   that ties the delivery and closes the window. The extension sends no `resolve`; one
-  with no run tied to the window reads `Lost` (`untied: …`).
+  with no run tied to the window reads `Lost` (`untied: …`). Its `prompted` is true when
+  a `before_agent_start` asked the run's `prompt`.
   A `prompt` ask carries the same `delivery`, and `api`, the model's request API.
 - A `submit.close` `drop` names a delivery refusal (`busy-turn`, `draft`, ...) as its
   `reason`, which the delivery reads `Refused` with.
@@ -449,12 +473,14 @@ LINE_SUBMIT, LINE_APPEND, LINE_COMMAND, LINE_LIVE = "submit", "append", "command
 LINE_AGENTS, LINE_GUARDS, LINE_FLOORS = "agents", "guards", "floors"
 LINE_FORK, LINE_FORK_CONTINUE, LINE_FORK_CANCEL = "fork", "fork.continue", "fork.cancel"
 LINE_RECENT = "recent"
+LINE_REPLY = "reply"
 
 #: The request paths on `mod.sock`.
 PATH_REPORT = "/report"
 PATH_LIVE = "/live"
 PATH_AGENTS = "/agents"
 PATH_RECENT = "/recent"
+PATH_REPLY = "/reply"
 PATH_STOP = "/ask/stop"
 PATH_CONTEXT = "/ask/context"
 PATH_GUARD = "/ask/guard"
@@ -467,9 +493,10 @@ PATH_RUN_LIMIT_REFUSED = "/run-limit/refused"
 #: Pi's two paths: the prompt's hold, asked and let go.
 PATH_HOLD = "/ask/hold"
 PATH_HOLD_RELEASE = "/report/hold-release"
-PATHS = (PATH_REPORT, PATH_LIVE, PATH_AGENTS, PATH_RECENT, PATH_STOP, PATH_CONTEXT,
-         PATH_GUARD, PATH_AFTER_TOOL, PATH_USAGE, PATH_GATE_ENTRY, PATH_GATE_COMMAND,
-         PATH_HOOK_TIMES, PATH_RUN_LIMIT_REFUSED, PATH_HOLD, PATH_HOLD_RELEASE)
+PATHS = (PATH_REPORT, PATH_LIVE, PATH_AGENTS, PATH_RECENT, PATH_REPLY, PATH_STOP,
+         PATH_CONTEXT, PATH_GUARD, PATH_AFTER_TOOL, PATH_USAGE, PATH_GATE_ENTRY,
+         PATH_GATE_COMMAND, PATH_HOOK_TIMES, PATH_RUN_LIMIT_REFUSED, PATH_HOLD,
+         PATH_HOLD_RELEASE)
 
 #: The report kinds.
 R_SESSION, R_TURN_START, R_TURN_COMPLETE = "session", "turn.start", "turn.complete"
@@ -655,8 +682,8 @@ def _handler_for(handle):
 
 
 __all__ = ["LEG", "STOP_AFTER_CLEAR", "NOT_STOPPED_AFTER_CLEAR", "LINE_HELLO", "LINE_FAILED", "LINE_SUBMIT", "LINE_APPEND", "LINE_COMMAND",
-           "LINE_LIVE", "LINE_AGENTS", "LINE_GUARDS", "LINE_FLOORS", "LINE_FORK", "LINE_FORK_CONTINUE", "LINE_FORK_CANCEL", "LINE_RECENT", "PATH_REPORT",
-           "PATH_LIVE", "PATH_AGENTS", "PATH_RECENT", "PATH_STOP", "PATH_CONTEXT", "PATH_GUARD",
+           "LINE_LIVE", "LINE_AGENTS", "LINE_GUARDS", "LINE_FLOORS", "LINE_FORK", "LINE_FORK_CONTINUE", "LINE_FORK_CANCEL", "LINE_RECENT", "LINE_REPLY", "PATH_REPORT",
+           "PATH_LIVE", "PATH_AGENTS", "PATH_RECENT", "PATH_REPLY", "PATH_STOP", "PATH_CONTEXT", "PATH_GUARD",
            "PATH_AFTER_TOOL", "PATH_USAGE",
            "PATH_GATE_ENTRY", "PATH_GATE_COMMAND", "PATH_HOOK_TIMES", "PATH_RUN_LIMIT_REFUSED",
            "PATH_HOLD", "PATH_HOLD_RELEASE",

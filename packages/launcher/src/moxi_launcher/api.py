@@ -445,7 +445,9 @@ class LaunchRequest:
     caller filled in from an earlier launch (`filled`; a name that is no typed row counts
     for nothing), the caller's directory, and the request id, Claude session id and
     actor, each minted or read from the environment when left None. `declaration` is the
-    id `moxi launcher declare` gave for this launch, checked and used at its insert."""
+    id `moxi launcher declare` gave for this launch, checked and used at its insert.
+    `sequence_identity` is the identity a queued run already drew from its project
+    preset's name sequence; every other launch leaves it None."""
 
     seat: str | None = None
     project_preset: str | None = None
@@ -461,6 +463,7 @@ class LaunchRequest:
     filled: Sequence[str] = ()
     stamps: Mapping[str, str] = field(default_factory=dict)
     declaration: str | None = None
+    sequence_identity: str | None = None
     #: The child presets turned on by name for this launch (`--child`).
     children: Sequence[str] = ()
     wall_clock_s: int | None = None

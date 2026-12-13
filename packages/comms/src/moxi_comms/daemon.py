@@ -258,7 +258,7 @@ class SettleWindow:
     binding: "Binding"
     opened: float
     steps: tuple
-    exclude: frozenset
+    exclude: set[str]
     taken: int = 0
     closed: bool = False
 
@@ -1271,10 +1271,11 @@ class Daemon:
     def _turn_ended(self, conn, params: dict) -> dict:
         """`turn_ended`, the ack: a turn of the binding's session ended, answering the
         digests `handled` names and not the ones `unhandled` names (both digest ids;
-        `turn_id` names the turn, and none is a hand-in that failed before any turn).
+        `hand_in_failed: true` marks a settle with no turn end).
         The books delete the handled digests' rows and advance the cursor, and put the
-        unhandled ones' rows back to waiting, in one transaction. It is a release point
-        with its settle window, and empty lists are the person's own turn ending.
+        unhandled ones' rows back to waiting, in one transaction. An unmarked frame is a
+        release point with its settle window, and empty lists are the person's own turn
+        ending. A marked frame settles only and leaves any earlier window open.
         `answered: true` says the turn ended with the model's answer (`_on_turn`).
         Answered with the name's cursor."""
         b = self._own_binding(conn, params)
@@ -1288,11 +1289,15 @@ class Daemon:
                 raise Refusal(f"turn_ended: `{key}` lists digest ids",
                               code=wire.INVALID_PARAMS)
             lists[key] = got
+        hand_in_failed = params.get("hand_in_failed") is True
         with self._lock:
             self.activity[b.qualified] = self.clock()
-            self._take_session(b, params, at=self.clock(), turn=True)
+            self._take_session(b, params, at=self.clock(), turn=not hand_in_failed)
         ended = self.books.turn_ended(b.qualified, lists["handled"], lists["unhandled"])
-        self._on_turn(b, ended, answered=params.get("answered") is True)
+        if hand_in_failed:
+            self._on_hand_in_failed(b, ended)
+        else:
+            self._on_turn(b, ended, answered=params.get("answered") is True)
         return {"cursor": ended.cursor}
 
     def _activity(self, conn, params: dict, kind: str | None = None) -> None:
@@ -1496,7 +1501,8 @@ class Daemon:
         if found is not None:
             return self._send_scoped(conn, found, token, content)
         if grant is not None:
-            return self._send_granted(grant, token, content, params.get("report"))
+            return self._send_granted(grant, token, content, params.get("report"),
+                                      params.get("report_kind"))
         with self._lock, self._db() as db:
             if self._stopping:
                 raise DaemonStopping()
@@ -1600,7 +1606,7 @@ class Daemon:
                  row["module"], found.parent)
         return {"message_id": str(message.id)}
 
-    def _send_granted(self, row, token, content: str, invocation) -> dict:
+    def _send_granted(self, row, token, content: str, invocation, kind) -> dict:
         """A `send` under a granted sender (`grants.py`): its claim's credential, to
         its recipient alone, with the invocation id in `report`. A revoked grant, a
         wrong credential, a send that names anyone else, or a send that names no
@@ -1615,6 +1621,11 @@ class Daemon:
         if not isinstance(invocation, str) or not invocation.strip():
             raise Refusal(f"{name} sends a report, and this send names none",
                           code=wire.GRANT_REFUSED, name=name)
+        kind = "report" if kind is None else kind
+        if kind not in grants_mod.POST_KINDS:
+            raise Refusal(f"{name} sends a report or finding, and report_kind is not one "
+                          f"of {', '.join(grants_mod.POST_KINDS)}",
+                          code=wire.GRANT_REFUSED, name=name)
         ml = parse_machine_line(content)
         named = {identity_of(t) for t in ml.recipients} if ml is not None else set()
         recipient = row["recipient"]
@@ -1625,7 +1636,7 @@ class Daemon:
                           "posted", code=wire.GRANT_REFUSED, name=name)
         message = self.record.post_as_granted(
             name, self._names_channel(), content, grant_id=row["id"],
-            invocation=invocation)
+            invocation=invocation, kind=kind)
         log.info("send %s under %s, granted to %s", message.id, name, recipient)
         return {"message_id": str(message.id)}
 
@@ -3566,6 +3577,21 @@ class Daemon:
             self._open_window(b, opened, ended.unhandled)
         self._settle(b, unhandled=ended.unhandled)
 
+    def _on_hand_in_failed(self, b: Binding, ended) -> None:
+        """Settle a hand-in that reached no turn, without making a release point."""
+        named = set(ended.handled) | set(ended.unhandled)
+        if named:
+            self._window_take(b, lambda mid: mid in named)
+        self._settle(b, handled=ended.handled)
+        with self._window_cond:
+            window = self._windows.get(b.qualified)
+            if window is not None and window.binding is b:
+                window.exclude.update(str(mid) for mid in ended.unhandled)
+        self._settle(b, unhandled=ended.unhandled)
+        count = len(ended.handled) + len(ended.unhandled)
+        log.info("turn_ended for %s settles %d failed hand-in(s); releases nothing",
+                 b.qualified, count)
+
     def _on_look(self, b: Binding) -> None:
         """`activity kind=look` from the binding's own connection: its adapter found the
         session's endpoint with the session idle. It releases every row on a passing
@@ -3684,7 +3710,7 @@ class Daemon:
         `opened` (`time.monotonic`) and whose read did not pass. Any window the name
         still has is closed first."""
         w = SettleWindow(binding=b, opened=opened, steps=tuple(RELEASE_SETTLE_STEPS),
-                         exclude=frozenset(str(mid) for mid in unhandled))
+                         exclude={str(mid) for mid in unhandled})
         with self._window_cond:
             old = self._windows.get(b.qualified)
             if old is not None:
@@ -3746,10 +3772,13 @@ class Daemon:
             ran_out = not passed and w.taken >= len(w.steps)
             if passed or ran_out:
                 w.closed = True
-                if self._windows.get(q) is w:
+                if ran_out and self._windows.get(q) is w:
                     del self._windows[q]
         if passed:
             self._release(b, flagged=True, exclude=w.exclude)
+            with self._window_cond:
+                if self._windows.get(q) is w:
+                    del self._windows[q]
         elif ran_out and self._rows_wait(b):
             log.info("release for %s: its cache still reads %s %gs after the turn ended; "
                      "the rows wait for the next release point", q, self._describe(clock),
@@ -3866,6 +3895,13 @@ class Daemon:
             report = None
         if isinstance(report, str) and report:
             payload["report"] = report
+            try:
+                report_kind = self.record.report_kind_of(msg.id)
+            except Exception:  # noqa: BLE001 - the delivery stands without the field
+                log.exception("report kind fill-in failed for msg=%s; using report", msg.id)
+                report_kind = "report"
+            if report_kind == "finding":
+                payload["report_kind"] = report_kind
         if ml.thread_mark:
             # "one-left" or "last", the thread mark the send verb wrote on a reply in an
             # open thread; absent otherwise.

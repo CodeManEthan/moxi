@@ -505,6 +505,8 @@ class _Turn:
     uuids: set = field(default_factory=set)
     prompt_id: str | None = None
     has_result: bool = False
+    #: Visible text blocks of main-loop assistant messages in this turn, in order.
+    reply_parts: list[str] = field(default_factory=list)
 
 
 class _Run:
@@ -698,6 +700,14 @@ class ClaudeHostHarness(Harness):
                         for task_id, kind in tasks.items())
         return Agents(entries, complete="unknown" not in tasks.values(), at=time.time())
 
+    def reply_text(self) -> str | None:
+        """The main loop's visible assistant text in the open turn so far, from the
+        stream's assistant lines; None when no turn is open or none has arrived."""
+        with self._lock:
+            turn = self._turn
+            parts = tuple(turn.reply_parts) if turn is not None else ()
+        return "\n\n".join(parts) if parts else None
+
     def submit(self, delivery: Delivery) -> None:
         reason = self.endpoint.entering(delivery.id)
         if reason is None and delivery.refuse_agents and self.live().busy():
@@ -820,8 +830,10 @@ class ClaudeHostHarness(Harness):
 
     def post_tool(self, frame: dict) -> dict:
         """A PostToolUse: the after-tool rows the floors let through, their text as
-        context. For a tool some row names, the frame carries the call's `tool_input` and
-        `tool_response` as Claude Code gave them, or `tool_io_dropped`."""
+        context. While hidden wake items wait, `Endpoint.gate_floors` names
+        `WAKE_FLOOR_ROW` at 0, so this trip is made even when every listener row is
+        above the context. For a tool some row names, the frame carries the call's
+        `tool_input` and `tool_response` as Claude Code gave them, or `tool_io_dropped`."""
         tool = frame.get("tool_name")
         if not isinstance(tool, str) or not tool:
             return {}
@@ -830,7 +842,7 @@ class ClaudeHostHarness(Harness):
         if agent_id is None:
             context = self.context_tokens()
             if context is not None:
-                rows = [rid for rid, floor in self.endpoint.floors.values().items()
+                rows = [rid for rid, floor in self.endpoint.gate_floors().items()
                         if context >= floor]
                 if not rows:
                     return {}
@@ -991,14 +1003,20 @@ class ClaudeHostHarness(Harness):
         elif kind == "control_response":
             self._on_control_response(line.get("response"))
         elif kind == "assistant" and line.get("parent_tool_use_id") is None:
-            usage = (line.get("message") or {}).get("usage")
-            if isinstance(usage, dict):
-                total = sum(v for k, v in usage.items()
-                            if k in ("input_tokens", "cache_creation_input_tokens",
-                                     "cache_read_input_tokens")
-                            and isinstance(v, int))
+            message = line.get("message") or {}
+            text = _assistant_text(message)
+            usage = message.get("usage")
+            total = (sum(v for k, v in usage.items()
+                         if k in ("input_tokens", "cache_creation_input_tokens",
+                                  "cache_read_input_tokens")
+                         and isinstance(v, int))
+                     if isinstance(usage, dict) else None)
+            if text or total is not None:
                 with self._lock:
-                    self._context_tokens = total
+                    if total is not None:
+                        self._context_tokens = total
+                    if text and self._turn is not None:
+                        self._turn.reply_parts.append(text)
 
     def _on_lifecycle(self, run: _Run, line: dict) -> None:
         run.lifecycle_seen = True
@@ -1134,7 +1152,11 @@ class ClaudeHostHarness(Harness):
                     held.append(msg.delivery_id)
                     msg.turn = ""
             shells = [t for t, kind in self._tasks.items() if kind == "shell"]
-        self.endpoint.turn_ended(turn.id, outcome, answer=answer, error=error)
+            parts = tuple(turn.reply_parts)
+        reply_text = ("\n\n".join(parts) if parts
+                      else (answer if isinstance(answer, str) and answer else None))
+        self.endpoint.turn_ended(turn.id, outcome, answer=answer, error=error,
+                                 reply_text=reply_text)
         for delivery_id in held:
             self.endpoint.on_steer_held(delivery_id)
         if run is not None and run.is_live and shells:
@@ -1347,6 +1369,21 @@ class _Life:
         if self.reason is None:
             self.reason = reason
         _thread.interrupt_main(signal.SIGTERM)
+
+
+def _assistant_text(message: object) -> str:
+    """The visible text of an assistant stream message, its text blocks joined."""
+    if not isinstance(message, dict):
+        return ""
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    return "".join(
+        str(block.get("text") or "") for block in content
+        if isinstance(block, dict) and block.get("type") == "text"
+    )
 
 
 def main(argv: list[str] | None = None) -> int:

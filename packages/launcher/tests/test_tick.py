@@ -869,7 +869,7 @@ def test_claude_stable_prefix_support_does_not_cache_a_real_nonzero_exit(
     assert tick._CLAUDE_STABLE_PREFIX_SUPPORT == {}
 
 
-def test_the_declaration_goes_on_the_first_run_only(usage, brief, tmp_path):
+def test_a_probe_request_never_reads_the_jobs_stored_declaration(usage, brief, tmp_path):
     write_rotation(("a1", HARNESS_A, 1))
     job = add(brief, tmp_path, "--id", "j")
     conn = store.connect()
@@ -879,7 +879,7 @@ def test_the_declaration_goes_on_the_first_run_only(usage, brief, tmp_path):
         conn.close()
     item = rotation.entry("a1", {"harness": HARNESS_A})
     job = find("j")
-    assert tick.launch_request(job, item, "r", first=True).declaration == "d1"
+    assert tick.launch_request(job, item, "r", first=True).declaration is None
     assert tick.launch_request(job, item, "r", first=False).declaration is None
 
 
@@ -891,6 +891,33 @@ def test_each_run_gets_its_own_hand_off_destination(usage, brief, tmp_path):
     second_request = tick.launch_request(job, item, "r2", first=False, run_n=2)
     assert first_request.typed["handoff_to"] == str(tick.state_dir() / "queue/j/1.md")
     assert second_request.typed["handoff_to"] == str(tick.state_dir() / "queue/j/2.md")
+
+
+def test_an_antigravity_run_composes_its_hand_off_parent_dir_as_an_added_dir(
+        usage, brief, tmp_path):
+    write_rotation(("agy", "antigravity", 1))
+    rotation.save("agy", {"target": "slot"})
+    add(brief, tmp_path, "--id", "j")
+
+    class ComposingLauncher(Launcher):
+        def __init__(self):
+            super().__init__()
+            self.composition = None
+
+        def __call__(self, request, *, env=None):
+            self.composition = api.preview(request, env=env)
+            self.argv = list(self.composition.argv)
+            return super().__call__(request, env=env)
+
+    launcher = ComposingLauncher()
+    run_tick(usage, launcher)
+    assert launcher.composition is not None
+    job = find("j")
+    handoff_dir = tick.handoff_path(job, job.runs[0]).parent
+    argv = launcher.composition.argv
+    assert argv.count("--add-dir") == 1
+    assert argv[argv.index("--add-dir") + 1] == str(handoff_dir)
+    assert launcher.composition.values["reach"]["dirs"] == [str(handoff_dir)]
 
 
 def test_a_continuation_starts_fresh_with_the_last_written_hand_off(

@@ -11,7 +11,7 @@ def test_the_package_keeps_the_module_contract():
     assert [str(finding) for finding in check(ROOT)] == []
 
 
-def test_interfaces_one_through_seven_are_the_provider_module():
+def test_interfaces_one_through_eight_are_the_provider_module():
     from moxi import modules
 
     import moxi_connector.provider as provider

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- A teller call folds its told log once per hold, not once per write, and checks a key's
+  characters without a per-character lookup. A tell on a long log is about twice as fast.
+- Claude and Codex adapters mark a `turn_ended` that only settles a refused or lost
+  hand-in with `hand_in_failed: true`. The daemon settles that report without treating
+  it as a turn or releasing waiting mail, so two failed hand-ins cannot keep handing
+  each other back without a real release point.
+- A granted sender may post a streamed finding beside its final report. Store schema
+  step 9 records each granted post as `report` or `finding` (older rows become reports),
+  the daemon payload marks findings, and the Claude and Codex adapters hand that mark
+  to turns while leaving final-report calls backward compatible. The `session` report
+  route now has `finding(claim, invocation, text)`. A finding is posted only when the
+  daemon's hello lists `grant-findings`; a daemon started earlier refuses it instead
+  of storing the send as a final report.
 - A claim holder's file is removed once: the first close that asks for removal does
   it, a close that comes while it runs waits for it to finish and removes nothing,
   and a later close removes nothing. Two closes of one holder no longer race to
