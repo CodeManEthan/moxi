@@ -158,9 +158,8 @@ def test_loadout_push_through_the_real_interface():
 
 def test_notes_is_an_information_row():
     row = doctor.notes_row()
-    assert row.state == "ok" and row.fix is None
-    assert row.detail == ("off: a cloud session gets notes only through notes' per-project "
-                          "export, which notes doesn't have yet")
+    assert row.name == "notes"
+    assert "no export rows" in row.detail or "exported" in row.detail
 
 
 # -- memory export ---------------------------------------------------------------------------
@@ -355,9 +354,71 @@ def test_the_rows_in_order(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
     assert [row.name for row in doctor.rows()] == [
         "settings and repos", "loadout folder", "loadout push", "notes", "memory export",
-        "terminal start", "install_from", "trigger gate", "trigger setup checks"]
+        "terminal start", "install_from", "trigger gate", "trigger setup checks",
+        "trigger ledger", "trigger ledger drops"]
+
+
+def test_the_notes_watcher_row_warns_only_on_a_lingering_push(monkeypatch):
+    monkeypatch.setattr("moxi_cloud.watch.doctor_lines", lambda: [
+        "notes watcher: running since now, watching 1 clones, 1 paths not pushed",
+        "api: push refused for more than five minutes: denied",
+        "session-start hook: on (last fired now, startup)"])
+    row = doctor.notes_watcher_row()
+    assert row.state == "warn"
+    assert "push refused for more than five minutes" in row.detail
 
 
 def test_the_announcement_names_the_rows():
     found = modules.load("cloud")
     assert found.ok and found.doctor == "moxi_cloud.doctor:rows"
+
+
+# -- the trigger ledger ------------------------------------------------------------------
+
+def test_the_ledger_row_is_off_without_turns(monkeypatch):
+    monkeypatch.setattr(modules, "available", lambda name: name != "turns")
+    row = doctor.trigger_ledger_row()
+    assert (row.state, row.needs) == ("off", "turns")
+
+
+def test_the_ledger_row_warns_when_the_row_is_not_registered(monkeypatch):
+    monkeypatch.setattr(modules, "extensions", lambda group: [])
+    row = doctor.trigger_ledger_row()
+    assert row.state == "warn" and "moxi.turns.listeners entry named cloud" in row.detail
+
+
+def test_the_ledger_row_says_what_fed_it(monkeypatch):
+    from moxi_cloud import ledger
+
+    monkeypatch.setattr(modules, "extensions",
+                        lambda group: [types.SimpleNamespace(name="cloud")])
+    row = doctor.trigger_ledger_row()
+    assert row.state == "ok" and "no RemoteTrigger list page has fed it yet" in row.detail
+    assert "list returns only the newest page" in row.detail
+    ledger.record("list", {"status": 200, "json": '{"data": [{"id": "trig_1", "name": "a"}]}'})
+    row = doctor.trigger_ledger_row()
+    assert "holds 1 trigger, and a RemoteTrigger list page last fed it" in row.detail
+
+
+def test_the_ledger_row_warns_while_its_latest_result_is_unread(monkeypatch):
+    from moxi_cloud import ledger
+
+    monkeypatch.setattr(modules, "extensions",
+                        lambda group: [types.SimpleNamespace(name="cloud")])
+    ledger.on_tool(types.SimpleNamespace(tool="RemoteTrigger", session_id="s", env={}))
+    row = doctor.trigger_ledger_row()
+    assert row.state == "warn" and "newest RemoteTrigger line is unread" in row.detail
+    assert "didn't reach the row" in row.detail
+    ledger.record("list", {"status": 200, "json": '{"data": []}'})
+    assert doctor.trigger_ledger_row().state == "ok"
+
+
+def test_the_drops_row_warns_once_a_result_was_dropped():
+    from moxi_cloud import ledger
+
+    assert doctor.trigger_drops_row().state == "ok"
+    for _ in range(2):
+        ledger.on_tool(types.SimpleNamespace(tool="RemoteTrigger", session_id="s",
+                                             env={}, tool_io_dropped=True))
+    row = doctor.trigger_drops_row()
+    assert row.state == "warn" and row.detail.startswith("2 RemoteTrigger results passed")

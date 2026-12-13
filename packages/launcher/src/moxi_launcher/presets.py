@@ -2484,6 +2484,9 @@ class Resolved:
     warnings: tuple[str, ...] = ()
     #: The children on for the launch (`moxi_launcher.children.Child`), in name order.
     children: tuple = ()
+    #: The key of the name sequence a filled `identity` was drawn from
+    #: (`agent_names.sequence_key`), None when the launch drew no name.
+    name_sequence: str | None = None
 
     def values_json(self) -> dict:
         """The values the launch row records: every resolved value, with `mode` and
@@ -2693,7 +2696,9 @@ def resolve(request, *, presets: Presets | None = None,
     `warn_at` holds none (`_no_default_mark`). A scratch launch holds
     `recycle_at_limit = off`, with the `SCRATCH_RECYCLE_OFF` warning, when `relaunch` came
     from `[defaults]`; typed or set by the preset, the pair is refused
-    (`catalog.ScratchRecycle`). Then `_settle_recycle`: a relaunch set for a launch that
+    (`catalog.ScratchRecycle`). A queued request's `sequence_identity` is the name it
+    already drew from its project preset's sequence; resolution uses that name without
+    drawing another. Then `_settle_recycle`: a relaunch set for a launch that
     can't act on it is warned of; and `_settle_stop`: a `stop_at` on a launch that can't
     relaunch itself is refused, or left out when it came from `[defaults]`, unless it is
     a queued run's own stop (the request's `queue_stop`). Reads
@@ -2747,9 +2752,10 @@ def resolve(request, *, presets: Presets | None = None,
         identity = scope = None
         values["identity"], values["scope"] = "", ""
 
-    mode, turns, more = _settle_identity_and_mode(
+    mode, turns, more, name_sequence = _settle_identity_and_mode(
         harness, target, identity, preset=preset, project=project, values=values,
-        sources=sources, warnings=warnings, env=env, available=avail)
+        sources=sources, warnings=warnings, env=env, available=avail,
+        sequence_identity=getattr(request, "sequence_identity", None))
     warnings += more
     identity = values.get("identity") or None
 
@@ -2788,7 +2794,7 @@ def resolve(request, *, presets: Presets | None = None,
         agents=tuple(project.agents) if project is not None else (),
         identity=identity, scope=scope, posture=str(posture), target=target,
         off_posture=off_posture, links=frozenset(links), warnings=tuple(warnings),
-        children=tuple(kids))
+        children=tuple(kids), name_sequence=name_sequence)
 
 
 def _children_on(request, *, found: Presets | None, preset: Preset | None, harness: str,
@@ -2815,9 +2821,12 @@ def _settle_identity_and_mode(
         harness: str, target: str, identity: str | None, *, preset: Preset | None,
         project: object | None, values: dict, sources: dict, warnings: list[str],
         env: Mapping[str, str] | None, available: Callable[[str], bool],
-) -> tuple[str, bool, list[str]]:
-    """Fill the next free comms name for a fresh project preset launch that sets none,
-    checked in the scope the launch binds it in, then compute `mode_of`.
+        sequence_identity: str | None = None,
+) -> tuple[str, bool, list[str], str | None]:
+    """Fill a comms name for a fresh project preset launch that sets none: the request's
+    already-drawn `sequence_identity`, else the next free name, checked in the scope the
+    launch binds it in; then compute `mode_of`. With it, return the key of the sequence
+    the name was drawn from (`agent_names.sequence_key`), or None when no name was filled.
     A plain harness (`catalog.plain`) takes no name: its launches carry no comms name.
     When `mode_of` refuses a launch under that sequence name
     (Codex without comms' Codex wrapper or turns' host; headless for a harness comms'
@@ -2835,9 +2844,9 @@ def _settle_identity_and_mode(
         own = (project if project is not None
                and str(getattr(project, "key", "")).casefold() == key.casefold() else None)
         if key and own is None:
-            candidate, _ = agent_names.next_name(preset, env=env, available=available,
-                                                 scope=scope)
-        else:
+            own = agent_names.named_project(preset, available)
+        candidate = sequence_identity
+        if candidate is None:
             candidate, _ = agent_names.next_name(preset, project=own, env=env,
                                                  available=available, scope=scope)
         if candidate is not None:
@@ -2846,11 +2855,11 @@ def _settle_identity_and_mode(
                                             available=available)
             except NotYet as exc:
                 warnings.append(f"agent name {candidate} is not filled: {exc.problem}")
-                return mode_of(harness, target, identity=None, available=available)
+                return (*mode_of(harness, target, identity=None, available=available), None)
             values["identity"] = candidate
             sources["identity"] = FILLED
-            return mode, turns, more
-    return mode_of(harness, target, identity=identity, available=available)
+            return mode, turns, more, agent_names.sequence_key(preset, own)
+    return (*mode_of(harness, target, identity=identity, available=available), None)
 
 
 def _settings_left_out() -> list[str]:

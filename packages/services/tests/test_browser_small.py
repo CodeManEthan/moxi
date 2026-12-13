@@ -1,7 +1,8 @@
 """services' page on the small install in a browser: a shell over ui and services alone,
 its supervisor holding ui's shell and no service of his (`browser_kit.fake_site`). The page reads its empty state
 from the real rows (`Nothing is down`, `Yours` saying what a service is, with `Add a
-service`, and ui's shell alone under `Moxi`), and fits 1280 and 400 px wide, with a row
+service`, and under `Moxi` ui's shell, then services' own alerts timer, off by default),
+and fits 1280 and 400 px wide, with a row
 opened and with the panel open; the opened row says when the shell's health was checked,
 in the shell's time zone and clock (`ui_times`).
 """
@@ -22,6 +23,8 @@ pytestmark = MARKS
 #: The modules the small install holds; the core is under every install.
 SMALL = ("services", "ui")
 SHELL = "ui/shell"
+#: services' own alert timer, a module row whose switch is off by default.
+ALERTS = "services/alerts"
 #: The fake supervisor's units: ui's shell running, and nothing of his; services' page
 #: server finds the small install's modules alone, as the shell's snapshot does.
 UNITS = {"written": {}, "modules": {SHELL: {"kind": "daemon", "enabled": True, "active": True}},
@@ -57,7 +60,7 @@ def checked_row(shell) -> dict:
     first pass ends has none."""
     deadline = time.monotonic() + 30
     while True:
-        row = get(shell, "api/rows")["rows"][0]
+        row = next(r for r in get(shell, "api/rows")["rows"] if r["id"] == SHELL)
         if (row.get("checked") or {}).get("at"):
             return row
         assert time.monotonic() < deadline, row
@@ -68,9 +71,9 @@ def ids(items) -> list[str]:
     return [item.get_attribute("data-id") for item in items.all()]
 
 
-def test_the_small_install_says_what_a_service_is_and_lists_ui_shell_alone_under_moxi(small, small_page):
+def test_the_small_install_says_what_a_service_is_and_lists_moxis_own_rows_under_moxi(small, small_page):
     listed = get(small, "api/rows")
-    assert [r["id"] for r in listed["rows"]] == [SHELL], listed
+    assert [r["id"] for r in listed["rows"]] == [ALERTS, SHELL], listed
     panel = panel_of(small_page)
     first = panel.locator('section[data-part="first"]')
     expect(first.locator('[data-line="sentence"]')).to_have_text(
@@ -89,8 +92,9 @@ def test_the_small_install_says_what_a_service_is_and_lists_ui_shell_alone_under
     expect(yours.locator(".item")).to_have_count(0)
     expect(moxi).to_have_attribute("data-group", "moxi")
     expect(moxi.locator('[data-line="group"]')).to_have_text("Moxi")
-    expect(moxi.locator(".item")).to_have_count(1)
-    assert ids(moxi.locator(".item")) == [SHELL]
+    expect(moxi.locator(".item")).to_have_count(2)
+    # The row switched off comes last.
+    assert ids(moxi.locator(".item")) == [SHELL, ALERTS]
     expect(moxi.locator(f'.item[data-id="{SHELL}"] moxi-ui-row')).to_have_attribute(
         "where", "ui")
     expect(panel.locator('[data-line="module-problem"]')).to_have_count(0)

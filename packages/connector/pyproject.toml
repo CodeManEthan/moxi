@@ -1,7 +1,7 @@
 [project]
 name = "moxi-connector"
 version = "0.1.2"
-description = "The public MCP door for the Claude apps: the listener, the sign-in, the address and the tools other modules provide."
+description = "The public MCP door for chat apps: the listener, the sign-in, the address and the tools other modules provide."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
@@ -47,6 +47,7 @@ Issues = "https://github.com/CodeManEthan/moxi/issues"
 # The daemon: the public MCP door, run by the core's writer behind the `enabled` switch.
 [project.scripts]
 moxi-connector-server = "moxi_connector.daemon:main"
+moxi-connector-stop = "moxi_connector.stop:main"
 
 # The module's one announcement, read by moxi.modules.
 [project.entry-points."moxi.modules"]

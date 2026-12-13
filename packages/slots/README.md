@@ -3,7 +3,7 @@
 Moxi's slots module keeps numbered persistent terminal workspaces, called slots, on one
 multiplexer server of its own. You attach a terminal to a slot once, and sessions come
 and go in it while your attachment stays. Other code, Moxi's launcher above all, starts a
-command in a free slot whose home pane runs its starting shell or has died, and gets back
+command in a free slot whose home pane is ready for an unnamed start, and gets back
 whether it started. slots is a module of
 [Moxi](https://github.com/CodeManEthan/moxi), a harness for running many AI coding-agent
 sessions as one system.
@@ -20,9 +20,10 @@ sessions as one system.
   `ended` (the run process has exited and its last screen stays), or `missing` (registered,
   but the workspace is gone, as after a reboot or server restart).
 - `moxi slots list --json` and `moxi slots show --json` include `home_runs_shell`:
-  whether the slot's one home pane runs its starting shell or has died. An unnamed start
-  skips a free or ended slot whose home pane runs another program; a named start is
-  unchanged.
+  whether the slot's one home pane is ready for an unnamed start. On tmux, the pane is
+  ready when it runs its starting shell or has died. On native Windows, the pane is ready
+  only when its live, supported shell has no direct child process. An unnamed start skips
+  a free or ended slot whose home pane is not ready; a named start is unchanged.
 - Every launch receives its exact environment and working directory, never leaking
   caller terminal variables into the child. On every backend, terminal names are taken
   from the slot's own pane or dropped; on native Windows, caller `WEZTERM_*` and `WT_*`
@@ -87,12 +88,22 @@ All systems require Python 3.12 or later and [uv](https://docs.astral.sh/uv/).
   `--no-auto-start`, never starting or reading your ordinary WezTerm mux or workspaces
   outside slots' own.
 - Each slot's home shell comes from `windows_shell` when set, else `COMSPEC`, else
-  `cmd.exe`.
-- **Idle is read from the home tab's title.** slots reads a home shell as idle when its
-  tab's title shows only the shell. Under `cmd.exe`, the default, that read is exact.
-  Under any other `windows_shell` it is a guess: a program named like the shell, or one
-  whose title holds the shell's name, reads idle, so `remove` can end it without
-  `--force`.
+  `cmd.exe`. The process read supports `cmd.exe`, Windows PowerShell (`powershell.exe`)
+  and PowerShell 7 (`pwsh.exe`). Git Bash and WSL shells do not expose their programs as
+  direct Windows children. Any other home shell reads busy, `moxi doctor slots` warns,
+  and `remove` needs `--force`.
+- **Idle is read from direct child processes.** slots matches the home pane to its shell
+  through `WEZTERM_PANE` and calls it idle only while that shell is alive and has no
+  direct child. The tab title is ignored, so a title you changed does not make an idle
+  `cmd.exe` read busy, and a program named like the shell still reads busy. A background
+  child also reads busy at the prompt. An exited shell, an unreadable process, a changed
+  `WEZTERM_PANE`, or any other inconclusive read stays busy; `moxi doctor slots` names
+  the read problem. When no process carries the home pane, it can't tell an exited shell
+  from a changed `WEZTERM_PANE`, so its fix names both: remove the slot with `--force`
+  and create it again, or set `WEZTERM_PANE` back to the pane's id.
+- The child read cannot see work performed inside the shell process itself. It also
+  cannot see a Windows child after its parent exits, because Windows does not reparent
+  that process to the home shell. Either case can read idle while work still runs.
 - **Server restart loses live windows.** Stopping or restarting `moxi-slots-server` stops
   the mux server and ends every open slot window. Registered slots then read `missing`,
   and any interrupted run reads `crashed`, until recreated or settled.
@@ -228,11 +239,20 @@ had in 10 s, or the server isn't answering yet.
 - Run-end write failures (and failed home moves on native Windows) are logged to
   `hooks.log` in the state directory, and `moxi doctor slots` warns of them: a run whose
   end was missed reads `crashed` after the next server start.
-- `read_screen(slot, screens)` says which of `CLAUDE_TRUST_DIR`, `CLAUDE_DEV_CHANNELS`,
+- `read_screen(slot, screens)` says which of `AGY_FILE_ACCESS`, `AGY_TRUST_DIR`,
+  `CLAUDE_TRUST_DIR`, `CLAUDE_DEV_CHANNELS`,
   `CLAUDE_BYPASS_WARNING`, `CLAUDE_EXIT_DIALOG`, `CLAUDE_THEME_PICKER`, `CLAUDE_WELCOME`
-  and `CLAUDE_CHROME_DIALOG` the run pane shows. `answer_screen(slot, screen, wait_s)`
-  answers one of the first four, and is the only call that sends a key. `pane_use` reads
+  and `CLAUDE_CHROME_DIALOG` the run pane shows. `AGY_TRUST_DIR` reads Antigravity CLI's
+  folder-trust screen in panes 80 columns and wider; a phrase wrapped over two rows does
+  not match. `AGY_FILE_ACCESS` reads its file-access card. `answer_screen(slot, screen, wait_s)` answers one of the four Claude screens,
+  and is the only call that sends a key. `pane_use` reads
   whether a person is at the pane.
+- `capture(slot)` gives the run pane's visible rows as plain text (`Capture.text`, and
+  `Capture.rows` top to bottom), through the same read as `read_screen`: tmux
+  `capture-pane -p`, or WezTerm `get-text` on native Windows. It sends, keeps and redacts
+  nothing; what is kept of it is the caller's to decide. A slot with no run pane, or a
+  pane gone before the read, gives no text and says why in `Capture.why`; an unknown slot
+  is refused `no-slot`, as `read_screen` refuses it. Interface 2 adds it.
 - Errors are `SlotsError`s: `Refused` (with a `reason` word from `REASONS`, including
   `batch-argv`), `TryAgain`, `TmuxError`, `RegistryError`, `UsageError`, and
   `PaneCapError` when a launch's pane cap is on and can't be made, or is required by the

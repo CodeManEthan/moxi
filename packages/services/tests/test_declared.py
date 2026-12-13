@@ -9,7 +9,7 @@ import sys
 import pytest
 
 import moxi.units
-from moxi_services import store, units
+from moxi_services import rows, store, units
 from moxi_services.errors import Busy, TooNew, Unreadable
 
 from services_kit import add, adopted, written
@@ -25,6 +25,13 @@ def test_no_store_declares_nothing(store_path):
 def test_a_store_with_no_written_row_declares_nothing():
     add(**adopted())
     assert units.declared() == {}
+
+
+def test_services_own_timer_is_no_written_row_the_core_reads():
+    add(**written("web"))
+    assert rows.module_rows(["services"])[0][0].id == "services/alerts"
+    assert units.declared() == {"daemons": {"web": units.declared()["daemons"]["web"]}}
+    assert "timers" not in units.declared()
 
 
 def test_a_daemon_maps_field_by_field():

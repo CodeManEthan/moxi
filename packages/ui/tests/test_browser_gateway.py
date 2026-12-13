@@ -10,8 +10,8 @@ with the reason, and the TCP tests show what the phone gets instead: the desk po
 
 from __future__ import annotations
 
+import http.client
 import json
-import os
 import re
 import socket
 import sys
@@ -30,9 +30,9 @@ from moxi_ui.checks import CHECKS_FILE
 from moxi_ui.loopback.api import response_headers
 from moxi_ui.testing import WAIT_MS
 from moxi_ui.testing.browser import tab
-from moxi_ui.testing.phone import (HOST, ORIGIN, PhoneBridge, _unloaded, free_port,
-                                   gateway_shell, loaded_by, pair_page, set_gateway, wait_hold,
-                                   watch_loads)
+from moxi_ui.testing.phone import (HOST, ORIGIN, WORKER_LOAD_MS, PhoneBridge, _unloaded,
+                                   free_port, gateway_shell, loaded_by, pair_page, set_gateway,
+                                   wait_hold, watch_loads)
 from moxi_ui.testing.shell import TestShell
 from squatter import Squatter
 
@@ -202,12 +202,18 @@ class StoringSquatter(Squatter):
 
 #: The longest the relay holds an answer.
 HOLD_S = 10
+#: The request a page sends to name the version of `/sw.js` the relay answers from then on.
+VERSION_PATH = b"GET /test-worker-version/"
+WORKER_GET = b"GET /sw.js "
 
 
-class HoldingRelay:
-    """A relay between the bridge and the gateway that copies bytes both ways. After
-    `hold(path, until, delay)`, the answer to the next GET of `path` waits until a GET of
-    `until` has gone on and `delay` seconds more, or `HOLD_S` pass."""
+class UpdatingRelay:
+    """A relay between the bridge and the gateway that copies bytes both ways, and answers
+    `/sw.js` itself: the gateway's worker, with a last line naming the version a page set
+    (`GET /test-worker-version/<name>`), so a new version is the same worker at the same URL
+    with new bytes, as after an upgrade. After `hold(path, delay)`, the answer to the next
+    GET of `path` waits until a new version of `/sw.js` has gone out and `delay` seconds
+    more, or `HOLD_S` pass."""
 
     def __init__(self, target: int):
         self.target = target
@@ -217,11 +223,12 @@ class HoldingRelay:
         self.port = self._listener.getsockname()[1]
         self._open: list[socket.socket] = [self._listener]
         self._lock = threading.Lock()
-        self._path = self._until = b""
+        self._path = b""
+        self._version = self._sent = b""
         self._asked = threading.Event()
         self._delay = 0.0
 
-    def start(self) -> HoldingRelay:
+    def start(self) -> UpdatingRelay:
         threading.Thread(target=self._accept, daemon=True).start()
         return self
 
@@ -231,9 +238,9 @@ class HoldingRelay:
         for sock in held:
             _shut(sock)
 
-    def hold(self, path: str, until: str, delay: float) -> None:
+    def hold(self, path: str, delay: float) -> None:
         with self._lock:
-            self._path, self._until = f"GET {path} ".encode(), f"GET {until} ".encode()
+            self._path = f"GET {path} ".encode()
             self._delay = delay
             self._asked.clear()
 
@@ -255,19 +262,52 @@ class HoldingRelay:
              held: threading.Event) -> None:
         try:
             while data := client.recv(65536):
+                if data.startswith(VERSION_PATH):
+                    with self._lock:
+                        self._version = data[len(VERSION_PATH):].split(b" ", 1)[0]
+                    client.sendall(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+                    continue
+                if data.startswith(WORKER_GET):
+                    client.sendall(self._worker(data))
+                    continue
                 with self._lock:
                     if self._path and data.startswith(self._path):
                         self._path = b""
                         held.set()
-                    if self._until and data.startswith(self._until):
-                        self._until = b""
-                        self._asked.set()
                 upstream.sendall(data)
         except OSError:
             pass
         finally:
             _shut(client)
             _shut(upstream)
+
+    def _worker(self, request: bytes) -> bytes:
+        """The gateway's answer to `request`, a GET of `/sw.js`, with the version's line."""
+        head = request.split(b"\r\n\r\n", 1)[0].split(b"\r\n")[1:]
+        headers = dict(line.decode("latin-1").split(":", 1) for line in head if b":" in line)
+        headers = {name.strip(): value.strip() for name, value in headers.items()
+                   if name.strip().lower() not in ("accept-encoding", "connection")}
+        conn = http.client.HTTPConnection("127.0.0.1", self.target, timeout=HOLD_S)
+        try:
+            conn.request("GET", "/sw.js", headers=headers)
+            answer = conn.getresponse()
+            body = answer.read()
+        finally:
+            conn.close()
+        with self._lock:
+            version = self._version
+            new = version != self._sent
+            self._sent = version
+        if answer.status == 200 and version:
+            body += b"\n// version " + version + b"\n"
+        kept = [f"{name}: {value}" for name, value in answer.getheaders()
+                if name.lower() not in ("connection", "content-length", "keep-alive",
+                                        "transfer-encoding")]
+        out = "\r\n".join([f"HTTP/1.1 {answer.status} {answer.reason}", *kept,
+                           f"Content-Length: {len(body)}", "", ""]).encode("latin-1") + body
+        if new:
+            self._asked.set()
+        return out
 
     def _answer(self, upstream: socket.socket, client: socket.socket,
                 held: threading.Event) -> None:
@@ -276,7 +316,7 @@ class HoldingRelay:
                 if held.is_set():
                     held.clear()
                     if self._asked.wait(HOLD_S):
-                        time.sleep(self._delay)  # the swap's moment, not a wait for a result
+                        time.sleep(self._delay)  # the update's moment, not a wait for a result
                 client.sendall(data)
         except OSError:
             pass
@@ -295,23 +335,6 @@ def _shut(sock: socket.socket) -> None:
 
 def _engine(ui_browser) -> str:
     return ui_browser.browser_type.name
-
-
-#: Whether this run is a GitHub Actions run on Linux. It is read when the file is
-#: imported: a test's own environment is the kit's fence, which carries no CI variable.
-IN_LINUX_CI = os.environ.get("GITHUB_ACTIONS") == "true" and sys.platform.startswith("linux")
-#: Why the cached-start and squatter-cached rows skip in a GitHub Actions run on Linux in
-#: Chromium, and until when. They run everywhere else.
-CI_CHROMIUM_SKIP = (
-    "on a loaded Linux CI runner, Chromium starts the old worker again to serve the shell's "
-    "fetches, and the new worker waits out its idle timeout, past this row's bound; this skip "
-    "is removed when the shell holds its start until the new worker takes the tab")
-
-
-def _skip_in_linux_ci_on_chromium(ui_browser) -> None:
-    """Skip the row in a GitHub Actions run on Linux in Chromium, with `CI_CHROMIUM_SKIP`."""
-    if IN_LINUX_CI and _engine(ui_browser) == "chromium":
-        pytest.skip(CI_CHROMIUM_SKIP)
 
 
 #: The doctor run the gateway shell kept: one failing check, one warning, one that
@@ -730,7 +753,7 @@ CACHED_TRIES = 3
 
 
 def test_a_cached_start_page_and_client_js_planted_before_the_worker_never_run_after(
-        ui_browser, tmp_path_factory, fixture_site, phones):
+        tmp_path_factory, fixture_site, phones):
     """A squatter's start document and `client.js`, cached for a year while no worker
     controls the phone, run from the cache until the real worker takes the origin, and never
     after. The phone keeps a live session throughout, so no sign-in page clears the cache:
@@ -740,7 +763,6 @@ def test_a_cached_start_page_and_client_js_planted_before_the_worker_never_run_a
     The phone's session moves to a new context, which has no worker and no cache, as a
     phone that never had them: WebKit reports no registration for the rest of a context
     whose worker was unregistered, even while a worker controls its page."""
-    _skip_in_linux_ci_on_chromium(ui_browser)
     shell = gateway_shell(tmp_path_factory.mktemp("gw"), [fixture_site])
     bridge = PhoneBridge(shell.home, shell.gateway_port).start()
     squat = CachingSquatter().start()
@@ -794,7 +816,7 @@ def test_a_cached_start_page_and_client_js_planted_before_the_worker_never_run_a
 
 
 def test_a_page_a_squatter_cached_never_runs_in_the_tab_after_the_real_worker_takes_over(
-        ui_browser, tmp_path_factory, fixture_site, phones):
+        tmp_path_factory, fixture_site, phones):
     """A squatter's page, cached for a year in a tab no worker controls, is never served in
     the gateway's origin after the real worker takes that tab: the worker loads the tab
     again when it activates, so the tab's next navigation to the cached page goes through
@@ -802,7 +824,6 @@ def test_a_page_a_squatter_cached_never_runs_in_the_tab_after_the_real_worker_ta
     cache, without the worker.
 
     The phone keeps a live session in a new context, as in the cached-start row."""
-    _skip_in_linux_ci_on_chromium(ui_browser)
     shell = gateway_shell(tmp_path_factory.mktemp("gw"), [fixture_site])
     bridge = PhoneBridge(shell.home, shell.gateway_port).start()
     squat = CachingSquatter().start()
@@ -839,58 +860,188 @@ def test_a_page_a_squatter_cached_never_runs_in_the_tab_after_the_real_worker_ta
         shell.stop()
 
 
-#: The most loads the worker-swap test makes for one whose panel script is dropped.
+#: Notes in `sessionStorage`, which a load of the tab keeps, one record per document: its
+#: path, the worker controlling it when it began, when (`performance.now()`) a takeover came,
+#: each fetch the page called with the controller at that call, and each resource it loaded
+#: with the moment it started.
+HELD_LOG = """(() => {
+  const sw = navigator.serviceWorker;
+  if (sw === undefined) return;
+  const key = "moxi-test-held";
+  const docs = JSON.parse(sessionStorage.getItem(key) || "[]");
+  const at = docs.length;
+  const doc = {path: location.pathname, start: sw.controller?.scriptURL ?? null, taken: null,
+               calls: [], loaded: []};
+  const save = () => {
+    const now = JSON.parse(sessionStorage.getItem(key) || "[]");
+    now[at] = doc;
+    sessionStorage.setItem(key, JSON.stringify(now));
+  };
+  save();
+  sw.addEventListener("controllerchange", () => {
+    if (doc.taken === null) doc.taken = performance.now();
+    save();
+  });
+  const send = window.fetch;
+  window.fetch = function (input, init) {
+    const url = new URL(input instanceof Request ? input.url : String(input), location.href);
+    doc.calls.push([url.pathname, sw.controller?.scriptURL ?? null]);
+    save();
+    return send.call(this, input, init);
+  };
+  new PerformanceObserver((list) => {
+    for (const entry of list.getEntries()) doc.loaded.push([new URL(entry.name).pathname, entry.startTime]);
+    save();
+  }).observe({type: "resource", buffered: true});
+})();"""
+HELD_RECORDS = "() => JSON.parse(sessionStorage.getItem('moxi-test-held') || '[]')"
+#: The document's own loads, which a held shell may start: its styles, `client.js`, the
+#: worker's script and the browser's icons.
+DOCUMENT_OWN = re.compile(r"\.css$|^/m/ui/client\.js$|^/sw\.js$|^/favicon\.ico$|^/icon-\d+\.png$|^/manifest\.webmanifest$")
+
+
+def test_a_shell_under_another_gateway_worker_fetches_nothing_until_sw_js_takes_its_tab(
+        tmp_path_factory, fixture_site, phones):
+    """A phone tab under the gateway's worker at another script URL loads the shell. The
+    shell registers `/sw.js` and holds its start until `/sw.js` takes the tab: it calls no
+    fetch (the modules list, the push stream, an api read) while another worker controls
+    it, and loads nothing past the document's own (a panel's script included) before the
+    takeover. `/sw.js` then loads the tab again, and that load places the panel."""
+    shell = gateway_shell(tmp_path_factory.mktemp("gw"), [fixture_site])
+    bridge = PhoneBridge(shell.home, shell.gateway_port).start()
+    try:
+        context = phones(bridge)
+        context.add_init_script(HELD_LOG)
+        page = pair_page(context, shell)
+        swap = "/m/ui/swap/0/sw.js"
+        # Taken from the worker's own offline page, which registers no worker, as in the
+        # worker-swap row.
+        page.goto("/offline")
+        _taken(page, WORKER_AT, swap, by=swap)
+        # The documents the tab showed before keep their records, below this count.
+        before = len(page.evaluate(HELD_RECORDS))
+        page.goto("/m/ui/", wait_until="commit")
+        loaded_by(page)
+        page.locator("#moxi-panel > moxi-ui-page").wait_for(state="attached")
+        docs = page.evaluate(HELD_RECORDS)[before:]
+        held = [doc for doc in docs if doc["path"] == "/m/ui/" and doc["start"] == ORIGIN + swap]
+        assert held, docs
+        for doc in held:
+            assert doc["taken"] is not None, doc
+            assert [call for call in doc["calls"] if call[1] != ORIGIN + "/sw.js"] == [], doc
+            assert [path for path, began in doc["loaded"]
+                    if not DOCUMENT_OWN.search(path) and began < doc["taken"]] == [], doc
+    finally:
+        bridge.stop()
+        shell.stop()
+
+
+#: The most loads the worker-update test makes for one whose panel script is dropped.
 SWAP_LOADS = 40
-#: How long after `/sw.js` is asked for each load's modules list goes on, in turn: the
-#: swap's moment moves with the machine's load, so the loads try a spread of them.
+#: How long after the new `/sw.js` goes out each load's modules list goes on, in turn: the
+#: update's moment moves with the machine's load, so the loads try a spread of them.
 SWAP_DELAYS = (0.0, 0.01, 0.02, 0.04, 0.08, 0.16)
+#: Notes in `sessionStorage`, which a load of the tab keeps, one per document: the worker
+#: version the row set for it, if any, and whether a worker took it over. A document given a
+#: version names it to the relay at its start and asks for an update check, as the
+#: browser's own check after a navigation would.
+UPDATE_LOG = """(() => {
+  const sw = navigator.serviceWorker;
+  if (sw === undefined) return;
+  const key = "moxi-test-update";
+  const version = sessionStorage.getItem(key + "-next");
+  sessionStorage.removeItem(key + "-next");
+  const docs = JSON.parse(sessionStorage.getItem(key) || "[]");
+  const at = docs.length;
+  window.__moxiUpdateAt = at;
+  docs.push({version, taken: false});
+  sessionStorage.setItem(key, JSON.stringify(docs));
+  sw.addEventListener("controllerchange", () => {
+    const now = JSON.parse(sessionStorage.getItem(key) || "[]");
+    now[at].taken = true;
+    sessionStorage.setItem(key, JSON.stringify(now));
+  });
+  if (version === null) return;
+  fetch("/test-worker-version/" + version, {cache: "no-store"})
+    .then(() => sw.getRegistration())
+    .then((reg) => reg?.update())
+    .catch(() => undefined);
+})();"""
+#: `done` once the document the row gave `version` was taken over and a later document,
+#: the one this tab shows, has loaded through `/sw.js`; else the records so far, as JSON.
+UPDATED = """(version) => {
+  const docs = JSON.parse(sessionStorage.getItem("moxi-test-update") || "[]");
+  const at = docs.findIndex((doc) => doc.version === version);
+  const loadedBy = window.__moxiLoadedBy === location.origin + "/sw.js";
+  if (at >= 0 && docs[at].taken && window.__moxiUpdateAt > at && loadedBy
+      && document.readyState === "complete") return "done";
+  return false;
+}"""
+UPDATE_RECORDS = """() => JSON.stringify({
+  docs: JSON.parse(sessionStorage.getItem("moxi-test-update") || "[]"),
+  at: window.__moxiUpdateAt ?? null, loadedBy: window.__moxiLoadedBy ?? null,
+  ready: document.readyState, url: location.href,
+})"""
+
+
+def _updated(page, version: str) -> None:
+    """Waits until the tab's load given `version` was taken over by the updated `/sw.js`,
+    and that worker's load of the tab, the next document, has finished."""
+    try:
+        page.wait_for_function(UPDATED, arg=version, polling=100, timeout=WORKER_LOAD_MS)
+    except PlaywrightTimeoutError:
+        raise AssertionError(
+            f"the load given version {version} of /sw.js wasn't taken over and loaded again "
+            f"by it within {WORKER_LOAD_MS} ms; the tab's documents since the row began: "
+            f"{page.evaluate(UPDATE_RECORDS)}") from None
 
 
 def test_a_panel_script_dropped_while_the_worker_is_replaced_is_placed_on_one_more_try(
         ui_browser, tmp_path_factory, fixture_site, phones):
-    """The gateway's worker, registered from another script URL, controls the phone, so
-    the shell's next load registers `/sw.js`, which replaces it while the load goes on.
-    Firefox ends the replaced worker at once and drops a fetch it is sent then. The modules
-    list is held until `/sw.js` is asked for, and a little more, so the panel's script is
-    fetched near that moment; loads go on until one has it dropped. The shell finds the script fine and tries
-    once more, and every load's panel is placed. The held modules list itself is often
-    dropped by the swap too; the client reads it once more, so no load ever says ui is not
-    installed.
+    """`/sw.js` controls the phone, and the shell's next load finds `/sw.js` changed, as
+    after an upgrade: new bytes at the same URL, which replace the worker while the load
+    goes on. Firefox ends the replaced worker at once and drops a fetch it is sent then.
+    The modules list is held until the new `/sw.js` has gone out, and a little more, so the
+    panel's script is fetched near that moment; loads go on until one has it dropped. The
+    shell finds the script fine and tries once more, and every load's panel is placed. The
+    held modules list itself is often dropped by the update too; the client reads it once
+    more, so no load ever says ui is not installed.
 
-    The swap's moment moves with the machine's load, so a busy machine may see no drop in
+    The update's moment moves with the machine's load, so a busy machine may see no drop in
     all the loads. That run skips, saying so: it never took the retry, and the rows in
     test_browser_place.py take the same path on every run, in every engine."""
     if _engine(ui_browser) != "firefox":
         pytest.skip("only Firefox ends a replaced worker at once and drops what it is sent; "
                     "Chromium keeps it until its fetches finish")
     shell = gateway_shell(tmp_path_factory.mktemp("gw"), [fixture_site])
-    relay = HoldingRelay(shell.gateway_port).start()
+    relay = UpdatingRelay(shell.gateway_port).start()
     bridge = PhoneBridge(shell.home, relay.port).start()
     try:
-        page = pair_page(phones(bridge), shell)
+        context = phones(bridge)
+        context.add_init_script(UPDATE_LOG)
+        page = pair_page(context, shell)
         dropped: list[str] = []
         page.on("console", lambda msg: dropped.append(msg.text)
                 if "moxi: ui's page could not load" in msg.text else None)
         panel = page.locator("#moxi-panel > moxi-ui-page")
         message = page.locator("#moxi-panel .moxi-message")
         for load in range(SWAP_LOADS):
-            swap = f"/m/ui/swap/{load}/sw.js"
-            # The swap's worker takes the tab from the worker's own offline page, which
-            # registers no worker: a shell it loaded would register `/sw.js` at once, whose
-            # takeover would then race this row's own load.
-            page.goto("/offline")
-            _taken(page, WORKER_AT, swap, by=swap)
-            relay.hold("/m/ui/api/modules", until="/sw.js",
-                       delay=SWAP_DELAYS[load % len(SWAP_DELAYS)])
+            version = str(load)
+            # The tab shows the shell, loaded through `/sw.js` and done: the next document
+            # names the new version at its start, before it asks for the update check.
+            page.evaluate("(version) => sessionStorage.setItem('moxi-test-update-next', version)",
+                          version)
+            relay.hold("/m/ui/api/modules", delay=SWAP_DELAYS[load % len(SWAP_DELAYS)])
             page.goto("/m/ui/", wait_until="commit")
             expect(panel.or_(message)).to_be_attached()
             assert message.count() == 0, message.inner_text()
-            loaded_by(page)  # `/sw.js` took the tab during that load, and loads it again
+            # The new `/sw.js` took the tab during that load, and loads it again.
+            _updated(page, version)
             if dropped:
                 break
         if not dropped:
             pytest.skip(f"none of {SWAP_LOADS} loads had its panel script dropped, so this "
-                        "run never took the retry: the worker swap's moment depends on the "
+                        "run never took the retry: the worker update's moment depends on the "
                         "machine's timing")
     finally:
         bridge.stop()

@@ -582,9 +582,7 @@ def test_while_paused_a_group_the_pause_keeps_back_leaves_an_urgent_member_a_sta
     configure_cap(configure, 2)
     _parent, _names, (first, second), _said = halve_four(repo, ready, fake, lander_pass,
                                                          [IN_SCOPED])
-    fake.words[str(first.candidate)] = queue_ci.CANCELLED
-    lander_pass(2 * STEP_S)
-    lander_pass(2 * STEP_S + 1)
+    pass_obj(fake).pause("a test pause", first)
     assert queue().batch(first.id).why == batching.PAUSED_WHY and queue().paused
     fifth = join_round(ready, 5, urgent=True)
     lander_pass(3 * STEP_S)

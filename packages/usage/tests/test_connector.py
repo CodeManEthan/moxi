@@ -1347,6 +1347,26 @@ def test_a_child_that_ignores_terminate_is_killed_and_gives_cut(env, children):
     assert proc.returncode == -signal.SIGKILL
 
 
+def test_a_cut_childs_warning_names_its_last_step(env, children, caplog):
+    stale_index()
+    source = ('sys.stderr.write(f"index pass child: imports done at 0.000 s '
+              'wall {time.time():.3f}\\n")\n'
+              "sys.stderr.flush()\n" + SLEEPS)
+    assert judged(env, source) == "cut"
+    assert all(proc.returncode is not None for proc in children)
+    assert "was ended; last step: index pass child: imports done" in caplog.text
+    age = re.search(r"first step at (\d+\.\d{3}) s", caplog.text)
+    assert age is not None
+    assert 0 <= float(age.group(1)) < 5
+
+
+def test_a_cut_child_that_wrote_no_step_says_so_in_the_warning(env, children, caplog):
+    stale_index()
+    assert judged(env, SLEEPS) == "cut"
+    assert all(proc.returncode is not None for proc in children)
+    assert "the child wrote none (it never reached main)" in caplog.text
+
+
 def test_a_child_ended_after_it_printed_its_line_is_still_cut(env, children):
     stale_index()
     assert judged(env, f'print("ran", flush=True)\n{SLEEPS}') == "cut"
@@ -1424,7 +1444,18 @@ def child_out(monkeypatch, capsys):
 
 
 def test_the_child_runs_the_pass_with_no_wait_no_pool_and_its_own_env(child_out, env):
-    assert child_out(index.PassResult(), "30") == (0, "ran\n", "")
+    before = time.time()
+    status, out, err = child_out(index.PassResult(), "30")
+    after = time.time()
+    assert (status, out) == (0, "ran\n")
+    assert [re.sub(r" at .*", "", line) for line in err.splitlines()] == [
+        "index pass child: started", "index pass child: imports done",
+        "index pass child: pass begun", "index pass child: pass ended"]
+    assert all(re.fullmatch(r"index pass child: .+ at \d+\.\d{3} s wall \d+\.\d{3}", line)
+               for line in err.splitlines())
+    walls = [float(line.rsplit(" wall ", 1)[1]) for line in err.splitlines()]
+    assert walls == sorted(walls)
+    assert before - 1 <= walls[0] <= after + 1
     (kw,) = child_out.calls
     assert (kw["wait"], kw["workers"], kw["env"]) == (0, 1, dict(os.environ))
     assert set(kw) == {"env", "wait", "workers", "cancel"}
@@ -1659,3 +1690,24 @@ def test_dearest_sessions_use_table_names_and_raw_fallback(env):
             for name in ("grok", "copilot", "unlisted")]
     assert answer.sessions_text(rows, None, names) == (
         "Dearest sessions today: Grok Build, $1.00; Copilot CLI, $1.00; unlisted, $1.00.")
+
+
+def test_the_provider_acts_as_no_identity_only_where_the_host_reads_it(monkeypatch):
+    """Its tools and section are the same whatever the grant, so it says `identity="none"`
+    to a host offering interface 8, and says nothing to an older one."""
+    import importlib
+    from types import SimpleNamespace
+
+    from moxi import modules as moxi_modules
+
+    provider_module = importlib.import_module("moxi_usage.connector")
+
+    def provider():
+        got = provider_module.build()
+        return got[1] if isinstance(got, tuple) else got
+
+    assert provider().identity == "none"
+    real = moxi_modules.load
+    monkeypatch.setattr(moxi_modules, "load", lambda name, interface=None: (
+        SimpleNamespace(ok=False) if interface == 8 else real(name, interface=interface)))
+    assert provider().identity is None

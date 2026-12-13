@@ -40,7 +40,7 @@ ended builds left. A question can be filled in ahead of the operator's answer, w
 options and with an answer an agent prepared for it. What waits on the operator is
 listed apart from agents' work, and counted in one line; a question put in a comms
 message is recorded as the message is sent, and the operator's reply to it reaches it. Its verbs are `open`, `fold`, `verdict`, `commission`, `check`,
-`finish`, `ask`, `rule`, `mark`, `next`, `show`, `list` and `drop`.
+`finish`, `ask`, `rule`, `mark`, `next`, `show`, `list`, `search` and `drop`.
 
 A stage's `build` step is ready once it is commissioned and done once git reads its
 branch as holding work (`building`) or merged; `next`, `show` and `list` read git for
@@ -49,8 +49,8 @@ it, and for every other state of a build.
 rounds ships one skill, `moxi-rounds`, which `moxi install rounds` offers to place for
 Claude Code and Codex. It holds the judgment the gates leave to the lead and the
 checkers: when a design needs another pass, which tier does which step, when a decision
-is major, how to cut slices, how to write a ruling or a question that reads cold, and
-what a re-check reads. The commands themselves come from `next`, the refusals and
+is major, how to cut slices, how to write a ruling or a question that reads cold, how
+to search past rulings and judge a design's searches, and what a re-check reads. The commands themselves come from `next`, the refusals and
 `--help`.
 
 This version does not yet do:
@@ -79,15 +79,15 @@ lower-case letters, digits and `-`.
 | `moxi rounds next --schema design\|build\|step\|majors\|retro\|answer` | the empty data block of a report of that kind, or with `answer` of a prepared answer, a comment on each key |
 | `moxi rounds fold ROUND [--records-only --record PTR]` | freeze `design.md` as the next version and record what its data block declares |
 | `moxi rounds verdict ROUND REPORT.md` | record the verdict of a report on the design, on a build or on a build for a report step of your own, or a majors or retro report, run by whoever wrote the report |
-| `moxi rounds ask ROUND TEXT --from PTR [--blocks B<n>[,...]\|none] [--option K=TEXT ...] [--see PTR ...]` | put a question to the operator in a round, as `Q<n>`; it holds up every stage unless `--blocks` names the ones it holds up, or `none`; `--see` gives its references (see Questions) |
-| `moxi rounds ask ROUND TEXT --build B<n> [--blocks B<n>[,...]\|none]` | put a question that came up in the open build of a stage: a builder tells you, and you ask it; it comes from that build at its branch's tip, and is listed as asked by you for the builder |
-| `moxi rounds ask PROJECT TEXT --from PTR [--option K=TEXT ...] [--see PTR ...]` | put a question on the project's list, as `P<n>`, where it holds up nothing |
+| `moxi rounds ask ROUND TEXT --from PTR [--blocks B<n>[,...]\|none] [--option K=TEXT ...] [--see PTR ...] [--tags LIST]` | put a question to the operator in a round, as `Q<n>`; it holds up every stage unless `--blocks` names the ones it holds up, or `none`; `--see` gives its references (see Questions), and `--tags` its tags, which its answer takes (see Tags) |
+| `moxi rounds ask ROUND TEXT --build B<n> [--blocks B<n>[,...]\|none] [--tags LIST]` | put a question that came up in the open build of a stage: a builder tells you, and you ask it; it comes from that build at its branch's tip, and is listed as asked by you for the builder |
+| `moxi rounds ask PROJECT TEXT --from PTR [--option K=TEXT ...] [--see PTR ...] [--tags LIST]` | put a question on the project's list, as `P<n>`, where it holds up nothing |
 | `moxi rounds ask ROUND\|PROJECT ID [--option K=TEXT ...] [--retire K ...] [--see PTR ...]` | add options to a question on record, or retire them, or add references to it |
 | `moxi rounds ask ROUND\|PROJECT ID --prepared FILE` | record an answer prepared for a question on record, from the `answer` block in FILE (see Questions); anyone may, and no gate reads it |
 | `moxi rounds ask ROUND --adopt P<n> [--record PTR]` | bring a question of the project's list into the round |
 | `moxi rounds ask PROJECT --move ROUND:Q<n> [--record PTR]` | put a round's question on the project's list |
-| `moxi rounds rule ROUND --text TEXT --said SAID --record PTR [--reason TEXT] [--stages B<n>[,...]]` | record a ruling of the round, as `C<n>`; `--stages` names the stages it applies to, when not all |
-| `moxi rounds rule ROUND --standing --text TEXT --said SAID --record PTR [--scope SPEC]`, `rule PROJECT --text TEXT --said SAID --record PTR [--scope SPEC]` | record a standing ruling in the project's register, as `S<n>` |
+| `moxi rounds rule ROUND --text TEXT --said SAID --record PTR [--reason TEXT] [--stages B<n>[,...]] [--tags LIST]` | record a ruling of the round, as `C<n>`; `--stages` names the stages it applies to, when not all, and `--tags` its tags (see Tags); every form of `rule` takes `--tags` |
+| `moxi rounds rule ROUND --standing --text TEXT --said SAID --record PTR [--scope SPEC] [--tags LIST]`, `rule PROJECT --text TEXT --said SAID --record PTR [--scope SPEC] [--tags LIST]` | record a standing ruling in the project's register, as `S<n>` |
 | `moxi rounds rule ROUND\|PROJECT Q<n>\|P<n> (--text TEXT --said SAID \| --chose K) --record PTR` | answer a question; the question's asker is told, when it is a comms name other than yours |
 | `moxi rounds rule ROUND\|PROJECT Q<n>\|P<n> --answered-by REF` | close a question an earlier ruling answers, REF being `C<n>` or `S<n>` of the same round or project, or `<project>/<slug>:C<n>` (see Closing a question an earlier ruling answers) |
 | `moxi rounds rule ROUND\|PROJECT park:Q<n> --record PTR [--until round:ROUND]` | park a question, so it is not put to the operator until it is reopened; `--until` names another round it waits for |
@@ -113,6 +113,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds mark ROUND B<n> --start-builder NAME`, `--start-queued --brief FILE [--harness H[,H...]]`, `--start-clear` | say ahead what the self-start gives the stage: its builder, and the body of a queued builder's brief, sized now; `--start-clear` takes both back |
 | `moxi rounds mark ROUND --flow NAME` | move the round up to a heavier flow, or to its own flow's steps as the config has them now |
 | `moxi rounds mark ROUND --lead NAME` | record the agent who leads the round now; naming the lead it has already writes nothing |
+| `moxi rounds mark ROUND C<n> --tags LIST`, `mark PROJECT S<n> --tags LIST` | set a ruling's tags from now on, `""` for none; anyone may, with no pointer, on a round that ended and on a ruling replaced or taken back too (see Tags) |
 | `moxi rounds mark ROUND B<n> --after B<m>[,...]` | make a stage wait for more stages |
 | `moxi rounds mark ROUND B<n> --brief FILE` | size a worker's brief before the worker gets it: one slice of the stage within `slice_minutes`, or one verification, or the whole of a stage that declares no slices |
 | `moxi rounds mark ROUND B<n>.L<k> --fixed --commit SHA... --no-behaviour-change` | the lead's mark of a minor or note finding fixed, naming every commit of the fix; run again with the same commits, it writes nothing |
@@ -141,6 +142,8 @@ lower-case letters, digits and `-`.
 | `moxi rounds list [PROJECT] --waiting --summary [--json]` | one line that counts the operator's own items, by kind and by project, or `Nothing waits on you.`; reads no git |
 | `moxi rounds list [PROJECT] --numbers [--json]` | the numbers of the closed rounds, summed key by key; a dropped round's are not summed |
 | `moxi rounds list ROUND\|PROJECT --questions [--view docket\|ratify] [--json] [--out DIR]` | the questions written out as markdown; `--out` writes `questions.md` and `questions.json` into DIR; a round's two views are both given when `--view` is left out |
+| `moxi rounds list [PROJECT] --tags [--json]` | the tags in use, by project, each with how many rulings (standing or not) and questions carry it |
+| `moxi rounds search PROJECT [WORDS...] [--tags LIST] [--untagged] [--all] [--json]` | find the project's rulings by words or tags, in its register and every round of it, or with `--untagged` the ones that stand with no tags (see Searching the rulings) |
 | `moxi rounds drop ROUND --by operator\|lead --record PTR [--withdraw-questions]` | end a round short of its work |
 | `moxi rounds drop ROUND B<n> --by operator\|lead --record PTR` | drop the open build of one stage; the stage stays owed |
 | `moxi rounds drop --leftovers [--refs] [--remove] [--json]` | sweep the worktrees and scratch folders ended builds left on this machine: what would go, and what stays and why; `--remove` takes what may go, once `sweep.armed` is true. `--refs` adds the account of CI's own refs on each project's remote that no open build owns, which reaches the network |
@@ -369,7 +372,8 @@ round.
 
 The lead writes `design.md` in the round's folder. rounds reads one thing in it, the
 data block: the first fenced block whose info string is `toml rounds`. It declares the
-round's questions, its stages, and where the project asks for them its trace rows.
+round's questions, its stages, the ruling searches it ran, and where the project asks for
+them its trace rows.
 
 ````markdown
 # Ranking of search results
@@ -665,7 +669,9 @@ what each waits for, the questions that hold the stage among them.
 
 `brief` writes the briefs a worker of a stage's open build is handed, so every worker
 of every build reads the same process, whether a queue job or a lead's subagent starts
-it. A worker gets one slice, in a session of its own, and commits it once.
+it. A build or merge worker gets one slice, in a session of its own, and commits it
+once. A fix worker gets every open finding in order, and a split into groups is the
+lead's choice.
 
 ```text
 $ moxi rounds brief alpha/search B1 --role build --slices slices.txt --base-read extract-b1.md
@@ -676,10 +682,11 @@ base: /home/you/notes/rounds/search/base-b1-1.md
 
 - `--role build` writes one brief per line of `--slices FILE`, the slices in the order
   they run, after the stage's base brief.
-- `--role fix --report FILE` writes one brief per slice of the report's open findings:
-  `--slices FILE` groups them, each line starting with the ids of the findings in it
-  (`<id> <id>: what they share`), every open finding in one line; without it each
-  open finding is a slice of its own.
+- `--role fix --report FILE` writes one brief, `brief-<b>-fix-<n>.md`, holding every
+  open finding of the report in the report's order. `--slices FILE` is a split the
+  lead asks for: one brief per line, each line starting with the ids of the findings
+  in it (`<id> <id>: what they share`), every open finding in one line. The number
+  `<n>` is shared by that one brief and the split briefs.
 - `--role merge` and `--role check` write one brief, in the round folder as
   `brief-<b>-<role>-<n>.md` or the file `--out` names there. A check's `--report` is the
   earlier report a re-check restates.
@@ -689,8 +696,11 @@ Each worker's brief holds, in order: the data block `stage = "B<n>"` (a check's 
 <lead>; round folder <path>.`; the commission block, then each ruling recorded since
 that reaches the stage; the role's paragraph; the numbered slice list with its own
 slice marked, and past the first slice the base commit the slices before it are
-committed on; for a check, in place of the list, what `next` prints for the stage's
-verification step; the stop line, for every role but check; the foreground line, with
+committed on; for a fix with no `--slices`, a Findings list of every open finding in
+order, with no slice marked, and a stop line that hands off between findings once the
+session says the context passed its mark; for a check, in place of the list, what
+`next` prints for the stage's verification step; the stop line, for every role but
+check; the foreground line, with
 the ask to commit before the report for every role but check; the repo's `role_brief`
 lines for the role; and the `--note`. The stop line names no figure: a run's mark lives
 in its own settings, and its session says when it is passed. The foreground line tells
@@ -1061,7 +1071,67 @@ or not (`switch N1, open`). Until each is closed, `show` and the round's note re
 finished stage as `landed, still off: N1, N2`, and list every switch with its state, who
 needs it, how it is turned on, the operator's answer or the command that records one,
 its mark, and when its step is due with the command that marks it. Neither reads the
-config to do it.
+config to do it. The board reads the same way: a finished stage's finish cell says
+`still off` while a switch of that stage is open, its record lists the open ids, and it
+says `landed` again once the last is closed.
+
+**Who owes a step.** An open step is the operator's for `needs = "operator"` and for a
+key that switches a timer; the lead's for `needs = "lead"` with an `on` answer, for a
+step that turns a switch off again, and for a `needs = "lead"` key the core reads
+answered `off` (the step is done, and the lead marks it). A `needs = "lead"` switch with
+no answer stays off at landing: the operator is asked on or off, and the step is the
+operator's until an answer stands. A key the core reads answered as an install question
+counts as answered. `moxi rounds next` names each due step the lead owes, with its `how`
+and the mark command.
+
+**What the operator hears.** A finish that lands a stage with switches says so in its
+Landed line (see The merge queue), sent to every `landed_to` name whenever it says
+anything of switches:
+
+```text
+Landed, still off: alpha/search B1 is on main (abc, batch 41). Yours: N2 install the unit: moxi install rounds. Lead's: N1 rounds:search.index; N7 turn off rounds:search.cache. Your answer, on or off: N3 rounds:search.fuzzy. Off by your ruling: N4. Not switches: N5 rounds:search.limit (0 means no limit).
+```
+
+It starts `Landed:` when no step is open. A switch recorded after its stage landed, or
+given a stage that has landed, sends `Still off: alpha/search B1.` with the same groups,
+once. A mark that closes the last open step of a landed stage, or of the switches with no
+stage once they are due, sends `On: alpha/search B1, N1 N2 done.`. An `off` ruling that
+closes the last step sends no On line. With `landed_to` empty, as shipped, none of these
+lines goes anywhere: the switches still show wherever the operator looks.
+
+**Where the operator sees them.** Every open switch with no answer, due or not, and
+every due step that is the operator's, each once, is listed with what waits on the
+operator: `list --waiting` (under `Waiting on you`, each with its `how` and the `rule`
+or `mark` command that answers it), its `--summary` count, the read API's `waiting()`
+and `operator_items()`, the page's `waiting` and its `yours` group and close cell, and
+in the Claude apps the `startup` section and `open_questions`. A step the lead owes and
+a closed switch are not listed. When the log has no answer for a key, these lists read
+the key from the core, one `moxi config <module> show --json` per module in a listing;
+if its install question is answered, they list nothing for it.
+For an unanswered due key, they also read the core's timer fence to decide who owes the
+step. The page's answers route and the connector's `answer` tool
+take `on` and `off` for a switch, as they take `accept` and `reject` for a decision, and
+each records the ruling `N<n>=on|off`. A stall clock whose cause is a switch (`{"kind":
+"switch", "id": "N<n>"}`) counts as the operator's, and tells no one, while that step is
+the operator's or waits on the operator's answer.
+
+Nothing turns a switch on by itself: a step is done by whoever owes it, and a mark
+records it.
+
+A build report lists its switches too, read from the code by the checker, not from the
+builder's report: `switches = "listed"` with a `[[switch]]` row for each (`id`, `key`
+or, keyless, `what`, `how`, `needs`), or `switches = "none"`; blank is refused. A row with
+a new id becomes a switch of the stage when the verdict is recorded, and a row with
+`needs = "none"` and its reason in `what` finds that a switch is none. `moxi rounds
+verdict` refuses a build report, whatever its verdict, that leaves a switch of its stage
+unrestated, gives a row another stage's switch or another key, gives a row with a new
+id the key of another stage's open switch, gives the lead a key the core keeps for the
+operator, or leaves unnamed a key the build's `settings.toml` adds with an off default
+(`false`, `0`, `""`, `[]`, `{}`, or the enum value `"off"` or `"none"`) or turns off,
+unless another stage's open switch names it. That scan reads only the settings of a package that declares a
+`moxi.modules` entry point, with the core's own reader. The commission block and `next`
+at the design step name `moxi rounds switch`, and `next` gives a group, `switch N<n>`,
+for each due step the lead owes, with its mark command.
 
 ## Questions
 
@@ -1143,8 +1213,9 @@ is recorded. `list --waiting` says of each open question whether it has a curren
 ### What waits on the operator
 
 `list --waiting` lists the operator's own items first, under `Waiting on you`: open
-questions not marked answered, decisions put to the operator and jobs (waiting items not
-marked misfiled). Everything else is agents' work, under `Owed
+questions not marked answered, decisions put to the operator, jobs (waiting items not
+marked misfiled) and switches (each open switch with no answer, and each due step only
+the operator does; see Switches). Everything else is agents' work, under `Owed
 by agents, not you`: questions the operator answered that an agent is to word and record,
 fixes a rejected decision owes, misfiled waiting items, decisions not put to the
 operator, parked questions, and builds that are idle, gone, empty, unclear, sharing
@@ -1153,14 +1224,14 @@ commits or not read. `--json` gives the same rows, by kind.
 `--summary` counts only the operator's own items, in one line, and reads no git:
 
 ```text
-Waiting on you: 5 questions, 2 decisions, 1 job (alpha 6, beta 2).
+Waiting on you: 5 questions, 2 decisions, 1 job, 1 switch (alpha 7, beta 2).
 ```
 
 or `Nothing waits on you.`, with a line more when a round's log couldn't be read or a
 project's rounds folder couldn't be worked out, since the count may then be short.
 `--summary --json` gives the counts by kind and by project, their total, and what
 couldn't be read. A count anyone gives the operator is read from it, or from the page,
-when it is given. The page's count and the board's `yours` group count the same three
+when it is given. The page's count and the board's `yours` group count the same four
 kinds.
 
 **Rulings made since a question was asked.** Each open question carries the rulings
@@ -1288,6 +1359,83 @@ and that option's `line`), the round note and the project's `rulings.md`, the co
 block and `next`'s `changed since your block` lines, the questions export, and the Rounds
 page.
 
+### Tags
+
+A ruling or a question can carry tags: short index words its recorder chooses, so a
+later search finds it. A tag is lower-case letters, digits and `-`, starting with a
+letter or digit, at most 32 characters. A ruling or a question carries up to 8, in the
+order given, without repeats. No tag is shipped or reserved: each project's words are
+its own.
+
+- `rule --tags LIST` and `ask --tags LIST` take them, separated by commas, on every
+  form, and a design's `[[question]]` takes `tags = ["..."]`. A ruling is never refused
+  for carrying none.
+- An answer to a question, and a pick of one of its options, takes the question's tags
+  and then any given. A decision carries none, so a ruling on one has only the tags
+  given. A park, a narrowing or a withdrawal takes none from its question.
+- `rule` prints `tags: a, b` under the ruling, or `tags: none` under a ruling of
+  substance recorded without them, so the recorder sees it at once.
+- `mark ROUND C<n> --tags LIST` (`mark PROJECT S<n> --tags LIST` for the register) sets
+  a ruling's tags from then on, appending a `ruling.tagged` event to the log that holds
+  it; `--tags ""` takes them away. Tags are the recorder's index, not the operator's
+  words: the mark takes no pointer, changes nothing the ruling says or applies to, and is
+  taken on a round that closed or was dropped and on a ruling replaced or taken back, so
+  past rulings can be tagged too.
+- `rule` and `mark` print a note for a tag no other ruling or question of the project
+  carries, so a typo is seen at once. `list --tags` lists the tags in use, each with how
+  many rulings and questions carry it, so a recorder reuses a word rather than coin a
+  near twin.
+
+```text
+$ moxi rounds list alpha --tags
+alpha
+  archive   1 ruling
+  ranking   1 ruling
+  search    2 rulings, 1 question
+```
+
+Tags show in `show` (and `show --json`, as `tags`), the round note, the project's
+`rulings.md` and the search's hits. The commission block and the Rounds page don't show
+them.
+
+### Searching the rulings
+
+`search PROJECT` finds the project's rulings of substance, in its register and every
+round of it, open, closed or dropped. Acts on the process are left out. It writes no
+log.
+
+```text
+$ moxi rounds search alpha archived
+S1   register   tags: search, archive
+  Archived notes are never indexed.
+alpha/search:C1   open   tags: search
+  No, live notes only
+2 rulings found in alpha
+```
+
+- **Words.** Each word given matches a word of the ruling that starts with it, case and
+  accents folded, so `tag` finds `tags` and `tagged`; a ruling matches when every word
+  does. A ruling's words are those of its sentence, its tags and the sentence of the
+  question it answers, not the operator's words kept with it. Above, `C1` is found by
+  its question, "Should search read archived notes too?".
+- **Tags.** `--tags a,b` finds a ruling carrying any of them. Given words and tags, a
+  ruling matching either is found: the search is for recall.
+- **Untagged.** `--untagged` finds every ruling of substance that stands with no tags,
+  for a lead to tag with `mark --tags`.
+- **What stands.** A replaced ruling that matches is found as the ruling that stands in
+  its place, once; one taken back is left out. `--all` lists the replaced and taken
+  back ones too, each with what replaced or took it back.
+- **Hits.** A hit's id is `S<n>` for the register and `<project>/<slug>:C<n>` for a
+  round, the form `--answered-by` and a trace row take. Hits are in log order, the
+  register first, then the rounds by when they opened. Nothing is ranked, so the same
+  logs give the same hits. `--json` adds each hit's `said`, `record`, `at` and the
+  question it answers.
+- **Reading.** It brings the index up to the logs first, as `list` does, and where it
+  can't, the logs answer. A log that can't be read is named and left out.
+
+A ruling given outside any round that should last is recorded with `moxi rounds rule
+PROJECT`, as a standing ruling the search finds.
+
 ## The trace check
 
 A project that sets `trace = true` has each design say what became of every ruling it
@@ -1318,6 +1466,58 @@ with no design step, or with the design skipped, it prints the round's own rulin
 say what is built and name every stage or that one, and the project's standing rulings
 reach the lead only as `not cited, check:` lines. `next` tells an open build each
 ruling of that same set recorded, replaced or taken back after its block was printed.
+
+### The ruling search
+
+A design also says which past rulings it read. Its block declares each search it ran
+as a `[[search]]` entry:
+
+```toml
+[[search]]
+words = "rank title"                  # optional
+tags = ["search", "ranking"]          # optional; a search gives words, tags or both
+passed = ["S1", "alpha/search:C1"]    # hits read that don't apply here
+```
+
+`fold` runs each search over the project's rulings as they stand, as `search` does, and
+stores it with its hits in the version; `show --json` gives them under the version's
+`searches`. In a round the search holds (below), a version passes the trace check only
+if its block declares at least one search, at least one of them gives `words`, and every hit outside the round itself is
+cited by a `[[trace]]` row or listed in a search's `passed`. Otherwise `fold` prints
+what is missing:
+
+```text
+trace: v1 fails: found by a search and not read: S1, alpha/search:C1
+```
+
+or `no ruling search declared`, or `no ruling search by words declared`. A `passed` id
+no search found is noted and fails nothing. A search by tags alone finds nothing among
+rulings no one has tagged, so one search by words is required: words reach every
+ruling recorded. At the design step, `next` prints a `search:` line that says the same.
+
+The search holds a round when the project's `trace` setting is on at the freezing and
+the round's opening recorded `ruling_search`, which every round opened from this version
+on does. A round opened before is not held; the searches its block declares are run and
+stored all the same.
+
+The check proves that searches were declared, that one searched by words, and that
+every hit was accounted for. It does not prove that the searches cover the design's
+subject: a search for words nothing matches passes it. That is the verifier's to judge,
+from the stored searches. A search that misses the subject, or a passed hit that does
+apply, is a finding.
+
+### Rows that cite another round's ruling
+
+A trace row may cite a ruling of another round of the same project as
+`<project>/<slug>:C<n>`, the id the search gives. The cited ruling's own stages are
+never read: the row's `stages` (none meaning every stage) says where it applies, and the
+commission block gives there the ruling that stands at the end of its chain of
+replacements, under its full id, with the operator's words. It is checked for
+staleness in its own round's log, and `next`'s `changed since your block` lines tell an
+open build of a replacement or a revoke recorded there after its block was printed. The
+trace check never owes another round's ruling a row, except as a search's hit. `fold`
+refuses a row that names another project, a round with no log, a log that can't be
+read, or this round by its full id, which is cited as `C<n>`.
 
 ## Closing
 
@@ -1566,19 +1766,23 @@ template filled with that branch), runs `ci.local` at it, holding a place of the
 machine's check lock like a check's run, its ticket ahead of every check's in line, and
 reads its CI each minute,
 by the `ci.workflows` marked `reads_candidates`, or by all of them where none is.
-A red, cancelled or absent reading counts only once the `status` command reads every
-run it names `completed`: until then the read is pending, nothing is rerun or pushed
-again, no failure log is read and nothing counts toward the failed reads, and the lander's log and `queue` name
-the run still running, with its id. A reading green on the jobs it reads stands at
-once, while other jobs of the run still go.
+A reading stays pending while a gating job or matrix is pending; the lander's log and
+`queue` name those gates. Green stands as soon as every gate is green or known skipped,
+while jobs that gate nothing may still go. Once every gate has ended and one is red or
+cancelled, the lander records a cancel of every run in the read that still goes. It
+waits for those runs to read completed, then on a later pass reruns their failed and
+cancelled jobs once. It asks again on the next pass after a cancel refusal, or after the
+recorded command bound after an accepted ask. The lander's own recorded cancel is not
+read as a cancelled gate. A run cancelled by someone else after its gates ended green
+still reads green; a gating job cancelled elsewhere is rerun.
 A batch that ends without landing re-reads its candidate and asks GitHub to cancel
 every run that has not completed. A failed read or cancellation stays owed in the
 queue file and is retried on later passes until no run is going. A landed batch is
 never cancelled, so jobs outside the candidate reading may finish after the landing.
 A push refusal that names a member's tip or path ejects it; one that names none is tried
-again once, then pauses the queue. A cancelled run is rerun once and an absent one
-pushed again once under the next number; a second of either pauses the queue, as do
-five failed reads in a row. A read whose command says a server error (an HTTP status of
+again once, then pauses the queue. An absent run is pushed again once under the next
+number; a second absent pauses the queue, as do five failed reads in a row. A read whose
+command says a server error (an HTTP status of
 500 to 599, or its name, such as `HTTP 502: Server Error`) does not count: the lander
 waits a minute, then two, then four, and reads again, for up to the project's
 `ci_server_error_minutes` (15 by default); the next server error after that pauses the
@@ -1857,7 +2061,9 @@ unseen.
 
 **The Landed line.** Every finish that puts a stage's build on its target sends one line,
 `Landed: <round> <stage> is on <target> (<commit>, batch <id>).`, to the comms names
-`defaults.landed_to` lists (a project's own `landed_to` replaces it). A plain `moxi
+`defaults.landed_to` lists (a project's own `landed_to` replaces it). Where the stage has
+switches the line names them, and starts `Landed, still off:` while a step is open (see
+Switches). A plain `moxi
 rounds finish` sends it once `finish.done` is recorded and a merge action is `ok` or
 `found`, to every name, with no batch, and prints `Landed line:` with the names comms
 reached; a finish with no merge on its target sends none. The lander sends it after a
@@ -1913,7 +2119,8 @@ Where comms offers the heads-up (its interface 6), the tell names the stall's su
 `<round> <stage> <step> ready, not started`, and comms sends one heads-up to its
 heads-up name when the lead's copy is held because the lead's session is cold or no
 session holds the name.
-Durable operator work is exempt. Open stalls appear in `moxi rounds list`, `moxi rounds
+Durable operator work is exempt, a switch step that is the operator's or waits on the
+operator's answer among it. Open stalls appear in `moxi rounds list`, `moxi rounds
 next --json` and the Rounds page even when comms is unavailable. The timer is off until
 `notices.timer = true` is set in rounds' config. While it is off, a failed notice waits
 for a later lander to retry it, and no stall is found, listed or told.
@@ -2502,14 +2709,45 @@ CI is read with `status`, `ids` and `jobs`, each bounded by `status_timeout_s` (
 list --all --json id,path`. With no `jobs` command, rounds reads every page of the
 run's latest-attempt jobs through `gh api`, at 50 jobs a page. A configured `jobs`
 command is run as written, with `{run}` replaced by the run's id, and prints one JSON
-array as before. A workflow reads `green`, `pending`, `red` or `absent` at the
+array as before.
+
+A queue project may add one `move` table to `ci`:
+
+```toml
+[projects.alpha.ci.move]
+jobs = ["macOS *"]
+label = "hosted-macos"
+slots = 5
+after_s = 1200
+to = "fallback-macos"
+route = ["runner-route", "set", "fallback"]
+unroute = ["runner-route", "remove", "fallback"]
+```
+
+When a named job has stayed queued without a runner for `after_s`, no job in its run is
+in progress or failed, at least `slots` repository jobs run on `label`, and a runner
+with `to` is online and free, the lander cancels that run. Once the run reads completed,
+the lander runs `route`, reruns its failed and cancelled jobs once, waits up to
+`status_timeout_s` for the named jobs to list `to`, then runs `unroute` whatever the
+rerun or read did. Both commands are argument lists run without a shell. A run is moved
+at most once. A route left on is removed before the next pass does any other work, and
+a failed removal is tried again each pass. The same rule applies to candidate and target
+runs the lander reads. With no `move` table, the lander makes no move-specific host
+reads. A configured `jobs` command used with `move` must include `createdAt`, `labels`
+and `runner` in every job object; the built-in jobs read supplies them.
+
+`moxi rounds queue` shows old waits that could not move, including a count of waits seen
+while `label` was below `slots`, moves in flight, a route left on and completed route
+windows.
+
+A workflow reads `green`, `pending`, `red`, `cancelled` or `absent` at the
 tip; one read by its jobs reads each job it names, and each its `matrix` patterns
 match, and is `green` only when each is `green` or `skipped`. A job the run lacks, or a
 pattern no job matches, reads `pending` until the run completes and `absent` after, and
 with no run at the tip each job it names reads `absent`. Only a job of a `matrix`
 pattern can read `skipped`, which counts as green, and only where the workflow names a
-`pick` job and that job reads green: a matrix job the run reports skipped, and, once the
-run has completed, a pattern no job matches that the pick picked nothing for. A pattern
+`pick` job and that job reads green: a matrix job the run reports skipped, and a pattern
+no job matches that the completed pick picked nothing for, even while the run goes. A pattern
 no job matches that the pick picked something for reads `absent`. A job the workflow
 names as itself never reads `skipped`: one the run reports skipped reads `red`, since a
 skip there means the workflow lost that check, and one that is missing reads `absent`.
@@ -2517,8 +2755,10 @@ With the pick job red or missing, a skipped matrix job reads `red` and an unmatc
 pattern `absent`. The pick job's log names the packages it picked on a line
 `picked: <JSON list>`, and what it picked for a pattern on a line
 `picked for <pattern>: <JSON list>` (a pattern with no such line takes the packages);
-both are read with `gh run view --job <id> --log`, with the `--repo` the setting's
-commands give. The packages are recorded with the workflow in `ci.read` as `picked`, and
+both are read through the jobs-log REST API with
+`gh api --allow-escape-sequences repos/<owner>/<repo>/actions/jobs/<id>/logs`, using the
+repository the setting's commands give. The packages are recorded with the workflow in
+`ci.read` as `picked`, and
 a green pick job whose log has no `picked:` line is a failed read. The check step is done once
 every workflow reads green there, the workflows and jobs named are the ones the setting
 names now, and the local run passed at the tip with the command it declares now. The
@@ -3464,6 +3704,11 @@ At a desk, an item's popover and the walk take the operator's answer:
   again;
 - a decision: accept or reject;
 - a job: `I've done it`, with an optional note when comms is installed;
+- a switch: `on` or `off`, the ruling `N<n>=on|off`, which the answers route
+  (`POST /api/answers`) records as it records an accept or a reject. The board carries
+  the operator's switches under `waiting.switches`, each with its `how` and the command
+  that answers it, and a record of one (`what=switch`); the page itself draws no
+  switch item and no `on` or `off` button;
 - a build in flight: `Drop this build…`, behind a confirm.
 
 A ruling's record and every receipt line that names a ruling offer `Not what I said…`
@@ -3549,7 +3794,15 @@ its command prints with `--json`:
 | `waiting()` | what waits on the operator: `moxi rounds list --waiting --json` |
 | `questions(name, view=None)` | the questions of a round or a project: `moxi rounds list NAME --questions --json` |
 | `builds(repo=None)` | the open builds of every project or of one repo, each with its state read from git now, whether it is idle, and the builds it shares commits with; no command prints it |
-| `operator_items()` | what waits on the operator's answer, read with no git: open questions (with rulings made since and any unpaired reply), decisions put to the operator, the operator's jobs and answered questions as items; those jobs plus misfiled waits, agents' owed work and unreadable logs as counts; no command prints it |
+| `operator_items()` | what waits on the operator's answer, read with no git: open questions (with rulings made since and any unpaired reply), decisions put to the operator, the operator's jobs, the operator's switches and answered questions as items; those jobs plus misfiled waits, agents' owed work and unreadable logs as counts; no command prints it |
+
+`waiting()` and `operator_items()` carry `switches`: each open switch of an open round
+that is the operator's, with its round, id, key or what, `how`, `needs`, stage, the
+answer on record, the way its step turns it, whether it is `due`, who recorded it and
+when, `asks` (`answer` for one that waits on the operator's on or off, `step` for a due
+step only the operator does) and `once_done`, the command that answers it. In
+`operator_items()` each is `{"project", "round", "id", "text", "at"}` with those fields,
+its `text` the key or what it is, then its `how`.
 
 Interface 3, `moxi.modules.load("rounds", interface=3)`, adds `check_runs()` for the
 core memory gate, which the launcher's queue hands it. It gives each run that holds a
@@ -3613,19 +3866,25 @@ search B1.M2, 2 hours ago: Keep the old flag for one release?
 page-filters Q2, 1 day ago: Should the page keep its filter after a reload?
 ```
 
-It counts the open questions and the decisions put to the operator; in one more line,
+It counts the open questions and the decisions put to the operator, and the
+operator's switches when there are any (`1 question, no decisions and 2 switches wait on
+you.`); in one more line,
 the operator's jobs and the waits marked as agents' work. The wait part says how many
 are marked as agents' own work; when all are marked, it says that instead of saying they
 may include agents' work. The line is left out when there are none. Then it
 names the rounds the questions and decisions are in, most first, says when a round log
-couldn't be read, and fills the rest with the newest items. A round is named by its
+couldn't be read, and fills the rest with the newest items, switches among them. A round is named by its
 slug, with its project when more than one project has items. It reads
-`operator_items()` with no git, so it answers in well under the connector's 1.5
-seconds. Parked questions and builds are not in it, and the waits are only counted.
+`operator_items()` with no git. That read runs `moxi config <module> show --json` once
+per module that has an unanswered keyed switch. Parked questions and builds are not in
+it, and the waits are only counted.
 
-`open_questions` lists questions, decisions and jobs from the same read, with their ids.
-Questions that hold stages come first, most stages first, then the other questions,
-decisions and jobs; each group is oldest first. A question carries its choices, current
+`open_questions` lists questions, decisions, jobs and switches from the same read, with
+their ids and a count of each. Questions that hold stages come first, most stages
+first, then the other questions, decisions, jobs and switches; each group is oldest
+first. A switch's item is of kind `switch`, its text its key or what it is and how it is
+turned on, and `asks` says whether it waits on the operator's on or off (`answer`) or is
+a due step only the operator does (`step`). A question carries its choices, current
 prepared lean, any unpaired reply, the ids of rulings made since it was asked, and its
 references (`see`), each a `pointer` and a `note`. `note`, and `from_note` for the item's
 origin, is the path notes' `read_note` takes for a `file:` pointer of a round's
@@ -3645,8 +3904,9 @@ why.
 
 Rounds also serves the `answer` tool by default, the connector door to the same act
 engine the Rounds page uses. It takes one entry per item, at most ten, each with the
-user's own words in `said`: a pick, accept, reject, park, unpark or done is recorded at
-once with a `page:connector/` pointer, and the user's words on a question mark it
+user's own words in `said`: a pick, accept, reject, park, unpark or done, and an `on` or
+`off` for a switch (the ruling `N<n>=on|off`), is recorded at once with a
+`page:connector/` pointer, and the user's words on a question mark it
 answered and go to the agent who words it. A correction, an explain request, the user's
 words on an item that is not a question, and an `answered-by` are recorded by nobody
 here: each goes, quoted with the user's words, to the item's lead (its round's own, else
@@ -3658,6 +3918,31 @@ until a lead records it. Listing `answer` in the connector's `tools.withheld` tu
 off; `open_questions`' description names that condition, so its sentence on `answer`
 holds either way.
 
+
+`list_rounds` lists the rounds of every project, or of `project`: the open ones by name,
+or with `status` `closed` the ended ones, newest first; rounds whose log can't be read come
+last. `match` keeps the rounds each of whose words matches a word of the name
+`<project>/<slug>`: two words match when one begins with the other and the shorter has at
+least 3 letters, case ignored. Each row is one line: its step, its design's standing, its
+lead and its open and parked question counts. It reads no git: a round whose step git
+decides names only the stage whose build is open, `B3 under way, step not read`; a step
+the project's settings decide (`ratify`, `retro`) is read with them. `skip` and `limit`
+(1 to 40, 15 by default) page through the rows, and `next_skip` names the next page.
+
+`show_round` shows one round, named `<project>/<slug>` or by its slug alone (spaces read
+as `-`, case ignored). With no `part` it gives a summary: its step and what the step waits
+for, its first 6 stages with each open build's state as git reads it, its counts, its 3
+newest rulings and up to 5 open questions, and how many rows each part holds. With `part`
+`stages`, `rulings`, `questions`, `waits` or `decisions` it pages through that record in
+full (`limit` 1 to 20, 8 by default). A question row carries the same `from`, lean,
+options and references as `open_questions` gives the question.
+
+Both answers open with a source line and then one sentence a voice answer can say alone,
+stay under 6,000 characters, and drop rows from a page's end into `more` rather than cut
+one. Neither sends a round's folder, a build's worktree or scratch folder, a report file,
+a commit id, a login or a command, nor its history, verdicts or check runs; every other
+string goes through the same redaction as `open_questions`, and when that can't run both
+refuse and show nothing. `tools.withheld` turns either off.
 ## Doctor
 
 `moxi doctor rounds` checks, besides the module, its settings and the index file:

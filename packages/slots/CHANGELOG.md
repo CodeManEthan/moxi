@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- `capture(slot)` gives a slot's run pane's visible rows as plain text, a `Capture`
+  (`text`, `rows`, `dead`, `pane_id`, `why`), through the backend's read that
+  `read_screen` uses: tmux `capture-pane -p`, or WezTerm `get-text` on native Windows.
+  A slot with no run pane, or a pane gone before the read, answers with no text and says
+  why, with nothing to catch. It sends, keeps and redacts nothing. Interface 2 adds it;
+  interface 1 is unchanged.
+- `AGY_FILE_ACCESS` names Antigravity CLI's file-access card. `read_screen` can report
+  it, while `answer_screen` refuses it because only a person answers that choice.
+- `AGY_TRUST_DIR` names Antigravity CLI's folder-trust screen in panes 80 columns and
+  wider. `read_screen` and `moxi slots screen` can report it, while `answer_screen`
+  refuses it because only a person answers that choice.
+- The live respawn regression row keeps its first pane running until the row releases
+  it, so the row no longer depends on a fixed process lifetime on a slow machine.
+
 - The exit dialog's item rows may list a scheduled task (`scheduled task · ...`), as
   well as shells and monitors: `CLAUDE_EXIT_DIALOG` matches it in full and `answer_screen`
   answers it with Enter on "Exit and stop tasks", which stops the task with the session.
@@ -66,10 +80,20 @@
   19045 with WezTerm `20240203-110809-5046fc22`. Live macOS verification against tmux,
   launchd and the GUI keychain is still pending, so package operating-system classifiers
   remain Linux-only until that verification passes.
+- Native Windows now reads a home tab idle by matching its `WEZTERM_PANE` to the home
+  shell and checking that shell's direct children. The read supports `cmd.exe`,
+  `powershell.exe` and `pwsh.exe`; Git Bash, WSL and other shells read busy and the doctor
+  warns. A changed title no longer changes the result. A shell-named program, a
+  background child and an exited home shell read busy. Where no process carries a home
+  pane, `moxi doctor slots` gives the fix for both causes it can't tell apart: an exited
+  shell (remove with `--force`, then create) and a changed `WEZTERM_PANE` (set it back).
+- The Windows child read cannot see work performed inside the shell process or an
+  orphaned child whose parent exited, so either can read idle while work still runs.
 - `Slot.home_runs_shell` is public and appears in `moxi slots list --json` and `show
-  --json`; it says whether the slot's one home pane runs its starting shell or has died.
-  An unnamed start now skips a free or ended slot whose home pane runs another program.
-  Named starts are unchanged.
+  --json`; it says whether the slot's one home pane is ready for an unnamed start. On
+  tmux, a dead home pane is ready; on native Windows, only a live supported shell with no
+  direct child is ready. An unnamed start skips a free or ended slot whose home pane is
+  not ready. Named starts are unchanged.
 - When a run ends, its slot switches to its shell window instead of leaving the dead
   run window selected.
 

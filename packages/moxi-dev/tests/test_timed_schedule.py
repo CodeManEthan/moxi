@@ -1,9 +1,12 @@
 """`moxi-dev timed schedule` and `unschedule` (`moxi_dev.schedule`).
 
 Every run uses an environment whose PATH holds one directory: stand-ins for `systemctl`,
-`systemd-analyze`, `loginctl`, `uv` and the Python it finds, which log each call, and a
-link to the real git. The unit and cache directories are under tmp, so no test reaches the
-user's own manager, units or cache.
+`systemd-analyze`, `loginctl`, `uv`, the Python it finds and `moxi`, which log each call,
+and a link to the real git. The stand-in `moxi` answers `services show NAME --json` from
+a table of rows the test sets (`rows.json`: exit 0 with the row, exit 3 for none, or the
+exit `show_exit` names, as for no services), and `services add` and `remove` with a set
+exit, adding or removing the row when it is 0. The unit and cache directories are under
+tmp, so no test reaches the user's own manager, units, services store or cache.
 """
 
 from __future__ import annotations
@@ -52,11 +55,36 @@ if prog.startswith("python") and args == ["--version"]:
     sys.exit(0)
 if prog == "uv" and args[:1] == ["sync"]:
     conf = conf.get("sync", {{}})
+if prog == "moxi":
+    rows_file = here / "rows.json"
+    rows = json.loads(rows_file.read_text()) if rows_file.exists() else {{}}
+    verb, name = args[1], args[2]
+    if verb == "show":
+        if "show_exit" in conf:
+            sys.stderr.write("moxi: no module named services\\n")
+            sys.exit(conf["show_exit"])
+        if name not in rows:
+            sys.stderr.write(f"no service is named {{name}}\\n")
+            sys.exit(3)
+        print(json.dumps({{"id": "services/" + name, "flag": rows[name]["flag"],
+                          "row": {{"name": name, "unit": rows[name]["unit"]}}}}))
+        sys.exit(0)
+    code = conf.get(verb + "_exit", 0)
+    if code:
+        sys.stdout.write(conf.get(verb + "_stdout", ""))
+        sys.stderr.write(conf.get(verb + "_stderr", ""))
+        sys.exit(code)
+    if verb == "add":
+        rows[name] = {{"unit": args[args.index("--unit") + 1], "flag": False}}
+    elif verb == "remove":
+        rows.pop(name, None)
+    rows_file.write_text(json.dumps(rows))
+    sys.exit(0)
 sys.stdout.write(conf.get("stdout", ""))
 sys.stderr.write(conf.get("stderr", ""))
 sys.exit(conf.get("exit", 0))
 """
-PROGRAMS = ("systemctl", "systemd-analyze", "loginctl", "uv", "python3.12")
+PROGRAMS = ("systemctl", "systemd-analyze", "loginctl", "moxi", "uv", "python3.12")
 
 
 class Fakes:
@@ -85,6 +113,25 @@ class Fakes:
     def active(self):
         held = self.bin_dir / "active.json"
         return set(json.loads(held.read_text())) if held.exists() else set()
+
+    def arm(self, *units):
+        """Arm `units` as a person's `systemctl --user enable --now` would."""
+        (self.bin_dir / "active.json").write_text(json.dumps(sorted(self.active() | set(units))))
+
+    def rows(self):
+        held = self.bin_dir / "rows.json"
+        return json.loads(held.read_text()) if held.exists() else {}
+
+    def set_row(self, name, unit, *, is_on):
+        """A row of the stand-in registry, `unit` with its flag on or off."""
+        rows = self.rows()
+        rows[name] = {"unit": unit, "flag": is_on}
+        (self.bin_dir / "rows.json").write_text(json.dumps(rows))
+
+    def services(self, verb=None):
+        """The stand-in `moxi services` calls' arguments after `services`."""
+        return [row["args"][1:] for row in self.calls("moxi")
+                if verb is None or row["args"][1] == verb]
 
 
 @pytest.fixture
@@ -204,7 +251,7 @@ def test_schedule_on_a_clone_makes_the_worktree_and_writes_the_timer_and_service
     service = (units_dir(env) / schedule.SERVICE).read_text()
     assert unit_values(service, "Type") == ["oneshot"]
     assert unit_values(service, "WorkingDirectory") == [str(where)]
-    assert unit_values(service, "SuccessExitStatus") == ["3"]
+    assert unit_values(service, "SuccessExitStatus") == []
     assert unit_values(service, "TimeoutStartSec") == ["40min"]
     argv = exec_argv(unit_values(service, "ExecStart")[0])
     python = str(fakes.bin_dir / "python3.12")
@@ -218,12 +265,18 @@ def test_schedule_on_a_clone_makes_the_worktree_and_writes_the_timer_and_service
     assert sorted(verified) == sorted(str(units_dir(env) / name)
                                       for name in (schedule.TIMER, schedule.SERVICE))
     assert all(row["args"][:2] == ["--user", "verify"] for row in fakes.calls("systemd-analyze"))
-    assert [row["args"] for row in fakes.calls("systemctl")] == [
-        ["--user", "daemon-reload"], ["--user", "enable", "--now", schedule.TIMER]]
-    assert fakes.active() == {schedule.TIMER}
-    assert "systemctl --user start --no-block moxi-dev-timed.service" in out
-    assert "systemctl --user is-active moxi-dev-timed.service" in out
-    assert "journalctl --user -u moxi-dev-timed -n 5" in out.splitlines()[-1]
+    assert [row["args"] for row in fakes.calls("systemctl")] == [["--user", "daemon-reload"]]
+    assert fakes.active() == set()
+    assert fakes.services() == [
+        ["show", "moxidev-timed", "--json"],
+        ["add", "moxidev-timed", "--unit", "moxidev-timed.timer", "--timer", "--disable",
+         "--at", "08:00,09:00,10:00,11:00"]]
+    assert fakes.rows() == {"moxidev-timed": {"unit": "moxidev-timed.timer", "flag": False}}
+    assert ("the row moxidev-timed is off; to turn it on: moxi services enable "
+            "moxidev-timed") in out
+    assert "systemctl --user start --no-block moxidev-timed.service" in out
+    assert "systemctl --user is-active moxidev-timed.service" in out
+    assert "journalctl --user -u moxidev-timed -n 5" in out.splitlines()[-1]
 
 
 def test_schedule_again_over_a_run_dir_removed_by_hand_makes_the_tree_again(
@@ -282,21 +335,22 @@ def test_tick_and_settings_are_written_part_file_then_rename(clone, env, monkeyp
     assert not list(where.glob("*.part"))
 
 
-def test_schedule_stamp_adds_the_path_unit_on_mains_reflog(clone, env, fakes):
+def test_schedule_stamp_adds_the_stamp_timer_every_5_minutes(clone, env, fakes):
     assert do_schedule(clone, env, "--stamp") == 0
     where = run_dir(clone, env)
-    assert unit_files(env) == sorted(schedule.UNITS)
-    path_unit = (units_dir(env) / schedule.STAMP_PATH).read_text()
-    common = Path(git(clone, "rev-parse", "--path-format=absolute",
-                      "--git-common-dir").strip())
-    assert unit_values(path_unit, "PathChanged") == [
-        str(common / "logs" / "refs" / "heads" / "main")]
-    assert unit_values(path_unit, "Unit") == [schedule.STAMP_SERVICE]
+    assert unit_files(env) == sorted(schedule.UNITS) == [
+        "moxidev-timed-stamp.service", "moxidev-timed-stamp.timer",
+        "moxidev-timed.service", "moxidev-timed.timer"]
+    stamp_timer = (units_dir(env) / schedule.STAMP_TIMER).read_text()
+    assert stamp_timer.startswith(f"{schedule.MARK}{where}\n")
+    assert unit_values(stamp_timer, "OnCalendar") == ["*:0/5"]
+    assert unit_values(stamp_timer, "Persistent") == ["false"]
+    assert unit_values(stamp_timer, "Unit") == [schedule.STAMP_SERVICE]
     stamp_service = (units_dir(env) / schedule.STAMP_SERVICE).read_text()
     argv = exec_argv(unit_values(stamp_service, "ExecStart")[0])
     assert argv[2].endswith('exec "$0" -I "$1" --stamp-only')
     assert argv[4] == str(where / "tick.py")
-    assert fakes.active() == {schedule.TIMER, schedule.STAMP_PATH}
+    assert fakes.active() == set()
     assert tick.read_settings(where).writes_stamp
 
 
@@ -366,11 +420,6 @@ def _python_311(clone, env, fakes, tmp_path):
     return clone
 
 
-def _no_reflog(clone, env, fakes, tmp_path):
-    shutil.rmtree(clone / ".git" / "logs")
-    return clone
-
-
 def _uv_sync_fails(clone, env, fakes, tmp_path):
     fakes.answer("uv", {"sync": {"exit": 1, "stderr": "error: lock out of date\n"}})
     return clone
@@ -387,7 +436,6 @@ def _verify_fails(clone, env, fakes, tmp_path):
     (_no_uv, (), "uv is not on PATH"),
     (_no_git, (), "git is not on PATH"),
     (_python_311, (), "is not Python 3.12"),
-    (_no_reflog, ("--stamp",), "this clone has none"),
     (None, ("--take", "host-b=/nonexistent/results"), "is not a folder"),
     (_uv_sync_fails, (), "lock out of date"),
     (_verify_fails, ("--stamp",), "bad unit"),
@@ -401,6 +449,7 @@ def test_each_check_that_fails_exits_2_and_leaves_no_unit(
     assert not run_dir(source, env).exists()
     assert str(run_dir(source, env)) not in git(clone, "worktree", "list")
     assert [row for row in fakes.calls("systemctl")] == []
+    assert fakes.services("add") == []
 
 
 def test_a_failed_verify_on_schedule_again_puts_the_units_back(clone, env, fakes):
@@ -517,11 +566,16 @@ def test_schedule_again_rewrites_its_own_files_and_leaves_a_drop_in(clone, env, 
     assert (where / "tick.py").read_bytes() == Path(tick.__file__).read_bytes()
     assert tick.read_settings(where).slack == 3.1
     assert snapshot(drop_in) == held
-    # without --stamp, the stamp units it wrote before are stopped and removed
+    # without --stamp, the stamp units it wrote before are stopped and removed, the
+    # stamp's row first
     assert unit_files(env) == [schedule.SERVICE, schedule.TIMER]
-    assert ["--user", "disable", "--now", schedule.STAMP_PATH] in [
-        row["args"] for row in fakes.calls("systemctl")]
-    assert fakes.active() == {schedule.TIMER}
+    calls = [(row["prog"], row["args"]) for row in fakes.calls()
+             if row["prog"] in ("moxi", "systemctl")]
+    removal = calls.index(("moxi", ["services", "remove", "moxidev-timed-stamp"]))
+    assert calls.index(("systemctl", ["--user", "disable", "--now",
+                                      schedule.STAMP_TIMER])) > removal
+    assert fakes.active() == set()
+    assert set(fakes.rows()) == {"moxidev-timed"}
 
 
 def test_schedule_from_another_source_takes_the_timer_over_and_says_so(
@@ -568,8 +622,9 @@ def test_schedule_again_with_the_run_lock_held_exits_2_and_writes_nothing(
     assert snapshot(where, units_dir(env)) == before
     assert [row for row in fakes.calls() if row["prog"] != "loginctl"
             and row["args"][:2] != ["python", "find"]
-            and row["args"] != ["--version"]] == []
-    assert fakes.active() == {schedule.TIMER}
+            and row["args"] != ["--version"]
+            and row["args"][:2] != ["services", "show"]] == []
+    assert fakes.active() == set()
 
 
 def test_the_service_runs_the_tick_and_with_its_interpreter_gone_says_so(
@@ -620,10 +675,16 @@ def test_unschedule_removes_the_units_and_the_run_dir_and_leaves_the_record(
     assert str(where) not in git(clone, "worktree", "list")
     assert record.read_text() == "{}" and drop_in.read_text() == "[Unit]\n"
     assert (clone / "a.txt").read_text() == "alpha\n"
-    calls = [row["args"] for row in fakes.calls("systemctl")]
-    assert calls == [["--user", "disable", "--now", schedule.TIMER, schedule.STAMP_PATH],
-                     ["--user", "daemon-reload"]]
-    assert fakes.active() == set()
+    calls = [(row["prog"], row["args"]) for row in fakes.calls()
+             if row["prog"] in ("moxi", "systemctl")]
+    assert calls == [
+        ("moxi", ["services", "show", "moxidev-timed", "--json"]),
+        ("moxi", ["services", "remove", "moxidev-timed"]),
+        ("moxi", ["services", "show", "moxidev-timed-stamp", "--json"]),
+        ("moxi", ["services", "remove", "moxidev-timed-stamp"]),
+        ("systemctl", ["--user", "disable", "--now", schedule.TIMER, schedule.STAMP_TIMER]),
+        ("systemctl", ["--user", "daemon-reload"])]
+    assert fakes.active() == set() and fakes.rows() == {}
 
 
 def test_unschedule_on_a_tree_with_no_git_removes_the_copy(synced, env, tmp_path):
@@ -640,6 +701,7 @@ def test_unschedule_with_the_run_lock_held_exits_2_and_leaves_the_timer_active(
     source = request.getfixturevalue(kind)
     extra = () if kind == "clone" else ("--record-dir", str(tmp_path / "results"))
     assert do_schedule(source, env, *extra) == 0
+    fakes.arm(schedule.TIMER)
     where = run_dir(source, env)
     fd = hold_run_lock(source, env, has_git=kind == "clone")
     before = snapshot(where, units_dir(env))
@@ -649,7 +711,7 @@ def test_unschedule_with_the_run_lock_held_exits_2_and_leaves_the_timer_active(
     finally:
         os.close(fd)
     assert "a timed run is measuring here" in capsys.readouterr().err
-    assert fakes.calls("systemctl") == []
+    assert fakes.calls("systemctl") == [] and fakes.calls("moxi") == []
     is_active = subprocess.run([str(fakes.bin_dir / "systemctl"), "--user", "is-active",
                                 schedule.TIMER], capture_output=True, text=True, check=False)
     assert is_active.stdout.strip() == "active"
@@ -679,16 +741,18 @@ class FakeTasks:
         self.error = None
         self.remove_result = True
 
-    def register(self, key, command, *, at, mark, cwd, limit_minutes):
+    def register(self, key, command, *, at, mark, cwd, limit_minutes, enabled):
         self.registered.append({"key": key, "command": list(command), "at": list(at),
                                 "mark": mark, "cwd": cwd,
-                                "limit_minutes": limit_minutes})
+                                "limit_minutes": limit_minutes, "enabled": enabled})
         if self.error is not None:
             raise self.error
         return SimpleNamespace(task=TASK, earlier_mark=self.earlier_mark)
 
-    def remove(self, key, *, mark):
+    def remove(self, key, *, mark, on_owned=None):
         self.removed.append({"key": key, "mark": mark})
+        if self.remove_result and on_owned is not None:
+            on_owned()
         return self.remove_result
 
 
@@ -702,6 +766,7 @@ def windows(monkeypatch, tmp_path, fakes, env):
     monkeypatch.setattr(schedule, "_local_app_data", lambda: local)
     monkeypatch.setattr(schedule, "register_task", tasks.register)
     monkeypatch.setattr(schedule, "remove_task", tasks.remove)
+    monkeypatch.setattr(schedule, "task_path", lambda: TASK)
     monkeypatch.setattr(schedule, "read_winlogon", lambda: ("1", "tester"))
     win_env = {**env, "USERNAME": "tester"}
     return tasks, local, win_env
@@ -724,7 +789,9 @@ def test_windows_schedule_registers_one_task_and_writes_the_tick_files(
         "key": "moxi-dev-timed",
         "command": [pythonw, "-I", str(where / "tick.py")],
         "at": [(8, 0), (9, 0), (10, 0), (11, 0)],
-        "mark": f"moxi-dev timed: {where}", "cwd": str(where), "limit_minutes": 40}]
+        "mark": f"moxi-dev timed: {where}", "cwd": str(where), "limit_minutes": 40,
+        "enabled": False}]
+    assert schedule.TASK_KEY == "moxi-dev-timed"
     assert (where / "tick.py").read_bytes() == Path(tick.__file__).read_bytes()
     assert (where / "tick_win.py").read_bytes() == CORE_WIN_PY.read_bytes()
     assert tick.read_settings(where).machine == "host-a"
@@ -796,7 +863,7 @@ def test_windows_unschedule_removes_the_task_by_its_mark_and_the_run_dir(
     assert no_schtasks(fakes)
 
 
-def test_windows_unschedule_keeps_another_owners_task(clone, windows, capsys):
+def test_windows_unschedule_keeps_another_owners_task(clone, windows, fakes, capsys):
     tasks, local, env = windows
     assert do_schedule(clone, env) == 0
     where = run_dir(clone, env)
@@ -806,6 +873,8 @@ def test_windows_unschedule_keeps_another_owners_task(clone, windows, capsys):
     out = capsys.readouterr().out
     assert tasks.removed[0]["mark"] == f"moxi-dev timed: {where}"
     assert "the task is another source's and stays" in out
+    assert fakes.rows() == {"moxidev-timed": {"unit": TASK, "flag": False}}
+    assert fakes.services("remove") == []
     assert not where.exists()
 
 
@@ -916,7 +985,7 @@ def test_windows_core_call_refusals_exit_2_with_their_text(clone, windows, capsy
     assert not where.exists() and not (where / "tick.py").exists()
     assert str(where) not in git(clone, "worktree", "list")
 
-    def refuse(key, *, mark):
+    def refuse(key, *, mark, on_owned=None):
         raise error
 
     monkeypatch.setattr(schedule, "remove_task", refuse)
@@ -955,8 +1024,10 @@ def register(key, command, **kw):
     at_call("register")
     return SimpleNamespace(task="\\\\moxi-dev-timed-S-1", earlier_mark=None)
 
-def remove(key, *, mark):
+def remove(key, *, mark, on_owned=None):
     at_call("remove")
+    if on_owned is not None:
+        on_owned()
     return True
 
 schedule._system = lambda: "win32"
@@ -964,6 +1035,7 @@ schedule._local_app_data = lambda: Path(local)
 schedule.read_winlogon = lambda: ("1", "tester")
 schedule.register_task = register
 schedule.remove_task = remove
+schedule.task_path = lambda: "\\\\moxi-dev-timed-S-1"
 codes = [schedule.schedule_main(["--machine", "host-a"], env=env, start=Path(clone)),
          schedule.unschedule_main([], env=env, start=Path(clone))]
 Path(out).write_text(json.dumps({"codes": codes, "seen": seen}))
@@ -1310,3 +1382,327 @@ def test_a_schedule_json_that_refuses_removal_stops_the_removal(clone, env, refu
     assert (f"{where} could not be removed: {where / tick.SCHEDULE_JSON}: Permission "
             f"denied") in capsys.readouterr().err
     assert (where / "tree" / "a.txt").exists() and (where / tick.SCHEDULE_JSON).exists()
+
+
+# --- the names --------------------------------------------------------------------------
+
+def test_no_unit_is_in_moxis_namespace_and_none_is_a_path_unit(clone, env, fakes):
+    assert do_schedule(clone, env, "--stamp") == 0
+    names = unit_files(env)
+    assert names == ["moxidev-timed-stamp.service", "moxidev-timed-stamp.timer",
+                     "moxidev-timed.service", "moxidev-timed.timer"]
+    assert not any(name.startswith("moxi-") or name.endswith(".path") for name in names)
+    for name in names:
+        text = (units_dir(env) / name).read_text()
+        assert text.startswith(f"{schedule.MARK}{run_dir(clone, env)}\n")
+        assert unit_values(text, "SuccessExitStatus") == []
+    stamp_service = (units_dir(env) / schedule.STAMP_SERVICE).read_text()
+    assert exec_argv(unit_values(stamp_service, "ExecStart")[0])[2].endswith("--stamp-only")
+
+
+@pytest.mark.skipif(shutil.which("systemd-analyze") is None,
+                    reason="systemd-analyze is not installed here")
+def test_each_unit_passes_the_real_systemd_analyze_verify(tmp_path):
+    plan = schedule.Plan(machine="host-a", source=tmp_path / "src", has_git=True,
+                         run_dir=tmp_path / "run", record_dir=None, slack=1.0,
+                         idle_line=None, takes={}, writes_stamp=True, uv="/bin/true",
+                         git="/bin/true", python="/bin/sh", python_version="3.12.1")
+    where = tmp_path / "units"
+    where.mkdir()
+    (tmp_path / "run").mkdir()
+    for name, text in plan.units().items():
+        (where / name).write_text(text)
+    paths = [str(where / name) for name in plan.units()]
+    runtime = tmp_path / "runtime"         # the tool reads a user manager's runtime folder
+    runtime.mkdir(mode=0o700)
+    done = subprocess.run([shutil.which("systemd-analyze"), "--user", "verify", *paths],
+                          capture_output=True, text=True, check=False, timeout=60,
+                          env={**os.environ, "SYSTEMD_UNIT_PATH": f"{where}:",
+                               "XDG_RUNTIME_DIR": str(runtime)})
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+# --- the rows on Linux ----------------------------------------------------------------------
+
+def ordered(fakes, *progs):
+    """Each call of `progs`, in the order made, as (prog, args)."""
+    return [(row["prog"], row["args"]) for row in fakes.calls() if row["prog"] in progs]
+
+
+ADD_TIMED = ["services", "add", "moxidev-timed", "--unit", "moxidev-timed.timer", "--timer",
+             "--disable", "--at", "08:00,09:00,10:00,11:00"]
+ADD_STAMP = ["services", "add", "moxidev-timed-stamp", "--unit", "moxidev-timed-stamp.timer",
+             "--timer", "--disable", "--every", "5m"]
+
+
+def test_schedule_reads_each_row_before_it_writes_and_adds_them_after_the_reload(
+        clone, env, fakes, capsys):
+    assert do_schedule(clone, env, "--stamp") == 0
+    calls = [call for call in ordered(fakes, "moxi", "systemctl", "systemd-analyze", "uv")
+             if call[1][:2] != ["python", "find"]]
+    shows = [("moxi", ["services", "show", name, "--json"])
+             for name in ("moxidev-timed", "moxidev-timed-stamp")]
+    # both reads come before the run tree's sync and any unit's write and verify
+    assert calls[:2] == shows and calls[2][0] == "uv"
+    reload = calls.index(("systemctl", ["--user", "daemon-reload"]))
+    assert calls[reload + 1:] == [("moxi", ADD_TIMED), ("moxi", ADD_STAMP)]
+    assert all(args[1] not in ("enable", "start") for _, args in ordered(fakes, "systemctl"))
+    assert fakes.active() == set()
+    assert fakes.rows() == {
+        "moxidev-timed": {"unit": "moxidev-timed.timer", "flag": False},
+        "moxidev-timed-stamp": {"unit": "moxidev-timed-stamp.timer", "flag": False}}
+    out = capsys.readouterr().out
+    assert "moxi services enable moxidev-timed\n" in out
+    assert "moxi services enable moxidev-timed-stamp\n" in out
+
+
+@pytest.mark.parametrize("is_on", [True, False])
+def test_a_row_that_exists_gets_no_add_and_no_enable_or_disable(clone, env, fakes, capsys,
+                                                                 is_on):
+    fakes.set_row("moxidev-timed", "moxidev-timed.timer", is_on=is_on)
+    fakes.set_row("moxidev-timed-stamp", "moxidev-timed-stamp.timer", is_on=is_on)
+    if is_on:
+        fakes.arm(schedule.TIMER, schedule.STAMP_TIMER)
+    assert do_schedule(clone, env, "--stamp") == 0
+    assert [args[0] for args in fakes.services()] == ["show", "show"]
+    assert [row["args"] for row in fakes.calls("systemctl")] == [["--user", "daemon-reload"]]
+    # an armed timer stays armed across the rewrite and the reload
+    assert fakes.active() == ({schedule.TIMER, schedule.STAMP_TIMER} if is_on else set())
+    out = capsys.readouterr().out
+    assert ("the row moxidev-timed reads on" in out) is is_on
+    assert ("moxi services enable moxidev-timed\n" in out) is not is_on
+
+
+def test_a_row_that_is_another_unit_exits_2_with_nothing_written(clone, env, fakes, capsys):
+    fakes.set_row("moxidev-timed", "backup.timer", is_on=False)
+    assert do_schedule(clone, env) == 2
+    err = capsys.readouterr().err
+    assert "the row moxidev-timed is backup.timer, and schedule writes moxidev-timed.timer" \
+        in err
+    assert unit_files(env) == [] and not run_dir(clone, env).exists()
+    assert fakes.calls("uv") == [] or all(row["args"][:1] != ["sync"]
+                                          for row in fakes.calls("uv"))
+    assert fakes.services("add") == [] and fakes.calls("systemctl") == []
+
+
+def test_a_failed_add_exits_2_with_the_units_written_and_off(clone, env, fakes, capsys):
+    fakes.answer("moxi", {"add_exit": 2, "add_stderr": "moxi services: --at is unknown\n"})
+    assert do_schedule(clone, env, "--stamp") == 2
+    err = capsys.readouterr().err
+    assert "moxi services: --at is unknown" in err
+    assert "the units are written and off; run again: moxi services add moxidev-timed " \
+        "--unit moxidev-timed.timer --timer --disable --at 08:00,09:00,10:00,11:00; moxi " \
+        "services add moxidev-timed-stamp" in err
+    assert unit_files(env) == sorted(schedule.UNITS)
+    assert fakes.active() == set() and fakes.rows() == {}
+    assert all(args[1] not in ("enable", "start") for _, args in ordered(fakes, "systemctl"))
+
+
+def test_unschedule_removes_each_row_before_its_units(clone, env, fakes):
+    assert do_schedule(clone, env, "--stamp") == 0
+    fakes.set_row("moxidev-timed", "moxidev-timed.timer", is_on=True)
+    fakes.clear()
+    assert schedule.unschedule_main([], env=env, start=clone) == 0
+    calls = ordered(fakes, "moxi", "systemctl")
+    disable = calls.index(("systemctl", ["--user", "disable", "--now", schedule.TIMER,
+                                         schedule.STAMP_TIMER]))
+    removes = [calls.index(("moxi", ["services", "remove", name]))
+               for name in ("moxidev-timed", "moxidev-timed-stamp")]
+    assert max(removes) < disable
+    assert fakes.rows() == {} and unit_files(env) == []
+
+
+def test_unschedule_leaves_a_row_that_is_another_unit(clone, env, fakes, capsys):
+    assert do_schedule(clone, env) == 0
+    fakes.set_row("moxidev-timed", "backup.timer", is_on=False)
+    assert schedule.unschedule_main([], env=env, start=clone) == 0
+    assert "the row moxidev-timed is backup.timer, not moxidev-timed.timer, and stays" in \
+        capsys.readouterr().out
+    assert fakes.services("remove") == [] and unit_files(env) == []
+
+
+# --- no registry ------------------------------------------------------------------------------
+
+def no_moxi(fakes):
+    (fakes.bin_dir / "moxi").unlink()
+
+
+def no_services(fakes):
+    fakes.answer("moxi", {"show_exit": 2})
+
+
+@pytest.mark.parametrize("arrange", [no_moxi, no_services], ids=["no moxi", "show exits 2"])
+def test_with_no_registry_the_units_are_written_unarmed_and_the_lines_printed(
+        clone, env, fakes, capsys, arrange):
+    arrange(fakes)
+    assert do_schedule(clone, env, "--stamp") == 0
+    out = capsys.readouterr().out
+    assert unit_files(env) == sorted(schedule.UNITS)
+    assert fakes.active() == set()
+    assert [row["args"] for row in fakes.calls("systemctl")] == [["--user", "daemon-reload"]]
+    assert all(args[0] == "show" for args in fakes.services())
+    assert "no services registry here (" in out
+    assert ("once services is installed: moxi services add moxidev-timed --unit "
+            "moxidev-timed.timer --timer --disable --at 08:00,09:00,10:00,11:00") in out
+    assert ("once services is installed: moxi services add moxidev-timed-stamp --unit "
+            "moxidev-timed-stamp.timer --timer --disable --every 5m") in out
+    assert ("to turn the run on by hand without services: systemctl --user enable --now "
+            "moxidev-timed.timer moxidev-timed-stamp.timer") in out
+
+
+@pytest.mark.parametrize("arrange", [no_moxi, no_services], ids=["no moxi", "show exits 2"])
+def test_with_no_registry_the_windows_task_is_registered_disabled(
+        clone, windows, fakes, capsys, arrange):
+    tasks, local, env = windows
+    arrange(fakes)
+    assert do_schedule(clone, env) == 0
+    assert [entry["enabled"] for entry in tasks.registered] == [False]
+    out = capsys.readouterr().out
+    assert (f"once services is installed: moxi services add moxidev-timed --unit {TASK} "
+            f"--timer --disable --at 08:00,09:00,10:00,11:00") in out
+    assert f"schtasks /change /tn {TASK} /enable" in out
+    assert fakes.services("add") == []
+
+
+def test_unschedule_with_no_registry_removes_the_units_and_says_rows_stay(clone, env, fakes,
+                                                                          capsys):
+    assert do_schedule(clone, env) == 0
+    no_services(fakes)
+    capsys.readouterr()
+    assert schedule.unschedule_main([], env=env, start=clone) == 0
+    assert unit_files(env) == []
+    assert "any row moxidev-timed or moxidev-timed-stamp stays" in capsys.readouterr().out
+    assert fakes.services("remove") == []
+
+
+# --- the rows on Windows --------------------------------------------------------------------
+
+@pytest.mark.parametrize("is_on", [False, True])
+def test_windows_schedule_again_follows_the_rows_switch(clone, windows, fakes, is_on):
+    tasks, local, env = windows
+    fakes.set_row("moxidev-timed", TASK, is_on=is_on)
+    assert do_schedule(clone, env) == 0
+    assert [entry["enabled"] for entry in tasks.registered] == [is_on]
+    assert [args[0] for args in fakes.services()] == ["show"]
+
+
+def test_windows_schedule_with_no_row_registers_disabled_then_adds_the_task(
+        clone, windows, fakes):
+    tasks, local, env = windows
+    assert do_schedule(clone, env, "--stamp") == 0
+    assert [entry["enabled"] for entry in tasks.registered] == [False]
+    assert fakes.services() == [
+        ["show", "moxidev-timed", "--json"],
+        ["add", "moxidev-timed", "--unit", TASK, "--timer", "--disable", "--at",
+         "08:00,09:00,10:00,11:00"]]
+    # a re-run keeps a row that reads off off
+    assert do_schedule(clone, env) == 0
+    assert [entry["enabled"] for entry in tasks.registered] == [False, False]
+    assert "enable" not in [args[0] for args in fakes.services()]
+
+
+def test_windows_a_row_that_is_another_task_exits_2_before_registering(
+        clone, windows, fakes, capsys):
+    tasks, local, env = windows
+    fakes.set_row("moxidev-timed", "\\backup-S-1", is_on=True)
+    assert do_schedule(clone, env) == 2
+    assert "the row moxidev-timed is \\backup-S-1" in capsys.readouterr().err
+    assert tasks.registered == [] and not run_dir(clone, env).exists()
+
+
+def test_windows_unschedule_removes_the_row_before_the_task(clone, windows, fakes):
+    tasks, local, env = windows
+    assert do_schedule(clone, env) == 0
+    seen = []
+    real_remove = tasks.remove
+
+    def remove(key, *, mark, on_owned=None):
+        assert fakes.rows()
+        result = real_remove(key, mark=mark, on_owned=on_owned)
+        seen.append(fakes.rows())
+        return result
+
+    tasks.remove = remove
+    schedule.remove_task = remove
+    assert schedule.unschedule_main([], env=env, start=clone) == 0
+    assert seen == [{}]
+    assert fakes.services("remove") == [["remove", "moxidev-timed"]]
+
+
+# --- the old units ---------------------------------------------------------------------------
+
+def put_old_units(env, mark_dir, names=schedule.OLD_UNITS):
+    """Old-named units as an earlier `schedule --stamp` wrote them, under `mark_dir`'s
+    mark (None: no moxi-dev mark)."""
+    where = units_dir(env)
+    where.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        first = f"{schedule.MARK}{mark_dir}\n" if mark_dir is not None else ""
+        (where / name).write_text(f"{first}[Unit]\nDescription=old\n")
+
+
+@pytest.mark.parametrize("whose", ["this", "another"])
+def test_schedule_replaces_the_old_units_after_the_rows_are_added(
+        clone, env, fakes, capsys, tmp_path, whose):
+    held = run_dir(clone, env) if whose == "this" else tmp_path / "cache" / "elsewhere"
+    put_old_units(env, held)
+    drop_in = units_dir(env) / "moxi-dev-timed.service.d"
+    drop_in.mkdir()
+    (drop_in / "50-note.conf").write_text("[Unit]\nOnFailure=note.service\n")
+    kept = snapshot(drop_in)
+    fakes.arm(schedule.OLD_TIMER, schedule.OLD_STAMP_PATH)
+    assert do_schedule(clone, env, "--stamp") == 0
+    assert unit_files(env) == sorted(schedule.UNITS)
+    assert fakes.active() == set()
+    calls = ordered(fakes, "moxi", "systemctl")
+    disable = calls.index(("systemctl", ["--user", "disable", "--now", schedule.OLD_TIMER,
+                                         schedule.OLD_STAMP_PATH]))
+    assert disable > calls.index(("moxi", ADD_STAMP))
+    assert calls[-1] == ("systemctl", ["--user", "daemon-reload"])
+    out = capsys.readouterr().out
+    assert (f"the timer ran from {held}" in out) is (whose == "another")
+    assert snapshot(drop_in) == kept
+
+
+def test_an_old_named_file_with_no_moxi_dev_mark_stays_with_one_line(clone, env, fakes,
+                                                                    capsys):
+    put_old_units(env, None, (schedule.OLD_TIMER, schedule.OLD_SERVICE))
+    assert do_schedule(clone, env) == 0
+    assert (units_dir(env) / schedule.OLD_TIMER).exists()
+    assert (units_dir(env) / schedule.OLD_SERVICE).exists()
+    lines = [line for line in capsys.readouterr().out.splitlines() if "no moxi-dev mark" in line]
+    assert lines == ["moxi-dev timed schedule: moxi-dev-timed.timer, moxi-dev-timed.service "
+                     "carry no moxi-dev mark; they are not moxi-dev's and stay"]
+    assert all(args[1] != "disable" for _, args in ordered(fakes, "systemctl"))
+
+
+@pytest.mark.parametrize("fail", ["add", "verify"])
+def test_a_schedule_that_fails_at_or_before_its_adds_leaves_the_old_units_armed(
+        clone, env, fakes, tmp_path, fail):
+    put_old_units(env, tmp_path / "cache" / "elsewhere")
+    fakes.arm(schedule.OLD_TIMER, schedule.OLD_STAMP_PATH)
+    if fail == "add":
+        fakes.answer("moxi", {"add_exit": 1})
+    else:
+        fakes.answer("systemd-analyze", {"exit": 1, "stderr": "bad unit\n"})
+    assert do_schedule(clone, env, "--stamp") == 2
+    assert all((units_dir(env) / name).exists() for name in schedule.OLD_UNITS)
+    assert fakes.active() == {schedule.OLD_TIMER, schedule.OLD_STAMP_PATH}
+
+
+def test_unschedule_removes_old_units_under_its_mark_and_lists_anothers(
+        clone, env, fakes, capsys, tmp_path):
+    where = run_dir(clone, env)
+    put_old_units(env, where, (schedule.OLD_TIMER, schedule.OLD_SERVICE))
+    put_old_units(env, tmp_path / "cache" / "elsewhere",
+                  (schedule.OLD_STAMP_PATH, schedule.OLD_STAMP_SERVICE))
+    fakes.arm(schedule.OLD_TIMER)
+    assert schedule.unschedule_main([], env=env, start=clone) == 0
+    assert unit_files(env) == [schedule.OLD_STAMP_PATH, schedule.OLD_STAMP_SERVICE]
+    assert [row["args"] for row in fakes.calls("systemctl")] == [
+        ["--user", "disable", "--now", schedule.OLD_TIMER], ["--user", "daemon-reload"]]
+    assert fakes.active() == set()
+    out = capsys.readouterr().out
+    assert ("moxi-dev-timed-stamp.path, moxi-dev-timed-stamp.service serve another "
+            "source's run directory and stay") in out
+    assert fakes.services("remove") == []

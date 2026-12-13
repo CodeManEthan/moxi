@@ -5,7 +5,7 @@ import {
   actsOf, addAgain, inUse, jobSaid, phoneActs, phoneRoute, phoneSheet, removeConfirm, runningFact, SHELL_RESTART,
   shellWord, slotsConfirm, transportSaid, UNREAD, usageConfirm, warned, WRAPPED_OFF_REMOVE, WRAPPED_REMOVE,
 } from "../src/acts-model.ts";
-import { moduleRow, row, timer } from "./fixtures.mjs";
+import { moduleRow, row, timer, triggered } from "./fixtures.mjs";
 
 const verdict = (state, cause) => ({ state, reason: "r", fix: null, unknown: cause === "unknown", cause });
 const of = (make, cause, state, fields = {}) => make({ verdict: verdict(state, cause), ...fields });
@@ -48,6 +48,19 @@ test("the acts table, per cause and kind, his and Moxi's", () => {
   for (const [r] of cases) {
     if (r.form === "module") assert.ok(!actsOf(r).foot.some((a) => a.body.act === "enable" || a.body.act === "disable"));
   }
+});
+
+test("a triggered row offers Start, Stop and Remove, never Turn on or Turn off", () => {
+  const cases = [
+    [of(triggered, "idle", "ok"), [null, ["Start", "Stop", "Remove"]]],
+    [of(triggered, "running", "ok", { state: "active" }), [null, ["Start", "Stop", "Remove"]]],
+    [of(triggered, "last-run", "warn", { state: "failed" }), ["Start", ["Start", "Stop", "Remove"]]],
+    [of(triggered, "unknown", "warn"), [null, ["Start", "Stop", "Remove"]]],
+  ];
+  for (const [r, expect] of cases) assert.deepEqual(names(actsOf(r)), expect, `${r.verdict.cause}`);
+  const { closed, foot } = actsOf(of(triggered, "last-run", "warn"));
+  assert.deepEqual(closed.body, { act: "start", id: "services/note" });
+  assert.deepEqual(foot.map((a) => a.body.act), ["start", "stop", "remove"]);
 });
 
 test("each act's body for /api/act, and a run that spends usage says so", () => {

@@ -12,8 +12,8 @@ version, `checklist.marks_of`) when it marked any or a project it is weighed aga
 a checklist (`checklist.is_said`), the skips that stand, the newest frozen version of its
 design with what that version took away, and its stages; then its records, a section
 for each kind: its questions by state, each with who asked it and when; its own rulings,
-each with its pointer, the operator's words kept with it, and the question or decision it
-answers with the option it chose; and its history, every event, oldest first.
+each with its pointer, the operator's words kept with it, the question or decision it
+answers with the option it chose, and its tags; and its history, every event, oldest first.
 
 A round that is open is shown with what its close waits for, since no verb closes a
 round: it closes on the write that leaves nothing waited for. A round that has ended
@@ -97,7 +97,10 @@ class Shown:
     `register_unreadable`. `on_closed` answers whether a round, by name, is closed, and
     `settings` are rounds' settings, read when a build's state is (None: read then).
     `project_lead` is the lead the project's record names, which a round with no lead
-    of its own reads."""
+    of its own reads. `others` reads the other rounds of the project a trace row cites
+    (`tracing.rounds_of`), None where none are read. `reads_core` says its switches are
+    shown as the core reads their keys on this machine; without it they are shown from
+    the log alone."""
 
     name: str
     project: str
@@ -111,12 +114,16 @@ class Shown:
     on_closed: Callable[[str], bool] | None = None
     settings: object = None
     project_lead: str | None = None
+    others: Callable[[str], states.State | None] | None = None
+    reads_core: bool = False
 
 
-def show(name: str, *, settings=None, refresh: bool = True) -> Shown:
+def show(name: str, *, settings=None, refresh: bool = True,
+         reads_core: bool = False) -> Shown:
     """The round `name`, `<project>/<slug>`, as its log gives it now. `settings` is
     what `settings.load()` gives, read now when left out. With `refresh` false the
-    index is left as it is, and nothing at all is written.
+    index is left as it is, and nothing at all is written. With `reads_core` its
+    switches are shown as the core reads their keys (`Shown.reads_core`).
 
     Raises `Refused` for a project's key, `BadName` or `BadArgument` for a name that
     is neither, `UnknownProject` or `NoFolder` for a project with no rounds folder,
@@ -156,7 +163,9 @@ def show(name: str, *, settings=None, refresh: bool = True) -> Shown:
     return Shown(**found, state=state, register=register,
                  register_unreadable=register_unreadable,
                  on_closed=lambda round_name: questions.is_closed(round_name, settings),
-                 settings=settings, project_lead=home.lead)
+                 settings=settings, project_lead=home.lead,
+                 others=tracing.rounds_of(home.project, home.rounds_dir),
+                 reads_core=reads_core)
 
 
 def _refreshed(home: folders.Home, slug: str) -> index.Summary:
@@ -206,7 +215,8 @@ def _questions(found: Shown) -> list:
                 "moved_from": question.moved_from,
                 "held": None if question.held is None else questions.stored(question.held),
                 "moved_to": question.moved_to,
-                "prepared": questions.prepared_data(question)}
+                "prepared": questions.prepared_data(question),
+                "tags": list(question.tags)}
         data.update({key: value for key, value in more.items() if value})
         listed.append(data)
     return listed
@@ -244,6 +254,8 @@ def _question_lines(listed: list) -> list[str]:
             if "retired" in one:
                 lines.append(f"    retired: {', '.join(one['retired'])}")
             lines += [f"    see: {pointer}" for pointer in one.get("see", ())]
+            if "tags" in one:
+                lines.append(f"    tags: {', '.join(one['tags'])}")
             lines += [f"    {line}" for line in questions.prepared_lines(
                 one.get("prepared"))]
     return lines
@@ -262,7 +274,8 @@ def _rulings(found: Shown) -> list:
             "chose": ruling.chose, "by": ruling.actor, "at": ruling.at,
             "said": ruling.said, "answers": answering.of(ruling, found.state),
             "supersedes": ruling.supersedes, "revokes": ruling.revokes,
-            "replaced_by": ruling.replaced_by, "revoked_by": ruling.revoked_by}
+            "replaced_by": ruling.replaced_by, "revoked_by": ruling.revoked_by,
+            "tags": list(ruling.tags)}
             for ruling in found.state.rulings]
 
 
@@ -282,6 +295,8 @@ def _ruling_lines(listed: list) -> list[str]:
                   f"    {'   '.join(said)}"]
         if one["reason"] is not None:
             lines.append(f"    reason: {one['reason']}")
+        if one["tags"]:
+            lines.append(f"    tags: {', '.join(one['tags'])}")
     return lines
 
 
@@ -936,15 +951,32 @@ def _wait_lines(listed: list) -> list[str]:
 def _switches(found: Shown) -> list:
     """Every switch of the round, in the order recorded, open or closed; an open one
     with whether its step is `due`, the command that marks the step done (`once_done`)
-    and, while no answer of the operator's stands, the command that records one
-    (`answer_with`). The config is not read here."""
+    and what `switches.obligation` says of it: who owes it (`owed_by`), what
+    (`owes`: `answer`, `step` or `mark`), the answer that stands (`answered`, an
+    install answer the core reads included), how its step is done (`step_how`), and,
+    while no answer stands, the command that records one (`answer_with`). The core is
+    read, once per module, only when `found.reads_core` says so."""
     state = found.state
-    return [{**one.data(), "due": one.is_open and switches.is_due(state, one),
-             "once_done": (switches.mark_line(found.name, one.id)
-                           if one.is_open else None),
-             "answer_with": (switches.rule_line(found.name, one.id)
-                             if one.is_open and one.answer is None else None)}
-            for one in switches.of_round(state)]
+    with switches.one_show_per_module():
+        return [_switch_data(found, one) for one in switches.of_round(state)]
+
+
+def _switch_data(found: Shown, one: switches.Switch) -> dict:
+    if not one.is_open:
+        return {**one.data(), "due": False, "once_done": None, "answer_with": None,
+                "owed_by": None, "owes": None, "answered": one.answer,
+                "step_how": None}
+    reading = switches.reading_of(one) if found.reads_core else None
+    due = switches.is_due(found.state, one)
+    owed = switches.obligation(one, due=due, reading=reading)
+    answered = switches.answer_of(one, reading)
+    return {**one.data(), "due": due,
+            "once_done": switches.mark_line(found.name, one.id),
+            "answer_with": (switches.rule_line(found.name, one.id)
+                            if answered is None else None),
+            "owed_by": None if owed is None else owed.by,
+            "owes": None if owed is None else owed.what,
+            "answered": answered, "step_how": switches.step_how(one, reading)}
 
 
 def switch_line(one: dict) -> str:
@@ -964,28 +996,35 @@ def _turned_line(one: dict, *, format_times: bool) -> str:
 
 def switch_facts(one: dict, *, format_times: bool = False) -> list[str]:
     """What is known of a switch beyond its line: where it was recorded, who needs
-    it, its stage and how it is turned on, the operator's answer or the command that
-    records one, its newest mark, and, while it is open, when its step is due and the
-    command that marks it."""
+    it, its stage, how it is turned on (closed) or how its open step is done
+    (`step_how`, none for a mark), the operator's answer or the command that records
+    one, its newest mark, and, while it is open, when its step is due and the command
+    that marks it: an off the core reads answered is only marked."""
     said = [waits.origin_line(one, format_times=format_times)]
     if one["state"] == switches.NOT_SWITCH:
         if one["key"] is not None and one["what"]:
             said.append(f"why: {one['what']}")
         return said
+    is_open = one["state"] == switches.OPEN
     said.append(f"needs: {one['needs']}   stage: {one['stage'] or 'none'}")
-    if one["how"]:
-        said.append(f"how: {one['how']}")
-    if one["answer"] is not None:
+    how = one.get("step_how") if is_open else one["how"]
+    if how:
+        said.append(f"how: {how}")
+    if one["answer"] is not None and one.get("answered", one["answer"]) == one["answer"]:
         said.append(f"answer: {one['answer']} at the install"
                     if one["answered_by"] == "install"
                     else f"answer: {one['answer']} by ruling {one['answered_by']}")
+    elif one.get("answered") is not None:
+        said.append(f"answer: {one['answered']}, read from the core at the install")
     elif one["answer_with"] is not None:
         said.append(f"answer: none yet: {one['answer_with']}")
     if one["mark"] is not None:
         said.append(_turned_line(one, format_times=format_times))
-    if one["state"] != switches.OPEN:
+    if not is_open:
         return said
-    if one["due"]:
+    if one["due"] and one.get("owes") == switches.MARK_OWED:
+        said.append(f"step due, answered {switches.OFF}; mark it: {one['once_done']}")
+    elif one["due"]:
         said.append(f"step due, turns it {one['step']}: {one['once_done']}")
     elif one["stage"] is not None:
         said.append(f"step due once {one['stage']} is finished")
@@ -1105,7 +1144,7 @@ def _head(found: Shown) -> dict:
             "step_workers": [one.data() for one in step_workers.of_round(state)],
             "step_claims": workers.step_claims(state.history),
             "versions": _versions(state), "standing": str(versions.standing(state)),
-            "trace": tracing.shown(state, found.register),
+            "trace": tracing.shown(state, found.register, others=found.others),
             "threads": _threads(state),
             "register_unreadable": (None if found.register_unreadable is None
                                     else found.register_unreadable.reason)}
@@ -1182,11 +1221,13 @@ def _versions(state: states.State) -> list[dict]:
     """The design's frozen versions, oldest first: each one's number and digest (and
     the digest it was re-stamped with, None for none), who
     froze it and when, whether as a change of records only, what its trace check
-    found, and what it took away, which waits."""
+    found, the ruling searches its block declared with the hits the freezing found
+    (`searches`), and what it took away, which waits."""
     return [{"version": version.n, "digest": version.digest,
              "restamped": version.restamped, "by": version.actor,
              "at": version.at, "records_only": version.records_only,
              "record": version.record, "trace": version.trace,
+             "searches": [dict(one) for one in version.searches],
              "pending": [_taken_away(one) for one in version.pending],
              # What of it would still change the record: the rest was applied by a
              # verdict or a ruling, or was overtaken.

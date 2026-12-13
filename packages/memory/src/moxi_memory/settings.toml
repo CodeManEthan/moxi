@@ -48,6 +48,12 @@ default = ""
 doc = "The export folder moxi memory import built the index from. While it is set, the ingest child reads no transcripts of this machine, whatever starts it; unset it to index transcripts again."
 read = "use"
 
+[weigh.glue]
+type = "path"
+default = ""
+doc = "A file of glue words, one per line, used in place of the packaged English list. Empty uses the packaged list."
+read = "use"
+
 [reminder.enabled]
 type = "bool"
 default = true

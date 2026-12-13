@@ -140,6 +140,13 @@ Monitors after the command has taken effect, and both settle only at its `comman
 which carries the stop's report: a `clear`'s SessionStart records the new id and marks the
 moment of effect, and settles nothing.
 
+The command record: the endpoint writes a `taken` line for each command it takes, before
+its line goes to the runner, and a `settled` line with the result when the command
+settles, however it settles (`moxi_turns.commandlog`, `commands/<session id>.jsonl` under
+turns' state directory). A command with a `taken` line and no `settled` line never
+settled; one that settled before its hand-off (it expired in the core's queue) has a
+`settled` line alone, marked `"taken": false`. A record that can't be written costs one log line, never the command.
+
 The record path: the file Claude Code writes the session's records to, which the stale
 judgment (`claude_stale`) reads beside and after-tool rows get. Each `ready` names it (the
 hook input's `transcript_path`). A runner loaded again in a running session (a plugin
@@ -174,6 +181,7 @@ from moxi import paths
 
 from . import claude_leg as leg
 from . import claude_stale
+from . import commandlog
 from . import listeners as turns_listeners
 from .guards import ToolCall
 from .guards import seen as guards_seen
@@ -249,7 +257,8 @@ class ClaudeHarness(Harness):
 
     def __init__(self, out: BinaryIO, *, pid: int | None = None, cwd: str | None = None,
                  on_end=None, guards: GuardRunner | None = None,
-                 seen_path: str | os.PathLike | None = None, watched: bool = True):
+                 seen_path: str | os.PathLike | None = None, watched: bool = True,
+                 command_log: commandlog.CommandLog | None = None):
         self.pid = os.getppid() if pid is None else pid
         self.cwd = os.getcwd() if cwd is None else cwd
         #: The guard runner; made at `attach` with the endpoint's environment when None.
@@ -260,6 +269,9 @@ class ClaudeHarness(Harness):
         #: Where each table handed over is recorded; set at `attach` from the endpoint's
         #: environment when None.
         self.seen_path = None if seen_path is None else Path(seen_path)
+        #: The command record's writer; made at `attach` from the endpoint's environment
+        #: when None.
+        self.command_log = command_log
         #: The file Claude writes the session's records to, once the runner names it or
         #: the lookup by session id finds it (the record path, in the module's doc).
         self.record_path: str | None = None
@@ -273,6 +285,7 @@ class ClaudeHarness(Harness):
         self._last_seq = 0
         self._report_replies: OrderedDict[int, dict[str, Any]] = OrderedDict()
         self._asks = itertools.count(1)
+        self._live_lock = threading.Lock()
         self._live: dict[int, list] = {}
         self._context_ids = itertools.count(1)
         self._context_tasks: dict[int, _ContextTask] = {}
@@ -306,6 +319,8 @@ class ClaudeHarness(Harness):
             self.seen_path = guards_seen.record_path(endpoint.env)
         if self.guards.seen_path is None:
             self.guards.seen_path = self.seen_path
+        if self.command_log is None:
+            self.command_log = commandlog.CommandLog(commandlog.store_dir(endpoint.env))
 
     def serve(self, path: str) -> None:
         """Listen on `mod.sock` at `path`."""
@@ -329,7 +344,7 @@ class ClaudeHarness(Harness):
     def handle(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         if path == leg.PATH_REPORT:
             return self.report(body)
-        if path in (leg.PATH_LIVE, leg.PATH_AGENTS, leg.PATH_RECENT):
+        if path in (leg.PATH_LIVE, leg.PATH_AGENTS, leg.PATH_RECENT, leg.PATH_REPLY):
             self._live_answer(body)
             return {}
         if path == leg.PATH_STOP:
@@ -408,6 +423,13 @@ class ClaudeHarness(Harness):
         return tuple((str(t[0]), str(t[1])) for t in turns
                      if isinstance(t, (list, tuple)) and len(t) >= 2)
 
+    def reply_text(self) -> str | None:
+        """The main loop's visible assistant text in the current turn so far, from the
+        runner's messages; None when there is none."""
+        answer = self._ask_runner(leg.LINE_REPLY, "reply text")
+        text = answer.get("text")
+        return text if isinstance(text, str) and text else None
+
     def _busy_agents(self, agents: Any) -> bool:
         """What the gate read of the subagents keeps the session busy: its entries, judged,
         hold one pending, running or waiting, or could not be read whole; an older gate's
@@ -461,7 +483,7 @@ class ClaudeHarness(Harness):
         answer. Raises when the line is closed, the answer is late or it names an error."""
         ask = next(self._asks)
         slot: list = [threading.Event(), None]
-        with self._lock:
+        with self._live_lock:
             self._live[ask] = slot
         try:
             if not self._lines.write({"op": op, "ask": ask, **extra}):
@@ -469,7 +491,7 @@ class ClaudeHarness(Harness):
             if not slot[0].wait(LIVE_WAIT_S):
                 raise TimeoutError(f"the runner did not answer {what} within {LIVE_WAIT_S} s")
         finally:
-            with self._lock:
+            with self._live_lock:
                 self._live.pop(ask, None)
         answer = slot[1] or {}
         if answer.get("error") is not None:
@@ -536,10 +558,16 @@ class ClaudeHarness(Harness):
     def command(self, request: CommandRequest) -> None:
         with self._lock:
             self._commands[request.id] = request
+        if self.command_log is not None:
+            self.command_log.taken(request, self.endpoint.ledger.session_id)
         if not self._lines.write({"op": leg.LINE_COMMAND, "request": request.id,
                                   "name": request.name,
                                   "stop_shells": request.stop_shells}):
             raise OSError("the runner's line is closed")
+
+    def on_command_settled(self, request: CommandRequest, result) -> None:
+        if self.command_log is not None:
+            self.command_log.settled(request, result, self.endpoint.ledger.session_id)
 
     # -- the window ---------------------------------------------------------------------
 
@@ -653,13 +681,14 @@ class ClaudeHarness(Harness):
             self._learn(_opt_str(body, "session_id"))
         elif kind == leg.R_TURN_START:
             turn_id = _opt_str(body, "turn_id")
+            prompted = _opt_bool(body, "prompted")
             w = self._window
             if w is None:
-                ep.turn_started(turn_id)
+                ep.turn_started(turn_id, prompted=prompted)
                 return
             if w.held_set:
                 ep.turn_released(w.held)   # only the last can be the delivery's
-            ep.turn_started(turn_id, held=True)
+            ep.turn_started(turn_id, held=True, prompted=prompted)
             w.held, w.held_set = turn_id, True
         elif kind == leg.R_TURN_COMPLETE:
             # A turn with no final text ends with no answer (None), as on Codex.
@@ -751,7 +780,7 @@ class ClaudeHarness(Harness):
     # -- asks ---------------------------------------------------------------------------
 
     def _live_answer(self, body: dict[str, Any]) -> None:
-        with self._lock:
+        with self._live_lock:
             slot = self._live.get(body.get("ask"))
         if slot is not None:
             slot[1] = body
@@ -1174,6 +1203,11 @@ def find_record(session_id: str, env: Mapping[str, str] | None = None) -> list[P
 def _opt_str(body: dict[str, Any], key: str) -> str | None:
     value = body.get(key)
     return value if isinstance(value, str) and value else None
+
+
+def _opt_bool(body: dict[str, Any], key: str) -> bool | None:
+    value = body.get(key)
+    return value if isinstance(value, bool) else None
 
 
 def _outcome(body: dict[str, Any]) -> str:

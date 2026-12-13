@@ -4,6 +4,24 @@
 
 - The opencode model-refresh timing row sets its short limit only for the slow case,
   so a fetch-fail or an exit keeps its own reason.
+- A teller call folds its told log once per hold, not once per write, and checks a key's
+  characters without a per-character lookup. A tell on a long log is about twice as fast.
+- Claude and Codex adapters mark a `turn_ended` that only settles a refused or lost
+  hand-in with `hand_in_failed: true`. The daemon settles that report without treating
+  it as a turn or releasing waiting mail, so two failed hand-ins cannot keep handing
+  each other back without a real release point.
+- A claim holder's file is removed once: the first close that asks for removal does
+  it, a close that comes while it runs waits for it to finish and removes nothing,
+  and a later close removes nothing. Two closes of one holder no longer race to
+  delete the same file.
+- The clean-home test now names an audit line that does not split into four fields,
+  with its line number and the lines on each side, before it reads the fields.
+- The daemon offers a binding-owned `unread` read for connector calls. It lists that
+  name's handed mail from both the pushed window and overflow, classifies recent late
+  replies and urgent messages, preserves the durable possible-repeat mark, reports one
+  waited reply's state, and counts held unread rows once without changing delivery
+  state. `open_digest` now removes an id from overflow too, so a message already taken
+  into a digest cannot be pushed later during a window top-up.
 - `moxi comms opencode` (`moxi-comms-opencode`) runs on Windows. The OpenCode window is
   a plain child in the wrapper's console, in a job that ends it and all it started if
   the wrapper is killed. Ctrl-C goes to the window, not the wrapper; the console's

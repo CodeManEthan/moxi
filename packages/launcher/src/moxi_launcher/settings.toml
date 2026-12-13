@@ -170,6 +170,17 @@ label = "Tell this agent when a relaunch fails"
 line = "A comms name, used when the launch has no director to tell."
 common = true
 
+[relaunch.stuck]
+type = "enum"
+values = ["off", "tell"]
+default = "off"
+doc = "What the launcher does when two inputs to one session go unanswered with no model request since the first: off records that it is stuck, keeps redacted pane evidence and sends it no more expiry clears; tell also tells the launch's directors and the operator."
+read = "use"
+label = "A session stops taking input"
+line = "Off still records the stuck mark, keeps redacted pane evidence and sends the session no more expiry clears."
+choices = { off = "record it and stop expiry clears", tell = "also tell its directors and the operator" }
+group = "Relaunch"
+
 [relaunch.pass_env]
 type = "list"
 default = []
@@ -403,7 +414,7 @@ group = "Queue"
 [queue.context_handoffs]
 type = "int"
 default = 3
-doc = "How many usage-verified context hand-offs across one queued job end it: 1 to 20, a value outside is read as the nearer end."
+doc = "How many usage-verified context hand-offs across one queued job end it: 1 to 20, a value outside is read as the nearer end. A fix job, read from the rounds fixed line in its brief, spends one only for a run with no known commit."
 read = "use"
 label = "End a job after verified context hand-offs"
 group = "Queue"

@@ -2,6 +2,76 @@
 
 ## Unreleased
 
+- The run queue now declares every agent run after it chooses the rotation entry, for
+  the name that entry's launch takes. Each continuation gets its own declaration, while
+  a launch made again with the same request id reuses its still-unused declaration.
+- `moxi launcher queue add --declaration ID` remains accepted for older callers, but
+  warns that the value is not used and stores no declaration on the job.
+- The declaration guard now requires `--declaration` only on `moxi launcher run`; queued
+  jobs pass because the queue declares them when they launch.
+- `moxi launcher queue add --preset` refuses a rotation entry's own preset
+  (`entry-preset`), because a job-level preset applies on whichever entry takes it.
+- A queued fix job, read from the rounds fixed line in its brief, spends
+  `queue.context_handoffs` only for a context end whose run made no known commit. A run
+  that committed records `spent: false` on its `context_handoff` and continues. Every
+  other job spends on each context end, and a record with no `spent` key still counts.
+- A child preset takes `parent_refuse`, a list of `command:<words>` and `tool:<name>`
+  entries (default `[]`). The launch that turns the child on stamps the list on the
+  parent session through turns' tool-list guard, which refuses those calls there and
+  names `moxi launcher child NAME` instead; the child's own launch never carries the
+  stamp. An entry outside the form is refused `child-key`, and the key needs turns
+  (`child-needs`). A parent harness turns' tool-list guard does not judge (every plain
+  harness, a launch without turns, and Codex) is refused `not-yet`, so the key is never
+  stamped where nothing enforces it.
+- A module can retire a shipped child preset with a marker that is hidden from preset
+  lists and the page. Turning it on refuses the whole launch as `retired-child`; a user
+  preset that starts from it is reported by `presets check` with the module's migration
+  text and a copy-keys remedy. A user's own table of that name still works normally.
+- The retired `subconscious` and `subconscious_route` options now point to a child preset
+  of your own instead of memory's former shipped preset.
+- exit-session reads a session's background shells through the core's
+  `moxi.proc.children` and `moxi.proc.cmdline`. A child that has ended but is not yet
+  reaped is no longer listed, and a child whose start time the system refuses makes the
+  child list unreadable, so the exit holds `unreadable` rather than missing a shell.
+- The preset sheet keeps the caret in Name when its names line arrives.
+- A queued Antigravity slot run held at agy's file-access card is told to its notify
+  name and the chains behind it once per showing, and `queue list` marks it held. The
+  waiter presses nothing and ends nothing.
+- The waiter's bound and record tests now name the harness's pid, its start time, how
+  long the run took and whether the harness still lives (and whether its child or its
+  `ran` line was written) when an end is wrong, so a later failure shows which process
+  the end came from.
+- A queued Antigravity slot run is exited by its waiter once its own transcript shows
+  its last turn has ended and no background command it started is still to come back,
+  read twice 30 seconds apart with the same last record. A run whose record can't be
+  read that way, or whose row has no start time, runs to its wall clock as before.
+- Antigravity slot launches in linked worktrees add session-only read rules for the
+  worktree's `.git` file and common git directory when git's files tie all paths together
+  in both directions. Saved and per-launch permission rules are preserved, no write rule
+  is added, unsafe path forms get no rule, and agy's feedback survey is off unless the
+  settings row set it. The common-directory read exposes every branch and the repository
+  config; nothing is written to Antigravity's saved settings.
+- Antigravity slot launches trust their own folder for that session through one inline
+  `--settings` object. A person's `settings` row and `trustedWorkspaces` entries are
+  preserved, and neither that file nor agy's saved settings is changed. A settings value
+  that cannot be merged is refused `trust-unsettled`. Slot launches no longer show agy's
+  folder-trust question; terminal launches still do.
+- A marked queued run that belongs to a round now carries the round's confirmed,
+  existing folder as a usage stop root. An explicit round decides over the fixed line in
+  a rounds-written brief; an older usage, an unavailable rounds read, or an unconfirmed folder
+  leaves the stamp off.
+- A marked queue run's hand-off stamp is absolute even when the launcher's state home is
+  relative. Its first turn now says that one commit means one in this run: a continuation
+  makes a new commit on top of an earlier run's commit instead of amending or rebasing it,
+  because rewriting the job's history fails it.
+- Antigravity slot launches watch for agy's folder-trust screen. If it appears, the
+  launch fails `screen-not-answered` with the session left in its slot and nothing
+  pressed. Every Antigravity slot launch waits up to `startup.wait_s` (20 s by default)
+  when the screen does not appear. This watch needs a slots release that declares
+  `AGY_TRUST_DIR`; with an older slots release, it watches no screen, as before.
+
+- The page's catalog listing no longer carries `person_only`, and its launch form no
+  longer has a person-only shape.
 - The launcher no longer carries the unused person-only fence or the catalog's
   `launched_by` and `reads` metadata. Its rotation checks, queue holds, doctor helpers
   and `loadout` optional link are gone. `store.launched_by`, which checks who started a
@@ -294,6 +364,13 @@
   the object's `cold_failed` says why the cold-lead half failed. A tick that takes the queue's lock writes
   `queue-tick.json`. `queue.enabled`'s doc and the doctor's new `queue` row name
   `watch.enabled`.
+- Two unanswered inputs after the newest model request of a session or its subagents now
+  mark the session stuck, keep only a secrets-redacted pane capture, and stop later expiry
+  clears. `relaunch.stuck` ships `off`; `tell` also tells awake directors and the operator.
+  Relaunch notices exclude the old live session they describe, try `relaunch.fallback`,
+  and use the operator copy when no agent remains. Cold-lead alerts follow the same route
+  and tell whoever can relaunch the lead. Doctor warns about a live launch with no awake
+  agent route, and `moxi launcher show` lists each operator copy and ring result.
 - Automatic context compaction is off by default for launches. Claude gets
   `DISABLE_AUTO_COMPACT=1` plus per-run `autoCompactEnabled: false` and
   `idleCompaction: false` settings. Codex has no true off switch, so each launch uses

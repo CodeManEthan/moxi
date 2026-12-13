@@ -77,6 +77,96 @@ def test_a_plain_catalog_parses_with_its_fields():
     assert cat.modes["interactive"].prompt == "argv"
 
 
+TRUST_ROW = """
+[settings]
+type = "string"
+default = ""
+posture = true
+doc = "Session settings."
+fork = "copy"
+flag = "--settings"
+modes = ["interactive"]
+"""
+
+
+def test_a_plain_catalog_takes_exact_workspace_trust_metadata():
+    cat = kit.parse(
+        meta='[catalog.trust]\nflag = "--settings"\nkey = "trustedWorkspaces"\n'
+             'saved = "~/.toy/settings.json"',
+        rows=TRUST_ROW)
+    assert cat.trust == catalog.Trust("--settings", "trustedWorkspaces",
+                                      "~/.toy/settings.json")
+
+
+def test_a_plain_catalog_takes_only_linked_worktree_reads_and_quiet_values():
+    cat = kit.parse(
+        meta='[catalog.trust]\nflag = "--settings"\nkey = "trustedWorkspaces"\n'
+             'saved = "~/.toy/settings.json"\n'
+             '[catalog.trust.git]\nkey = "permissions"\n'
+             'allow = ["read_file({dotgit})", "read_file({common})"]\n'
+             '[catalog.trust.quiet]\nshowFeedbackSurvey = false',
+        rows=TRUST_ROW)
+    assert cat.trust is not None
+    assert cat.trust.git == catalog.TrustGit(
+        "permissions", ("read_file({dotgit})", "read_file({common})"))
+    assert dict(cat.trust.quiet) == {"showFeedbackSurvey": False}
+
+
+@pytest.mark.parametrize(("extra", "said"), [
+    ('deny = ["read_file({common})"]', "unknown field.*deny"),
+    ('allow = ["write_file({common})"]', "not one read_file"),
+    ('allow = ["read_file({dotgit}) read_file({common})"]', "not one read_file"),
+    ('allow = ["read_file({dotgit})tail"]', "not one read_file"),
+    ('allow = ["read_file({other})"]', "not one read_file"),
+    ('allow = ["read_file({dotgit})\\n"]', "not one read_file"),
+])
+def test_linked_worktree_catalog_rules_cannot_name_another_act_or_target(extra, said):
+    allow = "" if extra.startswith("allow") else 'allow = ["read_file({dotgit})"]\n'
+    with pytest.raises(CatalogError, match=said):
+        kit.parse(
+            meta='[catalog.trust]\nflag = "--settings"\nkey = "trustedWorkspaces"\n'
+                 'saved = "~/.toy/settings.json"\n'
+                 f'[catalog.trust.git]\nkey = "permissions"\n{allow}{extra}',
+            rows=TRUST_ROW)
+
+
+@pytest.mark.parametrize(("quiet", "said"), [
+    ("", "lacks field.*showFeedbackSurvey"),
+    ("other = false", "unknown field.*other"),
+    ('showFeedbackSurvey = "no"', "not a bool"),
+])
+def test_quiet_catalog_values_are_exact(quiet, said):
+    with pytest.raises(CatalogError, match=said):
+        kit.parse(
+            meta='[catalog.trust]\nflag = "--settings"\nkey = "trustedWorkspaces"\n'
+                 'saved = "~/.toy/settings.json"\n'
+                 f"[catalog.trust.quiet]\n{quiet}",
+            rows=TRUST_ROW)
+
+
+@pytest.mark.parametrize(("trust", "said"), [
+    ('flag = "--settings"\nkey = "trustedWorkspaces"', "lacks field.*saved"),
+    ('flag = "--settings"\nkey = "trustedWorkspaces"\n'
+     'saved = "~/.toy/settings.json"\nother = "x"', "unknown field.*other"),
+    ('flag = "--settings"\nkey = "trustedWorkspaces"\n'
+     'saved = ".toy/settings.json"', "saved.*absolute path.*starting with ~"),
+    ('flag = "--other"\nkey = "trustedWorkspaces"\n'
+     'saved = "~/.toy/settings.json"', "not expected by its help tables"),
+])
+def test_bad_workspace_trust_metadata_is_refused(trust, said):
+    with pytest.raises(CatalogError, match=said):
+        kit.parse(meta=f"[catalog.trust]\n{trust}", rows=TRUST_ROW)
+
+
+def test_workspace_trust_requires_its_flag_row_in_the_slot_mode():
+    trust_row = TRUST_ROW.replace('modes = ["interactive"]', 'modes = ["single"]')
+    with pytest.raises(CatalogError, match="flag.*has no row in slot mode.*interactive"):
+        kit.parse(
+            meta='[catalog.trust]\nflag = "--settings"\nkey = "trustedWorkspaces"\n'
+                 'saved = "~/.toy/settings.json"',
+            rows=trust_row)
+
+
 def test_a_plain_mode_may_take_its_first_turn_after_a_flag():
     text = kit.text().replace(
         'targets = ["terminal", "slot"]\nprompt = "argv"',

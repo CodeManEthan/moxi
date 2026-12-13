@@ -45,10 +45,11 @@ HARNESSES = ("claude", "codex")
 FAKE = """
 import json, os, sys, time
 record = {{"argv": sys.argv, "cwd": os.getcwd()}}
-tmp = os.path.join({seen!r}, ".%d.tmp" % os.getpid())
-with open(tmp, "w") as f:
-    json.dump(record, f)
-os.replace(tmp, os.path.join({seen!r}, "%d.json" % os.getpid()))
+pid = os.getpid()
+with open(os.path.join({seen!r}, "%d.json" % pid), "w") as fh:
+    json.dump(record, fh)
+with open(os.path.join({seen!r}, "%d.done" % pid), "x"):
+    pass
 print("the fake harness ran", flush=True)
 time.sleep({stay_s})
 sys.exit(0)
@@ -59,10 +60,12 @@ STAY_S = 600
 
 class Harness:
     """A fake `claude` and `codex` under `root/bin`. Each run records its argv and
-    directory as one JSON file under `root/seen` (a path written into the script, since a
-    test shell hands its page servers no variable of the test's), prints one line and
+    directory as `<pid>.json` under `root/seen` (a path written into the script, since a
+    test shell hands its page servers no variable of the test's), closes the file, creates
+    an empty `<pid>.done` mark beside it (never renaming the record), prints one line and
     exits 0: at once, or with `stay` after `STAY_S` or when killed, as a session in a real
-    slot must keep running past the launcher's startup watch."""
+    slot must keep running past the launcher's startup watch. `runs` lists `*.done` and
+    reads only the record beside each mark."""
 
     def __init__(self, root: Path, *, stay: bool = False):
         self.bin = root / "bin"
@@ -75,7 +78,8 @@ class Harness:
 
     def runs(self) -> list[dict]:
         """What each run recorded, in no set order."""
-        return [json.loads(path.read_text()) for path in self.seen.glob("*.json")]
+        return [json.loads(path.with_suffix(".json").read_text())
+                for path in self.seen.glob("*.done")]
 
 
 @contextmanager

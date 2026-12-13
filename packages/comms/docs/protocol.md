@@ -344,6 +344,7 @@ already handed, oldest first, with `held: true` on the payload:
 | `ready` with `source` `startup`, `clear` or `compact` | no | every row |
 | `ready` with `source` `resume`, or any other value | yes | every row if it passes |
 | `ready` with no `source` | - | nothing |
+| `turn_ended` with `hand_in_failed: true` | no | nothing; the report settles |
 | `turn_ended` with `answered: true` | no at the frame; its settle window reads | every row at once; then the report settles |
 | any other `turn_ended` | yes, and again for a settle window if it does not pass | every row at the first read that passes; then the report settles |
 | `look` | yes | every row if it passes; settles nothing |
@@ -371,16 +372,17 @@ opens a settle window for the binding and reads the cache again at 0.25, 0.5, 1,
 and 8 s after the frame (`RELEASE_SETTLE_STEPS`). At the first read that passes it
 releases every row then queued for the name, whenever the row was queued, except the
 rows of the digests that report named unhandled, which wait for the next release point.
-A newer `turn_ended` of the binding, or the binding's end, closes the window early; a `ready`, `look` or
-bind takes its own single read and leaves it open. A window whose last read still
-does not pass logs one line naming the binding, the read and the window's length, and
-the rows wait for the next release point. That line, and the line a release point's
-read that does not pass logs, are written only when rows wait for the name that the
-binding was not handed already; a turn end with an empty queue still opens its window,
-for a send that queues inside it, but logs nothing. Apart from a marked turn end, only
-cache's read of the harness's record says a cache is warm. A window lives in the daemon's memory,
-so a restart loses it; a `[held]` row then waits for the next turn end, and nothing goes
-out cold.
+A newer unmarked `turn_ended` of the binding, or the binding's end, closes the window
+early. A `turn_ended` with `hand_in_failed: true` leaves the window open and adds its
+unhandled ids to the window's exclusions. A `ready`, `look` or bind takes its own single
+read and leaves it open. A window whose last read still does not pass logs one line
+naming the binding, the read and the window's length, and the rows wait for the next
+release point. That line, and the line a release point's read that does not pass logs,
+are written only when rows wait for the name that the binding was not handed already; a
+turn end with an empty queue still opens its window, for a send that queues inside it,
+but logs nothing. Apart from a marked turn end, only cache's read of the harness's record
+says a cache is warm. A window lives in the daemon's memory, so a restart loses it; a
+`[held]` row then waits for the next turn end, and nothing goes out cold.
 
 A send whose gate read is cold inside a window is queued and goes at the window's pass;
 one whose read passes goes live. A send whose read began before a release of its name
@@ -394,6 +396,11 @@ is pushed whatever rows wait for the name, rows a turn left unhandled included, 
 reach the session before an older message; each carries its id. When a binding ends,
 every row it was handed and had not had acked waits again. An `agent-N` name has no rows while
 unbound and loses them when its binding ends.
+
+For a connector binding, "delivered now" means the daemon handed the message to that
+binding, either in its 64-message pushed window or in the overflow behind it. It does
+not mean the person heard it. The binding's `unread` read sees both places, so the
+message is available to the connector on its next call.
 
 `moxi comms send` asks the daemon for its read of each bound recipient's cache. A recipient
 that reads cold is held: the message is posted, exit 0, and the output is the `sent
@@ -465,8 +472,8 @@ Newline-delimited JSON-RPC 2.0 at `RUNTIME/comms/daemon.sock` (0600, in a 0700
 directory; Moxi's short socket path for it when that one is too long). Each adapter's
 claim socket speaks the same wire. Every connection opens with `rpc.hello`: the client
 offers a range of comms wire versions, and the daemon answers the highest common one and
-its capabilities (`remove`, `expiry`, `interrupt`, `reserved-names`, `mcp`, `connector`,
-`scoped-senders`, `granted-senders`), or refuses with
+its capabilities (`connector`, `expiry`, `granted-senders`, `interrupt`, `mcp`,
+`remove`, `reserved-names`, `scoped-senders`, `unread`), or refuses with
 -32001 naming both ranges. The wire is version 1. A version is raised only for a
 breaking change; an addition is a new capability, which a client tests by name. A verb
 or adapter refused at its hello says which side is older and the cure: restart the
@@ -482,13 +489,17 @@ line that isn't JSON-RPC 2.0 gets the JSON-RPC error and the connection closes.
 <-  {"jsonrpc": "2.0", "id": 1, "result": {"identity": {...}, "token": "...", "high": "..."}}
 <-  {"jsonrpc": "2.0", "method": "deliver", "params": {"payload": {...}}}
 <-  {"jsonrpc": "2.0", "method": "replay_complete", "params": {"identity": "planner@proj-a", "cursor": "..."}}
-->  {"jsonrpc": "2.0", "id": 2, "method": "open_digest", "params": {"ids": ["<id>", ...]}}
-<-  {"jsonrpc": "2.0", "id": 2, "result": {"digest": 17, "ids": ["<id>", ...], "dropped": []}}
+->  {"jsonrpc": "2.0", "id": 2, "method": "unread",
+     "params": {"order": "newest", "limit": 5, "front": "only"}}
+<-  {"jsonrpc": "2.0", "id": 2, "result": {"messages": [...], "total": 12,
+     "front_total": 2, "oldest_at": "...", "newest_at": "...", "backlog_upto": "..."}}
+->  {"jsonrpc": "2.0", "id": 3, "method": "open_digest", "params": {"ids": ["<id>", ...]}}
+<-  {"jsonrpc": "2.0", "id": 3, "result": {"digest": 17, "ids": ["<id>", ...], "dropped": []}}
 ->  {"jsonrpc": "2.0", "method": "injected", "params": {"digest": 17, "text": "...", "seq": 7}}
 ->  {"jsonrpc": "2.0", "method": "activity", "params": {"ref": 17, "seq": 8}}
-->  {"jsonrpc": "2.0", "id": 3, "method": "turn_ended",
-     "params": {"turn_id": "...", "handled": [17], "unhandled": []}}
-<-  {"jsonrpc": "2.0", "id": 3, "result": {"cursor": "<id>"}}
+->  {"jsonrpc": "2.0", "id": 4, "method": "turn_ended",
+     "params": {"handled": [17], "unhandled": []}}
+<-  {"jsonrpc": "2.0", "id": 4, "result": {"cursor": "<id>"}}
 ->  {"jsonrpc": "2.0", "method": "ready", "params": {"source": "clear", "seq": 9}}
 ```
 
@@ -516,23 +527,53 @@ message text. A client sends under a granted sender only to a daemon whose hello
 lists `granted-senders`.
 
 An adapter's methods, on the connection that holds its binding: `bind` (answers the
-identity, a fresh binding token and `high`, the catch-up boundary), `open_digest`,
+identity, a fresh binding token and `high`, the catch-up boundary), `unread`, `open_digest`,
 `turn_ended` (answers the name's cursor), and the notifications `injected` (the digest's
 id and its text, capped at 64 kB), `ready` (with `source`), `look`, `relook`,
 `activity` and `unanswered`, and `mcp_token` (below). One from a connection that holds no binding is
 refused `not-bound`. The
 daemon pushes `deliver` (a payload), `replay_complete` (after a bind's catch-up) and
-`notice`. It keeps at most 64 rows per binding pushed and not yet in a digest, so a long
-catch-up never fills the connection; a client that stops reading for 5 s is dropped,
-which ends its binding.
+`notice`. It keeps at most 64 rows per binding pushed and not yet in a digest; further
+handed rows and their payloads wait in its overflow, so a long catch-up never fills the
+connection. A client that stops reading for 5 s is dropped, which ends its binding.
+
+`unread` is a read of the calling binding's own name. Its `messages` are the unread
+rows handed to this binding, from the pushed window and overflow, excluding rows in an
+open digest and messages now withdrawn or expired. Waiting and in-digest rows are not
+listed. Each listed message has the delivered payload plus `kind` (`reply`, `urgent` or
+null), `front` (that kind only while the message is under 24 hours old) and
+`may_repeat` (the durable row has entered a digest before). A reply is one whose `re:`
+names a `once`-posture message authored by this binding; that takes precedence over
+`urgent`.
+
+`order` is `newest` (the default) or `oldest`; `limit` is a non-negative count (omitting
+it lists every matching handed row); and `front` is `only`, `exclude` or `any` (the
+default). `skip_replies_to` lists referent ids to leave out, and `upto` leaves out ids
+above its bound. `brief: true` reduces each message to `message_id`, `author`,
+`timestamp` and `kind`.
+
+`reply_to` and `author`, given together, select one reply and add `reply_state`:
+`handed`, `waiting`, `held`, `shown` when an answered digest listed it, or `absent`.
+The daemon searches answered digests only after the record's sent index finds the
+reply. A handed reply may be in the overflow. `total` counts every distinct live unread
+row for the name, including held rows; `front_total` counts the front subset;
+`oldest_at` and `newest_at` are their record timestamps; and `backlog_upto` is the
+highest id among the non-front rows. List filters do not change these counts. The read
+changes no row, digest, cursor, window or overflow.
+
+`open_digest` takes every accepted id out of the pushed window or overflow before it
+tops the window up, so an overflow message already taken into a digest is not pushed
+later.
 
 `turn_ended` is sent at every turn end of the agent's session: `handled` lists the
 digests whose turn ended with an answer, and `unhandled` those whose turn ended any other
-way (interrupted, errored, refused, or a hand-in turns could not tie to a turn); empty
+way (interrupted, errored or refused); empty
 lists are the person's own turn ending. `answered: true`, when the adapter sets it, says
 the turn itself ended with the model's answer (see "Held mail"); a daemon that predates
-it ignores it. A `turn_ended` with no `turn_id` settles a hand-in
-that failed before any turn. When a turn takes a digest, at its start or by a steer, the
+it ignores it. `hand_in_failed: true` says the frame only settles a hand-in that failed
+before any turn. It opens or closes no settle window, records no turn and releases no
+mail. Its unhandled rows wait for the next release point. When a turn takes a digest, at
+its start or by a steer, the
 adapter sends `activity` with that digest's id as `ref`; `explain` reads it for
 `delivered-but-the-turn-never-completed`, and `readable` for an open thread's hour. It is
 not an ack. `ready` is sent at every session start, clear, compaction and resume, with

@@ -258,7 +258,7 @@ class SettleWindow:
     binding: "Binding"
     opened: float
     steps: tuple
-    exclude: frozenset
+    exclude: set[str]
     taken: int = 0
     closed: bool = False
 
@@ -346,6 +346,7 @@ class Binding:
     #: `WINDOW`), and the claimed ids waiting for room, oldest first, with what their
     #: `deliver` frame needs.
     window: set = field(default_factory=set)
+    window_payloads: dict = field(default_factory=dict)
     overflow: dict = field(default_factory=dict)
     #: The claim key of the adapter that holds this binding (its claim file's key), as
     #: its `bind` named it. A tool token's row maps to it. None when the bind named none;
@@ -608,6 +609,7 @@ class Daemon:
             **{name: _read(self, f"_{name}_query") for name in READS},
             "remove": self._delete,
             "open_digest": self._open_digest,
+            "unread": self._unread,
             "turn_ended": self._turn_ended,
             "injected": self._injected,
             "ready": self._ready,
@@ -1063,6 +1065,164 @@ class Daemon:
             self._request_expiry_notice_dispatch()
         return {"digest": opened.digest, "ids": opened.ids, "dropped": opened.dropped}
 
+    def _unread(self, conn, params: dict) -> dict:
+        """`unread`: this binding's unread snapshot and handed messages.
+
+        The read changes no queue row, digest, cursor or delivery window. Durable rows
+        supply the count and repeat mark; the binding's retained payloads supply only
+        the handed messages that a following `open_digest` may take.
+        """
+        b = self._own_binding(conn, params)
+        self._not_bound(b)
+        order = params.get("order", "newest")
+        if order not in ("newest", "oldest"):
+            raise Refusal("unread: `order` must be `newest` or `oldest`")
+        front_filter = params.get("front", "any")
+        if front_filter not in ("only", "exclude", "any"):
+            raise Refusal("unread: `front` must be `only`, `exclude` or `any`")
+        limit = params.get("limit")
+        if (limit is not None
+                and (not isinstance(limit, int) or isinstance(limit, bool) or limit < 0)):
+            raise Refusal("unread: `limit` must be a non-negative integer")
+        brief = params.get("brief", False)
+        if not isinstance(brief, bool):
+            raise Refusal("unread: `brief` must be true or false")
+
+        raw_reply_to, author = params.get("reply_to"), params.get("author")
+        has_reply = raw_reply_to is not None or author is not None
+        if has_reply and (raw_reply_to is None or author is None):
+            raise Refusal("unread: `reply_to` and `author` must be given together")
+        reply_to = None
+        if has_reply:
+            reply_to = str(raw_reply_to).strip()
+            if not reply_to.isdigit():
+                raise Refusal("unread: `reply_to` must be a message id")
+            if not isinstance(author, str) or not author.strip():
+                raise Refusal("unread: `author` must be a qualified name")
+
+        raw_skip = params.get("skip_replies_to", [])
+        if not isinstance(raw_skip, list):
+            raise Refusal("unread: `skip_replies_to` must list message ids")
+        skip_replies_to = {str(value).strip() for value in raw_skip}
+        if any(not value.isdigit() for value in skip_replies_to):
+            raise Refusal("unread: `skip_replies_to` must list message ids")
+        raw_upto = params.get("upto")
+        upto = None if raw_upto is None else str(raw_upto).strip()
+        if upto is not None and not upto.isdigit():
+            raise Refusal("unread: `upto` must be a message id")
+
+        rows = self.books.rows(b.qualified)
+        with self._lock:
+            payloads = {**b.window_payloads, **b.overflow}
+        now = self.clock()
+        live = []
+        for row in rows:
+            payload = payloads.get(row.message_id)
+            msg = self.record.get_message(row.message_id)
+            ml = None if msg is None else parse_machine_line(msg.content)
+            expires_at = payload.get("expires_at") if payload is not None else None
+            if self._gone(row.message_id, ml, msg, expires_at=expires_at) is not None:
+                continue
+            timestamp = (payload.get("timestamp") if payload is not None
+                         else getattr(msg, "timestamp", None))
+            message_reply_to = (payload.get("reply_to") if payload is not None
+                                else getattr(ml, "reply_to", None))
+            interrupt = (bool(payload.get("interrupt")) if payload is not None
+                         else bool(getattr(ml, "interrupt", False)))
+            kind = self._unread_kind(b.qualified, message_reply_to, interrupt=interrupt)
+            is_front = (kind is not None and timestamp is not None
+                        and now - _epoch(timestamp) < constants.ASK_TTL)
+            live.append({"row": row, "payload": payload, "timestamp": timestamp,
+                         "reply_to": (None if message_reply_to is None
+                                      else str(message_reply_to)),
+                         "kind": kind, "front": kind if is_front else None})
+
+        reply_id = None
+        reply_state = None
+        if reply_to is not None:
+            found = self._replies_to_query(
+                {"identity": b.qualified, "reply_to": reply_to, "author": author})[
+                    "messages"]
+            if found:
+                reply_id = found[0]["message_id"]
+                by_id = {item["row"].message_id: item for item in live}
+                item = by_id.get(reply_id)
+                if item is not None:
+                    state = item["row"].state
+                    reply_state = {
+                        books_mod.HANDED: "handed",
+                        books_mod.IN_DIGEST: "held",
+                        books_mod.WAITING: "waiting",
+                    }.get(state, "waiting")
+                elif self.books.answered_digest_holds(b.qualified, reply_id):
+                    reply_state = "shown"
+                else:
+                    reply_state = "absent"
+            else:
+                reply_state = "absent"
+
+        listed = []
+        for item in live:
+            row, payload = item["row"], item["payload"]
+            if row.state != books_mod.HANDED or payload is None:
+                continue
+            if reply_id is not None and row.message_id != reply_id:
+                continue
+            if reply_to is not None and reply_id is None:
+                continue
+            if item["reply_to"] in skip_replies_to:
+                continue
+            if upto is not None and _as_id(row.message_id) > _as_id(upto):
+                continue
+            if front_filter == "only" and item["front"] is None:
+                continue
+            if front_filter == "exclude" and item["front"] is not None:
+                continue
+            message = dict(payload)
+            message.update({"front": item["front"], "kind": item["kind"],
+                            "may_repeat": row.digested_once})
+            if brief:
+                message = {key: message.get(key) for key in (
+                    "message_id", "author", "timestamp", "kind")}
+            listed.append(message)
+        listed.sort(key=lambda item: _as_id(item["message_id"]),
+                    reverse=order == "newest")
+        if limit is not None:
+            listed = listed[:limit]
+
+        timed = [item for item in live if item["timestamp"] is not None]
+        oldest = min(timed, key=lambda item: _epoch(item["timestamp"])) if timed else None
+        newest = max(timed, key=lambda item: _epoch(item["timestamp"])) if timed else None
+        backlog = [item["row"].message_id for item in live if item["front"] is None]
+        answer = {
+            "messages": listed,
+            "total": len(live),
+            "front_total": sum(item["front"] is not None for item in live),
+            "oldest_at": None if oldest is None else oldest["timestamp"],
+            "newest_at": None if newest is None else newest["timestamp"],
+            "backlog_upto": max(backlog, key=_as_id) if backlog else None,
+        }
+        if reply_to is not None:
+            answer["reply_state"] = reply_state
+        return answer
+
+    def _unread_kind(self, identity: str, reply_to, *, interrupt: bool) -> str | None:
+        """A handed or queued message's kind, independent of its age."""
+        referent = None
+        if reply_to is not None:
+            with self._lock:
+                referent = self.sent_by_id.get(str(reply_to))
+            if referent is None:
+                msg = self.record.get_message(str(reply_to))
+                ml = None if msg is None else parse_machine_line(msg.content)
+                if ml is not None:
+                    who = self.attribute(msg, live=False)
+                    if who.qualified == identity and ml.posture == POSTURE_ONCE:
+                        return "reply"
+            elif referent.author == identity and referent.posture == POSTURE_ONCE:
+                return "reply"
+        return "urgent" if interrupt else None
+
     def _injected(self, conn, params: dict) -> None:
         """`injected`: the adapter put the digest `digest` names in. Its text is kept on
         the digest and for `last_digest`, and its highest id is what `explain` reads as
@@ -1111,10 +1271,11 @@ class Daemon:
     def _turn_ended(self, conn, params: dict) -> dict:
         """`turn_ended`, the ack: a turn of the binding's session ended, answering the
         digests `handled` names and not the ones `unhandled` names (both digest ids;
-        `turn_id` names the turn, and none is a hand-in that failed before any turn).
+        `hand_in_failed: true` marks a settle with no turn end).
         The books delete the handled digests' rows and advance the cursor, and put the
-        unhandled ones' rows back to waiting, in one transaction. It is a release point
-        with its settle window, and empty lists are the person's own turn ending.
+        unhandled ones' rows back to waiting, in one transaction. An unmarked frame is a
+        release point with its settle window, and empty lists are the person's own turn
+        ending. A marked frame settles only and leaves any earlier window open.
         `answered: true` says the turn ended with the model's answer (`_on_turn`).
         Answered with the name's cursor."""
         b = self._own_binding(conn, params)
@@ -1128,11 +1289,15 @@ class Daemon:
                 raise Refusal(f"turn_ended: `{key}` lists digest ids",
                               code=wire.INVALID_PARAMS)
             lists[key] = got
+        hand_in_failed = params.get("hand_in_failed") is True
         with self._lock:
             self.activity[b.qualified] = self.clock()
-            self._take_session(b, params, at=self.clock(), turn=True)
+            self._take_session(b, params, at=self.clock(), turn=not hand_in_failed)
         ended = self.books.turn_ended(b.qualified, lists["handled"], lists["unhandled"])
-        self._on_turn(b, ended, answered=params.get("answered") is True)
+        if hand_in_failed:
+            self._on_hand_in_failed(b, ended)
+        else:
+            self._on_turn(b, ended, answered=params.get("answered") is True)
         return {"cursor": ended.cursor}
 
     def _activity(self, conn, params: dict, kind: str | None = None) -> None:
@@ -1762,8 +1927,8 @@ class Daemon:
     def _agents_query(self, frame: dict) -> dict:
         self._drop_reserved()
         with self._lock:
-            # `handed`: the ids handed to the binding and not yet acked (pushed, waiting
-            # in its overflow, or in a digest not settled), which `waiting` leaves out.
+            # `handed`: the ids handed to the binding and not yet acked (pushed, in its
+            # overflow, or in a digest not settled). A released id can also be waiting.
             bindings = [{"qualified": b.qualified, "name": b.name, "scope": b.scope,
                          "tier": b.tier, "adapter": b.adapter,
                          "endpoint": b.endpoint, "endpoint_since": b.endpoint_since,
@@ -3406,6 +3571,21 @@ class Daemon:
             self._open_window(b, opened, ended.unhandled)
         self._settle(b, unhandled=ended.unhandled)
 
+    def _on_hand_in_failed(self, b: Binding, ended) -> None:
+        """Settle a hand-in that reached no turn, without making a release point."""
+        named = set(ended.handled) | set(ended.unhandled)
+        if named:
+            self._window_take(b, lambda mid: mid in named)
+        self._settle(b, handled=ended.handled)
+        with self._window_cond:
+            window = self._windows.get(b.qualified)
+            if window is not None and window.binding is b:
+                window.exclude.update(str(mid) for mid in ended.unhandled)
+        self._settle(b, unhandled=ended.unhandled)
+        count = len(ended.handled) + len(ended.unhandled)
+        log.info("turn_ended for %s settles %d failed hand-in(s); releases nothing",
+                 b.qualified, count)
+
     def _on_look(self, b: Binding) -> None:
         """`activity kind=look` from the binding's own connection: its adapter found the
         session's endpoint with the session idle. It releases every row on a passing
@@ -3524,7 +3704,7 @@ class Daemon:
         `opened` (`time.monotonic`) and whose read did not pass. Any window the name
         still has is closed first."""
         w = SettleWindow(binding=b, opened=opened, steps=tuple(RELEASE_SETTLE_STEPS),
-                         exclude=frozenset(str(mid) for mid in unhandled))
+                         exclude={str(mid) for mid in unhandled})
         with self._window_cond:
             old = self._windows.get(b.qualified)
             if old is not None:
@@ -3586,10 +3766,13 @@ class Daemon:
             ran_out = not passed and w.taken >= len(w.steps)
             if passed or ran_out:
                 w.closed = True
-                if self._windows.get(q) is w:
+                if ran_out and self._windows.get(q) is w:
                     del self._windows[q]
         if passed:
             self._release(b, flagged=True, exclude=w.exclude)
+            with self._window_cond:
+                if self._windows.get(q) is w:
+                    del self._windows[q]
         elif ran_out and self._rows_wait(b):
             log.info("release for %s: its cache still reads %s %gs after the turn ended; "
                      "the rows wait for the next release point", q, self._describe(clock),
@@ -3721,6 +3904,7 @@ class Daemon:
                 binding.overflow[msg.id] = payload
                 return
             binding.window.add(msg.id)
+            binding.window_payloads[msg.id] = payload
         self._push(binding, payload)
 
     def _push(self, binding: Binding, payload: dict) -> None:
@@ -3737,6 +3921,7 @@ class Daemon:
             with self._lock:
                 binding.delivered.discard(mid)
                 binding.window.discard(mid)
+                binding.window_payloads.pop(mid, None)
                 if binding.tier != TIER_EPHEMERAL:
                     self._queue_add(binding.qualified, mid, _epoch(payload["timestamp"]))
             self._queue_flush()
@@ -3752,15 +3937,21 @@ class Daemon:
 
     def _window_take(self, binding: Binding, taken) -> None:
         """The adapter took into a digest every pushed id for which `taken(id)` is
-        true: they leave the binding's window, and the window is topped up from its
-        overflow, oldest first."""
+        true: they leave the binding's window or overflow, and the window is topped up
+        from what remains in its overflow, oldest first."""
         with self._lock:
-            binding.window = {mid for mid in binding.window if not taken(mid)}
+            gone = {mid for mid in binding.window if taken(mid)}
+            binding.window.difference_update(gone)
+            for mid in gone:
+                binding.window_payloads.pop(mid, None)
+            for mid in [mid for mid in binding.overflow if taken(mid)]:
+                binding.overflow.pop(mid, None)
             ready = []
             while binding.overflow and len(binding.window) + len(ready) < WINDOW:
                 mid = min(binding.overflow, key=_as_id)
                 ready.append(binding.overflow.pop(mid))
             binding.window.update(p["message_id"] for p in ready)
+            binding.window_payloads.update((p["message_id"], p) for p in ready)
         if not ready:
             return
         with self._name_lock(binding.qualified):
@@ -3771,6 +3962,7 @@ class Daemon:
                     # It waited for room past its expiry, or was withdrawn meanwhile.
                     with self._lock:
                         binding.window.discard(mid)
+                        binding.window_payloads.pop(mid, None)
                         binding.delivered.discard(mid)
                     self._book("drop a row of", binding.qualified,
                                lambda gone=gone, mid=mid: self.books.drop_gone(

@@ -59,7 +59,7 @@ def test_one_row_per_harness_and_ok_when_the_help_matches():
     rows = rows_for(FakeHarness(helps, version="2.1.314"))
     assert set(rows) == {"catalog.claude", "catalog.codex", "catalog.grok", "catalog.muse",
                          "catalog.antigravity", "catalog.opencode", "queue",
-                         "queue.path", "usage.store"}
+                         "queue.path", "relaunch.fallback", "usage.store"}
     assert all(row.module == "launcher" for row in rows.values())
     assert all(row.state == "ok" for name, row in rows.items()
                if name not in ("queue", "queue.path", "usage.store"))
@@ -79,6 +79,34 @@ def test_usage_store_warns_when_the_queue_observed_another_store(monkeypatch):
     assert (found.state, found.name) == ("warn", "usage.store")
     assert "/state/current" in found.detail and "/state/queue" in found.detail
     assert "MOXI_USAGE_STATE_HOME" in found.fix
+
+
+def test_relaunch_fallback_warns_when_a_live_launch_reaches_only_itself(
+        log, monkeypatch):
+    store.insert(log, request_id="top", by="ann", harness="claude", target="slot",
+                 cwd="/work", values={"director": ["top-lead"]}, argv=["claude"],
+                 env={}, posture="operator", session_id=OTHER, slot="3",
+                 identity="top-lead")
+    row = store.get(log, "top")
+    monkeypatch.setattr(doctor.live, "live", lambda conn: [row])
+    monkeypatch.setattr(doctor.modules, "available", lambda name: False)
+    found = doctor.relaunch_fallback_row()
+    assert found.state == "warn"
+    assert found.detail == ("a failed relaunch of top-lead reaches only the operator's "
+                            "mail; set relaunch.fallback")
+    config.set_value("launcher", "relaunch.fallback", value="queue-owner", by="test")
+    assert doctor.relaunch_fallback_row().state == "ok"
+
+
+def test_relaunch_fallback_does_not_warn_for_a_launch_with_no_identity(
+        log, monkeypatch):
+    store.insert(log, request_id="plain-1", by="ann", harness="claude", target="slot",
+                 cwd="/work", values={}, argv=["claude"], env={}, posture="operator",
+                 session_id=OTHER, slot="3")
+    row = store.get(log, "plain-1")
+    monkeypatch.setattr(doctor.live, "live", lambda conn: [row])
+    monkeypatch.setattr(doctor.modules, "available", lambda name: False)
+    assert doctor.relaunch_fallback_row().state == "ok"
 
 
 def test_a_removed_flag_fails_with_a_fix():
@@ -356,7 +384,7 @@ def test_the_row_follows_the_harness_rows_when_cache_is_there(monkeypatch, log):
     names = [row.name for row in doctor.rows(read=FakeHarness(helps))]
     assert names == ["catalog.claude", "catalog.codex", "catalog.grok", "catalog.muse",
                      "catalog.antigravity", "catalog.opencode", "queue", "queue.path",
-                     "usage.store",
+                     "relaunch.fallback", "usage.store",
                      "keep-warm.timer"]
 
 

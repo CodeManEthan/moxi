@@ -7,7 +7,10 @@ services knows, and repeat none of those:
 
 - store: `fail` when services' store can't be read or is newer than this code; `warn`
   while it stays locked. A missing store is `ok`: the first add makes it.
-- `services/<name>`, one per user row: the row's verdict, with its reason and fix.
+- `services/<name>`, one per user row: the row's verdict, with its reason and fix. A
+  stored row named as one of services' own units (`services/alerts`) is hidden by that
+  module row, so it gets a `warn` instead, fixed by removing it; the module row itself
+  is the core's doctor's.
 - `project:<key>`, for a project key rows carry: `off` while projects is not installed
   (the rows keep their keys; needing projects, unless it is there but won't load),
   `warn` for a key projects does not have.
@@ -33,7 +36,7 @@ from moxi.doctor import Row
 
 from . import alerts, awake, projects_link, state, store
 from .errors import Busy, ServicesError, TooNew
-from .rows import MODULE
+from .rows import MODULE, own_units
 from .verdict import views
 
 #: Seconds the doctor waits for the supervisor read.
@@ -75,10 +78,18 @@ def _store_rows() -> Iterator[Row]:
               else "no rows yet: the first `moxi services add` makes them")
     if not found:
         return
-    for view in views(found, check_health=True, status_seconds=STATUS_SECONDS,
-                      health_seconds=state.HEALTH_SECONDS):
-        verdict = view.verdict
-        yield Row(MODULE, view.row.id, verdict.state, verdict.reason, verdict.fix)
+    own = own_units()
+    seen = [row for row in found if row.name not in own]
+    if seen:
+        for view in views(seen, check_health=True, status_seconds=STATUS_SECONDS,
+                          health_seconds=state.HEALTH_SECONDS):
+            verdict = view.verdict
+            yield Row(MODULE, view.row.id, verdict.state, verdict.reason, verdict.fix)
+    for row in found:
+        if row.name in own:
+            yield Row(MODULE, row.id, "warn",
+                      f"a stored row named {row.name} is hidden by services' own "
+                      f"{own[row.name]} {row.id}", f"moxi services remove {row.name}")
     yield from _projects(found)
 
 

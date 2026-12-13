@@ -137,6 +137,26 @@ class KeepWarmState:
 
 
 @dataclass(frozen=True)
+class OperatorTell:
+    """One direct operator tell: its key, copy state, ring answer and explanation."""
+
+    key: tuple[str, ...]
+    copy: str
+    ring: str
+    why: str | None = None
+
+    @property
+    def red(self) -> bool:
+        return self.ring != "rung"
+
+    @property
+    def said(self) -> str:
+        key = "/".join(self.key) or "unknown"
+        words = f"operator: {'red, ' if self.red else ''}{key}: copy {self.copy}, ring {self.ring}"
+        return f"{words} ({self.why})" if self.why else words
+
+
+@dataclass(frozen=True)
 class SessionState:
     """A launched session's state. `red` says it needs a look; `word` is `blocked` or
     `failed` when it does; `why` is the run's word and detail and `since` when it began;
@@ -148,6 +168,7 @@ class SessionState:
     recycle: RecycleState
     keep_warm: KeepWarmState
     red: bool
+    operators: tuple[OperatorTell, ...] = ()
     since: str | None = None
     why: str | None = None
     word: str | None = None
@@ -188,7 +209,7 @@ class SessionState:
                 kw += f"; nudges in a row: {warm.nudges}"
             if warm.last is not None:
                 kw += f"; last: {warm.last.said} at {times.moment(warm.last.updated_at)}"
-        return (head, line, rec, kw)
+        return (head, line, rec, kw, *(tell.said for tell in self.operators))
 
 
 # -- the read ---------------------------------------------------------------------------
@@ -231,7 +252,8 @@ def of_launch(conn: sqlite3.Connection, row: store.LaunchRow, *, slots_api: Any 
         recycle=_recycle(conn, row, own, lines),
         keep_warm=_keep_warm(conn, row, own, lines, sid, cache, env),
         red=red is not None, since=red[1] if red else None, why=red[2] if red else None,
-        word=red[0] if red else None, run_id=red[3] if red else None)
+        word=red[0] if red else None, run_id=red[3] if red else None,
+        operators=_operators(conn, runs))
 
 
 def line(run: store.Run, gone: Any) -> RunLine:
@@ -249,6 +271,19 @@ def note_not_taken(events: Sequence[store.RunEvent]) -> store.RunEvent | None:
     if notes and notes[-1].detail.get("verdict") != "taken":
         return notes[-1]
     return None
+
+
+def _operators(conn: sqlite3.Connection, runs: Sequence[store.Run]) -> tuple[OperatorTell, ...]:
+    """The direct operator tells on these runs, oldest first."""
+    events = [event for run in runs for event in store.run_events(conn, run.run_id)
+              if event.kind == "operator"]
+    events.sort(key=lambda event: (event.at, event.id))
+    return tuple(OperatorTell(
+        key=tuple(str(word) for word in event.detail.get("key") or ()),
+        copy=str(event.detail.get("copy") or "none"),
+        ring=str(event.detail.get("ring") or "off"),
+        why=str(event.detail["why"]) if event.detail.get("why") else None)
+        for event in events)
 
 
 def _red(conn: sqlite3.Connection,
@@ -386,6 +421,23 @@ def show(session_id: str | None = None, *, pid: int | None = None, turns: Any | 
                                  "outcome": got.word or "ok"})
 
 
-__all__ = ["ARMED_UNTOLD", "FAILED", "NOTE_NOT_TAKEN", "RECYCLE_MODES", "RETIRED_AT_LIMIT", "KeepWarmState", "RelaunchState",
-           "RecycleState", "RunLine", "SessionState", "line", "note_not_taken",
-           "of_launch", "show", "state"]
+__all__ = [
+    # keep-sorted start
+    "ARMED_UNTOLD",
+    "FAILED",
+    "KeepWarmState",
+    "NOTE_NOT_TAKEN",
+    "OperatorTell",
+    "RECYCLE_MODES",
+    "RETIRED_AT_LIMIT",
+    "RecycleState",
+    "RelaunchState",
+    "RunLine",
+    "SessionState",
+    "line",
+    "note_not_taken",
+    "of_launch",
+    "show",
+    "state",
+    # keep-sorted end
+]
