@@ -334,7 +334,7 @@ def _fire_front(parent: str, child: str, entry: Mapping[str, Any], turns: Any, e
                 lifetime=str(job.child.get("lifetime") or "until-report"),
                 delivery=str(job.child.get("delivery") or "while-running"),
                 late_report=str(job.child.get("late_report") or "at-once"),
-                launch_s=job.launch_s)
+                launch_s=job.launch_s, life_s=children.report_life_s(job.child))
             registered = True
             state.update(current=job.invocation, current_at=time.time(),
                          launch_s=job.launch_s, flight_s=job.flight_s)

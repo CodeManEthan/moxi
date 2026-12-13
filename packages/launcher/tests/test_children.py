@@ -759,6 +759,38 @@ def test_the_built_child_values_are_accepted():
     assert subagent.settings["route"] == "subagent"
 
 
+def test_a_reply_feed_defaults_the_report_checklist_and_an_empty_list_turns_it_off():
+    values = {**RUNS, "refire": "feed", "parent_replies": "feed",
+              "report": {"to": "parent"}}
+    assert check(values).settings["report"]["checklist"] == ["assumptions", "claims"]
+    off = check({**values, "report": {"to": "parent", "checklist": []}})
+    assert off.settings["report"]["checklist"] == []
+    assert check(RUNS).settings["report"]["checklist"] == []
+
+
+def test_the_new_report_and_lifetime_values_are_accepted():
+    got = check({**RUNS, "run_limit_s": 180, "report_grace_s": 60,
+                 "late_report": "wake",
+                 "report": {"to": "parent", "checklist": ["Claims: check each claim"],
+                            "stream_findings": True, "at_limit": "as-is"}})
+    assert got.settings["report_grace_s"] == 60
+    assert got.settings["late_report"] == "wake"
+    assert got.settings["report"]["checklist"] == ["Claims: check each claim"]
+    assert got.settings["report"]["stream_findings"] is True
+    assert got.settings["report"]["at_limit"] == "as-is"
+    assert children.report_life_s(got.settings) == 240
+    assert children.report_life_s(check(RUNS).settings) is None
+
+
+def test_wake_reports_need_a_parent_harness_with_an_after_tool_point():
+    problems = children.check_child_problems(
+        "probe", {**RUNS, "late_report": "wake"}, "opencode",
+        available=lambda _name: True, conditions=lambda _name: True,
+        briefs=lambda _name: True)
+    assert any(problem.code == "not-yet" and "tool result" in problem.problem
+               for problem in problems)
+
+
 def test_a_subagent_that_would_live_with_its_parent_is_refused_not_yet():
     no_lifetime = {k: v for k, v in RUNS.items() if k != "lifetime"}
     for values in ({**RUNS, "route": "subagent", "lifetime": "with-parent"},

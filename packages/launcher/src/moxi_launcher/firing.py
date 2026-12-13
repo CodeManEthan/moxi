@@ -526,10 +526,13 @@ def _duty(turns: Any, job: Job, grant: str | None) -> dict[str, str]:
                       target="parent", grant=grant,
                       fields=tuple(str(f) for f in report.get("fields") or ()),
                       references=tuple(str(r) for r in report.get("references") or ()),
+                      checklist=tuple(str(item) for item in report.get("checklist") or ()),
                       tries=int(report.get("tries") or 1),
                       nothing_found=str(report.get("nothing_found") or ""),
                       deliver_nothing_found=bool(report.get("deliver_nothing_found")),
-                      await_by=await_by)
+                      await_by=await_by,
+                      stream_findings=bool(report.get("stream_findings")),
+                      at_limit=str(report.get("at_limit") or "checked"))
     return {str(turns.REPORT_ENV): duty.stamp()}
 
 
@@ -1017,7 +1020,7 @@ def fire_one(name: str, *, prompt: str = "",
             lifetime=str(child.get("lifetime") or "until-report"),
             delivery=str(child.get("delivery") or "while-running"),
             late_report=str(child.get("late_report") or "at-once"),
-            launch_s=launch_s)
+            launch_s=launch_s, life_s=children.report_life_s(child))
         start(job, env=whole)
         note_fired(row.request_id, invocation, child_name, env=whole)
     except Exception:

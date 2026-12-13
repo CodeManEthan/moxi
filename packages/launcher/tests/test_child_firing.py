@@ -151,13 +151,15 @@ def test_wait_ms_is_none_for_no_launch_or_no_child(conn):
 
 
 def test_an_own_prompt_fires_each_child_with_an_invocation(conn, started):
-    parent(conn, kids=[child("sub"), child("quiet", trigger="none")])
+    parent(conn, kids=[child("sub", report_grace_s=60, rows={"run_limit_s": 180}),
+                       child("quiet", trigger="none")])
     out = listen_children.prompt(prompt())
     assert len(out) == 1 and isinstance(out[0], turns.Fired)
     fired = out[0]
     assert (fired.child, fired.hold, fired.wait_s, fired.lifetime) \
         == ("sub", "until-report", 120.0, "until-report")
     assert fired.launch_s >= 120 + 10
+    assert fired.life_s == 240
     [job] = started["jobs"]
     assert job.invocation == fired.invocation and job.parent == PARENT_SID
     assert (job.parent_request, job.prompt, job.name, job.failed) \
@@ -819,7 +821,10 @@ def named_parent(conn):
 def test_a_child_is_granted_its_sender_then_forked_into_a_slot_with_its_duty(conn):
     named_parent(conn)
     comms, start = FakeComms(), Started()
-    the_job = job(child=child("sub", report={"fields": ["Found"], "tries": 2},
+    the_job = job(child=child("sub", report={"fields": ["Found"], "tries": 2,
+                                             "checklist": ["assumptions", "claims"],
+                                             "stream_findings": True,
+                                             "at_limit": "as-is"},
                               rows={"tool_limit": "read-only"}))
     got = firing.launch_child(the_job, "the brief", turns=FakeTurns(), comms=comms,
                               start=start)
@@ -836,6 +841,8 @@ def test_a_child_is_granted_its_sender_then_forked_into_a_slot_with_its_duty(con
     assert (duty["invocation"], duty["grant"], duty["child"], duty["parent"]) == (
         "inv-9", "g-new", "sub", PARENT_SID)
     assert (duty["fields"], duty["tries"], duty["target"]) == (["Found"], 2, "parent")
+    assert duty["checklist"] == ["assumptions", "claims"]
+    assert duty["stream_findings"] is True and duty["at_limit"] == "as-is"
 
 
 def _limited_parent(conn, values):

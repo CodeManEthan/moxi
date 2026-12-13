@@ -181,9 +181,12 @@ KEYS: Mapping[str, KeySpec] = MappingProxyType({
                       doc="Seconds the parent waits for a timed hold."),
     "hold_cap_s": KeySpec(_INT, 120, low=1, high=3600,
                           doc="Most seconds the parent waits for a report."),
+    "report_grace_s": KeySpec(_INT, 60, low=0, high=3600,
+                              doc="Seconds a reporting child gets after its run limit.",
+                              label="Report grace"),
     "delivery": KeySpec(_ENUM, "while-running", ("with-prompt", "while-running"),
                         doc="When the child receives its work."),
-    "late_report": KeySpec(_ENUM, "at-once", ("at-once", "next-prompt", "log"),
+    "late_report": KeySpec(_ENUM, "at-once", ("at-once", "next-prompt", "log", "wake"),
                            doc="What happens when a report arrives after the hold."),
     "name": KeySpec(_STR, "", doc="The name used for the child session."),
     "lifetime": KeySpec(_ENUM, "with-parent", ("until-report", "with-parent"),
@@ -200,6 +203,8 @@ REPORT_KEYS: Mapping[str, KeySpec] = MappingProxyType({
                       items="field"),
     "references": KeySpec(_LIST, [], doc="Reference kinds included in the report.",
                           group="Report", items="reference"),
+    "checklist": KeySpec(_LIST, [], doc="Checklist items the report must mark.",
+                         group="Report", items="checklist item"),
     "tries": KeySpec(_INT, 3, low=1, high=10,
                      doc="Attempts made to deliver the report.", group="Report"),
     "nothing_found": KeySpec(_STR, "", doc="Report text when the child finds nothing.",
@@ -207,6 +212,12 @@ REPORT_KEYS: Mapping[str, KeySpec] = MappingProxyType({
     "deliver_nothing_found": KeySpec(_BOOL, default=False,
                                      doc="Deliver a report when nothing is found.",
                                      group="Report"),
+    "stream_findings": KeySpec(_BOOL, default=False,
+                               doc="Send unchecked findings before the final report.",
+                               group="Report"),
+    "at_limit": KeySpec(_ENUM, "checked", ("checked", "as-is"),
+                        doc="How the final report is accepted at the run limit.",
+                        group="Report", label="At run limit"),
 })
 #: The catalog rows a fork takes though their `fork` class is not `own`: the tool and
 #: run limits, which the child may make narrower than the copied parent rows.
@@ -498,6 +509,7 @@ def _check_keys_all(name: str, values: Mapping[str, object], harness: str
 
     settings: dict[str, object] = {k: _copy(s.default) for k, s in KEYS.items()}
     report: dict[str, object] = {k: _copy(s.default) for k, s in REPORT_KEYS.items()}
+    explicit_report_keys: set[str] = set()
     rows: dict[str, object] = {}
     problems: list[ChildRefused] = []
     refused: set[str] = set()
@@ -510,6 +522,7 @@ def _check_keys_all(name: str, values: Mapping[str, object], harness: str
                 refused.add("report")
                 continue
             for rkey, rvalue in value.items():
+                explicit_report_keys.add(rkey)
                 spec = REPORT_KEYS.get(rkey)
                 if spec is None:
                     problems.append(ChildRefused(
@@ -576,6 +589,9 @@ def _check_keys_all(name: str, values: Mapping[str, object], harness: str
             problems.append(ChildRefused("child-key", name, f"{key}: {exc.problem}",
                                          exc.hint))
             refused.add(key)
+    if "checklist" not in explicit_report_keys \
+            and settings["parent_replies"] in ("feed", "feed-and-wait"):
+        report["checklist"] = ["assumptions", "claims"]
     settings["report"] = report
     settings["rows"] = rows
     return settings, problems, refused
@@ -785,6 +801,10 @@ def check_child_problems(name: str, values: Mapping[str, object], harness: str, 
         refuse("not-yet", f"parent_replies = {settings['parent_replies']!r} is not built "
                f"yet on {harness}, where turns cannot read the turn's text",
                _hint_leave_out(name))
+    if not reads_refused("late_report") and settings["late_report"] == "wake" \
+            and "after-tool" not in _adapter_capabilities(harness):
+        refuse("not-yet", f"late_report = 'wake' is not built yet on {harness}, where "
+               "turns cannot add context to a tool result", _hint_leave_out(name))
     if not reads_refused(parent_refuse.KEY) and settings[parent_refuse.KEY]:
         try:
             parent_refuse.check(settings[parent_refuse.KEY], harness)
@@ -913,6 +933,15 @@ def tool_rows(settings: Mapping[str, object],
     if report.get("to") in ("parent", "caller"):
         own = tool_limit.with_report(own)
     return own
+
+
+def report_life_s(settings: Mapping[str, object]) -> float | None:
+    """A reporting child's open-invocation bound from launch: its positive
+    ``run_limit_s`` plus ``report_grace_s``; None when it has no seconds limit."""
+    limit = (settings.get("rows") or {}).get("run_limit_s")
+    if not isinstance(limit, (int, float)) or isinstance(limit, bool) or limit <= 0:
+        return None
+    return float(limit) + float(settings.get("report_grace_s", 60))
 
 
 def _check_tools(name: str, harness: str, settings: Mapping[str, object]) -> None:

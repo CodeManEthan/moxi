@@ -272,7 +272,8 @@ def prompt(event):
         out.append(fired_type(invocation, name, hold=hold, wait_s=wait_s, launch_s=launch_s,
                               lifetime=str(child.get("lifetime") or UNTIL_REPORT),
                               delivery=str(child.get("delivery") or "while-running"),
-                              late_report=str(child.get("late_report") or "at-once")))
+                              late_report=str(child.get("late_report") or "at-once"),
+                              life_s=children.report_life_s(child)))
     return out or None
 
 
