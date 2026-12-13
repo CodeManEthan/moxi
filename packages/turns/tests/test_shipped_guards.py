@@ -136,6 +136,22 @@ def test_the_real_loader_finds_them_off_and_the_switch_or_list_turns_each_on(tur
 
 
 @pytest.mark.parametrize("command", [
+    "/bin/kill 19",
+    "/usr/bin/pkill worker",
+    "/usr/bin/systemctl --user exit",
+    "for pid in 19; do kill $pid; done",
+    "if true; then kill 19; fi",
+    "command kill 19",
+    "nice kill 19",
+    "setsid kill 19",
+    "time kill 19",
+    "! kill 19",
+    "MODE=test kill 19",
+    "bash -c 'kill 19'",
+    "fuser -k socket",
+    "taskkill.exe /PID 19",
+    "C:\\Windows\\System32\\taskkill.exe /PID 19",
+    "wmic.exe process where name='worker.exe' delete",
     "kill 19",
     "sudo -n kill 19",
     "env MODE=test timeout 5 pkill worker",

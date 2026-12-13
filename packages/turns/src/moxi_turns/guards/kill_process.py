@@ -363,6 +363,9 @@ class ProcessChecker:
         own = self._is_own(proc)
         if own:
             return ProcessDecision(pid, OWN, name, "inside this session")
+        protected = self._manager_protected_reason(proc)
+        if protected is not None:
+            return ProcessDecision(pid, PROTECTED, name, protected)
         protected = self._login_protected_reason(proc)
         if protected is not None:
             return ProcessDecision(pid, PROTECTED, name, protected)
@@ -461,6 +464,9 @@ class ProcessChecker:
                 return "another session's endpoint"
             if self._on_other_session_harness_path(proc.pid, session):
                 return "another session's harness path"
+        return None
+
+    def _manager_protected_reason(self, proc: Process) -> str | None:
         if self.system.startswith("linux"):
             group = self._cgroup(proc.pid)
             if group and re.search(rf"/user@{self.current_uid}\.service/init\.scope$", group):
@@ -503,11 +509,12 @@ class ProcessChecker:
             if _same_user(proc.user, self.current_user) and self._session_scope is not None \
                     and group and _cgroup_has_scope(group, self._session_scope):
                 return "the login session"
-            if self._graphical_groups is None:
-                self._graphical_groups = self.view.graphical_groups()
-            if group and any(group == wanted or group.startswith(f"{wanted}/")
-                             for wanted in self._graphical_groups):
-                return "the graphical session"
+            if group:
+                if self._graphical_groups is None:
+                    self._graphical_groups = self.view.graphical_groups()
+                if any(group == wanted or group.startswith(f"{wanted}/")
+                       for wanted in self._graphical_groups):
+                    return "the graphical session"
         elif self.system == "darwin":
             if _same_user(proc.user, self.current_user) and proc.name.lower() in _MAC_LOGIN_NAMES:
                 return "the desktop login"

@@ -56,10 +56,10 @@ class ProcessTable(ProcessView):
     def cgroup(self, pid):
         return self.cgroups.get(pid)
 
-    def pty_holders(self):
-        return self.pty
+    def holds_pty(self, pid):
+        return pid in self.pty
 
-    def graphical_pids(self, processes):
+    def graphical_groups(self):
         return frozenset()
 
     def user_manager_pid(self, uid):
@@ -86,7 +86,13 @@ class ManagerTable(StopView):
 
     def _maybe_fail(self, name):
         if self.fail == name:
-            raise StopLookupError(name)
+            lookup = {
+                "launchd": "launchd job",
+                "screen": "screen",
+                "systemd": "systemd unit",
+                "tmux": "tmux",
+            }[name]
+            raise StopLookupError(f"the {lookup} lookup could not finish")
 
     def systemd_units(self, pattern):
         self._maybe_fail("systemd")
@@ -432,7 +438,26 @@ def test_launchd_checks_the_job_tree_and_idle_or_foreign_jobs_pass():
 ])
 def test_lookup_errors_refuse_every_stop_family(family, text):
     decision = check(text, ManagerTable(fail=family))
-    assert decision.refusal == LOOKUP_FAILED
+    lookup = {
+        "launchd": "launchd job",
+        "screen": "screen",
+        "systemd": "systemd unit",
+        "tmux": "tmux",
+    }[family]
+    assert decision.refusal == f"{LOOKUP_FAILED}: the {lookup} lookup could not finish"
+
+
+def test_stop_manager_lookups_use_the_measured_timeout(monkeypatch):
+    seen = {}
+
+    def timeout(*args, **kwargs):
+        seen.update(kwargs)
+        raise subprocess.TimeoutExpired(args[0], kwargs["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", timeout)
+    with pytest.raises(StopLookupError, match="systemd unit lookup"):
+        StopView()._run(("systemctl", "--user", "show", "worker.service"))
+    assert seen["timeout"] == 1.5
 
 
 def test_missing_manager_targets_pass():
@@ -496,7 +521,7 @@ def test_the_composed_guard_names_a_failed_and_a_runtime_stop_lookup():
         shell_call("systemctl --user stop own.service"), processes=processes,
         stops=StopChecker(processes, view=ManagerTable(fail="systemd")), system="linux",
     )
-    assert "the guard couldn't check what its stop reaches" in failed
+    assert "the systemd unit lookup could not finish" in failed
     assert "Try it again; if it is refused again" in failed
     runtime = decide(shell_call('tmux kill-pane -t "$pane"'), system="linux")
     assert "a stop target fed at run time, which can't be checked" in runtime

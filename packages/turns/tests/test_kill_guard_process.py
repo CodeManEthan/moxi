@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Mapping, Sequence
 
 import pytest
@@ -17,6 +18,7 @@ from moxi_turns.guards.kill_process import (
     Process,
     ProcessChecker,
     ProcessView,
+    ProtectedLookupError,
     SessionProcess,
 )
 
@@ -29,7 +31,7 @@ class Table(ProcessView):
         envs: Mapping[int, Mapping[str, str] | None] | None = None,
         cgroups: Mapping[int, str] | None = None,
         pty: Sequence[int] = (),
-        graphical: Sequence[int] = (),
+        graphical_groups: Sequence[str] = (),
         manager: int | None = None,
         shells: Sequence[str] = ("explorer.exe", "sihost.exe"),
     ):
@@ -37,9 +39,13 @@ class Table(ProcessView):
         self.envs = dict(envs or {})
         self.cgroups = dict(cgroups or {})
         self.pty = frozenset(pty)
-        self.graphical = frozenset(graphical)
+        self.groups = frozenset(graphical_groups)
         self.manager = manager
         self.shells = frozenset(shells)
+        self.cgroup_reads = []
+        self.graphical_reads = 0
+        self.manager_reads = 0
+        self.pty_reads = []
 
     def all(self):
         return self.processes
@@ -52,18 +58,22 @@ class Table(ProcessView):
         return self.envs.get(pid)
 
     def cgroup(self, pid):
+        self.cgroup_reads.append(pid)
         return self.cgroups.get(pid)
 
-    def pty_holders(self):
-        return self.pty
+    def holds_pty(self, pid):
+        self.pty_reads.append(pid)
+        return pid in self.pty
 
-    def graphical_pids(self, processes):
-        return self.graphical
+    def graphical_groups(self):
+        self.graphical_reads += 1
+        return self.groups
 
     def windows_shell_names(self):
         return self.shells
 
     def user_manager_pid(self, uid):
+        self.manager_reads += 1
         return self.manager
 
 
@@ -118,6 +128,15 @@ def test_tree_marker_foreign_and_unreadable_processes_follow_the_ownership_rule(
     assert found.read(160).state == UNKNOWN
 
 
+def test_an_owned_child_reads_no_unneeded_protected_process_facts():
+    table = base_table()
+    assert checker(table).read(130).state == OWN
+    assert table.cgroup_reads == []
+    assert table.graphical_reads == 0
+    assert table.manager_reads == 0
+    assert table.pty_reads == []
+
+
 def test_a_readable_empty_env_is_foreign():
     table = base_table(envs={150: {}})
     assert checker(table).read(150).state == FOREIGN
@@ -154,9 +173,12 @@ def test_user_manager_login_cgroup_graphical_unit_and_pty_holder_are_protected()
         31: "/user.slice/user-1000.slice/user@1000.service/init.scope",
         70: "/user.slice/user-1000.slice/session-3.scope",
         71: "/user.slice/user-1000.slice/session-3.scope/app.scope",
+        72: "/user.slice/user-1000.slice/app.slice/compositor.service",
     }
     table = base_table(
-        extra=extra, cgroups=cgroups, graphical=(72,), pty=(73,), manager=30,
+        extra=extra, cgroups=cgroups,
+        graphical_groups=("/user.slice/user-1000.slice/app.slice/compositor.service",),
+        pty=(73,), manager=30,
     )
     found = ProcessChecker(
         view=table,
@@ -171,6 +193,21 @@ def test_user_manager_login_cgroup_graphical_unit_and_pty_holder_are_protected()
     assert {pid: found.read(pid).state for pid in (30, 31, 70, 71, 72, 73)} == {
         pid: PROTECTED for pid in (30, 31, 70, 71, 72, 73)
     }
+    assert table.graphical_reads == 1
+
+
+def test_a_graphical_lookup_timeout_fails_closed_and_names_the_lookup(monkeypatch):
+    view = ProcessView()
+    seen = {}
+
+    def timeout(*args, **kwargs):
+        seen.update(kwargs)
+        raise subprocess.TimeoutExpired(args[0], kwargs["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", timeout)
+    with pytest.raises(ProtectedLookupError, match="graphical-session unit lookup"):
+        view.graphical_groups()
+    assert seen["timeout"] == 1.5
 
 
 def test_an_owned_login_ender_is_allowed_but_the_session_ancestry_is_not():
@@ -298,8 +335,8 @@ def test_macos_and_windows_login_processes_use_their_injected_platform_facts():
         proc(300, 1, 30, "Dock"),
         proc(301, 1, 31, "Finder"),
         proc(302, 1, 32, "SystemUIServer"),
-        proc(303, 1, 33, "explorer.exe"),
-        proc(304, 1, 34, "sihost.exe"),
+        proc(303, 1, 33, "explorer.exe", user="WORKSTATION\\ME"),
+        proc(304, 1, 34, "sihost.exe", user="workstation\\me"),
     ]
     table = base_table(extra=extra, pty=(73,))
     mac = ProcessChecker(

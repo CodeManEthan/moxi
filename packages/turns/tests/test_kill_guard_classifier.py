@@ -90,6 +90,38 @@ def test_a_variable_assigned_from_last_background_pid_is_own_until_reassigned():
     assert actions("child=$! other=value; kill $child") == (KillAction("kill"),)
 
 
+@pytest.mark.parametrize("reassignment", [
+    "for child in 211; do kill $child; done",
+    "select child in 211; do kill $child; done",
+    "read child; kill $child",
+    "unset child; kill $child",
+    "printf -v child 211; kill $child",
+    "declare child=211; kill $child",
+    "export child=211; kill $child",
+    "child+=1; kill $child",
+    "child[0]=211; kill $child",
+    "let child=211; kill $child",
+    "((child=211)); kill $child",
+    "mapfile child; kill $child",
+    "getopts x child; kill $child",
+])
+def test_every_syntactic_reassignment_drops_last_background_pid_trust(reassignment):
+    assert actions(f"child=$!; {reassignment}")[-1] == KillAction(
+        "kill",
+        refusal=RUNTIME_PID,
+    )
+
+
+@pytest.mark.parametrize("middle", [
+    "echo child=211",
+    "read -p child other",
+    "mapfile -C child rows",
+    "((child==211))",
+])
+def test_non_assigning_arguments_do_not_drop_last_background_pid_trust(middle):
+    assert actions(f"child=$!; {middle}; kill $child")[-1] == KillAction("kill")
+
+
 @pytest.mark.parametrize("text", [
     "kill $pid",
     "kill $(cat worker.pid)",

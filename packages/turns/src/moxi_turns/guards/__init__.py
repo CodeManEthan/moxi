@@ -132,6 +132,36 @@ CODEX_ALIASES_VERSION = "0.153.0"
 FILE_SUFFIXES = (".toml", ".py")
 #: Where a guard came from: a module's entry, or a custom file of either form.
 SOURCES = ("module", "toml", "py")
+#: Command names the kill classifier can turn into an action. The kill guard's
+#: pre-filter builds its command-word expression from this same list.
+KILL_COMMAND_WORDS = (
+    "find",
+    "fuser",
+    "halt",
+    "invoke-cimmethod",
+    "kill",
+    "killall",
+    "launchctl",
+    "loginctl",
+    "logoff",
+    "osascript",
+    "pkill",
+    "poweroff",
+    "reboot",
+    "remove-ciminstance",
+    "restart-computer",
+    "screen",
+    "shutdown",
+    "spps",
+    "ssh",
+    "stop-computer",
+    "stop-process",
+    "systemctl",
+    "taskkill",
+    "tmux",
+    "wmic",
+    "xargs",
+)
 
 _NAME = re.compile(r"[a-z0-9-]+")
 _TARGET = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*:[A-Za-z_]\w*")
@@ -942,19 +972,29 @@ def judge_of(found: Found) -> Callable[[ToolCall], object]:
 #: run of `\`, `'` and `"` between its letters, since the judge also reads the command with
 #: those deleted. It passes every command the judge could refuse.
 REMOVAL_MATCH = r"""\b(r[\\'"]*m([\\'"]*d[\\'"]*i[\\'"]*r)?)(?![A-Za-z_])"""
-#: The kill guard's command-word pre-filter. The first branch covers a direct command;
-#: the second covers the wrappers whose following words the classifier walks; the last
-#: covers PowerShell's ``(Get-Process ...).Kill()`` form. It accepts every command the
-#: judge can refuse and uses the regex subset shared by Python and JavaScript.
-_KILL_WORD = (
-    r"(?:halt|invoke-cimmethod|kill|killall|launchctl|loginctl|logoff|osascript|pkill|"
-    r"poweroff|reboot|remove-ciminstance|restart-computer|screen|shutdown|spps|ssh|"
-    r"stop-computer|stop-process|systemctl|taskkill|tmux|wmic)"
+#: The kill guard's command-word pre-filter. The first branch covers direct commands,
+#: paths, assignments and shell reserved words; the second covers command wrappers; the
+#: third covers scripts handed to a shell; and the last covers PowerShell's
+#: ``(Get-Process ...).Kill()`` form. Its command words come from the classifier, so it
+#: accepts every command the judge can refuse, and it uses the regex subset shared by
+#: Python and JavaScript.
+_KILL_WORD = "(?:" + "|".join(KILL_COMMAND_WORDS) + ")"
+_KILL_EXE = rf"(?:[^\s;&|(){{}}]+[/\\])?{_KILL_WORD}(?:[.]exe)?"
+_KILL_START = r"(?:^|[\n;&|({`]|[$][(])\s*"
+_KILL_RESERVED = r"(?:(?:!|\{|if|then|elif|else|while|until|do|time(?:\s+-p)?)\s+)*"
+_KILL_ASSIGNMENT = r"(?:[A-Za-z_][A-Za-z0-9_]*=[^\s;&|(){}]+\s+)*"
+_KILL_WRAPPER = (
+    r"(?:builtin|command|doas|env|exec|nice|nohup|setsid|stdbuf|sudo|timeout)"
+    r"(?:\s+[^\s;&|(){}]+){0,8}\s+"
 )
+_KILL_SHELL = r"(?:ba|da|k|mk|z)?sh(?:\s+[^\s;&|(){}]+){0,8}\s+-c\s+['\"]?\s*"
 KILL_MATCH = (
-    rf"(?:^|[\n;&|({{`]|[$][(])\s*{_KILL_WORD}(?=$|[\s;&|(){{}}])"
-    rf"|(?:\bxargs|\bexec|-exec|\bsudo|\benv|\bnohup|\btimeout)"
-    rf"(?:\s+[^\s;&|(){{}}]+){{0,8}}\s+{_KILL_WORD}(?=$|[\s;&|(){{}}])"
+    rf"{_KILL_START}{_KILL_RESERVED}{_KILL_ASSIGNMENT}{_KILL_EXE}"
+    rf"(?=$|[\s;&|(){{}}])"
+    rf"|{_KILL_START}{_KILL_RESERVED}{_KILL_ASSIGNMENT}{_KILL_WRAPPER}{_KILL_EXE}"
+    rf"(?=$|[\s;&|(){{}}])"
+    rf"|{_KILL_START}{_KILL_SHELL}{_KILL_RESERVED}{_KILL_ASSIGNMENT}{_KILL_EXE}"
+    rf"(?=$|[\s;&|(){{}}'\"])"
     r"|[.]kill\s*[(]"
 )
 #: The no-nested-agents guard's refusal.
