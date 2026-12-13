@@ -412,7 +412,7 @@ def restart(conn: Any, row: store.LaunchRow, session_id: str, *,
     The same gate serves the first stuck mark and both held-run retry paths. It spaces
     runs by ``RETRY_S`` for a session id, retries only a held end, and keeps a not-up
     chain closed until cache records a later model request. An ``answered`` hold ends
-    only its stuck stretch: a model request after it starts a fresh stretch.
+    only its stuck stretch: a model request after that run began starts a fresh stretch.
     """
     from . import relaunch, settings as launcher_settings, stuck
 
@@ -442,7 +442,7 @@ def restart(conn: Any, row: store.LaunchRow, session_id: str, *,
         if latest.outcome == "held" and latest.word == "answered":
             newest = getattr(found, "newest_request_at", None)
             blocked = (newest is None
-                       or float(newest) <= store.parse_time(latest.updated_at).timestamp())
+                       or float(newest) <= store.parse_time(latest.created_at).timestamp())
         if blocked:
             if _not_up(conn, latest) and last_not_up == latest:
                 pass

@@ -144,11 +144,11 @@ def conn(tmp_path):
     conn.close()
 
 
-def arm(conn, *, handoff="/work/h.md"):
+def arm(conn, *, handoff="/work/h.md", at=None):
     return store.insert_run(
         conn, kind="relaunch", mode="outside", request_id="r1", session_id=SID,
         by="launcher", handoff_path=handoff, slot="3", pane_id="%9", turn_number=4,
-        job="slots:relaunch-outside")
+        job="slots:relaunch-outside", at=at)
 
 
 def run_outside(conn, run, monkeypatch, *, session=None, turns=None, slots_api=None,
@@ -542,13 +542,47 @@ def test_an_answered_hold_is_not_retried(conn, monkeypatch):
     assert run is None and started == []
 
 
-def test_an_answered_hold_does_not_block_a_new_stuck_stretch(conn, monkeypatch):
-    first = arm(conn)
+def answered_hold(conn):
+    first = arm(conn, at="2033-05-18T03:23:20.000000Z")
     store.end_run(conn, first.run_id, "held", word="answered",
                   at="2033-05-18T03:28:20.000000Z")
+    return first
+
+
+def test_an_answered_hold_blocks_a_request_before_it_began(conn, monkeypatch):
+    answered_hold(conn)
     run, started = restart_outside(
-        conn, monkeypatch, now=NOW + 600,
-        reading=stuck_reading(newest_at=NOW - 100))
+        conn, monkeypatch, reading=stuck_reading(newest_at=NOW - 700))
+    assert run is None and started == []
+
+
+def test_an_answered_hold_does_not_block_a_request_during_the_close(
+        conn, monkeypatch):
+    answered_hold(conn)
+    run, started = restart_outside(
+        conn, monkeypatch, reading=stuck_reading(newest_at=NOW - 400))
+    assert run is not None and started == [run.run_id]
+
+
+def test_an_answered_hold_does_not_block_a_request_at_its_end(conn, monkeypatch):
+    answered_hold(conn)
+    run, started = restart_outside(
+        conn, monkeypatch, reading=stuck_reading(newest_at=NOW - 300))
+    assert run is not None and started == [run.run_id]
+
+
+def test_an_answered_hold_does_not_block_a_new_stuck_stretch(conn, monkeypatch):
+    answered_hold(conn)
+    run, started = restart_outside(
+        conn, monkeypatch, reading=stuck_reading(newest_at=NOW - 100))
+    assert run is not None and started == [run.run_id]
+
+
+def test_an_answered_hold_does_not_block_a_request_just_before_its_end_sticking_again(
+        conn, monkeypatch):
+    answered_hold(conn)
+    run, started = restart_outside(
+        conn, monkeypatch, reading=stuck_reading(newest_at=NOW - 330))
     assert run is not None and started == [run.run_id]
 
 
