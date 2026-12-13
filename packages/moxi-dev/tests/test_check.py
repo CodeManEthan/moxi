@@ -352,26 +352,16 @@ def test_main_passes_with_dependents_to_the_check(repo, monkeypatch):
 
 
 # The real workspace's dev groups: every package lists moxi-dev, which requires moxi and
-# publishing; connector's dev group takes every module its join tests reach.
+# publishing; connector's dev group takes ui, whose pages its browser tests drive.
 DEV_LAYOUT = {
     "moxi": ("moxi", [], {}, {"dev": ["pytest", "moxi-dev"]}),
     "publishing": ("moxi-publishing", ["moxi>=0.1,<0.2"], {}, {"dev": ["moxi-dev"]}),
     "turns": ("moxi-turns", ["moxi>=0.1,<0.2"], {}, {"dev": ["moxi-dev"]}),
-    "cache": ("moxi-cache", ["moxi>=0.1,<0.2"], {}, {"dev": ["moxi-dev"]}),
     "comms": ("moxi-comms", ["moxi-turns>=0.1,<0.2"], {}, {"dev": ["moxi-dev"]}),
-    "usage": ("moxi-usage", ["moxi>=0.1,<0.2"], {}, {"dev": ["moxi-dev"]}),
     "sessions": ("moxi-sessions", ["moxi>=0.1,<0.2"], {}, {"dev": ["moxi-dev"]}),
     "ui": ("moxi-ui", ["moxi>=0.1,<0.2"], {"testing": ["pytest"]}, {"dev": ["moxi-dev"]}),
-    "launcher": ("moxi-launcher", ["moxi>=0.1,<0.2"], {}, {"dev": ["moxi-dev"]}),
-    "notes": ("moxi-notes", ["moxi>=0.1,<0.2"], {}, {"dev": ["moxi-dev"]}),
-    "projects": ("moxi-projects", ["moxi>=0.1,<0.2"], {}, {"dev": ["moxi-dev"]}),
-    "rounds": ("moxi-rounds", ["moxi>=0.1,<0.2"], {}, {"dev": ["moxi-dev"]}),
-    "secrets": ("moxi-secrets", ["moxi>=0.1,<0.2"], {}, {"dev": ["moxi-dev"]}),
     "connector": ("moxi-connector", ["moxi>=0.1,<0.2"], {},
-                  {"dev": ["moxi-cache", "moxi-dev", "moxi-launcher", "moxi-notes",
-                           "moxi-projects", "moxi-rounds",
-                           "moxi-secrets[personal-data,re2]", "moxi-ui[testing]",
-                           "moxi-usage"]}),
+                  {"dev": ["moxi-dev", "moxi-ui[testing]"]}),
     "moxi-dev": ("moxi-dev", ["moxi", "moxi-publishing", "pytest"], {}, {}),
 }
 
@@ -401,20 +391,6 @@ def test_a_change_the_check_requires_picks_the_check_not_everything(dev_repo):
 def test_another_dev_group_edge_still_picks(dev_repo):
     commit_file(dev_repo, "packages/ui/x.py")
     assert picked(dev_repo) == ["ui", "connector"]
-
-
-@pytest.mark.parametrize("package", [
-    "cache",
-    "launcher",
-    "notes",
-    "projects",
-    "rounds",
-    "secrets",
-    "usage",
-])
-def test_a_connector_join_dependency_picks_connector(dev_repo, package):
-    commit_file(dev_repo, f"packages/{package}/x.py")
-    assert "connector" in picked(dev_repo)
 
 
 def test_with_every_dev_group_naming_the_check_its_change_picks_every_package(dev_repo):
