@@ -55,6 +55,13 @@
   full id.
 - The shipped `moxi-rounds` skill tells the drafter how to search past rulings and tag
   new ones, and the verifier how to judge a design's searches.
+- The rounds page's board serves each stage's `repo`, the child round it stands for,
+  `after`, `needs` with how each reads (`finished`, `waiting` or `gone`) and its
+  commission's `waits`, each with a `kind` and a `subject` beside rounds' own words; and
+  each round's `opened_at` and frozen `versions`. The page's model reads a round as its
+  design, its builds and its close, gives each build one status, and works out where
+  each came from, which started together, which versions handed builds off and the
+  header's summary.
 - The connector provider serves two read-only tools beside `open_questions`:
   `list_rounds`, the rounds of every project or of one, open or closed, a page at a time,
   found by the starts of words in their names, reading no git; and `show_round`, one
