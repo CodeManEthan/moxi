@@ -222,16 +222,15 @@ from moxi.config import ConfigError
 
 from . import (catalog, jobcap, live, presets, queue, queue_store, queued_check, room,
                rotation, round_pull, round_step, store, targets, usage_client, waiter)
-from .tick_stamp import STAMP_NAME, read_stamp, stamp_path, state_dir
+from .tick_stamp import LOCK_NAME, STAMP_NAME, read_stamp, stamp_path, state_dir
 
 #: The warning an entry gets whose own preset's run limit its wall-clock bound would cut
 #: short.
 UNDER_RUN_LIMIT = "wall-clock-under-run-limit"
 #: The warning an entry gets whose wrap marks no steer can reach its runs with.
 WRAP_UNREACHABLE = "wrap-unreachable"
-#: The queue's lock file and the file holding each entry's last room answer, beside the
-#: launch log.
-LOCK_NAME = "queue.lock"
+#: The file holding each entry's last room answer, beside the launch log (the queue's
+#: lock file, `LOCK_NAME`, is named in `tick_stamp`, which the watch reads).
 ROOM_NAME = "queue-room.json"
 #: How long a queued run's waiter waits for the lock before it leaves its end to a tick.
 SETTLE_WAIT_S = 60.0
@@ -2356,10 +2355,15 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     return new
 
 
+#: The events a lane's retry hold and streak read: only these are fetched, so the read
+#: doesn't grow with the store's other events.
+LANE_KINDS = ("brief-completed", "lane-backoff", "retry")
+
+
 def lane_retry_streak(conn, entry: str) -> int:
     """The rate-limited attempts on `entry` since its latest completed brief."""
     attempts: set[str] = set()
-    for event in queue_store.events_log(conn):
+    for event in queue_store.events_log(conn, kinds=LANE_KINDS):
         if event.detail.get("entry") != entry:
             continue
         if event.kind == "brief-completed":
@@ -2373,7 +2377,7 @@ def lane_retry_streak(conn, entry: str) -> int:
 def lane_backoff(conn, entry: str, *, at: datetime | None = None) -> datetime | None:
     """The future retry hold on `entry`, or None when it is reset or elapsed."""
     moment = at or datetime.now(timezone.utc)
-    for event in queue_store.events_log(conn):
+    for event in queue_store.events_log(conn, kinds=LANE_KINDS):
         if event.detail.get("entry") != entry \
                 or event.kind not in ("brief-completed", "lane-backoff", "retry"):
             continue
@@ -2653,7 +2657,8 @@ def handoff_result(job: queue_store.Job, run: Mapping[str, Any],
 def _held_behind(conn, job: queue_store.Job) -> list[queue_store.Job]:
     """The jobs not ended held behind `job` through any number of `after` links, in the
     order added."""
-    waiting = [j for j in queue_store.jobs(conn) if not j.ended and j.seq != job.seq]
+    open_states = [state for state in queue_store.STATES if state not in queue_store.ENDED]
+    waiting = [j for j in queue_store.jobs(conn, open_states) if j.seq != job.seq]
     behind: list[queue_store.Job] = []
     seqs = {job.seq}
     grew = True

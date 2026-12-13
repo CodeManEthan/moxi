@@ -18,7 +18,7 @@ import pytest
 from moxi import config, files, modules, proc, units
 from moxi.paths import Layout
 
-from moxi_launcher import catalog, doctor, module, store, tick, waits, watch
+from moxi_launcher import catalog, doctor, module, store, tick, tick_stamp, waits, watch
 
 #: The time every pass here runs at.
 NOW = datetime(2026, 12, 2, 12, 0, tzinfo=timezone.utc).timestamp()
@@ -845,3 +845,31 @@ def test_a_lead_named_with_its_scope_answers_to_its_scoped_name():
     assert watch.is_lead("rounds-lead", "moxi", {"rounds-lead@moxi"}) == "rounds-lead@moxi"
     assert watch.is_lead("rounds-lead", None, {"rounds-lead"}) == "rounds-lead"
     assert watch.is_lead(None, None, {"rounds-lead"}) is None
+
+
+def test_a_live_holder_reads_tick_running_then_hung_and_a_gone_one_is_said():
+    """The watch names a running, hung, or gone holder of the queue lock."""
+    turn_on()
+    write_runs(*every_minute(60, 20))
+    comms = teller()
+    with held_lock(tick.lock_path()):
+        pid = tick_stamp.lock_holder()
+        assert pid is not None and pid != os.getpid()
+        first = queue_pass(comms)
+        assert first.reading.code == watch.TICK_RUNNING
+        assert f"pid {pid}, alive" in first.reading.words
+        assert watch.read_record().holder.pid == pid
+        second = queue_pass(comms, now=NOW + 300)
+    assert second.reading.code == watch.LOCK_HELD
+    assert f"pid {pid} has held the queue's lock" in second.reading.words
+    assert "looks hung" in second.reading.words
+    assert [tell.key[:2] for tell in comms.api.tells] == [
+        (watch.STOP_KEY, watch.TICK_RUNNING), (watch.STOP_KEY, watch.LOCK_HELD)]
+    gone = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"],
+                          capture_output=True, text=True, check=True)
+    dead = int(gone.stdout)
+    files.atomic_write(tick.lock_path(), f"{dead}\n")
+    third = queue_pass(teller(), now=NOW + 600)
+    assert third.reading.code == watch.NO_TICK
+    assert f"the lock's last holder, pid {dead}, is gone" in third.reading.words
+    assert watch.read_record().holder is None
