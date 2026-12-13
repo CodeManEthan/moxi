@@ -402,6 +402,30 @@ def _counts(by: dict) -> str:
     return ", ".join(f"{k} {v}" for k, v in sorted(by.items())) or "none"
 
 
+def _prompt_note_line(summary: dict[str, object]) -> str:
+    """The prompt-note scope and its seven-day health as one status line."""
+    scope = summary.get("scope")
+    if scope == "all":
+        setting = "on for every session"
+    elif scope == "identities":
+        setting = f"on for {summary.get('identities', 0)} identities"
+    elif scope == "off":
+        setting = "off"
+    else:
+        setting = "unknown (memory's config can't be read)"
+    notes = int(summary.get("notes", 0))
+    partial = int(summary.get("partial", 0))
+    reminders = summary.get("reminders", {})
+    reminder_count = sum(reminders.values()) if isinstance(reminders, dict) else 0
+    reasons = (f" ({_counts(reminders)})" if isinstance(reminders, dict) and reminders
+               else "")
+    median = summary.get("median_elapsed_ms")
+    median_text = "none" if median is None else f"{median:g} ms"
+    reminder_word = "reminder" if reminder_count == 1 else "reminders"
+    return (f"prompt note: {setting}; last 7 days: {notes} notes ({partial} partial), "
+            f"{reminder_count} {reminder_word}{reasons}, median {median_text}")
+
+
 def _status(args, out, prog: str) -> int:
     from . import status as stat
 
@@ -457,6 +481,7 @@ def _status(args, out, prog: str) -> int:
     else:
         print(f"request waiting: {s.waiting['kind']}, asked {show(s.waiting['asked_at'])}",
               file=out)
+    print(_prompt_note_line(s.prompt_note), file=out)
     if s.index == stat.OK:
         if s.rebuilt is None:
             print("last rebuild: none yet", file=out)
