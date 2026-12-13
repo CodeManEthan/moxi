@@ -154,6 +154,15 @@ name starts. A name that has never had a session needs `--new-name` on the
 send; without it the send is refused. `moxi comms help <term>` explains any word a session
 meets.
 
+If a hand to a running session comes back unhandled without a turn, the daemon keeps
+the message queued and waits 5 seconds before handing it again. The wait doubles after
+each unhandled hand, up to 10 minutes, separately for each name and message. An answered
+turn or a binding to a new session id clears the wait; reconnecting an adapter to the
+same session does not. When launcher is installed, comms also hands no queued rows to a
+session launcher marks stuck. If launcher is absent, cannot be read, or the binding has
+no session id, only the retry wait applies. These holds apply at every
+`relaunch.stuck` setting, including `off`, and neither drops the queued rows.
+
 ## Features
 
 | | status |
