@@ -506,6 +506,14 @@ class LaunchRequest:
     #: The queue process environment before its account choice was applied, used only to
     #: name an inherited harness folder that lost.
     account_caller_env: Mapping[str, str] | None = None
+    #: A queued round job's scratch folders, set only by the queue: a plain composer
+    #: adds them to its catalog's `reach` row after the hand-off folder. Empty for
+    #: every other launch.
+    queue_dirs: Sequence[str] = ()
+    #: Why no scratch folder was passed, set only by the queue beside `queue_dirs`:
+    #: a plain composer records it as the launch's `reach` line when it adds none.
+    #: None when a folder was passed or no round job was read.
+    queue_dirs_line: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1689,7 +1697,8 @@ def _with_ids(request, harness: str):
                                    session_id=session_id)
     names = ("seat", "project_preset", "typed", "extra", "off_posture", "left_out",
              "filled", "cwd", "actor", "stamps", "children", "reuse", "append_flags",
-             "stable_prefix", "context_handoff", "queue_stop", "queue_job", "child")
+             "stable_prefix", "context_handoff", "queue_stop", "queue_job", "child",
+             "queue_dirs", "queue_dirs_line")
     given = {name: getattr(request, name, None) for name in names}
     request_id = getattr(request, "request_id", None) or str(uuid.uuid4())
     session_id = getattr(request, "session_id", None)

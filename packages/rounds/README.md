@@ -285,6 +285,16 @@ show` lists each open build's `started in` and workers, each with its role, its 
 or that it is not known, and why its record ended; `--json` carries both on every build.
 None of them holds an act's id.
 
+**A stage's facts on the board.** Each line also serves its stage's `repo`, the child
+round it stands for (under the key round, null for a build of this round), its `after`, its `needs` each as
+`{need, state}` with `state` read from that round's log (`finished`, `waiting` or
+`gone`), and `waits`, what its commission waits for as `moxi rounds next` says it, each
+`{kind, subject, reason, fix}`. `kind` says where the wait comes from (`repo`, `frozen`,
+`moved`, `verified`, `question`, `after`, `need`, `need-gone` or `trace`) and `subject`
+what it waits on (a stage, question, need or ruling id), so the page never reads
+`reason` for them; `waits` is empty once the stage has a build. Each round serves when it
+opened (`opened_at`, in every flow) and its frozen `versions`, each `{n, at}`.
+
 ## Flows and steps
 
 A flow is the named list of steps a round follows. Three are built in:
@@ -3939,6 +3949,9 @@ cloud-check lanes: `{"requests", "unreadable"}`, each request of an open build c
 a cloud session that has no result read yet, as `{"round", "stage", "repo", "tip",
 "merge_base", "branch", "n", "at", "worktree"}`. It reads the logs alone: no git, no
 lock.
+
+Interface 7 widens `stage_build` with an open build's `worktree` and `scratch`
+folders, each with `~` expanded and None where the stage has no open build.
 
 A call never writes, the index included. A round whose log can't be read is returned as
 unreadable, with the file and the line, and is never left out. What a command refuses,

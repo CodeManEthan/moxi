@@ -13,6 +13,8 @@
   met at the tip, whatever `check_by` is. Commission and the design's fold refuse such a
   stage when its repo declares no `ci`, its `ci.systems` misses a target system, or gh
   is not on PATH. The commission block's target-systems line now names the proof ref.
+- The read API's interface 7 adds an open build's `worktree` and `scratch` folders
+  to `stage_build`, each None where the stage has no open build.
 - Rulings and questions carry tags: short index words of lower-case letters, digits and
   `-`, up to 8 each. `rule --tags LIST` and `ask --tags LIST` take them on every form,
   and a design's `[[question]]` takes `tags`. An answer or a pick takes its question's
@@ -55,6 +57,13 @@
   full id.
 - The shipped `moxi-rounds` skill tells the drafter how to search past rulings and tag
   new ones, and the verifier how to judge a design's searches.
+- The rounds page's board serves each stage's `repo`, the child round it stands for,
+  `after`, `needs` with how each reads (`finished`, `waiting` or `gone`) and its
+  commission's `waits`, each with a `kind` and a `subject` beside rounds' own words; and
+  each round's `opened_at` and frozen `versions`. The page's model reads a round as its
+  design, its builds and its close, gives each build one status, and works out where
+  each came from, which started together, which versions handed builds off and the
+  header's summary.
 - The connector provider serves two read-only tools beside `open_questions`:
   `list_rounds`, the rounds of every project or of one, open or closed, a page at a time,
   found by the starts of words in their names, reading no git; and `show_round`, one

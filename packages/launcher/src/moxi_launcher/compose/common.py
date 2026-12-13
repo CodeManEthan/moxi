@@ -270,7 +270,9 @@ class Context:
     launch settled its folder trust, `trusted_workspaces` are the directory forms its
     inline settings object carries, and `saved_settings` is the saved object read without
     writing it. `git_dirs` holds a linked worktree's mutually tied paths, and
-    `git_line` records those paths or why none were used. `compaction_enabled` is the
+    `git_line` records those paths or why none were used. `queue_dirs` holds a queued
+    round job's scratch folders and `queue_dirs_line` why none was passed, for a plain
+    composer's `reach` row. `compaction_enabled` is the
     launcher's setting;
     false makes a composer apply its harness's per-run control. `codex_context_window`
     is the launch model's full window read from Codex's models cache, or None when it
@@ -322,6 +324,8 @@ class Context:
         default_factory=lambda: MappingProxyType({}))
     git_dirs: GitDirs | None = None
     git_line: str | None = None
+    queue_dirs: tuple[str, ...] = ()
+    queue_dirs_line: str | None = None
     compaction_enabled: bool = True
     codex_context_window: int | None = None
     codex_trust: Trust | None = None

@@ -22,8 +22,8 @@ from moxi import exit as codes, modules
 from moxi_dev.testing import time_settings
 
 from moxi_launcher import (api, brief as brief_result, catalog, cli, module, presets,
-                           queue, queue_store, rotation, store, targets, tick, usage_client,
-                           waiter)
+                           queue, queue_store, rotation, round_step, store, targets, tick,
+                           usage_client, waiter)
 
 REAL_UNDER_WAITER = targets._under_waiter
 CLAUDE_SUPPORT = tick.claude_stable_prefix_supported
@@ -921,6 +921,142 @@ def test_an_antigravity_run_composes_its_hand_off_parent_dir_as_an_added_dir(
     assert argv.count("--add-dir") == 1
     assert argv[argv.index("--add-dir") + 1] == str(handoff_dir)
     assert launcher.composition.values["reach"]["dirs"] == [str(handoff_dir)]
+
+
+def _round_job(job, cwd, *, stage="B3", brief_text=None):
+    settings = {**job.settings, "cwd": str(cwd),
+                round_step.ROUND_STEP: {"round": "p/r", "stage": stage,
+                                        "step": "build", "role": "builder"}}
+    return dataclasses.replace(job, settings=settings,
+                               brief=job.brief if brief_text is None else brief_text)
+
+
+def _stage_api(monkeypatch, built, calls):
+    def stage_build(round_name, stage):
+        calls.append((round_name, stage))
+        if isinstance(built, BaseException):
+            raise built
+        return built
+
+    monkeypatch.setattr(round_step, "stage_build_api",
+                        lambda: SimpleNamespace(stage_build=stage_build))
+
+
+def test_a_round_job_in_its_worktree_passes_its_scratch_dir(
+        usage, brief, tmp_path, monkeypatch):
+    write_rotation(("agy", "antigravity", 1))
+    job = add(brief, tmp_path, "--id", "j")
+    worktree = tmp_path / "worktree"
+    scratch_dir = tmp_path / "scratch"
+    worktree.mkdir()
+    scratch_dir.mkdir()
+    job = _round_job(job, worktree)
+    calls = []
+    _stage_api(monkeypatch, {"state": "building", "worktree": str(worktree),
+                             "scratch": str(scratch_dir)}, calls)
+    request = tick.launch_request(
+        job, rotation.entry("agy", {"harness": "antigravity"}), "r", first=True)
+    assert request.queue_dirs == (str(scratch_dir),)
+    assert request.queue_dirs_line is None
+    assert calls == [("p/r", "B3")]
+
+
+def test_a_round_job_from_its_brief_line_passes_its_scratch_dir(
+        usage, brief, tmp_path, monkeypatch):
+    write_rotation(("agy", "antigravity", 1))
+    job = add(brief, tmp_path, "--id", "j")
+    worktree = tmp_path / "worktree"
+    scratch_dir = tmp_path / "scratch"
+    worktree.mkdir()
+    scratch_dir.mkdir()
+    round_name = "p/r"
+    text = (f"Brief for round {round_name}, stage B3, role build; lead lead-a; "
+            f"round folder {tmp_path}.\nDo it.\n")
+    job = dataclasses.replace(
+        job, settings={**job.settings, "cwd": str(worktree)}, brief=text)
+    _stage_api(monkeypatch, {"state": "empty", "worktree": str(worktree),
+                             "scratch": str(scratch_dir)}, [])
+    request = tick.launch_request(
+        job, rotation.entry("agy", {"harness": "antigravity"}), "r", first=True)
+    assert request.queue_dirs == (str(scratch_dir),)
+
+
+@pytest.mark.parametrize("case,built,words", [
+    ("elsewhere", {"state": "building"}, "not the build's worktree"),
+    ("missing", {"state": "building"}, "is not a folder"),
+    ("finished", {"state": "finished"}, "its build is finished"),
+    ("no-folders", {"state": "building"}, "names no worktree"),
+])
+def test_a_round_job_passes_no_scratch_dir_with_its_line(
+        case, built, words, usage, brief, tmp_path, monkeypatch):
+    write_rotation(("agy", "antigravity", 1))
+    job = add(brief, tmp_path, "--id", "j")
+    worktree = tmp_path / "worktree"
+    scratch_dir = tmp_path / "scratch"
+    worktree.mkdir()
+    if case != "missing":
+        scratch_dir.mkdir()
+    cwd = tmp_path / "elsewhere" if case == "elsewhere" else worktree
+    if case == "elsewhere":
+        cwd.mkdir()
+    job = _round_job(job, cwd)
+    full = {"worktree": str(worktree), "scratch": str(scratch_dir), **built}
+    if case == "no-folders":
+        full = {"state": "building", "worktree": None, "scratch": None}
+    _stage_api(monkeypatch, full, [])
+    request = tick.launch_request(
+        job, rotation.entry("agy", {"harness": "antigravity"}), "r", first=True)
+    assert request.queue_dirs == ()
+    assert request.queue_dirs_line is not None and words in request.queue_dirs_line
+
+
+def test_a_round_job_with_no_rounds_passes_no_scratch_dir_with_its_line(
+        usage, brief, tmp_path, monkeypatch):
+    write_rotation(("agy", "antigravity", 1))
+    job = _round_job(add(brief, tmp_path, "--id", "j"), tmp_path)
+    monkeypatch.setattr(round_step, "stage_build_api", lambda: None)
+    request = tick.launch_request(
+        job, rotation.entry("agy", {"harness": "antigravity"}), "r", first=True)
+    assert request.queue_dirs == ()
+    assert "interface 7 is not available" in request.queue_dirs_line
+
+
+def test_a_round_job_whose_rounds_raises_passes_no_scratch_dir_with_its_line(
+        usage, brief, tmp_path, monkeypatch):
+    write_rotation(("agy", "antigravity", 1))
+    job = _round_job(add(brief, tmp_path, "--id", "j"), tmp_path)
+    _stage_api(monkeypatch, RuntimeError("boom"), [])
+    request = tick.launch_request(
+        job, rotation.entry("agy", {"harness": "antigravity"}), "r", first=True)
+    assert request.queue_dirs == ()
+    assert "could not read its build" in request.queue_dirs_line
+
+
+def test_a_harness_without_reach_is_not_read_for_a_scratch_dir(
+        usage, brief, tmp_path, monkeypatch):
+    write_rotation(("a1", HARNESS_A, 1))
+    job = _round_job(add(brief, tmp_path, "--id", "j"), tmp_path)
+    calls = []
+    monkeypatch.setattr(round_step, "stage_build_api",
+                        lambda: calls.append(1) or None)
+    request = tick.launch_request(
+        job, rotation.entry("a1", {"harness": HARNESS_A}), "r", first=True)
+    assert request.queue_dirs == () and request.queue_dirs_line is None
+    assert calls == []
+
+
+def test_a_rounds_own_step_is_not_read_for_a_scratch_dir(
+        usage, brief, tmp_path, monkeypatch):
+    write_rotation(("agy", "antigravity", 1))
+    job = _round_job(add(brief, tmp_path, "--id", "j"), tmp_path, stage=None)
+    calls = []
+    monkeypatch.setattr(round_step, "stage_build_api",
+                        lambda: calls.append(1) or None)
+    request = tick.launch_request(
+        job, rotation.entry("agy", {"harness": "antigravity"}), "r", first=True)
+    assert request.queue_dirs == ()
+    assert "a round's own step has no stage" in request.queue_dirs_line
+    assert calls == []
 
 
 def test_a_continuation_starts_fresh_with_the_last_written_hand_off(

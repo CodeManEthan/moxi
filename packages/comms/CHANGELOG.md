@@ -31,6 +31,15 @@
   waited reply's state, and counts held unread rows once without changing delivery
   state. `open_digest` now removes an id from overflow too, so a message already taken
   into a digest cannot be pushed later during a window top-up.
+- The connector's `send`, `send_and_wait` and `check_messages` answers now put up to five
+  unread late replies or urgent messages first and mark mail read only after the answer
+  is written. `agents` reports how many wait without taking them. `check_messages` reads
+  the remaining backlog newest first by default, reports exact unread counts and ages,
+  and can clear ordinary mail through the exact id bound from its last written answer.
+  A clear keeps urgent mail, replies to the connector name's asks and every history row.
+  Rings choose front mail before the pushed buffer and skip replies awaited by a live
+  `send_and_wait`. Send tools also record completed sends for restart answers when the
+  connector offers that interface.
 - `moxi comms opencode` (`moxi-comms-opencode`) runs on Windows. The OpenCode window is
   a plain child in the wrapper's console, in a job that ends it and all it started if
   the wrapper is killed. Ctrl-C goes to the window, not the wrapper; the console's

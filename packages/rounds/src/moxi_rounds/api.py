@@ -1,4 +1,4 @@
-"""The rounds read API, interfaces 1 to 5: what the rounds on this machine say, read in
+"""The rounds read API, interfaces 1 to 7: what the rounds on this machine say, read in
 process.
 
 A module that takes rounds as optional reaches this through the core, `available()`
@@ -59,6 +59,11 @@ Interface 6 adds one call for whoever runs a project's cloud-check lanes:
 
 - `check_requests(project=None)`: each open request for a check in a cloud session
   (`check_by = "cloud"`) across every open round, or those of one project.
+
+Interface 7 widens interface 5's call, with no new call of its own:
+
+- `stage_build(name, stage)` also gives an open build's `worktree` and `scratch`
+  folders, each None where the stage has no open build.
 
 A read never writes: no log, no generated file, and not the index either. Where the
 index is behind a log, or there is none, the read works the answer out from the log
@@ -360,7 +365,8 @@ def stage_build(name: str, stage: str) -> dict:
     """One stage of the round `name`, read for that stage alone (interface 5).
 
     Returns `{"round", "stage", "state", "why", "repo", "branch", "origin", "origin_why",
-    "lead"}`. `state` is `building` or `empty` for an open build git reads so; `gone`,
+    "lead", "worktree", "scratch"}`. `state` is `building` or `empty` for an open build
+    git reads so; `gone`,
     `merged` or `unclear` for an open build git reads otherwise; `finished` or `dropped`
     for an ended one; `round closed`, `not commissioned` or `no such stage` where there
     is no open build; and `unreadable` where git or the projects list could not read it.
@@ -368,7 +374,9 @@ def stage_build(name: str, stage: str) -> dict:
     its branch, None where neither its build nor the round's plan names them. `origin`
     is the URL `git remote get-url origin` gives in that project's root, or None with
     `origin_why`; no SSH host alias is resolved. `lead` is the round's lead's name, the
-    round's own else its project's, or None. Takes no lock and writes nothing.
+    round's own else its project's, or None. `worktree` and `scratch` are the open
+    build's folders with `~` expanded (interface 7), each None where the stage has no
+    open build. Takes no lock and writes nothing.
 
     Raises `BadArgument` or `BadName` for invalid arguments, and `UnknownProject`,
     `NoFolder`, `NoRound` or `Unreadable` for a round that can't be read.

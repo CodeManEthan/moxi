@@ -26,6 +26,9 @@
   carries `CLAUDE_CONFIG_DIR`, read from the systemd service's effective
   environment or the launchd plist's `EnvironmentVariables`; a Task
   Scheduler task carries no service environment, so it says nothing there.
+- A queued round job on Antigravity adds its round stage's scratch folder to agy's
+  workspace through `--add-dir`, after its hand-off folder, when the job runs in the
+  open build's worktree. When no folder is passed, the launch's reach line says why.
 - A queued Antigravity run adds its own hand-off folder to agy's workspace through
   `--add-dir`. The plain-harness catalog's `reach` field names that path-list row; the
   launch records and previews the folder, while harnesses without `reach` are unchanged.
