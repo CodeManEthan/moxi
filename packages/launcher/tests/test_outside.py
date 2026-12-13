@@ -542,6 +542,47 @@ def test_an_answered_hold_is_not_retried(conn, monkeypatch):
     assert run is None and started == []
 
 
+def test_an_answered_hold_does_not_block_a_new_stuck_stretch(conn, monkeypatch):
+    first = arm(conn)
+    store.end_run(conn, first.run_id, "held", word="answered",
+                  at="2033-05-18T03:28:20.000000Z")
+    run, started = restart_outside(
+        conn, monkeypatch, now=NOW + 600,
+        reading=stuck_reading(newest_at=NOW - 100))
+    assert run is not None and started == [run.run_id]
+
+
+def test_a_busy_launch_is_held_told_once_and_retried_by_the_watch(conn, monkeypatch):
+    comms = Tells()
+    settings = {"relaunch.stuck": "restart", "relaunch.fallback": ""}
+    open_run = store.insert_run(
+        conn, kind="clear", mode="expiry", request_id="r1", session_id=SID,
+        by=store.LAUNCHER, job="slots:clear")
+    started = []
+    monkeypatch.setattr(relaunch, "prepare_outside_handoff",
+                        lambda *args, **kwargs: Path("/work/h.md"))
+    monkeypatch.setattr(relaunch, "start_job",
+                        lambda opened, run, kind, api, env: started.append(run.run_id))
+    monkeypatch.setattr(stuck, "read",
+                        lambda *args, **kwargs: stuck_reading(newest_at=None))
+    row = store.get(conn, "r1")
+    run = outside.restart(
+        conn, row, SID, reading=stuck_reading(), cache=Cache(newest_at=None),
+        slots_api=Slots(), sessions=None, comms=comms, current=settings, now=NOW)
+    assert run is None and started == []
+    held = [item for item in store.runs(conn, request_id="r1")
+            if item.kind == "relaunch" and item.mode == "outside"]
+    assert len(held) == 1
+    assert (held[0].outcome, held[0].word) == ("held", "busy")
+    assert comms.operator_keys == [("held", "busy", SID)]
+    assert comms.agent_keys == [("held", "busy", SID, "agents")]
+    store.end_run(conn, open_run.run_id, "error", word="done")
+    changed = outside.watch_runs(
+        conn, cache=Cache(newest_at=None), comms=comms, slots_api=Slots(),
+        sessions=None, current=settings, env={}, now=NOW + 301)
+    assert len(started) == 1 and changed == tuple(started)
+
+
 def test_a_not_up_run_blocks_the_chain_until_a_later_request(conn, monkeypatch):
     failed = arm(conn)
     store.add_run_event(conn, failed.run_id, "close", {},
@@ -646,6 +687,91 @@ def test_a_close_failure_tells_once_under_the_not_up_key(conn, monkeypatch):
     assert comms.operator_keys == [("not-exited", got.run.run_id)]
     assert comms.agent_keys == [("not-exited", got.run.run_id, "agents")]
     assert "process would not end" in comms.bodies[0]
+
+
+def test_a_relaunched_run_with_a_finding_tells_once_as_not_up(conn, monkeypatch):
+    comms = Tells()
+    settings = {"relaunch.stuck": "restart", "relaunch.fallback": "",
+                "relaunch.pass_env": []}
+    run = arm(conn)
+    store.add_run_event(conn, run.run_id, "close", {})
+    store.end_run(conn, run.run_id, "relaunched", word="screen-held",
+                  detail="the new session is held on a screen",
+                  new_request_id="r2")
+    outside._tell_run(conn, store.get_run(conn, run.run_id), store.get(conn, "r1"),
+                      comms=comms, current=settings)
+    assert comms.operator_keys == [("relaunched", run.run_id)]
+    assert comms.agent_keys == [("relaunched", run.run_id, "agents")]
+    assert "did not come up: relaunched" in comms.bodies[0]
+    outside._tell_run(conn, store.get_run(conn, run.run_id), store.get(conn, "r1"),
+                      comms=comms, current=settings)
+    assert len(comms.operator_keys) == 1 and len(comms.agent_keys) == 1
+
+
+def test_an_unconfirmed_first_turn_tells_once_as_not_up(conn, monkeypatch):
+    comms = Tells()
+    settings = {"relaunch.stuck": "restart", "relaunch.fallback": "",
+                "relaunch.pass_env": []}
+
+    def launch(request, *, env):
+        store.insert(
+            conn, request_id="r2", by="launcher", harness="claude", target="slot",
+            cwd="/work", values={"model": "opus", "director": []}, argv=["claude"],
+            env={}, posture="relaunched", session_id="new-session", slot="3",
+            identity=None, base_env={}, relaunch_of="r1")
+        store.set_state(conn, "r2", "started")
+        store.set_state(conn, "r2", "ready")
+        store.set_state(conn, "r2", "sending")
+        store.set_state(conn, "r2", "first-sent", reason="unconfirmed")
+        return SimpleNamespace(
+            base="row", outcome=SimpleNamespace(outcome="unconfirmed"),
+            state="started", reason=None, line="launch r2 unconfirmed",
+            request_id="r2", finding=None, session_id="new-session")
+
+    got = run_outside(conn, arm(conn), monkeypatch, comms=comms, settings=settings,
+                      launch=launch)
+    assert got.outcome == "relaunched"
+    assert comms.operator_keys == [("relaunched", got.run.run_id)]
+    assert comms.agent_keys == [("relaunched", got.run.run_id, "agents")]
+    assert "did not come up: relaunched" in comms.bodies[0]
+
+
+def test_a_first_turn_not_sent_tells_once_as_not_up(conn, monkeypatch):
+    comms = Tells()
+    settings = {"relaunch.stuck": "restart", "relaunch.fallback": "",
+                "relaunch.pass_env": []}
+
+    def launch(request, *, env):
+        return SimpleNamespace(
+            base="row", outcome=SimpleNamespace(outcome="refused"),
+            state="started", reason=None, line="launch r2 first turn refused",
+            request_id="r2", finding=None, session_id="new-session")
+
+    got = run_outside(conn, arm(conn), monkeypatch, comms=comms, settings=settings,
+                      launch=launch)
+    assert got.outcome == "first-turn-not-sent"
+    assert comms.operator_keys == [("first-turn-not-sent", got.run.run_id)]
+    assert comms.agent_keys == [("first-turn-not-sent", got.run.run_id, "agents")]
+    assert "did not come up: first-turn-not-sent" in comms.bodies[0]
+
+
+def test_a_failed_relaunch_tells_once_as_not_up(conn, monkeypatch):
+    comms = Tells()
+    settings = {"relaunch.stuck": "restart", "relaunch.fallback": "",
+                "relaunch.pass_env": []}
+
+    def launch(request, *, env):
+        return SimpleNamespace(
+            base="row", outcome=SimpleNamespace(outcome="sent"),
+            state="failed", reason="slots-busy", line="launch r2 failed",
+            request_id="r2", finding=None, session_id="new-session")
+
+    got = run_outside(conn, arm(conn), monkeypatch, comms=comms, settings=settings,
+                      launch=launch)
+    assert got.outcome == "relaunch-failed"
+    assert comms.operator_keys == [("relaunch-failed", got.run.run_id)]
+    assert comms.agent_keys == [("relaunch-failed", got.run.run_id, "agents")]
+    assert "did not come up: relaunch-failed" in comms.bodies[0]
 
 
 def test_a_successful_outside_relaunch_tells_nobody(conn, monkeypatch):

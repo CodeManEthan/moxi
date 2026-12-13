@@ -361,7 +361,8 @@ def _expiry(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: An
                 outside.restart(
                     conn, row, sid, reading=counted,
                     cache=job.LOOK if stuck_cache is stuck.LOOK else stuck_cache,
-                    slots_api=api, current=current_settings, env=env)
+                    slots_api=api, comms=job.LOOK if comms is LOOK else comms,
+                    current=current_settings, env=env)
             return Verdict(None, "stuck", f"session {sid} has {counted.count} unanswered "
                            "inputs and no newer model request")
         reading = _quiet_read(found.session, row, api, current_settings)
@@ -415,13 +416,6 @@ def _compact(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, tu
         current_settings = settings if settings is not None else _settings()
         counted = stuck.read(conn, row, sid, cache=stuck_cache)
         if counted.stuck:
-            if not dry_run:
-                from . import job, outside
-
-                outside.restart(
-                    conn, row, sid, reading=counted,
-                    cache=job.LOOK if stuck_cache is stuck.LOOK else stuck_cache,
-                    slots_api=api, current=current_settings, env=env)
             return Verdict(None, "stuck", f"session {sid} has {counted.count} unanswered "
                            "inputs and no newer model request")
         reading = _quiet_read(found.session, row, api, current_settings)

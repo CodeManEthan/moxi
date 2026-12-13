@@ -654,6 +654,23 @@ def test_a_stuck_expiry_ask_at_restart_evaluates_the_outside_run(conn, monkeypat
     assert seen == [("r1", SID, reading)] and session.commands == []
 
 
+def test_a_stuck_compact_ask_at_restart_starts_no_outside_run(conn, monkeypatch):
+    monkeypatch.setattr(
+        recycle.stuck, "read",
+        lambda *args, **kwargs: stuck.Reading(
+            "read", inputs=(stuck.Input("clear", "a", "2026-12-12T12:00:00Z", "timeout"),
+                            stuck.Input("clear", "b", "2026-12-12T12:05:00Z", "timeout"))))
+    seen = []
+    monkeypatch.setattr(outside, "restart",
+                        lambda *args, **kwargs: seen.append((args, kwargs)) or None)
+    monkeypatch.setattr(
+        f"{__name__}.SETTINGS",
+        {**SETTINGS, "relaunch.stuck": "restart", "relaunch.fallback": ""})
+    got = ask_compact(conn)
+    assert (got.verdict.outcome, got.verdict.word) == (None, "stuck")
+    assert seen == [] and got.session.commands == [] and got.runs == []
+
+
 def test_a_stuck_compact_ask_sends_no_compaction(conn, monkeypatch):
     monkeypatch.setattr(
         recycle.stuck, "read",

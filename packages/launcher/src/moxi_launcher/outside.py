@@ -403,6 +403,7 @@ class OutsideJob(job.RelaunchJob):
 def restart(conn: Any, row: store.LaunchRow, session_id: str, *,
             reading: Any | None = None, cache: Any = job.LOOK,
             slots_api: Any = job.LOOK, sessions: Any = job.LOOK,
+            comms: Any = job.LOOK,
             current: Mapping[str, Any] | None = None,
             env: Mapping[str, str] | None = None,
             now: float | None = None) -> store.Run | None:
@@ -410,7 +411,8 @@ def restart(conn: Any, row: store.LaunchRow, session_id: str, *,
 
     The same gate serves the first stuck mark and both held-run retry paths. It spaces
     runs by ``RETRY_S`` for a session id, retries only a held end, and keeps a not-up
-    chain closed until cache records a later model request.
+    chain closed until cache records a later model request. An ``answered`` hold ends
+    only its stuck stretch: a model request after it starts a fresh stretch.
     """
     from . import relaunch, settings as launcher_settings, stuck
 
@@ -436,7 +438,12 @@ def restart(conn: Any, row: store.LaunchRow, session_id: str, *,
                                    cache=cache, now=moment)):
         return None
     if latest is not None:
-        if latest.open or latest.outcome != "held" or latest.word == "answered":
+        blocked = latest.open or latest.outcome != "held"
+        if latest.outcome == "held" and latest.word == "answered":
+            newest = getattr(found, "newest_request_at", None)
+            blocked = (newest is None
+                       or float(newest) <= store.parse_time(latest.updated_at).timestamp())
+        if blocked:
             if _not_up(conn, latest) and last_not_up == latest:
                 pass
             else:
@@ -460,7 +467,22 @@ def restart(conn: Any, row: store.LaunchRow, session_id: str, *,
             turn_number=None if input_run is None else input_run.turn_number,
             job=f"slots:{job.job_name('relaunch', run_id)}",
             gone=lambda name: job.gone(name, slots_api=api), at=at, run_id=run_id)
-    except store.RunOpen:
+    except store.RunOpen as open_exc:
+        with store._writing(conn):  # noqa: SLF001 -- a refusal row, ended at once
+            held = store._insert_run(  # noqa: SLF001 -- a refusal row, ended at once
+                conn, kind="relaunch", mode="outside", request_id=row.request_id,
+                session_id=session_id, by=store.LAUNCHER, state="ended",
+                job=None, handoff_path=None if handoff is None else str(handoff),
+                slot=row.slot, pane_id=row.pane_id,
+                turn_number=None if input_run is None else input_run.turn_number,
+                repair_of=None, crossing_key=None, at=at, run_id=store.new_run_id())
+            conn.execute(
+                "UPDATE runs SET outcome = ?, word = ?, detail = ? WHERE run_id = ?",
+                ("held", "busy", store.cut(str(open_exc)), held.run_id))
+        ended = store.get_run(conn, held.run_id)
+        if ended is not None:
+            found_comms = _comms_api() if comms is job.LOOK else comms
+            _tell_run(conn, ended, row, comms=found_comms, current=found_settings)
         return None
     relaunch.start_job(conn, run, "relaunch", api,
                        dict(os.environ if env is None else env))
@@ -509,13 +531,14 @@ def watch_runs(conn: Any, *, cache: Any = job.LOOK, comms: Any = job.LOOK,
         if run.kind == "relaunch" and run.mode == "outside":
             latest.setdefault((run.request_id, run.session_id), run)
     for run in latest.values():
-        if run.open or run.outcome != "held" or run.word == "answered":
+        if run.open or run.outcome != "held":
             continue
         row = store.get(conn, run.request_id)
         if row is None:
             continue
         started = restart(conn, row, run.session_id, cache=cache, slots_api=api,
-                          sessions=sessions, current=found_settings, env=env, now=moment)
+                          sessions=sessions, comms=found_comms,
+                          current=found_settings, env=env, now=moment)
         if started is not None:
             changed.append(started.run_id)
     return tuple(changed)
