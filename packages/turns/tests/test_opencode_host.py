@@ -921,10 +921,11 @@ def test_a_held_post_with_no_answer_that_the_server_took_stays_one_turn(host):
     assert s.facts().turn_number == 1
 
 
-def test_a_held_post_with_no_answer_the_server_never_took_ends_at_a_reconcile(host):
-    from fake_opencode import DROP_UNADMITTED
-
+def test_a_held_post_with_no_answer_the_server_never_took_ends_at_a_reconcile(
+        host, monkeypatch):
     s, h, world = host(auto=False)
+    reconcile = h.reconcile
+    monkeypatch.setattr(h, "reconcile", lambda: None)   # the supervisor's own waits
     seen = []
     handler = s.handle_stops(
         lambda facts: seen.append(facts) or "hold text")
@@ -933,14 +934,95 @@ def test_a_held_post_with_no_answer_the_server_never_took_ends_at_a_reconcile(ho
         assert isinstance(d.wait_started(5), Started)
         world.fake.post_answers.append(DROP_UNADMITTED)
         world.fake.finish(h.session_id)
-        assert until(lambda: len(world.posts()) == 2 and len(seen) == 1)
-        time.sleep(0.3)
+        assert until(lambda: len(world.posts()) == 2 and h._hold_uncertain)
         assert s.facts().turn_open
-        h.reconcile()
+        reconcile()
         assert not s.facts().turn_open and s.facts().turn_number == 1
         assert len(seen) == 1
     finally:
         handler.close()
+
+
+def _stalling_hold(world, seen):
+    """A stop handler that holds once, and cuts the stream's events from the
+    held post on, as a stream that drops after the post does."""
+    def on_stop(facts):
+        seen.append(facts)
+        if len(seen) > 1:
+            return None
+        with world.fake.lock:
+            world.fake.stalled = True
+        return "hold text"
+    return on_stop
+
+
+@pytest.mark.parametrize("finished", [False, True],
+                         ids=["busy-at-the-reconnect", "idle-at-the-reconnect"])
+def test_a_204_held_post_the_cut_stream_missed_is_asked_again_at_its_idle(
+        host, finished):
+    s, h, world = host(auto=False)
+    seen = []
+    handler = s.handle_stops(_stalling_hold(world, seen))
+    try:
+        world.fake.type(h.session_id)
+        assert until(lambda: s.facts().turn_open)
+        world.fake.finish(h.session_id)
+        # The held post is answered 204 and its loop runs unseen.
+        assert until(lambda: len(world.posts()) == 1 and len(seen) == 1)
+        if finished:
+            world.fake.finish(h.session_id)
+        old = h.stream
+        with world.fake.lock:
+            world.fake.stalled = False
+        world.fake.close_streams()
+        assert until(lambda: h.stream is not old and h._ready)
+        if not finished:
+            assert s.facts().turn_open
+            world.fake.finish(h.session_id)
+        assert until(lambda: not s.facts().turn_open)
+    finally:
+        handler.close()
+    assert [f.stop_hook_active for f in seen] == [False, True]
+    assert s.facts().turn_number == 1
+
+
+@pytest.mark.parametrize("road", ["stream", "reconcile"])
+def test_a_prompt_typed_after_a_held_post_the_server_never_took_is_asked_at_its_idle(
+        host, monkeypatch, road):
+    s, h, world = host(auto=False)
+    reconcile = h.reconcile
+    monkeypatch.setattr(h, "reconcile", lambda: None)   # the supervisor's own waits
+    seen = []
+
+    def on_stop(facts):
+        seen.append(facts)
+        return "hold text" if len(seen) == 1 else None
+
+    handler = s.handle_stops(on_stop)
+    try:
+        world.fake.type(h.session_id)
+        assert until(lambda: s.facts().turn_open)
+        world.fake.post_answers.append(DROP_UNADMITTED)
+        world.fake.finish(h.session_id)
+        assert until(lambda: len(world.posts()) == 1 and h._hold_uncertain)
+        if road == "reconcile":
+            # The stream misses the typed prompt; a reconcile reads it busy.
+            with world.fake.lock:
+                world.fake.stalled = True
+            world.fake.type(h.session_id)
+            reconcile()
+            with world.fake.lock:
+                world.fake.stalled = False
+        else:
+            world.fake.type(h.session_id)
+            assert until(lambda: h._hold_mid is None)
+        assert s.facts().turn_open
+        world.fake.finish(h.session_id)
+        assert until(lambda: not s.facts().turn_open)
+    finally:
+        handler.close()
+    assert [f.stop_hook_active for f in seen] == [False, True]
+    assert s.facts().turn_number == 1
 
 
 def test_one_idle_is_asked_once_when_an_idle_and_a_reconcile_meet(host):

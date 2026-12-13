@@ -414,14 +414,15 @@ class OpenCodeHarness(Harness):
         self._context: int | None = None
         #: Whether the open turn was already held once by a stop answer.
         self._stop_held = False
-        #: A held post was sent and the loop has not resumed yet: a second idle
-        #: notice for the same idle is not a new idle.
-        self._hold_pending = False
+        #: The message id of a held post whose loop has not resumed yet, None when
+        #: no held post waits: a second idle notice for the same idle is not a new
+        #: idle. `_settle_hold_locked` clears it.
+        self._hold_mid: str | None = None
+        #: That held post had no answer, so its absence from the session's
+        #: messages means the server never took it.
+        self._hold_uncertain = False
         #: One thread asks at one idle; the others that meet it ask nothing.
         self._stop_asking = False
-        #: The message id of a held post that had no answer, which a reconcile
-        #: settles against the session's messages; None for any other held post.
-        self._hold_uncertain_mid: str | None = None
         #: Message ids of held posts, which belong to the turn they hold.
         self._held_mids: set[str] = set()
 
@@ -610,6 +611,10 @@ class OpenCodeHarness(Harness):
         """After the stream (re)opens, or a post had no answer: read the session's status
         and its messages, settle what the stream missed, then let posts go in."""
         sid = self.session_id
+        with self._lock:
+            # The held post waiting before the reads: one posted after them is
+            # not settled by what they say.
+            hold_mid, hold_uncertain = self._hold_mid, self._hold_uncertain
         try:
             status, body = self.http.json("GET", "/session/status")
             mstatus, messages = self.http.json("GET", f"/session/{sid}/message")
@@ -629,38 +634,34 @@ class OpenCodeHarness(Harness):
         retry = None
         held = False
         hold_failed = False
-        with self._lock:
-            uncertain_mid = self._hold_uncertain_mid
-        if uncertain_mid is not None:
-            if uncertain_mid in by_id:
+        if hold_mid is not None:
+            if not idle:
+                # The held loop resumed, or a prompt typed in the window runs: that
+                # loop's own idle is asked.
+                self._settle_hold(hold_mid)
+            elif hold_mid in by_id:
                 replied_done = any(
-                    i.get("role") == "assistant" and i.get("parentID") == uncertain_mid
+                    i.get("role") == "assistant" and i.get("parentID") == hold_mid
                     and (i.get("time") or {}).get("completed") for i in infos)
-                if not idle or replied_done:
-                    # The server took it: its loop resumed, or its held turn has
-                    # already run to its idle, which is asked again below.
-                    with self._lock:
-                        if self._hold_uncertain_mid == uncertain_mid:
-                            self._hold_uncertain_mid = None
-                            self._hold_pending = False
-                            self._stop_asking = False
+                if replied_done:
+                    # Its held turn has already run to its idle, asked again below.
+                    self._settle_hold(hold_mid)
                 else:
                     # Taken, but its loop has not resumed yet.
                     held = True
-            else:
+            elif hold_uncertain:
                 # Never admitted: the held post failed, so this idle ends the
                 # turn with no second ask.
-                with self._lock:
-                    if self._hold_uncertain_mid == uncertain_mid:
-                        self._hold_uncertain_mid = None
-                        self._hold_pending = False
-                        self._held_mids.discard(uncertain_mid)
+                self._drop_hold(hold_mid)
                 hold_failed = True
+            else:
+                # Answered 204 and not written yet: the server took it.
+                held = True
         if idle and not hold_failed:
             with self._lock:
                 open_turn = self._turn_id
                 was_held = self._stop_held
-                hold_pending = self._hold_pending
+                hold_pending = self._hold_mid is not None
             if open_turn is not None and hold_pending:
                 # A held post the server took has not resumed its loop yet.
                 held = True
@@ -758,11 +759,13 @@ class OpenCodeHarness(Harness):
             elif kind == "session.status" and props.get("sessionID") == sid:
                 if (props.get("status") or {}).get("type") == "idle":
                     idle_hit = True
-                elif not self._busy:
-                    self._hold_pending = False
-                    self._hold_uncertain_mid = None
-                    self._stop_asking = False
-                    self._open_turn_locked()
+                else:
+                    if self._hold_mid is not None:
+                        # The held loop resumed, or a prompt typed in the window
+                        # runs: that loop's own idle is asked.
+                        self._settle_hold_locked()
+                    if not self._busy:
+                        self._open_turn_locked()
             elif kind == "session.idle" and props.get("sessionID") == sid:
                 idle_hit = True
             elif kind == "session.error" and props.get("sessionID") == sid:
@@ -952,10 +955,8 @@ class OpenCodeHarness(Harness):
         post = self._post
         if info.get("role") == "user":
             if mid is not None and mid in self._held_mids:
-                self._hold_pending = False
-                self._stop_asking = False
-                if mid == self._hold_uncertain_mid:
-                    self._hold_uncertain_mid = None
+                if mid == self._hold_mid:
+                    self._settle_hold_locked()
             elif mid is not None and mid not in self._seen_users:
                 self._seen_users.add(mid)
                 self._last_user = mid
@@ -1001,8 +1002,7 @@ class OpenCodeHarness(Harness):
         self._errored = False
         self._last_user = None
         self._context = None
-        self._stop_asking = False
-        self._hold_uncertain_mid = None
+        self._settle_hold_locked()
         return lost_id
 
     def _handle_idle(self) -> None:
@@ -1012,14 +1012,15 @@ class OpenCodeHarness(Harness):
         the hold pending, another thread asking at this idle, or no open turn,
         and does nothing."""
         with self._lock:
-            if self._turn_id is None or self._hold_pending or self._stop_asking:
+            if (self._turn_id is None or self._hold_mid is not None
+                    or self._stop_asking):
                 return
             turn_id, held_before = self._turn_id, self._stop_held
             sid = self.session_id
         if self._attempt_hold(turn_id, sid, held_before=held_before):
             return
         with self._lock:
-            if self._turn_id != turn_id or self._hold_pending:
+            if self._turn_id != turn_id or self._hold_mid is not None:
                 return
             self._busy = False
             self._end_turn_locked(outcome_of(self._last, errored=self._errored))
@@ -1047,7 +1048,7 @@ class OpenCodeHarness(Harness):
         turn was held, or another thread is asking at this idle and settles it.
         A failed post is logged and reads as no hold."""
         with self._lock:
-            if (self._turn_id != turn_id or self._hold_pending
+            if (self._turn_id != turn_id or self._hold_mid is not None
                     or self._stop_asking):
                 return True
             self._stop_asking = True
@@ -1071,7 +1072,7 @@ class OpenCodeHarness(Harness):
             if http is None:
                 return False
             self._stop_held = True
-            self._hold_pending = True
+            self._hold_mid = mid
             self._held_mids.add(mid)
         try:
             code, _answer = http.request(
@@ -1080,27 +1081,44 @@ class OpenCodeHarness(Harness):
         except Unreachable as exc:
             log.warning("the held post for turn %s found no server: %s; the turn "
                         "ends", turn_id, exc)
-            with self._lock:
-                self._hold_pending = False
-                self._held_mids.discard(mid)
+            self._drop_hold(mid)
             return False
         except NoAnswer as exc:
             log.warning("the held post for turn %s had no answer: %s; the "
                         "session's messages will say whether it was admitted",
                         turn_id, exc)
             with self._lock:
-                if self._turn_id == turn_id:
-                    self._hold_uncertain_mid = mid
+                if self._hold_mid == mid:
+                    self._hold_uncertain = True
                     self._reconcile_wanted = True
             return True
         if 200 <= code < 300:
             return True
         log.warning("the held post for turn %s answered %s; the turn ends",
                     turn_id, code)
-        with self._lock:
-            self._hold_pending = False
-            self._held_mids.discard(mid)
+        self._drop_hold(mid)
         return False
+
+    def _drop_hold(self, mid: str) -> None:
+        """The held post `mid` failed: no held post waits. The asking thread ends
+        the turn, which clears its claim on this idle."""
+        with self._lock:
+            self._held_mids.discard(mid)
+            if self._hold_mid == mid:
+                self._hold_mid, self._hold_uncertain = None, False
+
+    def _settle_hold(self, mid: str) -> None:
+        """`_settle_hold_locked` for the held post `mid`, if it still waits."""
+        with self._lock:
+            if self._hold_mid == mid:
+                self._settle_hold_locked()
+
+    def _settle_hold_locked(self) -> None:
+        """The held post's loop resumed, the post failed, or its turn ended: no held
+        post waits, and the next idle is asked. Called under the lock."""
+        self._hold_mid = None
+        self._hold_uncertain = False
+        self._stop_asking = False
 
     def _open_turn_locked(self) -> None:
         self._busy = True
@@ -1110,9 +1128,8 @@ class OpenCodeHarness(Harness):
         turn_id = self._last_user or f"turn-{self.endpoint.nonce}-{self._turns}"
         self._last_user = None
         self._turn_id, self._errored, self._last = turn_id, False, {}
-        self._stop_held, self._hold_pending = False, False
-        self._stop_asking = False
-        self._hold_uncertain_mid = None
+        self._stop_held = False
+        self._settle_hold_locked()
         post = self._post
         if post is None:
             self._held = False
@@ -1135,9 +1152,8 @@ class OpenCodeHarness(Harness):
             self._held = False
             self.endpoint.turn_released(turn_id)
         self._turn_id = None
-        self._stop_held, self._hold_pending = False, False
-        self._stop_asking = False
-        self._hold_uncertain_mid = None
+        self._stop_held = False
+        self._settle_hold_locked()
         self.endpoint.turn_ended(turn_id, outcome)
 
     # -- the core's calls ----------------------------------------------------------------
