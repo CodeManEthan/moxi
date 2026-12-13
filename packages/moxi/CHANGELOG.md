@@ -763,6 +763,11 @@
   Linux sandbox, or Claude Code's tool mark. Unlike the walk it climbs past a Moxi
   program, a unit and the start mark, so a session a Moxi launcher started is still an
   agent's. Where the walk can't go on, it names none. A module needs `moxi>=0.1.11`.
+- New `moxi.terminal.person(stdin=None, stdout=None, view=None, run=None)`: whether a run
+  is at a person's own terminal, with terminals on both standard streams, no agent
+  harness above it, and a process walk that can place it and finds nothing Moxi or an
+  agent started above it. On Windows, Git Bash's mintty pty pipes count as the terminal
+  sides of standard input and output.
 - `moxi config` reaches a table a module keeps in a file of its own. A module names it in
   its announcement's new `CONFIG_TABLES` (`{name: "package.module:NAME"}`; `moxi modules
   --json` lists it as `config_tables`), and the hook it names lists the table's rows and

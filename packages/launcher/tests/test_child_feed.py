@@ -186,6 +186,9 @@ class Turns:
 def test_an_ended_fork_fires_a_queued_prompt_without_holding_the_feed_lock(
         feed_env, monkeypatch):
     front = entry()
+    front["job"]["child"]["report_grace_s"] = 60
+    front["job"]["child"]["report"]["to"] = "parent"
+    front["job"]["child"]["rows"]["run_limit_s"] = 180
     queued_state(feed_env, front, current=None)
     turns = Turns()
     started = []
@@ -200,6 +203,7 @@ def test_an_ended_fork_fires_a_queued_prompt_without_holding_the_feed_lock(
                     sleep=lambda _seconds: None) == 0
     assert len(started) == 1 and started[0].source == feed.PROMPT
     assert len(turns.parent.registered) == 1 and read_state(feed_env)["queue"] == []
+    assert turns.parent.registered[0][2]["life_s"] == 240
 
 
 def test_a_spawn_failure_ends_the_registration_and_restores_the_front_entry(

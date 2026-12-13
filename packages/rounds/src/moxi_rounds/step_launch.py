@@ -11,7 +11,8 @@ queuing a stage's check.
 - `check_due(name, stage)` says whether a stage's check is due to be run now, after a
   job that builds it ended: due, or the first reason it isn't (`DUE_REASONS`).
 - `stage_build(name, stage)` reads one stage's build: its state (`STAGE_STATES`), its
-  repo, that repo's `origin` URL and the round's lead, reading git for that stage only.
+  repo, that repo's `origin` URL, the round's lead and, for an open build, its
+  `worktree` and `scratch` folders, reading git for that stage only.
 
 Nothing here writes: no log, no generated file, and not the index either.
 """
@@ -367,9 +368,24 @@ STAGE_STATES = (builds.BUILDING, builds.EMPTY, builds.GONE, builds.MERGED, build
 ORIGIN_TIMEOUT_S = 5.0
 
 
+def _open_dirs(state, build) -> tuple[str | None, str | None]:
+    """An open build's `worktree` and `scratch` folders with `~` expanded, each None
+    when its commission records none."""
+    try:
+        commissioned = checking.commission_of(state, build)
+    except StopIteration:
+        return None, None
+
+    def expanded(key: str) -> str | None:
+        value = commissioned.get(key)
+        return str(places.expand_home(value)) if isinstance(value, str) and value else None
+
+    return expanded("worktree"), expanded("scratch")
+
+
 def stage_build(name: str, stage: str, *, settings=None) -> dict:
     """One stage's build, read for that stage alone: `{"round", "stage", "state", "why",
-    "repo", "branch", "origin", "origin_why", "lead"}`.
+    "repo", "branch", "origin", "origin_why", "lead", "worktree", "scratch"}`.
 
     `state` is one of `STAGE_STATES` and `why` says what gave it in a line. `repo` is the
     project key the stage builds in (its build's, else the round's declaration of it,
@@ -377,7 +393,8 @@ def stage_build(name: str, stage: str, *, settings=None) -> dict:
     gives in that project's root, None with `origin_why` saying why when there is no
     repo, no root, no `origin` or git can't answer; nothing here resolves an SSH host
     alias or reads the network. `lead` is the round's lead's name, the round's own else
-    its project's, or None.
+    its project's, or None. `worktree` and `scratch` are the open build's folders with
+    `~` expanded, and None where the stage has no open build.
 
     An open build is read in its repo's git (`builds.read`) with the landings this
     round's log records; a build whose head is on its target may then read `unclear`
@@ -406,7 +423,8 @@ def stage_build(name: str, stage: str, *, settings=None) -> dict:
             "branch": build.branch if build is not None
             else declared.branch if declared else None,
             "origin": None, "origin_why": None,
-            "lead": None if lead_info is None else lead_info["name"]}
+            "lead": None if lead_info is None else lead_info["name"],
+            "worktree": None, "scratch": None}
     said["origin"], said["origin_why"] = _origin(repo)
     if build is None:
         if declared is None:
@@ -420,6 +438,7 @@ def stage_build(name: str, stage: str, *, settings=None) -> dict:
     if state.status != states.OPEN:
         return {**said, "state": ROUND_CLOSED,
                 "why": f"{found.name} is {state.status}, so {stage} has no open build"}
+    said["worktree"], said["scratch"] = _open_dirs(state, build)
     try:
         _key, root = folders.root(build.repo)
         status = builds.read(build, Git(root), landings=builds.landings(state))

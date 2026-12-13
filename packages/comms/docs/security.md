@@ -210,6 +210,14 @@ from the internet through the connector, behind its sign-in.
   delivers into no agent turn, renders no standing, and its tools label every message as
   information. `check_messages` and `send_and_wait` read only mail sent to that
   name, from its queue or the record, never mail to `operator`.
+- `send`, `send_and_wait` and `check_messages` may return unread late replies and urgent
+  mail before their own result. A message is marked read only after the connector writes
+  the answer that carried it. If a call ends before then, a later answer may carry it
+  again and labels it `may repeat`.
+- `check_messages` can clear older mail only with the exact message-id bound from its
+  last written answer. The clear excludes urgent mail and replies to that name's asks,
+  marks the selected rows read only after its answer is written, and removes no record.
+  Cleared message bodies remain in the comms database and in `moxi comms history`.
 - Message bodies, and the names you send to, cross Anthropic's servers and the tunnel
   provider's.
 - comms' mint gate decides who can mint a sign-in code. It refuses every process the

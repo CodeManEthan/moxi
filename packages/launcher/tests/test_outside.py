@@ -348,6 +348,12 @@ def test_windows_is_refused_before_a_process_is_opened(conn, monkeypatch):
     assert got.handle.closed == 0 and got.slots.calls == []
 
 
+def test_the_platform_hold_reads_only_the_handed_platform(conn, monkeypatch):
+    monkeypatch.setattr(outside, "os", SimpleNamespace(name="nt", environ=os.environ))
+    got = run_outside(conn, arm(conn), monkeypatch, platform="linux")
+    assert (got.outcome, got.run.word) == ("relaunched", None)
+
+
 def test_a_refused_launch_check_leaves_the_process_running(conn, monkeypatch):
     got = run_outside(conn, arm(conn), monkeypatch, check=Refusal())
     assert (got.outcome, got.run.word) == ("held", "launch-check")

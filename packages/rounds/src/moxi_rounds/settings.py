@@ -21,8 +21,10 @@ way, role by role: a table of `BRIEF_ROLES`, each a list of lines for the briefs
 `project_setting` reads one of `PROJECT_KEYS`, which only a project's own table holds:
 its checklist, its watched paths and its verifier's brief lines.
 `render_settings` reads the render table of a build's repo: each key of `defaults.render`
-from the project's `[projects.<key>.render]` first, key by key, and its `brief`, which
-only a project's render table holds. A render page is named `<module>` or
+from the project's `[projects.<key>.render]` first, key by key, and its `brief` and
+`command` (the argv that takes a build's screenshots), which only a project's render
+table holds. `moxi config rounds check` warns of each project whose judge is on and that
+sets no command (`render_notes`). A render page is named `<module>` or
 `<module>:<route>` (`page_problem`).
 The `sweep`, `check_lock` and `watched_paths_guard` keys are this machine's and belong to
 no project, so they are read as they stand (`settings["sweep.armed"]`).
@@ -110,7 +112,7 @@ def check_text(text: str) -> None:
     from . import bookkeeping
 
     for line in (*lane_notes(checked), *machine_notes(checked),
-                 *bookkeeping.legacy_notes(checked)):
+                 *bookkeeping.legacy_notes(checked), *render_notes(checked)):
         print(line, file=sys.stderr)
 
 
@@ -214,7 +216,7 @@ RENDER_KEY = "render"
 RENDER_KEYS = ("enabled", "paths", "widths", "dark_widths", "pages", "max_pages",
                "timeout_s")
 #: The keys only a project's render table holds, each with what it reads when left out.
-RENDER_PROJECT_KEYS = {"brief": ()}
+RENDER_PROJECT_KEYS = {"brief": (), "command": None}
 #: How a render page is named, in words, for a refusal to say.
 PAGE_FORM = "<module> or <module>:<route>"
 #: The keys of a lane, `[lanes.<name>]`, and of a project's use of one.
@@ -347,7 +349,8 @@ def render_settings(settings, repo: str) -> dict:
 
 
 def has_render_command(settings, repo: str) -> bool:
-    """Whether the project `repo`'s own render table gives a `command`."""
+    """Whether the project `repo`'s own render table gives a `command`, the argv that
+    takes a build's screenshots for the render judge."""
     own_table = project_table(settings, repo).get(RENDER_KEY)
     return isinstance(own_table, Mapping) and bool(own_table.get("command"))
 
@@ -562,6 +565,26 @@ def lane_notes(settings) -> list[str]:
     return lines
 
 
+def render_notes(settings) -> list[str]:
+    """A warning for each project table whose render judge is on (its `render.enabled`,
+    else `defaults.render.enabled`) and that sets no `render.command`, so its builds that
+    change web files are not judged; with no project table, one for `defaults.render`
+    while it is on."""
+    lines: list[str] = []
+    said = "sets no render.command: its UI builds are not judged"
+    for project, table in settings["projects"].items():
+        if not isinstance(table, Mapping):
+            continue
+        if render_settings(settings, project)["enabled"] and not has_render_command(
+                settings, project):
+            lines.append(f"warning: projects.{project} {said}")
+    if not settings["projects"] and settings[f"defaults.{RENDER_KEY}.enabled"]:
+        lines.append(f"warning: defaults.{RENDER_KEY} is on and no project {said}; set "
+                     "projects.<key>.render.command for a project whose pages an agent "
+                     "should look at")
+    return lines
+
+
 def machine_notes(settings) -> list[str]:
     """A note for each project lane whose machine can't be used (`lane_absent`), or one
     note, when machines isn't installed and a project names a lane: the record is
@@ -705,6 +728,15 @@ def _check_project_render(file, where, value) -> None:
                 "remove it; a project's render table takes "
                 + ", ".join((*RENDER_KEYS, *RENDER_PROJECT_KEYS)))
         _RENDER_CHECKS[key](file, f"{where}.{key}", given)
+
+
+def _check_render_command(file, where, value) -> None:
+    """A project's render command: the argv, a list of one or more words, none empty."""
+    if (not isinstance(value, list) or not value
+            or not all(isinstance(word, str) and word.strip() for word in value)):
+        raise ConfigError(file, where, "is not a list of one or more words",
+                          'give the argv that takes the screenshots, as ["my-shots", '
+                          '"--out", "{shots}"], or remove it')
 
 
 def _check_render_paths(file, where, value) -> None:
@@ -2229,7 +2261,8 @@ _RENDER_CHECKS = {
     "pages": _check_pages,
     "max_pages": lambda file, where, value: _check_whole(file, where, value, least=0),
     "timeout_s": lambda file, where, value: _check_whole(file, where, value, least=1),
-    "brief": _check_strings}
+    "brief": _check_strings,
+    "command": _check_render_command}
 
 #: A render page's name: a module, and after a `:` the route of one view of it.
 _PAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(:[^\s\x00-\x1f\x7f]+)?")
@@ -2305,6 +2338,7 @@ __all__ = [
     "project_lanes",
     "project_setting",
     "project_table",
+    "render_notes",
     "render_settings",
     "round_setting",
     "schema",

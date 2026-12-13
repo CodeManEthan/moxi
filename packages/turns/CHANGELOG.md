@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A Claude launch now uses turns' placed plugin copy when this environment owns it. If
+  the copy is behind, the owner's launch tries the core lock once, places it again and
+  refreshes `endpoint.json` before loading it. A held lock, failed refresh or copy owned
+  by another environment produces one warning and a fallback to this install's package
+  folder without changing the shared copy. This keeps a package reinstall from
+  rewriting the plugin folder of an already running session.
 - A reporting child's stamp takes `stream_findings`; `moxi turns report --finding`
   posts one unchecked finding without changing its candidate, tries or invocation
   state. `late_report = "wake"` keeps findings and final reports hidden: they ride the

@@ -94,6 +94,19 @@ def test_a_fresh_caller_child_launches_headless_with_its_duty_and_context():
     assert (duty["tries"], duty["nothing_found"]) == (2, "NOTHING")
 
 
+def test_a_callers_report_duty_takes_the_new_report_fields():
+    write(RECALL.replace(
+        'nothing_found = "NOTHING"',
+        'nothing_found = "NOTHING"\nchecklist = ["claims"]\n'
+        'stream_findings = true\nat_limit = "as-is"'))
+    got, launched = launch()
+    [request] = launched.requests
+    duty = json.loads(request.child.stamps[REPORT_ENV])
+    assert got.end is None
+    assert duty["checklist"] == ["claims"]
+    assert duty["stream_findings"] is True and duty["at_limit"] == "as-is"
+
+
 def test_defaults_change_a_callers_child_and_turn_it_on_for_no_launch():
     write(RECALL + '\n[defaults.child.recall]\nmodel = "haiku"\nhold_cap_s = 30\n')
     got, launched = launch()
