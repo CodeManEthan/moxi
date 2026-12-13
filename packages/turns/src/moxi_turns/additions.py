@@ -454,6 +454,67 @@ def mcp_server_names(harness: str, *, cwd, env: Mapping[str, str]) -> dict[str, 
     return owner
 
 
+def acp_servers(harness: str, *, cwd, env: Mapping[str, str],
+                session_id: str | None = None) -> tuple[dict[str, McpServer], tuple[str, ...]]:
+    """The MCP servers the contributions give an ACP launch of `harness`, by name, and the
+    notes for what is left out, for `moxi_turns.acp.mcp` to carry by the harness's path.
+    The same checks and name rules as `launch_additions`; of `env`, asks only whether it
+    holds each server's token variable. ACP has no field for a tool rule, so a
+    contribution's rules for `harness` are left out with a note. Never raises for a
+    contributor's fault."""
+    request = AdditionsRequest(harness, os.fspath(cwd),
+                               MappingProxyType({str(k): str(v) for k, v in env.items()}),
+                               session_id)
+    group = load()
+    notes = [f"additions of {b.module} are off: {b.reason}" for b in group.broken]
+    reserved = group.modules()
+    owner: dict[str, str] = {}
+    servers: dict[str, McpServer] = {}
+    for contributor in group.contributors:
+        try:
+            answer = contributor.function(request)
+        except Exception as exc:  # noqa: BLE001 - a contributor's failure is its own
+            notes.append(f"additions of {contributor.module} skipped: it raised "
+                         f"{_describe(exc)}")
+            continue
+        if answer is None:
+            continue
+        if isinstance(answer, Contribution):
+            given, rules = answer.mcp_servers, answer.tool_permissions.get(harness)
+        elif isinstance(answer, Mapping) and not set(answer) - set(FIELDS):
+            given = answer.get("mcp_servers") or {}
+            permissions = answer.get("tool_permissions") or {}
+            rules = permissions.get(harness) if isinstance(permissions, Mapping) else None
+        else:
+            notes.append(f"additions of {contributor.module} skipped: it returned no "
+                         f"Contribution this turns takes ({', '.join(FIELDS)})")
+            continue
+        specs = _server_specs(given) if isinstance(given, Mapping) else "mcp_servers is " \
+            "not a mapping"
+        if isinstance(specs, str):
+            notes.append(f"additions of {contributor.module} skipped: {specs}")
+            continue
+        if rules:
+            notes.append(f"additions of {contributor.module}: ACP has no per-session tool "
+                         f"rule, so its {len(rules)} {harness} tool rule(s) are left out")
+        for name in sorted(specs):
+            spec = specs[name]
+            why = _server_problem(name, spec, "acp")
+            if why is None and spec.token_env is not None and spec.token_env not in env:
+                why = f"{spec.token_env} is not in the launch's environment"
+            if why is None:
+                taken = _taken(name, contributor.module, owner, reserved)
+                if taken is not None:
+                    notes.append(f"additions of {contributor.module}: {taken}")
+                    continue
+                owner[name] = contributor.module
+                servers[name] = spec
+            else:
+                notes.append(f"additions of {contributor.module}: MCP server {name!r} "
+                             f"left out: {why}")
+    return servers, tuple(notes)
+
+
 def _checked(rendered: _Rendered, harness: str, refuse) -> _Rendered:
     """`rendered`, or a skip when the caller's `refuse` turns its fragment down."""
     server_argv, server_env, server_options = _place(harness, rendered.servers)
@@ -848,5 +909,5 @@ def _describe(exc: BaseException) -> str:
 
 
 __all__ = ["GROUP", "HARNESSES", "PI_MCP_ENV", "AdditionsRequest", "Contribution",
-           "McpServer", "LaunchAdditions", "launch_additions", "load", "mcp_server_names",
+           "McpServer", "LaunchAdditions", "acp_servers", "launch_additions", "load", "mcp_server_names",
            "render", "for_host", "merge_options", "rows"]

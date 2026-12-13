@@ -92,6 +92,18 @@ installed one. `moxi doctor turns` checks each registered ACP profile's command 
 version, shows the selected protocol of a live host, and warns when an agent is still
 running after its host has gone. The doctor never stops that process.
 
+The MCP servers other modules add to a launch (comms' tools among them) go on every ACP
+call that carries `mcpServers`: the new session, a load or resume, and the new session a
+clear opens. ACP takes a server's headers and environment only as literal values, so a
+server with a token takes the first path its harness offers: the harness's own form that
+names the token's variable; else `moxi-turns-mcp-bridge`, a stdio server that reads the
+variable from the environment the harness passes it and forwards MCP to the HTTP server;
+else, only for a harness whose profile says a probe showed it keeps those calls' params
+in memory or in files only you can read, the value itself on the agent's standard input;
+else the server is skipped with a note. A token's value never goes on a command line or
+into another session. `moxi doctor turns` names each harness's path, whether the model's
+shells inherit the token's variable, and the path each server took at the last launch.
+
 Pi sessions are reached through a Pi extension. It runs inside the Pi process and spawns the session's endpoint,
 `moxi-turns-endpoint --harness pi`, which speaks the Claude runner's own leg: the
 extension submits a delivery as a user message and ties it at the run's start, puts a

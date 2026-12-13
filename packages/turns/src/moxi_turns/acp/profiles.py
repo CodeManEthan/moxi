@@ -5,6 +5,11 @@ from __future__ import annotations
 import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+
+if TYPE_CHECKING:
+    from moxi_turns.additions import McpServer
 
 
 Command = Callable[[Mapping[str, object], Mapping[str, str]], tuple[str, ...]]
@@ -22,6 +27,30 @@ class Sessions:
     load: bool | None = None
     close: bool | None = None
     clear: bool = True
+
+
+McpReference = Callable[[str, "McpServer"], Mapping[str, object] | None]
+
+
+@dataclass(frozen=True)
+class Mcp:
+    """How Moxi's MCP servers reach this harness's sessions (`moxi_turns.acp.mcp`).
+
+    `reference` is the harness's own form for a server: the entry it takes in
+    `mcpServers` naming the token's variable, never its value, an empty mapping where the
+    profile carries the server outside `mcpServers` (a process config), or None where it
+    has no form for that server. `bridge` says the harness passes its environment to a
+    stdio MCP server, so `moxi-turns-mcp-bridge` can read the token's variable there.
+    `stdin` says a probe showed the harness keeps the params of the calls that carry
+    `mcpServers` in memory or in files only the person can read, so the token's value may
+    go on the agent's stdin as the last step before the server is skipped; off until a
+    harness's probe passes. `shell_filter` says the harness keeps a token variable out of
+    the shells the model runs."""
+
+    reference: McpReference | None = None
+    bridge: bool = True
+    stdin: bool = False
+    shell_filter: bool = False
 
 
 @dataclass(frozen=True)
@@ -47,6 +76,7 @@ class Profile:
     hooks: object | None = None
     own_cli: tuple[str, str] | None = None
     bundled_command: tuple[str, ...] | None = None
+    mcp: Mcp = field(default_factory=Mcp)
 
     def argv(self, settings: Mapping[str, object], env: Mapping[str, str]) -> tuple[str, ...]:
         """The profile command, with an exact settings override when present."""
@@ -95,4 +125,13 @@ def test_profile(command: tuple[str, ...]) -> Profile:
     )
 
 
-__all__ = ["Profile", "Sessions", "get", "names", "register", "test_profile"]
+__all__ = [
+    "Mcp",
+    "McpReference",
+    "Profile",
+    "Sessions",
+    "get",
+    "names",
+    "register",
+    "test_profile",
+]

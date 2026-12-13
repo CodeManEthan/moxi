@@ -19,6 +19,7 @@ from moxi_turns.endpoint import Endpoint, package_version
 from moxi_turns.harness import CommandRequest, Delivery, Harness, Live
 from moxi_turns.results import Agent, Agents, Passed, Ran, Refused, StopFacts
 
+from . import mcp
 from .profiles import Profile, get
 from .wire import AcpError, Connection, ProtocolError
 
@@ -83,6 +84,7 @@ class AcpHost(Harness):
         self._own_session_ids: set[str] = set()
         self._opening_updates: list[tuple[dict, str]] | None = None
         self._sessions_resolved = profile.sessions
+        self.mcp = mcp.Plan()
         self.can = frozenset({"agents", "deliver", "environ", "exit", "keep",
                               "only-if-idle", "stop-handler"})
 
@@ -148,6 +150,8 @@ class AcpHost(Harness):
                                 f"{self.agent_info.get('name') or 'an unnamed agent'}")
         self._write_agent_record()
         self._resolve_sessions()
+        self.mcp = self._plan_mcp()
+        self._write_agent_record()
         start_context = self.endpoint.ready("startup" if self.resume is None else "resume",
                                             None, announce=False)
         self._start_context = start_context
@@ -175,6 +179,19 @@ class AcpHost(Harness):
             "clientCapabilities": capabilities,
             "clientInfo": {"name": "moxi", "title": "Moxi", "version": package_version()},
         }
+
+    def _plan_mcp(self) -> mcp.Plan:
+        """The paths Moxi's MCP servers take on this agent's session calls."""
+        from moxi_turns.additions import acp_servers
+
+        servers, notes = acp_servers(self.name, cwd=self.cwd, env=self.env,
+                                     session_id=self.resume)
+        bridge = mcp.bridge_command() if servers else None
+        planned = mcp.plan(self.profile, servers, self.agent_capabilities, bridge=bridge,
+                           notes=notes)
+        for note in planned.notes:
+            print(f"moxi-turns-acp-host: {note}", file=sys.stderr, flush=True)
+        return planned
 
     def _resolve_sessions(self) -> None:
         caps = self.agent_capabilities
@@ -204,7 +221,7 @@ class AcpHost(Harness):
         return session_caps.get("systemPrompt") is not None
 
     def _open_session(self, start_context: str | None, *, resume: bool) -> dict:
-        params: dict[str, object] = {"cwd": self.cwd, "mcpServers": []}
+        params: dict[str, object] = {"cwd": self.cwd, "mcpServers": self.mcp.servers(self.env)}
         if resume:
             held = []
             if start_context and self.profile.start_context in ("first-prompt", "session"):
@@ -280,6 +297,9 @@ class AcpHost(Harness):
         version = self.agent_info.get("version")
         if isinstance(version, str) and version:
             record["agent_version"] = version
+        if self.mcp.carried or self.mcp.notes:
+            record["mcp"] = self.mcp.paths()
+            record["mcp_notes"] = list(self.mcp.notes)
         data = json.dumps(record, sort_keys=True) + "\n"
         atomic_write(path, data)
 

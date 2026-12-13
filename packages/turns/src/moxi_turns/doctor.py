@@ -436,6 +436,7 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
     from .acp import profiles
 
     selected: dict[str, tuple[float, object, object]] = {}
+    last_mcp: dict[str, tuple[float, object]] = {}
     for _, hello, record in records:
         harness = record.get("harness") or hello.get("harness")
         if not isinstance(harness, str):
@@ -445,6 +446,7 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
         if harness not in selected or order > selected[harness][0]:
             selected[harness] = (order, record.get("protocol_version"),
                                  record.get("agent_version"))
+            last_mcp[harness] = (order, record.get("mcp"))
     values = {} if settings is None else settings
     for name in profiles.names():
         profile = profiles.get(name)
@@ -497,6 +499,29 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
         yield moxi_doctor.Row(
             MODULE, f"ACP {name}", state,
             f"command {command}; {version_text}, tested {profile.tested}; {protocol_text}")
+    for name in profiles.names():
+        yield _acp_mcp_row(profiles.get(name), last_mcp.get(name, (0.0, None))[1])
+
+
+def _acp_mcp_row(profile, last: object) -> moxi_doctor.Row:
+    """The MCP path a tokened Moxi server takes on `profile`, whether the model's shells
+    inherit its token variable, and each server's path at the harness's last launch."""
+    from .acp import mcp
+
+    path = mcp.harness_path(profile)
+    if path == "skipped":
+        detail = (f"path skipped: Moxi's MCP servers with a token, comms' tools among "
+                  f"them, are off for {profile.title}")
+    else:
+        detail = f"path {path}"
+        detail += ("; the model's shells never see a token variable"
+                   if profile.mcp.shell_filter else
+                   "; the model's shells inherit a token variable")
+    if isinstance(last, dict) and last:
+        detail += "; last launch: " + ", ".join(f"{server} {how}"
+                                                for server, how in sorted(last.items()))
+    return moxi_doctor.Row(MODULE, f"ACP {profile.name} MCP",
+                           "warn" if path == "skipped" else "ok", detail)
 
 
 def _found_command(word: str) -> str | None:
