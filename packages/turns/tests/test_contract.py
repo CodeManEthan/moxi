@@ -123,6 +123,7 @@ CAPABILITIES = {
     "guards": (True, True, False),
     "after-tool": (True, True, False),
     "usage": (True, True, False),
+    "reply-text": (True, True, False),
     "mcp-token": (False, True, False),
     "environ": (True, True, True),
     "fork": (True, False, False),
@@ -261,6 +262,14 @@ def test_each_adapter_offers_its_column_of_the_capability_table():
     for column, adapter in enumerate((ClaudeHarness, CodexHarness, OpenCodeHarness)):
         offered = {name for name, cells in CAPABILITIES.items() if cells[column]}
         assert set(adapter.can) == offered, adapter.__name__
+
+
+def test_adapter_capabilities_reads_the_adapters_declaration():
+    from moxi_turns import adapter_capabilities
+    from moxi_turns.pi_endpoint import PiHarness
+
+    assert adapter_capabilities("pi") == PiHarness.can
+    assert adapter_capabilities("unknown") == frozenset()
 
 
 def test_the_table_and_the_document_agree():

@@ -893,6 +893,33 @@ def test_each_run_gets_its_own_hand_off_destination(usage, brief, tmp_path):
     assert second_request.typed["handoff_to"] == str(tick.state_dir() / "queue/j/2.md")
 
 
+def test_an_antigravity_run_composes_its_hand_off_parent_dir_as_an_added_dir(
+        usage, brief, tmp_path):
+    write_rotation(("agy", "antigravity", 1))
+    rotation.save("agy", {"target": "slot"})
+    add(brief, tmp_path, "--id", "j")
+
+    class ComposingLauncher(Launcher):
+        def __init__(self):
+            super().__init__()
+            self.composition = None
+
+        def __call__(self, request, *, env=None):
+            self.composition = api.preview(request, env=env)
+            self.argv = list(self.composition.argv)
+            return super().__call__(request, env=env)
+
+    launcher = ComposingLauncher()
+    run_tick(usage, launcher)
+    assert launcher.composition is not None
+    job = find("j")
+    handoff_dir = tick.handoff_path(job, job.runs[0]).parent
+    argv = launcher.composition.argv
+    assert argv.count("--add-dir") == 1
+    assert argv[argv.index("--add-dir") + 1] == str(handoff_dir)
+    assert launcher.composition.values["reach"]["dirs"] == [str(handoff_dir)]
+
+
 def test_a_continuation_starts_fresh_with_the_last_written_hand_off(
         usage, brief, tmp_path):
     job = launched(usage, brief, tmp_path)
@@ -3604,3 +3631,40 @@ def test_a_slot_runs_waiter_calls_its_watch_with_the_row_while_the_run_lives(
     assert made == [job.request_id]
     assert seen == [(job.request_id, harness.pid)]
     assert len(_ended(job.request_id)) == 1
+
+
+def test_a_ticks_event_and_job_reads_do_not_grow_with_the_ended_jobs_it_keeps(
+        usage, brief, tmp_path, monkeypatch):
+    """A tick parses the same queue rows however many ended jobs the store keeps."""
+    write_rotation(("a", HARNESS_A, 1))
+    usage.full.add(HARNESS_A)
+    parsed = {"events": 0, "jobs": 0}
+    real_event, real_job = queue_store._event, queue_store._job
+
+    def event(row):
+        parsed["events"] += 1
+        return real_event(row)
+
+    def job(row):
+        parsed["jobs"] += 1
+        return real_job(row)
+
+    def one_tick() -> tuple[int, int]:
+        run_tick(usage)
+        with monkeypatch.context() as counting:
+            counting.setattr(queue_store, "_event", event)
+            counting.setattr(queue_store, "_job", job)
+            parsed.update(events=0, jobs=0)
+            run_tick(usage)
+        return parsed["events"], parsed["jobs"]
+
+    for n in range(3):
+        add(brief, tmp_path, "--id", f"w{n}", "--harness", HARNESS_A)
+    few = one_tick()
+    for n in range(40):
+        add(brief, tmp_path, "--id", f"old{n}", "--harness", HARNESS_A)
+        queue.remove(f"old{n}")
+    many = one_tick()
+    # Events: none more. Jobs: one read of the table at most (the round pull's, which
+    # keeps ended jobs' steps), never one per walked job or entry.
+    assert many[0] == few[0] and many[1] - few[1] <= 40

@@ -13,6 +13,8 @@ out of the harness. This package is turns' whole public API, the announcement's
     s.harness                        # "claude" | "codex" | "opencode"
     s.pid, s.endpoint_pid            # the harness process; the process serving the endpoint
     s.capabilities                   # frozenset of CAPABILITIES' names the session offers
+    turns.adapter_capabilities("claude")  # capabilities declared by an adapter; empty
+                                      # for a harness turns has no adapter for
     s.info; s.refresh()              # the endpoint's last `session` answer; ask again
     f = s.facts()    # Facts(session_id, turn_number, turn_open, turn, agents, draft, at,
                      #       stale, ready); turn: OpenTurn | None
@@ -175,6 +177,7 @@ from __future__ import annotations
 
 #: Each public name and the submodule that holds it.
 _WHERE = {
+    "adapter_capabilities": "adapters",
     "codex": "codex",
     **dict.fromkeys(("find", "sessions", "wait_ready", "wait_ref", "ack", "kept_report",
                      "Session",
@@ -216,6 +219,7 @@ _WHERE = {
 }
 
 __all__ = [
+    "adapter_capabilities",
     "find", "sessions", "wait_ready", "wait_ref", "ack", "kept_report", "codex",
     "codex_host_available", "claude_host_refusal",
     "codex_command_lookup",

@@ -473,24 +473,38 @@ def test_the_new_adapters_note_is_printed_once_at_the_next_event():
     assert list(session_dir.iterdir()) == []
 
 
-@pytest.mark.parametrize("said,starts_with", [
-    ((word.REFUSED, "planner is already bound"),
+@pytest.mark.parametrize("said,name,starts_with", [
+    ((word.REFUSED, "planner is already bound"), respawn.REFUSED_NOTE,
      "comms: mail has stopped for planner. This session's comms adapter is gone, and a "
      "new one could not bind it: planner is already bound"),
-    ((word.OFFLINE, ""), "comms: this session's comms adapter had stopped. A new one "
-                         "serves it and binds planner when the comms daemon is back."),
+    ((word.OFFLINE, ""), respawn.NOTE,
+     "comms: this session's comms adapter had stopped. A new one serves it and binds "
+     "planner when the comms daemon is back."),
 ])
-def test_a_note_says_the_not_bound_lines_the_listener_says(said, starts_with):
+def test_a_note_says_the_not_bound_lines_the_listener_says(said, name, starts_with):
     session_dir = respawn.session_dir(KEY, dict(os.environ))
     claimfile.write(KEY, record_for())
     respawn.note_writer(KEY, session_dir, "-")(*said)
-    assert listener.take_note(session_env_for(KEY)).startswith(starts_with)
+    assert listener.take_note(session_env_for(KEY), name).startswith(starts_with)
 
 
 def test_a_new_adapter_that_finds_another_starting_leaves_no_note():
     session_dir = respawn.session_dir(KEY, dict(os.environ))
     respawn.note_writer(KEY, session_dir, "-")(word.STARTING, "")
     assert not (session_dir / respawn.NOTE).exists()
+
+
+@pytest.mark.parametrize("said,name", [
+    ((word.REFUSED, "planner is already bound"), respawn.REFUSED_NOTE),
+    ((word.BOUND, ""), None),
+    ((word.OFFLINE, ""), None),
+    ((word.STARTING, ""), None),
+])
+def test_the_listeners_new_adapter_leaves_a_note_only_for_a_refusal(said, name):
+    session_dir = respawn.session_dir(KEY, dict(os.environ))
+    claimfile.write(KEY, record_for())
+    respawn.note_writer(KEY, session_dir, None)(*said)
+    assert [path.name for path in session_dir.iterdir()] == ([] if name is None else [name])
 
 
 def test_the_listener_prints_the_note_before_the_prompts_deltas(monkeypatch):
@@ -507,19 +521,60 @@ def test_the_listener_prints_the_note_before_the_prompts_deltas(monkeypatch):
     assert listener.answer(event) == "the deltas"
 
 
-def test_a_line_of_the_events_own_respawn_replaces_the_note(monkeypatch):
+@pytest.mark.parametrize("name,expected", [
+    (respawn.NOTE, "comms: this event's line"),
+    (respawn.REFUSED_NOTE, "comms: an old note\ncomms: this event's line"),
+])
+def test_a_line_of_the_events_own_respawn_replaces_a_plain_note_and_never_a_refusal(
+        monkeypatch, name, expected):
     from types import SimpleNamespace
 
     session_dir = respawn.session_dir(KEY, dict(os.environ))
-    respawn.write_note(session_dir, "comms: an old note")
+    respawn.write_note(session_dir, "comms: an old note", name=name)
     monkeypatch.setattr(listener, "respawn_gone_adapter",
                         lambda env, wait_s: "comms: this event's line")
     from moxi_comms.adapters import shim_roster
     monkeypatch.setattr(shim_roster, "delta", lambda *a, **k: (None, True))
     event = SimpleNamespace(event="prompt", harness="claude", session_id="s",
                             env=session_env_for(KEY))
+    assert listener.answer(event) == expected
     assert listener.answer(event) == "comms: this event's line"
-    assert not (session_dir / respawn.NOTE).exists()
+    assert not (session_dir / name).exists()
+
+
+def test_a_later_note_keeps_an_unshown_refusal(monkeypatch):
+    from types import SimpleNamespace
+
+    session_dir = respawn.session_dir(KEY, dict(os.environ))
+    claimfile.write(KEY, record_for())
+    respawn.note_writer(KEY, session_dir, "-")(
+        word.REFUSED, "planner is already bound")
+    respawn.note_writer(KEY, session_dir, "-")(word.BOUND, "")
+    monkeypatch.setattr(listener, "respawn_gone_adapter", lambda env, wait_s: None)
+    from moxi_comms.adapters import shim_roster
+    monkeypatch.setattr(shim_roster, "delta", lambda *a, **k: (None, True))
+    event = SimpleNamespace(event="prompt", harness="claude", session_id="s",
+                            env=session_env_for(KEY))
+    said = listener.answer(event)
+    assert said.startswith("comms: mail has stopped for planner. ")
+    assert "\ncomms: this session's comms adapter had stopped. " in said
+    assert "A new one has bound planner again" in said
+
+
+def test_a_refusal_said_in_time_is_printed_once(monkeypatch):
+    from types import SimpleNamespace
+
+    session_dir = respawn.session_dir(KEY, dict(os.environ))
+    claimfile.write(KEY, record_for())
+    on_word = respawn.note_writer(KEY, session_dir, None)
+    on_word(word.REFUSED, "planner is already bound")
+    line = listener.respawn_line("planner", (word.REFUSED, "planner is already bound"))
+    monkeypatch.setattr(listener, "respawn_gone_adapter", lambda env, wait_s: line)
+    from moxi_comms.adapters import shim_roster
+    monkeypatch.setattr(shim_roster, "delta", lambda *a, **k: (None, True))
+    event = SimpleNamespace(event="prompt", harness="claude", session_id="s",
+                            env=session_env_for(KEY))
+    assert listener.answer(event) == line
 
 
 # ------------------------------------------------------------------ the daemon's trigger

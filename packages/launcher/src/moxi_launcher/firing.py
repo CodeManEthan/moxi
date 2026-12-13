@@ -143,6 +143,10 @@ class Job:
     #: The parent's recent turns for a fresh child that asks for them, oldest first,
     #: each a `(prompt, answer)` pair or a mapping with `prompt` and `answer`.
     recent_turns: tuple = ()
+    #: What started this firing: a person's prompt or the main agent's ask.
+    source: str = "prompt"
+    #: Whether a prompt firing is recorded for a visible child status line.
+    note_prompted: bool = False
 
     @property
     def name(self) -> str:
@@ -513,13 +517,19 @@ def _duty(turns: Any, job: Job, grant: str | None) -> dict[str, str]:
     report = job.child.get("report") or {}
     if report.get("to") != "parent":
         return {}
+    from . import feed
+
+    await_by = (feed.BY[feed.REPLY]
+                if job.source == feed.PROMPT
+                and job.child.get("parent_replies") == "feed-and-wait" else None)
     duty = turns.Duty(child=job.name, parent=job.parent, invocation=job.invocation,
                       target="parent", grant=grant,
                       fields=tuple(str(f) for f in report.get("fields") or ()),
                       references=tuple(str(r) for r in report.get("references") or ()),
                       tries=int(report.get("tries") or 1),
                       nothing_found=str(report.get("nothing_found") or ""),
-                      deliver_nothing_found=bool(report.get("deliver_nothing_found")))
+                      deliver_nothing_found=bool(report.get("deliver_nothing_found")),
+                      await_by=await_by)
     return {str(turns.REPORT_ENV): duty.stamp()}
 
 
@@ -896,9 +906,11 @@ def fire(invocation: str, *, turns: Any = None,
                            {k: v for k, v in job.child.items()
                             if k not in ("preset", "origin")},
                            str(job.child.get("origin") or children.USER))
-    facts = children.BriefFacts(prompt=job.prompt, session=job.parent, harness=job.harness,
-                                cwd=job.cwd, child=job.name,
-                                recent_turns=recent_turns(job))
+    facts = children.BriefFacts(
+        prompt=job.prompt, session=job.parent, harness=job.harness,
+        cwd=job.cwd, child=job.name, recent_turns=recent_turns(job),
+        fire_heading=(children.ASK_HEADING if job.source == "ask"
+                      else children.FIRE_HEADING))
     brief = children.build_brief(child, facts)
     if brief.outcome == children.DECLINED:
         _end_word(turns, job, DECLINED, None, deadline=deadline, clock=clock, sleep=sleep)
@@ -907,9 +919,15 @@ def fire(invocation: str, *, turns: Any = None,
         _end_word(turns, job, LAUNCH_FAILED, brief.reason, deadline=deadline, clock=clock,
                   sleep=sleep)
         return 0
+    brief_text = brief.text or ""
+    if job.child.get("refire") == "feed" \
+            and job.child.get("lifetime") == "until-report":
+        from .feed import FEED_NOTICE
+
+        brief_text = f"{brief_text.rstrip()}\n\n{FEED_NOTICE}"
     if later is not None:
         try:
-            launched = hand_later(turns, job, later[0], later[1], brief.text or "")
+            launched = hand_later(turns, job, later[0], later[1], brief_text)
         except LaunchFailed as exc:
             _end_word(turns, job, LAUNCH_FAILED, str(exc), deadline=deadline, clock=clock,
                       sleep=sleep)
@@ -923,7 +941,7 @@ def fire(invocation: str, *, turns: Any = None,
         return 0
     try:
         launched = (launch or (lambda j, text: launch_child(j, text, turns=turns)))(
-            job, brief.text or "")
+            job, brief_text)
     except Exception as exc:  # noqa: BLE001 -- every failure is the firing's end
         _end_word(turns, job, LAUNCH_FAILED, str(exc) or type(exc).__name__,
                   deadline=deadline, clock=clock, sleep=sleep)
@@ -944,10 +962,11 @@ def fire(invocation: str, *, turns: Any = None,
 
 
 def fire_one(name: str, *, prompt: str = "",
-             env: Mapping[str, str] | None = None) -> str:
+             env: Mapping[str, str] | None = None) -> str | None:
     """Fire one of this session's children by name (`moxi launcher child NAME`): mint
     its invocation, register it with this session's endpoint, and start its firing.
-    Returns the invocation id. Raises `ValueError` with the reason when this process
+    Returns the invocation id, or None when a feed queues the ask. Raises `ValueError`
+    with the reason when this process
     runs in no launched session, the child is not on for it, or turns can't register
     it."""
     from . import listeners
@@ -979,6 +998,19 @@ def fire_one(name: str, *, prompt: str = "",
         pass
     launch_s = flight_s + 90.0
     child_name = str(child.get("name") or child.get("preset") or name)
+    job = Job(invocation=invocation, parent=str(session_obj.session_id),
+              parent_request=row.request_id, harness=row.harness,
+              cwd=str(row.cwd), prompt=prompt, child=dict(child),
+              launch_s=launch_s, flight_s=flight_s, source="ask")
+    queued = False
+    if child.get("refire") == "feed" \
+            and child.get("lifetime") == "until-report":
+        from . import feed
+
+        queued = not feed.submit(job, feed.ASK, env=whole)
+    if queued:
+        getattr(session_obj, "close", lambda: None)()
+        return None
     try:
         session_obj.register_invocation(
             invocation, child_name, hold="none",
@@ -986,16 +1018,16 @@ def fire_one(name: str, *, prompt: str = "",
             delivery=str(child.get("delivery") or "while-running"),
             late_report=str(child.get("late_report") or "at-once"),
             launch_s=launch_s)
+        start(job, env=whole)
+        note_fired(row.request_id, invocation, child_name, env=whole)
+    except Exception:
+        if child.get("refire") == "feed" and child.get("lifetime") == "until-report":
+            from . import feed
+
+            feed.reset_current(job.parent, job.name, invocation, env=whole)
+        raise
     finally:
-        closer = getattr(session_obj, "close", None)
-        if closer is not None:
-            closer()
-    job = Job(invocation=invocation, parent=str(session_obj.session_id),
-              parent_request=row.request_id, harness=row.harness,
-              cwd=str(row.cwd), prompt=prompt, child=dict(child),
-              launch_s=launch_s, flight_s=flight_s)
-    start(job, env=whole)
-    note_fired(row.request_id, invocation, child_name, env=whole)
+        getattr(session_obj, "close", lambda: None)()
     return invocation
 
 

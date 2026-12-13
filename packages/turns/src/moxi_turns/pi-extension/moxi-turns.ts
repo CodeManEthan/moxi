@@ -73,7 +73,9 @@
 //   tool_call          the guards (below).
 //   tool_result        after-tool, for a call the model made (no parentToolCallId), by
 //                      the floors rule of the leg; its answer and the guards' lines are
-//                      appended to the result's content. A nested result asks nothing,
+//                      appended to the result's content. While hidden wake items wait the
+//                      map names `WAKE_FLOOR_ROW` at 0, so the trip is made then. A nested
+//                      result asks nothing,
 //                      and its lines also go to the root call's result (below).
 //   agent_before_settle `/ask/stop`. A reason returns one more entry with it and
 //                      `continue: true`; Pi raises the boundary again after the run it

@@ -143,6 +143,27 @@ when excluding it leaves nobody. `moxi doctor` warns when a live launch would re
 the operator's mail. `moxi launcher show` lists direct operator tells and marks that line
 red when its chat ring did not ring, without making the session's overall state red.
 
+An outside relaunch is the close path for a stuck Claude slot launch. Before it acts, it
+confirms that the recorded process still belongs to the launch. It checks for a newer or
+open turn, a live subagent, a model request in the last 10 minutes when turns cannot judge
+the subagents, and person use of the pane. Any of those signs leaves the session alone. So
+does an unreadable request history or process tree, a failed launch check, a missing
+handoff folder, or a pane the launcher cannot read safely.
+
+On Linux and macOS, the close fixes the root process by pid and start time, gives it 10
+seconds to end, and reads its descendants throughout that grace. It then ends every
+descendant still alive by pid and start time. The launcher starts the replacement only
+after slots confirms that the old pane ended. On Windows, the outside close returns
+`held platform` and changes nothing.
+
+The replacement takes the newest checked handoff from a self-relaunch of the old session,
+then the seat's newest waiting handoff written since that session began. With neither, the
+launcher writes a private pointer handoff. The pointer names the stopped session and the
+seat's newest earlier handoff, and names `moxi sessions read SESSION_ID` when sessions is
+installed. The replacement's first turn says that the old session stopped taking input
+and the launcher closed and relaunched it. It includes the same sessions-read hint when
+available.
+
 Every harness catalog also needs a row in the core harness table with at least one
 program or tool mark, so Moxi's agent test can distinguish that harness's shells from
 yours. Add a built-in row when Moxi ships the catalog, or a `moxi config set moxi
@@ -158,7 +179,9 @@ shipped one) is refused unless you add `--off-posture`. Put the posture you work
 **Grok, and other plain harnesses.** Grok is a plain harness: its catalog file says
 everything a launch needs (the command, its modes, the targets each mode runs in, where
 the first turn goes, the Moxi modules its launches use, whether unknown flags pass on, and
-any environment names taken out of the child's), and one general composer launches it.
+any environment names taken out of the child's). A catalog may also name `reach`, one
+path-list row that takes folders the launcher itself tells a plain harness it may write.
+One general composer launches it.
 `moxi launcher run --harness grok --target slot --model grok-4.7` starts it in a slot; in
 a terminal or a slot the first turn is the first word after `grok`, and headless it is
 written to a run file, `<id>.brief.md` (readable by you only, swept with the run log),
@@ -244,6 +267,11 @@ session only). Nothing past those rows is passed on. `mode`, `terminal_sandbox`,
 `skip_permissions` and `settings` are permission posture rows, so setting one off its
 default needs `--off-posture`: Moxi can't tell which keys a settings object sets, so the
 whole row counts.
+
+For a queued Antigravity run, the launcher adds the folder containing that run's own
+hand-off destination to `add_dir`, after any folders the row already holds and once only.
+This lets agy write the hand-off file the launcher named without an outside-workspace
+card. No other harness catalog names a `reach` row, so their launches are unchanged.
 
 **Where it runs.** `--target terminal` (the default) becomes the harness in this terminal:
 on Linux and macOS the launcher execs it, on Windows it starts the harness and waits for it.
@@ -762,6 +790,29 @@ parent's prompt bound grows to cover the longest hold: an `until-report` child's
 comms name for a report, or slots don't run here) launches nothing and adds one line,
 `[child NAME not started: REASON]`, to the prompt, at the first such prompt and again when
 the reason changes.
+
+`refire` says what another firing does to an `until-report` child. `replace` (the
+default) ends the earlier firing and launches the next one. `feed` fires immediately when
+there is no running or queued firing; otherwise it queues the prompt or a named
+`moxi launcher child NAME "<what>"` ask, then steers it into the running child's turn
+under its own heading. A prompt or ask that waits past the earlier child's end starts a
+new child; a reply never starts one. The child's first turn says that later prompts,
+replies and asks may arrive this way. A child harness turns cannot steer is refused
+`not-yet`. `refire` has no effect with `lifetime = "with-parent"`, whose later firings
+already become later turns; `presets check` warns about that pairing.
+
+`parent_replies` is `none` (the default), `feed`, or `feed-and-wait`. The latter two feed
+the not-yet-fed part of the parent's visible reply from the person's own turn into an
+open or queued child. The reply is dropped if the child ends first and never starts a
+child. `feed-and-wait` also keeps a report from a prompt-fired child waiting for the
+first reply, until the child's run limit; an ask-fired child does not wait. This key
+needs `refire = "feed"`, which creates the queue: `presets check` warns when it is absent.
+A parent harness from which turns can read no reply text is refused `not-yet`.
+
+`parent_instructions` is text added to the parent session's start context while the
+child is on, and added again after the parent clears its context. It can tell the parent
+when and how to use `moxi launcher child NAME "<what>"`; the launcher otherwise treats
+the text as written.
 
 A session child runs in the first place of its `target` list that can run here: `slot`
 where slots run, `headless` on every system, so `["slot", "headless"]` is a slot you can
@@ -2056,8 +2107,10 @@ in it, `moxi launcher exit-session`, or `queue remove --end`), and so does a slo
 turns can't reach. Its wall-clock bound ends it either way, and a kept-open run that wrote
 `state: done` settles `done` there. While it runs, its job holds its folder and a job
 `--after` it waits. A queued slot run whose harness draws a held screen mid-run (agy's
-file-access card) is marked held in `queue list` and told to its notify name once per
-showing; its waiter presses nothing and ends nothing.
+file-access card or any other question card) is marked held in `queue list` and told to
+its notify name once per showing. A general agy card's notice quotes its question; the
+file-access card keeps its screen-name notice. The waiter presses nothing and ends
+nothing.
 
 Every queued run gets its own hand-off destination under the launcher's state directory,
 `queue/<job>/<run>.md`, and reads only what that run wrote there: the tick clears the
@@ -2067,6 +2120,8 @@ the folders of the jobs it deletes. A folder that can't be made fails that job
 `handoff-folder`. The first line is read as UTF-8, with or without a byte-order mark. The
 first turn names it through the general `handoff_to` launch
 row and says its first line is `state: left`, `state: blocked: <why>`, or `state: done`.
+For Antigravity, the destination's folder is also passed once as `--add-dir`, so agy can
+write the file without asking about a path outside its worktree.
 `blocked` fails and is told before any exit-status outcome; `left` continues after a
 completed turn, while an ordinary nonzero exit fails. Three unasked hand-offs in a row
 from runs that made no commit fail `hand-off-loop`. A run's commits are those on the
@@ -2534,6 +2589,17 @@ lines (`STATE/launcher/runs.jsonl`, which the core's gate writes when a run ends
    off and launches nothing);
 3. ticks run but none has taken the queue's lock for `watch.queue_stop_minutes`;
 4. the queue was switched off (`queue.enabled`), after the watch has seen it run.
+
+For readings 1 and 3, the watch then reads the pid in the queue's lock file and that
+process. A live holder that has used CPU since the pass before (or that a pass sees
+for the first time) becomes a fifth reading, `tick-running`, told as its own stop:
+the words name the pid, when it started and how much CPU it has used, and
+`--json`'s `queue.reading` is `tick-running`. A live holder that used no CPU since
+the pass before stays `lock-held`, and its words say the holder looks hung. A pid
+that is gone, or that now names a process started after the lock file was written
+(so the pid was reused), is told with the words that the lock's last holder is gone
+and the lock is free. A `tick-running` stop that turns hung or gone is replaced and
+told under the new reading.
 
 `launcher: the queue has stopped: <why>. Jobs waiting: <n>. Check: moxi launcher queue
 list` goes once per stop, under `console`, to the queue owner and each name in
@@ -3140,12 +3206,14 @@ Set with `moxi config set launcher <key> <value>`:
 - `relaunch.fallback` (empty): a comms identity told of a failed relaunch when the launch
   has no director, or when the notice to its directors is refused or fails.
 - `relaunch.pass_env` (empty): variable names a self relaunch, a repair or a resume
-  carries from the environment of the process running it into the new session. If you
-  sign in with a token or key in the environment (`CLAUDE_CODE_OAUTH_TOKEN`,
-  `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, a provider's keys), list it here: the launcher
-  never records a credential, so without this a relaunched or resumed session starts
-  signed out. `MOXI_USAGE_STATE_HOME` is refused here: all usage readers and writers on
-  a machine share one canonical store.
+  carries from the environment of the process running it into the new session. An
+  outside relaunch reads each named value from the old Claude process. If that read is
+  unavailable, it uses the launch's recorded base environment; a name missing there
+  leaves the run `held env` before the close. If you sign in with a token or key in the
+  environment (`CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, a
+  provider's keys), list it here: the launcher never records a credential, so without
+  this a relaunched or resumed session starts signed out. `MOXI_USAGE_STATE_HOME` is
+  refused here: all usage readers and writers on a machine share one canonical store.
 - `relaunch.director_pass_env` (empty): the same for a director's relaunch, read from
   the director's environment. Empty, nothing of the director's reaches the session;
   `MOXI_USAGE_STATE_HOME` is refused here too.

@@ -35,6 +35,19 @@ a stop:
 4. `switched-off`: the newest line is `off`, after the watch has seen the queue run
    (`queue_seen_on`, set by a pass whose newest line is `ran`).
 
+**The lock's holder.** A `no-tick` or `lock-held` reading is then read against the pid
+the queue's lock file holds (`tick_stamp.lock_holder`) and that process as psutil reads
+it on each system: its start time and its CPU time, kept in the record as `holder`.
+While it is alive and has used at least `HUNG_CPU_S` of CPU since the pass before (or
+this is the first pass to see it), the reading is `tick-running`, anchored at the
+holder's start, and its words name the pid, the start and the CPU used: a slow tick,
+not a stuck lock. Alive with no CPU since the pass before, it stays `lock-held` and its
+words say the holder looks hung. A pid that is gone (its holder died holding the lock,
+which the system freed with it) is said too, and so is a pid that now names a process
+started after the lock file was written: that process can't be the holder that wrote
+the pid, so the pid was reused and the lock is free. An open `tick-running` stop is
+replaced, and told, when the reading turns to another code.
+
 With no run line at all nothing reads as a stop, and reading 3 needs a stamp. A stop is
 told once under `("queue-stop", <code>, <anchor>)`, the anchor being the newest good run
 line before it (the stamp's time for `lock-held`), in one tell to the queue owner and each
@@ -119,7 +132,11 @@ RUNS_KEY = "queue-runs"
 COLD_KEY = "cold-lead"
 #: The readings, in the order they are read.
 NO_TICK, FAILING, LOCK_HELD, SWITCHED_OFF = "no-tick", "failing", "lock-held", "switched-off"
-READINGS = (NO_TICK, FAILING, LOCK_HELD, SWITCHED_OFF)
+#: A `no-tick` or `lock-held` reading while the lock's holder is alive and using CPU.
+TICK_RUNNING = "tick-running"
+READINGS = (NO_TICK, FAILING, LOCK_HELD, SWITCHED_OFF, TICK_RUNNING)
+#: The least CPU, in seconds, a holder uses between two passes to read as running.
+HUNG_CPU_S = 1.0
 #: Run line results that are a failed tick whatever their exit.
 FAILED_RESULTS = ("unreadable", "not-started")
 #: The subject comms' heads-up carries for a cold lead.
@@ -279,21 +296,38 @@ class Spell:
 
 
 @dataclass(frozen=True)
+class Holder:
+    """The queue lock's holder as a pass read it: its pid, start time and CPU seconds
+    (user and system), and when the pass read them (epoch seconds)."""
+
+    pid: int
+    started: float
+    cpu_s: float
+    seen: float
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"pid": self.pid, "started": self.started, "cpu_s": self.cpu_s,
+                "seen": self.seen}
+
+
+@dataclass(frozen=True)
 class Record:
     """`watch.json`: the settings copied (None before a good read), `queue_seen_on`, the
-    open stop and the open cold spells."""
+    open stop, the open cold spells, and the lock's holder as the last pass read it."""
 
     settings: Settings | None = None
     queue_seen_on: bool = False
     stop: Stop | None = None
     cold: tuple[Spell, ...] = ()
+    holder: Holder | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {"v": VERSION,
                 "settings": None if self.settings is None else self.settings.as_dict(),
                 "queue_seen_on": self.queue_seen_on,
                 "stop": None if self.stop is None else self.stop.as_dict(),
-                "cold": [spell.as_dict() for spell in self.cold]}
+                "cold": [spell.as_dict() for spell in self.cold],
+                "holder": None if self.holder is None else self.holder.as_dict()}
 
 
 def path(env: Mapping[str, str] | None = None) -> Path:
@@ -322,7 +356,10 @@ def read_record(env: Mapping[str, str] | None = None) -> Record:
         raise ValueError("watch.json has a shape this launcher can't read")
     copied = value.get("settings")
     stop = value.get("stop")
+    held = value.get("holder")
     return Record(
+        holder=Holder(int(held["pid"]), float(held["started"]), float(held["cpu_s"]),
+                      float(held["seen"])) if isinstance(held, dict) else None,
         settings=settings_of(copied) if isinstance(copied, dict) else None,
         queue_seen_on=value.get("queue_seen_on") is True,
         stop=None if stop is None else Stop(
@@ -455,6 +492,61 @@ def stop_reading(lines: Sequence[Mapping[str, Any]], stamp: Mapping[str, Any] | 
         return Reading(SWITCHED_OFF, f"the queue was switched off (queue.enabled) at "
                        f"{times.near(epoch(at))}; nothing new launches", at, anchor)
     return None
+
+
+def read_holder(env: Mapping[str, str] | None, now: float) -> tuple[int | None, Holder | None]:
+    """The pid in the queue's lock file, and that process as a `Holder` while it lives
+    (None when there is no pid, it is gone, or it can't be read). A live process that
+    started after the lock file was last written can't be the holder that wrote its
+    pid (the pid was written when the lock was taken), so it reads as gone: the pid
+    a dead holder left was reused."""
+    import psutil
+    from moxi import proc
+
+    from . import tick_stamp
+
+    pid = tick_stamp.lock_holder(env)
+    if pid is None:
+        return None, None
+    found = proc.identity(pid)
+    if found is None or not proc.alive(found):
+        return pid, None
+    try:
+        written = (tick_stamp.state_dir(env) / tick_stamp.LOCK_NAME).stat().st_mtime
+    except OSError:
+        written = None
+    # A start time read can move by about a second (see `proc.alive`), so only a
+    # start clearly after the write rules the process out.
+    if written is not None and found.started > written + 1.0:
+        return pid, None
+    try:
+        cpu = psutil.Process(pid).cpu_times()
+    except psutil.Error:
+        return pid, None
+    return pid, Holder(pid, found.started, float(cpu.user + cpu.system), now)
+
+
+def held_reading(reading: Reading, pid: int | None, holder: Holder | None,
+                 before: Holder | None) -> Reading:
+    """A `no-tick` or `lock-held` `reading` read against the lock's holder (the module
+    docstring's The lock's holder); any other reading as it is."""
+    if reading.code not in (NO_TICK, LOCK_HELD) or pid is None:
+        return reading
+    if holder is None:
+        return replace(reading, words=f"{reading.words}; the lock's last holder, pid "
+                       f"{pid}, is gone, so the lock is free")
+    same = (before is not None and before.pid == holder.pid
+            and abs(before.started - holder.started) < 1.0)
+    if same and holder.cpu_s - before.cpu_s < HUNG_CPU_S:
+        return Reading(LOCK_HELD, f"pid {holder.pid} has held the queue's lock since "
+                       f"{times.near(holder.started)} and used no CPU since "
+                       f"{times.near(before.seen)}: it looks hung", reading.at,
+                       reading.anchor)
+    at = iso(holder.started)
+    return Reading(TICK_RUNNING, f"a tick has run since {times.near(holder.started)} "
+                   f"and holds the queue's lock (pid {holder.pid}, alive, "
+                   f"{times.duration(holder.cpu_s)} of CPU): nothing launches until it "
+                   "ends", at, at)
 
 
 def stop_text(reading: Reading, waiting: int | None) -> str:
@@ -874,9 +966,19 @@ def _queue(record: Record, current: Settings, *, now: float,
                            stop_minutes=current.queue_stop_minutes,
                            failed_runs=current.queue_failed_runs,
                            seen_on=record.queue_seen_on, config_broken=config_broken)
+    try:
+        pid, holder = read_holder(env, now)
+    except Exception as exc:  # noqa: BLE001 -- an unread holder leaves the reading
+        say(f"launcher watch: the queue lock's holder can't be read ({_words(exc)})")
+        pid, holder = None, None
+    if reading is not None:
+        reading = held_reading(reading, pid, holder, record.holder)
+    record = replace(record, holder=holder)
     stop = record.stop
     names = current.queue_stop_to
     if reading is not None:
+        if stop is not None and stop.code == TICK_RUNNING and reading.code != TICK_RUNNING:
+            stop = None
         if stop is None:
             stop = Stop(reading.code, reading.anchor, reading.at, reading.words)
         if not stop.told:

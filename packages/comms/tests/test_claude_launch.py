@@ -1134,6 +1134,57 @@ def test_a_new_adapter_whose_bind_is_refused_says_mail_has_stopped_and_why(
     proc.wait(timeout=PROC_WAIT_S)
 
 
+@LAUNCHES
+def test_a_refusal_that_comes_after_the_prompts_wait_is_told_at_the_next_prompt(
+        rig, fake_claude, turns_plugins, monkeypatch):
+    """A refusal after the listener's wait is kept for the next prompt. A later prompt
+    still retries, so a name freed after the refusal binds again without a relaunch."""
+    from moxi_comms import claimfile as cf
+    from moxi_comms import listener
+
+    script, out, release = fake_claude
+    sid = "5e55a1d0-0000-4000-8000-0000000000b7"
+    proc, adapter = start_wrapper(sid, script)
+    held = None
+    try:
+        assert wait_until(lambda: out.exists() and "args" in out.read_text(),
+                          timeout=PROC_WAIT_S)
+        env = claude_env(proc.pid)
+        kill_adapter(rig, adapter)
+        held = rig.shim(name=NAME, global_=True)
+        assert binding(rig) is not None
+        monkeypatch.setattr(listener, "QUERY_TIMEOUT", 0)
+
+        assert prompt(env).startswith(listener.respawn_line(NAME, None))
+        log = session.log_dir() / f"claude-{sid}.log"
+        assert wait_until(lambda: "the respawn of this session failed" in log.read_text(),
+                          timeout=PROC_WAIT_S), "the refused adapter recorded its word"
+        assert wait_until(lambda: lock_free(sid), timeout=PROC_WAIT_S)
+        assert cf.adapter_gone(cf.read(sid))
+
+        said = prompt(env)
+        assert said.startswith(f"comms: mail has stopped for {NAME}. "), said
+        assert "already bound" in said
+        assert listener.respawn_line(NAME, None) in said
+        assert wait_until(
+            lambda: log.read_text().count("the respawn of this session failed") >= 2,
+            timeout=PROC_WAIT_S), "the next refused adapter recorded its word"
+        assert wait_until(lambda: lock_free(sid), timeout=PROC_WAIT_S)
+
+        held.stop()
+        held = None
+        assert wait_until(lambda: binding(rig) is None, timeout=PROC_WAIT_S)
+        prompt(env)
+        assert wait_until(lambda: binding(rig) is not None,
+                          timeout=PROC_WAIT_S), "the next prompt bound the freed name"
+        assert binding(rig).session_id == sid
+    finally:
+        if held is not None:
+            held.stop()
+        release.touch()
+    proc.wait(timeout=PROC_WAIT_S)
+
+
 def answer(env, event) -> str:
     from types import SimpleNamespace
 

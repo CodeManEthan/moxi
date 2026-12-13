@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The prompt note can replace the reminder for every session with
+  `prompt_note.enabled`, or for the sessions of selected comms identities with
+  `prompt_note.identities`; both are off by default. It weighs each prompt inside a
+  session bound fixed at the endpoint's start, falls back without blocking or breaking a
+  prompt, and keeps a text-free 90-day record of each prompt's outcome. `prompt_note.wait_ms`
+  bounds the weighing from 100 to 1500 ms, 800 by default. `moxi memory status` reports
+  the scope and seven days of note, partial, fallback and median timing counts. To compare
+  noted sessions with others like for like, keep `reminder.enabled` on.
 - `moxi memory weigh` prints the short memory note for a prompt or UTF-8 standard input:
   parts mentioned in past sessions, their session counts and last times, new and common
   parts, and the closest sessions. It takes search's project, scratch, fork and subagent
@@ -11,6 +19,38 @@
   4, which is interface 3 and `weigh`, `note` and `Weighing`. `weigh.glue` can replace the
   packaged English glue-word list. A word in 50 or more sessions is common rather than
   named as history; phrases become common at 200 sessions.
+- memory no longer ships the `subconscious` child preset. Its retired marker is hidden
+  from preset lists. Turning it on refuses the whole launch. A child preset whose `from`
+  names it is refused with the fix: copy the inherited keys into that preset's own table
+  and remove `from`. The old preset had these exact values:
+
+  ```toml
+  start = "fork"
+  route = "session"
+  target = ["slot", "headless"]
+  trigger = "prompt-submit"
+  trigger_prompts = "own"
+  hold = "until-report"
+  hold_cap_s = 120
+  delivery = "with-prompt"
+  lifetime = "until-report"
+  brief_from = "memory.recall"
+  tool_limit = "listed"
+  tool_limit_list = ["read", "search", "command:moxi memory search", "command:moxi sessions read", "command:moxi turns report"]
+  run_limit_s = 60
+  run_limit_calls = 8
+
+  [child.NAME.report]
+  to = "parent"
+  references = ["path", "session"]
+  tries = 3
+  nothing_found = "NOTHING"
+  deliver_nothing_found = false
+  ```
+
+  Put the values you want in a child preset of your own, with `NAME` as its name.
+  `chat-recall` now carries every value it inherited before, including the 60-second
+  and 8-call limits, directly in its own table. It runs as before.
 - memory indexes Pi sessions, read through sessions as the other harnesses' are: config
   `harnesses` may name `pi` and names it by default, `moxi memory search --harness`, the
   search API and `search_memory`'s `harness` take `pi`, and the tool's description names

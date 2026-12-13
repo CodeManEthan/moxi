@@ -1196,8 +1196,10 @@ def retry_told(module: str, *, prefix=None, recheck=None, hold_s: float = 0.0
     now = _clock()
     gens = _generations(_read(module))
     for key, gen in gens.items():
+        # Owed is read on the fold just made, so a key that owes none (past its bound,
+        # or each heads-up keyed) costs no read of its own; `send_heads_ups` reads again.
         if ((lead is None or selects(lead, key)) and isinstance(gen[0].get("heads_up"), str)
-                and _kept(gen, now)):
+                and _kept(gen, now) and _owed_heads_ups(key, gen, gens, now)):
             send_heads_ups(module, key)
     gens = _generations(_read(module))
     return tuple(_told(module, gens[key], now) for key in gens
