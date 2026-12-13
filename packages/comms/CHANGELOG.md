@@ -4,6 +4,8 @@
 
 - A Claude session whose replacement adapter is refused after a prompt's wait is told
   why at its next prompt, before any new binding line.
+- `retry_told` reads its record once for the heads-ups its keys owe, instead of once for
+  every kept key with a subject.
 - A teller call folds its told log once per hold, not once per write, and checks a key's
   characters without a per-character lookup. A tell on a long log is about twice as fast.
 - Claude and Codex adapters mark a `turn_ended` that only settles a refused or lost
