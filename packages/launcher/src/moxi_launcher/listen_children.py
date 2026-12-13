@@ -273,7 +273,7 @@ def prompt(event):
                               lifetime=str(child.get("lifetime") or UNTIL_REPORT),
                               delivery=str(child.get("delivery") or "while-running"),
                               late_report=str(child.get("late_report") or "at-once"),
-                              life_s=children.report_life_s(child)))
+                              life_s=children.report_life_s(child, row.values)))
     return out or None
 
 

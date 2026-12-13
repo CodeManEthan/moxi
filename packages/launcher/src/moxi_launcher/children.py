@@ -80,6 +80,7 @@ resolved and checked. The launch row records them under `children`.
 
 from __future__ import annotations
 
+import importlib
 import re
 import tomllib
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -203,7 +204,9 @@ REPORT_KEYS: Mapping[str, KeySpec] = MappingProxyType({
                       items="field"),
     "references": KeySpec(_LIST, [], doc="Reference kinds included in the report.",
                           group="Report", items="reference"),
-    "checklist": KeySpec(_LIST, [], doc="Checklist items the report must mark.",
+    "checklist": KeySpec(_LIST, [], doc="Checklist items the report must mark. When "
+                         "this is not set, a child whose parent replies are fed checks "
+                         "assumptions and claims; an empty list turns the check off.",
                          group="Report", items="checklist item"),
     "tries": KeySpec(_INT, 3, low=1, high=10,
                      doc="Attempts made to deliver the report.", group="Report"),
@@ -265,6 +268,36 @@ def _adapter_capabilities(harness: str) -> frozenset[str]:
     if not found.ok or found.api is None:
         return frozenset()
     return frozenset(found.api.adapter_capabilities(harness))
+
+
+def _checklist_problems(name: str, entries: Sequence[str]) -> list[ChildRefused]:
+    """Refusals for a report `checklist`, checked with turns' own `checklist_item`:
+    a `child-needs` naming turns when turns cannot be loaded, and a `child-key` for
+    each entry turns' rule refuses, naming the entry and the accepted forms."""
+    found = modules.load("turns", interface=_TURNS_INTERFACE)
+    api = found.api if found.ok and found.api is not None else None
+    check = getattr(api, "checklist_item", None) if api is not None else None
+    if not callable(check) and isinstance(getattr(api, "__name__", None), str):
+        try:
+            check = getattr(importlib.import_module(f"{api.__name__}.report"),
+                            "checklist_item", None)
+        except Exception:  # noqa: BLE001 -- an unreadable turns leaves the need below
+            check = None
+    if not callable(check):
+        return [ChildRefused(
+            "child-needs", name, f"child.{name} needs turns: turns checks its "
+            "report checklist", "install or upgrade moxi-turns, or remove "
+            f"report.checklist from child.{name}")]
+    problems: list[ChildRefused] = []
+    for entry in entries:
+        try:
+            check(entry)
+        except Exception as exc:  # noqa: BLE001 -- turns names the accepted forms
+            problems.append(ChildRefused(
+                "child-key", name, f"report.checklist: {exc}",
+                "use a built-in item (assumptions, claims) or "
+                "'Heading: what to check' in report.checklist"))
+    return problems
 
 
 # -- the presets -------------------------------------------------------------------------
@@ -537,6 +570,12 @@ def _check_keys_all(name: str, values: Mapping[str, object], harness: str
                         f"fix report.{rkey} in child.{name}"))
                     refused.add(f"report.{rkey}")
                     continue
+                if rkey == "checklist" and rvalue:
+                    bad = _checklist_problems(name, rvalue)
+                    if bad:
+                        problems.extend(bad)
+                        refused.add("report.checklist")
+                        continue
                 report[rkey] = _copy(rvalue)
             continue
         if key == TABLE:
@@ -935,15 +974,48 @@ def tool_rows(settings: Mapping[str, object],
     return own
 
 
-def report_life_s(settings: Mapping[str, object]) -> float | None:
-    """A reporting child's open-invocation bound from launch: its positive
-    ``run_limit_s`` plus ``report_grace_s``; None when it owes no report or has no
-    seconds limit."""
+def _run_limit_value(value: object) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value)
+        except ValueError:
+            return None
+    return None
+
+
+def _parent_run_limit(parent: Mapping[str, object]) -> object:
+    if "run_limit_s" in parent:
+        return parent.get("run_limit_s")
+    for key in ("rows", "values"):
+        nested = parent.get(key)
+        if isinstance(nested, Mapping) and "run_limit_s" in nested:
+            return nested.get("run_limit_s")
+    return None
+
+
+def report_life_s(settings: Mapping[str, object],
+                  parent: Mapping[str, object] | None = None) -> float | None:
+    """A reporting child's open-invocation bound from launch: the positive
+    ``run_limit_s`` it actually runs under plus ``report_grace_s``; None when it
+    owes no report or has no seconds limit. A fork with no ``run_limit_s`` row of
+    its own runs under its parent's, so `parent` (the parent launch's values)
+    gives that limit; a fresh child and a fork that sets its own row, zero
+    included, do not inherit it."""
     report = settings.get("report")
     if not isinstance(report, Mapping) or report.get("to") == "none":
         return None
-    limit = (settings.get("rows") or {}).get("run_limit_s")
-    if not isinstance(limit, (int, float)) or isinstance(limit, bool) or limit <= 0:
+    rows = settings.get("rows") or {}
+    if "run_limit_s" in rows:
+        limit = _run_limit_value(rows.get("run_limit_s"))
+    elif parent is not None and str(settings.get("start") or "fork") == "fork":
+        limit = _run_limit_value(_parent_run_limit(parent))
+    else:
+        limit = None
+    if limit is None or limit <= 0:
         return None
     return float(limit) + float(settings.get("report_grace_s", 60))
 

@@ -1020,7 +1020,7 @@ def fire_one(name: str, *, prompt: str = "",
             lifetime=str(child.get("lifetime") or "until-report"),
             delivery=str(child.get("delivery") or "while-running"),
             late_report=str(child.get("late_report") or "at-once"),
-            launch_s=launch_s, life_s=children.report_life_s(child))
+            launch_s=launch_s, life_s=children.report_life_s(child, row.values))
         start(job, env=whole)
         note_fired(row.request_id, invocation, child_name, env=whole)
     except Exception:

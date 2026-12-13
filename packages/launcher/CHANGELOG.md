@@ -38,8 +38,11 @@
   parent replies defaults to the built-in assumptions and prompt-claims checklist, and
   an explicit empty list turns it off. `late_report = "wake"` keeps findings and the
   final report hidden until the parent's turn ends, and is refused where turns cannot
-  add context to a tool result. `report_grace_s` adds 60 seconds by default to a
-  reporting child's positive seconds run limit and registers that sum as its life bound.
+  add context to a tool result. Preset checks refuse a checklist entry that is not a
+  built-in item or `Heading: what to check`, with turns' own rule. `report_grace_s`
+  adds 60 seconds by default to the positive seconds run limit a reporting child
+  runs under, its own or, for a fork, its parent's, and registers that sum as its
+  life bound.
 - A child preset takes `parent_refuse`, a list of `command:<words>` and `tool:<name>`
   entries (default `[]`). The launch that turns the child on stamps the list on the
   parent session through turns' tool-list guard, which refuses those calls there and

@@ -168,6 +168,18 @@ def test_an_own_prompt_fires_each_child_with_an_invocation(conn, started):
     assert second[0].invocation != fired.invocation
 
 
+def test_a_prompt_child_inheriting_the_parents_run_limit_gets_a_life_bound(
+        conn, started):
+    store.insert(conn, request_id="p1", by="someone", harness="claude",
+                 target="slot", cwd="/work",
+                 values={"mode": "interactive", "run_limit_s": 180,
+                         "children": [child("sub", report_grace_s=60)]},
+                 argv=["claude"], env={listeners.REQUEST_ENV: "p1"},
+                 posture="operator", session_id=PARENT_SID, identity="builder@acme")
+    out = listen_children.prompt(prompt())
+    assert len(out) == 1 and out[0].life_s == 240
+
+
 def test_a_named_ask_registers_the_reporting_childs_life_bound(
         conn, started, monkeypatch):
     parent(conn, kids=[child("sub", report_grace_s=60,

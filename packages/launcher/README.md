@@ -810,8 +810,12 @@ needs `refire = "feed"`, which creates the queue: `presets check` warns when it 
 A parent harness from which turns can read no reply text is refused `not-yet`.
 
 A report's `checklist` lists the items turns requires the child to mark before accepting
-its final report. A child with `parent_replies = "feed"` or `"feed-and-wait"` defaults to
-`["assumptions", "claims"]`; every other child defaults to `[]`. Writing `checklist = []`
+its final report. Each entry is a built-in item (`assumptions` or `claims`) or
+`Heading: what to check`; preset checks refuse any other entry with turns' own rule,
+and a preset that sets a checklist needs turns installed. A child with
+`parent_replies = "feed"` or `"feed-and-wait"` defaults to
+`["assumptions", "claims"]` when the checklist is not set; every other child defaults
+to `[]`. Writing `checklist = []`
 explicitly turns the check off, including when a preset inherits a reply feed.
 `stream_findings = true` lets the child send unchecked findings before its final report.
 `at_limit` is `checked` by default; `as-is` makes turns ask for and accept the report as
@@ -904,11 +908,13 @@ tool-list guard, keyed by the fork's agent id; a fresh subagent may set `model`,
 refused when it sets another catalog row, which a subagent has no launch of its own
 to set on.
 
-`report_grace_s` defaults to 60. When a reporting child has a positive `run_limit_s`,
-the launcher registers an invocation life bound of that run limit plus the grace,
-counted from turns' `launched` word. A child that owes no report, or has no seconds run
-limit, gets no such bound. `late_report = "wake"` keeps a report or streamed finding
-hidden during the parent's turn and asks the parent to look once that turn has ended.
+`report_grace_s` defaults to 60. When a reporting child runs under a positive
+`run_limit_s` — its own row, or, for a fork that sets none, the limit it inherits
+from its parent — the launcher registers an invocation life bound of that run limit
+plus the grace, counted from turns' `launched` word. A child that owes no report, or
+has no seconds run limit, gets no such bound. `late_report = "wake"` keeps a report
+or streamed finding hidden during the parent's turn and asks the parent to look once
+that turn has ended.
 The preset is refused `not-yet` when the parent harness cannot add hidden context to a
 tool result. The other late-report values remain `at-once`, `next-prompt`, and `log`.
 

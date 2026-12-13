@@ -342,6 +342,8 @@ def test_the_catalog_sends_the_keys_a_child_takes_whatever_harness_runs_no_child
     assert definitions["late_report"]["values"] == [
         "at-once", "next-prompt", "log", "wake"]
     assert reports["checklist"]["type"] == "list"
+    assert "assumptions and claims" in reports["checklist"]["doc"]
+    assert "parent replies are fed" in reports["checklist"]["doc"]
     assert reports["stream_findings"]["default"] == "false"
     assert reports["at_limit"]["values"] == ["checked", "as-is"]
 

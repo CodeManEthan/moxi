@@ -781,6 +781,40 @@ def test_a_reply_feed_defaults_the_report_checklist_and_an_empty_list_turns_it_o
     assert disabled.settings["report"]["checklist"] == []
 
 
+def test_a_checklist_entry_turns_refuses_is_refused_at_preset_check():
+    for entry in ("assumption", "Claims each claim", ""):
+        got = refused({**RUNS, "report": {"to": "parent", "checklist": [entry]}})
+        assert got.code == "child-key", got
+        assert repr(entry) in got.problem and "assumptions, claims" in got.problem
+        assert "Heading: what to check" in got.problem
+    ok = check({**RUNS, "report": {"to": "parent",
+                                   "checklist": ["assumptions",
+                                                 "Claims: check each claim"]}})
+    assert ok.settings["report"]["checklist"] == ["assumptions",
+                                                  "Claims: check each claim"]
+
+
+def test_a_checklist_without_turns_is_refused_naming_turns(monkeypatch):
+    monkeypatch.setattr(children.modules, "load",
+                        lambda _name, **_kwargs: SimpleNamespace(ok=False, api=None))
+    got = refused({**RUNS, "report": {"to": "parent", "checklist": ["claims"]}})
+    assert got.code == "child-needs" and "turns" in got.problem
+
+
+def test_a_fork_inherits_its_parents_run_limit_for_the_report_life_bound():
+    got = check(RUNS)
+    assert children.report_life_s(got.settings) is None
+    assert children.report_life_s(got.settings, {"run_limit_s": 180}) == 240
+    assert children.report_life_s(got.settings,
+                                  {"values": {"run_limit_s": 180}}) == 240
+    fresh = check({**RUNS, "start": "fresh", "context": "none"})
+    assert children.report_life_s(fresh.settings, {"run_limit_s": 180}) is None
+    own = check({**RUNS, "run_limit_s": 30})
+    assert children.report_life_s(own.settings, {"run_limit_s": 180}) == 90
+    zero = check({**RUNS, "run_limit_s": 0})
+    assert children.report_life_s(zero.settings, {"run_limit_s": 180}) is None
+
+
 def test_the_new_report_and_lifetime_values_are_accepted(monkeypatch):
     monkeypatch.setattr(children, "_adapter_capabilities",
                         lambda _harness: frozenset({"after-tool"}))
