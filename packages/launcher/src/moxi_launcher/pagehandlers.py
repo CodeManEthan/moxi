@@ -1339,7 +1339,8 @@ def unreadable(row: store.LaunchRow, err: BaseException) -> dict[str, Any]:
     _log_once(err, f"reading the state of launch {row.request_id} failed")
     return {"session_id": row.newest_session_id or row.session_id or "",
             "request_id": row.request_id, "relaunch": None, "recycle": None,
-            "keep_warm": None, "red": False, "since": None, "why": None, "word": None,
+            "keep_warm": None, "red": False, "operators": [], "since": None, "why": None,
+            "word": None,
             "run_id": None, "unreadable": UNREADABLE.format(type(err).__name__)}
 
 

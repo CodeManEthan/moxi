@@ -4,6 +4,47 @@
 
 - memory receives every configured account root from sessions' `corpus()`, which reads
   the core `accounts` list. memory keeps no account list or harness layout of its own.
+- `moxi memory weigh` prints the short memory note for a prompt or UTF-8 standard input:
+  parts mentioned in past sessions, their session counts and last times, new and common
+  parts, and the closest sessions. It takes search's project, scratch, fork and subagent
+  scope plus `--session` to leave the prompting session out, and offers the same result
+  as JSON. The new public `weigh()` and `note()` library calls can share one deadline and
+  return a partial result without raising for lateness; the API gains them as interface
+  4, which is interface 3 and `weigh`, `note` and `Weighing`. `weigh.glue` can replace the
+  packaged English glue-word list. A word in 50 or more sessions is common rather than
+  named as history; phrases become common at 200 sessions.
+- memory no longer ships the `subconscious` child preset. Its retired marker is hidden
+  from preset lists. Turning it on refuses the whole launch. A child preset whose `from`
+  names it is refused with the fix: copy the inherited keys into that preset's own table
+  and remove `from`. The old preset had these exact values:
+
+  ```toml
+  start = "fork"
+  route = "session"
+  target = ["slot", "headless"]
+  trigger = "prompt-submit"
+  trigger_prompts = "own"
+  hold = "until-report"
+  hold_cap_s = 120
+  delivery = "with-prompt"
+  lifetime = "until-report"
+  brief_from = "memory.recall"
+  tool_limit = "listed"
+  tool_limit_list = ["read", "search", "command:moxi memory search", "command:moxi sessions read", "command:moxi turns report"]
+  run_limit_s = 60
+  run_limit_calls = 8
+
+  [child.NAME.report]
+  to = "parent"
+  references = ["path", "session"]
+  tries = 3
+  nothing_found = "NOTHING"
+  deliver_nothing_found = false
+  ```
+
+  Put the values you want in a child preset of your own, with `NAME` as its name.
+  `chat-recall` now carries every value it inherited before, including the 60-second
+  and 8-call limits, directly in its own table. It runs as before.
 - memory indexes Pi sessions, read through sessions as the other harnesses' are: config
   `harnesses` may name `pi` and names it by default, `moxi memory search --harness`, the
   search API and `search_memory`'s `harness` take `pi`, and the tool's description names

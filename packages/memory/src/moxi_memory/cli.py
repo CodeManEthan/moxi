@@ -2,6 +2,8 @@
 
     moxi memory search "WORDS" [--project P] [--since TIME] [--harness H] [--results]
                                [--subagents] [--scratch] [--forks] [--limit N] [--json]
+    moxi memory weigh [TEXT] [--project P] [--session ID] [--scratch] [--forks]
+                             [--subagents] [--json]
     moxi memory ingest [--all]
     moxi memory reindex [--relabel]
     moxi memory status [--json]
@@ -17,6 +19,11 @@ answer incomplete: the first full read still filling, a rebuild running, or arch
 folders no walk has listed whole yet. A folder a walk read before that doesn't answer now
 isn't named on every search; `status` and the doctor name it. A missing or unreadable
 index exits 1 with what to run; so does a state store that can't be read, naming the store.
+
+`weigh` prints the short note for TEXT or UTF-8 standard input, counting how many past
+sessions mention its parts. It uses search's project, scratch, fork and subagent scope;
+`--session` leaves the prompting session out. A missing or unreadable index or state
+store exits as search does, and an unreadable replacement glue file exits 1 naming it.
 
 `ingest` and `reindex` only start the detached ingest child and exit 0 at once, with the
 `moxi memory status` line to watch it by; no rebuild ever runs inside this command.
@@ -222,6 +229,65 @@ def _search(args, out, prog: str) -> int:
     if first is not None:
         print(f"\n{first}", file=out)
     for line in notes:
+        print(line, file=out)
+    return codes.OK
+
+
+def _weigh(args, out, prog: str) -> int:
+    from . import weigh as weighing
+    from .listener import REMINDER
+
+    if args.text is None or args.text == "-":
+        text = sys.stdin.buffer.read().decode("utf-8", errors="replace")
+    else:
+        text = args.text
+    if text == "":
+        print(f"{prog} weigh: give the prompt text as an argument or on standard input",
+              file=sys.stderr)
+        return codes.USAGE
+    try:
+        result = weighing.weigh(text, project=args.project, session_id=args.session,
+                                scratch=args.scratch, forks=args.forks,
+                                subagents=args.subagents)
+    except (searching.IndexMissing, searching.IndexUnreadable) as exc:
+        message = _missing_message(exc, searching.rebuilding())
+        state = "missing" if isinstance(exc, searching.IndexMissing) else "unreadable"
+        if args.json:
+            print(json.dumps({"error": state, "message": message}), file=out)
+        print(f"{prog} weigh: {message}", file=sys.stderr)
+        return codes.ERROR
+    except OSError as exc:
+        message = str(exc)
+        if args.json:
+            print(json.dumps({"error": "unreadable", "message": message}), file=out)
+        print(f"{prog} weigh: {message}", file=sys.stderr)
+        return codes.ERROR
+    shown_note = weighing.note(result) or REMINDER
+    if args.json:
+        print(json.dumps({
+            "note": shown_note,
+            "parts": [{"text": part.text, "sessions": part.sessions,
+                       "last_at": (None if part.last_at is None
+                                   else searching.stamp(part.last_at))}
+                      for part in result.parts],
+            "new": [{"text": unit.text, "sessions": unit.sessions}
+                    for unit in result.new],
+            "common": result.common,
+            "common_at_least": result.common_at_least,
+            "uncounted": result.uncounted,
+            "partial": result.partial,
+            "closest": [{"session_id": item.session_id, "harness": item.harness,
+                         "around": (None if item.around is None
+                                    else searching.stamp(item.around)),
+                         "read_command": item.read_command}
+                        for item in result.closest],
+            "weighed_tokens": result.weighed_tokens,
+            "elapsed_ms": result.elapsed_ms,
+            "notes": list(result.notes),
+        }), file=out)
+        return codes.OK
+    print(shown_note, file=out)
+    for line in result.notes:
         print(line, file=out)
     return codes.OK
 
@@ -445,8 +511,15 @@ def _import(args, out, prog: str) -> int:
     return done.code
 
 
-_VERBS = {"search": _search, "ingest": _ingest, "reindex": _reindex, "status": _status,
-          "export": _export, "import": _import}
+_VERBS = {
+    "export": _export,
+    "import": _import,
+    "ingest": _ingest,
+    "reindex": _reindex,
+    "search": _search,
+    "status": _status,
+    "weigh": _weigh,
+}
 
 
 def _parser(prog: str) -> argparse.ArgumentParser:
@@ -481,6 +554,23 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                    help="search sessions launched as forks or as child presets too")
     p.add_argument("--limit", type=_positive, default=10, metavar="N",
                    help="how many hits (default 10)")
+    p.add_argument("--json", action="store_true", help="print one JSON object")
+
+    p = verbs.add_parser(
+        "weigh", help="weigh a prompt against past sessions",
+        description="Print the short memory note for TEXT, or for standard input when "
+                    "TEXT is left out or is -. The counts say how many past sessions "
+                    "mention parts of the prompt; they are not decisions.")
+    p.add_argument("text", nargs="?", metavar="TEXT", help="the prompt text")
+    p.add_argument("--project", metavar="P", help="only sessions of project label P")
+    p.add_argument("--session", metavar="ID", help="leave this session out")
+    p.add_argument("--scratch", action="store_true",
+                   help="count sessions launched as scratch too")
+    p.add_argument("--forks", action="store_true",
+                   help="count sessions launched as forks or as child presets too")
+    p.add_argument("--subagents", action="store_true",
+                   help="count subagent sessions too (indexed only when config "
+                        "index.include_subagents is on)")
     p.add_argument("--json", action="store_true", help="print one JSON object")
 
     p = verbs.add_parser("ingest", help="ask for new transcript lines to be read, and "

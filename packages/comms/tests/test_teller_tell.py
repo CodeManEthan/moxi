@@ -553,3 +553,29 @@ def test_a_held_tell_stops_when_another_process_posts(tmp_path, monkeypatch, clo
     told = teller.tell(MODULE, "usage", KEY, "lead", "hi", hold_s=600.0)
     assert len(comms.calls) == 1 and len(sends_logged(tmp_path)) == 1
     assert told.state == "sent" and len(told.sends[0].tries) == 2
+
+
+def test_a_tell_checks_each_line_it_reads_once(clock, comms, monkeypatch):
+    """A tell folds each line of a read once. Counted, not timed: key checks against
+    the lines json parsed. The tell still parses the log many times over."""
+    path = teller.record_path(MODULE)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for n in range(500):
+        key = ("queue", str(n), "2026-12-12T13:04:00.000000Z")
+        rows += [teller._new_line("key", key, name="console", text="done",
+                                  named=["lead"], keep_days=30, bound_s=3600.0),
+                 teller._new_line("resolved", key, sends=[["lead"]]),
+                 teller._new_line("try", key, send=0, n=1, pid=1),
+                 teller._new_line("outcome", key, send=0, n=1, outcome="sent")]
+    path.write_text("".join(json.dumps(each) + "\n" for each in rows), encoding="utf-8")
+    monkeypatch.setattr(teller, "_queue_owner", lambda: "owner")
+    parsed, checks = [], []
+    real_loads, real_key = json.loads, teller.as_key
+    monkeypatch.setattr(json, "loads", lambda *a, **k: parsed.append(1) or real_loads(*a, **k))
+    monkeypatch.setattr(teller, "as_key", lambda key: checks.append(1) or real_key(key))
+    told = teller.tell(MODULE, "usage", ("queue", "new"), ["lead"], "hi", split=True,
+                       to_queue_owner=True)
+    assert told.state == "sent" and len(told.sends) == 2
+    assert len(parsed) >= 10 * len(rows)            # the reads left for a later reader
+    assert len(checks) <= len(parsed) + 40, (len(checks), len(parsed))

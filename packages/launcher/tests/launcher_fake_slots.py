@@ -61,6 +61,8 @@ The script's keys, each with its default:
   null, "full": true, "dead": false, "rows": [...]}`, NAME a screen constant's name; the
   read gives that `Screen` itself, as slots does. `dead` is the pane's `pane_dead`, `rows`
   the rows the read gives. Default: no screen.
+- `capture`: what `capture` reads: `{"text": ... or null, "dead": false, "why": ...}`.
+  By default it has no text and says the slot has no run pane.
 - `answers`: what each `answer_screen` gives in turn, the last repeated: `{"outcome": ...,
   "why": ..., "capture": ..., "keys": [...], "dead": ...}`, `outcome` one of slots' words
   (`gone`, `ended`, `not-ended`, `mismatch`, `ended-without-screen`, `no-pane`); `why` is
@@ -233,6 +235,15 @@ class Seen:
     rows: tuple[str, ...] = ()
     dead: bool = False
     pane_id: str | None = None
+
+
+@dataclass(frozen=True)
+class Capture:
+    slot: int
+    pane_id: str | None
+    text: str | None = None
+    dead: bool = False
+    why: str = ""
 
 
 @dataclass(frozen=True)
@@ -583,6 +594,15 @@ def read_screen(slot, screens) -> Seen:
     return Seen(SCREENS[name] if name else None, frame.get("full", True),
                 frame.get("why", ""), tuple(frame.get("rows", ())),
                 bool(frame.get("dead", False)), "%7")
+
+
+def capture(slot) -> Capture:
+    record("capture", slot=slot)
+    found = script().get("capture") or {
+        "text": None, "why": f"slot {slot} has no run pane"}
+    text = found.get("text")
+    return Capture(int(slot), "%7" if text is not None else None, text=text,
+                   dead=bool(found.get("dead", False)), why=str(found.get("why", "")))
 
 
 def answer_screen(slot, screen, wait_s=5) -> Answer:

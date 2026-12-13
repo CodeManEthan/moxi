@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- New `moxi.units.definition(ref, *, runner=None)` and its record `moxi.units.Definition`:
+  what runs and when for one unit, as its supervisor holds it, read only. On systemd it is
+  the loaded timer's schedule and its services' commands, working directory and
+  environment, with `NeedDaemonReload` and without a wrap's gate; on launchd the label's
+  plist; on Task Scheduler the task's XML. What changes at each run is left out, so
+  `Definition.digest` changes only when the definition does. A unit it can't read gives
+  `problem`, never an error.
+
+- New public module `moxi.words`: text cut into words, each folded by case and accents,
+  so searches agree on what a word is. A character separates words when its category is
+  a separator, punctuation or a symbol, or a control, format or surrogate character; any
+  other is folded by its canonical decomposition without combining marks, then case
+  folded. `fold(text)` gives the text with each word folded and each separator a space,
+  `cut(text)` its words, folded, each once, in order, and `separates(ch)` whether one
+  character separates words. rounds' ruling search uses it.
 - The config reader now leaves out, with a warning, an unknown key or group that
   another copy of the same module installed on this machine declares, and still
   refuses every other unknown key, so typos are caught at start. Each copy records
@@ -74,6 +89,10 @@
   Where the deleted part or any name after it is a symlink or junction, the deleted name
   stands, so a link can't carry a write out of an allowed folder.
 
+- On Windows, `files.append_record` retries each log open for up to the same second as
+  `files.replace`, so an append that overlaps another writer's rollover rename waits and
+  writes instead of failing. A real access denial now raises after that retry rather than
+  at once.
 - `moxi.units.register_task` takes `enabled` (default true), written as the task's
   `Settings/Enabled`, so a tool can register its task off until a person turns it on.
   The read-back check reads `Enabled` too: a task that reads back otherwise is put back

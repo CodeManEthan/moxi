@@ -19,13 +19,14 @@ every setting before it writes anything:
   one-harness list (`needs-one-harness`);
 - the target: `headless` or `slot`; `terminal` is refused (`no-terminal`), since a tick
   has no terminal;
-- the preset: one that exists and launches the job's harness; one whose posture rows
-  differ from `[defaults]` only as a rotation entry's own preset with `off_posture`
-  (`off-posture-preset`);
+- the preset: one that exists and launches the job's harness; a rotation entry's own is
+  refused (`entry-preset`), since the job-level preset would apply wherever it lands;
+  one whose posture rows differ from `[defaults]` is refused (`off-posture-preset`);
 - the folder: one that exists (`no-cwd`);
 - who is told: where comms is installed, a configured comms queue owner, `--notify` or
   `queue.notify_default` (`no-notify`);
-- the declaration: one the launcher's declaration check takes;
+- a supplied declaration: accepted with a warning but not checked or kept, because the
+  queue declares each run after it chooses the entry;
 - a round's step (`--round`, `--step`, `--stage`; `moxi_launcher.round_step`): rounds'
   facts for it, the job's folder its worktree or the round's folder (a typed `--cwd`
   refused, `round-cwd`), held alone with `--one-per folder` for a round's own step
@@ -145,6 +146,9 @@ _ID = re.compile(r"^[A-Za-z0-9._-]+$")
 DEVICE_NAMES = frozenset(["CON", "PRN", "AUX", "NUL",
                           *(f"COM{n}" for n in range(10)), *(f"LPT{n}" for n in range(10))])
 _ANY = "any"
+#: The warning for an obsolete declaration supplied to an agent queue job.
+DECLARATION_WARNING = ("the queue declares each run for the lane that takes it; the "
+                       "supplied --declaration value is not kept and stays unused")
 
 
 class QueueRefused(catalog.Refused):
@@ -327,9 +331,6 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
                                "config set launcher queue.notify_default NAME, or set "
                                "comms policy.queue_owner")
         _notify_on(settings, asked.notify_on)
-        if asked.declaration is not None:
-            _declaration_ok(asked.declaration, preset, here, env)
-            settings["declaration"] = asked.declaration
         if asked.reuse is False:
             settings["reuse"] = False
         if base is not None:
@@ -340,6 +341,9 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         _id_ok(job_id)
         settings["after"] = [_bind(conn, dep) for dep in asked.after]
         warnings = _entries_ok(work, harnesses, env)
+        if asked.declaration is not None:
+            warnings.append({"code": "declaration-not-used",
+                             "said": DECLARATION_WARNING})
         job_dir = str(settings.get("cwd") or here)
         job = queue_store.add(conn, job_id=job_id, by=asked.by or _actor(env),
                               work=work, harness=harness_column(harnesses),
@@ -741,9 +745,8 @@ def _in_git(path: str) -> bool:
 
 
 def _preset_ok(preset: str, harness: str | None, env: Mapping[str, str] | None) -> None:
-    """Refuse a preset that is missing, of another harness, or setting posture rows
-    other than `[defaults]` when no rotation entry takes it as its own off-posture
-    preset."""
+    """Refuse a preset that is missing, of another harness, a rotation entry's own,
+    or setting posture rows other than `[defaults]`."""
     from . import presets
 
     found = presets.read(env=env)
@@ -761,8 +764,14 @@ def _preset_ok(preset: str, harness: str | None, env: Mapping[str, str] | None) 
     if harness is not None and own != harness:
         raise QueueRefused("preset-harness", f"preset {preset} launches {own}, not "
                            f"{harness}", "name a preset of the job's harness", row="preset")
-    if rotation.off_posture_rows(held, found.defaults, str(own)) and not any(
-            item.preset == preset and item.off_posture for item in rotation.entries(found)):
+    entry = next((item for item in rotation.entries(found) if item.preset == preset), None)
+    if entry is not None:
+        raise QueueRefused(
+            "entry-preset", f"preset {preset} is rotation entry {entry.name}'s own preset",
+            "a queued job's --preset applies wherever it lands; leave --preset out, so "
+            "the entry that takes it supplies its own; for an --again copy, queue a new "
+            "job without --again", row="preset")
+    if rotation.off_posture_rows(held, found.defaults, str(own)):
         raise off_posture(preset)
 
 
@@ -807,30 +816,6 @@ def _queue_owner(comms: Any) -> str:
         return str(read() or "")
     except Exception:  # noqa: BLE001 -- unreadable policy supplies no owner
         return ""
-
-
-def _declaration_ok(declaration: str, preset: str | None, here: str,
-                    env: Mapping[str, str] | None) -> None:
-    """The launcher's declaration check, now: the declaration is there and unused, and,
-    when the job names its preset, for the name that preset's launch takes."""
-    from . import api, presets
-
-    name = None
-    if preset is not None:
-        kind, _, preset_name = preset.partition(".")
-        request = api.LaunchRequest(seat=preset_name if kind == "seat" else None,
-                                    project_preset=preset_name if kind == "project"
-                                    else None, cwd=here)
-        name = api.launch_name(presets.resolve(request, env=env))
-    check_one = api._declaration_check(declaration, name)
-
-    def unused(found):
-        refused = check_one(found)
-        if preset is None and isinstance(refused, api.DeclarationOtherName):
-            return None
-        return refused
-
-    api._check_declaration(declaration, unused, env)
 
 
 def _default_id(conn, brief_file: str | None, base: queue_store.Job | None, *,

@@ -83,7 +83,7 @@ class Said:
 
 class FakeTeller:
     def __init__(self):
-        self.tells, self.retried = [], []
+        self.tells, self.operators, self.retried = [], [], []
 
     def tell(self, module_name, name, key, to, text, **options):
         self.tells.append(SimpleNamespace(module=module_name, name=name, key=tuple(key),
@@ -93,6 +93,12 @@ class FakeTeller:
     def retry_told(self, module_name, prefix=None):
         self.retried.append(tuple(prefix or ()))
         return ()
+
+    def tell_operator(self, module_name, name, key, text, ring_line, *, ring=True):
+        self.operators.append(SimpleNamespace(
+            module=module_name, name=name, key=tuple(key), text=text,
+            ring_line=ring_line, ring=ring))
+        return SimpleNamespace(copy_state="sent", ring_state="rung" if ring else "off")
 
 
 def teller(level=watch.HEADS_UP_INTERFACE):
@@ -675,11 +681,13 @@ class FakeRounds:
                            for i, name in enumerate(self.leads)]}
 
 
-def launch(*, identity="rounds-lead", harness="claude", keep_warm="on"):
+def launch(*, identity="rounds-lead", harness="claude", keep_warm="on",
+           directors=("director",)):
     conn = store.connect()
     try:
         store.insert(conn, request_id="r1", by="ann", harness=harness, target="slot",
-                     cwd="/work", values={"keep_warm": keep_warm}, argv=[harness],
+                     cwd="/work", values={"keep_warm": keep_warm,
+                                           "director": list(directors)}, argv=[harness],
                      env={}, posture="operator", session_id=SID, slot="3",
                      identity=identity)
         conn.execute("UPDATE launches SET endpoint = ? WHERE request_id = ?",
@@ -714,12 +722,13 @@ def test_a_lead_cold_with_subagents_at_work_is_told_once_a_spell():
     [spell] = found.cold
     assert spell.lead == "rounds-lead" and spell.told
     [told] = comms.api.tells
-    assert told.to == ["rounds-lead"] and "to_queue_owner" not in told.options
+    assert told.to == ["director"] and "to_queue_owner" not in told.options
     assert told.options["heads_up"] == "session went cold with work out"
     assert told.key[0] == "cold-lead" and told.key[1:3] == ("r1", SID)
-    assert told.text.startswith("launcher: your session went cold at ")
-    assert told.text.endswith("with work out: subagents b2-builder, b2-checker. Their "
-                              "results wait for you; read them now.")
+    assert told.text.startswith(f"launcher: rounds-lead's session {SID} went cold at ")
+    assert told.text.endswith(f"with work out: subagents b2-builder, b2-checker. It can't "
+                              f"take this in. Relaunch it from outside: moxi launcher "
+                              f"relaunch {SID}.")
     item = SimpleNamespace(request_id="r1", session_id=SID, identity="rounds-lead")
     watch.run(now=NOW + 300, comms=comms, rounds_api=FakeRounds("rounds-lead"),
               cache=FakeCache(25.0), turns=FakeTurns(session), directing=None,
@@ -811,6 +820,25 @@ def test_a_comms_without_the_heads_up_gets_none():
     cold_pass(comms, session=FakeSession([agent("a1")]))
     [told] = comms.api.tells
     assert "heads_up" not in told.options
+
+
+def test_a_cold_lead_goes_to_the_fallback_but_never_to_itself():
+    turn_on()
+    config.set_value("launcher", "relaunch.fallback", value="queue-owner", by="test")
+    comms = teller(watch.OPERATOR_INTERFACE)
+    cold_pass(comms, session=FakeSession([agent("a1")]), directors=("rounds-lead",))
+    [told] = comms.api.tells
+    assert told.to == ["queue-owner"]
+    assert "rounds-lead" not in told.to
+
+
+def test_a_cold_lead_with_no_agent_recipient_copies_the_operator_without_a_ring_at_off():
+    turn_on()
+    comms = teller(watch.OPERATOR_INTERFACE)
+    cold_pass(comms, session=FakeSession([agent("a1")]), directors=())
+    assert comms.api.tells == []
+    [told] = comms.api.operators
+    assert told.key[0] == "cold-lead" and told.ring is False
 
 
 def test_a_lead_named_with_its_scope_answers_to_its_scoped_name():
