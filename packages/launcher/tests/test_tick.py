@@ -893,6 +893,33 @@ def test_each_run_gets_its_own_hand_off_destination(usage, brief, tmp_path):
     assert second_request.typed["handoff_to"] == str(tick.state_dir() / "queue/j/2.md")
 
 
+def test_an_antigravity_run_composes_its_hand_off_parent_dir_as_an_added_dir(
+        usage, brief, tmp_path):
+    write_rotation(("agy", "antigravity", 1))
+    rotation.save("agy", {"target": "slot"})
+    add(brief, tmp_path, "--id", "j")
+
+    class ComposingLauncher(Launcher):
+        def __init__(self):
+            super().__init__()
+            self.composition = None
+
+        def __call__(self, request, *, env=None):
+            self.composition = api.preview(request, env=env)
+            self.argv = list(self.composition.argv)
+            return super().__call__(request, env=env)
+
+    launcher = ComposingLauncher()
+    run_tick(usage, launcher)
+    assert launcher.composition is not None
+    job = find("j")
+    handoff_dir = tick.handoff_path(job, job.runs[0]).parent
+    argv = launcher.composition.argv
+    assert argv.count("--add-dir") == 1
+    assert argv[argv.index("--add-dir") + 1] == str(handoff_dir)
+    assert launcher.composition.values["reach"]["dirs"] == [str(handoff_dir)]
+
+
 def test_a_continuation_starts_fresh_with_the_last_written_hand_off(
         usage, brief, tmp_path):
     job = launched(usage, brief, tmp_path)

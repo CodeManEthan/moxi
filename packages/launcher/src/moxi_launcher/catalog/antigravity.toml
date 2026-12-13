@@ -93,6 +93,7 @@ composer = "plain"
 command = "agy"
 links = ["slots"]
 passthrough = false
+reach = "add_dir"
 
 [catalog.trust]
 flag = "--settings"
