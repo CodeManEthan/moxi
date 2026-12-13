@@ -1,0 +1,34 @@
+{
+  "tip": "679a9009b15bf11c6167328c1d05591fe2f0ae03",
+  "base": "6ab7a8e3862f70754f7241cad1eb98c561e65b96",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 6ab7a8e3862f70754f7241cad1eb98c561e65b96",
+  "exit": 1,
+  "packages": {
+    "moxi": "failed",
+    "moxi-dev": "passed",
+    "rounds": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/rounds/tests/test_serve.py::test_on_windows_the_near_side_gone_stops_the_far_run_of_the_place_held"
+  ],
+  "environment_failures": [
+    {
+      "id": "packages/moxi/tests/test_units_systemd.py::test_systemd_analyze_verifies_every_generated_file",
+      "kind": "no-system-bus",
+      "why": "systemd-analyze: 'Failed to connect to system bus' plus no-IPv6 kernel makes the relay socket unit lose its Listen setting",
+      "rerun": "failed"
+    },
+    {
+      "id": "packages/moxi/tests/test_units_systemd.py::test_systemd_analyze_reads_the_path_line",
+      "kind": "no-system-bus",
+      "why": "stderr 'Failed to connect to system bus: No such file or directory' from systemd-analyze",
+      "rerun": "failed"
+    }
+  ],
+  "duration_s": 1221,
+  "failure_text": {
+    "packages/rounds/tests/test_serve.py::test_on_windows_the_near_side_gone_stops_the_far_run_of_the_place_held": "        record = wait_for(lambda: (holder_record(far) or {}).get(\"run_pid\") and holder_record(far),\n                          timeout=PROC_WAIT_S, what=\"the holder record naming the run\")\n        place = check_line.slot_path(far.lock, record[\"check_lock\"])\n>       command = proc.identity(int(marker.read_text()))\n                                ^^^^^^^^^^^^^^^^^^^^^^^\nE       ValueError: invalid literal for int() with base 10: ''\n\ntests/test_serve.py:619: ValueError"
+  },
+  "notes": "git 2.43.0 (git-core PPA blocked by proxy); no failure traced to repo fallback mode. Playwright chromium-1248 download blocked; preinstalled 1243 symlinked, browser smoke test passed. 'moxi' reads failed only from the two environment failures, which failed rerun."
+}
