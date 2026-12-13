@@ -278,6 +278,7 @@ def test_a_refused_delivery_is_unhandled_at_once_and_not_put_back(rig, launch, f
     assert len(adapter.fake.delivered) == 1, "not handed again at once"
     adapter.fake.answer = "start"
     adapter.fake.start_turn()
+    rig.clock.advance(5)
     adapter.fake.end_turn("answer")              # the next release point
     rows = delivered(adapter.fake, 2)
     assert "try again" in rows[1].text and rows[1].steer is False

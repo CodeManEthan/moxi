@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 import time
 import uuid
+from types import SimpleNamespace
 
 import pytest
 from conftest import (cursor_of, as_frames, digest_ids, projects_root, put_cursor, queued,
@@ -83,7 +84,7 @@ class Peer:
     connection, one serving thread), so a test reads the outcome without sleeping."""
 
     def __init__(self, rig, *, name, scope=None, global_=False,
-                 adapter="claude-shim"):
+                 adapter="claude-shim", session_id=None):
         self.rig = rig
         self.frames: list = []
         self.client = DaemonClient(daemon_socket(), on_push=as_frames(self.frames)).connect()
@@ -93,7 +94,8 @@ class Peer:
         else:
             kw["scope"] = scope
         if adapter == "claude-shim":
-            kw.update(session_id=str(uuid.uuid4()), projects_root=str(projects_root()),
+            kw.update(session_id=session_id or str(uuid.uuid4()),
+                      projects_root=str(projects_root()),
                       turned=True)
         elif adapter in ("codex", "opencode"):
             kw["report"] = {"session_id": f"thread-{uuid.uuid4()}", "turned": True}
@@ -412,6 +414,7 @@ def test_a_live_message_behind_a_row_left_unhandled_is_pushed_at_once(
     assert peer.handed() == [first, live], "pushed, not queued behind the row"
     assert peer.payloads()[1].get("held") is None
     assert first not in rig.daemon.bindings[REVIEWER_Q].delivered
+    rig.clock.advance(5)
     peer.turn()
     assert peer.handed() == [first, live, first], "the row goes at the next release point"
     assert peer.payloads()[2].get("held") is True
@@ -522,7 +525,7 @@ def test_a_failed_hand_in_settles_inside_an_earlier_turns_window_without_closing
 def test_a_handed_row_is_not_handed_again_until_named_unhandled(rig, reads, peers):
     """A second `turn` does not hand a row again. Named `unhandled`, it is
     not handed by the frame that reported it (its release runs before settle), and is
-    handed at the next release point."""
+    handed at a release point after its first back-off."""
     reads[REVIEWER_Q] = cache.WARM
     peer = peers()
     held = post(rig, [REVIEWER_Q], "later", held=True)
@@ -535,6 +538,7 @@ def test_a_handed_row_is_not_handed_again_until_named_unhandled(rig, reads, peer
     assert peer.held() == [held], "not by the frame that reported it"
     assert held not in rig.daemon.bindings[REVIEWER_Q].delivered
     assert rows(rig, REVIEWER_Q) == {held}
+    rig.clock.advance(5)
     peer.turn()
     assert peer.held() == [held, held]
 
@@ -550,9 +554,161 @@ def test_an_unhandled_live_id_becomes_a_row_and_goes_at_the_next_release(rig, re
     assert record_rows(rig.record, REVIEWER_Q) == {live}
     assert peer.handed() == [live]
     peer.ready("compact")
+    assert peer.handed() == [live]
+    rig.clock.advance(5)
+    peer.ready("compact")
     assert peer.handed() == [live, live] and peer.held() == [live]
     peer.turn(handled=[live])
     assert rows(rig, REVIEWER_Q) == set()
+
+
+def test_unhandled_hands_wait_five_seconds_then_ten(rig, reads, peers):
+    reads[REVIEWER_Q] = cache.WARM
+    peer = peers()
+    mid = post(rig, [REVIEWER_Q], "back off this hand")
+    assert wait_until(lambda: peer.handed() == [mid])
+
+    peer.turn(unhandled=[mid], hand_in_failed=True, turned=False)
+    peer.ready("compact")
+    rig.clock.advance(4.999)
+    peer.ready("compact")
+    assert peer.handed() == [mid]
+    rig.clock.advance(0.001)
+    peer.ready("compact")
+    assert peer.handed() == [mid, mid]
+
+    peer.turn(unhandled=[mid], hand_in_failed=True, turned=False)
+    rig.clock.advance(9.999)
+    peer.ready("compact")
+    assert peer.handed() == [mid, mid]
+    rig.clock.advance(0.001)
+    peer.ready("compact")
+    assert peer.handed() == [mid, mid, mid]
+
+
+def test_one_messages_backoff_does_not_hold_another_message(rig, reads, peers):
+    reads[REVIEWER_Q] = cache.WARM
+    peer = peers()
+    backed_off = post(rig, [REVIEWER_Q], "this hand failed")
+    assert wait_until(lambda: peer.handed() == [backed_off])
+    peer.turn(unhandled=[backed_off], hand_in_failed=True, turned=False)
+
+    reads[REVIEWER_Q] = cache.COLD
+    ready = post(rig, [REVIEWER_Q], "this row is ready")
+    row_for(rig, REVIEWER_Q, ready)
+    reads[REVIEWER_Q] = cache.WARM
+    peer.ready("resume")
+
+    assert peer.handed() == [backed_off, ready]
+    assert rows(rig, REVIEWER_Q) == {backed_off, ready}
+
+
+def test_unhandled_hand_backoff_stops_growing_at_ten_minutes(rig, reads, peers):
+    reads[REVIEWER_Q] = cache.WARM
+    peer = peers()
+    mid = post(rig, [REVIEWER_Q], "cap this backoff")
+    assert wait_until(lambda: peer.handed() == [mid])
+    peer.turn(unhandled=[mid])
+
+    with rig.daemon._lock:
+        key = (REVIEWER_Q, mid)
+        hand = rig.daemon.unhandled_hands[key]
+        rig.daemon.unhandled_hands[key] = type(hand)(
+            count=1_000_000, handed_at=hand.handed_at)
+
+    before = len(peer.handed())
+    rig.clock.advance(599.999)
+    peer.ready("compact")
+    assert len(peer.handed()) == before
+    rig.clock.advance(0.001)
+    peer.ready("compact")
+    assert len(peer.handed()) == before + 1
+
+
+def test_an_answered_turn_clears_unhandled_hand_backoff(rig, reads, peers):
+    reads[REVIEWER_Q] = cache.WARM
+    peer = peers()
+    mid = post(rig, [REVIEWER_Q], "the answer resets this")
+    assert wait_until(lambda: peer.handed() == [mid])
+    peer.turn(unhandled=[mid])
+
+    peer.turn(**{"answered": True})
+
+    assert peer.handed() == [mid, mid]
+
+
+def test_a_same_session_rebind_keeps_backoff_and_a_new_session_clears_it(
+        rig, reads, peers):
+    reads[REVIEWER_Q] = cache.WARM
+    session_id = "same-session"
+    peer = peers(session_id=session_id)
+    mid = post(rig, [REVIEWER_Q], "session-bound backoff")
+    assert wait_until(lambda: peer.handed() == [mid])
+    peer.turn(unhandled=[mid])
+    peer.close()
+
+    same = peers(session_id=session_id)
+    assert same.handed() == []
+    same.close()
+
+    replacement = peers(session_id="new-session")
+    assert replacement.handed() == [mid]
+
+
+def test_a_launcher_stuck_mark_holds_rows_logs_once_and_then_releases(
+        rig, reads, peers, monkeypatch, caplog):
+    from moxi import modules
+
+    state = {"stuck": True}
+    api = SimpleNamespace(stuck=lambda _: state["stuck"])
+    monkeypatch.setattr(modules, "load",
+                        lambda name: SimpleNamespace(ok=True, api=api))
+    reads[REVIEWER_Q] = cache.COLD
+    peer = peers()
+    mid = post(rig, [REVIEWER_Q], "held while stuck")
+    row_for(rig, REVIEWER_Q, mid)
+    reads[REVIEWER_Q] = cache.WARM
+
+    with caplog.at_level(logging.INFO, logger="comms.daemon"):
+        peer.ready("resume")
+        peer.ready("resume")
+    holds = [record.getMessage() for record in caplog.records
+             if "its session is marked stuck" in record.getMessage()]
+    assert holds == [f"holding 1 message(s) for {REVIEWER_Q}: "
+                     "its session is marked stuck"]
+    assert peer.handed() == [] and rows(rig, REVIEWER_Q) == {mid}
+
+    state["stuck"] = False
+    peer.ready("resume")
+    assert peer.handed() == [mid]
+
+
+@pytest.mark.parametrize("launcher", ["absent", "read-error"])
+def test_launcher_absence_or_read_error_leaves_the_backoff_as_the_only_hold(
+        rig, reads, peers, monkeypatch, caplog, launcher):
+    from moxi import modules
+
+    if launcher == "absent":
+        found = SimpleNamespace(ok=False, api=None)
+    else:
+        def stuck(session_id):
+            assert session_id
+            raise RuntimeError("launcher store busy")
+
+        found = SimpleNamespace(ok=True, api=SimpleNamespace(stuck=stuck))
+    monkeypatch.setattr(modules, "load", lambda name: found)
+    reads[REVIEWER_Q] = cache.COLD
+    peer = peers()
+    mid = post(rig, [REVIEWER_Q], "launcher cannot hold this")
+    row_for(rig, REVIEWER_Q, mid)
+    reads[REVIEWER_Q] = cache.WARM
+
+    with caplog.at_level(logging.WARNING, logger="comms.daemon"):
+        peer.ready("resume")
+
+    assert peer.handed() == [mid]
+    if launcher == "read-error":
+        assert "could not read whether launcher marks session" in caplog.text
 
 
 def test_an_unhandled_id_this_binding_was_not_handed_is_ignored(rig, reads, peers):

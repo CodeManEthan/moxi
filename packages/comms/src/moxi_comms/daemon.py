@@ -49,6 +49,11 @@ Contract anchors:
     With `started_at` and the held and pending sets it answers the send verb's
     `query kind="readable"`, which the verb reads to tell when a thread went idle for
     the replier. It records delivery and decides nothing.
+  * a hand that returns unhandled backs off per name and message: 5 s after the first,
+    doubling to 10 minutes. An answered turn or a new session id clears the count; a
+    reconnect to the same session does not. Before a release, launcher may also mark
+    the session stuck, in which case every row stays queued. Both indexes are memory
+    only and queue rows remain durable.
   * the unanswered record: a shim that drops a debt
     whose reminder was ignored says so with an `unanswered` notify from its binding's
     own connection. The daemon keeps these in memory until the owing name's next
@@ -73,6 +78,7 @@ import contextlib
 import hashlib
 import hmac
 import logging
+import math
 import os
 import secrets
 import signal
@@ -203,6 +209,12 @@ SOURCES_UNREAD = ("startup", "clear", "compact")
 #: before the turn. 8 s, the last step, is eighty times that timer and leaves room for a
 #: loaded machine; a window costs at most this many reads.
 RELEASE_SETTLE_STEPS = (0.25, 0.5, 1.0, 2.0, 4.0, 8.0)
+#: Delay after the first hand that returns unhandled, doubled for each later one.
+UNHANDLED_BACKOFF_START_S = 5.0
+#: Longest delay between hands of one message to one name.
+UNHANDLED_BACKOFF_MAX_S = 10 * 60.0
+_UNHANDLED_BACKOFF_MAX_EXPONENT = math.ceil(math.log2(
+    UNHANDLED_BACKOFF_MAX_S / UNHANDLED_BACKOFF_START_S))
 # The operator's identity, `OPERATOR_NAME`. The operator has no session to hold mail for,
 # so `[held]` is read as absent for the operator, whose mail is live when an operator
 # session is bound and waits as offline mail otherwise.
@@ -352,6 +364,14 @@ class Binding:
     #: its `bind` named it. A tool token's row maps to it. None when the bind named none;
     #: such a binding registers no tool token.
     claim_key: str | None = None
+
+
+@dataclass(frozen=True)
+class _UnhandledHand:
+    """One name and message's consecutive unhandled-hand count and latest hand time."""
+
+    count: int
+    handed_at: float
 
 
 @dataclass
@@ -589,6 +609,15 @@ class Daemon:
         #: binding, by this daemon's clock. Memory only, under `_lock`; the trim drops
         #: entries older than `THREAD_IDLE`. It answers `query kind="readable"`.
         self.handed_at: dict[tuple[str, str], float] = {}
+        #: Consecutive hands returned unhandled, per (qualified name, message id). The
+        #: queue row is authoritative; this memory-only index only spaces later hands.
+        self.unhandled_hands: dict[tuple[str, str], _UnhandledHand] = {}
+        #: The newest session id reported for each qualified name, kept past an unbind
+        #: so another binding of the same session preserves `unhandled_hands`.
+        self.release_sessions: dict[str, str] = {}
+        #: qualified name -> session id whose stuck hold has been logged. Cleared when
+        #: launcher says it is no longer stuck or the binding reports a new session.
+        self.stuck_holds_logged: dict[str, str] = {}
         #: When this daemon started: the earliest a message it never handed over can
         #: have become readable since (`query kind="readable"`).
         self.started_at = self.clock()
@@ -2996,6 +3025,9 @@ class Daemon:
             dropped = sorted(self.queue.get(b.qualified, {}), key=_as_id)
             if dropped:
                 self.queue.pop(b.qualified, None)
+            self._clear_unhandled_hands(b.qualified)
+            self.release_sessions.pop(b.qualified, None)
+            self.stuck_holds_logged.pop(b.qualified, None)
             self._book("release the rows of", b.qualified,
                        lambda: self.books.release(b.qualified, ephemeral=True))
             return
@@ -3104,6 +3136,7 @@ class Daemon:
             rows = self.queue.get(qualified, {})
             for mid in ids:
                 rows.pop(mid, None)
+                self.unhandled_hands.pop((qualified, mid), None)
             if not rows:
                 self.queue.pop(qualified, None)
         self._book("drop rows of", qualified,
@@ -3131,6 +3164,7 @@ class Daemon:
                     rows.pop(mid, None)
                     if not rows:
                         self.queue.pop(q, None)
+                self.unhandled_hands.pop((q, mid), None)
             # An expired id a binding still holds (handed, or in a digest) is kept: its
             # next move (`open_digest`, a release) checks it. The rest are forgotten.
             held = {mid for rows in self.queue.values() for mid in rows}
@@ -3171,6 +3205,7 @@ class Daemon:
                     rows.pop(mid, None)
                     if not rows:
                         self.queue.pop(q, None)
+                self.unhandled_hands.pop((q, mid), None)
         log.info("dropped %d row(s) queued before their name was reserved: %s", len(gone),
                  ", ".join(f"{mid} for {q}" for q, mid in gone[:10]))
         return len(gone)
@@ -3272,6 +3307,7 @@ class Daemon:
         rows = self.queue.get(qualified, {})
         for mid in ids:
             rows.pop(mid, None)
+            self.unhandled_hands.pop((qualified, mid), None)
         if not rows:
             self.queue.pop(qualified, None)
         self._book("drop rows of", qualified, lambda: self.books.drop(qualified, ids))
@@ -3357,6 +3393,11 @@ class Daemon:
                 b.session_id = sid
                 b.turned = False
                 self.session_owner[sid] = b.qualified
+                previous = self.release_sessions.get(b.qualified)
+                if previous != sid:
+                    self._clear_unhandled_hands(b.qualified)
+                    self.stuck_holds_logged.pop(b.qualified, None)
+                    self.release_sessions[b.qualified] = sid
                 # A register's span opens once its binding is recorded; any other new
                 # id's opens once the binding's fields below are set, since it writes.
                 moved = not register
@@ -3560,6 +3601,9 @@ class Daemon:
         named = set(ended.handled) | set(ended.unhandled)
         if named:
             self._window_take(b, lambda mid: mid in named)
+        if answered:
+            with self._lock:
+                self._clear_unhandled_hands(b.qualified)
         self._settle(b, handled=ended.handled)
         if answered:
             if self._rows_wait(b):
@@ -3569,7 +3613,7 @@ class Daemon:
             self._release(b, flagged=True)
         else:
             self._open_window(b, opened, ended.unhandled)
-        self._settle(b, unhandled=ended.unhandled)
+        self._settle(b, unhandled=ended.unhandled, count_unhandled=not answered)
 
     def _on_hand_in_failed(self, b: Binding, ended) -> None:
         """Settle a hand-in that reached no turn, without making a release point."""
@@ -3656,15 +3700,19 @@ class Daemon:
                 if self.bindings.get(q) is not binding:
                     return 0
                 binding.releases_begun += 1
-                order = sorted((mid for mid in self.queue.get(q, {})
-                                if mid not in binding.delivered and mid not in exclude),
-                               key=_as_id)
-            for n, mid in enumerate(order):
+                waiting = sorted((mid for mid in self.queue.get(q, {})
+                                  if mid not in binding.delivered and mid not in exclude),
+                                 key=_as_id)
+            if not waiting:
+                return 0
+            stuck = self._launcher_marks_stuck(binding, len(waiting))
+            now = self.clock()
+            for n, mid in enumerate(waiting):
                 try:
                     msg = self.record.get_message(mid)
                 except Exception:                                  # noqa: BLE001
                     log.exception("release for %s: reading %s failed; %d row(s) wait for "
-                                  "the next release point", q, mid, len(order) - n)
+                                  "the next release point", q, mid, len(waiting) - n)
                     break
                 ml = parse_machine_line(msg.content) if msg is not None else None
                 if ml is None:
@@ -3683,11 +3731,14 @@ class Daemon:
                     # Past its expiry, or withdrawn: dropped here, never handed.
                     self._drop_rows(q, [mid], gone)
                     continue
+                if stuck:
+                    continue
                 if not flagged and _flagged(ml, q):
                     continue
                 with self._lock:
-                    if mid not in self.queue.get(q, {}):
-                        continue                 # settled meanwhile
+                    if (mid not in self.queue.get(q, {})
+                            or not self._unhandled_hand_due(q, mid, now)):
+                        continue                 # settled meanwhile or still backing off
                 if not self._claim(binding, mid):
                     continue
                 self._deliver(binding, msg, ml, self.attribute(msg, live=False),
@@ -3697,6 +3748,58 @@ class Daemon:
         if handed:
             log.info("released %d queued message(s) to %s", handed, q)
         return handed
+
+    def _launcher_marks_stuck(self, binding: Binding, waiting: int) -> bool:
+        """Whether launcher's optional read marks this binding's session stuck.
+
+        A missing or unreadable launcher leaves comms' own back-off in force. Store-read
+        failures are logged and never remove or hand a queue row by themselves.
+        """
+        session_id = binding.session_id
+        if not session_id:
+            return False
+        from moxi import modules
+
+        try:
+            found = modules.load("launcher")
+            stuck = bool(found.ok and found.api is not None
+                         and found.api.stuck(session_id))
+        except Exception as exc:                                   # noqa: BLE001
+            log.warning("release for %s could not read whether launcher marks session "
+                        "%s stuck: %s; applying only the unhandled-hand back-off",
+                        binding.qualified, session_id, exc)
+            return False
+        with self._lock:
+            if (self.bindings.get(binding.qualified) is not binding
+                    or binding.session_id != session_id):
+                return False
+            if not stuck:
+                self.stuck_holds_logged.pop(binding.qualified, None)
+                return False
+            first = self.stuck_holds_logged.get(binding.qualified) != session_id
+            self.stuck_holds_logged[binding.qualified] = session_id
+        if first:
+            log.info("holding %d message(s) for %s: its session is marked stuck",
+                     waiting, binding.qualified)
+        return True
+
+    def _unhandled_hand_due(self, qualified: str, message_id: str, now: float) -> bool:
+        """Whether one queued row's delay after its latest unhandled hand has passed.
+
+        Called under `_lock`.
+        """
+        hand = self.unhandled_hands.get((qualified, message_id))
+        if hand is None:
+            return True
+        exponent = min(hand.count - 1, _UNHANDLED_BACKOFF_MAX_EXPONENT)
+        delay_s = min(UNHANDLED_BACKOFF_START_S * (2 ** exponent),
+                      UNHANDLED_BACKOFF_MAX_S)
+        return now - hand.handed_at >= delay_s
+
+    def _clear_unhandled_hands(self, qualified: str) -> None:
+        """Clear every retry count for one name. Called under `_lock`."""
+        for key in [key for key in self.unhandled_hands if key[0] == qualified]:
+            del self.unhandled_hands[key]
 
     # ------------------------------------------------------------------ settle windows
     def _open_window(self, b: Binding, opened: float, unhandled) -> None:
@@ -3778,7 +3881,8 @@ class Daemon:
                      "the rows wait for the next release point", q, self._describe(clock),
                      w.steps[-1])
 
-    def _settle(self, binding: Binding, handled=(), unhandled=()) -> None:
+    def _settle(self, binding: Binding, handled=(), unhandled=(), *,
+                count_unhandled: bool = True) -> None:
         """An ack, in memory, after the books took it: each `handled` id has no row now
         and is this binding's handled; each `unhandled` id waits again (while the
         binding is the name's) and leaves `delivered`, so the next release point hands
@@ -3789,12 +3893,20 @@ class Daemon:
             for mid in handled:
                 binding.handled.add(mid)
                 rows.pop(mid, None)
+                self.unhandled_hands.pop((q, mid), None)
             if not rows:
                 self.queue.pop(q, None)
             for mid in unhandled:
                 binding.delivered.discard(mid)
                 if self.bindings.get(q) is binding:
                     self.queue.setdefault(q, {}).setdefault(mid, None)
+                    if count_unhandled:
+                        key = (q, mid)
+                        prior = self.unhandled_hands.get(key)
+                        handed_at = self.handed_at.get(key, self.clock())
+                        self.unhandled_hands[key] = _UnhandledHand(
+                            count=1 if prior is None else prior.count + 1,
+                            handed_at=handed_at)
         if unhandled:
             self._queue_flush()
 
