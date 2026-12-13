@@ -14,11 +14,12 @@ import sys
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any
 
 from moxi import modules, proc, times
 
-from . import job, quiet, recycle, slots, store
+from . import job, notices, quiet, recycle, slots, store
 
 #: How recently a request by the session or one of its subagents holds the close.
 SUBAGENT_RECENT_S = 600.0
@@ -30,6 +31,10 @@ DESCENDANT_POLL_S = 0.5
 PANE_END_S = 10.0
 #: How long the last person-sign read gets before an unreadable pane holds the close.
 PANE_READ_S = 2.0
+#: The least time between outside runs for one session id.
+RETRY_S = 300.0
+#: The longest an outside run may stay open before the watch ends it.
+OVERDUE_S = 900.0
 
 
 @dataclass(frozen=True)
@@ -388,7 +393,292 @@ class OutsideJob(job.RelaunchJob):
         return self._launch(request, env=self._launch_env)
 
     def _tell(self) -> None:
-        """Held and not-up tells are enabled with the restart setting in the later stage."""
+        """Tell a held reason or an outside relaunch that did not come up."""
+        run = store.get_run(self.conn, self.run_id)
+        if run is None or str(self.settings.get("relaunch.stuck", "off")) != "restart":
+            return
+        _tell_run(self.conn, run, self.row, comms=self.comms, current=self.settings)
+
+
+def restart(conn: Any, row: store.LaunchRow, session_id: str, *,
+            reading: Any | None = None, cache: Any = job.LOOK,
+            slots_api: Any = job.LOOK, sessions: Any = job.LOOK,
+            current: Mapping[str, Any] | None = None,
+            env: Mapping[str, str] | None = None,
+            now: float | None = None) -> store.Run | None:
+    """Start one eligible outside relaunch for a stuck session.
+
+    The same gate serves the first stuck mark and both held-run retry paths. It spaces
+    runs by ``RETRY_S`` for a session id, retries only a held end, and keeps a not-up
+    chain closed until cache records a later model request.
+    """
+    from . import relaunch, settings as launcher_settings, stuck
+
+    found_settings = launcher_settings.current() if current is None else current
+    if str(found_settings.get("relaunch.stuck", "off")) != "restart":
+        return None
+    moment = datetime.now(timezone.utc).timestamp() if now is None else float(now)
+    found = reading if reading is not None else stuck.read(
+        conn, row, session_id, cache=stuck.LOOK if cache is job.LOOK else cache,
+        now=moment)
+    if not getattr(found, "stuck", False):
+        return None
+
+    runs = _outside_runs(conn, row, session_id)
+    latest = runs[0] if runs else None
+    if any(moment - store.parse_time(run.created_at).timestamp() < RETRY_S
+           for run in runs):
+        return None
+    if latest is not None:
+        if latest.open or latest.outcome != "held" or latest.word == "answered":
+            if _not_up(conn, latest) and _request_after(
+                    conn, row, session_id, latest, found, cache=cache, now=moment):
+                pass
+            else:
+                return None
+
+    api = slots.api() if slots_api is job.LOOK else slots_api
+    handoff = relaunch.prepare_outside_handoff(
+        conn, row, session_id,
+        stopped_at=getattr(found.inputs[-1], "at", None) if found.inputs else None,
+        sessions=relaunch.LOOK if sessions is job.LOOK else sessions,
+        env=env)
+    run_id = store.new_run_id()
+    input_run = store.get_run(conn, found.inputs[-1].run_id) if found.inputs else None
+    at = store.stamp(datetime.fromtimestamp(moment, timezone.utc))
+    try:
+        run = store.insert_run(
+            conn, kind="relaunch", mode="outside", request_id=row.request_id,
+            session_id=session_id, by=store.LAUNCHER,
+            handoff_path=None if handoff is None else str(handoff), slot=row.slot,
+            pane_id=row.pane_id,
+            turn_number=None if input_run is None else input_run.turn_number,
+            job=f"slots:{job.job_name('relaunch', run_id)}",
+            gone=lambda name: job.gone(name, slots_api=api), at=at, run_id=run_id)
+    except store.RunOpen:
+        return None
+    relaunch.start_job(conn, run, "relaunch", api,
+                       dict(os.environ if env is None else env))
+    return store.get_run(conn, run.run_id)
+
+
+def watch_runs(conn: Any, *, cache: Any = job.LOOK, comms: Any = job.LOOK,
+               slots_api: Any = job.LOOK, sessions: Any = job.LOOK,
+               current: Mapping[str, Any] | None = None,
+               env: Mapping[str, str] | None = None,
+               now: float | None = None) -> tuple[str, ...]:
+    """End stale or overdue outside runs, tell them, then retry eligible holds."""
+    from . import settings as launcher_settings
+
+    found_settings = launcher_settings.current() if current is None else current
+    if str(found_settings.get("relaunch.stuck", "off")) != "restart":
+        return ()
+    moment = datetime.now(timezone.utc).timestamp() if now is None else float(now)
+    api = slots.api() if slots_api is job.LOOK else slots_api
+    found_comms = _comms_api() if comms is job.LOOK else comms
+    changed: list[str] = []
+    when = datetime.fromtimestamp(moment, timezone.utc)
+    at = store.stamp(when)
+    for run in store.runs(conn):
+        if run.kind != "relaunch" or run.mode != "outside" or not run.open:
+            continue
+        age_s = moment - store.parse_time(run.created_at).timestamp()
+        if store.run_stale(run, lambda name: job.gone(name, slots_api=api), when):
+            word, detail = store.JOB_GONE[1], "the outside relaunch job is gone"
+        elif age_s > OVERDUE_S:
+            word, detail = "overdue", "the outside relaunch stayed open past 15 minutes"
+        else:
+            continue
+        if not store.end_run(conn, run.run_id, "error", word=word, detail=detail, at=at):
+            continue
+        store.add_run_event(conn, run.run_id, "ended",
+                            {"outcome": "error", "word": word, "detail": detail}, at=at)
+        ended = store.get_run(conn, run.run_id)
+        row = store.get(conn, run.request_id)
+        if ended is not None:
+            _tell_run(conn, ended, row, comms=found_comms, current=found_settings)
+            changed.append(run.run_id)
+
+    latest: dict[tuple[str, str], store.Run] = {}
+    for run in store.runs(conn):
+        if run.kind == "relaunch" and run.mode == "outside":
+            latest.setdefault((run.request_id, run.session_id), run)
+    for run in latest.values():
+        if run.open or run.outcome != "held" or run.word == "answered":
+            continue
+        row = store.get(conn, run.request_id)
+        if row is None:
+            continue
+        started = restart(conn, row, run.session_id, cache=cache, slots_api=api,
+                          sessions=sessions, current=found_settings, env=env, now=moment)
+        if started is not None:
+            changed.append(started.run_id)
+    return tuple(changed)
+
+
+def _outside_runs(conn: Any, row: store.LaunchRow,
+                  session_id: str) -> list[store.Run]:
+    found = [run for request_id in store.chain(conn, row.request_id)
+             for run in store.runs(conn, request_id=request_id)
+             if run.kind == "relaunch" and run.mode == "outside"
+             and run.session_id == session_id]
+    return sorted(found, key=lambda run: (run.created_at, run.run_id), reverse=True)
+
+
+def _request_after(conn: Any, row: store.LaunchRow, session_id: str,
+                   run: store.Run, reading: Any, *, cache: Any,
+                   now: float) -> bool:
+    api = _cache_api() if cache is job.LOOK else cache
+    read = getattr(api, "last_requests", None)
+    if not callable(read):
+        return False
+    cutoff = store.parse_time(run.updated_at).timestamp()
+    ids = {session_id}
+    request_ids = set(store.chain(conn, row.request_id))
+    if run.new_request_id:
+        request_ids.add(run.new_request_id)
+    for request_id in request_ids:
+        launch = store.get(conn, request_id)
+        if launch is not None and launch.session_id:
+            ids.add(launch.session_id)
+        ids.update(sid for sid, _source in store.session_ids(conn, request_id))
+    root = recycle.claude_projects(api, row)
+    for sid in ids:
+        if sid == session_id and getattr(reading, "kind", None) == "read":
+            newest = getattr(reading, "newest_request_at", None)
+        else:
+            options: dict[str, object] = {"now": now}
+            if root is not None:
+                options["projects_root"] = root
+            try:
+                answer = read(row.harness, sid, **options)
+            except Exception:  # noqa: BLE001 -- an unread request cannot reopen the chain
+                continue
+            newest = (getattr(answer, "newest_at", None)
+                      if getattr(answer, "kind", None) == "read" else None)
+        if newest is not None and float(newest) > cutoff:
+            return True
+    return False
+
+
+def _came_up(conn: Any, run: store.Run) -> bool:
+    if run.outcome != "relaunched" or run.word or not run.new_request_id:
+        return False
+    row = store.get(conn, run.new_request_id)
+    return row is not None and row.state == "first-sent" and row.reason != "unconfirmed"
+
+
+def _not_up(conn: Any, run: store.Run) -> bool:
+    if run.kind != "relaunch" or run.mode != "outside" or run.open:
+        return False
+    if run.outcome == "error" and run.word in (store.JOB_GONE[1], "overdue"):
+        return True
+    events = store.run_events(conn, run.run_id)
+    return any(event.kind == "close" for event in events) and not _came_up(conn, run)
+
+
+def _tell_run(conn: Any, run: store.Run, row: store.LaunchRow | None, *,
+              comms: Any, current: Mapping[str, Any]) -> None:
+    if run.outcome == "held":
+        if run.word == "answered":
+            return
+        outcome = "held"
+        key = (outcome, run.word or "held", run.session_id)
+        body = held_text(run, row)
+        ring_line = _held_ring(row)
+    elif _not_up(conn, run):
+        outcome = run.outcome or "error"
+        key = (outcome, run.run_id)
+        body = not_up_text(conn, run, row)
+        ring_line = _not_up_ring(row)
+    else:
+        return
+    fallback = str(current.get("relaunch.fallback", "") or "")
+    _tell_agents(conn, run, row, outcome, key, body, comms=comms, fallback=fallback)
+    notices.tell_operator(conn, run, outcome, key, body, ring_line,
+                          comms=comms, ring=True)
+
+
+def _tell_agents(conn: Any, run: store.Run, row: store.LaunchRow | None,
+                 outcome: str, key: tuple[str, ...], body: str, *,
+                 comms: Any, fallback: str) -> None:
+    call = getattr(comms, "tell", None)
+    if not callable(call):
+        notices.notify(conn, run, row, outcome, comms=comms, fallback=fallback,
+                       body=body, operator_fallback=False)
+        return
+    to, _left_out = notices.awake_recipients(conn, run, row, comms)
+    if fallback.strip() and fallback.strip() not in to:
+        to.append(fallback.strip())
+    agent_key = (*key, "agents")
+    try:
+        told = call(notices.MODULE, notices.SENDER, agent_key, to, body, split=True,
+                    retry_reserved=True, why_nobody="no awake agent recipient")
+    except Exception as exc:  # noqa: BLE001 -- the run keeps the failed tell
+        store.add_run_event(conn, run.run_id, "notice",
+                            {"key": list(key), "verdict": "failed",
+                             "why": _words(exc), "text": body})
+        return
+    state = str(getattr(told, "state", None) or "sent")
+    store.add_run_event(conn, run.run_id, "notice",
+                        {"key": list(key), "verdict": state, "text": body})
+
+
+def held_text(run: store.Run, row: store.LaunchRow | None) -> str:
+    """The held outside close notice."""
+    identity = row.identity if row is not None and row.identity else "unnamed"
+    slot = f", slot {row.slot}" if row is not None and row.slot else ""
+    why = run.detail or run.word or "no reason was recorded"
+    look = (f"attach to slot {row.slot}, or " if row is not None and row.slot else "")
+    return (f"Moxi launcher: session {run.session_id} ({identity}{slot}) has stopped "
+            f"taking input, and the launcher did not close it: {why}. It tries again at "
+            "most every 5 minutes while the session stays stuck; you get this message "
+            f"once for this reason. To look: {look}run moxi launcher show "
+            f"{run.session_id}.")
+
+
+def not_up_text(conn: Any, run: store.Run, row: store.LaunchRow | None) -> str:
+    """The outside relaunch notice when the replacement did not come up."""
+    identity = row.identity if row is not None and row.identity else "unnamed"
+    slot = f", slot {row.slot}" if row is not None and row.slot else ""
+    close = next((event for event in store.run_events(conn, run.run_id)
+                  if event.kind == "close"), None)
+    stopped = times.clock(store.parse_time(close.at if close is not None
+                                           else run.created_at).timestamp())
+    detail = run.detail or run.word or "no detail was recorded"
+    if run.word == "close-failed":
+        return (f"Moxi launcher: session {run.session_id} ({identity}{slot}) stopped "
+                f"taking input at {stopped}. The launcher tried to close it, but its "
+                f"process would not end: {detail}. Nothing more will be tried until a "
+                "session of this launch makes a request. To look: "
+                f"{_look(row)}run moxi launcher show {run.session_id}.")
+    handoff = run.handoff_path or "no handoff"
+    action = (f"closed it and relaunched it from {handoff}"
+              if close is not None else
+              "started an outside relaunch job, which stopped before recording a close")
+    return (f"Moxi launcher: session {run.session_id} ({identity}{slot}) stopped taking "
+            f"input at {stopped}, so the launcher {action}, but the relaunch did not "
+            f"come up: {run.outcome or 'error'}: {detail}. Nothing more will be tried "
+            "until a session of this launch makes a request. To look: "
+            f"{_look(row)}run moxi launcher relaunch --status {run.run_id}.")
+
+
+def _look(row: store.LaunchRow | None) -> str:
+    return f"attach to slot {row.slot}, or " if row is not None and row.slot else ""
+
+
+def _held_ring(row: store.LaunchRow | None) -> str:
+    identity = row.identity if row is not None and row.identity else "a session"
+    slot = f" in slot {row.slot}" if row is not None and row.slot else ""
+    return (f"Moxi launcher: {identity}{slot} is stuck and was not closed; details in "
+            "your comms mail")[:120]
+
+
+def _not_up_ring(row: store.LaunchRow | None) -> str:
+    identity = row.identity if row is not None and row.identity else "a session"
+    slot = f" in slot {row.slot}" if row is not None and row.slot else ""
+    return (f"Moxi launcher: {identity}'s relaunch{slot} did not come up; details in "
+            "your comms mail")[:120]
 
 
 def _cache_api() -> Any | None:
@@ -396,6 +686,12 @@ def _cache_api() -> Any | None:
         return None
     found = modules.load("cache", interface=1)
     return found.api if found.ok else None
+
+
+def _comms_api() -> Any | None:
+    from . import presets
+
+    return presets.comms_api()
 
 
 def _bounded_read(call: Callable[[], Any], timeout_s: float) -> Any:
@@ -438,12 +734,18 @@ __all__ = [
     "CloseResult",
     "DESCENDANT_POLL_S",
     "EndedProcess",
+    "OVERDUE_S",
     "OutsideJob",
     "PANE_END_S",
     "PANE_READ_S",
     "ProcessTreeUnreadable",
+    "RETRY_S",
     "SUBAGENT_RECENT_S",
     "close_process",
     "descendants",
+    "held_text",
+    "not_up_text",
+    "restart",
+    "watch_runs",
     # keep-sorted end
 ]

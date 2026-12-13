@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 from moxi import proc
 
-from moxi_launcher import job, outside, store
+from moxi_launcher import job, outside, relaunch, store, stuck
 
 
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
@@ -152,7 +152,7 @@ def arm(conn, *, handoff="/work/h.md"):
 
 
 def run_outside(conn, run, monkeypatch, *, session=None, turns=None, slots_api=None,
-                cache=None, settings=None, check=None, launch=None,
+                cache=None, comms=None, settings=None, check=None, launch=None,
                 process_env=None, launch_parent=True, close=None, platform="linux"):
     session = Session() if session is None else session
     slots_api = Slots() if slots_api is None else slots_api
@@ -197,7 +197,7 @@ def run_outside(conn, run, monkeypatch, *, session=None, turns=None, slots_api=N
 
     runner = outside.OutsideJob(
         conn, run.run_id, turns=turns or Turns(session), slots_api=slots_api,
-        cache=cache, sessions=None, comms=None, check=fake_check, launch=fake_launch,
+        cache=cache, sessions=None, comms=comms, check=fake_check, launch=fake_launch,
         settings={**SETTINGS, **(settings or {})}, wall=lambda: NOW,
         platform=platform)
     outcome = runner.go()
@@ -488,6 +488,169 @@ def test_job_run_dispatches_an_outside_relaunch(monkeypatch):
     monkeypatch.setattr(outside, "OutsideJob", Outside)
     assert job.run("relaunch", "run-1", example=True) == "outside-ran"
     assert made == [(opened, "run-1", {"example": True})] and closed == [True]
+
+
+def stuck_reading(*, newest_at=None):
+    return stuck.Reading(
+        "read", newest_request_at=newest_at,
+        inputs=(stuck.Input("clear", "input-1", "2033-05-18T03:28:20.000000Z",
+                            "timeout"),
+                stuck.Input("clear", "input-2", "2033-05-18T03:31:40.000000Z",
+                            "timeout")))
+
+
+def restart_outside(conn, monkeypatch, *, now=NOW, reading=None):
+    started = []
+    monkeypatch.setattr(relaunch, "prepare_outside_handoff",
+                        lambda *args, **kwargs: Path("/work/h.md"))
+    monkeypatch.setattr(relaunch, "start_job",
+                        lambda opened, run, kind, api, env: started.append(run.run_id))
+    run = outside.restart(
+        conn, store.get(conn, "r1"), SID, reading=reading or stuck_reading(),
+        cache=Cache(newest_at=None), slots_api=Slots(), sessions=None,
+        current={"relaunch.stuck": "restart", "relaunch.fallback": ""}, now=now)
+    return run, started
+
+
+def test_the_stuck_trigger_starts_an_outside_run_with_its_job_and_handoff(
+        conn, monkeypatch):
+    run, started = restart_outside(conn, monkeypatch)
+    assert run is not None and started == [run.run_id]
+    assert (run.kind, run.mode, run.actor, run.handoff_path) == (
+        "relaunch", "outside", store.LAUNCHER, "/work/h.md")
+    assert run.job == f"slots:{job.job_name('relaunch', run.run_id)}"
+
+
+def test_a_held_outside_run_retries_after_five_minutes_but_not_twice(
+        conn, monkeypatch):
+    first = arm(conn)
+    store.end_run(conn, first.run_id, "held", word="person",
+                  at="2033-05-18T03:28:20.000000Z")
+    run, started = restart_outside(conn, monkeypatch, now=NOW)
+    assert run is not None and started == [run.run_id]
+    again, started_again = restart_outside(conn, monkeypatch, now=NOW + 299)
+    assert again is None and started_again == []
+
+
+def test_an_answered_hold_is_not_retried(conn, monkeypatch):
+    first = arm(conn)
+    store.end_run(conn, first.run_id, "held", word="answered",
+                  at="2033-05-18T03:28:20.000000Z")
+    run, started = restart_outside(conn, monkeypatch)
+    assert run is None and started == []
+
+
+def test_a_not_up_run_blocks_the_chain_until_a_later_request(conn, monkeypatch):
+    failed = arm(conn)
+    store.add_run_event(conn, failed.run_id, "close", {},
+                        at="2033-05-18T03:28:20.000000Z")
+    store.end_run(conn, failed.run_id, "error", word="broken",
+                  at="2033-05-18T03:28:20.000000Z")
+    blocked, blocked_starts = restart_outside(conn, monkeypatch, now=NOW)
+    assert blocked is None and blocked_starts == []
+
+    reopened, starts = restart_outside(
+        conn, monkeypatch, now=NOW,
+        reading=stuck_reading(newest_at=NOW - 10))
+    assert reopened is not None and starts == [reopened.run_id]
+
+
+class Tells:
+    GLOBAL = "global"
+
+    def __init__(self):
+        self.agent_keys, self.operator_keys, self.bodies = [], [], []
+        self._seen = set()
+
+    def policy_directors(self):
+        return ()
+
+    def split_tag(self, name):
+        return name, None
+
+    def qualify(self, name, scope):
+        return name
+
+    def tell(self, module, name, key, to, text, **options):
+        key = tuple(key)
+        already = key in self._seen
+        self._seen.add(key)
+        if not already:
+            self.agent_keys.append(key)
+            self.bodies.append(text)
+        return SimpleNamespace(state="already-told" if already else "sent")
+
+    def tell_operator(self, module, name, key, text, ring_line, *, ring=True):
+        key = tuple(key)
+        already = key in self._seen
+        self._seen.add(key)
+        if not already:
+            self.operator_keys.append(key)
+            self.bodies.append(text)
+        return SimpleNamespace(copy_state="already-told" if already else "sent",
+                               ring_state="not-rung" if already else "rung")
+
+
+def test_a_held_run_tells_agents_and_the_operator_once_under_the_held_key(
+        conn, monkeypatch):
+    comms = Tells()
+    settings = {"relaunch.stuck": "restart", "relaunch.fallback": "",
+                "relaunch.pass_env": []}
+    got = run_outside(conn, arm(conn), monkeypatch,
+                      slots_api=Slots(hold_error=RuntimeError("held elsewhere")),
+                      comms=comms, settings=settings)
+    assert comms.operator_keys == [("held", "busy", SID)]
+    assert comms.agent_keys == [("held", "busy", SID, "agents")]
+    assert "did not close it: slot 3 could not be held" in comms.bodies[0]
+    outside._tell_run(conn, got.run, store.get(conn, "r1"), comms=comms,
+                      current=settings)
+    assert len(comms.operator_keys) == 1 and len(comms.agent_keys) == 1
+
+
+def test_a_close_failure_tells_once_under_the_not_up_key(conn, monkeypatch):
+    comms = Tells()
+    settings = {"relaunch.stuck": "restart", "relaunch.fallback": "",
+                "relaunch.pass_env": []}
+    got = run_outside(conn, arm(conn), monkeypatch,
+                      close=RuntimeError("cannot signal"), comms=comms,
+                      settings=settings)
+    assert comms.operator_keys == [("not-exited", got.run.run_id)]
+    assert comms.agent_keys == [("not-exited", got.run.run_id, "agents")]
+    assert "process would not end" in comms.bodies[0]
+
+
+def test_a_successful_outside_relaunch_tells_nobody(conn, monkeypatch):
+    comms = Tells()
+    settings = {"relaunch.stuck": "restart", "relaunch.fallback": "",
+                "relaunch.pass_env": []}
+
+    def launch(request, *, env):
+        store.insert(
+            conn, request_id="r2", by="launcher", harness="claude", target="slot",
+            cwd="/work", values={"model": "opus", "director": []}, argv=["claude"],
+            env={}, posture="relaunched", session_id="new-session", slot="3",
+            identity=None, base_env={}, relaunch_of="r1")
+        store.set_state(conn, "r2", "started")
+        store.set_state(conn, "r2", "ready")
+        store.set_state(conn, "r2", "sending")
+        store.set_state(conn, "r2", "first-sent")
+        return SimpleNamespace(
+            base="row", outcome=SimpleNamespace(outcome="sent"), state="started",
+            reason=None, line="launch r2 started", request_id="r2", finding=None,
+            session_id="new-session")
+
+    got = run_outside(conn, arm(conn), monkeypatch, comms=comms, settings=settings,
+                      launch=launch)
+    assert got.outcome == "relaunched"
+    assert comms.agent_keys == [] and comms.operator_keys == []
+
+
+def test_an_error_after_the_outside_close_is_repairable(conn):
+    run = arm(conn)
+    store.add_run_event(conn, run.run_id, "close", {})
+    store.end_run(conn, run.run_id, "error", word="broken")
+    assert job.repairable(store.get_run(conn, run.run_id),
+                          store.run_events(conn, run.run_id))
 
 
 TREE_PROGRAM = r"""

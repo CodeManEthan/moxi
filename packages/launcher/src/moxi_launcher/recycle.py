@@ -355,6 +355,13 @@ def _expiry(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: An
         current_settings = settings if settings is not None else _settings()
         counted = stuck.read(conn, row, sid, cache=stuck_cache)
         if counted.stuck:
+            if not dry_run:
+                from . import outside
+
+                outside.restart(
+                    conn, row, sid, reading=counted,
+                    cache=job.LOOK if stuck_cache is stuck.LOOK else stuck_cache,
+                    slots_api=api, current=current_settings, env=env)
             return Verdict(None, "stuck", f"session {sid} has {counted.count} unanswered "
                            "inputs and no newer model request")
         reading = _quiet_read(found.session, row, api, current_settings)
@@ -405,11 +412,18 @@ def _compact(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, tu
         if not found.live or found.session is None:
             return Verdict(None, "not-live", f"session {session_id} is not live")
         sid = found.session_id or session_id
+        current_settings = settings if settings is not None else _settings()
         counted = stuck.read(conn, row, sid, cache=stuck_cache)
         if counted.stuck:
+            if not dry_run:
+                from . import job, outside
+
+                outside.restart(
+                    conn, row, sid, reading=counted,
+                    cache=job.LOOK if stuck_cache is stuck.LOOK else stuck_cache,
+                    slots_api=api, current=current_settings, env=env)
             return Verdict(None, "stuck", f"session {sid} has {counted.count} unanswered "
                            "inputs and no newer model request")
-        current_settings = settings if settings is not None else _settings()
         reading = _quiet_read(found.session, row, api, current_settings)
         verdict = _held(conn, row, "compact", reading)
         if verdict is None:
