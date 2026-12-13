@@ -91,6 +91,7 @@ def test_the_first_line_and_no_hello_before_the_session_id(claude):
     assert s.capabilities == frozenset({"deliver", "only-if-idle", "steer", "stop-handler",
                                         "clear", "exit", "compact", "agents",
                                         "stop-shells", "guards", "after-tool", "usage",
+                                        "reply-text",
                                         "environ", "fork", "keep", "stale-agents"})
     assert s.info["mod_version"] == "0.1.0"
 

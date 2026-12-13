@@ -23,12 +23,14 @@ from typing import Any, ClassVar
 #: the guard list at its tool calls. `after-tool`: an `after-tool` row's text reaches the
 #: model after the tool. `usage`: the session reports usage (Claude's readings, Codex's
 #: limits). `mcp-token`: the Codex host's `mcp.reload`. `environ`: the `environ` method.
+#: `reply-text`: listener events can carry the main loop's visible assistant text.
 #: `fork`: the `fork` method, a fork of the session's main loop. `keep`: the `keep` option
 #: of `deliver`, `fork` and `fork.continue`, and the `ack` method. `stale-agents`: the
 #: endpoint judges which `waiting` subagents are stale, and every reader of its agent list
 #: (`agents`, `facts.agents`, the busy checks) reads them `idle`.
 CAPABILITIES = ("deliver", "only-if-idle", "steer", "stop-handler", "clear", "exit",
                 "compact", "agents", "shells", "stop-shells", "guards", "after-tool", "usage",
+                "reply-text",
                 "mcp-token", "environ", "fork", "keep", "stale-agents")
 
 #: The most names one `environ` call may ask.

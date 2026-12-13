@@ -120,6 +120,7 @@ class PiHarness(Harness):
     name = NAME
     can = frozenset({"deliver", "only-if-idle", "steer", "stop-handler", "clear", "exit",
                      "compact", "agents", "stop-shells", "guards", "after-tool", "usage",
+                     "reply-text",
                      "environ", "keep"})
     live_wait_s = LIVE_WAIT_S
 

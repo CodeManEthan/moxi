@@ -127,6 +127,8 @@ session, `pid` walks up from a process to the nearest harness, and `harness_pid`
 only the endpoint whose harness process has that pid. `descendant_of_pid` walks down to
 the nearest harness strictly below a launcher process. `wait_ready` then waits for that
 session's ready event up to `timeout_s`.
+`moxi_turns.adapter_capabilities(harness)` reads the capability set declared by turns'
+adapter for that harness, or an empty set when turns has no adapter for it.
 
 ## Install
 
