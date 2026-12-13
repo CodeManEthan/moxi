@@ -1,0 +1,31 @@
+{
+  "tip": "42c316d3d772447bef5c82fdba70364f0a90a62f",
+  "base": "906a5913324f025c0346c0f4097b574cd5eaa34d",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 906a5913324f025c0346c0f4097b574cd5eaa34d",
+  "exit": 1,
+  "packages": {
+    "launcher": "failed",
+    "slots": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "slots:tests/test_live_slots.py::test_states_and_the_run_pane_facts",
+    "slots:tests/test_live_launch.py::test_a_missing_cwd_or_unknown_program_fails_and_never_starts",
+    "slots:tests/test_live_runs.py::test_a_hook_a_signal_ends_is_logged_as_that_signal"
+  ],
+  "environment_failures": [
+    {
+      "id": "launcher:tests/test_folder_trust.py::test_a_relative_paths_worktree_opened_through_a_symlink_gets_rules",
+      "kind": "old-git",
+      "why": "git 2.43.0 is older than 2.54 (git worktree add --relative-paths exits 129: unknown option)",
+      "rerun": "failed"
+    }
+  ],
+  "duration_s": 821,
+  "failure_text": {
+    "slots:tests/test_live_slots.py::test_states_and_the_run_pane_facts": "        assert isinstance(one.pane_pid, int) and one.pane_pid > 0\n        assert (two.state, two.launchable, two.idle) == (ENDED, True, True)\n>       assert two.pane_id == ended and two.dead_status == 3 and two.pane_pid is None\nE       AssertionError: assert ('%4' == '%4'\nE         \nE           %4 and None == 3)\nE        +  where None = Slot(number=2, name=None, state='ended', hold=None, launchable=True, idle=True, attached=0, label=None, pane_id='%4', ...ne, current_command=None, dead_status=None, last=None, created=1797142420.7144141, crashed=False, home_runs_shell=True).dead_status\ntests/test_live_slots.py:172: AssertionError",
+    "slots:tests/test_live_launch.py::test_a_missing_cwd_or_unknown_program_fails_and_never_starts": "        placed = go(1, \"true\", env=base, cwd=tmp_path / \"gone\")\n        assert placed.exec == \"failed\"\n        assert placed.exec_line.startswith(f\"failed: cwd: {tmp_path / 'gone'}: \")\n>       assert placed.dead_status == 127\nE       AssertionError: assert None == 127\nE        +  where None = Placed(slot=1, pane_id='%1', window_id='@1', exec='failed', exec_line='failed: cwd: /var/tmp/pytest-of-checker/pytest-1/popen-gw0/test_a_missing_cwd_or_unknown_0/gone: No such file or directory', dead_status=None, made_new=False).dead_status\ntests/test_live_launch.py:294: AssertionError",
+    "slots:tests/test_live_runs.py::test_a_hook_a_signal_ends_is_logged_as_that_signal": "                            timeout=PROC_WAIT_S,\n                            what=\"the hooks log line\")\ntests/test_live_runs.py:208: \n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \ncheck = <function test_a_hook_a_signal_ends_is_logged_as_that_signal.<locals>.<lambda> at 0x7fea5c4323e0>\ntimeout = 20.0, what = 'the hooks log line'\n    def wait_for(check, timeout: float = PROC_WAIT_S, what: str = \"the condition\"):\n        deadline = time.monotonic() + timeout\n        while time.monotonic() < deadline:\n            if value := check():\n                return value\n            time.sleep(0.02)\n>       raise AssertionError(f\"timed out waiting for {what}\")\nE       AssertionError: timed out waiting for the hooks log line\ntests/slots_kit.py:108: AssertionError"
+  },
+  "notes": "git 2.43.0 (git-core PPA blocked by proxy); Chromium 1243 symlinked as 1248 for Playwright, browser smoke test passed. launcher reads failed only from the old-git failure; 3 slots tmux tests failed in the full run and passed alone (tmux 3.4)."
+}
