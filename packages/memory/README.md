@@ -406,9 +406,9 @@ raised bound, memory subtracts identity lookup time from the weighing timeout an
 a 500 ms margin for its record, first-use imports and returning the answer to turns. The
 margin is not a display guarantee: the stored `shown` value says what memory's listener
 returned, and turns can still drop a late answer. The state store keeps no prompt or note
-text, removes its small trial records after 90 days, and `moxi memory status` summarizes
-the last seven days. The one-week comparison trial holds `reminder.enabled` on, so the
-note's opening reminder and the comparison sessions' reminder stay like for like.
+text, removes its small outcome records after 90 days, and `moxi memory status` summarizes
+the last seven days. To compare noted sessions with others, keep `reminder.enabled` on: the
+note opens with the reminder's sentence, so both groups then see it.
 
 A launch through turns also lets the two commands the start line names run without an
 approval prompt: Claude Code gets `Bash(moxi memory search:*)` and `Bash(moxi sessions

@@ -6,10 +6,10 @@
   `prompt_note.enabled`, or for the sessions of selected comms identities with
   `prompt_note.identities`; both are off by default. It weighs each prompt inside a
   session bound fixed at the endpoint's start, falls back without blocking or breaking a
-  prompt, and keeps a text-free 90-day record for the trial. `prompt_note.wait_ms`
+  prompt, and keeps a text-free 90-day record of each prompt's outcome. `prompt_note.wait_ms`
   bounds the weighing from 100 to 1500 ms, 800 by default. `moxi memory status` reports
-  the scope and seven days of note, partial, fallback and median timing counts. The
-  trial keeps `reminder.enabled` on so its comparison is like for like.
+  the scope and seven days of note, partial, fallback and median timing counts. To compare
+  noted sessions with others like for like, keep `reminder.enabled` on.
 - `moxi memory weigh` prints the short memory note for a prompt or UTF-8 standard input:
   parts mentioned in past sessions, their session counts and last times, new and common
   parts, and the closest sessions. It takes search's project, scratch, fork and subagent
