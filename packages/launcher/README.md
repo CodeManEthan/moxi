@@ -2056,8 +2056,10 @@ in it, `moxi launcher exit-session`, or `queue remove --end`), and so does a slo
 turns can't reach. Its wall-clock bound ends it either way, and a kept-open run that wrote
 `state: done` settles `done` there. While it runs, its job holds its folder and a job
 `--after` it waits. A queued slot run whose harness draws a held screen mid-run (agy's
-file-access card) is marked held in `queue list` and told to its notify name once per
-showing; its waiter presses nothing and ends nothing.
+file-access card or any other question card) is marked held in `queue list` and told to
+its notify name once per showing. A general agy card's notice quotes its question; the
+file-access card keeps its screen-name notice. The waiter presses nothing and ends
+nothing.
 
 Every queued run gets its own hand-off destination under the launcher's state directory,
 `queue/<job>/<run>.md`, and reads only what that run wrote there: the tick clears the

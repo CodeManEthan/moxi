@@ -447,9 +447,9 @@ class Watch:
             at = store.now()
             from . import tick
 
-            held_at = (f'agy\'s card "{question}"' if question is not None
-                       else f"{row.harness}'s {name}")
-            text = (f"{job.job_id} is held at {held_at} in slot "
+            held_screen = (f'agy\'s card "{question}"' if question is not None
+                           else f"{row.harness}'s {name}")
+            text = (f"{job.job_id} is held at {held_screen} in slot "
                     f"{row.slot} since {times.moment(at, show_seconds=True)}, and "
                     "nobody answers it there: attach to the slot and answer it, or "
                     f"end the job with moxi launcher queue remove --end {job.job_id}. "

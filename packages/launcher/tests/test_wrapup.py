@@ -554,6 +554,8 @@ def test_startup_held_skips_a_name_an_older_slots_lacks():
 
     api = HeldApi()
     assert startup.held("antigravity", api) == [api.file_screen_obj, api.card_screen_obj]
+    older = SimpleNamespace(AGY_FILE_ACCESS=api.file_screen_obj)
+    assert startup.held("antigravity", older) == [api.file_screen_obj]
     assert startup.held("antigravity", SimpleNamespace()) == []
     assert startup.held("claude", api) == []
 

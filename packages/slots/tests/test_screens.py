@@ -263,6 +263,8 @@ def test_agy_card_refuses_two_marked_option_rows():
 
 
 def test_agy_card_does_not_match_ready_working_survey_trust_or_model_output():
+    # B9's live working pane has a full-width rule directly above its input box and
+    # another directly above this `esc to cancel` footer; it has no navigation row.
     working = "\n".join([
         "Generating...", "─" * 80,
         "> Auto mode: edits & safe commands auto-approved", "─" * 80,

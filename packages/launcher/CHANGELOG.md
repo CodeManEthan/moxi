@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Any Antigravity question card that holds a queued slot run is marked held and told to
+  the run's notify name once per showing, with its question quoted in the notice. The
+  existing file-access card keeps its screen-name notice. The waiter presses nothing and
+  ends nothing.
 - The run queue now declares every agent run after it chooses the rotation entry, for
   the name that entry's launch takes. Each continuation gets its own declaration, while
   a launch made again with the same request id reuses its still-unused declaration.
