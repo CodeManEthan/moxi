@@ -17,10 +17,18 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .kill import KillAction, KillTarget, RUNTIME_STOP
-from .kill_process import OWN, PROTECTED, ProcessChecker, ProcessDecision
+from .kill_process import (
+    OWN,
+    PROTECTED,
+    ProcessChecker,
+    ProcessDecision,
+    ProtectedLookupError,
+)
 
 LOOKUP_FAILED = "the guard could not check what the stop reaches"
 REACHES_PROTECTED = "the stop reaches the login or another agent"
+
+_LOOKUP_TIMEOUT_S = 1.5
 
 _SYSTEMD_RELATIONS = (
     "BoundBy",
@@ -124,7 +132,7 @@ class StopView:
         if ran.returncode:
             if _not_found(ran.stderr):
                 return ()
-            raise StopLookupError(ran.stderr.strip())
+            raise StopLookupError("the systemd unit lookup could not finish")
         return tuple(
             line.split(None, 1)[0]
             for line in ran.stdout.splitlines()
@@ -145,7 +153,7 @@ class StopView:
         if ran.returncode:
             if _not_found(ran.stderr):
                 return None
-            raise StopLookupError(ran.stderr.strip())
+            raise StopLookupError("the systemd unit lookup could not finish")
         fields = _fields(ran.stdout)
         unit = fields.get("Id") or name
         if fields.get("LoadState") == "not-found":
@@ -174,13 +182,13 @@ class StopView:
             if _not_found(ran.stderr) or "no server running" in ran.stderr.lower() \
                     or "failed to connect" in ran.stderr.lower():
                 return None
-            raise StopLookupError(ran.stderr.strip())
+            raise StopLookupError("the tmux lookup could not finish")
         panes: list[TmuxPane] = []
         server_pid: int | None = None
         for line in ran.stdout.splitlines():
             fields = line.split("\t")
             if len(fields) != 11:
-                raise StopLookupError("tmux returned an unreadable pane row")
+                raise StopLookupError("the tmux lookup returned an unreadable pane row")
             try:
                 server_pid = int(fields[0])
                 panes.append(TmuxPane(
@@ -189,7 +197,7 @@ class StopView:
                     active=fields[10] == "1",
                 ))
             except ValueError as exc:
-                raise StopLookupError("tmux returned an unreadable pid or time") from exc
+                raise StopLookupError("the tmux lookup returned an unreadable pid or time") from exc
         return TmuxState(server_pid, tuple(panes))
 
     def screen(self) -> tuple[ScreenSession, ...]:
@@ -199,7 +207,7 @@ class StopView:
             return ()
         if ran.returncode and "no sockets found" not in ran.stdout.lower() \
                 and "no sockets found" not in ran.stderr.lower():
-            raise StopLookupError(ran.stderr.strip())
+            raise StopLookupError("the screen lookup could not finish")
         sessions: list[ScreenSession] = []
         for line in ran.stdout.splitlines():
             match = re.search(r"\b(\d+\.\S+)\s+\(", line)
@@ -218,19 +226,25 @@ class StopView:
         if ran.returncode:
             if _not_found(ran.stderr):
                 return None
-            raise StopLookupError(ran.stderr.strip())
+            raise StopLookupError("the launchd job lookup could not finish")
         match = re.search(r"^\s*pid\s*=\s*(\d+)\s*$", ran.stdout, re.MULTILINE)
         return int(match.group(1)) if match else None
 
     def _run(self, argv: tuple[str, ...]) -> subprocess.CompletedProcess[str] | None:
         try:
             return subprocess.run(
-                argv, capture_output=True, text=True, timeout=0.5, check=False,
+                argv, capture_output=True, text=True, timeout=_LOOKUP_TIMEOUT_S, check=False,
             )
         except FileNotFoundError:
             return None
         except (OSError, subprocess.TimeoutExpired) as exc:
-            raise StopLookupError(str(exc)) from exc
+            lookup = {
+                "launchctl": "launchd job",
+                "screen": "screen",
+                "systemctl": "systemd unit",
+                "tmux": "tmux",
+            }.get(argv[0], argv[0])
+            raise StopLookupError(f"the {lookup} lookup could not finish") from exc
 
 
 class StopChecker:
@@ -260,8 +274,10 @@ class StopChecker:
                 _append_unique(decisions, found)
                 if refusal is not None:
                     return StopDecision(action, tuple(decisions), refusal)
-        except StopLookupError:
-            return StopDecision(action, tuple(decisions), LOOKUP_FAILED)
+        except (ProtectedLookupError, StopLookupError) as exc:
+            detail = str(exc)
+            refusal = LOOKUP_FAILED if not detail else f"{LOOKUP_FAILED}: {detail}"
+            return StopDecision(action, tuple(decisions), refusal)
         except StopTargetError:
             return StopDecision(action, tuple(decisions), RUNTIME_STOP)
         refusal = REACHES_PROTECTED if any(

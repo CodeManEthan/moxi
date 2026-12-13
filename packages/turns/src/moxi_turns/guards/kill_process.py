@@ -14,7 +14,7 @@ import os
 import re
 import subprocess
 import sys
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -27,6 +27,9 @@ FOREIGN = "foreign"
 UNKNOWN = "unknown"
 NO_ROOT = "the session could not be identified"
 UNRESOLVED = "a process query could not be checked"
+LOOKUP_FAILED = "a protected-process lookup could not finish"
+
+_LOOKUP_TIMEOUT_S = 1.5
 
 _MARKER_KEYS = ("CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "OPENCODE_PID")
 _TOOL_MARKER_KEYS = (*_MARKER_KEYS, "CODEX_SESSION_ID", "CODEX_THREAD_ID")
@@ -189,26 +192,31 @@ class ProcessView:
                 return parts[2]
         return lines[0].split(":", 2)[-1] if lines else None
 
-    def pty_holders(self) -> frozenset[int]:
+    def holds_pty(self, pid: int) -> bool:
+        """Return whether one process holds the terminal multiplexer device."""
         if sys.platform.startswith("linux"):
-            return frozenset(proc.pid for proc in self.all() if _linux_holds_pty(proc.pid))
+            return _linux_holds_pty(pid)
         if sys.platform == "darwin":
-            return _mac_pty_holders()
-        return frozenset()
+            return pid in _mac_pty_holders()
+        return False
 
-    def graphical_pids(self, processes: Sequence[Process]) -> frozenset[int]:
-        """Return Linux processes in units tied to ``graphical-session.target``."""
+    def graphical_groups(self) -> frozenset[str]:
+        """Return Linux cgroups tied to ``graphical-session.target``."""
         if not sys.platform.startswith("linux"):
             return frozenset()
         try:
             ran = subprocess.run(
                 ["systemctl", "--user", "show", "*", "--property=Id,BoundBy,RequiredBy,PartOf,ControlGroup"],
-                capture_output=True, text=True, timeout=0.5, check=False,
+                capture_output=True, text=True, timeout=_LOOKUP_TIMEOUT_S, check=False,
             )
-        except (OSError, subprocess.TimeoutExpired):
-            return frozenset()
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ProtectedLookupError(
+                "the graphical-session unit lookup could not finish",
+            ) from exc
         if ran.returncode:
-            return frozenset()
+            raise ProtectedLookupError(
+                "the graphical-session unit lookup could not finish",
+            )
         groups: set[str] = set()
         for block in ran.stdout.split("\n\n"):
             fields = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
@@ -216,11 +224,7 @@ class ProcessView:
             group = fields.get("ControlGroup")
             if "graphical-session.target" in relations and group:
                 groups.add(group.rstrip("/"))
-        return frozenset(
-            proc.pid for proc in processes
-            if (group := self.cgroup(proc.pid)) is not None
-            and any(group == wanted or group.startswith(f"{wanted}/") for wanted in groups)
-        )
+        return frozenset(groups)
 
     def windows_shell_names(self) -> frozenset[str]:
         if sys.platform != "win32":
@@ -245,12 +249,20 @@ class ProcessView:
         try:
             ran = subprocess.run(
                 ["systemctl", "show", f"user@{uid}.service", "--property=MainPID", "--value"],
-                capture_output=True, text=True, timeout=0.3, check=False,
+                capture_output=True, text=True, timeout=_LOOKUP_TIMEOUT_S, check=False,
             )
             value = int(ran.stdout.strip())
-        except (OSError, ValueError, subprocess.TimeoutExpired):
-            return None
-        return value if ran.returncode == 0 and value > 0 else None
+        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+            raise ProtectedLookupError(
+                "the user-manager lookup could not finish",
+            ) from exc
+        if ran.returncode:
+            raise ProtectedLookupError("the user-manager lookup could not finish")
+        return value if value > 0 else None
+
+
+class ProtectedLookupError(RuntimeError):
+    """A protected-process lookup did not produce a trustworthy answer."""
 
 
 class ProcessChecker:
@@ -278,6 +290,14 @@ class ProcessChecker:
         self.processes = self.view.all()
         self.by_pid = {proc.pid: proc for proc in self.processes}
         self._env_cache: dict[int, Mapping[str, str] | None] = {}
+        self._cgroup_cache: dict[int, str | None] = {}
+        self._ancestry_cache: dict[int, tuple[tuple[int, float], ...]] = {}
+        self._graphical_groups: frozenset[str] | None = None
+        self._manager_pid: int | None = None
+        self._manager_read = False
+        self._pty_cache: dict[int, bool] = {}
+        self._session_scope: str | None = None
+        self._session_scope_read = False
         self.current_session = _current_session(
             self.sessions, self.current_pid, session_id, self.view,
         )
@@ -289,12 +309,11 @@ class ProcessChecker:
             or (self.current_session.session_id if self.current_session is not None else None)
             or self.env.get("CLAUDE_CODE_SESSION_ID")
         )
-        self._own_ancestry = _ancestry_ids(self.current_pid, self.view)
+        self._own_ancestry = frozenset(pid for pid, _ in self._ancestry(self.current_pid))
         self._root_ancestry = (
-            _ancestry_ids(self.root.pid, self.view) if self.root is not None else frozenset()
+            frozenset(pid for pid, _ in self._ancestry(self.root.pid))
+            if self.root is not None else frozenset()
         )
-        self._always_protected = self._always_protected_pids()
-        self._login_protected = self._login_protected_pids()
 
     @classmethod
     def live(cls, **values) -> "ProcessChecker":
@@ -338,13 +357,17 @@ class ProcessChecker:
         if proc is None:
             return ProcessDecision(pid, MISSING)
         name = proc.name
-        if pid in self._always_protected:
-            return ProcessDecision(pid, PROTECTED, name, self._always_protected[pid])
+        protected = self._always_protected_reason(proc)
+        if protected is not None:
+            return ProcessDecision(pid, PROTECTED, name, protected)
         own = self._is_own(proc)
-        if pid in self._login_protected and not own:
-            return ProcessDecision(pid, PROTECTED, name, self._login_protected[pid])
+        if own:
+            return ProcessDecision(pid, OWN, name, "inside this session")
+        protected = self._login_protected_reason(proc)
+        if protected is not None:
+            return ProcessDecision(pid, PROTECTED, name, protected)
         env = self._env(pid)
-        if own or _has_current_marker(env, self.root, self.session_id):
+        if _has_current_marker(env, self.root, self.session_id):
             return ProcessDecision(pid, OWN, name, "inside this session")
         if env is not None:
             marker = _marker(env)
@@ -368,14 +391,24 @@ class ProcessChecker:
             for pid in resolved:
                 if pid not in pids:
                     pids.append(pid)
-        return ActionDecision(action, tuple(self.read(pid) for pid in pids))
+        decisions: list[ProcessDecision] = []
+        try:
+            for pid in pids:
+                decisions.append(self.read(pid))
+        except ProtectedLookupError as exc:
+            return ActionDecision(
+                action,
+                tuple(decisions),
+                f"{LOOKUP_FAILED}: {exc}",
+            )
+        return ActionDecision(action, tuple(decisions))
 
     def read_tree(self, root_pid: int) -> tuple[ProcessDecision, ...]:
         """Read a process and every descendant in this checker's frozen table."""
         return tuple(
             self.read(proc.pid)
             for proc in self.processes
-            if _path_to(proc.pid, root_pid, self.view)
+            if self._path_to(proc.pid, root_pid)
         )
 
     def root_env(self) -> Mapping[str, str] | None:
@@ -386,85 +419,113 @@ class ProcessChecker:
         if self.root is None:
             return False
         return any(pid == self.root.pid and started == self.root.started
-                   for pid, started in _ancestry_with_start(proc.pid, self.view))
+                   for pid, started in self._ancestry(proc.pid))
 
     def _env(self, pid: int) -> Mapping[str, str] | None:
         if pid not in self._env_cache:
             self._env_cache[pid] = self.view.env(pid)
         return self._env_cache[pid]
 
-    def _always_protected_pids(self) -> dict[int, str]:
-        protected = {1: "pid 1"}
-        for pid in self._root_ancestry:
-            protected.setdefault(pid, "this session's ancestry")
+    def _ancestry(self, pid: int) -> tuple[tuple[int, float], ...]:
+        if pid not in self._ancestry_cache:
+            self._ancestry_cache[pid] = tuple(_ancestry_with_start(pid, self.view))
+        return self._ancestry_cache[pid]
+
+    def _path_to(self, pid: int, root_pid: int) -> tuple[int, ...]:
+        path = []
+        for found, _ in self._ancestry(pid):
+            path.append(found)
+            if found == root_pid:
+                return tuple(path)
+        return ()
+
+    def _cgroup(self, pid: int) -> str | None:
+        if pid not in self._cgroup_cache:
+            self._cgroup_cache[pid] = self.view.cgroup(pid)
+        return self._cgroup_cache[pid]
+
+    def _always_protected_reason(self, proc: Process) -> str | None:
+        if proc.pid == 1:
+            return "pid 1"
+        if proc.pid in self._root_ancestry:
+            return "this session's ancestry"
         if self.current_session is not None and self.current_session.endpoint_pid is not None:
-            protected[self.current_session.endpoint_pid] = "this session's endpoint"
+            if proc.pid == self.current_session.endpoint_pid:
+                return "this session's endpoint"
         for session in self.sessions:
             if session == self.current_session:
                 continue
-            for pid in self._other_session_harness_pids(session):
-                protected[pid] = "another session's harness path"
-            protected[session.pid] = "another session's harness"
-            if session.endpoint_pid is not None:
-                protected[session.endpoint_pid] = "another session's endpoint"
+            if proc.pid == session.pid:
+                return "another session's harness"
+            if proc.pid == session.endpoint_pid:
+                return "another session's endpoint"
+            if self._on_other_session_harness_path(proc.pid, session):
+                return "another session's harness path"
         if self.system.startswith("linux"):
-            manager = self.view.user_manager_pid(self.current_uid)
-            if manager is not None:
-                protected[manager] = "the user manager"
-            for proc in self.processes:
-                group = self.view.cgroup(proc.pid)
-                if group and re.search(rf"/user@{self.current_uid}\.service/init\.scope$", group):
-                    protected[proc.pid] = "the user manager"
+            group = self._cgroup(proc.pid)
+            if group and re.search(rf"/user@{self.current_uid}\.service/init\.scope$", group):
+                return "the user manager"
+            if group is None:
+                if not self._manager_read:
+                    self._manager_pid = self.view.user_manager_pid(self.current_uid)
+                    self._manager_read = True
+                if proc.pid == self._manager_pid:
+                    return "the user manager"
         elif self.system == "darwin":
-            for proc in self.processes:
-                if proc.user == self.current_user and proc.name.lower() == "launchd":
-                    protected[proc.pid] = "the user manager"
-        return protected
+            if _same_user(proc.user, self.current_user) and proc.name.lower() == "launchd":
+                return "the user manager"
+        return None
 
-    def _other_session_harness_pids(self, session: SessionProcess) -> frozenset[int]:
-        protected: set[int] = set()
-        for proc in self.processes:
-            path = _path_to(proc.pid, session.pid, self.view)
-            if not path:
-                continue
-            for pid in reversed(path):
-                protected.add(pid)
-                found = self.by_pid.get(pid)
-                env = self._env(pid)
-                if ((found is not None and _base(found.name).lower() in _TOOL_SHELLS)
-                        or (env is not None and any(env.get(key) for key in _TOOL_MARKER_KEYS))):
-                    break
-        return frozenset(protected)
+    def _on_other_session_harness_path(self, pid: int, session: SessionProcess) -> bool:
+        path = self._path_to(pid, session.pid)
+        if not path:
+            return False
+        for found_pid in reversed(path):
+            found = self.by_pid.get(found_pid)
+            env = self._env(found_pid)
+            if found_pid == pid:
+                return True
+            if ((found is not None and _base(found.name).lower() in _TOOL_SHELLS)
+                    or (env is not None and any(env.get(key) for key in _TOOL_MARKER_KEYS))):
+                return False
+        return False
 
-    def _login_protected_pids(self) -> dict[int, str]:
-        protected: dict[int, str] = {}
+    def _login_protected_reason(self, proc: Process) -> str | None:
         if self.system.startswith("linux"):
-            session_scope = _linux_session_scope(self.env, self._own_ancestry, self.view)
-            for proc in self.processes:
-                if proc.user == self.current_user and session_scope is not None:
-                    group = self.view.cgroup(proc.pid)
-                    if group and _cgroup_has_scope(group, session_scope):
-                        protected[proc.pid] = "the login session"
-            for pid in self.view.graphical_pids(self.processes):
-                protected[pid] = "the graphical session"
+            if not self._session_scope_read:
+                self._session_scope = _linux_session_scope(
+                    self.env,
+                    self._own_ancestry,
+                    self._cgroup,
+                )
+                self._session_scope_read = True
+            group = self._cgroup(proc.pid)
+            if _same_user(proc.user, self.current_user) and self._session_scope is not None \
+                    and group and _cgroup_has_scope(group, self._session_scope):
+                return "the login session"
+            if self._graphical_groups is None:
+                self._graphical_groups = self.view.graphical_groups()
+            if group and any(group == wanted or group.startswith(f"{wanted}/")
+                             for wanted in self._graphical_groups):
+                return "the graphical session"
         elif self.system == "darwin":
-            for proc in self.processes:
-                if proc.user == self.current_user and proc.name.lower() in _MAC_LOGIN_NAMES:
-                    protected[proc.pid] = "the desktop login"
+            if _same_user(proc.user, self.current_user) and proc.name.lower() in _MAC_LOGIN_NAMES:
+                return "the desktop login"
             boundary = _login_boundary(self.current_pid, self.by_pid, self.view, self.current_user)
-            if boundary is not None:
-                protected[boundary] = "the ssh login"
+            if proc.pid == boundary:
+                return "the ssh login"
         elif self.system == "win32":
             names = self.view.windows_shell_names()
-            for proc in self.processes:
-                if proc.user == self.current_user and _base(proc.name).lower() in names:
-                    protected[proc.pid] = "the desktop login"
+            if _same_user(proc.user, self.current_user) and _base(proc.name).lower() in names:
+                return "the desktop login"
             boundary = _login_boundary(self.current_pid, self.by_pid, self.view, self.current_user)
-            if boundary is not None:
-                protected[boundary] = "the ssh login"
-        for pid in self.view.pty_holders():
-            protected[pid] = "a terminal or multiplexer server"
-        return protected
+            if proc.pid == boundary:
+                return "the ssh login"
+        if proc.pid not in self._pty_cache:
+            self._pty_cache[proc.pid] = self.view.holds_pty(proc.pid)
+        if self._pty_cache[proc.pid]:
+            return "a terminal or multiplexer server"
+        return None
 
 
 def _live_sessions() -> tuple[SessionProcess, ...]:
@@ -593,13 +654,13 @@ def _marker(env: Mapping[str, str]) -> tuple[str, str] | None:
 def _linux_session_scope(
     env: Mapping[str, str],
     ancestry: Iterable[int],
-    view: ProcessView,
+    cgroup_of: Callable[[int], str | None],
 ) -> str | None:
     session = env.get("XDG_SESSION_ID")
     if session:
         return f"session-{session}.scope"
     for pid in ancestry:
-        group = view.cgroup(pid) or ""
+        group = cgroup_of(pid) or ""
         match = re.search(r"(?:^|/)(session-[^/]+\.scope)(?:/|$)", group)
         if match:
             return match.group(1)
@@ -618,12 +679,23 @@ def _login_boundary(
 ) -> int | None:
     for pid in _ancestry(current_pid, view):
         proc = by_pid.get(pid)
-        if proc is None or proc.user != current_user or proc.ppid is None:
+        if proc is None or not _same_user(proc.user, current_user) or proc.ppid is None:
             continue
         parent_proc = by_pid.get(proc.ppid)
-        if parent_proc is not None and parent_proc.user != current_user:
+        if parent_proc is not None and not _same_user(parent_proc.user, current_user):
             return pid
     return None
+
+
+def _same_user(found: str | None, current: str | None) -> bool:
+    """Compare local account names after dropping an optional machine or domain."""
+    if not found or not current:
+        return False
+    return _local_user(found) == _local_user(current)
+
+
+def _local_user(value: str) -> str:
+    return value.replace("/", "\\").rsplit("\\", 1)[-1].casefold()
 
 
 def _own_group(current_pid: int, by_pid: Mapping[int, Process]) -> int | None:
@@ -900,12 +972,22 @@ def _linux_holds_pty(pid: int) -> bool:
         for fd in Path(f"/proc/{pid}/fd").iterdir():
             try:
                 target = os.readlink(fd)
+            except FileNotFoundError:
+                continue
+            except PermissionError as exc:
+                raise ProtectedLookupError(
+                    "the terminal-holder lookup could not finish",
+                ) from exc
             except OSError:
                 continue
             if target == "/dev/ptmx" or target.startswith("/dev/ptm"):
                 return True
-    except OSError:
-        pass
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise ProtectedLookupError(
+            "the terminal-holder lookup could not finish",
+        ) from exc
     return False
 
 
@@ -913,10 +995,12 @@ def _mac_pty_holders() -> frozenset[int]:
     try:
         ran = subprocess.run(
             ["lsof", "-Fpn", "/dev/ptmx"], capture_output=True, text=True,
-            timeout=0.5, check=False,
+            timeout=_LOOKUP_TIMEOUT_S, check=False,
         )
-    except (OSError, subprocess.TimeoutExpired):
-        return frozenset()
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ProtectedLookupError(
+            "the terminal-holder lookup could not finish",
+        ) from exc
     return frozenset(int(line[1:]) for line in ran.stdout.splitlines()
                      if line.startswith("p") and line[1:].isdigit())
 
@@ -944,6 +1028,7 @@ def _current_uid() -> int | None:
 __all__ = [
     "ActionDecision",
     "FOREIGN",
+    "LOOKUP_FAILED",
     "MISSING",
     "NO_ROOT",
     "OWN",
@@ -952,6 +1037,7 @@ __all__ = [
     "ProcessChecker",
     "ProcessDecision",
     "ProcessView",
+    "ProtectedLookupError",
     "SessionProcess",
     "TargetResolutionError",
     "UNRESOLVED",

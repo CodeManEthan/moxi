@@ -28,6 +28,37 @@ RUNTIME_STOP = "a stop target fed at run time, which can't be checked"
 WINDOWS = "win32"
 SCRIPT_DEPTH = 3
 
+#: Command names the classifier can turn into a kill action.  The hook pre-filter builds
+#: its command-word expression from this same list.
+KILL_COMMAND_WORDS = (
+    "find",
+    "fuser",
+    "halt",
+    "invoke-cimmethod",
+    "kill",
+    "killall",
+    "launchctl",
+    "loginctl",
+    "logoff",
+    "osascript",
+    "pkill",
+    "poweroff",
+    "reboot",
+    "remove-ciminstance",
+    "restart-computer",
+    "screen",
+    "shutdown",
+    "spps",
+    "ssh",
+    "stop-computer",
+    "stop-process",
+    "systemctl",
+    "taskkill",
+    "tmux",
+    "wmic",
+    "xargs",
+)
+
 _PID = re.compile(r"[0-9]+")
 _GROUP = re.compile(r"-[0-9]+")
 _VARIABLE = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})")
@@ -212,6 +243,8 @@ def _command(words: list[ShellWord], dialect: str, before: ShellCommand | None,
     name = _base(words[0]).lower()
     if system == WINDOWS and name.endswith(".exe"):
         name = name[:-4]
+    if name not in KILL_COMMAND_WORDS and not name.endswith((".kill\0", ".kill")):
+        return []
     args = _args(words[1:])
     if dialect == "powershell":
         return _powershell(words[0], name, args, before)
@@ -903,7 +936,7 @@ def _action_refusal(action: KillAction) -> str:
 
 
 def _process_refusal(decision: object) -> str:
-    from .kill_process import FOREIGN, NO_ROOT, PROTECTED, UNRESOLVED
+    from .kill_process import FOREIGN, LOOKUP_FAILED, NO_ROOT, PROTECTED, UNRESOLVED
 
     action = decision.action
     if decision.refusal == NO_ROOT:
@@ -912,6 +945,9 @@ def _process_refusal(decision: object) -> str:
     if decision.refusal == UNRESOLVED:
         return _refusal(f"`{action.verb}` uses a process query that couldn't be checked",
                         _PRINT_PID)
+    if decision.refusal and decision.refusal.startswith(LOOKUP_FAILED):
+        detail = decision.refusal.removeprefix(f"{LOOKUP_FAILED}: ")
+        return _refusal(f"`{action.verb}` was refused because {detail}", _RETRY_STOP)
     process = next(item for item in decision.processes if item.refused)
     name = process.name or "process"
     what = f"`{action.verb}` would end pid {process.pid} ({name}), which"
@@ -943,9 +979,10 @@ def _stop_refusal(decision: object) -> str:
     from .kill_stop import LOOKUP_FAILED
 
     action = decision.action
-    if decision.refusal == LOOKUP_FAILED:
+    if decision.refusal and decision.refusal.startswith(LOOKUP_FAILED):
+        detail = decision.refusal.removeprefix(f"{LOOKUP_FAILED}: ")
         return _refusal(
-            f"`{action.verb}` was refused because the guard couldn't check what its stop reaches",
+            f"`{action.verb}` was refused because {detail}",
             _RETRY_STOP,
         )
     if decision.refusal == RUNTIME_STOP:
@@ -973,6 +1010,7 @@ def _refusal(what: str, fix: str) -> str:
 
 __all__ = [
     "GIT_BASH_PID",
+    "KILL_COMMAND_WORDS",
     "KillAction",
     "KillTarget",
     "RUNTIME_PID",
