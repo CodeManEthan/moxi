@@ -420,6 +420,27 @@ describe('what the context asks carry', () => {
     expect(originOf('raw, rewritten')).toBeNull() // nothing in flight any more
   })
 
+  test('a turn.start says whether the prompt it took asked the endpoint: not after a blocked one', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    // A typed prompt whose turn starts inside its submit: the prompt it took was asked.
+    w.classicInSubmit = async text => {
+      await $.classic.UserPromptSubmit({ prompt: text })
+      await $.turn.start({ text, turnId: 't1' })
+    }
+    await $.prompt.submit({ text: 'first', origin: { kind: 'composer' } })
+    await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
+    // A typed prompt asked, then dropped by another plugin's hook: no turn starts.
+    w.classicInSubmit = async text => { await $.classic.UserPromptSubmit({ prompt: text }) }
+    w.settle = async () => ({ drop: 'another plugin' })
+    await $.prompt.submit({ text: 'blocked', origin: { kind: 'composer' } })
+    // A background task's notice then opens a turn with no prompt asked for it.
+    await $.turn.start({ text: '<task-notification>done</task-notification>', turnId: 't2' })
+    const starts = w.reports().filter(r => r.kind === 'turn.start')
+    expect(starts.map(r => [r.turn_id, r.prompted])).toEqual([['t1', true], ['t2', false]])
+    expect(contextAsks(w).map(a => [a.text, a.origin])).toEqual([['first', 'composer'], ['blocked', 'composer']])
+  })
+
   test('a UserPromptSubmit with no prompt in flight carries origin null', async ($: E, on) => {
     const w = world(on)
     await attached($, w)

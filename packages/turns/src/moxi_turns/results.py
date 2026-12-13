@@ -602,12 +602,22 @@ class SessionEvent:
       and `record_path`, the file the harness writes this session's records to (None
       where it has none); `deadline`, the `time.monotonic()` time by which the rows'
       answers must be back in turns' hands (the ask's arrival plus
-      `after_tool.wait_ms`), past which an answer is dropped whole. For a row that names
+      `after_tool.wait_ms`), past which an answer is dropped whole. On the main loop
+      (`agent_id` None), also `own`, true when the person's own prompt opened or joined
+      the open turn and false otherwise, and, for a row whose `reply_text` option asks
+      for it, `reply_text`, the main loop's visible assistant text in the current turn so
+      far, read live from the harness (None when no row asked, the turn has no visible
+      text yet, or the harness cannot read mid-turn text); a subagent's call leaves both
+      None. For a row that names
       the call's tool (its `tools` option) on Claude Code, also `tool_input`, the
       tool's input object, and `tool_response`, the tool's result as the harness held it
       before the model's preview was made of it; when the two would not fit a 4 MiB
       message they are None and `tool_io_dropped` is true. Every other row, every other
       harness and every call of a tool no row names leaves all three None.
+    - On `turn`: `own`, true when the person's own prompt opened or joined the turn and
+      false otherwise; and, for a row whose `reply_text` option asks for it, `reply_text`,
+      the main loop's visible assistant text in the turn (None when no row asked, the
+      turn had no visible text, or the harness gives none).
     - On `ready`: `record_path`, the file the harness writes this session's records to
       as the adapter knows it at the event (None where it knows none).
     - On `prompt`: `text`, the prompt as the harness gave it, except on the turn a
@@ -671,6 +681,10 @@ class SessionEvent:
     tool_io_dropped: bool | None = None
     #: On `prompt`: the request API of the session's model, where the harness names it.
     api: str | None = None
+    #: On main-loop `after-tool` and `turn`, for a row that asks for it: the main loop's
+    #: visible assistant text in the current turn so far, read live from the harness;
+    #: None when no row asked, there is no visible text yet, or the harness gives none.
+    reply_text: str | None = None
 
 
 #: How a prompt waits for a child it fired: not at all, up to `wait_s`, or until the
