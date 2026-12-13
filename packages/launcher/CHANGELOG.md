@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A queued run whose claimed rounds step has its result recorded is ended at the next
+  tick and its job settles done; such a job is never launched again, after a wall-clock
+  cut or any other end. One that ends without that result ends no-result (failed), and
+  the jobs after it stay held.
 - A queued round job on Antigravity adds its round stage's scratch folder to agy's
   workspace through `--add-dir`, after its hand-off folder, when the job runs in the
   open build's worktree. When no folder is passed, the launch's reach line says why.

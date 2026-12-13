@@ -20,7 +20,11 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    run that has ended and was not settled by its waiter is settled here (`settle`);
    then reads, once, for each job of a stage's build step that ended `done` (by its
    waiter or here), whether the stage's check follows it, and queues it if so
-   (`moxi_launcher.queued_check`);
+   (`moxi_launcher.queued_check`); then reads, in one call to rounds, whether the runs
+   of the agent jobs not ended have their claimed step's result recorded, and ends each
+   running one that has through `queue.end_launch` (its tree a tick later, if its
+   harness still lives) and each continuing, waiting or held one `done` at once, so it is
+   never launched again (`moxi_launcher.step_result`);
 3. sweeps ended jobs older than `queue.keep_days` and their hand-off folders, lets the
    teller try again the queue's sends it still holds, and tells the notices not yet
    told; this runs at every tick, the switch on or off, so a send held over the
@@ -109,7 +113,8 @@ sweep removes the folders of the jobs it deletes. Only the file's first line is 
 
 For an agent job the outcomes, first match wins: off its branch or with its history
 rewritten, `failed`
-`off-branch`; ended by `queue remove --end`, `removed`; ended with no end written, the
+`off-branch`; ended by `queue remove --end`, `removed`; a last run the tick marked with
+its step's recorded result, `done` `result-recorded`, whatever its end; ended with no end written, the
 first time `continuing` `lost`, the second `failed` `lost`; a hand-off that reads
 `state: blocked`, `failed` `blocked`; ended at its wall-clock bound, `done` when its
 hand-off reads `state: done`, else `continuing` as a cut-off, reason
@@ -221,7 +226,8 @@ from moxi import store as core_store
 from moxi.config import ConfigError
 
 from . import (catalog, jobcap, live, presets, queue, queue_store, queued_check, room,
-               rotation, round_pull, round_step, store, targets, usage_client, waiter)
+               rotation, round_pull, round_step, step_result, store, targets, usage_client,
+               waiter)
 from .tick_stamp import LOCK_NAME, STAMP_NAME, read_stamp, stamp_path, state_dir
 
 #: The warning an entry gets whose own preset's run limit its wall-clock bound would cut
@@ -420,11 +426,11 @@ def _get(found: Mapping[str, Any], key: str, default: Any = None) -> Any:
 def tick(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
          teller: Any = ..., launch: Callable[..., Any] | None = None,
          at: datetime | None = None, rounds_api: Any = ...,
-         check_api: Any = ...) -> Ticked:
+         check_api: Any = ..., result_api: Any = ...) -> Ticked:
     """Run one tick. `room_api` is usage's room interface, `teller` comms' teller (None:
     none), `launch` the launcher's `api.launch`, `rounds_api` rounds' read API at
-    interface 2 and `check_api` at interface 4 (None: none); each found as installed
-    when left out."""
+    interface 2, `check_api` at interface 4 and `result_api` at interface 8 (None: none);
+    each found as installed when left out."""
     try:
         with files.lock(lock_path(env), timeout_s=0):
             done = None
@@ -433,7 +439,7 @@ def tick(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
                 try:
                     done = _Tick(conn, env=env, room_api=room_api, teller=teller,
                                  launch=launch, at=at, rounds_api=rounds_api,
-                                 check_api=check_api).run()
+                                 check_api=check_api, result_api=result_api).run()
                 finally:
                     conn.close()
             finally:
@@ -460,11 +466,15 @@ def write_stamp(done: Ticked | None, *, env: Mapping[str, str] | None = None) ->
 
 class _Tick:
     def __init__(self, conn, *, env, room_api, teller, launch, at,
-                 rounds_api: Any = None, check_api: Any = ...) -> None:
+                 rounds_api: Any = None, check_api: Any = ...,
+                 result_api: Any = ...) -> None:
         self.conn, self.env = conn, env
         self.rounds_api = round_step.rounds_api() if rounds_api is ... else rounds_api
         #: rounds' read API with `check_due`, looked up only when a build job owes it.
         self.check_api = check_api
+        #: rounds' read API with `launch_results`, looked up when a job not ended has a
+        #: run, or a done end asks.
+        self.result_api = result_api
         #: Each round step's tier as rounds gives it this tick, by its mark.
         self.tiers: dict[tuple, dict[str, Any] | None] = {}
         self.room_api = room_api
@@ -504,6 +514,7 @@ class _Tick:
         for job in queue_store.jobs(self.conn, ("launching", "running")):
             self._reap(job, enabled=enabled)
         self._checks()
+        self._results()
         self._hold_reminders()
         keep = _clamp(_get(self.settings, "queue.keep_days", 90), KEEP_DAYS, 90)
         gone = queue_store.sweep(self.conn, keep, at=store.stamp(self.at))
@@ -606,7 +617,7 @@ class _Tick:
                 self._admitted(admission, self._start(job, item, request_id=request_id))
                 return
             new = settle(self.conn, job, None, {"lost": True}, room_api=self.room_api,
-                         env=self.env, at=self.at)
+                         env=self.env, at=self.at, result_api=self._result_reader())
             self._settled(new)
             return
         if row.state == "failed":
@@ -635,7 +646,23 @@ class _Tick:
             end = {**end, "cause": jobcap.WAITER_GONE}
         if end is not None:
             self._settled(settle(self.conn, job, row, end, room_api=self.room_api,
-                                 env=self.env, at=self.at))
+                                 env=self.env, at=self.at,
+                                 result_api=self._result_reader()))
+
+    def _result_reader(self) -> Any:
+        """rounds' read API at `step_result.ROUNDS_INTERFACE`, looked up once a tick."""
+        if self.result_api is ...:
+            self.result_api = step_result.rounds_api()
+        return self.result_api
+
+    def _results(self) -> None:
+        """Read whether the runs of the jobs not ended have their step's result recorded,
+        and end each that has (`step_result`)."""
+        if not any(step_result.readable(job) for job in
+                   queue_store.jobs(self.conn, step_result.FOLLOWED)):
+            return
+        self.lines += step_result.follow(self.conn, self._result_reader(), at=self.at,
+                                         env=self.env)
 
     def _checks(self) -> None:
         """Read, for each build job that ended `done` and owes it, whether its stage's
@@ -1009,6 +1036,8 @@ class _Tick:
                 out.append(f"after {binding['id']}")
             elif end != "done":
                 out.append(f"after-failed {binding['id']}")
+                if dep is not None and dep.reason == step_result.NO_RESULT:
+                    end = f"{end} ({step_result.NO_RESULT})"
                 text = (f"queue: {job.chain}: {job.job_id} waits on {binding['id']}, "
                         f"which ended {end}; it launches only after a job that ended done.")
                 _add_notices(self.conn, job, text, f"after-failed:{job.seq}:"
@@ -2183,9 +2212,12 @@ def end_at_bound(conn, row: store.LaunchRow, *, by: str = "tick") -> dict[str, A
 def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
            end: Mapping[str, Any], *, room_api: Any = ...,
            env: Mapping[str, str] | None = None,
-           at: datetime | None = None) -> queue_store.Job | None:
+           at: datetime | None = None,
+           result_api: Any = ...) -> queue_store.Job | None:
     """Settle `job`'s ended run by the outcomes, once: None when the job is no longer
-    `launching` or `running` (another settled it)."""
+    `launching` or `running` (another settled it). `result_api` is rounds' read API at
+    `step_result.ROUNDS_INTERFACE` (None: none), found as installed when left out and
+    asked only at an end read `done`."""
     runs = [dict(r) for r in job.runs]
     run = runs[-1] if runs else {}
     request_id = run.get("request_id") or job.request_id
@@ -2195,6 +2227,9 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     lost_before = sum(1 for r in runs[:-1] if (r.get("end") or {}).get("outcome") == "lost")
     log_words = f" Run log: {_run_log(request_id, env)}." if request_id else ""
     tell, behind = None, False
+    done_tell: str | None = None
+    unread: str | None = None
+    marked = run.get(step_result.RESULT) if not job.is_command else None
     cut: dict[str, Any] | None = None
     moved = None if job.is_command else off_branch(run)
     # Read once, before the outcome: a hand-off from a run that committed is no loop.
@@ -2221,6 +2256,9 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         tell, behind = f"failed (off-branch: {moved}).", True
     elif run.get("ended_by_hand"):
         state, reason, outcome = "removed", "removed by hand", "removed"
+    elif isinstance(marked, Mapping):
+        state, reason, outcome = "done", step_result.RECORDED, step_result.RECORDED
+        done_tell = step_result.done_words(marked, ended=bool(marked.get("end_asked")))
     elif job.is_command and end.get("lost"):
         state, reason, outcome = "failed", "lost", "lost"
         tell, behind = "failed (lost: its waiter ended without writing an end).", True
@@ -2342,8 +2380,28 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         tell, behind = (f"failed (base-not-done: a base never continues, and its run "
                         f"ended {reason}).", True)
         state, reason = "failed", "base-not-done"
+    extra_events: list[queue_store.NewEvent] = []
+    if state == "done" and not job.is_command and not job.settings.get("base") \
+            and not step_result.has_result(job):
+        # A run of a step that records its own result is no pass without that result.
+        api = step_result.rounds_api() if result_api is ... else result_api
+        read = step_result.read_end(job, api)
+        if read is not None and read.recorded:
+            outcome = reason = step_result.RECORDED
+            rid = str(read.request_id)
+            run[step_result.RESULT] = step_result.mark(rid, read.answer, end_asked=False)
+            extra_events.append(step_result.recorded_event(job, rid, read.answer))
+            done_tell = step_result.done_words(read.answer, ended=False)
+        elif read is not None:
+            state = "failed"
+            outcome = reason = step_result.NO_RESULT
+            unread = read.error
+            extra_events.append(step_result.no_result_event(read))
+            tell, behind = step_result.no_result_words(job, read), True
     if state in ("done", "removed"):
         tell = f"ended {state}."
+    if state == "done" and done_tell:
+        tell = done_tell
     if run:
         run["end"] = {"outcome": outcome, "status": status, "signal": signal,
                       "at": end.get("at") or store.now(),
@@ -2355,6 +2413,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             run["end"].update(reason=waiter.WALL_CLOCK, by=end.get("by") or "waiter")
         if end.get("cause") in (jobcap.MEMORY, jobcap.WAITER_GONE):
             run["end"]["cause"] = end["cause"]
+        if unread is not None:
+            run["end"][step_result.UNREAD] = unread
         handle = run.get("usage_job")
         active_api = usage_client.api() if room_api is ... else room_api
         if handle and active_api is not None:
@@ -2366,7 +2426,7 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             except Exception as exc:  # noqa: BLE001 -- settlement itself must continue
                 run["usage_error"] = str(exc)
     events = [queue_store.NewEvent("ended", {"state": state, "cause": outcome,
-                                             "request_id": request_id})]
+                                             "request_id": request_id}), *extra_events]
     if turn_result is not None and turn_result.brief_completed:
         events.append(queue_store.NewEvent("brief-completed", {
             "entry": run.get("entry") or job.entry, "request_id": request_id}))
@@ -3036,7 +3096,8 @@ def _words(exc: BaseException) -> str:
 
 def on_run_end(conn, request_id: str, detail: Mapping[str, Any], *, lock: Path,
                room_api: Any = ..., teller: Any = ...,
-               wait_s: float = SETTLE_WAIT_S) -> queue_store.Job | None:
+               wait_s: float = SETTLE_WAIT_S,
+               result_api: Any = ...) -> queue_store.Job | None:
     """A waiter's settling of its own job, once its run ended: under the queue's lock,
     waiting up to `wait_s` for it, else left to the next tick. Nothing for a launch no
     queued job made."""
@@ -3050,7 +3111,7 @@ def on_run_end(conn, request_id: str, detail: Mapping[str, Any], *, lock: Path,
                     or job.request_id != request_id:
                 return None
             new = settle(conn, job, store.get(conn, request_id), detail,
-                         room_api=room_api)
+                         room_api=room_api, result_api=result_api)
             tell_notices(conn, _teller(teller), retry=False, seq=job.seq)
             return new
     except files.LockTimeout:

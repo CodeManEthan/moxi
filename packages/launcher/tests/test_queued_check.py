@@ -10,7 +10,8 @@ from datetime import datetime, timezone
 
 import pytest
 
-from moxi_launcher import module, queue, queue_store, queued_check, round_step, store, tick
+from moxi_launcher import (module, queue, queue_store, queued_check, round_step,
+                           step_result, store, tick)
 from test_round_step import Refused, Rounds
 from test_tick import Launcher, Teller, Usage, end_row, write_rotation
 
@@ -326,7 +327,9 @@ def test_a_job_with_no_round_step_queues_none(brief, tmp_path, rounds, check):
         "plain", queued_check.NOT_QUEUED) == []
 
 
-def test_a_build_jobs_other_steps_queue_none(brief, tmp_path, rounds, check):
+def test_a_build_jobs_other_steps_queue_none(brief, tmp_path, rounds, check, monkeypatch):
+    # A rounds without `launch_results`: a run that never claimed its step ends done.
+    monkeypatch.setattr(step_result, "rounds_api", lambda: None)
     queue.add(queue.Asked(brief_file=str(brief), caller_cwd=str(tmp_path), job_id="v",
                           round="p/r", stage="B2", step="verify-build", harness="claude"))
     run_tick(rounds, check)
