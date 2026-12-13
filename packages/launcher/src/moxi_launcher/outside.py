@@ -424,15 +424,20 @@ def restart(conn: Any, row: store.LaunchRow, session_id: str, *,
     if not getattr(found, "stuck", False):
         return None
 
-    runs = _outside_runs(conn, row, session_id)
+    runs = _outside_runs(conn, row, session_id=session_id)
+    chain_runs = _outside_runs(conn, row)
     latest = runs[0] if runs else None
     if any(moment - store.parse_time(run.created_at).timestamp() < RETRY_S
            for run in runs):
         return None
+    last_not_up = next((run for run in chain_runs if _not_up(conn, run)), None)
+    if (last_not_up is not None
+            and not _request_after(conn, row, session_id, last_not_up, found,
+                                   cache=cache, now=moment)):
+        return None
     if latest is not None:
         if latest.open or latest.outcome != "held" or latest.word == "answered":
-            if _not_up(conn, latest) and _request_after(
-                    conn, row, session_id, latest, found, cache=cache, now=moment):
+            if _not_up(conn, latest) and last_not_up == latest:
                 pass
             else:
                 return None
@@ -516,12 +521,12 @@ def watch_runs(conn: Any, *, cache: Any = job.LOOK, comms: Any = job.LOOK,
     return tuple(changed)
 
 
-def _outside_runs(conn: Any, row: store.LaunchRow,
-                  session_id: str) -> list[store.Run]:
+def _outside_runs(conn: Any, row: store.LaunchRow, *,
+                  session_id: str | None = None) -> list[store.Run]:
     found = [run for request_id in store.chain(conn, row.request_id)
              for run in store.runs(conn, request_id=request_id)
              if run.kind == "relaunch" and run.mode == "outside"
-             and run.session_id == session_id]
+             and (session_id is None or run.session_id == session_id)]
     return sorted(found, key=lambda run: (run.created_at, run.run_id), reverse=True)
 
 

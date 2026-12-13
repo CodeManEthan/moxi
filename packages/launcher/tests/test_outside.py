@@ -555,6 +555,27 @@ def test_a_not_up_run_blocks_the_chain_until_a_later_request(conn, monkeypatch):
     assert reopened is not None and starts == [reopened.run_id]
 
 
+def test_a_not_up_run_on_a_predecessor_blocks_the_replacement_chain(
+        conn, monkeypatch):
+    failed = arm(conn)
+    store.add_run_event(conn, failed.run_id, "close", {},
+                        at="2033-05-18T03:28:20.000000Z")
+    store.end_run(conn, failed.run_id, "error", word="broken",
+                  at="2033-05-18T03:28:20.000000Z")
+    replacement = "8a7b6c5d-4e3f-4210-9876-5a4b3c2d1e0f"
+    store.insert(
+        conn, request_id="r2", by="launcher", harness="claude", target="slot",
+        cwd="/work", values={"model": "opus", "director": []}, argv=["claude"],
+        env={}, posture="relaunched", session_id=replacement, slot="3",
+        identity=None, base_env={}, relaunch_of="r1")
+
+    run, started = restart_outside(
+        conn, monkeypatch, reading=stuck_reading(),
+        row=store.get(conn, "r2"), session_id=replacement)
+
+    assert run is None and started == []
+
+
 class Tells:
     GLOBAL = "global"
 
