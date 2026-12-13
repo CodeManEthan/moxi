@@ -4,6 +4,7 @@
                           [--from SPEC]... [--third-party] [--replace [--accept-diff]]
                           [--skills | --no-skills] [--skills-form auto|link|copy]
     moxi install <module> --setup-only
+    moxi install <module> --units-only [--replace]
 
 0. The catalogue (`moxi.catalogue`): a name it lists installs its first-party
    distribution. Any other name is refused with the nearest listed names, unless a
@@ -19,7 +20,17 @@
    by the module, the requirement is each such extra (`moxi-comms[cache]`), so every
    depending module's version range applies. `--from` gives requirements with a direct
    URL (`moxi-turns @ git+...`), for before PyPI holds the modules: give one for each Moxi
-   distribution the module needs that the environment lacks.
+   distribution the module needs that the environment lacks. A uv call ignores the uv
+   sources of a checkout for Moxi's distributions (`moxi._sources`), so a `--from` of a
+   checkout never swaps the installed moxi for the checkout's; in a uv tool environment
+   the names join the receipt's `no-sources-package` list. On Windows the executables
+   the running `moxi` can be are moved aside for the command's run (`_moxi_moved_aside`),
+   since Windows refuses to remove or write over a running one.
+
+   The uv call may replace the running moxi's files (an upgrade a module needs), so from
+   its start the install imports no module of moxi it hadn't imported before: what the
+   later steps use is loaded with this module, and they run each settle step in a fresh
+   process. `moxi uninstall` keeps the same rule from its re-run on.
 3. Run the settle step of each module the step installed, in a fresh process
    (`moxi._settle`): the move of its data out of an old host folder, its `SETUP`, and its
    units, with every daemon the move stopped started again however the step ends; then
@@ -48,6 +59,16 @@ doctor's fix for a setup that last ran at another version (`moxi._settle.setup_c
 A module not installed here is refused (exit 3), and so is any other option given with it
 (exit 2). A module that declares no `SETUP` is said, and nothing is recorded. A `SETUP` that
 fails leaves the record as it was, and the exit is 1.
+
+`--units-only` installs nothing and reaches no index either: of step 3 it runs only the
+module's units (`python -m moxi._settle MODULE --units-only`), under the same hold of the
+core lock, with no home move, `SETUP`, `setup.json` write, skills, questions or listeners.
+It writes a timer that will run only when the person at the keyboard says yes, holds it
+with one line otherwise, and restarts a daemon only when its own unit text changes
+(`moxi._settle.units_only`). It is the fix for a unit the plan would add, change or
+remove (`moxi.units.write_fix`). It takes `--replace` and no other option (exit 2); a
+module not installed here is refused (exit 3). It exits 1 when a unit failed, else 3 when
+it held a timer for the person, else 0.
 """
 
 from __future__ import annotations
@@ -56,10 +77,14 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import names
+# `units` is loaded here, before any uv call, since a step after the call uses it: the
+# settle child's command line names one of its flags (`moxi._settle.child_argv`).
+from . import _sources, names, units
 from ._settle import SETUP_ONLY
 from .cli import normalize, speakers_of
 from .exit import REFUSED
@@ -137,18 +162,10 @@ def parse_from(spec: str) -> Req:
                            f"'<distribution> @ git+https://...'")
     if req.marker is not None or ";" in spec:
         raise InstallError(f"--from {spec!r} carries a marker; give the requirement alone")
-    if not _is_moxi_distribution(req.name):
+    if not _sources.is_moxi_distribution(req.name):
         raise InstallError(f"--from {spec!r} is not a Moxi distribution (moxi or "
                            f"moxi-<module>)")
     return Req(normalize(req.name), sorted(normalize(e) for e in req.extras), url=req.url)
-
-
-def _is_moxi_distribution(name: str) -> bool:
-    name = normalize(name)
-    if name == names.HARNESS:
-        return True
-    prefix = f"{names.HARNESS}-"
-    return name.startswith(prefix) and names.is_module_name(name[len(prefix):])
 
 
 # -- the uv tool receipt ------------------------------------------------------------------
@@ -284,6 +301,8 @@ def tool_command(receipt: dict, prefix: Path, added: list[Req], uv: str,
 
     Returns the argv, the environment variables to set, and the requirements it installs.
     Files for the receipt's constraints, overrides and excludes are written in `scratch`.
+    The names whose uv sources the run ignores (`moxi._sources.ignored`) join the
+    receipt's `no-sources-package` list.
     """
     tool = receipt.get("tool")
     if not isinstance(tool, dict):
@@ -337,7 +356,7 @@ def tool_command(receipt: dict, prefix: Path, added: list[Req], uv: str,
     options = tool.get("options") or {}
     if not isinstance(options, dict):
         raise InstallError("the uv receipt's [tool.options] is not a table")
-    argv += receipt_options(options)
+    argv += receipt_options(_with_ignored(options, _sources.ignored(reqs).names))
 
     env = {"UV_TOOL_DIR": str(prefix.parent)}
     bins = {str(Path(e["install-path"]).parent) for e in tool.get("entrypoints") or ()
@@ -345,6 +364,21 @@ def tool_command(receipt: dict, prefix: Path, added: list[Req], uv: str,
     if len(bins) == 1:
         env["UV_TOOL_BIN_DIR"] = bins.pop()
     return argv, env, reqs
+
+
+def _with_ignored(options: dict, ignored: list[str]) -> dict:
+    """`options` with `ignored` added to its `no-sources-package` list, each name once,
+    the receipt's own names first."""
+    key = "no-sources-package"
+    held = options.get(key, [])
+    if not ignored or not isinstance(held, list) or not all(isinstance(n, str)
+                                                            for n in held):
+        return options  # nothing to add, or a list `receipt_options` refuses
+    merged: list[str] = []
+    for name in [*held, *ignored]:
+        if normalize(name) not in map(normalize, merged):
+            merged.append(name)
+    return {**options, key: merged}
 
 
 # -- the environment ----------------------------------------------------------------------
@@ -443,6 +477,90 @@ def _quote(arg: str) -> str:
     return shlex.quote(arg)
 
 
+def _preload_later_steps() -> None:
+    """Load the terminal-agent path the report can reach before an install's uv call."""
+    from . import config, harnesses, place, proc  # noqa: F401 -- importing is the preload
+    from .terminal import _walk  # noqa: F401 -- importing is the preload
+
+
+#: Put between a `moxi` executable's name and a hex part when it is moved aside on Windows.
+_ASIDE_MARK = ".old-"
+_WINDOWS = sys.platform == "win32"
+
+
+def _moxi_executables(env: InstallEnv) -> list[Path]:
+    """The executables a re-run may remove or write over that a running `moxi` can be: the
+    environment's own `Scripts\\moxi.exe` and, in a uv tool environment, each executable
+    uv put on PATH for the tool."""
+    found = [env.prefix / "Scripts" / "moxi.exe"]
+    tool = (env.receipt or {}).get("tool")
+    entries = tool.get("entrypoints") if isinstance(tool, dict) else None
+    for entry in entries if isinstance(entries, list) else ():
+        if isinstance(entry, dict) and isinstance(entry.get("install-path"), str):
+            found.append(Path(entry["install-path"]))
+    return list(dict.fromkeys(found))
+
+
+@contextmanager
+def _moxi_moved_aside(env: InstallEnv) -> Iterator[list[Path]]:
+    """On Windows, while the install or uninstall command runs: each executable a running
+    `moxi` can be is renamed to `<name>.old-<hex>` and a copy put back in its place.
+    Yields the renamed files.
+
+    Windows refuses to delete or write over an executable a process is running, which
+    the `moxi` that runs the command is, and uv's re-run removes and writes the tool's
+    executables again. Renaming a running executable is allowed, so the copy, which
+    nothing runs, is what uv removes or writes over, and the environment looks to uv as
+    it did. Afterwards each renamed file is removed; one still running stays, and the next
+    install or uninstall removes what is left of earlier ones first. Elsewhere it does
+    nothing: POSIX removes a running executable's name and the process keeps running.
+
+    A rename is refused while a file is open without delete sharing, and this process
+    holds its own executable open so: Python runs it as a zip, and `importlib.metadata`
+    keeps each zip on `sys.path` it has read open in its cache. The import caches are
+    cleared first, which closes them.
+    """
+    moved: list[Path] = []
+    if not _WINDOWS:
+        yield moved
+        return
+    import gc
+    import importlib
+    import secrets
+    import shutil
+
+    importlib.invalidate_caches()
+    gc.collect()
+
+    for path in _moxi_executables(env):
+        for left in path.parent.glob(f"{path.name}{_ASIDE_MARK}*"):
+            try:
+                left.unlink()
+            except OSError:
+                pass
+        if not path.is_file():
+            continue
+        aside = path.with_name(f"{path.name}{_ASIDE_MARK}{secrets.token_hex(4)}")
+        try:
+            path.rename(aside)
+        except OSError:
+            continue
+        try:
+            shutil.copy2(aside, path)
+        except OSError:
+            aside.replace(path)
+            continue
+        moved.append(aside)
+    try:
+        yield moved
+    finally:
+        for aside in moved:
+            try:
+                aside.unlink()
+            except OSError:
+                pass
+
+
 _SNAPSHOT = "import sys\nfrom moxi.cli import main\nsys.exit(main(['modules', '--json']))\n"
 
 
@@ -486,6 +604,16 @@ def run_settle(python: str, module: str, *, replace: bool = False,
     return _settle.run_child(_settle.child_argv(python, module, replace=replace,
                                                 accept_diff=accept_diff,
                                                 install_skills=install_skills))
+
+
+def run_units(python: str, module: str, *, replace: bool = False):
+    """Run module `module`'s unit step alone in a fresh process under this install's hold
+    of the core lock (`--units-only`), and wait for it however long it takes. Returns its
+    `moxi._settle.Outcome`."""
+    from . import _settle
+
+    return _settle.run_child(_settle.child_argv(python, module, replace=replace,
+                                                units_only=True))
 
 
 def run_setup(python: str, module: str):
@@ -541,6 +669,11 @@ def _parser(prog: str):
                         help="run the installed module's setup again and record it, "
                              "installing nothing and reaching no index; takes no other "
                              "option")
+    parser.add_argument("--units-only", dest="units_only", action="store_true",
+                        help="write the installed module's units alone, installing "
+                             "nothing and reaching no index; a timer that will run is "
+                             "written only when you say yes at the keyboard; takes no "
+                             "option but --replace")
     return parser
 
 
@@ -550,7 +683,8 @@ _OTHERS = (("with_", [], "--with"), ("without", [], "--without"), ("all", False,
            ("none", False, "--none"), ("from_", [], "--from"),
            ("third_party", False, "--third-party"), ("replace", False, "--replace"),
            ("accept_diff", False, "--accept-diff"),
-           ("skills", None, "--skills"), ("skills_form", None, "--skills-form"))
+           ("skills", None, "--skills"), ("skills_form", None, "--skills-form"),
+           ("units_only", False, "--units-only"))
 
 
 def _options_given(args) -> list[str]:
@@ -581,6 +715,12 @@ def main(argv: list[str] | None = None, prog: str = "moxi install") -> int:
         if given:
             parser.error(f"{SETUP_ONLY} runs the module's setup alone and takes no other "
                          f"option; drop {', '.join(given)}")
+    elif args.units_only:
+        given = [flag for flag in _options_given(args)
+                 if flag not in ("--units-only", "--replace")]
+        if given:
+            parser.error(f"--units-only writes the module's units alone and takes no "
+                         f"option but --replace; drop {', '.join(given)}")
     try:
         return Installer(args).run()
     except InstallError as exc:
@@ -601,6 +741,7 @@ class Installer:
         self.skills = getattr(args, "skills", None)
         self.skills_form = getattr(args, "skills_form", None)
         self.setup_only = bool(getattr(args, "setup_only", False))
+        self.units_only = bool(getattr(args, "units_only", False))
         #: The module's catalogue entry, when the catalogue lists it.
         self.listed = None
         self.setup_failed: list[str] = []
@@ -623,6 +764,8 @@ class Installer:
                                f"{names.reserved_why(module)}")
         if self.setup_only:
             return self._setup_only(module)
+        if self.units_only:
+            return self._units_only(module)
         both = sorted(set(self.yes) & set(self.no))
         if both:
             raise InstallError(f"--with and --without both name {', '.join(both)}")
@@ -723,6 +866,31 @@ class Installer:
                                f"`{setup_command(module)}` again to finish.")
         return 0 if outcome.code == 0 else 1
 
+    # --units-only ------------------------------------------------------------------
+    def _units_only(self, module: str) -> int:
+        """The module's unit step alone, in a child under the core lock; no environment
+        check, catalogue, index or install. 0, 1 when a unit failed, 3 when a timer
+        waits for the person at the keyboard."""
+        from . import modules, paths
+        from ._settle import guard_streams
+        from .cli import install_hint
+
+        found = modules.load(module)
+        if found.state == modules.ABSENT:
+            raise InstallError(f"{module} is not installed here, so it has no units to "
+                               f"write; {install_hint(module)}", exit_code=REFUSED)
+        if found.state != modules.PRESENT:
+            raise InstallError(f"{module} is {found.state}, so its units can't be written"
+                               + (f": {found.reason}" if found.reason else ""))
+        with _core_lock():
+            guard_streams()
+            outcome = run_units(str(paths.python()), module, replace=self.replace)
+        if outcome.interrupted:
+            raise InstallError(f"interrupted in {module}'s units. Run "
+                               f"`{units.write_fix(module, replace=self.replace)}` again "
+                               f"to finish.")
+        return outcome.code if outcome.code in (0, REFUSED) else 1
+
     # step 0 ----------------------------------------------------------------------
     def _catalogue_gate(self, module: str) -> None:
         """Refuse a name the catalogue doesn't list, unless a source or `--third-party`
@@ -761,6 +929,7 @@ class Installer:
 
     # the route ---------------------------------------------------------------------
     def _install(self, reqs: list[Req], before: dict) -> bool:
+        _preload_later_steps()
         env = self.env
         reqs = union(reqs, self.froms)
         if env.kind == TOOL:
@@ -771,16 +940,21 @@ class Installer:
             if uv is None:
                 raise InstallError("this is a uv tool environment, and uv is not on PATH")
             with tempfile.TemporaryDirectory(prefix="moxi-install-") as scratch:
-                argv, extra_env, _ = tool_command(env.receipt, env.prefix, reqs, uv,
-                                                  Path(scratch))
-                code = run(argv, extra_env)
+                argv, extra_env, ran = tool_command(env.receipt, env.prefix, reqs, uv,
+                                                    Path(scratch))
+                _check_uv(argv)
+                with _moxi_moved_aside(env):
+                    code = run(argv, extra_env)
         else:
             sourced = []
             for req in reqs:
                 source = None if req.url or req.editable else installed_source(req.name)
                 sourced.append(source.merged(req) if source else req)
-            reqs = sourced
-            code = run(_plain_command(reqs))
+            reqs = ran = sourced
+            argv = _plain_command(reqs)
+            _check_uv(argv)
+            with _moxi_moved_aside(env):
+                code = run(argv)
         if code != 0:
             print(f"moxi install: the install failed (exit {code}); nothing was set up.",
                   file=sys.stderr)
@@ -788,6 +962,11 @@ class Installer:
                 print("Before PyPI holds the modules, give one --from for each Moxi "
                       "distribution the module needs that this environment lacks; one "
                       "left out is looked for on the index.", file=sys.stderr)
+            if _sources.FLAG in argv:
+                if env.kind == TOOL and _sources.has_plain_workspace(ran):
+                    print(_sources.WORKSPACE_HINT, file=sys.stderr)
+                elif _sources.ignored(ran, have=()).by_url:
+                    print(_sources.URL_HINT, file=sys.stderr)
             return False
         if env.kind == TOOL:
             # The re-run rewrote the receipt; read it again for the next run.
@@ -954,8 +1133,18 @@ def _plain_command(reqs: list[Req]) -> list[str]:
     texts = [req.text() for req in reqs]
     uv = shutil.which("uv")
     if uv is not None:
-        return [uv, "pip", "install", "--python", sys.executable, *texts]
+        return [uv, "pip", "install", "--python", sys.executable,
+                *_sources.ignored(reqs).flags(), *texts]
     return [sys.executable, "-m", "pip", "install", *texts]
+
+
+def _check_uv(argv: list[str]) -> None:
+    """Refuse, naming the uv it needs, a uv call that ignores sources with a uv too old
+    to take the flag."""
+    if _sources.FLAG in argv:
+        why = _sources.uv_too_old(argv[0])
+        if why is not None:
+            raise InstallError(why)
 
 
 def _by_name(info: dict) -> dict[str, dict]:

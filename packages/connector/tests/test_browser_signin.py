@@ -20,7 +20,9 @@ import json
 import os
 import re
 import ssl
+import sys
 import threading
+from collections.abc import Mapping
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -39,10 +41,22 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
 DOOR = "door.example.net"
 BACK = "callback.example.net"
 
-#: Where Playwright keeps its browsers, read at import, before a test's fence points HOME
-#: and the XDG homes into its tmp: Playwright's own default, unless the run names one.
-BROWSERS = os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or str(
-    Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "ms-playwright")
+def _playwright_browsers(env: Mapping[str, str], platform: str) -> str:
+    """Playwright's browser directory before the test fence moves account folders."""
+    if given := env.get("PLAYWRIGHT_BROWSERS_PATH"):
+        return given
+    if platform == "darwin":
+        root = Path(env.get("HOME") or Path.home()) / "Library" / "Caches"
+    elif platform == "win32":
+        root = Path(env.get("LOCALAPPDATA")
+                    or Path(env.get("USERPROFILE") or Path.home()) / "AppData" / "Local")
+    else:
+        root = Path(env.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    return str(root / "ms-playwright")
+
+
+#: Where Playwright keeps its browsers, read before a test's fence moves account folders.
+BROWSERS = _playwright_browsers(os.environ, sys.platform)
 
 
 def certificate(where):
@@ -173,7 +187,7 @@ def test_a_real_browser_signs_in_through_the_page(make_host, fake, tmp_path, mon
         allowed = Gate(peer=lambda peer: None, shell=lambda env: None)
         host = asyncio.run(make_host(providers={
             "demo": provider(fake, echo_tool(fake), gate=allowed)}))
-        oauth = OAuth(grants.Store(), host.calllog, redirect_uris=(callback,))
+        oauth = OAuth(grants.Store(), host.calllog, callbacks={"claude": (callback,)})
         host.signin, host.redirect_uris = oauth, (callback,)
         with Running(host, origin,
                      methods={"mint_code": mint_method(oauth, host.registry)}) as d:

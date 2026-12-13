@@ -103,18 +103,27 @@ def when(newest):
 
 # -- the registration ------------------------------------------------------------------
 
-def test_the_six_rows_in_order():
+def test_the_four_rows_in_order():
     assert listeners.LISTENERS == (
         (("start",), "moxi_memory.listener:start"),
         (("start",), "moxi_memory.listener:lists"),
-        (("prompt",), "moxi_memory.listener:prompt"),
-        (("prompt",), "moxi_memory.listener:subconscious"),
+        (("prompt",), "moxi_memory.listener:prompt",
+         {"wait_ms": "moxi_memory.listeners:prompt_wait_ms"}),
         (("turn", "gone"), "moxi_memory.listener:fire"),
-        (("gone",), "moxi_memory.listener:subconscious_gone"),
     )
-    for _events, target in listeners.LISTENERS:
+    for row in listeners.LISTENERS:
+        target = row[1]
         name = target.split(":")[1]
         assert callable(getattr(listener, name))
+
+
+def test_the_prompt_bound_is_kept_only_when_a_note_switch_is_set():
+    assert listeners.prompt_wait_ms({}) is None
+    write_config("[prompt_note]\nidentities = ['seat']\nwait_ms = 900\n")
+    assert listeners.prompt_wait_ms({}) == 1400
+    assert listeners.kept_prompt_wait_ms() == 1400
+    write_config("[prompt_note]\nidentities = []\n")
+    assert listeners.prompt_wait_ms({}) is None
 
 
 def test_the_registration_imports_only_the_standard_library():

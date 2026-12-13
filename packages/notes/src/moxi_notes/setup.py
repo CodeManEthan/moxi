@@ -211,17 +211,18 @@ def _identities(run, push: str | None) -> list[str]:
     """Each distinct author and committer, `name <email>`, of the commits a push of every
     local branch would carry: those not on `push`'s remote-tracking refs, or every one
     when no push remote is set."""
+    from moxi_repo.api import identity
+
     from . import blobs
 
-    args = ["log", "--branches", "-z", "--format=%an <%ae>%x00%cn <%ce>"]
-    if push:
-        args += ["--not", f"--remotes={push}"]
-    out = blobs.run(run, *args)
+    revisions = ("--branches", "--not", f"--remotes={push}") if push else ("--branches",)
     seen = []
-    for raw in out.split(b"\0"):
-        text = raw.decode("utf-8", "surrogateescape").strip("\n")
-        if text and text not in seen:
-            seen.append(text)
+    for batch in blobs.added(run, revisions=revisions, want=("headers",),
+                             to=blobs.log_encoding(run)):
+        for who in ("author", "committer"):
+            text = identity(batch, who)
+            if text and text not in seen:
+                seen.append(text)
     return seen
 
 
@@ -239,6 +240,7 @@ def preview(root, *, push: str | None = None, common_dir=None) -> Preview:
     home = os.path.normpath(os.path.expanduser("~"))
     try:
         settings = judge.config()
+        configured = judge.configured_sets(settings)
         cap = judge.max_bytes(settings)
         common = common_dir or judge.common_dir(run)
         allow, found.problem = judge.allowlist(root, common)
@@ -253,7 +255,7 @@ def preview(root, *, push: str | None = None, common_dir=None) -> Preview:
                 continue
             found.judged += 1
             text = blobs.text(data)
-            hits = moxi_secrets.scan(text, judge.SETS, path=path, allow=allow)
+            hits = moxi_secrets.scan(text, configured, path=path, allow=allow)
             if hits:
                 found.found[path] = [judge.of_hit(h) for h in hits]
                 if home in text:
@@ -263,6 +265,8 @@ def preview(root, *, push: str | None = None, common_dir=None) -> Preview:
                         _add_name(found.names, f"{h.set}/{h.rule}",
                                   _word(text[h.start:h.end]))
         for who in _identities(run, push):
+            if "private-names" not in configured:
+                break
             hits = moxi_secrets.scan(who, ("private-names",), path="@author", allow=allow)
             if hits:
                 found.authors += 1
@@ -296,7 +300,7 @@ def print_preview(found: Preview, *, action: str, common_dir, out: TextIO,
         return
     count = len(found.found)
     print(f"notes: judged {found.judged} files as a snapshot would; {count} hold a "
-          "secret by notes' sets (credentials and private names)", file=out)
+          "secret by notes' sets", file=out)
     if found.problem:
         print(f"notes: judged with no allowances, since {found.problem}", file=out)
     if count:
@@ -319,7 +323,8 @@ def print_preview(found: Preview, *, action: str, common_dir, out: TextIO,
               "allowance keeps it", file=out)
     if found.home_files:
         print(HOME_HINT.format(count=found.home_files), file=out)
-    lines = allowance_lines(found, today or datetime.date.today().isoformat())
+    lines = allowance_lines(
+        found, today or datetime.date.today().isoformat())  # noqa: MX7 -- a date written to a file
     if not judge.private_place_ok(common_dir):
         print(f"notes: the notes repo's git dir {common_dir} is not a folder named .git, "
               "so secrets reads no private allowlist for it: no private allowance can "

@@ -26,7 +26,6 @@ import importlib.util
 import json
 import os
 import re
-import sys
 import time
 import urllib.parse
 import uuid
@@ -48,8 +47,6 @@ from roster_kit import holding, wait_for
 from test_reply_enforcement import PLANNER, REVIEWER, P, R, indexed, last, reply, send
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
-              pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                 reason="comms runs on Linux only"),
               pytest.mark.parametrize("backend", ["local"], indirect=True)]
 
 _ACTIVE_TIMES: Any = None
@@ -1195,6 +1192,7 @@ def test_on_the_small_install_mail_reads_not_read_yet_with_no_session_cache_or_l
     for line in ("session", "cache"):
         expect(opened.locator(f'[data-line="{line}"]')).to_have_count(0)
     expect(opened.locator('[data-action="sessions"], [data-action="cache"]')).to_have_count(0)
+    expect(opened.locator('[data-line="dry"]')).to_contain_text("If sent now")
     opened.locator('[data-action="details"]').click()
     expect(opened.locator('[data-line="address"]').last).to_contain_text("planner")
     expect(opened.locator('[data-action="sessions"], [data-action="cache"]')).to_have_count(0)

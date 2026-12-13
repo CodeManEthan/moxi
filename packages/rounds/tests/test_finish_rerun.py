@@ -70,7 +70,7 @@ def built(repo, file: str, name: str = ROUND):
 def verify(path: Path, head: str, name: str = ROUND) -> None:
     report = path.parent / f"build-report-{head[:8]}.md"
     report.write_text("# report\n\n```toml rounds\n" + "\n".join([
-        'kind = "build"', 'verdict = "publishable"', 'pass = "full"', 'by = "critic"',
+        'kind = "build"', 'switches = "none"', 'verdict = "publishable"', 'pass = "full"', 'by = "critic"',
         'model = "a-model"', 'stage = "B1"', f'head = "{head}"']) + "\n```\n",
         encoding="utf-8")
     verdicts.record(name, report, by="critic")

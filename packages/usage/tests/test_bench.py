@@ -23,6 +23,7 @@ import math
 import os
 import random
 import shutil
+import sqlite3
 import statistics
 import subprocess
 import sys
@@ -157,7 +158,25 @@ class Corpus:
                 "XDG_CACHE_HOME": str(home / ".cache"),
                 "CLAUDE_CONFIG_DIR": str(self.claude.parent),
                 "CODEX_HOME": str(self.codex.parent),
-                "MOXI_USAGE_HOME": str(self.state), "TMPDIR": str(home)}
+                "MOXI_USAGE_HOME": str(self.state), "TMPDIR": str(home),
+                **self.windows_env(home)}
+
+    @staticmethod
+    def windows_env(home: Path) -> dict[str, str]:
+        """On Windows, the profile's folders under `home`, its temporary folder there
+        (SQLite's temp store is written in TEMP, not TMPDIR) and the system's own
+        variables; nothing elsewhere."""
+        if os.name != "nt":
+            return {}
+        from moxi_dev.testing import WINDOWS_HOMES, WINDOWS_KEPT_ENV
+
+        env = {key: os.environ[key] for key in WINDOWS_KEPT_ENV if key in os.environ}
+        env.update({key: str(home if rel == "." else home / rel)
+                    for key, rel in WINDOWS_HOMES.items()})
+        # Windows' temp folder must exist.
+        home.mkdir(parents=True, exist_ok=True)
+        env["TEMP"] = env["TMP"] = str(home)
+        return env
 
     def copy_index(self, env: dict[str, str] | None = None) -> None:
         """Put this corpus's index and readings where `env` (the test's) keeps them."""
@@ -580,19 +599,49 @@ def test_a_rebuild_on_4_workers_takes_under_two_over_the_cores_of_one_workers(be
 
 
 def to_version_1() -> None:
-    """Take the test's index back to version 1, as usage 0.1.0 left it: no marks or
-    prompts table, no `files.marks_read` or `files.prompts_read`, no
-    `requests.context_window`."""
+    """Take the test's index back to version 1, as usage 0.1.0 left it: every table,
+    column, index and view a later schema step added is gone, and `claimed` is version
+    1's view again. It checks the result against a store made by `store.SCHEMA_1` alone."""
     conn = store.connect(create=False)
     try:
+        # The views first: a column a view reads can't be dropped.
+        conn.execute("DROP VIEW claimed_loads")
+        conn.execute("DROP VIEW claimed")
+        conn.execute("DROP INDEX files_source_root")
+        conn.execute("DROP INDEX files_usage_account")
+        conn.execute("ALTER TABLE files DROP COLUMN usage_account_id")
+        conn.execute("ALTER TABLE files DROP COLUMN source_root")
+        conn.execute("DROP TABLE loads")
+        conn.execute("ALTER TABLE files DROP COLUMN loads_read")
+        conn.execute("ALTER TABLE files DROP COLUMN carried_read")
+        conn.execute("ALTER TABLE requests DROP COLUMN carried")
         conn.execute("DROP TABLE prompts")
         conn.execute("ALTER TABLE files DROP COLUMN prompts_read")
         conn.execute("DROP TABLE marks")
         conn.execute("ALTER TABLE files DROP COLUMN marks_read")
         conn.execute("ALTER TABLE requests DROP COLUMN context_window")
+        conn.execute(store.SCHEMA_1[store.SCHEMA_1.index("CREATE VIEW claimed"):])
         conn.execute("UPDATE meta SET value = '1' WHERE key = 'index_version'")
         conn.execute("PRAGMA user_version = 1")
         conn.commit()
+        assert _shape(conn) == _version_1_shape()
+    finally:
+        conn.close()
+
+
+def _shape(conn) -> dict[tuple[str, str], list[str]]:
+    """Each table, index and view of `conn` by type and name, with its columns."""
+    names = conn.execute("SELECT type, name FROM sqlite_master "
+                         "WHERE name NOT LIKE 'sqlite_%'").fetchall()
+    return {(kind, name): [row[1] for row in conn.execute(f'PRAGMA table_info("{name}")')]
+            for kind, name in names}
+
+
+def _version_1_shape() -> dict[tuple[str, str], list[str]]:
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.executescript(store.SCHEMA_1)
+        return _shape(conn)
     finally:
         conn.close()
 

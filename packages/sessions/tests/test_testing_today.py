@@ -3,7 +3,7 @@ their order."""
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 from moxi_sessions.testing import today_at
@@ -44,3 +44,16 @@ def test_in_a_zone_the_records_stay_on_that_zones_today():
     # Well after that zone's midnight, a record is its age before now.
     later = datetime(2026, 11, 15, 9, 0, tzinfo=kolkata).timestamp()
     assert today_at(600, oldest_s=600, now=later, zone="Asia/Kolkata") == later - 600
+
+
+def test_a_named_zone_keeps_records_on_that_zones_today():
+    zone = "Asia/Kolkata"
+    local = ZoneInfo(zone)
+    now = datetime(2026, 11, 15, 18, 40, tzinfo=timezone.utc).timestamp()
+    times = [today_at(age, oldest_s=1440, now=now, zone=zone) for age in (1440, 720)]
+    assert times == sorted(times)
+    assert all(
+        datetime.fromtimestamp(at, local).date() == datetime.fromtimestamp(now, local).date()
+        for at in times
+    )
+    assert times[0] == datetime(2026, 11, 16, 0, 5, tzinfo=local).timestamp()

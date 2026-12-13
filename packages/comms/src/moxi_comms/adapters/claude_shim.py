@@ -461,6 +461,14 @@ def invocation_of(payload) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def report_kind_of(payload) -> str | None:
+    """The kind on a granted send's payload, or None for ordinary mail."""
+    if invocation_of(payload) is None:
+        return None
+    value = payload.get("report_kind") if isinstance(payload, dict) else None
+    return value if value == "finding" else "report"
+
+
 def first_hand(batch: list) -> tuple[list, list]:
     """One hand-in from `batch`, and what stays queued.
 
@@ -471,9 +479,11 @@ def first_hand(batch: list) -> tuple[list, list]:
     reports = [payload for payload in batch if invocation_of(payload)]
     if not reports:
         return list(batch), []
-    key = invocation_of(reports[0])
-    take = [payload for payload in batch if invocation_of(payload) == key]
-    rest = [payload for payload in batch if invocation_of(payload) != key]
+    key = (invocation_of(reports[0]), report_kind_of(reports[0]))
+    take = [payload for payload in batch
+            if (invocation_of(payload), report_kind_of(payload)) == key]
+    rest = [payload for payload in batch
+            if (invocation_of(payload), report_kind_of(payload)) != key]
     return take, rest
 
 
@@ -487,6 +497,20 @@ def takes_report(fn) -> bool:
                for p in params)
 
 
+def _takes(fn, name: str) -> bool:
+    """Whether `fn` accepts keyword `name`, directly or through `**kwargs`."""
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(p.name == name or p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
+
+
+def takes_report_kind(fn) -> bool:
+    """Whether `fn` accepts `report_kind`, by that name or by `**kwargs`."""
+    return _takes(fn, "report_kind")
+
+
 def report_kw(fn, batch: list) -> dict:
     """`{"report": invocation}` when `batch` is one invocation and `fn` accepts it.
 
@@ -496,7 +520,11 @@ def report_kw(fn, batch: list) -> dict:
     report = invocation_of(batch[0]) if batch else None
     if report is None or not takes_report(fn):
         return {}
-    return {"report": report}
+    out = {"report": report}
+    kind = report_kind_of(batch[0])
+    if kind == "finding" and takes_report_kind(fn):
+        out["report_kind"] = kind
+    return out
 
 
 def render_digest(payloads: list, notice: str | None = None, directors=(), *,
@@ -543,7 +571,8 @@ class ClaudeShim:
                  clock=time.time, session_id=None, owed_query=None,
                  projects_root=None, work_dir=None,
                  claim_key=None, claim_socket=None, claim_roots=None,
-                 listen_claims: bool = False, claim_proc=None, policy_directors=()):
+                 listen_claims: bool = False, claim_proc=None, policy_directors=(),
+                 headless_exit=None):
         #: The live Claude session behind this shim, the latest it has been told. It
         #: starts from the environment Claude
         #: Code spawned the shim with, which is right at spawn and goes stale after a
@@ -622,6 +651,9 @@ class ClaudeShim:
         #: `answer`.
         self.unreported_handled: list[int] = []
         self.unreported_unhandled: list[int] = []
+        #: A real turn end that has not reached the daemon yet. A later settle-only
+        #: report carries that boundary and is therefore left unmarked.
+        self.boundary_owed = False
         #: The digests handed apart from the boundary digest above (interrupt mail steered into
         #: a running turn), by digest id: their message ids and the hold they went in
         #: under. Each settles on its own, from its own outcome.
@@ -661,6 +693,9 @@ class ClaudeShim:
         #: reported only in that hold of that name.
         self.awaiting_mark = None
         self.listen_claims = listen_claims
+        #: A headless launch's exit rule as its `--exit` values; None for a launch with a
+        #: person. A new claim records it as `headless` and `exit`.
+        self.headless_exit = None if headless_exit is None else tuple(headless_exit)
         self._make_holder(claim_key, claim_socket, claim_roots, claim_proc)
         # The claim socket's `mail` answers the replies this session owes from the
         # ledger; the holder keeps the last refusal itself.
@@ -700,6 +735,8 @@ class ClaudeShim:
                  "qualified": qualify(name, scope) if name else None,
                  "tier": None, "directors": list(self.directors),
                  "policy_directors": list(self.policy_directors)}
+        if self.headless_exit is not None:
+            claim.update(headless=True, exit=list(self.headless_exit))
         self.claims.start_launch(claim)
 
     def _apply_claim(self, claim: dict) -> None:
@@ -1199,13 +1236,15 @@ class ClaudeShim:
     def _forget_turns(self) -> None:
         """The name's unreported turn ends, when another binding starts."""
         self.unreported_handled, self.unreported_unhandled = [], []
+        self.boundary_owed = False
 
-    def _complete_turn(self, *, failed: bool = False, answered: bool = False) -> None:
+    def _complete_turn(self, *, failed: bool = False, answered: bool = False,
+                       hand_in_failed: bool = False) -> None:
         """End the turn that was running: its digest is handled, or `unhandled` when
         `failed` (its turn did not end `answer`), and `turn_ended` tells the daemon,
         which keeps the books; `answered` as `_send_turn` takes it."""
         self._settle_awaiting(failed=failed)
-        self._send_turn(answered=answered)
+        self._send_turn(answered=answered, hand_in_failed=hand_in_failed)
 
     def _settle_awaiting(self, *, failed: bool = False) -> None:
         """The boundary digest's turn ended: put it on the next `turn_ended`, handled, or
@@ -1251,12 +1290,18 @@ class ClaudeShim:
                 target.append(digest)
         return True
 
-    def _send_turn(self, *, answered: bool = False) -> None:
+    def _send_turn(self, *, answered: bool = False,
+                   hand_in_failed: bool = False) -> None:
         """`turn_ended`, carrying every digest that ended since the last one went out.
         One that could not go out leaves them for the next, under this binding.
         `answered` marks a turn that ended with the model's answer (`answered: true`),
-        which the daemon takes as proof the session's cache is warm."""
+        which the daemon takes as proof the session's cache is warm. `hand_in_failed`
+        marks a settle with no turn boundary, unless an earlier real boundary is still
+        owed to the daemon."""
         with self._lock:
+            if not hand_in_failed:
+                self.boundary_owed = True
+            settle_only = hand_in_failed and not self.boundary_owed
             handled = list(self.unreported_handled)
             unhandled = list(self.unreported_unhandled)
             identity, client = self.identity, self._client
@@ -1267,6 +1312,8 @@ class ClaudeShim:
             return
         fields = {"identity": identity, "handled": handled, "unhandled": unhandled,
                   "turned": turned}
+        if settle_only:
+            fields["hand_in_failed"] = True
         if answered:
             fields["answered"] = True
         if endpoint is not None:
@@ -1285,6 +1332,8 @@ class ClaudeShim:
                                        if d not in handled]
             self.unreported_unhandled = [d for d in self.unreported_unhandled
                                          if d not in unhandled]
+            if not settle_only:
+                self.boundary_owed = False
         log.info("turn ended for %s: %d digest(s) handled, %d unhandled; cursor %s",
                  identity, len(handled), len(unhandled), answer.get("cursor"))
 

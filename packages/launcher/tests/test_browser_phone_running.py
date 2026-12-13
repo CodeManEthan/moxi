@@ -13,11 +13,11 @@ so the phone's own reads start the page server's feed and its joiner.
 
 from __future__ import annotations
 
-import re
 import sys
 import uuid
 
 import pytest
+from moxi import harnesses
 from moxi_dev.testing import wait_for
 from playwright.sync_api import expect
 
@@ -37,9 +37,12 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
 ROUTE = "/api/running"
 RUNNING = "/m/launcher" + ROUTE
 ANSWER = "The login form is fixed."
-HOUR = r"\d{1,2}[:.]\d{2}(\s?[AaPp][Mm])?"
 #: Seconds within which the phone's first reads carry what a joiner pass read.
 PASS_MS = 30_000
+#: How often the phone's row reads the route again while it is shown (`running.ts`).
+POLL_MS = 30_000
+
+
 @pytest.fixture(scope="module")
 def gw(tmp_path_factory):
     """A gateway-mode shell with the fake turns, the bridge to it, and the fake."""
@@ -56,14 +59,16 @@ def gw(tmp_path_factory):
 
 @pytest.fixture
 def phones(ui_browser):
-    """`phones(bridge)`: a fresh phone context through `bridge`; closed at the test's end.
-    Chromium is launched per bridge, since its SPKI flag is a launch argument."""
+    """`phones(bridge, **context_args)`: a fresh phone context through `bridge`, with any
+    other context options given (a time arrangement's zone and locale); closed at the test's
+    end. Chromium is launched per bridge, since its SPKI flag is a launch argument."""
     opened: list = []
 
-    def open_phone(bridge: PhoneBridge):
+    def open_phone(bridge: PhoneBridge, **context_args):
         browser = bridge.launch(ui_browser.browser_type)
         opened.append(browser)
-        context = browser.new_context(**PhoneBridge.context_args(ui_browser.browser_type.name))
+        context = browser.new_context(**PhoneBridge.context_args(ui_browser.browser_type.name),
+                                      **context_args)
         context.set_default_timeout(WAIT_MS)
         return context
 
@@ -116,12 +121,28 @@ def _session(page, request_id: str):
     return _entry(page).locator(f"moxi-launcher-running moxi-ui-row[data-request='{request_id}']")
 
 
+def _cold_at(shell, request_id: str) -> str:
+    """When the session of `request_id` goes cold, as the desk's running route says it once
+    a joiner pass has read it."""
+    desk = kit.session(shell)
+    found: list = []
+
+    def read() -> bool:
+        found[:] = [entry for entry in desk.get(RUNNING)[1]["sessions"]
+                    if entry["request_id"] == request_id and (entry.get("cache") or {}).get("until")]
+        return bool(found)
+
+    wait_for(read, PASS_MS / 1000, interval=0.2, what=f"the cache's until for {request_id}")
+    return found[0]["cache"]["until"]
+
+
 def test_the_phone_alone_shows_the_row_open_with_the_count_by_its_label_and_where_on_line_two(
-        gw, phones, seeded):
+        gw, phones, seeded, ui_times):
     shell, bridge, _ = gw
+    ui_times.apply(shell)
     loud = seeded("planner", waits=True)
     kept = seeded("reviewer", waits=True, covered=True)
-    page = pair_page(phones(bridge), shell)
+    page = pair_page(phones(bridge, **ui_times.context_args), shell)
 
     line = _entry(page).locator(".row")
     expect(line.locator(".label")).to_have_text("Sessions")
@@ -132,17 +153,24 @@ def test_the_phone_alone_shows_the_row_open_with_the_count_by_its_label_and_wher
     expect(_entry(page).get_by_role("button")).to_have_count(0)
 
     # The phone's reads alone start the feed and its joiner: the loud session is the third
-    # case, heavy, and the covered one says only that it is kept warm.
+    # case, heavy, and the covered one says only that it is kept warm. A read can land while
+    # the joiner's pass for these launches runs, and then the page has the pass's facts at
+    # its next read, a poll after that read. The pass has ended by the time the desk has the
+    # cache's until, so the page's wait for the fact runs a poll and its own wait from then.
     row = _session(page, loud)
-    expect(row.locator(".fact.strong")).to_have_text(
-        re.compile(f"^goes cold at {HOUR}, est\\.$"), timeout=PASS_MS)
+    cold = kit.clock_text(_cold_at(shell, loud), ui_times)
+    expect(row.locator(".fact.strong")).to_have_text(f"goes cold at {cold}, est.",
+                                                     timeout=POLL_MS + WAIT_MS)
     expect(row.locator(".lead.strong")).to_have_text("waiting on 1 subagent")
     expect(row.locator(".name")).to_have_text("planner")
-    expect(row.locator(".rest")).to_have_text("slot 3 · page")
+    expect(row.locator(".rest")).to_have_text("opus · slot 3 · page")
+    # Each session is led by its harness's mark, named as the gateway sends the harness.
+    shown = harnesses.display_name("claude", env=shell.env)
+    expect(_entry(page).get_by_role("img", name=f"{shown} · opus")).to_have_count(2)
     other = _session(page, kept)
     expect(other.locator(".fact")).to_have_text("kept warm", timeout=PASS_MS)
     expect(other.locator(".strong")).to_have_count(0)
-    expect(other.locator(".rest")).to_have_text("slot 3 · page")
+    expect(other.locator(".rest")).to_have_text("opus · slot 3 · page")
     # The loud one comes first.
     rows = _entry(page).locator("moxi-ui-row")
     assert rows.evaluate_all("rows => rows.map((row) => row.dataset.request)") == [loud, kept]
@@ -156,6 +184,7 @@ def test_the_phone_alone_shows_the_row_open_with_the_count_by_its_label_and_wher
     expect(_entry(page).get_by_role("link", name="Open")).to_have_count(0)
     expect(page.get_by_text(ANSWER)).to_have_count(0)
     expect(_entry(page).get_by_role("link", name="All sessions (2)")).to_be_visible()
+    ui_times.check(_entry(page))
 
 
 def test_the_running_route_answers_the_phone_without_the_message_and_the_stream_does_not(
@@ -177,6 +206,7 @@ def test_the_running_route_answers_the_phone_without_the_message_and_the_stream_
     (entry,) = [entry for entry in data["sessions"] if entry["request_id"] == request_id]
     assert entry["activity"]["text"] is None and entry["activity"]["by"] == "agent"
     assert entry["activity"]["at"] and entry["name"] == "planner"
+    assert entry["harness_name"] == harnesses.display_name("claude", env=shell.env)
     assert entry["where"] == {"target": "slot", "slot": "3", "project_key": None,
                               "folder": "page"}
     assert entry["cache"]["state"] == "warm" and entry["started_at"]

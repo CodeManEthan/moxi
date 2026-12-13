@@ -1,6 +1,118 @@
 # Changelog
 
-## 0.2.2 (unreleased)
+## Unreleased
+
+- The index pass's child writes a flushed step line to its standard error as it reaches
+  each step (started, imports done, the pass begun, the pass ended), each with its seconds
+  since the child's `main` started and its wall-clock time, and `refresh_usage`'s warning
+  for a child it ends past its deadline ends with the last of those lines and the child's
+  age at its first step, or says the child wrote none, which means it never reached
+  `main`. Its one outcome line on standard output is unchanged.
+
+- Past a stop or worker-ceiling latch, git may now stage named paths without a leading
+  `--` and make a new commit with the non-rewriting `-a`/`--all`, `-i`/`--include`,
+  `-o`/`--only` and `-m`/`--message` forms. Amend and the other commit options stay
+  refused. Hand-off paths may spell a root through an equivalent filesystem alias;
+  Windows comparisons also accept extended-length prefixes. Refusals name the accepted
+  git forms, or the rejected hand-off path and roots.
+- usage reads Pi's sessions. Pi joins usage's harness list, so the index gains a `pi`
+  lane (rank 6), the CLI's `--harness`, the page, the connector and the restart point
+  take `pi`, and a `[[usage_account]]` row for Pi takes Pi's agent folder as its `home`
+  (`PI_CODING_AGENT_DIR`), its sessions under `sessions`. Archive lanes now rank from 7,
+  and every pass gives each archive lane's rows the rank its config place gives, an
+  unplugged or held archive's too, so no claim moves when the ranks do. A Pi fork's file
+  names its parent, so its requests are listed under the parent's session. usage's
+  ceiling and stop guards don't run on Pi.
+- A session's context and resume read find the session's files by the index on the
+  session id on every SQLite version: both reads now name that index. The resume's
+  cache-write read chose the index on the harness and source root on every SQLite tried
+  (3.45 to 3.54), and the context read did on an older one (3.45 among them). That index
+  walks every file of the harness, once for each session a sessions page shows. What the
+  reads return is unchanged.
+- A Pi fork's copied requests count as carried, as a Claude fork's `forkedFrom` ones do.
+  The index's request rows take sessions' per-record carried fact for a Pi request, so a
+  read from the cursor that starts past the fork's copy still marks each copied request,
+  and the warn-at marks, the stop's fold and the restart point leave a Pi fork's copied
+  requests out and count its own, its cache-warming entries among them. A Pi request keeps
+  its provider and model id apart, as OpenCode's does, and is priced by its bare id, else
+  by `<provider>/<id>`. No usage list names Pi yet, so no pass or page reads a Pi session.
+- Tests: the bench's downgrade takes the index back to a real version-1 store, every
+  later table, column, index and view gone, and checks it against version 1's schema,
+  so the timed upgrade row runs the real migration and gives a reading again.
+- A pass no longer deletes the rows another root read. With `CLAUDE_CONFIG_DIR`,
+  `CODEX_HOME` or `XDG_DATA_HOME` set for one run, a pass listed that root and deleted
+  the usual root's rows as gone. A live lane's pass now changes only the rows under the
+  root it lists (for OpenCode, the sessions of the database it lists), leaves the rest as
+  they are and counts them as `other_root`, which `moxi usage index` prints on the lane's
+  line. Archive lanes are as before.
+- An index an earlier build had numbered differently now migrates. A store from version 4
+  on without the carried columns gets them, and step 6 adds the source-root columns,
+  indexes and view only where they are missing, so a pass no longer stops on a duplicate
+  column.
+- `refresh_usage` names an index an older usage wrote: its `pass` is `old-version`, where
+  it said `not-run`, so the call log says why no pass ran.
+
+- On Windows the index could hold no live file: a file's `st_dev` and `st_ino` there (the
+  volume serial and 64-bit file id) can pass SQLite's signed range, and the pass stopped
+  with "Python int too large to convert to SQLite INTEGER". Such a number is kept as the
+  signed number of the same 64 bits, so reuse compares it as before.
+- On Windows the worker ceiling's path rule let no hand-off through: a path under a
+  hand-off or work root was tested with `/` only. It reads paths by this system's rules
+  (on Windows `\` divides and case doesn't count). A directory, a `git add --` path or
+  a listed command's `<handoff>` path in a Bash command may be written in Git Bash's
+  drive form (`/c/Users/...`), which is read as the drive path it names; it was resolved
+  as a folder `c` on the current drive and refused, so an agent on Git Bash was refused
+  its own hand-off commit.
+- The stop has a commit switch: a marked launch stamped `MOXI_USAGE_STOP_AT_COMMIT=1`
+  latches at its first commit after its warn mark. The guard reads the worktree's `HEAD`
+  before each call and compares it with the read before the first call of the request
+  that crossed the mark. A `[[ceiling.scopes]]` row's `stop_at_commit` (default false)
+  does the same for a scoped agent. Module interface 13 adds `STOP_AT_COMMIT_ENV`.
+- Usage accounts now provide launcher-safe home selection, and interface 12 brackets
+  queued runs with durable, account-scoped passive observations. The doctor prints the
+  canonical usage store and checks the launcher's last observation.
+- The stop runs on Codex too: past its stop mark a Codex session keeps git's wrap-up
+  forms, its notes through `apply_patch`, comms' tools and the stop's commands, and is
+  refused the rest.
+- A stopped session may also write its `.md` notes in the round folder its launch stamps
+  as `MOXI_USAGE_STOP_ROOT`, when that is an existing folder, and run the commands
+  `stop.allow_commands` lists (none by default). A listed command's new word
+  `<work-paths>` stands for one or more paths under the folder the command runs in.
+- Module interface 11 adds `STOP_ROOT_ENV`, `hand_in`, the hand-in steps a run's record
+  shows with each step's own limit, and `stop_state`, whether a run has passed its stop
+  mark.
+- A `[[notice]]` row takes `tell_queue_owner` (default false), which adds comms' queue
+  owner (`[policy] queue_owner`) to its recipients and counts as the one recipient a row
+  needs. It goes through comms' interface 5, so the `comms` extra now asks for
+  moxi-comms 0.3.2 or newer; against an older comms such a row's firing is recorded and
+  sent to no one.
+- Live warn and stop marks are capped at 90% of each session's reported context window,
+  or its model-table window when none is reported. A hard mark uses that bound even
+  before the calls give a restart point. The stop guard reads each Claude record forward
+  before every call and latches on a hard-mark request or a compaction past the warn
+  mark, without waiting for the after-tool listener.
+- The worker ceiling accepts empty-by-default `[[ceiling.scopes]]` rows. A row matches
+  from a line's start in an agent's first prompt and gives that agent live `<k>x` warn
+  and stop marks, its hand-in commands, and an optional existing absolute hand-off root
+  captured as `root`. Unmatched agents keep the fixed token-growth rule.
+- The token index keeps skill loads. The pass asks sessions for its `skill_load` records
+  beside the requests and keeps them in a new `loads` table that follows its files: held,
+  replaced and deleted with them, and each load's id counted once by the same claim as a
+  request, with a copy the harness marks never the one counted and a copy still waiting
+  for its outcome listed after the row that has it. The index moves to version 5; the
+  first pass after it, and after sessions raises the version of `skill_load`, reads every
+  transcript again.
+- `moxi usage skills` and the `skills` report (interface 10, with `skills_answer`) count
+  each skill's loads in the last 30 days, once per skill per turn per agent, with the
+  sessions that loaded it, and say whether every transcript in the window was read, and
+  what was not, by code (`index`, `root`, `held`, `unread`, `old`, `compressed`, `kept`,
+  `archived`, and `unsure` for the records it could not tell). The page server answers
+  the same at `GET /api/skill-loads?tz=`, with `running`. A Codex agent that opens a
+  listed `SKILL.md` to review it counts as a load, as Codex records it like a use; the same
+  review in another harness does not. usage now needs moxi-sessions 0.2.11, the first
+  that serves `skill_load`.
+- A pass writes when it started into the index before it reads, so a reader can tell a
+  pass that runs now, or one that stopped short, from the last whole one.
 
 - Every time usage shows follows the core's time zone and clock settings: the limits
   reset and fill words, the marks and doctor moments, the requests clock, the day

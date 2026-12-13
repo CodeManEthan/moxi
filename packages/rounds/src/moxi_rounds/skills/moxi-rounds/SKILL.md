@@ -1,6 +1,6 @@
 ---
 name: moxi-rounds
-description: The judgment a round in moxi rounds leaves to you. When a design needs another pass, which model tier does which step, whether a decision is major, how to cut a build into slices, how to write a ruling or a question that reads cold, how to ask the user a question and close it, and what a re-check reads. Use when you lead or check work in a round. Commands come from moxi rounds next, its refusals and --help, not from here.
+description: The judgment a round in moxi rounds leaves to you. When a design needs another pass, whether a decision is major, how to cut a build into slices, how to write a ruling or a question that reads cold, how to ask the user a question and close it, how to search past rulings and judge a design's searches, and what a re-check reads. Use when you lead or check work in a round. Commands come from moxi rounds next, its refusals and --help, not from here.
 ---
 
 # Rounds
@@ -16,6 +16,9 @@ and the project's lines for verifiers. Mark what a design touches in its block's
 `checklist` key, `[]` for none; a round with no design step marks at its opening. The
 watched-paths guard, off until its switch is on, adds a line after a watched write and
 never refuses.
+
+`[[expect]]` names a landing-change `metric` and `way`; `moxi rounds throughput` checks
+it after seven days.
 
 ## The brake on design passes
 
@@ -38,15 +41,15 @@ more findings into it gives the next pass more to find. Stop. Write the rule the
 must follow in a sentence or two, rewrite the section from it and fold. Then close the
 thread, or accept its risk, pointing to where you wrote why.
 
-## Which tier does what
+## Where routing comes from
 
-A flow names a tier for each step, and the `models` setting maps each tier to a model.
+A flow names a tier for each step, and the `models` setting maps each tier to a model
+per harness (`moxi rounds next` prints the one a step takes; `moxi config rounds path`
+names the file).
 
-- Use the strongest tier where the work is open-ended and a miss is costly: writing the
-  design, building, and the one full pass of each verification.
-- A re-check reads a bounded diff against a stated rule, so a lighter tier does it well.
-  So does the drift re-check at finish, and the retrospective, which reads numbers and
-  reports.
+A queued job says its `--work` kind, and the launcher's rotation config (`presets.toml`,
+the `[rotation.*]` entries and the work each accepts) decides which harness and lane run
+it.
 
 Write the model that ran in a report's `model`; one below its step's tier is
 flagged and counted, not refused.
@@ -118,6 +121,8 @@ phone.
 - Say what it holds. Leaving `blocks` out holds every stage, which is the safe default.
   Name stages only when you know the others don't depend on the answer.
 - One fork per question. A question that bundles two gets one answer for both.
+- Give references to the design section, finding, message or session the question
+  rests on, one to four, the ones you just read.
 
 ## Asking the user
 
@@ -126,12 +131,34 @@ A question for the user goes to the record the user sees, not the end of your ou
 - Ask through comms, `--ask` for a new question, `--asks` for a recorded one. The
   message records it and carries it, so don't repeat it in your own words.
 - A question left open in a terminal is recorded with `moxi rounds ask`.
+- `--see` goes on the comms send with the `--ask` it belongs to; `moxi rounds ask ROUND
+  Q<n> --see PTR` adds references to a question on record.
 - Read the rulings made since a question was asked, listed under it, before you put it.
 - Told a reply answered a question: word it and record it with `rule`, the reply as the
   pointer, or `--reopen` it if the reply missed it.
 - Told a reply may answer several: `rule` each answer it gives, leave the rest.
 - Close a question an earlier ruling answers with `--answered-by`.
 - Never keep a count of open questions: quote `--summary` when you give one.
+
+## Past rulings and the search
+
+A design follows the rulings its project already holds, in any round. Before you fold,
+run `moxi rounds search PROJECT` with the words of the design's subject, once for each
+part of it, and with its tags where the project has some. Declare each search in the
+block's `[[search]]`, at least one by `words`: rulings no one tagged are found only by
+words. Read every hit. One that applies gets a `[[trace]]` row, another round's ruling
+cited as `<project>/<slug>:C<n>`; one that doesn't goes in `passed`.
+
+Tag what you record so the next search finds it: `rule --tags`, `ask --tags`, `tags` on
+a block's `[[question]]`. Reuse a word `moxi rounds list PROJECT --tags` shows before
+you coin one. `search --untagged` lists the rulings that stand with none; `mark --tags`
+tags them.
+
+The trace check proves only that searches were declared, one by words, and that every
+hit was accounted for. A search for words nothing matches passes it. Whether the
+searches cover the subject is the verifier's call: read the version's stored searches
+(`show --json`) against what the design changes. A search that misses part of the
+subject, or a passed hit that does apply, is a finding.
 
 ## What a re-check reads
 

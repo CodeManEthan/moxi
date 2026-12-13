@@ -22,8 +22,19 @@ def test_the_schema_passes_the_cores_check_with_its_page_fields():
 def test_show_json_gives_every_key_a_label_and_a_line(capsys):
     keys = show_json(capsys)
     assert {name: key["label"] for name, key in keys.items()} == {
-        "tmux": "tmux", "tmux_conf": "tmux config file", "max_slots": "Most slots"}
+        "tmux": "tmux", "tmux_conf": "tmux config file", "max_slots": "Most slots",
+        "wezterm": "WezTerm", "wezterm_mux_server": "WezTerm mux server",
+        "windows_shell": "Windows home shell",
+        "memory.pane_max_mib": "A pane's cap", "memory.pane_swap_mib": "A pane's swap cap"}
     assert all(key["line"] for key in keys.values())
-    for key in keys.values():
-        assert key["common"] is False and key["group"] is None and key["hurts"] is None
-        assert key["unit"] is None and key["elsewhere"] is None
+    for name, key in keys.items():
+        memory = name.startswith("memory.")
+        assert key["common"] is False and key["hurts"] is None
+        assert key["group"] == ("Memory caps" if memory else None)
+        assert key["unit"] == ("MiB" if memory else None) and key["elsewhere"] is None
+
+
+def test_the_pane_figures_ship_at_0(capsys):
+    keys = show_json(capsys)
+    assert keys["memory.pane_max_mib"]["value"] == 0
+    assert keys["memory.pane_swap_mib"]["value"] == 0

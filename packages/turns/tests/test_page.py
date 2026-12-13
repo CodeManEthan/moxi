@@ -49,7 +49,7 @@ PORT = 4321
 LIVE_S = 30.0
 
 SESSION_KEYS = ["key", "harness", "pid", "session_id", "cwd", "started", "capabilities",
-                "endpoint_version", "mod_version", "trouble", "facts", "agents",
+                "endpoint_version", "mod_version", "transport", "trouble", "facts", "agents",
                 "read_error", "ended_at", "has_box", "unread_since", "typed_name"]
 
 
@@ -361,7 +361,14 @@ def test_the_gate_matrix_passes():
 def test_the_page_has_two_reads_and_one_stream_and_no_act():
     exported = loopback().export(page.PAGE)
     routes = {route["path"]: route for route in exported["routes"]}
-    assert list(routes) == ["/api/sessions", "/api/shells", "/api/hooks", "/api/events"]
+    assert list(routes) == [
+        # keep-sorted start
+        "/api/events",
+        "/api/hooks",
+        "/api/sessions",
+        "/api/shells",
+        # keep-sorted end
+    ]
     assert all(r["kind"] == "read" and not r["gateway"] for r in routes.values())
     assert not routes["/api/sessions"]["stream"]
     assert routes["/api/events"]["stream"]
@@ -369,6 +376,7 @@ def test_the_page_has_two_reads_and_one_stream_and_no_act():
     assert list(routes["/api/sessions"]["returns"]) == ["now", "listed", "harness_names",
                                                         "detail", "home", "reach", "sessions"]
     assert list(routes["/api/shells"]["query"]) == ["harness", "session"]
+    assert page.SHELLS_QUERY["harness"].type == "string"
     assert list(routes["/api/shells"]["returns"]) == ["entries", "complete"]
     assert list(routes["/api/hooks"]["returns"]) == ["records"]
     hook_record = routes["/api/hooks"]["returns"]["records"]["items"]["items"]
@@ -381,6 +389,13 @@ def test_the_page_has_two_reads_and_one_stream_and_no_act():
         if key != "now"}
     assert exported["budget"] == page.BUDGET
     assert page.PAGE.idle_s == 300 and page.PAGE.health is None
+
+
+def test_the_docstring_lists_the_table_paths_in_the_table_order():
+    listed = [line.split()[1] for line in page.__doc__.splitlines()
+              if line.lstrip().startswith("GET ")]
+    exported = loopback().export(page.PAGE)
+    assert listed == [route["path"] for route in exported["routes"]]
 
 
 def _hook_record(session_id: str, at: float, text: str, *, call_id: str) -> dict:
@@ -475,6 +490,8 @@ def test_shells_reads_the_matching_codex_endpoint(make_endpoint):
     ("claude", "codex", ("shells",)),
     ("codex", "claude", ("shells",)),
     ("codex", "codex", ("deliver",)),
+    ("pi", "codex", ("shells",)),
+    ("pi", "pi", ("shells",)),
 ])
 def test_shells_is_empty_for_anything_but_a_matching_capable_codex_endpoint(
         make_endpoint, requested, endpoint, capabilities):
@@ -522,6 +539,7 @@ def test_the_first_read_lists_the_session_with_its_facts_and_agents(make_endpoin
     assert row["capabilities"] == sorted(row["capabilities"])
     assert {"deliver", "agents", "steer"} <= set(row["capabilities"])
     assert row["endpoint_version"] == ep.version and row["mod_version"] is None
+    assert row["transport"] is None
     assert row["trouble"] is None and row["read_error"] is None
     assert row["ended_at"] is None and row["has_box"] is False
     assert row["unread_since"] is None

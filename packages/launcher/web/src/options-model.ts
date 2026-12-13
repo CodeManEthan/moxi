@@ -322,7 +322,7 @@ export function drawnField(field: PanelField, value: FormValue): FieldDescriptor
   if (picksOnly(field)) {
     out.type = "enum";
     out.values = ["", ...offered];
-  } else if (offered.length > 0 && !isListField(field) && field.optional_value !== true) {
+  } else if (offered.length > 0 && !isListField(field) && field.optional_value !== true && field.needs_absent !== true) {
     const line = `Offered: ${offered.join(", ")}`;
     out.note = said(field.note) !== "" ? `${field.note}; ${line}` : line;
   }
@@ -380,11 +380,13 @@ export function withOption(options: Readonly<Record<string, FormValue>>, field: 
 }
 
 /** The values set in the panel whose rows the panel still draws, as after another
- * harness's form is read or the button is set to launch in a place of another `mode`. */
+ * harness's form is read or the button is set to launch in a place of another `mode`,
+ * less any row whose value the launch target fixes (`fixed`). */
 export function keptOptions(options: Readonly<Record<string, FormValue>>,
-                            fields: readonly PanelField[], mode?: Mode): Record<string, FormValue> {
+                            fields: readonly PanelField[], mode?: Mode,
+                            fixed: ReadonlySet<string> = new Set()): Record<string, FormValue> {
   const names = new Set(panelFields(fields, mode).map((field) => field.name));
-  return Object.fromEntries(Object.entries(options).filter(([name]) => names.has(name)));
+  return Object.fromEntries(Object.entries(options).filter(([name]) => names.has(name) && !fixed.has(name)));
 }
 
 // --- what was changed ----------------------------------------------------------------------
@@ -643,8 +645,7 @@ export function withTools(options: Readonly<Record<string, FormValue>>, fields: 
 // A child's form is what `/api/catalog` generates for the parent's harness from the
 // launcher's child specs: the definition's keys (an attachment's lack `from`), the report's
 // keys as `report.<key>` in a Report group, then the catalog rows the child's start mode
-// accepts, each with its own group. Nothing here lists a key by name. A harness only the
-// person may start offers no child form, by its catalog's mark.
+// accepts, each with its own group. Nothing here lists a key by name.
 
 /** The prefix a report key's row is named by in a child's form. */
 export const REPORT_PREFIX = "report.";
@@ -661,29 +662,30 @@ export const NOT_YET = "not yet";
 /** Which child form: a definition's, or an attachment's, which takes no `from`. */
 export type ChildFormKind = "definition" | "attachment";
 
-/** The child fields `harness` offers, or null when its catalog sends none or only the person
- * may start it. */
+/** The child fields `harness` offers, or null when its catalog sends none. */
 export function childFieldsFor(catalog: Catalog | null, harness: string): ChildFields | null {
   const found = catalog?.harnesses.find((item) => item.name === harness);
-  if (found === undefined || found.personOnly) return null;
+  if (found === undefined) return null;
   return found.child ?? null;
 }
 
-/** Whether a parent on `harness` offers child forms: the catalog sends them and the harness
- * is not one only the person may start. */
+/** Whether a parent on `harness` offers child forms. */
 export function childOffered(catalog: Catalog | null, harness: string): boolean {
   return childFieldsFor(catalog, harness) !== null;
 }
 
 /** The rows of a child's form for `start`: the definition's or the attachment's keys, the
- * report's keys under `report.`, then the catalog rows `start` accepts. A catalog row whose
- * name a child key holds is left out. */
+ * report's keys under `report.`, then the catalog rows `start` accepts. A row of `start`'s
+ * list named as a child key is that key as `start` draws it (a key a fork leaves unused,
+ * shown off), so it takes the key's place. */
 export function childForm(child: ChildFields, kind: ChildFormKind, start: string): PanelField[] {
-  const own: PanelField[] = kind === "definition" ? child.definition : child.attachment;
+  const rows: PanelField[] = start === "fresh" ? child.rowsByStart.fresh : child.rowsByStart.fork;
+  const asStart = new Map(rows.map((field) => [field.name, field]));
+  const own: PanelField[] = (kind === "definition" ? child.definition : child.attachment)
+    .map((field: PanelField) => asStart.get(field.name) ?? field);
   const report: PanelField[] = child.report.map((field: PanelField) => ({
     ...field, name: `${REPORT_PREFIX}${field.name}`, group: REPORT_GROUP,
   }));
-  const rows: PanelField[] = start === "fresh" ? child.rowsByStart.fresh : child.rowsByStart.fork;
   const taken = new Set(own.map((field) => field.name));
   return [...own, ...report, ...rows.filter((field) => !taken.has(field.name) && field.owned !== true)];
 }

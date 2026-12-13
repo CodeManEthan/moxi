@@ -37,6 +37,21 @@ def test_open_digest_takes_the_handed_rows_into_one_digest(rig, bind):
     assert not (set(ids[:2]) & b.window), "the digest's ids left the window"
 
 
+def test_open_digest_takes_an_overflow_id_before_any_later_top_up(rig, bind):
+    c = planner(bind)
+    ids = [rig.post_as("main@proj-a", [PLANNER], f"m{i}").id for i in range(65)]
+    assert wait_until(lambda: handed(ids))
+    b = rig.daemon.bindings[PLANNER]
+    target = ids[-1]
+    assert target in b.overflow and target not in b.window
+
+    answer = c.call("open_digest", {"ids": [target]})
+    assert answer["ids"] == [target]
+    assert target not in b.overflow and target not in b.window
+    c.call("open_digest", {"ids": [ids[0]]})
+    assert target not in b.overflow and target not in b.window
+
+
 def test_open_digest_drops_a_withdrawn_message_and_names_it(rig, bind):
     if rig.backend != "local":
         pytest.skip("only the local record keeps its messages in comms.db")

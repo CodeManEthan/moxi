@@ -1,7 +1,7 @@
 """`moxi cache`: read a session's cache, show it on a status line, keep the watcher, and
 check cache's own state.
 
-    moxi cache read SESSION... [--harness claude|codex|opencode] [--source PATH] [--json]
+    moxi cache read SESSION... [--harness claude|codex|opencode|pi] [--source PATH] [--json]
     moxi cache segment SESSION [--color|--json]
     moxi cache watch
     moxi cache timers [--json]
@@ -50,7 +50,8 @@ from collections.abc import Sequence
 from moxi import times
 from moxi.config import ConfigError
 
-from . import api, drift, records, table
+from . import api, drift, health, records, table
+from .timer import ENV_UNREAD
 from . import timer as _timer
 from .clock import COLD, WARM, Clock
 from .settings import current
@@ -71,7 +72,8 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi cache") -> int:
                       help="whose session it is (default: claude)")
     read.add_argument("--source", metavar="PATH",
                       help="where the record is: the Claude projects root, the Codex "
-                           "sessions directory, or the OpenCode database")
+                           "sessions directory, the OpenCode database, or the Pi "
+                           "sessions root")
     read.add_argument("--json", action="store_true", help="print one JSON object")
 
     seg = verbs.add_parser("segment", help="print a session's status line segment",
@@ -221,15 +223,17 @@ def timers_view(now: float | None = None) -> dict:
         env = None
         if any(s.requires_env for s in loaded.subscriptions):
             env = _timer.read_process_env(record["pid"])
+        process = _timer.process_state(record)
         asks = []
         for sub in loaded.subscriptions:
             mine = [e for e in logged if e.get("subscriber") == sub.name
                     and e.get("session") == record["session"]]
-            asks.append(_timer.plan(sub, record, now, env, mine))
+            asks.append(_timer.plan(sub, record, now, env, mine, process=process))
         age = (now - record["last_request"]) if record["last_request"] is not None else None
         sessions.append({"session": record["session"], "pid": record["pid"],
                          "kind": record["kind"], "age": age, "ttl": record["ttl"],
-                         "seen_at": record["seen_at"], "asks": asks})
+                         "seen_at": record["seen_at"], "process": process,
+                         "asks": asks})
     return {"now": now, "config_error": config_error,
             "subscriptions": [s.as_dict() for s in loaded.subscriptions],
             "refused": [r.as_dict() for r in loaded.refused],
@@ -250,7 +254,11 @@ def _sub_line(sub: dict) -> str:
 
 _STATES = {
     "no-clock": "no clock to count from (no request read yet)",
+    "no-start-time": "not asked: the record holds no start time for its process, so the "
+                     "process can't be confirmed",
+    "process-gone": "not asked: its process has ended, or its pid names another process",
     "env-not-met": "not asked: the process lacks {missing}",
+    "env-unread": "not asked: {missing}",
     "closed": "window closed {closes}",
     "waiting": "asks when the window opens, {next}",
     "due": "window open: asks at the watcher's next tick",
@@ -290,7 +298,10 @@ def _timers(args) -> int:
                  else s["kind"])
         print(f"  {s['session']} (pid {s['pid']}): {clock}")
         for ask in s["asks"]:
-            words = _STATES[ask["state"]].format(
+            state = ask["state"]
+            if state == "env-not-met" and ask["missing_env"] == [ENV_UNREAD]:
+                state = "env-unread"
+            words = _STATES[state].format(
                 missing=", ".join(ask["missing_env"]),
                 closes=_clock_time(ask["closes_at"], now),
                 next=_clock_time(ask["next_at"], now),
@@ -359,7 +370,7 @@ def _doctor() -> int:
 
 
 #: The watcher, as cache's announcement declares it among its `DAEMONS`.
-WATCHER = "watch"
+WATCHER = health.WATCHER
 
 
 def _unit_line() -> str:
@@ -404,72 +415,11 @@ def _timer_lines() -> list[str]:
     return out
 
 
-def _when(t: float, now: float) -> str:
-    """A shown time to the second, with its date when that is not today's."""
-    return times.near(t, now=now, show_seconds=True)
-
-
 def _watcher_line(now: float | None = None) -> str:
-    """How the watcher stands and how its records stand. Each record is judged stale by
-    its own `stale_after`, as the segment judges it. With the watcher's reading the line
-    leads with `records.watching`'s outcome; without one it judges by the records alone."""
-    records_dir = records.record_dir()
-    found = []
-    try:
-        for path in records_dir.iterdir():
-            if path.suffix == ".json":
-                record = records.load(path)
-                if record is not None:
-                    found.append(record)
-    except OSError:
-        pass
+    """How the watcher stands and how its records stand (`health.watcher_line`), from the
+    records and the reading as they are now."""
     now = time.time() if now is None else now
-    reading = records.reading()
-    if reading is None:
-        if not found:
-            return (f"no clock records under {records_dir}: no watcher is running, so there "
-                    "is no status line segment and no timer")
-        return _records_words(found, records_dir, now, stopped=None)
-    state = records.watching(reading, found, now)
-    if state.outcome == records.FRESH:
-        lead = None
-    elif state.outcome == records.NOT_READING:
-        lead = ("the watcher is running but "
-                + (f"has not listed Claude's sessions since {_when(state.at, now)}"
-                   if state.at is not None else "has never listed Claude's sessions")
-                + "; its log says why")
-    else:
-        lead = f"the watcher stopped at {_when(state.last, now)}"
-    if not found:
-        if lead is None:
-            return "the watcher is running; no live Claude Code session, so no clock record"
-        return f"{lead}; no clock records under {records_dir}"
-    words = _records_words(found, records_dir, now, stopped=state.outcome == records.STOPPED)
-    return words if lead is None else f"{lead}; {words}"
-
-
-def _records_words(found: list[dict], records_dir, now: float, *, stopped: bool | None) -> str:
-    """How the records stand. `stopped` is whether the watcher stopped, by its reading,
-    which the line has led with; None with no reading, when every judged record standing
-    still is what says it stopped."""
-    newest = max(r["seen_at"] for r in found)
-    words = f"{len(found)} clock record(s) under {records_dir}, newest seen {now - newest:.0f}s ago"
-    judged = [(r, records.thresholds(r)) for r in found]
-    older = sum(1 for _, t in judged if t is None)
-    stale = sum(1 for r, t in judged if t is not None and now - r["seen_at"] > t[1])
-    every = stale and stale == len(found) - older
-    notes = []
-    if every and stopped is None:
-        notes.append("the watcher has stopped, so the segment shows dim and no timer runs")
-    elif every and stopped:
-        notes.append("their segment shows dim and no timer runs")
-    elif stale:
-        notes.append(f"{stale} of them not rewritten within their own stale_after, so "
-                     "their segment shows dim")
-    if older:
-        notes.append(f"{older} lack warn_before or stale_after (an older watcher wrote "
-                     "them), so their segment shows nothing until the watcher rewrites them")
-    return words + (": " + "; ".join(notes) if notes else "")
+    return health.watcher_line(health.load_records(), records.reading(), now)
 
 
 __all__ = ["main", "line"]

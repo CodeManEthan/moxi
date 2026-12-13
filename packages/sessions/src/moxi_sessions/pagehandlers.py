@@ -78,7 +78,7 @@ from .errors import Unreadable
 from .find import LISTED, Found
 from .page import TEXT_MAX, TURNS_DEFAULT, lb  # noqa: F401  (TEXT_MAX: the rows' cut)
 from .read import window as read_window
-from .shape import CLAUDE, CODEX, OPENCODE, SHAPE
+from .shape import CLAUDE, CODEX, HARNESSES, OPENCODE, SHAPE
 from .shells import SHELLS_MAX
 from .source import Source
 from .view import (INT as _INT, STRING as _STRING, cut_message, header_row,
@@ -180,8 +180,7 @@ def window(call: Any) -> dict[str, Any]:
 
     return {
         "shape": SHAPE,
-        "harness_names": {name: display_name(name)
-                          for name in (CLAUDE, CODEX, OPENCODE)},
+        "harness_names": {name: display_name(name) for name in HARNESSES},
         "harness": harness,
         "session": session,
         "agent": agent,
@@ -377,8 +376,7 @@ def listing(call: Any) -> dict[str, Any]:
     groups = [_group(group) for group in answer["groups"]]
     _place(_rows_of(groups))
     return {"shape": SHAPE,
-            "harness_names": {name: display_name(name)
-                              for name in (CLAUDE, CODEX, OPENCODE)},
+            "harness_names": {name: display_name(name) for name in HARNESSES},
             **answer, "home": _home(), "groups": groups}
 
 

@@ -19,13 +19,17 @@ Codex or OpenCode host). This module is its harness-free core; an adapter
   (`kept.py`), and removes it only on the asker's `ack` of its `ref`;
 - hands every delivery and command to the harness on one ordered worker (below);
 - checks a session command's consent and its idle snapshot;
-- asks the session's stop handler at each Stop, bounded by its wait;
+- checks a reporting child's report, asks the `stop` listeners and then asks the
+  session's stop handler at each Stop, all bounded by the stop wait;
 - asks the registered listeners at `ready` and `prompt` and passes back what they
   answer, and tells them of `turn`, `gone` and `usage`;
 - asks the `after-tool` rows after a tool call (`after_tool`) and keeps each row's floor
   (`floors`), which it reads at each `ready` and after each call of the row's listener,
   and hands the harness each time one changes (`Harness.floors_changed`, when the
-  adapter has it). Every listener event carries the session's launch directory, `cwd`,
+  adapter has it). While hidden wake items wait, that map also names `WAKE_FLOOR_ROW`
+  at 0, so a harness that skips the main-loop trip until a floor is met still makes it;
+  the row is absent once the items are taken. Every listener event carries the session's
+  launch directory, `cwd`,
   which a shell `cd` does not move (`SessionEvent`).
 
 turns decides nothing about content or timing: it delivers what it is handed, when it is
@@ -77,6 +81,7 @@ import json
 import logging
 import os
 import secrets
+import sys
 import threading
 import time
 from collections import deque
@@ -89,8 +94,11 @@ from moxi.paths import Layout
 from . import config as turns_config
 from . import invocations as turns_invocations
 from . import kept as turns_kept
-from . import report as turns_report
 from . import listeners as turns_listeners
+from . import report as turns_report
+from . import run_limit as turns_run_limit
+from . import tool_list as turns_tool_list
+from .fork_context import FORK_OF_ENV
 from . import protocol
 from .harness import SHELL_STOP_S, CommandRequest, Delivery, Harness, Live
 from .ledger import Reading, Turn, TurnLedger
@@ -126,6 +134,18 @@ OPEN_WAIT_S = 10.0
 #: `command`) to answer before it closes the server. They answer at once then, since
 #: every delivery and command has settled.
 ANSWER_WAIT_S = 1.0
+#: How often a `hold_wait` looks whether its holds were released while it waits.
+HOLD_STEP_S = 0.2
+#: What a reporting child's Stop keeps of `stop_handler.wait_ms` after its wait for an
+#: awaited steer, so its answer still reaches the harness inside the bound.
+AWAIT_MARGIN_S = 0.5
+#: The after-tool floor row sent at 0 while hidden wake items wait, and left out once
+#: they are taken. Not a listener row: an ask that names it asks no listener.
+WAKE_FLOOR_ROW = "turns.wake"
+#: How long past this endpoint's own bound a harness still waits for an after-tool
+#: or prompt answer. Past that the answer is not shown, so wake items are not taken
+#: for it.
+RUNNER_ASK_MARGIN_S = 1.0
 
 #: A delivery's states: held behind a turn or the load gate; handed to `submit` and not
 #: yet tied; a steer handed to `append` and not yet confirmed; a fork handed to `fork`
@@ -167,6 +187,9 @@ class Handed:
     #: A held steer whose own turn ended before any request carried its text
     #: (`on_steer_held`): it has opened its one further turn.
     missed: bool = False
+    #: The invocation a reporting child's later brief carries (`deliver` with
+    #: `invocation`): the child's report duty moves to it when its turn starts.
+    invocation: str | None = None
 
     @property
     def agent(self) -> str | None:
@@ -370,6 +393,9 @@ class Endpoint:
                                              send=self._floors_changed)
         self._after_tool = turns_listeners.AfterTool(rows, self.after_tool_wait_s,
                                                      after=self.floors.after_call)
+        #: The tools some after-tool row names (its `tools` option), sorted: the harness
+        #: forwards the input and result of these calls alone.
+        self.after_tool_io = self._after_tool.io_tools
         self.nonce = secrets.token_hex(6)
         self.version = package_version()
         self.started_at = time.time()
@@ -399,7 +425,12 @@ class Endpoint:
         #: The last main-loop turn whose `TurnEnded` went out, which a held steer that
         #: needs no turn of its own ends with (`on_steer_carried`).
         self._last_closed: Turn | None = None
+        #: Whether the prompt that is opening the next main-loop turn is the person's own.
+        self._pending_own: bool = False
         self._attached = False
+        #: The hold on `protocol.life_lock` this endpoint keeps from `prepare()` until its
+        #: directory is gone (not on Windows).
+        self._life: contextlib.ExitStack | None = None
         self._holder: _Holder | None = None
         self._asks = itertools.count(1)
         self._gone: str | None = None
@@ -419,10 +450,26 @@ class Endpoint:
         #: The invocations of the children this session fired, one end each.
         #: The prompts' open holds, by invocation id (`_hold`).
         self._holds: dict[str, _Hold] = {}
+        #: The holds a `prompt` asked with `hold_later` registered and left open, by the
+        #: hold's id, until `hold_wait` ends them or `hold_release` lets them go.
+        self._later: dict[str, LaterHold] = {}
         #: Each registered invocation's `Fired`, by id: how its report is delivered.
         self._fired_meta: dict[str, Fired] = {}
         #: Late reports kept for the session's next prompt, in arrival order.
         self._late_reports: list[str] = []
+        #: Findings and reports waiting for a main-loop tool result or one wake turn.
+        self._wake_items: list[tuple[str, str, str]] = []
+        #: True while hidden wake items wait. `gate_floors` reads it without this lock;
+        #: only a keep or a take writes it, and each is followed by a send.
+        self._wake_waiting = False
+        #: A keep or a take changed whether items wait; `_flush_wake_floor` sends then.
+        self._wake_floor_due = False
+        #: Serializes floor sends so the last one re-reads the latest map.
+        self._floor_send = threading.Lock()
+        #: Wake items taken for a prompt answer the runner has not accepted yet.
+        self._wake_loan: list[tuple[str, str, str]] | None = None
+        #: The one queued `Message from <child>` delivery, while one exists.
+        self._wake_delivery: str | None = None
         #: A child fork's report refusals by agent, and each retry round's round before it.
         self._fork_tries: dict[str, int] = {}
         self._fork_chain: dict[str, str] = {}
@@ -439,15 +486,22 @@ class Endpoint:
         #: cannot read is logged and owes nothing, so a broken launch is told loudly
         #: and never stops the session.
         self.reporter: turns_report.Reporter | None = None
+        #: A duty line or fork note a late ready could not give, for the next prompt's
+        #: context.
+        self._note_at_prompt: str | None = None
         try:
             duty = turns_report.read_duty(self.env)
         except turns_report.DutyError as exc:
             log.error("this session's report duty cannot be read: %s", exc)
             duty = None
         if duty is not None:
+            limit = turns_run_limit.read_stamp(self.env.get(turns_run_limit.RUN_LIMIT_ENV))
             self.reporter = turns_report.Reporter(
                 duty, cwd=getattr(harness, "cwd", None) or os.getcwd(),
-                session=lambda: self.ledger.session_id, env=self.env)
+                session=lambda: self.ledger.session_id, env=self.env,
+                keep=self._keep_report, limit_s=limit.seconds if limit else 0)
+        #: The turn the run limit's line was steered into (`at_limit` `as-is`).
+        self._limit_told: Turn | None = None
         #: A test's hook: when set, `await answer_hook(method, handed)` runs after a
         #: `deliver` or `steer` is recorded and before its answer is written, so a test
         #: can hold the answer past a caller's read bound. Never set outside tests.
@@ -456,10 +510,12 @@ class Endpoint:
     # -- life --------------------------------------------------------------------------
 
     def prepare(self) -> "Endpoint":
-        """Attach the adapter and make the endpoint's directory (0700), without opening
-        the address. An adapter that needs the directory before callers may find the
-        endpoint (the Claude half's `mod.sock`) calls this first; `open()` calls it too.
-        Safe to repeat."""
+        """Attach the adapter, take `protocol.life_lock`, and make the endpoint's
+        directory (0700), without opening the address. An adapter that needs the
+        directory before callers may find the endpoint (the Claude half's `mod.sock`)
+        calls this first; `open()` calls it too. Safe to repeat."""
+        from moxi import files
+
         if not self._attached:
             self.harness.attach(self)
             self._attached = True
@@ -468,6 +524,12 @@ class Endpoint:
         root.mkdir(mode=0o700, exist_ok=True)
         with contextlib.suppress(OSError):
             os.chmod(root, 0o700)
+        if self._life is None and sys.platform != "win32":
+            # Held before the directory exists, so a directory with no hello.json whose
+            # lock is free is one an ended endpoint left (`protocol.sweep_unopened`).
+            life = contextlib.ExitStack()
+            life.enter_context(files.lock(protocol.life_lock(self.dir), timeout_s=0))
+            self._life = life
         self.dir.mkdir(mode=0o700, exist_ok=True)
         os.chmod(self.dir, 0o700)
         return self
@@ -592,7 +654,7 @@ class Endpoint:
             self._gone = reason
             for c in self._commands.values():
                 if c.result is None:
-                    c.result = Failed(reason)
+                    self._settle_command(c, Failed(reason))
             self._command_inflight = None
             self._queue.clear()
             self._inflight = None
@@ -612,11 +674,12 @@ class Endpoint:
         self._ask(self._event("gone", reason=reason), wait=True)
         self._after_tool.close()
         closed = self._close_server()
+        with contextlib.suppress(Exception):
+            self.harness.close()
         self._remove_files()
         if closed:
             protocol.remove_lock(self.address)
-        with contextlib.suppress(Exception):
-            self.harness.close()
+        self._end_life()
         self._closed.set()
         log.info("endpoint %s ended: %s", self.nonce, reason)
 
@@ -643,7 +706,9 @@ class Endpoint:
 
     def session(self) -> dict[str, Any]:
         """The `session` method's answer. `pid` is the harness process, the root of the
-        session's tree; `endpoint_pid` is this process, which serves the endpoint."""
+        session's tree; `endpoint_pid` is this process, which serves the endpoint.
+        `after_tool_dropped`, once there is one, counts per after-tool row the calls of a
+        tool it names whose input and result would not fit a message."""
         with self._lock:
             answer = {
                 "harness": self.harness.name,
@@ -657,10 +722,16 @@ class Endpoint:
                 "endpoint_version": self.version,
                 "mod_version": self.harness.mod_version,
             }
+            transport = getattr(self.harness, "transport", None)
+            if transport:
+                answer["transport"] = transport
             trouble = getattr(self.harness, "trouble", None)
             if trouble:
                 answer["trouble"] = trouble
-            return answer
+        dropped = self._after_tool.dropped()
+        if dropped:
+            answer["after_tool_dropped"] = dropped
+        return answer
 
     def _write_hello(self) -> None:
         hello = {"address": self.address, "protocol": protocol.VERSION, **self.session()}
@@ -678,6 +749,19 @@ class Endpoint:
         with contextlib.suppress(OSError):
             self.dir.rmdir()
 
+    def _end_life(self) -> None:
+        """Let `protocol.life_lock` go. Its file goes with it once the directory is
+        gone; a directory left in place keeps it, so a finder's `sweep_unopened` can
+        clear the directory."""
+        life, self._life = self._life, None
+        if life is None:
+            return
+        gone = not os.path.lexists(self.dir)
+        life.close()
+        if gone:
+            with contextlib.suppress(OSError):
+                protocol.life_lock(self.dir).unlink()
+
     # -- the adapter's side ------------------------------------------------------------
 
     def identify(self, session_id: str | None, *, ready: str | None = None) -> None:
@@ -692,6 +776,8 @@ class Endpoint:
                 return
             if self.ledger.new_session(session_id):
                 self._rewrite_hello()
+            if self.ledger.open is None:
+                self._pending_own = False
             if ready is not None:
                 self._emit(Ready(ready, self.ledger.session_id, time.time()))
                 self._command_ready(ready)
@@ -703,19 +789,32 @@ class Endpoint:
             self._pump()
 
     def ready(self, source: str | None, session_id: str | None, *,
-              announce: bool = True) -> str | None:
+              announce: bool = True, late: bool = False) -> str | None:
         """A session started, resumed, was cleared or compacted. Returns the listeners'
         added context for the event. `announce=False` asks the listeners without raising
-        ``Ready``, for an event whose ``Ready`` the host already raised."""
+        ``Ready``, for an event whose ``Ready`` the host already raised. `late=True` says
+        the answer reaches no one (the harness's start passed before it was asked): a
+        reporting child's duty line, or a fork's note, then goes with the next prompt's
+        context.
+
+        A Claude Code fork's start (`listeners.is_claude_fork`) asks no start entry; its
+        context is one note (`fork_note`), which carries the duty line's text, and a
+        candidate report is then answered with a one-word close.
+
+        The `ready` event carries the adapter's `record_path` as it stands when the event
+        is asked (None for an adapter that has none)."""
         with self._lock:
             if self._gone is not None:
                 return None
             if self.ledger.new_session(session_id):
                 self._rewrite_hello()
+            if self.ledger.open is None:
+                self._pending_own = False
             if announce:
                 self._emit(Ready(source, self.ledger.session_id, time.time()))
                 self._command_ready(source)
-            event = self._event("ready", source=source)
+            event = self._event("ready", source=source,
+                                record_path=getattr(self.harness, "record_path", None))
         # The floors are read beside the listeners' asks, and any change is handed over
         # before this returns, so it reaches the harness before the ready's context.
         refresh = None
@@ -726,52 +825,97 @@ class Endpoint:
         context = self._ask(event)
         if refresh is not None:
             refresh.join(self.after_tool_wait_s + 1.0)
-        if self.reporter is not None and self.reporter.owes:
+        owes = self.reporter is not None and self.reporter.owes
+        if owes:
             # The grant is claimed at the session's start, before its first turn.
             threading.Thread(target=self.reporter.claim, daemon=True,
                              name="turns-report-claim").start()
+        line = None
+        if turns_listeners.is_claude_fork(event):
+            line = fork_note(event.session_id, self.env,
+                             self.reporter.duty if owes else None)
+            if self.reporter is not None:
+                self.reporter.end_in_one_word()
+        elif owes:
             line = turns_report.duty_line(self.reporter.duty)
-            context = line if not context else f"{line}{turns_listeners.JOIN}{context}"
+        if line is not None:
+            if late:
+                with self._lock:
+                    self._note_at_prompt = line
+            else:
+                context = line if not context else f"{line}{turns_listeners.JOIN}{context}"
         return context
 
     def prompt(self, text: str | None = None, origin: str | None = None, *,
-               delivery_id: str | None = None, opens: bool | None = None) -> str | None:
+               delivery_id: str | None = None, opens: bool | None = None,
+               api: str | None = None, hold_later: bool = False):
         """A prompt entered (UserPromptSubmit), with its text and its origin's kind where
-        the harness gives them. Returns the listeners' added context.
+        the harness gives them. Returns the listeners' added context, with each hold a
+        fired child opened ended and its lines in it.
+
+        With `hold_later` it returns a pair, the context and a `LaterHold` or None: the
+        fired children are registered with their holds open, nothing waits, and the
+        holds stay open by the `LaterHold`'s id until `hold_wait` ends them or
+        `hold_release` lets them go (a hold never asked for is let go at the session's
+        prompt bound counted from this answer). A context that opens a hold always holds
+        text: when no listener added any, one line naming the held children.
+        `api` is the request API of the session's model where the harness names it,
+        carried on the event.
 
         The event's `own` is true when the origin is on `prompt.own_origins`, read now.
         `delivery_id` is the delivery the adapter handed in as this prompt, whose `by` and
         `senders` the event carries as `delivery_by` and `delivery_senders` (None for a
-        prompt turns did not hand in). When that delivery is a steer the harness held
+        prompt turns did not hand in). A wake prompt includes its hidden items only while
+        this call is still inside `prompt_wait_s` plus `RUNNER_ASK_MARGIN_S`; past that
+        they stay queued. When that delivery is a steer the harness held
         (`on_steer_held`), the event's `text` is the steer's text: the harness's prompt
         only points at the text it holds, and the listeners read what the steer says, as
         they read a delivery's prompt. `opens` is true when the prompt opens a turn, false
         when it joins one already running; the adapter says where it knows, else it is
         true when no main-loop turn is open now."""
         if self._gone is not None:
-            return None
+            return (None, None) if hold_later else None
+        is_own = self._own(origin)
         with self._lock:
             d = self._deliveries.get(delivery_id) if delivery_id is not None else None
             if opens is None:
                 opens = self.ledger.open is None
+            if self.ledger.open is not None:
+                if is_own:
+                    self.ledger.open.own = True
+            else:
+                self._pending_own = is_own
         by, senders = (None, None) if d is None else (d.spec.by, d.spec.senders)
         if d is not None and d.spec.kind == "steer":
             text = d.spec.text
+        if d is not None:
+            self._move_duty(d)
         recent = self._recent_turns()
-        event = self._event("prompt", text=text, origin=origin, own=self._own(origin),
+        event = self._event("prompt", text=text, origin=origin, own=is_own,
                             delivery_by=by, delivery_senders=senders, opens=opens,
-                            recent_turns=recent)
+                            recent_turns=recent, api=api)
         started = time.monotonic()
         context, fired = turns_listeners.ask_prompt(self.registry, event,
                                                     self.prompt_wait_s,
                                                     after=self.floors.after_call)
         with self._lock:
             late, self._late_reports = self._late_reports, []
-        parts = [t for t in (context, *late) if t]
+            duty, self._note_at_prompt = self._note_at_prompt, None
+        base = [t for t in (duty, context, *late) if t]
+        if hold_later:
+            holding, fired_at = self._hold_register(fired) if fired else ([], 0.0)
+            later = self._keep_later(holding, fired_at) if holding else None
+            wake = self._finish_wake_prompt(started, delivery_id)
+            parts = [t for t in (*base, wake) if t]
+            if later is not None and not parts:
+                parts = [later.line()]
+            return turns_listeners.JOIN.join(parts) or None, later
         if not fired:
-            return turns_listeners.JOIN.join(parts) or None
+            wake = self._finish_wake_prompt(started, delivery_id)
+            return turns_listeners.JOIN.join([*base, *([wake] if wake else [])]) or None
         lines = self._hold(fired, started)
-        return turns_listeners.JOIN.join([*parts, *lines]) or None
+        wake = self._finish_wake_prompt(started, delivery_id)
+        return turns_listeners.JOIN.join([*base, *([wake] if wake else []), *lines]) or None
 
     def _recent_turns(self) -> tuple | None:
         """The session's recent turns for this prompt, when a `prompt` row asks for
@@ -794,12 +938,48 @@ class Endpoint:
             return ()
         return tuple(turns or ())
 
+    def _reply_text(self) -> str | None:
+        """The main loop's visible assistant text in the current turn so far, read live
+        from the harness; None when the harness gives none or its read fails."""
+        read = getattr(self.harness, "reply_text", None)
+        if read is None:
+            return None
+        try:
+            text = read()
+        except Exception:  # noqa: BLE001 - unreadable reply text gives none
+            log.warning("reply_text: the harness gave none", exc_info=True)
+            return None
+        return text if isinstance(text, str) and text else None
+
+    def _after_tool_reply_text_askers(self, rows: list[str] | None) -> frozenset[str]:
+        """The ids of the asked after-tool rows that want `reply_text` for this session."""
+        wanted = None if rows is None else {i for i in rows if isinstance(i, str)}
+        return frozenset(
+            rid for rid, ls in self._after_tool.rows.items()
+            if (wanted is None or rid in wanted)
+            and turns_listeners.wants_reply_text(ls, self.env)
+        )
+
+    def _turn_reply_text_askers(self) -> frozenset[int]:
+        """The `id()`s of the `turn` rows that want `reply_text` for this session."""
+        return frozenset(
+            id(ls) for ls in self.registry.naming("turn")
+            if turns_listeners.wants_reply_text(ls, self.env)
+        )
+
     def _hold(self, fired: list[Fired], started: float) -> list[str]:
         """Register each fired child's invocation, keep the prompt until each hold has
         ended, and return what each hold attaches: an accepted report under
         `Report from NAME:`, or at most one line naming how its invocation ended. Every
-        wait runs inside the session's prompt bound, which began at `started`."""
-        bound = started + self.prompt_wait_s
+        wait runs inside the session's prompt bound, which began at `started`. The two
+        halves, `_hold_register` and `_hold_wait`, run one after the other here."""
+        holding, fired_at = self._hold_register(fired)
+        return self._hold_wait(holding, fired_at, started)
+
+    def _hold_register(self, fired: list[Fired]) -> tuple[list[Fired], float]:
+        """The first half of a hold: register each fired child's invocation and open the
+        hold of each that asked for one. Returns the holding children and the moment they
+        were registered, which their caps count from."""
         fired_at = time.monotonic()
         holding: list[Fired] = []
         for f in fired:
@@ -812,7 +992,7 @@ class Endpoint:
                 continue
             launch_s = f.launch_s if f.launch_s is not None else f.wait_s
             if not self.invocations.register(f.invocation, f.child, launch_s=launch_s,
-                                             lifetime=f.lifetime):
+                                             life_s=f.life_s, lifetime=f.lifetime):
                 continue
             with self._lock:
                 self._fired_meta[f.invocation] = f
@@ -820,30 +1000,27 @@ class Endpoint:
                 with self._lock:
                     self._holds[f.invocation] = _Hold(f.child)
                 holding.append(f)
+        return holding, fired_at
+
+    def _hold_wait(self, holding: list[Fired], fired_at: float, started: float, *,
+                   released: threading.Event | None = None) -> list[str]:
+        """The second half of a hold: wait on each open hold, each cap counted from
+        `fired_at` and every wait inside the session's prompt bound, which began at
+        `started`, and return the lines the holds attach. Once `released` is set the
+        holds still open close with no line and no end of their invocations, so a later
+        report goes by its `late_report`."""
+        bound = started + self.prompt_wait_s
         lines = []
         for f in holding:
-            if f.hold == "until-report":
-                cap_at = fired_at + max(0.0, f.wait_s)
-                if cap_at > bound - self.flight_s:
-                    cap_at = bound - self.flight_s
-                    log.info("hold %s: its cap of %g s is cut to the session's prompt bound",
-                             f.invocation, f.wait_s)
-                state = self.invocations.wait(f.invocation, max(0.0, cap_at -
-                                                                time.monotonic()))
-                if state["state"] not in (turns_invocations.ENDED,
-                                          turns_invocations.UNKNOWN):
-                    taken = self.invocations.ended(
-                        f.invocation, "capped", f"no report within {f.wait_s:g} s",
-                        by="hold")
-                    if not taken["taken"]:      # in flight: its report decides the end
-                        self.invocations.wait(f.invocation,
-                                              max(0.0, bound - time.monotonic()))
-            else:
-                until = min(fired_at + max(0.0, f.wait_s), bound)
-                self.invocations.wait(f.invocation, max(0.0, until - time.monotonic()))
+            if released is None or not released.is_set():
+                self._wait_hold(f, fired_at, bound, released)
             with self._lock:
                 hold = self._holds.pop(f.invocation, None) or _Hold(f.child)
                 hold.open = False
+            if released is not None and released.is_set() and hold.text is None:
+                log.info("hold.released session=%s invocation=%s child=%s",
+                         self.ledger.session_id, f.invocation, f.child)
+                continue
             inv = self.invocations.get(f.invocation)
             line = _hold_line(f, inv, hold)
             log.info("hold.ended session=%s invocation=%s child=%s how=%s",
@@ -853,8 +1030,103 @@ class Endpoint:
                 lines.append(line)
         return lines
 
+    def _wait_hold(self, f: Fired, fired_at: float, bound: float,
+                   released: threading.Event | None) -> None:
+        """Wait on one open hold until its invocation ends, its cap or the bound passes,
+        or `released` is set. An `until-report` hold whose cap passed ends its invocation
+        `capped`, unless the hold was released meanwhile."""
+        if f.hold == "until-report":
+            cap_at = fired_at + max(0.0, f.wait_s)
+            if cap_at > bound - self.flight_s:
+                cap_at = bound - self.flight_s
+                log.info("hold %s: its cap of %g s is cut to the session's prompt bound",
+                         f.invocation, f.wait_s)
+            state = self._wait_invocation(f.invocation, cap_at - time.monotonic(), released)
+            if released is not None and released.is_set():
+                return
+            if state["state"] not in (turns_invocations.ENDED, turns_invocations.UNKNOWN):
+                taken = self.invocations.ended(
+                    f.invocation, "capped", f"no report within {f.wait_s:g} s", by="hold")
+                if not taken["taken"]:      # in flight: its report decides the end
+                    self._wait_invocation(f.invocation, bound - time.monotonic(), released)
+        else:
+            until = min(fired_at + max(0.0, f.wait_s), bound)
+            self._wait_invocation(f.invocation, until - time.monotonic(), released)
+
+    def _wait_invocation(self, invocation: str, timeout: float,
+                         released: threading.Event | None) -> dict:
+        """`invocations.wait` for at most `timeout` seconds, in short steps when
+        `released` may cut it short."""
+        if released is None:
+            return self.invocations.wait(invocation, max(0.0, timeout))
+        end_at = time.monotonic() + max(0.0, timeout)
+        while True:
+            left = end_at - time.monotonic()
+            state = self.invocations.wait(invocation, max(0.0, min(left, HOLD_STEP_S)))
+            if state["state"] in (turns_invocations.ENDED, turns_invocations.UNKNOWN) \
+                    or released.is_set() or left <= HOLD_STEP_S:
+                return state
+
+    def _keep_later(self, holding: list[Fired], fired_at: float) -> LaterHold:
+        """Keep the open holds of a `hold_later` prompt by a new id, and let them go at
+        the session's prompt bound from now when no `hold_wait` asks for them."""
+        later = LaterHold(secrets.token_hex(8), tuple(f.child for f in holding),
+                          max(max(0.0, f.wait_s) for f in holding), holding, fired_at)
+        timer = threading.Timer(self.prompt_wait_s, self.hold_release,
+                                args=(later.id, "never-asked"))
+        timer.daemon = True
+        later.timer = timer
+        with self._lock:
+            self._later[later.id] = later
+        timer.start()
+        return later
+
+    def hold_wait(self, hold_id: str) -> list[str]:
+        """Wait on the holds a `hold_later` prompt left open under `hold_id`, inside the
+        session's prompt bound counted from now, and return the lines they attach (an
+        accepted report under `Report from NAME:`, or a line naming how an invocation
+        ended). An id no open hold has (released, waited on already, or never made)
+        returns no line."""
+        with self._lock:
+            later = self._later.get(hold_id)
+            if later is None or later.asked:
+                return []
+            later.asked = True
+        if later.timer is not None:
+            later.timer.cancel()
+        try:
+            return self._hold_wait(later.holding, later.fired_at, time.monotonic(),
+                                   released=later.released)
+        finally:
+            with self._lock:
+                self._later.pop(hold_id, None)
+
+    def hold_release(self, hold_id: str, reason: str) -> bool:
+        """Let go of the holds open under `hold_id` without waiting: each closes with no
+        line and no end of its invocation, so a later report goes by its `late_report`.
+        A `hold_wait` running on them returns at once. Returns False when no hold is open
+        under the id."""
+        with self._lock:
+            later = self._later.get(hold_id)
+            if later is None or later.released.is_set():
+                return False
+            later.released.set()
+            asked = later.asked
+            if not asked:
+                self._later.pop(hold_id, None)
+                for f in later.holding:
+                    hold = self._holds.pop(f.invocation, None)
+                    if hold is not None:
+                        hold.open = False
+        if later.timer is not None:
+            later.timer.cancel()
+        log.info("hold.release session=%s hold=%s children=%s reason=%s",
+                 self.ledger.session_id, hold_id, ",".join(later.children), reason)
+        return True
+
     def register_child(self, invocation: str, child: str, *, hold: str = "none",
                        wait_s: float = 0.0, launch_s: float | None = None,
+                       life_s: float | None = None,
                        lifetime: str = "until-report", delivery: str = "while-running",
                        late_report: str = "at-once") -> dict:
         """Register one invocation a caller fired outside a prompt (an agent firing a
@@ -863,17 +1135,19 @@ class Endpoint:
         if hold not in HOLDS:
             raise ValueError(f"hold {hold!r} is not one of {', '.join(HOLDS)}")
         fired = Fired(invocation, child, hold=hold, wait_s=wait_s, launch_s=launch_s,
-                      lifetime=lifetime, delivery=delivery, late_report=late_report)
+                      life_s=life_s, lifetime=lifetime, delivery=delivery,
+                      late_report=late_report)
         taken = self.invocations.register(
             invocation, child,
             launch_s=launch_s if launch_s is not None else max(wait_s, 30.0),
-            lifetime=lifetime)
+            life_s=life_s, lifetime=lifetime)
         if taken:
             with self._lock:
                 self._fired_meta[invocation] = fired
         return self.invocations.state(invocation)
 
     def place_report(self, invocation: str, text: str, *, kind: str,
+                     report_kind: str = "report",
                      ref: str | None = None, by: str | None = None,
                      senders: tuple[str, ...] = ()) -> Handed | None:
         """A hand-in carrying a child's report for `invocation` (`deliver` or `steer`
@@ -881,41 +1155,162 @@ class Endpoint:
         under `Report from NAME:` and the invocation ends `passed`. In flight with no
         hold open: `while-running` hands it in as its own way; a late `with-prompt`
         report goes where its `late_report` says (`at-once` as `while-running`,
-        `next-prompt` kept for the next prompt, `log` logged only). Ended or unknown:
-        logged, and goes nowhere. A hand-in the endpoint takes is settled at once."""
-        with self._lock:
-            if self._gone is not None:
-                return None
-            state = self.invocations.state(invocation)["state"]
-            hold = self._holds.get(invocation)
-            meta = self._fired_meta.get(invocation)
-            into_hold = (state == turns_invocations.IN_FLIGHT and hold is not None
-                         and hold.open)
-            late = (state == turns_invocations.IN_FLIGHT and not into_hold
-                    and meta is not None and meta.delivery == "with-prompt"
-                    and meta.late_report in ("next-prompt", "log"))
-            d = None
-            if into_hold or state != turns_invocations.IN_FLIGHT or late:
-                if into_hold:
-                    hold.text = text
-                elif late and meta is not None and meta.late_report == "next-prompt":
-                    self._late_reports.append(f"Report from {meta.child}:\n{text}")
-                    log.info("report.late-kept session=%s invocation=%s child=%s",
-                             self.ledger.session_id, invocation, meta.child)
-                elif late:
-                    log.info("report.late-logged session=%s invocation=%s child=%s "
-                             "(%d characters)", self.ledger.session_id, invocation,
-                             meta.child if meta else "?", len(text))
-                d = self._new(kind, text, ref, by=by, senders=tuple(senders))
-                self._settle(d, started=Started(None), ended=Ended(None, "answer"))
-        if state == turns_invocations.IN_FLIGHT:
-            self.invocations.ended(invocation, "passed", "placed with the prompt"
-                                   if into_hold else "handed in", by="endpoint")
+        `next-prompt` kept for the next prompt, `wake` hidden until a tool result or its
+        short wake line, `log` logged only). Ended or unknown: logged, and goes nowhere.
+        A hand-in the endpoint takes is settled at once.
+
+        The invocation's end and the report's placement are one step under the
+        endpoint's lock, which a hold takes to end: a hold that runs out meanwhile sees
+        the report placed and the invocation `passed`, or neither. An end that came
+        first (the flight bound) leaves the report going nowhere."""
+        if report_kind not in ("report", "finding"):
+            raise ValueError("report_kind is report or finding")
+        with self._publishing_wake_floor():
+            with self._lock:
+                if self._gone is not None:
+                    return None
+                state = self.invocations.state(invocation)["state"]
+                hold = self._holds.get(invocation)
+                meta = self._fired_meta.get(invocation)
+                if report_kind == "finding":
+                    valid = state in (turns_invocations.OPEN, turns_invocations.IN_FLIGHT)
+                    if valid and meta is not None and meta.delivery == "with-prompt":
+                        if meta.late_report == "wake":
+                            self._keep_wake_item(meta.child, report_kind, text)
+                        elif meta.late_report == "next-prompt":
+                            self._late_reports.append(f"Finding from {meta.child}:\n{text}")
+                        elif meta.late_report == "log":
+                            log.info("finding.late-logged session=%s invocation=%s child=%s "
+                                     "(%d characters)", self.ledger.session_id, invocation,
+                                     meta.child, len(text))
+                        else:
+                            return None
+                    elif valid:
+                        return None
+                    d = self._new(kind, text, ref, by=by, senders=tuple(senders))
+                    self._settle(d, started=Started(None), ended=Ended(None, "answer"))
+                    if not valid:
+                        log.info("finding.nowhere session=%s invocation=%s: it is %s; its "
+                                 "text goes nowhere (%d characters)", self.ledger.session_id,
+                                 invocation, state, len(text))
+                    return d
+                passed = False
+                if state == turns_invocations.IN_FLIGHT:
+                    passed = self.invocations.ended(
+                        invocation, "passed", "placed with the prompt"
+                        if hold is not None and hold.open else "handed in", by="endpoint",
+                        tell=False)["taken"]
+                    if not passed:
+                        state = self.invocations.state(invocation)["state"]
+                into_hold = (passed and hold is not None and hold.open)
+                late = (passed and not into_hold
+                        and meta is not None and meta.delivery == "with-prompt"
+                        and meta.late_report in ("next-prompt", "log", "wake"))
+                d = None
+                if into_hold or not passed or late:
+                    if into_hold:
+                        hold.text = text
+                    elif late and meta is not None and meta.late_report == "next-prompt":
+                        self._late_reports.append(f"Report from {meta.child}:\n{text}")
+                        log.info("report.late-kept session=%s invocation=%s child=%s",
+                                 self.ledger.session_id, invocation, meta.child)
+                    elif late and meta is not None and meta.late_report == "wake":
+                        self._keep_wake_item(meta.child, report_kind, text)
+                    elif late:
+                        log.info("report.late-logged session=%s invocation=%s child=%s "
+                                 "(%d characters)", self.ledger.session_id, invocation,
+                                 meta.child if meta else "?", len(text))
+                    d = self._new(kind, text, ref, by=by, senders=tuple(senders))
+                    self._settle(d, started=Started(None), ended=Ended(None, "answer"))
+        if passed:
+            self.invocations.tell_end(invocation)
         else:
             log.info("report.nowhere session=%s invocation=%s: it is %s; its text goes "
                      "nowhere (%d characters)", self.ledger.session_id, invocation, state,
                      len(text))
         return d
+
+    def _keep_wake_item(self, child: str, kind: str, text: str) -> None:
+        """Under the endpoint lock, keep one hidden item and queue its wake when idle."""
+        if not self._wake_items:
+            self._wake_floor_due = True
+        self._wake_items.append((child, kind, text))
+        self._wake_waiting = True
+        turn = self.ledger.open
+        if turn is None:
+            self._queue_wake()
+
+    def _take_wake_items(self) -> str | None:
+        """Under the endpoint lock, take every hidden wake item as added context."""
+        items, self._wake_items = self._wake_items, []
+        if not items:
+            return None
+        self._wake_waiting = False
+        self._wake_floor_due = True
+        return turns_listeners.JOIN.join(
+            f"{'Finding' if kind == 'finding' else 'Report'} from {child}:\n{text}"
+            for child, kind, text in items)
+
+    def _answer_on_time(self, started: float, bound_s: float) -> bool:
+        """Whether a harness still waiting since `started` can show this answer."""
+        return time.monotonic() - started <= bound_s + RUNNER_ASK_MARGIN_S
+
+    def _finish_wake_prompt(self, started: float, delivery_id: str | None) -> str | None:
+        """Take a wake prompt's hidden items when the harness can still show them.
+
+        The delivery is cleared either way: this prompt was that wake. Past the
+        harness's wait the items stay queued. Taken items are held as `_wake_loan`
+        until the runner accepts the answer or abandons it."""
+        with self._lock:
+            is_wake = delivery_id is not None and delivery_id == self._wake_delivery
+            items = list(self._wake_items)
+            wake = (self._take_wake_items()
+                    if is_wake and self._answer_on_time(started, self.prompt_wait_s)
+                    else None)
+            if is_wake:
+                self._wake_delivery = None
+            if wake is not None:
+                self._wake_loan = items
+        self._flush_wake_floor()
+        return wake
+
+    def _finish_wake_tool(self, started: float) -> str | None:
+        """Take hidden items for a main-loop tool result the harness can still show."""
+        with self._lock:
+            if not self._answer_on_time(started, self.after_tool_wait_s):
+                return None
+            wake = self._take_wake_items()
+        self._flush_wake_floor()
+        return wake
+
+    def detach_wake_loan(self) -> list[tuple[str, str, str]] | None:
+        """The wake items the last prompt answer took, and not yet accepted or put back."""
+        with self._lock:
+            loan = self._wake_loan
+            self._wake_loan = None
+            return loan
+
+    def restore_wake_loan(self, loan: list[tuple[str, str, str]] | None) -> None:
+        """Put `loan` back at the front of the hidden queue. A runner that abandoned
+        the answer that carried them calls this."""
+        if not loan:
+            return
+        with self._lock:
+            was_empty = not self._wake_items
+            self._wake_items = list(loan) + self._wake_items
+            self._wake_waiting = True
+            if was_empty:
+                self._wake_floor_due = True
+        self._flush_wake_floor()
+
+    def _queue_wake(self) -> None:
+        """Under the endpoint lock, queue the one visible wake line when needed."""
+        if not self._wake_items or self._wake_delivery is not None:
+            return
+        child = self._wake_items[0][0]
+        d = self._new("deliver", f"Message from {child}", by=turns_config.MODULE)
+        self._wake_delivery = d.id
+        self._admit(d)
 
     def _own(self, origin: str | None) -> bool:
         """Whether a prompt of `origin` is the person's own: the origin is on
@@ -932,21 +1327,50 @@ class Endpoint:
     def after_tool(self, tool: str, *, tool_use_id: str | None = None,
                    agent_id: str | None = None, is_error: bool | None = None,
                    point: str = "after", rows: list[str] | None = None,
-                   record_path: str | None = None) -> str | None:
+                   record_path: str | None = None, tool_input: dict | None = None,
+                   tool_response: Any = None, tool_io_dropped: bool = False) -> str | None:
         """A tool call ran (`point` `after`), or is about to where the harness has no
         after-tool point (`pre`). Asks the after-tool rows `rows` names (every one when
         None), bounded together by `after_tool.wait_ms`; returns their texts joined, which
         the model reads after the tool. Floors are the harness's to apply: this asks
-        what it is given. `record_path` is the file the call's agent writes its records
-        to, when the harness knows it per call; else the harness's `record_path`."""
-        if self._gone is not None or not self._after_tool.rows:
+        what it is given. Hidden wake items ride a main-loop call only while it is still
+        inside `after_tool.wait_ms` plus `RUNNER_ASK_MARGIN_S`; past that they stay
+        queued. `record_path` is the file the call's agent writes its records
+        to, when the harness knows it per call; else the harness's `record_path`.
+        `tool_input` and `tool_response` are the call's input and the tool's result, for
+        a tool in `after_tool_io`, or `tool_io_dropped` when they would not fit a
+        message; they reach only the rows naming the tool."""
+        if self._gone is not None:
             return None
+        started = time.monotonic()
+        if not self._after_tool.rows:
+            return None if agent_id else self._finish_wake_tool(started)
         if record_path is None:
             record_path = getattr(self.harness, "record_path", None)
+        main = not agent_id
+        if main:
+            with self._lock:
+                own: bool | None = (bool(self.ledger.open.own)
+                                    if self.ledger.open is not None else False)
+            askers = self._after_tool_reply_text_askers(rows)
+            reply_text = self._reply_text() if askers else None
+        else:
+            own = None
+            askers = frozenset()
+            reply_text = None
+        named = tool in self.after_tool_io
         event = self._event(turns_listeners.AFTER_TOOL, agent_id=agent_id or None,
                             tool=tool, tool_use_id=tool_use_id, is_error=is_error,
-                            point=point, record_path=record_path)
-        return self._after_tool.ask(event, rows)
+                            point=point, record_path=record_path, own=own,
+                            reply_text=reply_text,
+                            tool_input=tool_input if named and not tool_io_dropped
+                            and isinstance(tool_input, dict) else None,
+                            tool_response=tool_response if named and not tool_io_dropped
+                            else None,
+                            tool_io_dropped=True if named and tool_io_dropped else None)
+        heard = self._after_tool.ask(event, rows, reply_text_rows=askers)
+        wake = None if agent_id else self._finish_wake_tool(started)
+        return turns_listeners.JOIN.join(t for t in (wake, heard) if t) or None
 
     def load(self) -> None:
         """The adapter learned the session's id for the first time in this process: the
@@ -973,17 +1397,60 @@ class Endpoint:
                               received_at=time.time() if received_at is None
                               else received_at))
 
-    def _ask(self, event: SessionEvent, *, wait: bool = False) -> str | None:
+    def _ask(self, event: SessionEvent, *, wait: bool = False,
+             reply_text_listeners: frozenset[int] | None = None) -> str | None:
         return turns_listeners.ask(self.registry, event, self.listen_wait_s, wait=wait,
-                                   after=self.floors.after_call)
+                                   after=self.floors.after_call,
+                                   reply_text_listeners=reply_text_listeners)
 
-    def _floors_changed(self, values: dict[str, int]) -> None:
+    def gate_floors(self) -> dict[str, int]:
+        """Each after-tool row's floor, plus `WAKE_FLOOR_ROW` at 0 while hidden items wait.
+
+        A harness that skips the main-loop after-tool trip until some row's floor is
+        met still makes the trip then. The row is absent once the items are taken.
+        `Floors.values` stays the listener rows alone."""
+        out = self.floors.values()
+        if self._wake_waiting:
+            out[WAKE_FLOOR_ROW] = 0
+        return out
+
+    def _send_floors(self) -> None:
+        """Hand the harness the gate map. Re-reads it under `_floor_send`, so the last
+        sender sees the latest listener floors and whether wake items wait."""
         tell = getattr(self.harness, "floors_changed", None)
-        if tell is not None:
-            tell(values)
+        if tell is None:
+            return
+        with self._floor_send:
+            try:
+                tell(self.gate_floors())
+            except Exception:  # noqa: BLE001 - a send's fault costs the line
+                log.exception("the floors could not be sent")
+
+    def _flush_wake_floor(self) -> None:
+        """Send the floor map when a keep or a take changed whether items are waiting.
+
+        Outside the endpoint lock: a floors line is not written under it."""
+        with self._lock:
+            due = self._wake_floor_due
+            self._wake_floor_due = False
+        if due:
+            self._send_floors()
+
+    @contextlib.contextmanager
+    def _publishing_wake_floor(self):
+        """Flush a wake-floor change once the caller's endpoint lock is released."""
+        try:
+            yield
+        finally:
+            self._flush_wake_floor()
+
+    def _floors_changed(self, _values: dict[str, int]) -> None:
+        """A listener floor changed. The snapshot is ignored: the send re-reads."""
+        self._send_floors()
 
     def turn_started(self, turn_id: str | None, delivery_id: str | None = None, *,
-                     held: bool = False, command: str | None = None) -> None:
+                     held: bool = False, command: str | None = None,
+                     prompted: bool | None = None) -> None:
         """A main-loop turn started. `delivery_id` is the adapter's tie: the
         delivery that took this turn, or None for the person's own turn.
 
@@ -993,12 +1460,20 @@ class Endpoint:
         first) wait for `turn_tied` or `turn_released`.
 
         `command`: the turns command the harness runs this turn for (`compact`, on a
-        harness that runs a compaction as a turn); such a turn opens with no delivery."""
+        harness that runs a compaction as a turn); such a turn opens with no delivery.
+
+        `prompted`: whether the prompt that opened this turn is one whose `prompt` the
+        harness asked, where the harness can tell (None where it can't). A pending own
+        mark belongs to the prompt that set it and is spent here: a turn the harness says
+        no asked prompt opened (`prompted=False`, as after a prompt another hook blocked,
+        then a turn a background task's notice opened) is never own."""
         if held:
             with self._lock:
                 if self._gone is not None:
                     return
-                previous, turn = self.ledger.started(turn_id, None, held=True)
+                own = self._pending_own and prompted is not False
+                self._pending_own = False
+                previous, turn = self.ledger.started(turn_id, None, held=True, own=own)
                 if previous is not None:
                     log.warning("turn %s started while turn %s was open; that one ends as "
                                 "error", turn_id, previous.turn_id)
@@ -1016,7 +1491,11 @@ class Endpoint:
                 delivery_id, d = None, None
             if command is not None:
                 delivery_id, d = None, None
-            previous, turn = self.ledger.started(turn_id, delivery_id, command=command)
+            own = (self._pending_own and prompted is not False and delivery_id is None
+                   and command is None)
+            self._pending_own = False
+            previous, turn = self.ledger.started(turn_id, delivery_id, command=command,
+                                                 own=own)
             if previous is not None:
                 log.warning("turn %s started while turn %s was open; that one ends as "
                             "error", turn_id, previous.turn_id)
@@ -1031,31 +1510,83 @@ class Endpoint:
                     self._queue.remove(d.id)
             self._emit(self._turn_started(turn))
             self._cond.notify_all()
+        if d is not None:
+            self._move_duty(d)
 
     def turn_ended(self, turn_id: str | None, outcome: str, *,
-                   answer: str | None = None, error: str | None = None) -> None:
+                   answer: str | None = None, error: str | None = None,
+                   reply_text: str | None = None,
+                   stop_reason: str | None = None) -> None:
         """The open main-loop turn ended with `outcome` (one of `results.OUTCOMES`).
-        `answer` is the turn's final text where the harness gives it, and `error` its
-        one-line error where it gives one; every delivery the turn took ends with it."""
+        `answer` is the turn's final text where the harness gives it, `reply_text` its
+        full visible assistant text where the harness already holds it, and `error` its
+        one-line error where it gives one. `stop_reason` is the ACP reason where that
+        transport gives one. Every delivery the turn took ends with it."""
         if outcome not in OUTCOMES:
             log.warning("turn %s ended with outcome %r, not one of %s; it counts as "
                         "error", turn_id, outcome, ", ".join(OUTCOMES))
             outcome = "error"
+        if self._gone is not None:
+            return
+        turn_askers = self._turn_reply_text_askers()
+        resolved_reply = reply_text if isinstance(reply_text, str) and reply_text else None
+        if turn_askers and resolved_reply is None:
+            resolved_reply = self._reply_text()
+            if resolved_reply is None and isinstance(answer, str) and answer:
+                resolved_reply = answer
         with self._lock:
             if self._gone is not None:
                 return
             turn = self.ledger.ended(outcome)
             if turn is None:
-                log.warning("turn %s ended while no turn was open; ignored", turn_id)
+                # Its start went to another load of the harness's plugin, or the endpoint
+                # ended a carried turn first: the end still reaches every watcher.
+                log.warning("turn %s ended while no turn was open; it ends with no "
+                            "deliveries", turn_id)
+                self._emit(TurnEnded(turn_id, self.ledger.session_id, self.ledger.turn_number,
+                                     outcome, (), None, error))
                 return
             turn.answer = answer
             turn.error = error
+            turn.stop_reason = stop_reason
+            turn.reply_text = resolved_reply
+            turn.reply_text_askers = turn_askers
             if turn_id is not None and turn.turn_id is not None and turn_id != turn.turn_id:
                 log.warning("turn %s ended while the ledger held turn %s open; the open "
                             "one ends", turn_id, turn.turn_id)
             self._turn_closed(turn)
             self._cond.notify_all()
         self._pump()
+
+    def turn_carried(self, turn_id: str) -> bool:
+        """A main-loop turn a load of the harness's plugin took over from an earlier load
+        (on Claude Code, a runner loaded again while the turn ran) is open. With no turn
+        open, the ledger opens it with no delivery, marked `carried`, and its `TurnStarted`
+        goes out; with one open, nothing changes. True when it opened the turn."""
+        with self._lock:
+            if self._gone is not None or self.ledger.open is not None:
+                return False
+            _, turn = self.ledger.started(turn_id, None)
+            turn.carried = True
+            self._emit(self._turn_started(turn))
+            self._cond.notify_all()
+        return True
+
+    def end_carried(self, turn_id: str | None, why: str) -> bool:
+        """End the open turn as `error` when it is a carried turn (`turn_carried`) and,
+        when `turn_id` is given, the turn of that id; any other open turn stays. `why` goes
+        in the log line. True when it ended the turn."""
+        with self._lock:
+            turn = self.ledger.open
+            if (self._gone is not None or turn is None or not turn.carried
+                    or (turn_id is not None and turn.turn_id != turn_id)):
+                return False
+            log.warning("the carried turn %s ends as error: %s", turn.turn_id, why)
+            self.ledger.ended("error")
+            self._turn_closed(turn)
+            self._cond.notify_all()
+        self._pump()
+        return True
 
     def turn_ending(self, turn_id: str | None) -> None:
         """The harness was told the open turn may end (on Codex, an unblocked Stop
@@ -1092,6 +1623,8 @@ class Endpoint:
                             "start; the turn counts as the person's", turn_id, delivery_id)
                 d = None
             self._decide(turn, d)
+        if d is not None:
+            self._move_duty(d)
         self._pump()
         return d is not None
 
@@ -1113,6 +1646,8 @@ class Endpoint:
             d = self._deliveries.get(delivery_id)
             if d is None or d.state == _DONE:
                 return
+            if d.id == self._wake_delivery:
+                self._wake_delivery = None
             self._unsteer(d)
             lost = Lost(reason)
             for handed in self._fork_report_chain(d):
@@ -1158,11 +1693,16 @@ class Endpoint:
                 return EXPIRED
             if d is None or d.state != _INFLIGHT:
                 return "gone" if self._gone is not None else None
-            if not d.spec.only_if_idle:
+            if d.id == self._wake_delivery and not self._wake_items:
+                self._wake_delivery = None
+                self._refuse(d, "dropped")
+                reason = "dropped"
+            elif not d.spec.only_if_idle:
                 return None
-            reason = _moved(self.ledger.read(), d.version_seen)
-            if reason is not None:
-                self._refuse(d, reason)
+            else:
+                reason = _moved(self.ledger.read(), d.version_seen)
+                if reason is not None:
+                    self._refuse(d, reason)
         if reason is not None:
             self._pump()
         return reason
@@ -1181,6 +1721,8 @@ class Endpoint:
             d = self._deliveries.get(delivery_id)
             if d is None or d.state == _DONE:
                 return
+            if d.id == self._wake_delivery:
+                self._wake_delivery = None
             self._unsteer(d)
             refused = Refused(reason)
             chain = self._fork_report_chain(d)
@@ -1207,6 +1749,8 @@ class Endpoint:
             turn = d.turn
             d.state = _STARTED
             d.started = Started(turn.turn_id)
+            if self.reporter is not None:
+                self.reporter.confirmed(d.id)
             if turn is self.ledger.open or turn in self._held:
                 turn.steered.append(d.id)
                 if not turn.held:
@@ -1284,6 +1828,8 @@ class Endpoint:
                 self._inflight = None
             with contextlib.suppress(ValueError):
                 self._queue.remove(d.id)
+            if self.reporter is not None:
+                self.reporter.confirmed(d.id)
             if turn is not None:
                 log.info("steer %s needs no turn of its own: turn %s carries it", d.id,
                          turn.turn_id)
@@ -1304,15 +1850,28 @@ class Endpoint:
         return True
 
     def on_stop(self, facts: StopFacts) -> str | None:
-        """A Stop of the main loop: a reporting child's check first (`report`), then the
-        stop handler. A string holds the turn open with that text as the reason; None
-        (no handler, no answer in time) lets it end. The handler waits what is left of
-        `stop_handler.wait_ms` after the check, so both stay inside the harness's bound."""
+        """A Stop of the main loop: a reporting child's check first (`report`), the
+        `stop` listeners, then the stop handler. A string holds the turn open with that
+        text as the reason; None (no handler, no answer in time) lets it end. Each step
+        waits what is left of `stop_handler.wait_ms`, so all stay inside the harness's
+        bound. A second try (`stop_hook_active`) still tells the listeners but ignores
+        their answers, so a listener holds a Stop once; the report check and the handler
+        act on it as on any Stop."""
         started = time.monotonic()
         if self.reporter is not None and self._gone is None:
-            refused = self.reporter.at_stop()
+            refused = self._report_stop(started)
             if refused:
                 return refused
+        left_s = max(0.0, self.stop_wait_s - (time.monotonic() - started))
+        listener_wait_s = min(self.listen_wait_s, left_s)
+        listener_reason = turns_listeners.ask(
+            self.registry,
+            self._event("stop", turn_id=facts.turn_id),
+            listener_wait_s,
+            after=self.floors.after_call,
+        )
+        if listener_reason and facts.stop_hook_active is not True:
+            return listener_reason
         with self._lock:
             holder = self._holder
             if holder is None or self._gone is not None:
@@ -1333,6 +1892,54 @@ class Endpoint:
                      ask_id, int(self.stop_wait_s * 1000))
             return None
         return answer if isinstance(answer, str) and answer else None
+
+    def _report_stop(self, started: float) -> str | None:
+        """A reporting child's check at a Stop. A stop that awaits a steer waits for it
+        first, within the Stop's own wait and before the run limit. The decision is taken
+        under the lock `steer` admits under, and one that lets the Stop through marks the
+        open turn ending there, so no steer is admitted after it; the parent is told
+        outside the lock."""
+        reporter = self.reporter
+        deadline = started + max(0.0, self.stop_wait_s - AWAIT_MARGIN_S)
+        with self._lock:
+            while (reporter.awaiting() and self._gone is None
+                   and not self._past_limit() and time.monotonic() < deadline):
+                self._cond.wait(min(0.5, max(0.0, deadline - time.monotonic())))
+        judged = reporter.judge()
+        with self._lock:
+            reason, act = reporter.decide(judged, past_limit=self._past_limit())
+            if act is not None:
+                self.ledger.ending()
+        if act is not None:
+            act()
+        return reason
+
+    def _past_limit(self) -> bool:
+        """Under the lock: whether the open turn of a reporting child with a seconds run
+        limit has run past it."""
+        turn = self.ledger.open
+        limit_s = self.reporter.limit_s if self.reporter is not None else 0
+        return bool(limit_s and turn is not None and turn.started_at
+                    and time.time() - turn.started_at >= limit_s)
+
+    def _steer_limit_line(self) -> None:
+        """Steer `report.LIMIT_LINE` into a reporting child's open turn once it passes its
+        run limit, once a turn, under `at_limit` `as-is`."""
+        reporter = self.reporter
+        if reporter is None or reporter.duty.at_limit != "as-is" or not reporter.limit_s:
+            return
+        with self._lock:
+            turn = self.ledger.open
+            if (self._gone is not None or turn is None or turn.ending or turn.held
+                    or turn is self._limit_told or not reporter.owes
+                    or not self._past_limit()):
+                return
+            self._limit_told = turn
+        d = self.steer(turns_report.LIMIT_LINE, by=turns_config.MODULE, own=True)
+        if d.early is not None:
+            with self._lock:
+                if self._limit_told is turn:
+                    self._limit_told = None     # refused: the next tick tries again
 
     def command_entering(self, request_id: str) -> str | None:
         """A session command is about to take effect: the re-check. A reason
@@ -1409,6 +2016,12 @@ class Endpoint:
     def reading(self) -> Reading:
         with self._lock:
             return self.ledger.read()
+
+    def turn_started_at(self) -> float | None:
+        """The open turn's wall-clock start, or None while no turn is open."""
+        with self._lock:
+            turn = self.ledger.open
+            return turn.started_at if turn is not None else None
 
     async def live_async(self) -> Live | None:
         """`read_live` on the loop, never blocking it."""
@@ -1518,9 +2131,15 @@ class Endpoint:
     def deliver(self, text: str, *, ref: str | None = None, only_if_idle: bool = False,
                 if_turn_number: int | None = None, refuse_draft: bool = False,
                 refuse_agents: bool = False, by: str | None = None,
-                senders: tuple[str, ...] = (), keep: bool = False) -> Handed:
+                senders: tuple[str, ...] = (), keep: bool = False,
+                invocation: str | None = None) -> Handed:
         """A new turn now if the session is idle, else when the running turn ends; held at
         a load gate until a load is accepted.
+
+        `invocation`: a later brief of a reporting child that lives with its parent,
+        carrying its firing's invocation id. The duty line goes ahead of `text`, and the
+        child's report duty moves to the invocation when the turn the delivery opens
+        starts (`_move_duty`). Raises `ValueError` when this session owes no report.
 
         `only_if_idle`: a new turn only if none is open, and only if the caller's other
         preconditions hold. The answer takes the checks the ledger alone decides:
@@ -1535,10 +2154,17 @@ class Endpoint:
 
         Never waits on the harness: the delivery is recorded and its hand-off put on the
         worker under one hold of the lock (`early` holds a refusal decided here)."""
+        if invocation is not None:
+            turns_invocations.check_id(invocation)
+            if self.reporter is None:
+                raise ValueError("invocation is a reporting child's later brief, and this "
+                                 "session owes no report")
+            text = f"{turns_report.duty_line(self.reporter.duty)}\n\n{text}"
         with self._lock:
             d = self._new("deliver", text, ref, keep=keep, only_if_idle=only_if_idle,
                           refuse_draft=refuse_draft, refuse_agents=refuse_agents, by=by,
                           senders=tuple(senders))
+            d.invocation = invocation
             if not only_if_idle:
                 self._admit(d)
                 return d
@@ -1554,23 +2180,33 @@ class Endpoint:
             return d
 
     def steer(self, text: str, *, ref: str | None = None, by: str | None = None,
-              senders: tuple[str, ...] = ()) -> Handed:
+              senders: tuple[str, ...] = (), own: bool = False) -> Handed:
         """The text into the running turn: `idle` when none runs (or the open one is
         ending), `loading` with no accepted load. Never waits on the harness: the steer is
         recorded against the open turn and its `append` put on the worker under one hold
         of the lock. It reads `Started`, and watchers get `turn.steered`, once the adapter
         confirms the harness took it (`steered`); the harness's refusal settles it
         `refused` `idle`. It becomes a turn of its own only when the harness reports it
-        held at its turn's end (`on_steer_held`). `by` and `senders` are as `deliver`'s."""
+        held at its turn's end (`on_steer_held`). `by` and `senders` are as `deliver`'s.
+
+        In a child that owes a report, a steer from another session (any but turns' own,
+        `own`) is refused `idle` too once the turn has run past its run limit's seconds,
+        and one admitted is told to the report's check (`Reporter.steered_in`)."""
         with self._lock:
             d = self._new("steer", text, ref, by=by, senders=tuple(senders))
             reason = self._unable("steer")
             turn = self.ledger.open
             if reason is None and (turn is None or turn.ending):
                 reason = "idle"
+            watched = not own and self.reporter is not None and self.reporter.owes
+            if reason is None and watched and self._past_limit():
+                reason = "idle"
             if reason is not None:
                 self._refuse(d, reason, early=True)
                 return d
+            if watched:
+                self.reporter.steered_in(d.id, text, by)
+                self._cond.notify_all()
             d.state = _STEERING
             d.turn = turn
             d.handed_at = time.monotonic()
@@ -1690,42 +2326,43 @@ class Endpoint:
             outcome = "error"
         settled: list[Handed] = []
         final_answer = answer
-        with self._lock:
-            d = self._deliveries.get(delivery_id)
-            if d is None or d.spec.kind != "fork" or d.state == _DONE:
-                return "retired"
-            spec = d.spec.report
-            if not isinstance(spec, Mapping):
-                self._settle(d, started=Started(None) if d.started is None else None,
-                             ended=Ended(None, outcome, answer=answer))
-                return "accepted"
-            verdict = self._check_fork_answer(d, answer)
-            if verdict == "retry":
-                agent = d.agent
-                retry = self._new("fork", self._fork_retry_text(d), d.ref, keep=d.keep,
-                                  by=d.spec.by, agent_id=agent,
-                                  round_timeout_s=d.spec.round_timeout_s,
-                                  name=d.spec.name, fresh=d.spec.fresh, report=spec,
-                                  tools=d.spec.tools, model=d.spec.model)
-                retry.state = _FORKING
-                retry.handed_at = time.monotonic()
-                self._fork_chain[retry.id] = delivery_id
-                if defer_retry:
-                    self._fork_retries[delivery_id] = retry.id
-                else:
-                    self._worker.put(self._handoff(retry, self.harness.fork))
-                return verdict
-            # Accepted or finally failed: settle this round and every round it retried.
-            chain = [d]
-            seen = delivery_id
-            while seen in self._fork_chain:
-                seen = self._fork_chain.pop(seen)
-                earlier = self._deliveries.get(seen)
-                if earlier is not None:
-                    chain.append(earlier)
-            settled = chain
-            if verdict in ("failed", "retired"):
-                final_answer = None
+        with self._publishing_wake_floor():
+            with self._lock:
+                d = self._deliveries.get(delivery_id)
+                if d is None or d.spec.kind != "fork" or d.state == _DONE:
+                    return "retired"
+                spec = d.spec.report
+                if not isinstance(spec, Mapping):
+                    self._settle(d, started=Started(None) if d.started is None else None,
+                                 ended=Ended(None, outcome, answer=answer))
+                    return "accepted"
+                verdict = self._check_fork_answer(d, answer)
+                if verdict == "retry":
+                    agent = d.agent
+                    retry = self._new("fork", self._fork_retry_text(d), d.ref, keep=d.keep,
+                                      by=d.spec.by, agent_id=agent,
+                                      round_timeout_s=d.spec.round_timeout_s,
+                                      name=d.spec.name, fresh=d.spec.fresh, report=spec,
+                                      tools=d.spec.tools, model=d.spec.model)
+                    retry.state = _FORKING
+                    retry.handed_at = time.monotonic()
+                    self._fork_chain[retry.id] = delivery_id
+                    if defer_retry:
+                        self._fork_retries[delivery_id] = retry.id
+                    else:
+                        self._worker.put(self._handoff(retry, self.harness.fork))
+                    return verdict
+                # Accepted or finally failed: settle this round and every round it retried.
+                chain = [d]
+                seen = delivery_id
+                while seen in self._fork_chain:
+                    seen = self._fork_chain.pop(seen)
+                    earlier = self._deliveries.get(seen)
+                    if earlier is not None:
+                        chain.append(earlier)
+                settled = chain
+                if verdict in ("failed", "retired"):
+                    final_answer = None
         for handed in settled:
             with self._lock:
                 if handed.state != _DONE:
@@ -1804,8 +2441,8 @@ class Endpoint:
 
     def _place_child_report(self, invocation: str, text: str, child: str) -> bool:
         """Place a subagent child's accepted report by its invocation: into its open
-        hold, kept for the next prompt, logged, or handed in while running; then end
-        the invocation `passed`."""
+        hold, kept for the next prompt, hidden for a wake, logged, or handed in while
+        running; then end the invocation `passed`."""
         taken = self.invocations.ended(
             invocation, "passed", "the subagent's report was placed", by="endpoint")
         if not taken["taken"]:
@@ -1820,6 +2457,9 @@ class Endpoint:
         elif meta is not None and meta.delivery == "with-prompt" \
                 and meta.late_report == "next-prompt":
             self._late_reports.append(f"Report from {child}:\n{text}")
+        elif meta is not None and meta.delivery == "with-prompt" \
+                and meta.late_report == "wake":
+            self._keep_wake_item(child, "report", text)
         elif meta is not None and meta.delivery == "with-prompt" \
                 and meta.late_report == "log":
             log.info("report.late-logged session=%s invocation=%s child=%s",
@@ -2127,6 +2767,10 @@ class Endpoint:
     def _expiry_loop(self) -> None:
         while not self._stopping.wait(min(1.0, max(0.01, self.pending_ttl_s / 4))):
             self._expire(time.monotonic())
+            try:
+                self._steer_limit_line()
+            except Exception:  # noqa: BLE001 - logged; the next tick tries again
+                log.exception("steering the run limit's line failed")
 
     def _expire(self, now: float) -> None:
         """Settle every delivery or command the adapter has held unsettled past
@@ -2216,9 +2860,7 @@ class Endpoint:
             self._queue.remove(d.id)
 
     def _register_fork_tools(self, d: Handed, agent_id: str) -> None:
-        """Under the lock: key a fork's tool list to its agent id on the guard runner."""
-        if not d.spec.tools:
-            return
+        """Under the lock: key a fork and its optional tool list on the guard runner."""
         guards = getattr(self.harness, "guards", None)
         setter = getattr(guards, "set_fork_list", None)
         if setter is None:
@@ -2227,11 +2869,13 @@ class Endpoint:
 
         spec = d.spec.report if isinstance(d.spec.report, Mapping) else {}
         start_dir = str(spec.get("cwd") or getattr(self.harness, "cwd", "") or "")
-        setter(agent_id, turns_tool_list.stamp(d.spec.tools, start_dir or None))
+        stamp_value = turns_tool_list.stamp(d.spec.tools, start_dir or None) \
+            if d.spec.tools else ""
+        setter(agent_id, stamp_value)
 
     def _clear_fork_tools(self, d: Handed) -> None:
         agent = d.agent
-        if not agent or not d.spec.tools:
+        if not agent:
             return
         self._clear_fork_tools_for_agent(agent)
 
@@ -2288,6 +2932,19 @@ class Endpoint:
             log.exception("the kept end of %s (ref %r) was not written", d.id, d.ref)
         return True
 
+    def _keep_report(self, end: str, reason: str | None, text: str | None) -> None:
+        """A caller's invocation ended at this child's endpoint, which keeps it: write
+        its kept end, under the invocation's id. Raises `OSError`."""
+        duty = self.reporter.duty
+        record = turns_kept.report_entry(
+            endpoint=self.name, session_ids=self.session_ids(), invocation=duty.invocation,
+            end=end, reason=reason, text=text, child=duty.child)
+        with self._lock:
+            turns_kept.write(record, self.env)
+        log.info("invocation.ended session=%s invocation=%s child=%s end=%s by=child "
+                 "kept=caller reason=%s", self.ledger.session_id, duty.invocation,
+                 duty.child, end, reason)
+
     def ack(self, ref: str) -> bool:
         """The asker is done with the kept end of `ref`: remove it, from this
         endpoint's record and from the kept ends of this session, earlier endpoints'
@@ -2312,6 +2969,11 @@ class Endpoint:
         if self._command_inflight == c.request.id:
             self._command_inflight = None
         self._cond.notify_all()
+        try:
+            self.harness.on_command_settled(c.request, result)
+        except Exception:  # noqa: BLE001 - the command has settled either way
+            log.exception("the adapter failed at the settle of /%s (%s)", c.request.name,
+                          c.request.id)
 
     def _command_ready(self, source: str | None) -> None:
         """Under the lock: a Ready was raised. A compaction handed to the adapter took
@@ -2344,6 +3006,17 @@ class Endpoint:
         if c.request.name != "clear":
             return None
         return c.new_session_id or self.ledger.session_id
+
+    def _move_duty(self, d: Handed) -> None:
+        """Outside the lock: the turn `d` opens starts, so a later brief's invocation
+        becomes the one this child owes its report for (`Reporter.move`). The prompt the
+        delivery raises and the turn's start both ask; the second changes nothing."""
+        if d.invocation is None or self.reporter is None:
+            return
+        try:
+            self.reporter.move(d.invocation)
+        except Exception:  # noqa: BLE001 - logged; the duty stays where it was
+            log.exception("moving the report duty to invocation %s failed", d.invocation)
 
     def _held_turn(self, turn_id: str | None) -> Turn | None:
         for turn in self._held:
@@ -2385,8 +3058,13 @@ class Endpoint:
                 self._settle(d, ended=ended)
         self._last_closed = turn
         self._emit(TurnEnded(turn.turn_id, turn.session_id, turn.turn_number, outcome,
-                             self._turn_deliveries(turn), turn.command, turn.error))
-        self._ask(self._event("turn", turn_id=turn.turn_id, outcome=outcome))
+                             self._turn_deliveries(turn), turn.command, turn.error,
+                             turn.stop_reason))
+        reply = turn.reply_text if turn.reply_text_askers else None
+        self._ask(self._event("turn", turn_id=turn.turn_id, outcome=outcome,
+                              own=turn.own, reply_text=reply),
+                  reply_text_listeners=turn.reply_text_askers)
+        self._queue_wake()
 
     def _turn_started(self, turn: Turn) -> TurnStarted:
         return TurnStarted(turn.turn_id, turn.session_id, turn.turn_number,
@@ -2474,6 +3152,31 @@ class Endpoint:
             log.warning("rewriting %s failed: %s", self.hello_path, exc)
 
 
+def fork_note(fork: str | None, env: Mapping[str, str],
+              duty: turns_report.Duty | None) -> str:
+    """A Claude Code fork's start note: the parent its launch stamped (`FORK_OF_ENV`,
+    left out when unstamped), the fork's own session id `fork` to use, `moxi` by its bare
+    name, the shell forms its tool list admits (`tool_list.admitted_forms`), and, when
+    `duty` is owed, the report duty's text (`report.duty_text`), in one pair of
+    brackets."""
+    parent = (env.get(FORK_OF_ENV) or "").strip()
+    head = f"fork of session {parent}. " if parent else ""
+    if not (env.get(turns_tool_list.TOOLS_ENV) or "").strip():
+        forms = "not narrowed by a Moxi tool list"
+    else:
+        the_stamp = turns_tool_list.read_stamp(env.get(turns_tool_list.TOOLS_ENV))
+        forms = "none" if the_stamp is None else \
+            turns_tool_list.admitted_forms(the_stamp.entries)
+    me = (f"This fork is session {fork}; use {fork}, not an earlier session id or "
+          "identity in the inherited conversation." if fork else
+          "This is a fork; use no earlier session id or identity in the inherited "
+          "conversation.")
+    parts = [f"{head}{me} Run moxi by its bare name. Allowed shell forms: {forms}."]
+    if duty is not None:
+        parts.append(turns_report.duty_text(duty))
+    return "[turns: " + " ".join(parts) + "]"
+
+
 @dataclass
 class _Hold:
     """One prompt's hold on one invocation."""
@@ -2482,6 +3185,31 @@ class _Hold:
     #: The accepted report placed into it.
     text: str | None = None
     open: bool = True
+
+
+@dataclass
+class LaterHold:
+    """The holds one `hold_later` prompt left open: `id`, what `hold_wait` and
+    `hold_release` name them by; `children`, the held children's names; and `cap_s`, the
+    longest of their caps, in seconds."""
+
+    id: str
+    children: tuple[str, ...]
+    cap_s: float
+    holding: list[Fired] = field(repr=False, default_factory=list)
+    fired_at: float = 0.0
+    asked: bool = False
+    released: threading.Event = field(repr=False, default_factory=threading.Event)
+    timer: threading.Timer | None = field(repr=False, default=None)
+
+    def line(self) -> str:
+        """The context line of an answer that opens these holds and has no other text."""
+        names = ", ".join(self.children)
+        return f"[turns: waiting for a report from {names}, up to {self.cap_s:g} s]"
+
+    def to_leg(self) -> dict[str, Any]:
+        """The hold as the leg names it to a runner: its id, children and cap."""
+        return {"id": self.id, "children": list(self.children), "cap_s": self.cap_s}
 
 
 def _hold_line(f: Fired, inv, hold: _Hold) -> str | None:
@@ -2525,5 +3253,6 @@ def _moved(reading: Reading, version_seen: int | None) -> str | None:
 
 
 __all__ = ["COMMAND_RATE_S", "COMMAND_WAIT_S", "SETTLED_KEPT", "PENDING_TTL_S",
-           "SHELL_REPORT_MARGIN_S", "Endpoint",
-           "Handed", "package_version"]
+           "SHELL_REPORT_MARGIN_S", "HOLD_STEP_S", "RUNNER_ASK_MARGIN_S",
+           "WAKE_FLOOR_ROW", "Endpoint",
+           "Handed", "LaterHold", "fork_note", "package_version"]

@@ -7,7 +7,17 @@ extra it has a page in the browser UI shell: the live list of the sessions it ca
 read-only.
 """
 
-INTERFACES = frozenset({2})
+#: Interface 3 adds the fork-parent stamp; interface 4 adds the Codex and OpenCode
+#: agent-shell command lookups used by wrappers that must compare a bare command;
+#: interface 5 adds the run limit's hand-off file in its stamp, `run_limit_reached` and
+#: `run_limit_covers`; interface 6 adds `adapter_capabilities`.
+INTERFACES = frozenset({
+    2,
+    3,
+    4,
+    5,
+    6,
+})
 API = "moxi_turns"
 CLI = "moxi_turns.cli:main"
 SUMMARY = ("Drive a coding-agent session's turns: deliver, steer, compact and read a turn "
@@ -22,28 +32,50 @@ INTERNAL_ENV = {
     "MOXI_TURNS_COMMANDS": "a launcher's grant of session commands (clear, exit, compact) "
                            "to the one launch it stamps, bound to the launch's session id "
                            "when it names one",
-    "MOXI_TURNS_ENDPOINT": "the absolute endpoint command a Claude launch names for "
-                           "turns' runner plugin to spawn",
+    "MOXI_TURNS_ENDPOINT": "the absolute endpoint command a Claude or Pi launch names "
+                           "for turns' runner plugin or Pi extension to spawn",
+    "MOXI_TURNS_FORK_OF": "the parent session id a launcher stamps for one fork launch",
     "MOXI_TURNS_GUARDS_SEEN": "the path of the record of the last guard table a Claude "
-                              "launch names for turns' runner plugin to read",
+                              "or Pi launch names for turns' runner plugin or Pi "
+                              "extension to read",
     "MOXI_TURNS_TOOLS": "a launcher's tool list for one launch, which turns' tool-list "
                         "guard enforces in that session",
+    "MOXI_TURNS_RUN_LIMIT": "a launcher's seconds and tool-call limits for each turn, "
+                            "which turns' run-limit guard enforces in that session",
     "MOXI_TURNS_REPORT": "a launcher's report duty for one child launch, which the "
                          "child's endpoint checks at its Stop",
     "MOXI_TURNS_CODEX_HOST": "the hook socket a Codex host sets on its app-server, where "
                              "turns' user-level Codex guards hook asks whether the host "
                              "judges a call",
+    "MOXI_TURNS_CLAUDE_HOST": "the pid a headless Claude host sets in each run's "
+                              "environment, so the endpoint turns' runner spawns in the "
+                              "run serves the guards alone",
+    "MOXI_TURNS_PI_COMPACTION": "a launcher's compaction setting for one Pi launch, which "
+                                "turns' Pi extension reads to cancel Pi's automatic "
+                                "compaction",
+    "MOXI_TURNS_PI_MCP": "the MCP servers one Pi launch adds, each by its URL and the name "
+                         "of its token's variable, which turns' Pi extension registers "
+                         "with Pi",
+    "MOXI_TURNS_REFUSE": "the calls a parent session reserves for its running children, "
+                         "which turns' tool-list guard refuses there",
 }
 #: Per-launch stamps turns' launch additions render, so a launcher scrubs them from what
 #: it inherits and stamps its own. turns also reads them, so they stay in INTERNAL_ENV.
 SESSION_ENV = {
     "MOXI_TURNS_COMMANDS": "the session commands one launch grants, stamped per launch "
                            "and bound to its session id when it names one",
-    "MOXI_TURNS_ENDPOINT": "the endpoint command one Claude launch names, stamped per "
-                           "launch",
-    "MOXI_TURNS_GUARDS_SEEN": "the record of the last guard table one Claude launch "
-                              "names, stamped per launch",
+    "MOXI_TURNS_ENDPOINT": "the endpoint command one Claude or Pi launch names, stamped "
+                           "per launch",
+    "MOXI_TURNS_FORK_OF": "the parent session id one fork launch copies, stamped per "
+                          "launch",
+    "MOXI_TURNS_GUARDS_SEEN": "the record of the last guard table one Claude or Pi "
+                              "launch names, stamped per launch",
+    "MOXI_TURNS_PI_MCP": "the MCP servers one Pi launch adds, stamped per launch",
+    "MOXI_TURNS_REFUSE": "the calls one launch reserves for its children, stamped per "
+                         "launch",
     "MOXI_TURNS_TOOLS": "the tool list one launch is limited to, stamped per launch",
+    "MOXI_TURNS_RUN_LIMIT": "the seconds and tool calls each turn is limited to, stamped "
+                            "per launch",
     "MOXI_TURNS_REPORT": "the report one child launch owes the session that fired it, "
                          "stamped per launch",
 }
@@ -93,11 +125,15 @@ DOCTOR = "moxi_turns.doctor:check"
 #: A hook may cost the agent at most twice the floor, `python -I -c pass`.
 BUDGETS = {"hook_ms": 2.0}
 STORES = {
+    "commands": {"root": "state", "path": "commands", "kind": "dir", "private": True,
+                 "retention": "14d", "rebuildable": False, "lazy": True},
     "hook-times": {"root": "state", "path": "hook-times.jsonl", "kind": "jsonl",
                    "retention": "7d", "rebuildable": True, "lazy": True},
     "hook-results": {"root": "state", "path": "hook-results", "kind": "dir",
                      "private": True, "retention": "128M", "rebuildable": False,
                      "lazy": True},
+    "run-limit": {"root": "state", "path": "run-limit", "kind": "dir",
+                  "retention": "30d", "rebuildable": False, "lazy": True},
     "reports": {"root": "state", "path": "reports.jsonl", "kind": "jsonl",
                 "retention": "30d", "rebuildable": False, "lazy": True},
     "guards-seen": {"root": "state", "path": "guards-seen.json", "kind": "file",

@@ -7,21 +7,21 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
+import shutil
 import stat
 import subprocess
-import sys
 import textwrap
 from pathlib import Path
 
 import loadout_kit as kit
 import pytest
+from moxi_dev.testing import console_script, need_symlinks, toml_string
 from test_entries import FAKE_CLAUDE, FAKE_CODEX, HOOK, PERMS
 
 from moxi_loadout import cli, displaced, harness, install, ledger, stores, teardown
 from moxi_loadout.planner import Scope
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="the fake harness CLIs are POSIX scripts")
 
 
 @pytest.fixture
@@ -33,9 +33,7 @@ def lo(loadout_dir, tmp_path, monkeypatch):
     bin_dir = tmp_path / "fake-mcp-bin"
     bin_dir.mkdir()
     for name, body in (("claude", FAKE_CLAUDE), ("codex", FAKE_CODEX)):
-        path = bin_dir / name
-        path.write_text(f"#!{sys.executable}\n" + body, encoding="utf-8")
-        path.chmod(0o755)
+        console_script(bin_dir, name, body)
     monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
     return loadout_dir
 
@@ -62,6 +60,29 @@ def copies() -> list[Path]:
     return sorted(p for p in root.rglob("*") if p.is_file()) if root.exists() else []
 
 
+#: How the way back moves a copy, as this system's shell spells it.
+MOVE = "Move-Item -Force" if os.name == "nt" else "mv"
+
+
+def quoted(path) -> str:
+    """`path` quoted as the way back quotes it on this system."""
+    text = os.fspath(path)
+    return "'" + text.replace("'", "''") + "'" if os.name == "nt" else shlex.quote(text)
+
+
+def move_line(copy, target) -> str:
+    """The move command without the shell comment."""
+    if os.name == "nt":
+        return f"{MOVE} -LiteralPath {quoted(copy)} -Destination {quoted(target)}"
+    return f"{MOVE} {quoted(copy)} {quoted(target)}"
+
+
+def spelled_mv(copy, target) -> str:
+    """The move the way back names, as this system's shell spells it."""
+    line = move_line(copy, target)
+    return f"{line} # PowerShell" if os.name == "nt" else line
+
+
 def states(outcome) -> dict:
     return {(r.kind, r.name, r.harness): r.state for r in outcome.rows}
 
@@ -77,8 +98,9 @@ def assert_kept(out, target: Path, before: bytes, *, how="copied", ident=None) -
     assert len(stamp) == 16 and stamp.endswith("Z")
     assert name == target.name or name.startswith(target.name + "-")
     assert harness_name in ("claude", "codex", "opencode")
-    assert stat.S_IMODE(copy.stat().st_mode) == 0o600
-    assert stat.S_IMODE(copy.parent.stat().st_mode) == 0o700
+    if os.name == "posix":  # Windows keeps no mode bits
+        assert stat.S_IMODE(copy.stat().st_mode) == 0o600
+        assert stat.S_IMODE(copy.parent.stat().st_mode) == 0o700
     if how == "copied":
         assert f"kept a copy of {target} at {copy}" in out.lines
     return kept
@@ -94,7 +116,7 @@ def test_a_header_less_generated_file_reads_modified_and_every_other_run_leaves_
         lo, tmp_path):
     proj = tmp_path / "proj"
     proj.mkdir()
-    write(lo, f'[user]\nagents = ["helper"]\nskills = ["review"]\n[project."{proj}"]\n'
+    write(lo, f'[user]\nagents = ["helper"]\nskills = ["review"]\n[project.{toml_string(proj)}]\n'
               'skills = ["review"]\n')
     assert install.install().code == 0
     generated().write_text("name = 'mine'\n")   # rewritten by hand, no header
@@ -164,6 +186,7 @@ def test_a_generated_file_that_is_a_link_is_left_and_refused(lo, tmp_path):
     assert install.install().code == 0
     mine = tmp_path / "mine.toml"
     mine.write_text("mine\n")
+    need_symlinks()
     generated().unlink()
     generated().symlink_to(mine)
     out = install.install(replace=["agent:helper@codex"])
@@ -173,6 +196,7 @@ def test_a_generated_file_that_is_a_link_is_left_and_refused(lo, tmp_path):
     assert row.state == "modified" and "is a link" in row.reason
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Windows takes no write away by a folder's mode")
 def test_no_copy_no_write(lo, monkeypatch):
     write(lo, '[user]\nagents = ["helper"]\nhooks = ["guard-rm"]\n' + HOOK)
     assert install.install().code == 0
@@ -360,22 +384,27 @@ def test_an_occupant_moved_aside_is_named_replaced_with_its_way_back(lo):
     copy = Path(kept["copy"])
     assert (copy / "SKILL.md").read_text().endswith("mine\n")
     assert f"moved {target} to {copy}" in out.lines
-    assert kept["back"] == (f"moxi loadout disable skill:review@claude --user && "
-                            f"mv {copy} {target}")
+    if os.name == "nt":
+        assert kept["back"] == (
+            f"moxi loadout disable {quoted('skill:review@claude')} --user; if ($?) {{ "
+            f"{move_line(copy, target)} }} # PowerShell")
+    else:
+        assert kept["back"] == (f"moxi loadout disable {quoted('skill:review@claude')} "
+                                f"--user && {spelled_mv(copy, target)}")
 
 
 def test_a_file_saved_over_loadouts_link_is_moved_aside_on_replace(lo):
     write(lo, '[user]\nskills = ["review"]\n')
     assert install.install().code == 0
     target = kit.claude() / "review"
-    target.unlink()
+    kit.unplace(target)
     kit.skill(kit.claude(), "review", "saved over\n")
     out = install.install(replace=["skill:review@claude"], accept_diff=True)
     assert out.code == 0, out.text()
     [kept] = out.kept
     assert kept["how"] == "replaced" and kept["target"] == str(target)
     assert (Path(kept["copy"]) / "SKILL.md").read_text().endswith("saved over\n")
-    assert target.is_symlink()
+    assert kit.placed(target)
 
 
 def test_an_edited_copy_is_moved_aside_on_replace_and_on_removal(lo):
@@ -398,14 +427,15 @@ def test_an_edited_copy_is_moved_aside_on_replace_and_on_removal(lo):
     [kept] = [k for k in out.kept if k["target"] == str(target)]
     assert (kept["how"], kept["id"]) == ("moved", "skill:review@claude")
     assert (Path(kept["copy"]) / "SKILL.md").read_text() == "mine again\n"
-    assert kept["back"] == f"mv {kept['copy']} {target}"
+    assert kept["back"] == spelled_mv(kept["copy"], target)
     assert not target.exists()
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_moves_of_one_name_pair_with_their_own_targets(lo, tmp_path):
     proj = tmp_path / "proj"
     proj.mkdir()
-    write(lo, f'[user]\nskills = ["review"]\n[project."{proj}"]\nskills = ["review"]\n')
+    write(lo, f'[user]\nskills = ["review"]\n[project.{toml_string(proj)}]\nskills = ["review"]\n')
     user_target = kit.claude() / "review"
     proj_target = proj / ".claude" / "skills" / "review"
     codex_target = kit.codex_skills() / "review"
@@ -419,14 +449,15 @@ def test_moves_of_one_name_pair_with_their_own_targets(lo, tmp_path):
     assert out.code == 0, out.text()
     by_target = {k["target"]: k for k in out.kept}
     for target, words, section in ((user_target, "user's\n", "--user"),
-                                   (proj_target, "project's\n", f"--project={proj}"),
+                                   (proj_target, "project's\n", f"--project={quoted(proj)}"),
                                    (codex_target, "codex's\n", "--user")):
         kept = by_target[str(target)]
         copy = Path(kept["copy"])
         assert (copy / "SKILL.md" if copy.is_dir() else copy).read_text().endswith(words)
-        assert f" {section} && mv " in kept["back"]
+        join = "; if ($?) { " if os.name == "nt" else " && "
+        assert f" {section}{join}{MOVE} " in kept["back"]
     assert sorted(Path(k["copy"]).name for k in out.kept
-                  if "/claude/" in k["copy"]) == ["review", "review-2"]
+                  if "claude" in Path(k["copy"]).parts) == ["review", "review-2"]
 
 
 def test_global_remove_moves_an_edited_placed_copy_aside(lo, capsys):
@@ -458,12 +489,17 @@ def test_back_run_as_given_puts_the_bytes_back(lo):
     before = path.read_bytes()
     out = install.install(replace=[ident])
     [kept] = out.kept
-    assert kept["back"].startswith("cp ")
-    subprocess.run(kept["back"], shell=True, check=True)
+    assert kept["back"].startswith("Copy-Item -Force " if os.name == "nt" else "cp ")
+    if os.name == "nt":
+        subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                        kept["back"]], check=True)
+    else:
+        subprocess.run(kept["back"], shell=True, check=True)
     assert path.read_bytes() == before
 
 
 def test_back_quotes_its_paths_and_speaks_windows_there(monkeypatch):
+    monkeypatch.setattr(displaced, "_windows", lambda: False)
     copy, target = "/data/displaced/x/claude/my file", "/home/me/my file"
     assert displaced.back("copied", copy, target) == (
         "cp '/data/displaced/x/claude/my file' '/home/me/my file'")
@@ -475,8 +511,78 @@ def test_back_quotes_its_paths_and_speaks_windows_there(monkeypatch):
         "mv '/data/displaced/x/claude/my file' '/home/me/my file'")
     monkeypatch.setattr(displaced, "_windows", lambda: True)
     assert displaced.back("copied", r"C:\d\my file", r"C:\h\my file") == (
-        r'copy /y "C:\d\my file" "C:\h\my file"')
-    assert displaced.back("moved", r"C:\d\a", r"C:\h\a") == r'move /y "C:\d\a" "C:\h\a"'
+        r"Copy-Item -Force -LiteralPath 'C:\d\my file' -Destination 'C:\h\my file'"
+        " # PowerShell")
+    assert displaced.back("moved", r"C:\d\a", r"C:\h\a") == (
+        r"Move-Item -Force -LiteralPath 'C:\d\a' -Destination 'C:\h\a' # PowerShell")
+
+
+def test_back_makes_the_parent_it_names_first_on_either_platform(monkeypatch):
+    copy, target = "/data/displaced/x/folder/a.md", "/lo/skills/s/my refs/a.md"
+    monkeypatch.setattr(displaced, "_windows", lambda: False)
+    assert displaced.back("copied", copy, target, make="/lo/skills/s/my refs") == (
+        "mkdir -p '/lo/skills/s/my refs' && "
+        "cp /data/displaced/x/folder/a.md '/lo/skills/s/my refs/a.md'")
+    monkeypatch.setattr(displaced, "_windows", lambda: True)
+    # New-Item -Force makes the folders between; one that is there already is no failure.
+    assert displaced.back("copied", r"C:\d\a.md", r"C:\s\my refs\a.md",
+                          make=r"C:\s\my refs") == (
+        r"New-Item -ItemType Directory -Force -Path 'C:\s\my refs' | Out-Null; "
+        r"Copy-Item -Force -LiteralPath 'C:\d\a.md' -Destination 'C:\s\my refs\a.md'"
+        " # PowerShell")
+
+
+def test_back_on_windows_is_one_powershell_line_that_names_its_shell(monkeypatch):
+    # A path with a space and a quote: single quotes, the quote doubled; a typographic
+    # quote, which PowerShell ends a string at too, doubled the same way.
+    monkeypatch.setattr(displaced, "_windows", lambda: True)
+    copy = r"C:\Users\kestrel\data\displaced\x\folder\it's.md"
+    made = r"C:\work\atlas's notes\my refs"
+    assert displaced.back("copied", copy, made + r"\it's.md", make=made) == (
+        r"New-Item -ItemType Directory -Force -Path 'C:\work\atlas''s notes\my refs' "
+        r"| Out-Null; Copy-Item -Force -LiteralPath "
+        r"'C:\Users\kestrel\data\displaced\x\folder\it''s.md' "
+        r"-Destination 'C:\work\atlas''s notes\my refs\it''s.md' # PowerShell")
+    assert displaced.back("moved", "C:\\d\\a\u2019b $x", "C:\\h\\a\u2019b $x") == (
+        "Move-Item -Force -LiteralPath 'C:\\d\\a\u2019\u2019b $x' "
+        "-Destination 'C:\\h\\a\u2019\u2019b $x' # PowerShell")
+    # The move waits on the disable; 5.1 has no &&, so `if ($?)`.
+    move = (r"Move-Item -Force -LiteralPath 'C:\d\it''s' -Destination "
+            r"'C:\h\it''s'")
+    assert displaced.back("replaced", r"C:\d\it's", r"C:\h\it's",
+                          ident="skill:a@claude", section=r"C:\srv\atlas's app") == (
+        "moxi loadout disable 'skill:a@claude' --project='C:\\srv\\atlas''s app'; "
+        f"if ($?) {{ {move} }} # PowerShell")
+    assert displaced.back("replaced", r"C:\d\it's", r"C:\h\it's",
+                          ident="skill:a@claude", section="user") == (
+        f"moxi loadout disable 'skill:a@claude' --user; if ($?) {{ {move} }} # PowerShell")
+    assert displaced.back("replaced", r"C:\d\it's", r"C:\h\it's",
+                          ident="global:claude@claude") == (
+        f"moxi loadout global remove; if ($?) {{ {move} }} # PowerShell")
+    for line in (displaced.back(how, copy, made, ident="skill:a@claude")
+                 for how in displaced.HOWS):
+        assert "&&" not in line and "/y" not in line and line.endswith(" # PowerShell")
+
+
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="no pwsh on this machine")
+def test_back_on_windows_holds_as_printed_in_pwsh(monkeypatch, tmp_path):
+    # The PowerShell lines, run by pwsh as printed, on paths with spaces and quotes.
+    monkeypatch.setattr(displaced, "_windows", lambda: True)
+    kept = tmp_path / "kept $HOME's" / "it's a.md"
+    kept.parent.mkdir()
+    kept.write_bytes(b"as it was\n")
+    made = tmp_path / "atlas's notes" / "my refs"
+    target = made / "it's a.md"
+    pwsh = [shutil.which("pwsh"), "-NoProfile", "-NonInteractive", "-Command"]
+    subprocess.run([*pwsh, displaced.back("copied", kept, target, make=made)], check=True)
+    assert target.read_bytes() == b"as it was\n"
+    # Again, the folder there now, the target written over.
+    target.write_bytes(b"later\n")
+    subprocess.run([*pwsh, displaced.back("copied", kept, target, make=made)], check=True)
+    assert target.read_bytes() == b"as it was\n"
+    moved = tmp_path / "moved back's"
+    subprocess.run([*pwsh, displaced.back("moved", kept, moved)], check=True)
+    assert moved.read_bytes() == b"as it was\n" and not kept.exists()
 
 
 def _recorded_instructions(lo) -> tuple[Path, str]:
@@ -502,7 +608,7 @@ def test_an_instructions_entry_edited_by_hand_is_his_and_left_with_no_copy(lo, r
     # The entry is its path: one edited names another path, which is the user's, so no
     # run writes over it and none keeps a copy of it.
     config, shared = _recorded_instructions(lo)
-    config.write_text(config.read_text().replace(shared, shared + ".mine"))
+    config.write_text(config.read_text().replace(json.dumps(shared), json.dumps(shared + ".mine")))
     before = config.read_bytes()
     out = install.install(replace=replace)
     assert out.code == 0, out.text()
@@ -531,14 +637,14 @@ def test_writing_loadouts_ignore_file_keeps_no_copy(lo, tmp_path):
     from test_would_commit import work_tree
 
     app = work_tree(tmp_path / "app")
-    write(lo, f'[project."{app}"]\nskills = ["review"]\n')
+    write(lo, f'[project.{toml_string(app)}]\nskills = ["review"]\n')
     out = install.install()                        # written
     assert out.code == 0, out.text()
     ignore = app / ".claude" / "skills" / ".gitignore"
     assert ignores.state(ignore) == "ours"
     assert out.kept == [] and copies() == []
     kit.skill(lo / "skills", "deploy")
-    write(lo, f'[project."{app}"]\nskills = ["review", "deploy"]\n')
+    write(lo, f'[project.{toml_string(app)}]\nskills = ["review", "deploy"]\n')
     out = install.install()                        # written again, for two placements
     assert out.code == 0, out.text()
     assert ignores.listed(ignore) == {"review", "deploy"}

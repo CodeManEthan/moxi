@@ -15,6 +15,7 @@ OpenCode 2 alike."""
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -148,7 +149,7 @@ def run_plugin(tmp_path, cases, *, ping, record=None, hook_results=None, setting
     if mode is not None:
         argv.append(mode)
     done = subprocess.run(argv,
-                          capture_output=True, text=True, timeout=timeout,
+                          capture_output=True, encoding="utf-8", timeout=timeout,
                           env=dict(os.environ), cwd=tmp_path)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout.strip().splitlines()[-1])
@@ -242,7 +243,9 @@ def test_each_kind_of_refusal_is_recorded_before_it_is_thrown(turns_env, tmp_pat
          "outcome": "refused", "text": seen.STAND_IN_REASONS["no_nested_agents"],
          "text_bytes": len(seen.STAND_IN_REASONS["no_nested_agents"].encode())},
     ]
-    assert all(isinstance(record["at"], float) for record in records)
+    # A refusal stamped on a whole second is written with no fraction and reads as an int.
+    assert all(isinstance(record["at"], (int, float)) and not isinstance(record["at"], bool)
+               and math.isfinite(record["at"]) for record in records)
 
 
 @needs_node
@@ -520,6 +523,58 @@ def test_the_first_answer_line_counts_though_the_ping_runs_on_past_the_wall(
 
 REAL_OPENCODE = shutil.which("opencode")
 needs_opencode = pytest.mark.skipif(REAL_OPENCODE is None, reason="no OpenCode on PATH")
+# A fresh fenced home makes OpenCode install its matching plugin runtime before it can
+# report the resolved config. On a loaded CI runner that bootstrap can take over 90 s.
+RESOLVE_CONFIG_TIMEOUT_S = 240
+#: The environment the run started with, read before any test's fence moves the homes:
+#: it names the real OpenCode's own config folder, where a matching install may wait.
+REAL_OPENCODE_ENV = dict(os.environ)
+
+
+@pytest.fixture(scope="session")
+def opencode_install_seed(tmp_path_factory):
+    """A matching installed plugin runtime, and one cache for the network fallback."""
+    root = tmp_path_factory.mktemp("opencode-install")
+    npm_cache = root / "npm-cache"
+    npm_cache.mkdir()
+    if REAL_OPENCODE is None:
+        return None, npm_cache
+    # The child runs in the fenced environment: the fence refuses one whose homes are
+    # the real ones. The real config folder is found here by OpenCode's own rule instead.
+    version_done = subprocess.run(
+        [REAL_OPENCODE, "--version"], capture_output=True, text=True, timeout=60,
+        env=dict(os.environ), stdin=subprocess.DEVNULL,
+    )
+    found = re.search(r"(\d+\.\d+\.\d+)", version_done.stdout)
+    if version_done.returncode != 0 or found is None:
+        return None, npm_cache
+    version = found.group(1)
+    candidates = [opencode_plugin.plugin_dir(REAL_OPENCODE_ENV).parent]
+    executable = Path(REAL_OPENCODE).resolve()
+    candidates.extend(executable.parents)
+    for candidate in dict.fromkeys(candidates):
+        package = candidate / "package.json"
+        lock = candidate / "package-lock.json"
+        installed = candidate / "node_modules" / "@opencode-ai" / "plugin" / "package.json"
+        try:
+            dependency = json.loads(package.read_text())["dependencies"]["@opencode-ai/plugin"]
+            installed_version = json.loads(installed.read_text())["version"]
+        except (OSError, KeyError, TypeError, ValueError):
+            continue
+        if dependency == installed_version == version and lock.is_file():
+            return candidate, npm_cache
+    return None, npm_cache
+
+
+def seed_opencode_install(seed: Path | None) -> None:
+    """Copy `seed`'s dependency install into this test's fenced OpenCode config."""
+    if seed is None:
+        return
+    config_dir = plugins_dir().parent
+    config_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(seed / "package.json", config_dir)
+    shutil.copy2(seed / "package-lock.json", config_dir)
+    shutil.copytree(seed / "node_modules", config_dir / "node_modules")
 
 
 def plugins_dir():
@@ -826,7 +881,7 @@ def test_opencode_2s_rule_refuses_a_plugin_with_no_default_definition(
 def resolved_plugins(env, cwd) -> list[dict]:
     """The plugins a real OpenCode resolves for `env`, from `opencode debug config`."""
     done = subprocess.run([REAL_OPENCODE, "debug", "config"], capture_output=True,
-                          text=True, timeout=90, env=env, cwd=cwd,
+                          text=True, timeout=RESOLVE_CONFIG_TIMEOUT_S, env=env, cwd=cwd,
                           stdin=subprocess.DEVNULL)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout).get("plugin_origins") or []
@@ -847,14 +902,17 @@ def real_major() -> int | None:
 @needs_opencode
 @pytest.mark.parametrize("who", ["by hand", "hosted"])
 def test_opencode_itself_loads_the_placed_plugin_once_and_not_its_settings(
-        who, tmp_path):
+        who, tmp_path, opencode_install_seed):
     if (real_major() or 0) >= 2:
         pytest.skip("OpenCode 2's debug config names no plugin_origins, and turns' host "
                     "starts OpenCode 1 only; the real run below covers OpenCode 2")
+    seed, npm_cache = opencode_install_seed
+    seed_opencode_install(seed)
     opencode_plugin.place(ping=["/opt/moxi/bin/moxi-turns-ping"])
     work = tmp_path / "work"
     work.mkdir()
     env = dict(os.environ) if who == "by hand" else hosted_env(work)
+    env["npm_config_cache"] = str(npm_cache)
     plugin_url = (plugins_dir() / opencode_plugin.PLUGIN_FILE).as_uri()
     origins = resolved_plugins(env, work)
     assert [o["spec"] for o in origins] == [plugin_url]

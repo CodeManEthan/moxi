@@ -48,6 +48,7 @@ file named with a key must be named for that key, wherever it is. A refusal writ
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
@@ -57,7 +58,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from moxi import exit as exits
-from moxi import files, modules
+from moxi import files, modules, times
 from moxi.paths import Layout
 
 if TYPE_CHECKING:
@@ -282,6 +283,60 @@ def _notes_handoff_dir(cwd, notes_dir, *, create: bool) -> Path:
 def file_name(key: str, date: str, count: int = 1) -> str:
     """The file name of the `count`th handoff of `key` on `date` (`YYYY-MM-DD`)."""
     return f"{date}-{key}.md" if count <= 1 else f"{date}-{key}-{count}.md"
+
+
+def write_pointer_handoff(handoff_dir: str | Path, key: str, session_id: str, *,
+                          began_at: str, stopped_at: str, sessions_installed: bool,
+                          at: str | None = None) -> Path:
+    """Write the pointer handoff for a session that stopped taking input.
+
+    The file is named as the seat's handoffs are, using the first free count for the
+    day.  It names the newest handoff written before the session began, when there is
+    one, and the sessions read command when sessions is installed.  A new file is
+    claimed rather than replacing an existing handoff.
+    """
+    from . import store
+
+    handoff_dir = Path(handoff_dir)
+    written_at = at or store.now()
+    resolved = os.path.realpath(os.path.abspath(handoff_dir))
+    digest = hashlib.sha256(os.fsencode(resolved)).hexdigest()
+    lock_path = Layout(MODULE).state_dir() / "handoff-locks" / f"{digest}.lock"
+    with files.lock(lock_path):
+        earlier = _newest_before(handoff_dir, key, began_at)
+        lines = [
+            "# Launcher handoff",
+            "",
+            (f"The launcher wrote this handoff because session {session_id} stopped "
+             f"taking input at {times.moment(stopped_at)}. It left no handoff after it "
+             f"began at {times.moment(began_at)}."),
+        ]
+        if earlier is not None:
+            lines += ["", f"The seat's newest earlier handoff is {earlier.path}."]
+        if sessions_installed:
+            lines += ["", f"To see how the session ended, run `moxi sessions read "
+                           f"{session_id}`."]
+        text = "\n".join(lines) + "\n"
+
+        count = 1
+        while True:
+            path = handoff_dir / file_name(key, times.day(written_at), count)
+            if path.exists():
+                count += 1
+                continue
+            files.atomic_write(path, text, mode=0o600)
+            return path
+
+
+def _newest_before(handoff_dir: str | Path, key: str, at: str) -> Handoff | None:
+    """The newest handoff of ``key`` last written before ``at``."""
+    from . import store
+
+    cutoff = store.parse_time(at).timestamp()
+    found = [handoff for handoff in handoffs(handoff_dir, key)
+             if _mtime(handoff.path) / 1_000_000_000 < cutoff]
+    return max(found, key=lambda handoff: (_mtime(handoff.path), handoff.order),
+               default=None)
 
 
 def parse(path: str | Path, key: str) -> Handoff | None:
@@ -551,10 +606,37 @@ def _same_dir(one: Path, other: Path) -> bool:
         return False
 
 
-__all__ = ["comms_name_env", "HANDOFFS_DIR", "OTHERS_SHOWN", "Current", "Handoff",
-           "KeyFolder", "NoKey", "NoNotesDir", "TakeRefused", "Taken", "check_key",
-           "current", "file_name",
-           "handoff_dir", "handoff_dir_of_key", "handoff_dir_of_row", "handoffs",
-           "key_of_env", "key_of_row", "keyed", "newest_launch", "notes_home",
-           "other_lines", "others", "own_handoffs_dir", "parse", "pointer", "take",
-           "take_command", "unpicked", "waiting"]
+__all__ = [
+    "Current",
+    "HANDOFFS_DIR",
+    "Handoff",
+    "KeyFolder",
+    "NoKey",
+    "NoNotesDir",
+    "OTHERS_SHOWN",
+    "TakeRefused",
+    "Taken",
+    "check_key",
+    "comms_name_env",
+    "current",
+    "file_name",
+    "handoff_dir",
+    "handoff_dir_of_key",
+    "handoff_dir_of_row",
+    "handoffs",
+    "key_of_env",
+    "key_of_row",
+    "keyed",
+    "newest_launch",
+    "notes_home",
+    "other_lines",
+    "others",
+    "own_handoffs_dir",
+    "parse",
+    "pointer",
+    "take",
+    "take_command",
+    "unpicked",
+    "waiting",
+    "write_pointer_handoff",
+]

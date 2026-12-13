@@ -4,11 +4,13 @@ else at the ref left alone, `lock_ref` honoured, and the doctor's row for an old
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import textwrap
 
 import pytest
+from moxi import times as moxi_times
 from moxi.doctor import Row
 
 from moxi_rounds import doctor, events, finish_lock, places, settings, showing
@@ -17,18 +19,17 @@ from moxi_rounds.errors import Refused
 REF = "refs/rounds/finishing/main"
 ROUND = "proj-a/a-round"
 
-
 def points_at(repo, ref: str) -> str | None:
     done = subprocess.run(["git", "-C", str(repo.root), "rev-parse", "--verify", "--quiet",
-                           ref], capture_output=True, text=True, env=repo.env(),
+                           ref], capture_output=True, text=True, encoding="utf-8", env=repo.env(),
                           check=False)
     return done.stdout.strip() or None
 
 
 def blob_of(repo, text: str) -> str:
     done = subprocess.run(["git", "-C", str(repo.root), "hash-object", "-w", "--stdin"],
-                          input=text, capture_output=True, text=True, env=repo.env(),
-                          check=True)
+                          input=text, capture_output=True, text=True, encoding="utf-8",
+                          env=repo.env(), check=True)
     return done.stdout.strip()
 
 
@@ -46,7 +47,9 @@ def dead_line(pid: int | None = None, host: str | None = None) -> str:
 
 
 _TAKER = textwrap.dedent("""
+    import os
     import sys
+    print(os.getpid(), flush=True)
     from moxi_rounds import finish_lock
     from moxi_rounds.errors import Refused
     try:
@@ -63,7 +66,9 @@ _TAKER = textwrap.dedent("""
 @pytest.fixture
 def taker():
     """`taker(root, ref, actor)`: a real process that tries to take the lock and stays
-    alive until the test ends. Returns what it printed: `taken <cleared>` or `refused
+    alive until the test ends, with `own_pid` the pid it reports itself (on Windows a
+    venv's python.exe starts the interpreter as its child, so `Popen.pid` is not the
+    lock's holder). `taker.said(proc)`: what it printed, `taken <cleared>` or `refused
     <reason>`."""
     procs = []
 
@@ -71,6 +76,7 @@ def taker():
         proc = subprocess.Popen([sys.executable, "-c", _TAKER, str(root), ref, by],
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         procs.append(proc)
+        proc.own_pid = int(proc.stdout.readline())
         return proc
 
     def said(proc) -> str:
@@ -154,7 +160,7 @@ def test_a_lock_held_by_a_live_holder_is_refused_naming_it_and_the_command(git_r
         finish_lock.take(git_repo.root, REF, by="pilot", name="proj-a/b-round",
                          stage="B2")
     (unmet,) = refused.value.unmet
-    assert first.holder.line in unmet.reason and "Ask the holder" in unmet.reason
+    assert first.holder.shown in unmet.reason and "Ask the holder" in unmet.reason
     assert unmet.fix == f"git -C {git_repo.root} update-ref -d {REF} {first.blob}"
     assert points_at(git_repo, REF) == first.blob
 
@@ -165,9 +171,9 @@ def test_two_finishes_at_once_one_takes_the_lock_and_the_other_names_it(git_repo
     assert taker.said(first) == "taken False"
     second = taker(git_repo.root, REF, "pilot")
     said = taker.said(second)
-    assert said.startswith("refused") and f"coder pid={first.pid} " in said
+    assert said.startswith("refused") and f"coder pid={first.own_pid} " in said
     assert git_repo.git("cat-file", "blob", points_at(git_repo, REF)).startswith(
-        f"coder pid={first.pid} ")
+        f"coder pid={first.own_pid} ")
 
 
 def test_the_command_a_refusal_prints_clears_that_lock(git_repo):
@@ -202,9 +208,9 @@ def test_of_two_finishes_that_find_a_dead_holder_one_clears_it(git_repo, taker):
     said = {proc: taker.said(proc) for proc in procs}
     (winner,) = [proc for proc in procs if said[proc] == "taken True"]
     (loser,) = [proc for proc in procs if said[proc].startswith("refused")]
-    assert f"pid={winner.pid} " in said[loser]
+    assert f"pid={winner.own_pid} " in said[loser]
     assert git_repo.git("cat-file", "blob", points_at(git_repo, REF)).split()[1] \
-        == f"pid={winner.pid}"
+        == f"pid={winner.own_pid}"
 
 
 def test_a_swap_git_refuses_because_another_finish_cleared_first_reads_the_new_holder(
@@ -224,7 +230,28 @@ def test_a_swap_git_refuses_because_another_finish_cleared_first_reads_the_new_h
     monkeypatch.setattr(finish_lock, "_dead", first_another_clears)
     with pytest.raises(Refused) as refused:
         finish_lock.take(git_repo.root, REF, by="coder", name=ROUND, stage="B1")
-    assert f"pilot pid={other[0].pid} " in refused.value.unmet[0].reason
+    assert f"pilot pid={other[0].own_pid} " in refused.value.unmet[0].reason
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX's signal 0 tells a process "
+                    "this account can't read from none")
+def test_a_live_holder_this_account_cant_read_is_not_cleared(git_repo, monkeypatch):
+    from moxi import proc
+
+    def refused(pid, signal_number):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(proc, "identity", lambda pid: None)   # psutil's AccessDenied
+    monkeypatch.setattr(os, "kill", refused)
+    holder = finish_lock.parse(dead_line(pid=4242))
+    assert finish_lock._dead(holder) is False
+
+
+def test_a_holder_no_process_has_is_dead(monkeypatch):
+    from moxi import proc
+
+    monkeypatch.setattr(proc, "identity", lambda pid: None)
+    assert finish_lock._dead(finish_lock.parse(dead_line())) is True
 
 
 def test_a_holder_of_another_machine_is_not_cleared_even_with_a_dead_pid(git_repo):
@@ -233,6 +260,24 @@ def test_a_holder_of_another_machine_is_not_cleared_even_with_a_dead_pid(git_rep
     with pytest.raises(Refused) as refused:
         finish_lock.take(git_repo.root, REF, by="coder", name=ROUND, stage="B1")
     assert "host=box-1" in refused.value.unmet[0].reason
+    assert points_at(git_repo, REF) == held
+
+
+def test_a_holder_whose_pid_a_later_process_has_is_cleared(git_repo):
+    # This process started after the line's time, so it is not the holder the line names.
+    line = dead_line(pid=os.getpid())
+    git_repo.git("update-ref", REF, blob_of(git_repo, line))
+    taken = finish_lock.take(git_repo.root, REF, by="coder", name=ROUND, stage="B1")
+    assert taken.cleared == finish_lock.parse(line)
+    assert points_at(git_repo, REF) == taken.blob
+
+
+def test_a_holder_whose_process_started_before_its_line_is_live(git_repo):
+    line = finish_lock.holder("pilot", ROUND, "B1", pid=os.getpid()).line + "\n"
+    held = blob_of(git_repo, line)
+    git_repo.git("update-ref", REF, held)
+    with pytest.raises(Refused):
+        finish_lock.take(git_repo.root, REF, by="coder", name=ROUND, stage="B1")
     assert points_at(git_repo, REF) == held
 
 
@@ -335,7 +380,8 @@ def test_the_doctor_names_a_lock_older_than_an_hour_with_its_holder_and_command(
     (row,) = lock_rows()
     assert row.state == "warn"
     assert row.name == "finish lock proj-a refs/rounds/finishing/release%2F1.0"
-    assert "coder pid=4321 host=box-1 2026-01-02T03:04:05Z" in row.detail
+    assert (f"coder pid=4321 host=box-1 {moxi_times.moment('2026-01-02T03:04:05Z')}"
+            in row.detail)
     assert row.fix.endswith(f"git -C {repo_project.root} update-ref -d "
                             f"refs/rounds/finishing/release%2F1.0 {blob}")
 

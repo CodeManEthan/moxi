@@ -26,8 +26,9 @@ from __future__ import annotations
 import json
 import os
 import threading
-import socket
 from pathlib import Path
+
+from moxi import files
 
 from .membership import DEFAULT_PROC, TREE, ProcView, Root
 from .paths import runtime_root
@@ -55,12 +56,13 @@ def key_of(path) -> str:
 
 
 def write(key: str, record: dict) -> Path:
-    """Whole file, atomic replace, 0600 in a 0700 dir."""
+    """Whole file, atomic replace, 0600 in a 0700 dir. The replace is the core's
+    (`moxi.files.replace`): on Windows a reader holding the file open refuses a replace
+    for a moment, and it is tried again."""
     target = file_for(key)
-    target.parent.mkdir(parents=True, exist_ok=True)
     try:
-        os.chmod(target.parent, 0o700)
-    except OSError:
+        files.private_dir(target.parent)
+    except PermissionError:                 # not ours to change; write into it as it is
         pass
     tmp = target.parent / f".claim.{os.getpid()}.{threading.get_ident()}.{key}.tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -69,7 +71,7 @@ def write(key: str, record: dict) -> Path:
             json.dump(record, fh, indent=1, sort_keys=True)
             fh.write("\n")
         os.chmod(tmp, 0o600)
-        os.replace(tmp, target)
+        files.replace(tmp, target)
         tmp = None
     finally:
         if tmp is not None:
@@ -118,25 +120,31 @@ def roots_of(record: dict) -> list:
     return [r for r in (Root.from_dict(x) for x in record.get("roots") or ()) if r]
 
 
-#: How long `socket_answers` waits for a connect: a blocking connect onto a full
+#: How long `serves` waits for a connect: a blocking connect onto a full
 #: listen backlog would otherwise wait forever.
 PROBE_TIMEOUT = 0.5
 
 
 def socket_answers(record: dict) -> bool:
-    """Whether something listens on the claim record's socket now: a connect and a
-    close, nothing sent. Any failure reads as no."""
+    """Whether something serves the claim record's socket now (`serves`)."""
     sock = record.get("socket")
-    if not sock:
-        return False
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(PROBE_TIMEOUT)
+    return bool(sock) and serves(sock)
+
+
+def serves(address) -> bool:
+    """Whether a holder serves the claim socket at `address` now: a `moxi.ipc.connect`
+    within `PROBE_TIMEOUT` and a close, nothing sent (a socket connect on Linux and
+    macOS, a pipe open on Windows). A server too busy to take the connect in that time
+    serves; any other failure reads as no."""
+    from moxi import ipc
+
     try:
-        s.connect(str(Path(sock)))
+        client = ipc.connect(str(address), timeout_s=PROBE_TIMEOUT)
+    except ipc.Timeout:
+        return True
     except Exception:                                           # noqa: BLE001
         return False
-    finally:
-        s.close()
+    client.close()
     return True
 
 
@@ -211,5 +219,5 @@ def sweep_dead_harness_files(proc: ProcView | None = None) -> list:
 __all__ = ["BOUND", "HOLDS", "OFFLINE", "STANDBY", "STATES", "WAITING", "adapter_gone",
            "all_records", "claim_dir", "file_for", "gone_records", "held_identity", "is_live", "key_of",
            "live_records", "membership_table", "names_identity", "read", "read_path",
-           "remove", "roots_of", "socket_answers", "sweep_dead_harness_files",
+           "remove", "roots_of", "serves", "socket_answers", "sweep_dead_harness_files",
            "tree_root_alive", "write"]

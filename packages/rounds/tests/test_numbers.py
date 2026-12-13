@@ -4,6 +4,7 @@ event that ends it."""
 from __future__ import annotations
 
 import pytest
+from moxi import times as moxi_times
 
 from moxi_rounds import dropping, log, numbers, opening, ruling, state
 
@@ -221,12 +222,14 @@ def test_the_clocks_read_as_lines():
 
     assert found[3:5] == [
         "time open: 2h 5m 5s, open to close (to now while the round is open)",
-        "longest stretch with nothing logged: 96h 12s, since 2026-11-17T08:00:00Z, "
+        f"longest stretch with nothing logged: 96h 12s, since "
+        f"{moxi_times.moment('2026-11-17T08:00:00Z')}, "
         "while finish B1 was due"]
     assert numbers.lines({"longest_gap": {
         "since": "2026-11-17T08:00:00Z", "until": "2026-11-17T08:00:01Z",
         "due": []}})[3] == ("longest stretch with nothing logged: 1s, since "
-                            "2026-11-17T08:00:00Z, while no step was due")
+                            f"{moxi_times.moment('2026-11-17T08:00:00Z')}, "
+                            "while no step was due")
 
 
 def test_the_longest_stretch_is_not_summed_and_the_round_s_time_is():

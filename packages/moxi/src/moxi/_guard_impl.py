@@ -13,9 +13,15 @@ from dataclasses import dataclass
 from . import _guard, _mark, paths, writes
 
 #: The groups a place belongs to: Moxi's own places refuse any writer; a harness home or
-#: a unit folder refuses only a write made with Moxi code on the thread's stack.
-MOXI, HARNESS, UNITS = "moxi", "harness", "units"
-GROUPS = (MOXI, HARNESS, UNITS)
+#: a unit folder refuses only a write made with Moxi code on the thread's stack. A place
+#: of the run's own (its checkout and that checkout's environment) refuses nothing: a
+#: real place that holds it guards nothing inside it.
+MOXI, HARNESS, UNITS, OWN = "moxi", "harness", "units", "own"
+GROUPS = (MOXI, HARNESS, UNITS, OWN)
+
+#: The entry that makes a folder a checkout: git's folder, or the file a linked worktree
+#: keeps in its place.
+CHECKOUT_MARK = ".git"
 
 #: The root kinds of a Moxi layout.
 KINDS = ("data", "state", "cache", "config", "runtime")
@@ -173,6 +179,13 @@ def _config_home(env: Mapping[str, str]) -> str:
     return env.get("XDG_CONFIG_HOME") or _under_home(env, ".config")
 
 
+def _shipped_row(name: str) -> dict:
+    """The core's shipped harness row `name`, which reads no config."""
+    from ._harness_rows import ROWS
+
+    return next(row for row in ROWS if row["name"] == name)
+
+
 def _resolvers(env: Mapping[str, str]) -> Iterable[tuple[Callable[[], object], str, str,
                                                          Callable[[], str | None]]]:
     """Each harness home and unit folder resolver for `env`: the call that gives its
@@ -191,6 +204,9 @@ def _resolvers(env: Mapping[str, str]) -> Iterable[tuple[Callable[[], object], s
     yield (lambda: os.path.join(_config_home(env), "opencode"), "OpenCode's config folder",
            HARNESS, lambda: "XDG_CONFIG_HOME" if env.get("XDG_CONFIG_HOME")
            else home_variable)
+    pi = _shipped_row("pi")
+    yield (lambda: paths.pi_agent_dir(env), "Pi's agent folder", HARNESS,
+           lambda: pi["own_dir_env"] if env.get(pi["own_dir_env"]) else home_variable)
     if not paths._WINDOWS:
         yield (lambda: os.path.join(_config_home(env), "systemd", "user"),
                "the systemd user unit folder", UNITS,
@@ -211,7 +227,8 @@ def resolved(path: object) -> str | None:
 
 def places_of(env: Mapping[str, str], *, account: bool) -> list[Place]:
     """What Moxi's resolvers give from the mapping `env`: Moxi's roots, the anchor, the
-    harness homes and the unit folders. `account` says `env` holds the account's inputs;
+    harness homes, the home of each account the core setting `accounts` in `env`'s config
+    lists, and the unit folders. `account` says `env` holds the account's inputs;
     else it is a clean snapshot, whose places say the variable that placed them. Never
     raises: a resolver that can't place its folder gives no place."""
     found: list[Place] = []
@@ -243,6 +260,63 @@ def places_of(env: Mapping[str, str], *, account: bool) -> list[Place]:
             lambda: paths.ANCHOR_HOME_ENV)
     for get, name, group, variable in _resolvers(env):
         add(get, name, group, "", variable)
+    for path, name in _listed_homes(env):
+        found.append(Place(path, name, _LISTED_WHY, HARNESS))
+    return found
+
+
+_LISTED_WHY = "an account the core setting accounts lists"
+
+
+def _listed_homes(env: Mapping[str, str]) -> list[tuple[str, str]]:
+    """Each configured account's home (`moxi.accounts.configured`) read from `env`'s core
+    config, resolved, with its name for a line. None when the config can't be read or
+    the setting is refused: never raises."""
+    try:
+        from . import accounts, harnesses
+
+        listed = accounts.configured(env)
+        names = harnesses.built_in()
+    except Exception:  # noqa: BLE001 -- building the set never raises
+        return []
+    found = []
+    for account in listed:
+        if account.home_dir is None:
+            continue
+        path = resolved(account.home_dir)
+        facts = names.get(account.harness)
+        shown = facts.display_name if facts is not None else account.harness
+        if path is not None:
+            found.append((path, f"{shown}'s account {account.id}"))
+    return found
+
+
+def checkout_of(start: str | None) -> str | None:
+    """The checkout that holds the folder `start`: the nearest folder at or above it,
+    resolved, that holds a `.git` entry (`CHECKOUT_MARK`). None when `start` is None or
+    relative, or no folder above it is one."""
+    looked_dir = resolved(start) if start else None
+    while looked_dir is not None:
+        if os.path.lexists(os.path.join(looked_dir, CHECKOUT_MARK)):
+            return looked_dir
+        parent = os.path.dirname(looked_dir)
+        looked_dir = parent if parent != looked_dir else None
+    return None
+
+
+def own_places(start: str | None, prefix: str | None) -> list[Place]:
+    """The run's own places: the checkout that holds the folder it started in, `start`,
+    and its environment `prefix` when that is inside the checkout. None of them when no
+    checkout holds `start`."""
+    checkout = checkout_of(start)
+    if checkout is None:
+        return []
+    found = [Place(checkout, "the run's checkout", "the checkout this run started in",
+                   OWN)]
+    env_dir = resolved(prefix) if prefix else None
+    if env_dir is not None and env_dir != checkout and _within(env_dir, checkout):
+        found.append(Place(env_dir, "the run's environment",
+                           "the environment of the checkout this run started in", OWN))
     return found
 
 
@@ -294,15 +368,20 @@ def _key(path: str) -> str:
     return path.casefold() if _CASELESS else path
 
 
+def _within(path: str, root: str) -> bool:
+    """Whether the resolved `path` is `root` or inside it, compared by whole components
+    (without case on Windows and macOS)."""
+    key, root_key = _key(path), _key(root)
+    sep = "\\" if paths._WINDOWS else os.sep
+    return key == root_key or key.startswith(root_key.rstrip(sep) + sep)
+
+
 def place_of(path: str, places: Iterable[Place]) -> Place | None:
     """The innermost of `places` that holds the resolved `path`, compared by whole
     components (without case on Windows and macOS), or None."""
-    key = _key(path)
-    sep = "\\" if paths._WINDOWS else os.sep
     best: Place | None = None
     for place in places:
-        root = _key(place.path)
-        if key == root or key.startswith(root.rstrip(sep) + sep):
+        if _within(path, place.path):
             if best is None or len(place.path) > len(best.path):
                 best = place
     return best
@@ -310,14 +389,19 @@ def place_of(path: str, places: Iterable[Place]) -> Place | None:
 
 def places_for(path: str, places: Iterable[Place]) -> tuple[Place, ...]:
     """Every place that encloses `path`, innermost first."""
-    key = _key(path)
-    sep = "\\" if paths._WINDOWS else os.sep
-    found = []
-    for place in places:
-        root = _key(place.path)
-        if key == root or key.startswith(root.rstrip(sep) + sep):
-            found.append(place)
+    found = [place for place in places if _within(path, place.path)]
     return tuple(sorted(found, key=lambda place: len(place.path), reverse=True))
+
+
+def guarding(path: str, places: Iterable[Place]) -> tuple[Place, ...]:
+    """The real places that guard `path`, innermost first: each that encloses it, but one
+    that holds a place of the run's own (`OWN`) holding `path` from outside it. A real
+    place inside the run's own place, or at the same path, still guards."""
+    enclosing = places_for(path, places)
+    own = [place.path for place in enclosing if place.group == OWN]
+    return tuple(place for place in enclosing if place.group != OWN
+                 and not any(_within(inner, place.path) and _key(inner) != _key(place.path)
+                             for inner in own))
 
 
 # -- the guard ---------------------------------------------------------------------------
@@ -347,7 +431,17 @@ def _published_value(places: Iterable[Place]) -> str:
 def _real_places(snapshot: Mapping[str, str], *, clean: bool,
                  handed: str | None = None) -> list[Place]:
     """The real set of a process, resolved through the account resolvers the guard
-    was first armed with, so a later patch of them moves no real place."""
+    was first armed with, so a later patch of them moves no real place. A `clean`
+    process adds the places of its own run (`own_places`); a test's process has those
+    it was handed."""
+    found = _resolved_places(snapshot, clean=clean, handed=handed)
+    if clean:
+        found += own_places(_mark.start_dir, sys.prefix)
+    return found
+
+
+def _resolved_places(snapshot: Mapping[str, str], *, clean: bool,
+                     handed: str | None) -> list[Place]:
     account_home_fn = _guard.ACCOUNT_HOME_FN
     shell_fn = _guard.SHELL_FN
     if account_home_fn is None and shell_fn is None:
@@ -484,7 +578,7 @@ def _judge(event: str, args: tuple, caller) -> None:
         judged = _long_path(path)
         if judged is None:
             continue
-        enclosing = places_for(judged, STATE.places)
+        enclosing = guarding(judged, STATE.places)
         if not enclosing:
             continue
         if found.call in _DIR_ATTRS and os.path.isdir(path):
@@ -565,7 +659,8 @@ def refusal(call: str, path: str, place: Place, signal: str, *, clean: bool) -> 
                "Moxi root (HOME alone leaves a root that an inherited XDG_* variable "
                "places)")
         if place.group == HARNESS:
-            fix += "; for a harness home, its own variable (CLAUDE_CONFIG_DIR, CODEX_HOME) or HOME"
+            fix += ("; for a harness home, its own variable (CLAUDE_CONFIG_DIR, CODEX_HOME, "
+                    "PI_CODING_AGENT_DIR) or HOME")
         elif place.group == UNITS:
             fix += "; for a unit folder, HOME and XDG_CONFIG_HOME"
         fix += "."

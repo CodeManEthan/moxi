@@ -19,6 +19,8 @@ import pytest
 from moxi import _guard, _guard_impl, paths, writes
 from moxi_dev import testing
 
+import walk_probe
+
 WINDOWS = sys.platform == "win32"
 POSIX = pytest.mark.skipif(WINDOWS, reason="the user database, Unix sockets and HOME")
 ON_WINDOWS = pytest.mark.skipif(not WINDOWS, reason="the Windows shell gives these places")
@@ -27,7 +29,7 @@ LINUX = sys.platform.startswith("linux")
 #: The variables a row's child never inherits (Proof): the kit's marker and run name,
 #: the handed set, every Moxi locator, the XDG homes, the harness homes and pytest's own.
 DROPPED_PREFIXES = ("MOXI_", "XDG_", "PYTEST_", "CLAUDE", "CODEX_", "OPENCODE",
-                    "WIN_PD_OVERRIDE_")
+                    "PI_CODING_AGENT_DIR", "WIN_PD_OVERRIDE_")
 DROPPED = frozenset({"HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE",
                      "HOMEPATH"})
 #: What a child started by a test carries.
@@ -39,6 +41,7 @@ def built(**names: str) -> dict[str, str]:
     `DROPPED`, then `names`."""
     env = {key: value for key, value in os.environ.items()
            if not key.upper().startswith(DROPPED_PREFIXES) and key.upper() not in DROPPED}
+    env.pop("PYTHONDONTWRITEBYTECODE", None)
     env.update(names)
     return env
 
@@ -100,7 +103,7 @@ def test_each_pytest_variable_alone_is_a_run():
 def test_a_run_pid_naming_the_live_run_is_a_run():
     run = os.environ[testing.RUN_PID_ENV]
     assert paths.running_under_pytest({testing.RUN_PID_ENV: run}) \
-        == f"MOXI_TEST_RUN_PID names the pytest run {run}"
+        == f"MOXI_TEST_RUN_PID names the pytest run {run}", walk_probe.chain()
 
 
 def test_this_run_s_own_frames_are_a_run():
@@ -226,7 +229,8 @@ def test_a_snapshot_is_a_test_s_when_a_test_could_have_chosen_it():
     run = os.environ[testing.RUN_PID_ENV]
     chosen = _guard.chosen_by_test
     assert chosen({"PYTEST_CURRENT_TEST": "x"}, frame_at_start=True)
-    assert chosen({testing.RUN_PID_ENV: run}, frame_at_start=True, own_pid=1)
+    assert chosen({testing.RUN_PID_ENV: run}, frame_at_start=True, own_pid=1), \
+        walk_probe.chain()
     assert chosen({"PYTEST_VERSION": "9"}, frame_at_start=False)
     assert chosen({}, frame_at_start=False) is None
     assert chosen({"PYTEST_VERSION": "9"}, frame_at_start=True) is None
@@ -265,6 +269,7 @@ def test_each_resolver_gives_its_default_from_a_home_alone(tmp_path):
     assert where(places, "Claude Code's .claude.json") == [real(home / ".claude.json")]
     assert where(places, "Codex's home") == [real(home / ".codex")]
     assert where(places, "OpenCode's config folder") == [real(home / ".config/opencode")]
+    assert where(places, "Pi's agent folder") == [real(home / ".pi/agent")]
     assert where(places, "the systemd user unit folder") == [real(home / ".config/systemd/user")]
     assert where(places, "the launchd agents folder") == [real(home / "Library/LaunchAgents")]
     assert all(place.why == "HOME as this run's first process saw it" for place in places)
@@ -285,6 +290,7 @@ def test_each_resolver_gives_the_place_its_own_variable_names(tmp_path):
         "CLAUDE_CONFIG_DIR": ("Claude Code's folder", tmp_path / "CLAUDE_CONFIG_DIR"),
         "CODEX_HOME": ("Codex's home", tmp_path / "CODEX_HOME"),
         "OPENCODE_CONFIG_DIR": ("OpenCode's config folder", tmp_path / "OPENCODE_CONFIG_DIR"),
+        "PI_CODING_AGENT_DIR": ("Pi's agent folder", tmp_path / "PI_CODING_AGENT_DIR"),
         paths.ANCHOR_HOME_ENV: ("the core's anchor",
                                 tmp_path / paths.ANCHOR_HOME_ENV / ".local/share/moxi/moxi"),
     }
@@ -299,6 +305,20 @@ def test_each_resolver_gives_the_place_its_own_variable_names(tmp_path):
     places = _guard.places_of(xdg, account=False)
     assert real(tmp_path / "x" / "opencode") in where(places, "OpenCode's config folder")
     assert where(places, "the systemd user unit folder") == [real(tmp_path / "x/systemd/user")]
+
+
+@POSIX
+def test_pi_s_agent_dir_is_the_one_pi_reads_its_variable_as(tmp_path):
+    home = tmp_path / "h"
+    for value, expected in ((f"file://{tmp_path}/a%20b", tmp_path / "a b"),
+                            ("~//pa", home / "pa"), ("~/x/../pa", home / "pa")):
+        places = _guard.places_of({"HOME": str(home), "PI_CODING_AGENT_DIR": value},
+                                  account=False)
+        assert where(places, "Pi's agent folder") == [real(expected)], value
+    for value in ("file://elsewhere/pa", "~root/pa"):  # Pi refuses one, reads one relative
+        places = _guard.places_of({"HOME": str(home), "PI_CODING_AGENT_DIR": value},
+                                  account=False)
+        assert where(places, "Pi's agent folder") == [], value
 
 
 @POSIX
@@ -386,6 +406,7 @@ def test_on_windows_default_places_use_the_shell_dirs(tmp_path, monkeypatch):
     assert where(places, "the core's anchor") == [real(shell["local"] / "moxi/data/moxi")]
     assert where(places, "Claude Code's folder") == [real(shell["profile"] / ".claude")]
     assert where(places, "Codex's home") == [real(shell["profile"] / ".codex")]
+    assert where(places, "Pi's agent folder") == [real(shell["profile"] / ".pi/agent")]
     assert all(place.why == "the folder the shell gives this account" for place in places)
 
 
@@ -408,6 +429,10 @@ def test_on_windows_overrides_and_home_fallbacks_place_every_clean_root(tmp_path
         assert real(local / "moxi/data") in roots
         assert where(places, "Claude Code's folder") == [real(home / ".claude")]
         assert where(places, "Codex's home") == [real(home / ".codex")]
+        # Pi's home is Node's os.homedir: USERPROFILE, else the profile folder, never
+        # HOMEDRIVE and HOMEPATH, so with neither there is no Pi folder to place.
+        pi_agent = [] if "HOMEPATH" in home_env else [real(home / ".pi/agent")]
+        assert where(places, "Pi's agent folder") == pi_agent
     assert _guard.places_of({}, account=True) == []
 
 
@@ -728,6 +753,39 @@ def test_a_harness_place_never_weakens_an_enclosing_moxi_place(root, same_path):
     assert target.read_text() == "sentinel\n"
 
 
+MOXI_WRITES = """\
+import json, os, sys
+from pathlib import Path
+from moxi import files, paths
+target = Path(sys.argv[1])
+os.environ["PYTEST_CURRENT_TEST"] = "moxi_writes.py::test_write (call)"
+try:
+    files.atomic_write(target, "changed\\n")
+except paths.UnfencedTest as exc:
+    found = {"refused": True, "place": exc.place}
+else:
+    found = {"refused": False}
+print(json.dumps(found))
+"""
+
+
+@POSIX
+@pytest.mark.parametrize("by_variable", [True, False])
+def test_a_write_under_pi_s_agent_dir_is_refused(root, by_variable):
+    env = stand_in(root)
+    if by_variable:
+        agent = root / "pi-agent"
+        env["PI_CODING_AGENT_DIR"] = str(agent)
+    else:
+        agent = root / "acct" / ".pi" / "agent"
+    target = agent / "extensions" / "sentinel"
+    target.parent.mkdir(parents=True)
+    target.write_text("sentinel\n")
+    found = child(MOXI_WRITES, built(**env), str(target))
+    assert found == {"refused": True, "place": "Pi's agent folder"}
+    assert target.read_text() == "sentinel\n"
+
+
 @POSIX
 def test_a_test_s_child_is_refused_every_write_into_a_handed_place(root, tmp_path):
     env, cfg = seeded(root)
@@ -956,6 +1014,134 @@ def test_a_conftest_that_places_moxi_before_its_first_import_is_refused_there(ro
     assert "set MOXI_HOME for the tests before Moxi was first imported" in message
     assert "set it in a fixture instead" in message
     assert not (placed / "config" / "launcher" / "config.toml").exists()
+
+
+# --- the run's own checkout -----------------------------------------------------------------
+
+def test_a_checkout_is_the_nearest_parent_with_a_git_entry(tmp_path):
+    outer, inner = tmp_path / "outer", tmp_path / "outer" / "a" / "inner"
+    (outer / ".git").mkdir(parents=True)
+    (inner / "pkg").mkdir(parents=True)
+    (inner / ".git").write_text("gitdir: elsewhere\n")
+    assert _guard.checkout_of(str(inner / "pkg")) == real(inner)
+    assert _guard.checkout_of(str(outer / "a")) == real(outer)
+    assert _guard.checkout_of(str(tmp_path)) is None
+    assert _guard.checkout_of("relative") is None
+    assert _guard.checkout_of(None) is None
+
+
+def test_the_run_s_prefix_is_its_own_only_inside_the_checkout(tmp_path):
+    checkout = tmp_path / "tree"
+    (checkout / ".git").mkdir(parents=True)
+    (checkout / ".venv").mkdir()
+    own = _guard.own_places(str(checkout), str(checkout / ".venv"))
+    assert [(place.path, place.group) for place in own] == [
+        (real(checkout), _guard.OWN), (real(checkout / ".venv"), _guard.OWN)]
+    outside = _guard.own_places(str(checkout), str(tmp_path / "elsewhere"))
+    assert [place.path for place in outside] == [real(checkout)]
+    assert _guard.own_places(str(tmp_path), str(checkout / ".venv")) == []
+
+
+def test_a_real_place_holding_the_checkout_guards_only_what_is_outside_it(tmp_path):
+    cache = real(tmp_path / "cache")
+    checkout = os.path.join(cache, "rounds", "trees", "abc")
+    inner = os.path.join(checkout, "held")
+    places = [_guard.Place(cache, "Moxi's cache folder", "test"),
+              _guard.Place(inner, "Moxi's state folder", "test"),
+              _guard.Place(checkout, "the run's checkout", "test", _guard.OWN)]
+    assert _guard.guarding(os.path.join(checkout, "x.pyc"), places) == ()
+    assert [p.path for p in _guard.guarding(os.path.join(cache, "rounds", "scratch"),
+                                            places)] == [cache]
+    assert [p.path for p in _guard.guarding(os.path.join(inner, "f"), places)] == [inner]
+    # A real place at the checkout's own path still guards it.
+    same = [_guard.Place(checkout, "Moxi's cache folder", "test"),
+            _guard.Place(checkout, "the run's checkout", "test", _guard.OWN)]
+    assert [p.path for p in _guard.guarding(os.path.join(checkout, "f"), same)] \
+        == [checkout]
+
+
+def test_own_places_are_handed_down_and_read_back(tmp_path):
+    checkout = tmp_path / "tree"
+    (checkout / ".git").mkdir(parents=True)
+    value = json.dumps([place.as_dict() for place in _guard.own_places(str(checkout), None)])
+    places = _guard.read_handed(value)
+    assert places is not None
+    assert [(place.path, place.group) for place in places] == [(real(checkout), _guard.OWN)]
+
+
+INNER_OWN_CONFTEST = """\
+import moxi.paths
+"""
+
+INNER_OWN_TEST = """\
+import json, os, sys
+from pathlib import Path
+from moxi import paths
+
+def test_writes_its_own_checkout_and_env_and_not_a_sibling():
+    checkout, sibling = Path(os.environ["ROW_CHECKOUT"]), Path(os.environ["ROW_SIBLING"])
+    found = {"prefix": sys.prefix}
+    (checkout / "build").mkdir(exist_ok=True)
+    (checkout / "build" / "out.txt").write_text("tree\\n")
+    Path(sys.prefix, "written-by-test").write_text("env\\n")
+    try:
+        (sibling / "x").write_text("sibling\\n")
+    except paths.UnfencedTest as exc:
+        found["refused"] = [exc.path, str(exc)]
+    with open(os.environ["ROW_RESULT"], "w") as fh:
+        json.dump(found, fh)
+"""
+
+
+def _env_in(checkout: Path) -> Path:
+    """A virtual environment inside `checkout` whose Python sees this run's packages:
+    its site-packages adds this environment's."""
+    import sysconfig
+
+    venv = checkout / ".moxi-dev" / "env"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)],
+                   check=True, capture_output=True, timeout=120)
+    site_dir = Path(sysconfig.get_path("purelib", vars={"base": str(venv),
+                                                         "platbase": str(venv)}))
+    (site_dir / "outer.pth").write_text(
+        f"import site; site.addsitedir({sysconfig.get_path('purelib')!r})\n")
+    return venv / ("Scripts" if WINDOWS else "bin") / ("python.exe" if WINDOWS else "python")
+
+
+@POSIX
+def test_a_run_from_a_checkout_under_a_module_s_cache_writes_its_own_tree_and_env(
+        root, tmp_path):
+    moxi_home = tmp_path / "moxi-home"
+    cache = paths.Layout("rounds").cache_dir({"MOXI_HOME": str(moxi_home)})
+    checkout = cache / "lanes" / "trees" / "abc"
+    sibling = cache / "scratch" / "def"
+    (checkout / ".git").mkdir(parents=True)
+    sibling.mkdir(parents=True)
+    package = checkout / "packages" / "pkg"
+    package.mkdir(parents=True)
+    (package / "conftest.py").write_text(INNER_OWN_CONFTEST)
+    (package / "test_own.py").write_text(INNER_OWN_TEST)
+    python = _env_in(checkout)
+    result = tmp_path / "result.json"
+    env = built(**stand_in(root), MOXI_HOME=str(moxi_home), ROW_RESULT=str(result),
+                ROW_CHECKOUT=str(checkout), ROW_SIBLING=str(sibling))
+    done = subprocess.run(["env", "-u", "PYTHONDONTWRITEBYTECODE", str(python), "-m",
+                           "pytest", "-q", "-p", "no:moxi_dev.testing", "-p",
+                           "no:moxi_ui", "-p", "no:xdist", str(package)],
+                          cwd=package, env=env, capture_output=True, text=True,
+                          timeout=300, check=False)
+    assert done.returncode == 0, done.stdout + done.stderr
+    found = json.loads(result.read_text())
+    assert _guard.checkout_of(found["prefix"]) == real(checkout)
+    # pytest's own writes: the test module's rewritten bytecode and the run's cache.
+    assert any(name.startswith("test_own.") for name in os.listdir(package / "__pycache__"))
+    assert (package / ".pytest_cache").is_dir()
+    assert (checkout / "build" / "out.txt").read_text() == "tree\n"
+    assert Path(found["prefix"], "written-by-test").read_text() == "env\n"
+    path, message = found["refused"]
+    assert path == str(sibling / "x")
+    assert f"rounds's cache ({real(moxi_home / 'cache')})" in message
+    assert os.listdir(sibling) == []
 
 
 # --- the guard's own edges ------------------------------------------------------------------
@@ -1219,7 +1405,8 @@ def test_publication_from_a_clean_snapshot_uses_the_original_after_changes(
     snapshot = stand_in(tmp_path / "arm-original")
     value = _guard_impl.publish_real_places(snapshot, frame_at_start=False)
     assert value is not None and os.environ[paths.REAL_PLACES_ENV] == value
-    assert str(tmp_path / "arm-original") in value
+    original = (tmp_path / "arm-original").resolve()
+    assert any(Path(item["path"]).is_relative_to(original) for item in json.loads(value))
     # A second arm finds the published set and does not republish it.
     monkeypatch.setenv("MOXI_HOME", "/changed-home")
     assert _guard_impl.publish_real_places(snapshot, frame_at_start=False) == value

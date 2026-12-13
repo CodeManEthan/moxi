@@ -18,7 +18,8 @@ import pytest
 
 import moxi_repo
 from moxi import modules, paths
-from moxi_repo import _records, api, committer, gitconf, page, pagehandlers, projects, shim
+from moxi_repo import (_records, api, catchup, committer, gitconf, page, pagehandlers,
+                       projects, shim)
 from moxi_repo.run import quote_arg
 from tests.conftest import NEEDS_CONFIG_GIT, POSIX_ONLY, git
 from tests.test_commit_records import PREPARE, cgd, failed_push, push_key
@@ -470,6 +471,7 @@ def test_a_spec_carries_its_error_run_and_its_index_busy_run(demo, monkeypatch, 
         start, 1, None)
     assert snap["unpushed"] == []
     monkeypatch.delenv("DEMO_PREPARE")
+    monkeypatch.setattr(catchup, "INDEX_WAIT_S", 0.2)
     lock = cgd(repo) / "index.lock"
     lock.write_text("", encoding="utf-8")
     try:

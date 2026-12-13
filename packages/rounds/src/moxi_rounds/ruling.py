@@ -40,7 +40,8 @@ withdrawn takes none of the four.
 **Skips and the flow.** `skip:<step>`, or `skip:<step>:<stage>` for a step of one
 stage, says the step is not done; `skips` has what may be skipped and what a skip of
 the questions step lets its stage past. `skip-action:<stage>=<id>` says one finish
-action is not run for one stage and counts as done. `credit:<stage>` is the operator's word that
+action is not run for one stage and counts as done. `skip-precheck:<stage>` lets one
+stage's check run without the pre-check's gate. `credit:<stage>` is the operator's word that
 what the target gained under the head of the stage's open build is the build's work,
 taken only for a build `unclear` because its target was fast-forwarded with no reading
 of the build's (`builds.credit_refusal`); it records the head it credits, and the build
@@ -73,6 +74,11 @@ second ruling of it replaces the first and names it, and one taken back leaves t
 decision open. A ruling of a decision the lead settled replaces the settlement and
 names its line (`settlement`).
 
+**Switches.** `N3=on` or `N3=off` is the operator's answer for a switch (`switches`):
+`on` pre-approves it, `off` keeps it off. It is of substance, applies to no stage, and
+takes a sentence or none. A second ruling of it replaces the first and names it, and
+one taken back leaves the switch with no answer.
+
 **The operator's words.** `said` holds what the operator said, and the ask it answered,
 as whoever heard the operator wrote them down, copied unchanged: rounds never writes it
 itself. Any ruling takes it, up to `SAID_MAX_CHARS` characters, and it is stored in the
@@ -81,6 +87,13 @@ so it is refused without `said`. A pick (an answer by `chose` alone, or a decisi
 `accept` or `reject`) keeps its ask and answer in its record: the question's or the
 decision's sentence and the option. An act on the process given as an item takes `said`
 when the one recording has the words, and is never refused for lacking it.
+
+**Tags.** Any ruling takes tags (`tagging`), short index words stored in the event as
+`tags`; none is needed, and a ruling carrying none is recorded all the same. An answer
+to a question, by a sentence, a key it chose or an earlier ruling, takes the
+question's tags and then any given, each once; a ruling of a decision takes only those
+given. What is carried is refused past `tagging.MAX_TAGS`. A ruling's tags are changed
+later by `mark --tags` (`marking.tag`), which writes no ruling.
 
 The returned ruling holds the sentence as the appended event has it, the operator's
 words kept with it, and the sentence of the question or decision it answers with the
@@ -94,7 +107,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 
 from . import (answering, builds, corrections, decisions, ending, folders, open_builds,
-               pointers, questions, skips, stages, stepping, write)
+               pointers, questions, skips, stages, stepping, switches, tagging, write)
 from . import options as choices
 from . import settings as own
 from . import state as states
@@ -210,8 +223,8 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
          stages: str | None = None, item: str | None = None,
          until: str | None = None, chose: str | None = None,
          supersedes: str | None = None, said: str | None = None,
-         answered_by: str | None = None, settings=None,
-         wait_s: float = write.WAIT_S, at: str | None = None) -> Ruled:
+         answered_by: str | None = None, tags: str | Iterable[str] | None = None,
+         settings=None, wait_s: float = write.WAIT_S, at: str | None = None) -> Ruled:
     """Record one ruling on `target`, a round `<project>/<slug>` or a project's key, and
     return it as recorded.
 
@@ -247,6 +260,8 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
       `<project>/<slug>:C<n>` of another round. The answer recorded is `Answered by
       <REF>: <its sentence>`, with that ruling's own pointer as its record, so no
       `text`, `chose`, `record` or `said` goes with it.
+    - `tags`: the ruling's tags, `a,b` as `--tags` takes them or a list; none when left
+      out or empty. An answer to a question takes the question's tags before them.
     - `settings`: rounds' settings as `settings.load()` gives them, read now when left
       out.
     - `wait_s`: how long to wait for each lock; `at`: the event's time.
@@ -264,8 +279,9 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
     key the
     question does not offer, a second ruling of a thing that does not name the first,
     a correction of a ruling that is of the other log, that the log does not hold,
-    that no longer stands, or that rules another thing. A refusal leaves both logs as
-    they were.
+    that no longer stands, or that rules another thing, and an answer that would carry
+    more than `tagging.MAX_TAGS` tags with its question's. A refusal leaves both logs
+    as they were.
     """
     if not isinstance(target, str) or not target.strip():
         raise BadArgument("nothing says what the ruling is on",
@@ -316,6 +332,8 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
                 "--record PTR")])
     scoped = None if scope is None else parse_scope(scope)
     staged = None if stages is None else parse_stages(stages)
+    given_tags = (() if tags is None else tagging.parse(tags) if isinstance(tags, str)
+                  else tagging.checked(tags))
     settings = own.load() if settings is None else settings
     if answered_by is not None:
         text, record = _answered_by(target, item, answered_by, text=text, chose=chose,
@@ -367,6 +385,24 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
                 f"PTR below is one token: {pointers.SHAPES}", again)
         return pointers.unmet(record, again)
 
+    def carried_tags(view) -> tuple[str, ...]:
+        # An answer to a question takes the question's tags, then the ones given.
+        held = view.project_state if standing else view.state
+        asked_as = (questions.find(held, form.rules)
+                    if form.kind == SUBSTANCE and _QUESTION.fullmatch(form.rules or "")
+                    else None)
+        return tagging.merged(() if asked_as is None else asked_as.tags, given_tags)
+
+    def tags_fit(view):
+        carried = carried_tags(view)
+        if len(carried) <= tagging.MAX_TAGS:
+            return None
+        return Unmet(f"{form.rules} carries tags and the ruling would carry "
+                     f"{len(carried)} with the ones given ({tagging.shown(carried)}), past "
+                     f"the {tagging.MAX_TAGS} a ruling carries",
+                     f"{again} --tags LIST, LIST naming only tags the question does not "
+                     "carry, or fewer")
+
     def recorded(view, result):
         held = view.project_state if standing else view.state
         fields = {"id": next_id("S" if standing else "C", held.rulings),
@@ -384,6 +420,9 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
             fields["said"] = said
         if answered_by is not None:
             fields["answered_by"] = answered_by.strip()
+        carried = carried_tags(view)
+        if carried:
+            fields["tags"] = list(carried)
         # The question or decision as the operator was asked it, and the option
         # chosen, go with the ruling to whoever recorded it.
         answers[0] = answering.of_item(form.rules, fields.get("chose"), held)
@@ -399,7 +438,7 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
 
     try:
         written = write.record(write.Where(home.project, home.rounds_dir, slug), by=by,
-                               gates=[has_a_pointer, *gates], event=recorded,
+                               gates=[has_a_pointer, *gates, tags_fit], event=recorded,
                                with_project=standing, wait_s=wait_s, at=at)
     except NoLog:
         # Only a round's log can be missing here: a project's reads as empty.
@@ -664,7 +703,7 @@ def _park(item: str, asked: Asked) -> Form | None:
             def waits_for_a_stage_of_the_round(view):
                 if not questions.unrecorded((until,), view.state):
                     return None
-                return Unmet(f"{until} is not a stage of {asked.name}: "
+                return Unmet(f"{until} is not a stage of {asked.name}: "  # noqa: MX7 -- until is a stage
                              f"{questions.stages_said(view.state)}",
                              f"moxi rounds rule {asked.name} {item} --record PTR "
                              "[--until B<n>|round:<project>/<slug>]")
@@ -825,6 +864,42 @@ def _decide(item: str, asked: Asked) -> Form | None:
                 gates=(is_on_record,), found=replaced)
 
 
+# -- a switch ---------------------------------------------------------------------------
+
+def _switch(item: str, asked: Asked) -> Form | None:
+    """The operator's answer for a switch: `on` or `off`, of substance, applying to no
+    stage, since a switch holds none up. Its sentence is optional."""
+    matched = switches.ITEM.fullmatch(item)
+    if matched is None:
+        return None
+    switch_id, chose = matched.groups()
+    if chose not in switches.ANSWERS:
+        raise BadArgument(f"{chose!r} is not what is ruled of a switch",
+                          f"rule {switch_id}={switches.ON} or {switch_id}={switches.OFF}")
+    _of_the_round(asked, "a ruling of a switch")
+    if asked.scoped:
+        raise BadArgument("--scope is for a standing ruling; a ruling of a switch is "
+                          "the round's and applies to no stage", "leave --scope out")
+
+    def is_on_record(view):
+        held = switches.find(view.state, switch_id)
+        if held is None:
+            return Unmet(f"{asked.name} has no switch {switch_id}",
+                         f"moxi rounds show {asked.name}")
+        ruling = held.answered_by
+        if ruling is None or not corrections.ID.fullmatch(ruling) \
+                or ruling == asked.supersedes:
+            return None
+        return Unmet(f"{switch_id} is already answered, {held.answer}, by {ruling}; a "
+                     "second ruling replaces the first and names it",
+                     f"moxi rounds rule {asked.name} {item} --record PTR --supersedes "
+                     f"{ruling}")
+
+    return Form(kind=SUBSTANCE, rules=item,
+                fields={**_sentence(asked), "chose": chose, "stages": switches.BLOCKS},
+                gates=(is_on_record,))
+
+
 # -- skips, and the flow -----------------------------------------------------------------
 
 def _of_the_round(asked: Asked, what: str) -> None:
@@ -870,6 +945,18 @@ def _skip_action(item: str, asked: Asked) -> Form | None:
                 gates=tuple(skips.action_gates(stage, action, name=asked.name,
                                                settings=settings,
                                                supersedes=asked.supersedes)))
+
+
+def _skip_precheck(item: str, asked: Asked) -> Form | None:
+    """A skip of the pre-check's gate for one stage: its check runs without the gate.
+    The ruling's event is the whole of it."""
+    stage = skips.parse_precheck(item)
+    if stage is None:
+        return None
+    _of_the_round(asked, "a skip of the pre-check")
+    return Form(kind=PROCESS, rules=item, fields=_sentence(asked),
+                gates=tuple(skips.precheck_gates(stage, name=asked.name,
+                                                 supersedes=asked.supersedes)))
 
 
 def _flow(item: str, asked: Asked) -> Form | None:
@@ -989,8 +1076,8 @@ def _unafter(item: str, asked: Asked) -> Form | None:
 #: The builders of the forms that rule an item, each `fn(item, asked) -> Form | None`,
 #: None when the item is not its own. The first that knows the item builds the form.
 _ITEM_FORMS: tuple[Callable[[str, Asked], Form | None], ...] = (
-    _answer, _park, _narrow, _withdraw, _revoke, _skip, _skip_action, _flow,
-    _credit, _unstage, _unafter, _decide)
+    _answer, _park, _narrow, _withdraw, _revoke, _skip, _skip_action, _skip_precheck,
+    _flow, _credit, _unstage, _unafter, _switch, _decide)
 
 
 def _form(item: str | None, asked: Asked) -> Form:

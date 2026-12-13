@@ -14,12 +14,15 @@ request goes on it, the token included.
   Downstream gets the module's headers less the hop-by-hop ones and `Set-Cookie`, with any
   header of loopback's fixed set that is missing added.
 - **Connections.** A read reuses a kept-alive connection from the server's pool (at most
-  4). An act is sent within 0.25 s of its connection's proof, on a connection proved for
-  it, never on a pooled one: a proof promises a stopping server will still take the next
-  request on that connection only if it arrives within half a second.
-- **Streaming.** Bodies stream both ways as they come. A stream (the page's event route)
-  goes on a connection of its own with no read deadline; anything else gets 30 s to the
-  first byte of its answer. A stream is counted on the server until either side ends it,
+  4). An act or an upload is sent within 0.25 s of its connection's proof, on a
+  connection proved for it, never on a pooled one: a proof promises a stopping server
+  will still take the next request on that connection only if it arrives within half a
+  second.
+- **Streaming.** Bodies stream both ways as they come: a POST's body, an upload's file
+  included, goes to the server one chunk at a time as the browser sends it, and is never
+  held. A stream (the page's event route) goes on a connection of its own with no read
+  deadline; anything else gets 30 s to the first byte of its answer, counted from the
+  end of its body. A stream is counted on the server until either side ends it,
   and a drain cuts it, so the browser's client reconnects to the next server.
 - **Errors.** A start that failed is a 502 naming the module, its exit and its log. A
   connect or proof that fails, or a server that is gone, with nothing sent: the server is
@@ -487,7 +490,7 @@ class Proxy:
                 body = _streamed(receive)
             response = await self.client.request(
                 module, method, target.decode("ascii"), headers=headers, body=body,
-                act=entry.kind == "act", streaming=entry.stream)
+                act=entry.kind in ("act", "upload"), streaming=entry.stream)
         except BrowserGone:
             return
         except UpstreamError as exc:

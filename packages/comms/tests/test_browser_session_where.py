@@ -20,7 +20,6 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
-import sys
 import time
 import uuid
 from pathlib import Path
@@ -38,8 +37,6 @@ from test_browser_page import (  # noqa: F401 -- `page_shell` is a fixture the t
 from test_reply_enforcement import PLANNER, REVIEWER, P, R
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
-              pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                 reason="comms runs on Linux only"),
               pytest.mark.parametrize("backend", ["local"], indirect=True)]
 
 needs_sessions = pytest.mark.skipif(importlib.util.find_spec("moxi_sessions") is None,
@@ -139,8 +136,8 @@ def test_on_the_small_install_sessions_says_where_each_agent_works(
         re.compile(rf"atlas-api · {STARTED} · claude"))
     link = opened.locator('[data-line="session"] a[data-action="sessions"]')
     expect(link).to_have_attribute("href", f"/m/sessions/claude/{planner.session_id}")
-    # Let the opened row finish placing its send box before another row replaces it.
-    expect(opened.locator('[data-part="box"]')).to_have_count(1)
+    # The dry-run line fixes the opened row's height before the next row's button is clicked.
+    expect(opened.locator('[data-line="dry"]')).to_contain_text("If sent now")
 
     agent(root, R).locator('[data-action="message"]').click()
     opened = root.locator('[data-part="opened"][data-to="reviewer"]')
@@ -172,6 +169,9 @@ def test_a_name_typed_since_the_page_read_the_session_comes_when_its_row_is_open
     named = f"{SESSIONS_READ}?harness=claude&session={planner.session_id}"
     wait_for(lambda: page.evaluate(NAME_READ, named) == "parser fix", 10,
              what="sessions to give planner's session its name")
+    # The dry-run line fixes the opened row's height before the next row's button is clicked.
+    expect(root.locator('[data-part="opened"][data-to="planner"] [data-line="dry"]')).to_contain_text(
+        "If sent now")
     agent(root, R).locator('[data-action="message"]').click()
     expect(session_line("reviewer")).to_contain_text(re.compile(rf"kestrel-web · {STARTED} · claude"))
 

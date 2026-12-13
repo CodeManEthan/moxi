@@ -21,6 +21,9 @@ from moxi_dev.testing import PROC_WAIT_S
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX sessions and groups")
 WINDOWS = pytest.mark.skipif(sys.platform != "win32", reason="Windows only; owed to Windows")
 PY = sys.executable
+#: The interpreter itself: on Windows a venv's python.exe is a launcher that runs it as a
+#: child, so a script it runs reads another pid than the process started.
+BASE_PY = getattr(sys, "_base_executable", None) or sys.executable
 
 
 def script(tmp_path: Path, name: str, text: str) -> str:
@@ -40,8 +43,24 @@ def wait_for(check, timeout: float = PROC_WAIT_S, step: float = 0.05):
 
 
 def read_pid(marker: Path) -> int:
-    assert wait_for(marker.exists), f"{marker} was never written"
+    assert wait_for(lambda: written(marker)), f"{marker} was never written"
     return int(marker.read_text())
+
+
+def written(path: Path) -> bool:
+    """Whether `path` holds something: a write_text makes the file before it writes."""
+    try:
+        return bool(path.read_text())
+    except FileNotFoundError:
+        return False
+
+
+def running(pid: int) -> proc.ProcId:
+    """The process `pid`, read while it runs: an identity taken after its end could name
+    a process given the pid since."""
+    ident = proc.identity(pid)
+    assert ident is not None, f"{pid} had ended before its end was asked"
+    return ident
 
 
 def ended(pid: int) -> bool:
@@ -116,7 +135,7 @@ def test_without_a_tag_the_env_is_left_as_it_is(tmp_path):
 
 def test_on_start_gets_the_first_process_before_the_run_ends(tmp_path):
     seen = []
-    done = proc.run([PY, "-c", "import os, time; print(os.getpid()); time.sleep(0.5)"],
+    done = proc.run([BASE_PY, "-c", "import os, time; print(os.getpid()); time.sleep(0.5)"],
                     timeout_s=60,
                     on_start=lambda ident: seen.append((ident, proc.alive(ident))))
     [(ident, was_alive)] = seen
@@ -295,26 +314,256 @@ def test_a_second_interrupt_during_the_grace_kills_at_once(tmp_path):
         kill(pid)
 
 
-def test_proc_gains_one_public_name_and_no_new_function():
-    assert proc.__all__ == ["LIFELINE_ENV", "RUN_TAG_ENV", "CODES_KEPT", "ProcId", "run",
-                            "spawn", "exec_env", "lifeline", "lifeline_kind", "identity",
-                            "alive", "process_env", "cmdline", "status", "parent"]
+def test_proc_public_names_are_these():
+    assert proc.__all__ == ["LIFELINE_ENV", "RUN_TAG_ENV", "CODES_KEPT", "CAP_START_S",
+                            "ENDED_EXIT", "ENDED_WATCH", "ENDED_DEADLINE", "TerminalRun",
+                            "NoTerminal", "terminal_here", "plain_text", "ProcId", "run", "spawn", "tie", "Handle", "exec_env", "lifeline",
+                            "lifeline_kind", "last_interrupt", "identity", "alive", "children",
+                            "end_tree",
+                            "process_env",
+                             "cmdline", "status", "parent", "Cap", "CapError", "CapPlan",
+                             "HeldCap", "Policy", "Reaped", "cap_plan", "cap_policy",
+                             "capped_argv", "capped_here", "reap"]
     assert proc.RUN_TAG_ENV == "MOXI_RUN_TAG"
 
 
 # -- Windows -----------------------------------------------------------------------------
 
+class StandInJob:
+    """A terminated job whose count of running processes reads `counts` in turn, the last
+    one for ever after; `fails` makes each read raise, `interrupts` each read raise
+    `KeyboardInterrupt`."""
+
+    def __init__(self, *counts: int, fails: bool = False, interrupts: bool = False):
+        self.counts = list(counts)
+        self.fails = fails
+        self.interrupts = interrupts
+        self.terminated = 0
+        self.looks = 0
+
+    def terminate(self) -> None:
+        self.terminated += 1
+
+    def close(self) -> None:
+        pass
+
+    def running(self) -> int:
+        self.looks += 1
+        if self.interrupts:
+            raise KeyboardInterrupt
+        if self.fails:
+            raise OSError("no reading")
+        return self.counts.pop(0) if len(self.counts) > 1 else self.counts[0]
+
+
+class Exited:
+    """A first process that has exited and been reaped."""
+
+    returncode = 0
+
+
+@pytest.fixture
+def on_windows(monkeypatch):
+    monkeypatch.setattr(proc, "_WINDOWS", True)
+
+
+def test_on_windows_the_end_waits_for_the_terminated_job_to_empty(on_windows):
+    job = StandInJob(2, 1, 0)
+
+    assert proc._end_run(Exited(), job, None, first_signal="SIGTERM",
+                         grace_s=PROC_WAIT_S) == (None, None)
+
+    assert job.terminated == 1
+    assert job.looks == 3
+
+
+def test_on_windows_an_empty_job_costs_one_look(on_windows):
+    job = StandInJob(0)
+
+    proc._end_run(Exited(), job, None, first_signal="SIGTERM", grace_s=PROC_WAIT_S)
+
+    assert job.looks == 1
+
+
+def test_on_windows_a_job_still_full_at_the_grace_is_logged_with_its_count(on_windows,
+                                                                            caplog):
+    job = StandInJob(3)
+    began = time.monotonic()
+
+    with caplog.at_level("WARNING", logger="moxi.proc"):
+        assert proc._end_run(Exited(), job, None, first_signal="SIGTERM",
+                             grace_s=0.3) == (None, None)
+
+    assert time.monotonic() - began >= 0.3
+    [record] = caplog.records
+    assert "3 running process" in record.getMessage()
+
+
+def test_on_windows_a_count_that_cannot_be_read_is_logged_and_not_waited_on(on_windows,
+                                                                            caplog):
+    job = StandInJob(fails=True)
+
+    with caplog.at_level("WARNING", logger="moxi.proc"):
+        proc._end_run(Exited(), job, None, first_signal="SIGTERM", grace_s=PROC_WAIT_S)
+
+    assert job.looks == 1
+    [record] = caplog.records
+    assert "no reading" in record.getMessage()
+
+
+class StandInConsole:
+    """A pseudo-console whose process has exited, having written nothing."""
+
+    closed = False
+
+    def start(self, command_line, *, env, cwd, job) -> int:
+        return 4242
+
+    def read(self) -> bytes:
+        return b""
+
+    def exit_code(self) -> int:
+        return 0
+
+    def wait(self, timeout_ms: int) -> bool:
+        return True
+
+    def terminate(self) -> None:
+        pass
+
+    def close_console(self) -> None:
+        pass
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def terminal_run_on_windows(monkeypatch, job, *, end_leftovers: bool,
+                            grace_s: float = PROC_WAIT_S, console=None):
+    from moxi import _pty, _win
+
+    console = console or StandInConsole()
+    monkeypatch.setattr(_win, "pseudo_console_here", lambda: True)
+    monkeypatch.setattr(_win, "Job", lambda kill_on_close: job)
+    monkeypatch.setattr(_win, "PseudoConsole", lambda columns, rows: console)
+    return _pty._run_windows(["cmd"], deadline=time.monotonic() + PROC_WAIT_S, watch=None,
+                             env=None, cwd=None, first_signal="SIGTERM",
+                             grace_s=grace_s, tag=None, on_start=None,
+                             end_leftovers=end_leftovers, screen=_pty.Screen())
+
+
+def test_on_windows_a_terminal_end_waits_for_the_terminated_job_to_empty(monkeypatch):
+    job = StandInJob(2, 1, 0)
+
+    assert terminal_run_on_windows(monkeypatch, job, end_leftovers=True) == (
+        proc.ENDED_EXIT, 0)
+
+    assert job.counts == [0]
+    assert job.looks == 3
+    assert job.terminated >= 1
+
+
+def test_on_windows_a_terminal_end_waits_once_for_a_job_that_stays_full(monkeypatch,
+                                                                        caplog):
+    job = StandInJob(3)
+
+    with caplog.at_level("WARNING", logger="moxi.proc"):
+        assert terminal_run_on_windows(monkeypatch, job, end_leftovers=True,
+                                       grace_s=0.3) == (proc.ENDED_EXIT, 0)
+
+    [record] = caplog.records
+    assert "3 running process" in record.getMessage()
+
+
+def test_on_windows_an_interrupt_in_a_terminal_end_wait_is_raised_without_another(
+        monkeypatch):
+    job = StandInJob(interrupts=True)
+    console = StandInConsole()
+
+    with pytest.raises(KeyboardInterrupt):
+        terminal_run_on_windows(monkeypatch, job, end_leftovers=True, console=console)
+
+    assert job.looks == 1
+    assert console.closed
+
+
+def test_on_windows_a_terminal_end_without_end_leftovers_reads_no_count(monkeypatch):
+    job = StandInJob(2)
+
+    terminal_run_on_windows(monkeypatch, job, end_leftovers=False)
+
+    assert job.looks == 0
+
+
 @WINDOWS
-def test_on_windows_a_normal_end_terminates_the_job(tmp_path):
+def test_on_windows_a_normal_end_returns_with_the_leftover_gone(tmp_path):
     marker = tmp_path / "left.pid"
+    seen = []
+
+    def on_start(_ident):
+        seen.append(running(read_pid(marker)))
+
     proc.run([PY, script(tmp_path, "leaves.py", LEAVES_ONE),
               script(tmp_path, "sleeper.py", SLEEPER), str(marker), "group"],
-             timeout_s=60, end_leftovers=True)
-    left = read_pid(marker)
+             timeout_s=60, on_start=on_start, end_leftovers=True)
+    [left] = seen
     try:
-        assert wait_for(lambda: ended(left))
+        # Windows signals an ended process's object in its own time after its exit; the
+        # wait on the job's count is proved by the stand-in rows above.
+        assert wait_for(lambda: not proc.alive(left)), f"{left.pid} still runs"
     finally:
-        kill(left)
+        if proc.alive(left):
+            kill(left.pid)
+
+
+@WINDOWS
+def test_on_windows_a_forced_end_returns_with_the_child_and_its_child_gone(tmp_path):
+    marker = tmp_path / "left.pid"
+    child = tmp_path / "child.pid"
+    keeps_on = f"""
+        import os, pathlib, subprocess, sys, time
+        sleeper, marker = sys.argv[1:3]
+        subprocess.Popen([sys.executable, sleeper, marker])
+        pathlib.Path({str(child)!r}).write_text(str(os.getpid()))
+        time.sleep(120)
+    """
+    began = []
+
+    def on_start(ident):
+        began.extend([ident, running(read_pid(child)), running(read_pid(marker))])
+        raise RuntimeError("ended from outside")
+
+    with pytest.raises(RuntimeError, match="ended from outside"):
+        proc.run([PY, script(tmp_path, "keeps.py", keeps_on),
+                  script(tmp_path, "sleeper.py", SLEEPER), str(marker)],
+                 timeout_s=60, on_start=on_start, end_leftovers=True)
+    try:
+        # Windows signals an ended process's object in its own time after its exit; the
+        # wait on the job's count is proved by the stand-in rows above.
+        assert wait_for(lambda: not any(proc.alive(ident) for ident in began)), \
+            [ident.pid for ident in began if proc.alive(ident)]
+    finally:
+        for ident in began:
+            if proc.alive(ident):
+                kill(ident.pid)
+
+
+@WINDOWS
+def test_on_windows_a_run_that_leaves_nothing_looks_at_its_job_once(monkeypatch):
+    from moxi import _win
+
+    looks = []
+    real_running = _win.Job.running
+
+    def counted(job):
+        looks.append(real_running(job))
+        return looks[-1]
+
+    monkeypatch.setattr(_win.Job, "running", counted)
+
+    proc.run([PY, "-c", "pass"], timeout_s=60, end_leftovers=True)
+
+    assert looks == [0]
 
 
 @WINDOWS
@@ -336,3 +585,51 @@ def test_on_windows_the_run_ends_when_its_caller_dies(tmp_path):
         if holder.poll() is None:
             holder.kill()
             holder.wait()
+
+
+@pytest.mark.skipif(sys.platform != "win32",
+                    reason="Job Objects and suspended starts are Windows's")
+@pytest.mark.parametrize("fails", ["job", "assign"])
+def test_on_windows_a_run_whose_job_fails_kills_the_suspended_child(tmp_path, monkeypatch,
+                                                                     fails):
+    """The child starts suspended and runs only once it is in its job; when making the job
+    or putting the child in it fails, the child is killed and the failure raised, not left
+    suspended for ever."""
+    from moxi import _win
+
+    started: list[subprocess.Popen] = []
+    real_popen = subprocess.Popen
+
+    def recorded(*args, **kwargs):
+        child = real_popen(*args, **kwargs)
+        started.append(child)
+        return child
+
+    def refuse(*_args, **_kwargs):
+        raise OSError("no job here")
+
+    monkeypatch.setattr(subprocess, "Popen", recorded)
+    if fails == "job":
+        monkeypatch.setattr(_win, "Job", refuse)
+    else:
+        monkeypatch.setattr(_win.Job, "assign", refuse)
+    raised: list[BaseException] = []
+
+    def go():
+        try:
+            proc.run([PY, "-c", "import time; time.sleep(60)"], timeout_s=60,
+                     end_leftovers=True)
+        except BaseException as exc:  # noqa: BLE001
+            raised.append(exc)
+
+    runner = threading.Thread(target=go, daemon=True)
+    runner.start()
+    runner.join(timeout=PROC_WAIT_S)
+    hung = runner.is_alive()
+    if hung:
+        for child in started:
+            child.kill()
+        runner.join(timeout=PROC_WAIT_S)
+    assert not hung, "run waited on its suspended child"
+    assert len(raised) == 1 and isinstance(raised[0], OSError), raised
+    assert len(started) == 1 and started[0].returncode is not None

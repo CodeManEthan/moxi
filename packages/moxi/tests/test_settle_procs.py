@@ -68,22 +68,24 @@ from settle_procs import note
 
 def run():
     how = os.environ.get("MOXITEST_SETUP", "ok")
-    note("setup", begin=how)
-    if how == "sleep":
-        time.sleep(30)
-    elif how == "nap":
-        time.sleep(2)
-    elif how == "catch":
+    if how == "catch":
         from moxi._settle import Interrupted
         try:
+            note("setup", begin=how)
             time.sleep(30)
         except Interrupted:
             note("setup", caught=True)
             return None
-    elif how == "switch":
-        from moxi import config
-        applied = config.set_value("demo", "relay.enabled", True, by="setup")
-        note("setup", applied=[[a.change.name, a.change.action, a.ok] for a in applied])
+    else:
+        note("setup", begin=how)
+        if how == "sleep":
+            time.sleep(30)
+        elif how == "nap":
+            time.sleep(2)
+        elif how == "switch":
+            from moxi import config
+            applied = config.set_value("demo", "relay.enabled", True, by="setup")
+            note("setup", applied=[[a.change.name, a.change.action, a.ok] for a in applied])
     note("setup", end=how)
 """
 
@@ -92,10 +94,11 @@ import os, time
 from settle_procs import note
 
 def run():
-    note("teardown", begin=True)
     if os.environ.get("MOXITEST_DOWN") == "quick":
+        note("teardown", begin=True)
         return None
     try:
+        note("teardown", begin=True){pause}
         time.sleep(30)
     finally:
         note("teardown", ran_finally=True)
@@ -166,7 +169,7 @@ class Box:
     def module(self, *, listener: bool = False, **names):
         self.site.write("moxi_demo/settings.toml", SETTINGS)
         self.site.write("moxi_demo/setup.py", SETUP)
-        self.site.write("moxi_demo/down.py", TEARDOWN)
+        self.site.write("moxi_demo/down.py", TEARDOWN.format(pause=""))
         names.setdefault("SETTINGS", "'settings.toml'")
         names.setdefault("SETUP", "'moxi_demo.setup:run'")
         self.site.module("demo", **names)
@@ -466,6 +469,40 @@ def test_moxi_install_setup_only_runs_setup_alone_in_a_child_and_records_it(box)
     assert held_elsewhere() is None
 
 
+def test_moxi_install_units_only_writes_the_units_alone_in_a_child_under_the_claim(box):
+    """The units alone: the child adopts the parent's claim, so `apply` yields in it, and
+    it writes the unit the plan adds with no move, `SETUP` or restart."""
+    box.installed(DAEMONS=ONE)
+    box.module(DAEMONS=TWO)
+    old = box.legacy()
+    done = parent_run(box, "demo", "--units-only")
+    assert done.returncode == 0, done.stdout + done.stderr
+    started = box.events("child", "started")[0]
+    assert started["variable"] is None and started["claim"] is True
+    assert box.value("parent", "outcome") == 0
+    assert box.calls("stop", "start", "enable", "restart") == [("enable", "--now", AUX)]
+    assert box.events("setup") == [] and (old / "data.txt").exists()
+    assert held_elsewhere() is None
+
+
+def test_ctrl_c_during_the_units_alone_lets_apply_finish_then_exits_1(box, job):
+    box.installed(DAEMONS=ONE)
+    box.module(DAEMONS=TWO)
+    box.supervisor(sleep={f"enable --now {AUX}": 2})
+    j = job("demo", "--units-only")
+    j.wait("sup", "begin", ["enable", "--now", AUX])
+    j.type(b"\x03")
+    assert j.ended() == 1, j.screen
+    assert box.value("child", "exit") == _settle.INTERRUPTED
+    assert box.value("child", "ignored") == [int(s) for s in _settle.signals()]
+    assert ("enable", "--now", AUX) in box.calls("enable")     # the held write finished
+    assert b"demo: interrupted in its unit step" in j.screen
+    assert (b"interrupted in demo's units. Run `moxi install demo --units-only` again to "
+            b"finish.") in j.screen
+    assert box.events(key="raised") == []
+    assert wait_for(lambda: held_elsewhere() is None)
+
+
 # -- interrupts, on a terminal ---------------------------------------------------------------
 
 class Job:
@@ -582,6 +619,22 @@ def ended_interrupted(job: Job, box: Box, starts: list[str]) -> None:
     caught = box.value("parent", "signals")
     sent = [e["sent"] for e in box.events("parent", "sent")]
     assert sent == caught, (sent, caught)
+    assert box.events(key="raised") == []
+
+
+def ended_teardown_interrupted(job: Job, box: Box) -> None:
+    assert job.ended() == 1, job.screen
+    assert box.value("child", "exit") == _settle.INTERRUPTED
+    assert box.value("child", "ignored") == [int(s) for s in _settle.signals()]
+    assert box.events("teardown", "ran_finally") != []
+    assert box.events("sup") == []
+    assert [e["sent"] for e in box.events("parent", "sent")] == [signal.SIGINT]
+    assert b"teardown demo: interrupted" in job.screen
+    assert (b"interrupted in demo's teardown; the uninstall stopped there and demo stays "
+            b"installed") in job.screen
+    assert b"nothing was removed" not in job.screen and b"--skip-teardown" not in job.screen
+    assert box.events("parent", "ran") == []                # no package step
+    assert (box.root / SERVICE).exists()                    # nor the units
     assert box.events(key="raised") == []
 
 
@@ -756,19 +809,17 @@ def test_ctrl_c_during_teardown_abandons_it_and_its_finally_runs(box, job):
     j = job("demo", "--teardown")
     j.wait("teardown", "begin")
     j.type(b"\x03")
-    assert j.ended() == 1, j.screen
-    assert box.value("child", "exit") == _settle.INTERRUPTED
-    assert box.value("child", "ignored") == [int(s) for s in _settle.signals()]
-    assert box.events("teardown", "ran_finally") != []
-    assert box.events("sup") == []
-    assert [e["sent"] for e in box.events("parent", "sent")] == [signal.SIGINT]
-    assert b"teardown demo: interrupted" in j.screen
-    assert (b"interrupted in demo's teardown; the uninstall stopped there and demo stays "
-            b"installed") in j.screen
-    assert b"nothing was removed" not in j.screen and b"--skip-teardown" not in j.screen
-    assert box.events("parent", "ran") == []                # no package step
-    assert (box.root / SERVICE).exists()                    # nor the units
-    assert box.events(key="raised") == []
+    ended_teardown_interrupted(j, box)
+
+
+def test_ctrl_c_in_the_pause_after_teardown_begin_still_runs_its_finally(box, job):
+    box.installed(DAEMONS=ONE, TEARDOWN="'moxi_demo.down:run'")
+    box.site.write("moxi_demo/down.py",
+                   TEARDOWN.format(pause="; time.sleep(0.5)"))
+    j = job("demo", "--teardown")
+    j.wait("teardown", "begin")
+    j.type(b"\x03")
+    ended_teardown_interrupted(j, box)
 
 
 # -- the placer under the lock -----------------------------------------------------------------
@@ -830,7 +881,7 @@ def test_the_settle_child_places_skills_and_a_listener_adopts_them_under_the_cla
     assert box.events(key="raised") == []
     assert box.value("listener", "adopted") == box.targets
     src = box.site.root / "moxi_demo" / "skills" / "moxi-demo-send"
-    assert all(os.readlink(t) == str(src) for t in box.targets)
+    assert all(moxi.paths.link_target(t) == str(src) for t in box.targets)
     assert box.place.status("demo") == []
     assert sorted(str(p.path) for p in box.place.status("loadout")) == box.targets
 

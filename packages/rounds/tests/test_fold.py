@@ -7,9 +7,10 @@ import hashlib
 
 import pytest
 
+from moxi import times as moxi_times
 from moxi_rounds import (asking, dropping, freezing, holds, index, log, marking, opening,
-                         options, questions, ruling, showing, stages, state, versions,
-                         write)
+                         options, questions, ruling, showing, sizing, stages, state,
+                         versions, write)
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadBlock, NoRound, Refused
 
@@ -37,14 +38,16 @@ def question(id_, text=ASKED, **more) -> str:
     return "\n".join(lines)
 
 
-def stage(id_, *, after="[]", round_=None, branch=None, slices=()) -> str:
-    """One stage of a block: a build in `proj-a`, or the round `round_`."""
+def stage(id_, *, after="[]", round_=None, branch=None, slices=(), size=()) -> str:
+    """One stage of a block: a build in `proj-a`, or the round `round_`; `size` adds
+    its `files` and `packages` rows as TOML lines."""
     lines = ["[[stage]]", f'id = "{id_}"']
     if round_ is not None:
         lines.append(f'round = "{round_}"')
     else:
         lines += ['repo = "proj-a"', f'branch = "{branch or "branch-" + id_.lower()}"']
     lines.append(f"after = {after}")
+    lines += list(size)
     for slice_id, what, minutes in slices:
         lines += ["  [[stage.slice]]", f'  id = "{slice_id}"', f'  what = "{what}"',
                   f"  minutes = {minutes}"]
@@ -52,11 +55,12 @@ def stage(id_, *, after="[]", round_=None, branch=None, slices=()) -> str:
 
 
 def design(round_dir, *entries, prose="What the round builds.") -> bytes:
-    """Write `design.md` with a block of `entries`, and return its bytes."""
-    text = (f"# A design\n\n{prose}\n\n```toml rounds\n" + "\n\n".join(entries)
-            + "\n```\n\nMore prose.\n")
-    (round_dir / "design.md").write_text(text, encoding="utf-8")
-    return text.encode("utf-8")
+    """Write `design.md` with a block of `entries`, and return its bytes: written as
+    bytes, so its line ends are `\n` on every system."""
+    data = (f"# A design\n\n{prose}\n\n```toml rounds\n" + "\n\n".join(entries)
+            + "\n```\n\nMore prose.\n").encode("utf-8")
+    (round_dir / "design.md").write_bytes(data)
+    return data
 
 
 def fold(**more):
@@ -106,7 +110,7 @@ def test_a_fold_copies_the_design_to_its_first_version_and_records_its_digest(ro
             "stage": [{"id": "B1", "after": [], "repo": "proj-a",
                        "branch": "branch-b1", "slices": []}],
             "trace": [], "commitment": [], "checklist": []},
-        "added": {"stages": ["B1"], "questions": ["Q1"]}, "pending": []}
+        "added": {"stages": ["B1"], "questions": ["Q1"]}, "pending": [], "searches": []}
     found = folded(round_dir)
     assert versions.current(found).n == 1
     assert versions.digest(found) == versions.digest(found, 1) == digest
@@ -175,6 +179,19 @@ def test_a_question_a_design_declares_is_open_asked_by_the_fold_from_its_version
                        blocks="all", state="open", by="scout", at=AT)]
 
 
+def test_a_question_a_design_declares_carries_the_blocks_tags_to_its_answer(
+        round_dir, capsys):
+    design(round_dir, question("Q1", tags='["search", "page-acts"]'), question("Q2", OTHER))
+    fold(at=AT)
+
+    found = folded(round_dir)
+    assert [one.tags for one in found.questions] == [("search", "page-acts"), ()]
+    assert main(["rule", ROUND, "Q1", "--text", "Yes.", "--said", "the operator's words",
+                 "--record", "comms:12", "--tags", "notes"]) == 0
+    assert folded(round_dir).rulings[-1].tags == ("search", "page-acts", "notes")
+    assert "tags: search, page-acts, notes" in capsys.readouterr().out
+
+
 def test_a_question_keeps_the_version_that_first_carried_it(round_dir):
     design(round_dir, question("Q1"))
     fold(at=AT)
@@ -213,7 +230,7 @@ def test_a_question_declared_by_a_fold_is_shown_with_who_asked_it_and_when(
     out = capsys.readouterr().out
     [line] = [one for one in out.splitlines() if "Q1:" in one]
     following = out[out.index(line):]
-    assert "scout" in following and AT in following
+    assert "scout" in following and moxi_times.moment(AT) in following
     [shown] = showing.data(showing.show(ROUND))["questions"]
     assert (shown["id"], shown["by"], shown["at"]) == ("Q1", "scout", AT)
 
@@ -1295,6 +1312,89 @@ def test_a_skip_names_a_stage_a_fold_declared(round_dir):
     assert holds.on_stage(folded(round_dir), "B1") == ()
 
 
+# -- the stage-size cap ------------------------------------------------------------------
+
+CAPS = "[projects.proj-a]\nstage_files = 15\nstage_packages = 2\n"
+
+
+def warnings_of(capsys) -> list[str]:
+    return [line for line in capsys.readouterr().out.splitlines()
+            if line.startswith("warning:")]
+
+
+def test_a_stage_over_either_cap_is_frozen_with_a_warning(round_dir, write_config,
+                                                          capsys):
+    write_config(CAPS)
+    design(round_dir,
+           stage("B1", size=("files = 20", 'packages = ["rounds"]')),
+           stage("B2", size=("files = 3", 'packages = ["rounds", "moxi", "launcher"]')),
+           stage("B3", size=("files = 16", 'packages = ["rounds", "moxi", "ui"]')),
+           stage("B4", size=("files = 15", 'packages = ["rounds", "moxi"]')))
+
+    assert main(["fold", ROUND]) == 0
+
+    assert warnings_of(capsys) == [
+        "warning: stage B1 declares 20 files; the project caps a stage at 15 "
+        "(stage_files)",
+        "warning: stage B2 declares 3 packages; the project caps a stage at 2 "
+        "(stage_packages)",
+        "warning: stage B3 declares 16 files and 3 packages; the project caps a stage "
+        "at 15 files (stage_files) and 2 packages (stage_packages)"]
+    assert [one.id for one in folded(round_dir).stages] == ["B1", "B2", "B3", "B4"]
+    [declared] = [one["declared"] for one in events(round_dir)
+                  if one["type"] == "design.frozen"]
+    assert [(one.get("files"), one.get("packages")) for one in declared["stage"]] == [
+        (20, ["rounds"]), (3, ["rounds", "moxi", "launcher"]),
+        (16, ["rounds", "moxi", "ui"]), (15, ["rounds", "moxi"])]
+
+
+def test_a_stage_with_no_count_warns_only_while_a_cap_is_set(round_dir, write_config):
+    design(round_dir, stage("B1"), stage("B2", size=("files = 4",)),
+           stage("B3", round_=CHILD))
+
+    assert fold().over_cap == ()
+
+    write_config("[projects.proj-a]\nstage_files = 15\n")
+    frozen = fold()
+    assert frozen.over_cap == ({"stage": "B1", "over": {}, "missing": ["stage_files"]},)
+
+    write_config(CAPS)
+    frozen = fold()
+    assert frozen.over_cap == (
+        {"stage": "B1", "over": {}, "missing": ["stage_files", "stage_packages"]},
+        {"stage": "B2", "over": {}, "missing": ["stage_packages"]})
+    assert sizing.over_cap_lines(frozen.over_cap[0], frozen.caps) == [
+        "warning: stage B1 declares no files or packages, and the project caps a stage "
+        "at 15 files (stage_files) and 2 packages (stage_packages): give its [[stage]] "
+        "the design's count"]
+
+
+def test_caps_of_0_print_nothing_whatever_a_stage_declares(round_dir, write_config,
+                                                           capsys):
+    write_config("[projects.proj-a]\nstage_files = 0\nstage_packages = 0\n")
+    design(round_dir, stage("B1", size=("files = 900", 'packages = ["a", "b", "c"]')),
+           stage("B2"))
+
+    assert main(["fold", ROUND]) == 0
+
+    assert warnings_of(capsys) == []
+    assert fold().caps == {"stage_files": 0, "stage_packages": 0}
+
+
+def test_a_stage_over_the_cap_is_read_by_no_gate_of_a_later_fold(round_dir,
+                                                                  write_config):
+    write_config(CAPS)
+    design(round_dir, stage("B1"))
+    fold()
+
+    design(round_dir, stage("B1", size=("files = 40",)))
+    frozen = fold()
+
+    assert frozen.version == 2
+    assert frozen.over_cap == ({"stage": "B1", "over": {"stage_files": 40},
+                                "missing": ["stage_packages"]},)
+
+
 # -- the command, and where a version is shown -------------------------------------------
 
 def test_the_command_says_what_was_frozen_added_and_left_pending(round_dir, capsys):
@@ -1359,7 +1459,7 @@ def test_stages_the_version_and_what_it_took_away_are_shown_and_in_the_note(
     assert main(["show", ROUND]) == 0
 
     digest = hashlib.sha256(data).hexdigest()
-    lines = [f"design: v2, frozen {AT} by scout, sha256 {digest}",
+    lines = [f"design: v2, frozen {moxi_times.moment(AT)} by scout, sha256 {digest}",
              "pending in v2: B2 waits for B1 no longer",
              "pending in v2: the question Q1 is gone from the block",
              "stage B1: proj-a on branch-b1; 1 slice",
@@ -1367,9 +1467,10 @@ def test_stages_the_version_and_what_it_took_away_are_shown_and_in_the_note(
     out = capsys.readouterr().out.splitlines()
     assert [line for line in out if line.startswith(("design:", "pending", "stage "))
             ] == lines
-    assert "  3  " + AT + "  scout  design.frozen  v2" in out
+    assert "  3  " + moxi_times.moment(AT, show_seconds=True) + "  scout  design.frozen  v2" in out
     note = (round_dir / "round-note.md").read_text(encoding="utf-8")
-    for line in lines:
+    note_lines = [f"design: v2, frozen {AT} by scout, sha256 {digest}", *lines[1:]]
+    for line in note_lines:
         assert f"- {line}" in note
     shown = showing.data(showing.show(ROUND))
     assert [(one["id"], one["version"], one["after"], one["finished"], one["left"])

@@ -103,10 +103,18 @@ FIELDS: Mapping[str, tuple[tuple[str, str], ...]] = {
 #: A marker's own fields the row carries, by the marker's name: (field, row key, type).
 MARKER_FIELDS: Mapping[str, tuple[tuple[str, str, str], ...]] = {
     "compaction": (("trigger", "trigger", STRING), ("pre_tokens", "pre_tokens", INT)),
-    "turn_end": (("duration_ms", "duration_ms", INT),),
+    "turn_end": (("duration_ms", "duration_ms", INT),
+                 ("input_tokens", "input_tokens", INT),
+                 ("cache_read_input_tokens", "cache_read_input_tokens", INT),
+                 ("cache_creation_input_tokens", "cache_creation_input_tokens", INT),
+                 ("output_tokens", "output_tokens", INT),
+                 ("reasoning_output_tokens", "reasoning_output_tokens", INT),
+                 ("cost_usd", "cost_usd", FLOAT), ("model_calls", "model_calls", INT),
+                 ("stop_reason", "stop_reason", STRING)),
     "title": (("title", "title", STRING), ("source", "title_source", STRING)),
     "settings": (("model", "model", STRING), ("provider", "provider", STRING),
                  ("service_tier", "service_tier", STRING)),
+    "fork": (("parent", "parent", STRING),),
 }
 
 #: The row keys a None cannot fill: those the row declares not nullable.
@@ -572,6 +580,9 @@ def marker_line(row: Mapping[str, Any]) -> str:
         return f"Title ({source}): {title}" if source else f"Title: {title}"
     if marker == "session_meta":
         return "Session started"
+    if marker == "fork":
+        parent = row.get("parent")
+        return f"Forked from {parent}" if isinstance(parent, str) else "Forked"
     return f"Marker {marker or row.get('raw_kind')}"
 
 

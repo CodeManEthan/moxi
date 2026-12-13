@@ -9,6 +9,14 @@ that names no member or no version is not a release tag.
 A version is *published* when the package index has a file of it that isn't yanked, and
 *released* when it is published and the repo has its release tag.
 
+The release step and `moxi-dev check` read a release's files through the readers here,
+so each reading has one owner: `read_changelog` (the `## Unreleased` headings, the
+section under the first, the version headings above the newest dated one, and that
+dated heading), `requirement_floor` (a requirement's floor, and whether it has a clause
+other than `>=` and `<`), `release_commit` (the commit of a member's release tag at a
+version among the repo's local tags; without one the version is not released here) and
+`why_not_ready` (check 4's reading, which check 4 calls).
+
 The repo's release settings sit in its root `pyproject.toml`, so the workflow reads the
 same values the local gate does:
 
@@ -81,6 +89,10 @@ PYPI = "https://pypi.org"
 #: Each read's bound, and the most one answer may hold.
 READ_TIMEOUT_S = 10.0
 READ_CAP_BYTES = 16 * 1024 * 1024
+#: The most runs or jobs asked for in one GitHub API answer.
+GITHUB_PAGE_ITEMS = 50
+#: The most pages read from one GitHub runs or jobs list.
+GITHUB_PAGE_CAP_PAGES = 20
 #: The gate's checks, by number.
 CHECKS = {1: "shape", 2: "changelog", 3: "main and green", 4: "ready", 5: "siblings",
           6: "new", 7: "catalogue"}
@@ -173,25 +185,120 @@ def same_version(a: str, b: str) -> bool:
         return False
 
 
+def _body(lines: list[str], number: int, level: int) -> str:
+    """The lines after line `number` (from 1) up to the next heading of `level` or
+    above, outside fenced code, without blank lines at either end."""
+    body = []
+    fence = False
+    for line in lines[number:]:
+        if _FENCE.match(line):
+            fence = not fence
+        match = None if fence else _HEADING.match(line)
+        if match and len(match.group(1)) <= level:
+            break
+        body.append(line)
+    return "\n".join(body).strip("\n")
+
+
 def changelog_section(text: str, version: str) -> str | None:
     """The body of the CHANGELOG section headed with `version`, up to the next heading of
     its level or above, without blank lines at either end; None when no heading names
     `version`."""
-    lines = text.splitlines()
     for heading in version_headings(text):
-        if not same_version(heading.version, version):
-            continue
-        body = []
-        fence = False
-        for line in lines[heading.number:]:
-            if _FENCE.match(line):
-                fence = not fence
-            match = None if fence else _HEADING.match(line)
-            if match and len(match.group(1)) <= heading.level:
-                break
-            body.append(line)
-        return "\n".join(body).strip("\n")
+        if same_version(heading.version, version):
+            return _body(text.splitlines(), heading.number, heading.level)
     return None
+
+
+@dataclass(frozen=True)
+class Changelog:
+    """What a CHANGELOG says of its unreleased lines and its versions, as
+    `read_changelog` reads it."""
+
+    unreleased: tuple[int, ...]     # the line number, from 1, of each `## Unreleased`
+    section: str | None             # the body under the first, or None when there is none
+    undated: tuple[Heading, ...]    # the version headings above the newest dated one
+    newest: Heading | None          # the newest dated heading: the first `## V (date)`
+    headings: tuple[Heading, ...]   # every version heading, in the file's order
+
+    def dated(self, version: str) -> Heading | None:
+        """The heading that dates `version`, anywhere in the file, or None."""
+        return next((h for h in self.headings
+                     if h.date is not None and same_version(h.version, version)), None)
+
+
+def read_changelog(text: str) -> Changelog:
+    """The CHANGELOG reader: from `text`, the line of each `## Unreleased` heading
+    (spelled that way, outside fenced code), the body of the section under the first,
+    the version headings above the newest dated heading (all of them when none is
+    dated), and that newest dated heading. Headings below it are history."""
+    from moxi_publishing.release import UNRELEASED
+
+    lines = text.splitlines()
+    unreleased = []
+    fence = False
+    for number, line in enumerate(lines, 1):
+        if _FENCE.match(line):
+            fence = not fence
+        elif not fence and line.rstrip() == UNRELEASED:
+            unreleased.append(number)
+    headings = tuple(version_headings(text))
+    newest = next((h for h in headings if h.date is not None), None)
+    undated = tuple(h for h in headings if newest is None or h.number < newest.number)
+    section = _body(lines, unreleased[0], 2) if unreleased else None
+    return Changelog(tuple(unreleased), section, undated, newest, headings)
+
+
+# -- a requirement's floor ------------------------------------------------------------------
+
+#: The clauses whose version is a floor.
+_FLOOR_OPERATORS = (">=", ">", "==", "~=")
+#: The clauses a floor and a ceiling are plainly written with.
+_PLAIN_OPERATORS = (">=", "<")
+
+
+@dataclass(frozen=True)
+class Floor:
+    """A requirement's floor, as `requirement_floor` reads it."""
+
+    version: str | None         # the highest version among the floor clauses, or None
+    has_other_clause: bool      # whether a clause is other than `>=` and `<`
+
+    def raises(self, earlier: Floor) -> bool:
+        """Whether this floor is above `earlier`; no floor counts as the lowest."""
+        from packaging.version import Version
+
+        if self.version is None:
+            return False
+        return earlier.version is None or Version(self.version) > Version(earlier.version)
+
+
+def requirement_floor(requirement) -> Floor:
+    """The floor reader: the floor of `requirement`, a `packaging` requirement or its
+    text. The floor is the highest version among its `>=`, `>`, `==` and `~=` clauses
+    (`==0.2.*` gives 0.2), or None when it has none. Raises `ReleaseError` when the text
+    can't be read."""
+    from packaging.requirements import InvalidRequirement, Requirement
+    from packaging.version import InvalidVersion, Version
+
+    if not isinstance(requirement, Requirement):
+        try:
+            requirement = Requirement(requirement)
+        except (InvalidRequirement, TypeError):
+            raise ReleaseError(f"requirement {requirement!r} can't be read") from None
+    best = None
+    other = False
+    for clause in requirement.specifier:
+        other = other or clause.operator not in _PLAIN_OPERATORS
+        if clause.operator not in _FLOOR_OPERATORS:
+            continue
+        text = clause.version.removesuffix(".*")
+        try:
+            if best is None or Version(text) > Version(best):
+                best = text
+        except InvalidVersion:
+            raise ReleaseError(f"requirement {str(requirement)!r} can't be read") from None
+    return Floor(best, has_other_clause=other)
 
 
 # -- the workspace at a commit --------------------------------------------------------------
@@ -449,6 +556,43 @@ class Web:
             headers["Authorization"] = f"Bearer {self.token}"
         return self._json(self.github_api + path, headers, what)
 
+    def github_pages(self, path: str, field: str, what: str) -> list:
+        """Every item under `field` in GitHub's paged answer at `path`.
+
+        A short page or the first answer's `total_count` ends the read. A list beyond
+        the fixed page cap, or any page that cannot be read, fails the whole read.
+        """
+        items = []
+        separator = "&" if "?" in path else "?"
+        page = 1
+        page_cap = None
+        total_count = None
+        while page_cap is None or page <= page_cap:
+            page_what = f"{what} page {page}"
+            data = self.github(
+                f"{path}{separator}per_page={GITHUB_PAGE_ITEMS}&page={page}", page_what)
+            if data is None:
+                raise ReleaseError(f"{page_what} can't be read: HTTP 404")
+            if not isinstance(data, dict):
+                raise ReleaseError(f"{page_what} is not an object")
+            found = data.get(field)
+            if not isinstance(found, list):
+                raise ReleaseError(f"{page_what} has no {field} list")
+            if total_count is None:
+                total_count = data.get("total_count")
+                if type(total_count) is not int or total_count < 0:
+                    raise ReleaseError(f"{page_what} has no nonnegative total_count")
+                page_cap = max(1, (total_count + GITHUB_PAGE_ITEMS - 1) // GITHUB_PAGE_ITEMS)
+                if page_cap > GITHUB_PAGE_CAP_PAGES:
+                    raise ReleaseError(
+                        f"{page_what} reports more than "
+                        f"{GITHUB_PAGE_CAP_PAGES * GITHUB_PAGE_ITEMS:,} items")
+            items.extend(found)
+            if len(found) < GITHUB_PAGE_ITEMS or len(items) >= total_count:
+                break
+            page += 1
+        return items
+
     def pypi(self, path: str, what: str):
         """The index's JSON answer at `path` (from `/pypi/...`), or None for a 404."""
         return self._json(self.pypi_url + path, {"Accept": "application/json",
@@ -578,6 +722,26 @@ def resolve(git, rev: str) -> str | None:
     return done.stdout.decode("ascii").strip() if done.returncode == 0 else None
 
 
+def release_commit(git, dist: str, version: str) -> str | None:
+    """The release reader: the commit `dist`'s release tag at `version` names, when the
+    repo's local tags hold that tag, annotated as `moxi publishing tag` makes it; else
+    None, and `dist` is not released at `version` here, whatever its CHANGELOG dates.
+    It reads git only, never the package index."""
+    from packaging.utils import canonicalize_name
+    from packaging.version import InvalidVersion, Version
+
+    try:
+        spelled = str(Version(version))
+    except InvalidVersion:
+        return None
+    ref = f"refs/tags/{tag_name(canonicalize_name(dist), spelled)}"
+    done = git("rev-parse", "--verify", "--quiet", "--end-of-options", ref)
+    if done.returncode != 0:
+        return None
+    commit, _why = peel(git, done.stdout.decode("ascii").strip())
+    return commit
+
+
 def gate(git, tag: str, *, where: Where, tag_object: str | None = None,
          commit: str | None = None, web: Web | None = None,
          artifact: str | None = None, files_checked_later: bool = False) -> Verdict:
@@ -675,20 +839,20 @@ def _main(*, git, ws, where, web, verdict, **_):
     from urllib.parse import quote
 
     short = ws.commit[:12]
-    runs = web.github(f"/repos/{where.github}/actions/workflows/{quote(workflow)}/runs"
-                      f"?head_sha={ws.commit}&event=push&branch={quote(where.main_branch)}"
-                      f"&per_page=100", f"{workflow}'s runs at {short}")
+    runs = web.github_pages(
+        f"/repos/{where.github}/actions/workflows/{quote(workflow)}/runs"
+        f"?head_sha={ws.commit}&event=push&branch={quote(where.main_branch)}",
+        "workflow_runs", f"{workflow}'s runs at {short}")
     first_refusal = None
-    for run in (runs or {}).get("workflow_runs", []) if isinstance(runs, dict) else []:
+    for run in runs:
         if not isinstance(run, dict) or run.get("head_sha") != ws.commit or run.get(
                 "event") != "push" or run.get("head_branch") != where.main_branch:
             continue
         # The jobs list's default filter is `latest`: the jobs of the run's latest
         # attempt, so a re-run reads as its last attempt went.
-        jobs = web.github(f"/repos/{where.github}/actions/runs/{run.get('id')}/jobs"
-                          f"?per_page=100", f"the jobs of run {run.get('id')}")
-        jobs = [one for one in ((jobs or {}).get("jobs", []) if isinstance(jobs, dict)
-                                else []) if isinstance(one, dict)]
+        jobs = web.github_pages(f"/repos/{where.github}/actions/runs/{run.get('id')}/jobs",
+                                "jobs", f"the jobs of run {run.get('id')}")
+        jobs = [one for one in jobs if isinstance(one, dict)]
         if not any(isinstance(name := one.get("name"), str) and (
                 name == job or name.startswith(job + " (")) and one.get(
                 "conclusion") == "success" for one in jobs):
@@ -734,14 +898,29 @@ def _full_jobs(jobs, full, *, workflow, short):
     return notes, wrong, pending
 
 
-def _ready(*, ws, member, **_):
-    wrong = ws.unlisted().get(member.dist)
+def why_not_ready(ws: Workspace, dist: str) -> str | None:
+    """The ready reader: check 4's refusal of `dist` in `ws`, in check 4's words, or None
+    when check 4 passes it. `dist` is not ready when it is on the not-ready list, or,
+    where the table keeps a ready list, on neither list or both. A workspace read from
+    the work tree is named as such. Raises `ReleaseError` when a list can't be read."""
+    from packaging.utils import canonicalize_name
+
+    dist = canonicalize_name(dist)
+    place = f"at {ws.commit[:12]}" if ws.commit else "in the work tree"
+    wrong = ws.unlisted().get(dist)
     if wrong is not None:
-        return False, (f"{member.dist} is {wrong} at {ws.commit[:12]}, so it counts as "
-                       f"not ready; put it on {NOT_READY} until it is confirmed")
-    if member.dist in ws.not_ready():
-        return False, (f"{member.dist} is on [tool.{TABLE}] {NOT_READY} at "
-                       f"{ws.commit[:12]}; it leaves the list once confirmed")
+        return (f"{dist} is {wrong} {place}, so it counts as not ready; put it on "
+                f"{NOT_READY} until it is confirmed")
+    if dist in ws.not_ready():
+        return (f"{dist} is on [tool.{TABLE}] {NOT_READY} {place}; it leaves the list once "
+                "confirmed")
+    return None
+
+
+def _ready(*, ws, member, **_):
+    why = why_not_ready(ws, member.dist)
+    if why is not None:
+        return False, why
     return True, f"{member.dist} is not on the not-ready list"
 
 
@@ -869,11 +1048,53 @@ def _catalogue(*, git, ws, member, where, web, **_):
     return True, f"every entry of {path} has a released version or is marked unreleased"
 
 
-__all__ = ["CORE", "CATALOGUE", "CHANGELOG", "SEPARATOR", "TABLE", "NOT_READY",
-           "CHECK_WORKFLOW", "CHECK_JOB", "GITHUB_API_ENV", "PYPI_ENV", "READY",
-           "index_from_env", "READ_TIMEOUT_S",
-           "CHECKS", "ReleaseError", "normalised", "tag_name", "parse_tag", "Heading",
-           "version_headings", "first_version_heading", "same_version",
-           "changelog_section", "Member", "Workspace", "repo_git", "read_file",
-           "release_table", "workspace", "work_tree_workspace", "Web", "gh_token", "default_web", "Check", "Verdict", "Where",
-           "peel", "resolve", "gate", "admitted", "file_hashes", "released"]
+__all__ = [
+    "CATALOGUE",
+    "CHANGELOG",
+    "CHECKS",
+    "CHECK_JOB",
+    "CHECK_WORKFLOW",
+    "CORE",
+    "Changelog",
+    "Check",
+    "Floor",
+    "GITHUB_API_ENV",
+    "Heading",
+    "Member",
+    "NOT_READY",
+    "PYPI_ENV",
+    "READY",
+    "READ_TIMEOUT_S",
+    "ReleaseError",
+    "SEPARATOR",
+    "TABLE",
+    "Verdict",
+    "Web",
+    "Where",
+    "Workspace",
+    "admitted",
+    "changelog_section",
+    "default_web",
+    "file_hashes",
+    "first_version_heading",
+    "gate",
+    "gh_token",
+    "index_from_env",
+    "normalised",
+    "parse_tag",
+    "peel",
+    "read_changelog",
+    "read_file",
+    "release_commit",
+    "release_table",
+    "released",
+    "repo_git",
+    "requirement_floor",
+    "resolve",
+    "same_version",
+    "tag_name",
+    "version_headings",
+    "why_not_ready",
+    "work_tree_workspace",
+    "workspace",
+]

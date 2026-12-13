@@ -1,5 +1,6 @@
-// What the launcher's panel sends and what it shows, worked out with no DOM so the Node
-// tests can drive it. page.ts draws it.
+// What a launch form sends and what the launcher's views show of presets, launches and
+// past sessions, worked out with no DOM so the Node tests can drive it. Home's box, its
+// preset sheet, its Launches list and the Projects page's facts draw from it.
 //
 // The launch form is the UI shell's one form renderer over `/api/catalog`, filled from
 // `/api/form`: each field shows the value the shipped defaults, the user's `[defaults]` and
@@ -10,8 +11,8 @@
 //
 // Every string here goes into the page as text.
 
-import type { ApiResult, FieldDescriptor, FormValue } from "/m/ui/client.js";
-import { setHarnessNames } from "./harness-names.ts";
+import type { ApiResult, FieldDescriptor, FormValue, Times } from "/m/ui/client.js";
+import { displayName, setHarnessNames } from "./harness-names.ts";
 
 import type { LaunchRow, Launches, Refusal, States } from "./feed.ts";
 import { launchLabel, launchWhere, when } from "./views.ts";
@@ -59,7 +60,6 @@ export function refusalOf(value: unknown): Refusal | null {
 /** One harness's form: the launcher's rows, then the harness's own. */
 export interface Harness {
   name: string;
-  personOnly: boolean;
   fields: FieldDescriptor[];
   /** The generated child form for this harness: null when the catalog sends none. */
   child?: ChildFields | null;
@@ -117,8 +117,7 @@ export function parseCatalog(data: unknown): Catalog | null {
   const out: Harness[] = [];
   for (const item of harnesses) {
     if (!isTable(item) || typeof item.name !== "string" || !Array.isArray(item.fields)) continue;
-    out.push({ name: item.name, personOnly: item.person_only === true, fields: descriptors(item.fields),
-               child: childFieldsOf(item.child) });
+    out.push({ name: item.name, fields: descriptors(item.fields), child: childFieldsOf(item.child) });
   }
   return { state: "up", detail: null, harnesses: out, childKeys: childKeysOf(read.fields.child_keys) };
 }
@@ -142,11 +141,6 @@ export function fieldsFor(catalog: Catalog | null, harness: string): FieldDescri
     out.push(field.name === HARNESS ? { ...field, default: harness } : field);
   }
   return out;
-}
-
-/** Whether the harness's catalog lets only the person start it. */
-export function personOnly(catalog: Catalog | null, harness: string): boolean {
-  return catalog?.harnesses.find((item) => item.name === harness)?.personOnly ?? false;
 }
 
 /** One value a preset sets: a list row's in `items`, any other's in `value`. An inline
@@ -325,11 +319,12 @@ export interface FormRow {
   withheld: boolean;
 }
 
-/** The command a launch composes in one place the `target` row names; null where the
- * resolver refuses a launch there. */
+/** The command a launch composes in one place the `target` row names (null where the
+ * resolver refuses a launch there), and any row values that mode fixes for that target. */
 export interface FormMode {
   target: string;
   mode: string | null;
+  fixed?: PresetValue[];
 }
 
 /** The value of `/api/form`: the harness the form is drawn for and its rows, or the
@@ -346,7 +341,8 @@ export interface Form {
 function formModes(data: unknown): FormMode[] {
   if (!Array.isArray(data)) return [];
   return data.filter((item): item is Fields => isTable(item) && typeof item.target === "string")
-    .map((item) => ({ target: item.target as string, mode: typeof item.mode === "string" ? item.mode : null }));
+    .map((item) => ({ target: item.target as string, mode: typeof item.mode === "string" ? item.mode : null,
+                      fixed: presetValues(item.fixed) }));
 }
 
 export function parseForm(data: unknown): Form | null {
@@ -463,6 +459,99 @@ export function filledFields(fields: readonly FieldDescriptor[], form: Form | nu
     out.note = noted(field, sourceNote(row.source, choice));
     return out;
   });
+}
+
+// --- values fixed by the launch target ------------------------------------------------------
+
+/** The row values `/api/form` fixes for a launch in `target`; empty where it fixes none. */
+export function fixedOf(modes: readonly FormMode[], target: string | undefined): PresetValue[] {
+  if (target === undefined || target === "") return [];
+  return modes.find((item) => item.target === target)?.fixed ?? [];
+}
+
+/** A fixed value spelled as the field's control holds it. */
+export function fixedFormValue(field: FieldDescriptor, fixed: PresetValue): FormValue {
+  if (isListField(field)) return [...(fixed.items ?? [])];
+  if (field.optional_value === true) return fixed.value === null ? null : fixed.value === "true" ? "" : fixed.value;
+  if (field.type === "bool") return fixed.value === "true" ? "true" : "false";
+  return fixed.value === null || fixed.value === "" ? null : fixed.value;
+}
+
+/** What a fixed value reads as in a note: `true`, a word, or a list's items. */
+function fixedWords(fixed: PresetValue): string {
+  if (fixed.items !== null) return fixed.items.join(", ");
+  return fixed.value ?? "";
+}
+
+/** The line under a field whose value `target` fixes. */
+export function fixedNote(target: string): string {
+  return `fixed for ${target} launches`;
+}
+
+/** Whether a preset sets `field` to a value other than `fixed`: the launch will refuse it
+ * unless the user changes it or picks another target, so the form keeps the preset's value
+ * open to edit instead of hiding the conflict under the fixed one. */
+export function fixedConflict(field: FieldDescriptor, form: Form | null, fixed: PresetValue): boolean {
+  const row = form?.rows.find((item) => item.name === field.name);
+  if (row === undefined || row.source !== "preset") return false;
+  return !same(shownValue(field), fixedFormValue(field, fixed));
+}
+
+/**
+ * One field as it is drawn for a launch in `target` when `fixed` fixes its value: at the
+ * fixed value and off (`needs_absent`) with `fixedNote(target)` when no preset conflicts
+ * with it, or at the preset's value still open to edit with a note naming the fixed value
+ * when a preset sets another.
+ */
+export function fixedField(field: FieldDescriptor, form: Form | null, fixed: PresetValue,
+                           target: string): FieldDescriptor {
+  if (isOff(field)) return field;
+  if (fixedConflict(field, form, fixed)) {
+    return { ...field, note: noted(field, `fixed at ${fixedWords(fixed)} for ${target} launches`) };
+  }
+  const out: FieldDescriptor = { ...field, needs_absent: true, note: fixedNote(target) };
+  if (isListField(field)) out.value_items = [...(fixed.items ?? [])];
+  else if (field.optional_value === true) out.value = fixed.value === null ? null : fixed.value === "true" ? true : fixed.value;
+  else out.value = fixed.value ?? "";
+  return out;
+}
+
+/** The target a form's current values launch in: the selected target, else the `target`
+ * row's shipped default (`terminal`). */
+export function targetOf(fields: readonly FieldDescriptor[], now: Readonly<Record<string, FormValue>>): string {
+  const field = fields.find((item) => item.name === "target");
+  const value = field !== undefined && "target" in now ? now.target
+    : field !== undefined ? shownValue(field) : null;
+  if (typeof value === "string" && value !== "" && value !== leaveOutChoice(field)) return value;
+  return typeof field?.default === "string" && field.default !== "" ? field.default : "terminal";
+}
+
+/**
+ * `fields` updated for the values `form` fixes in `target`: any row `form.modes` fixes
+ * in some target is drawn from `base` (with `fixedField` when `target` fixes it, else
+ * back to `base` as `/api/form` filled it). Every other row stays as `fields` holds it
+ * (so a group's emptied rows stay). Returns `fields` unchanged when no row differs.
+ */
+export function applyFixed(fields: FieldDescriptor[], base: readonly FieldDescriptor[],
+                           form: Form | null, target: string): FieldDescriptor[] {
+  const modes = form?.modes ?? [];
+  const anyFixed = new Set(modes.flatMap((item) => (item.fixed ?? []).map((row) => row.name)));
+  if (anyFixed.size === 0) return fields;
+  const byName = new Map(fixedOf(modes, target).map((row) => [row.name, row]));
+  let changed = false;
+  const out = fields.map((field, index) => {
+    if (!anyFixed.has(field.name)) return field;
+    const raw = base[index] ?? field;
+    const fixed = byName.get(field.name);
+    const next = fixed !== undefined ? fixedField(raw, form, fixed, target) : raw;
+    if (next.needs_absent === field.needs_absent && next.note === field.note
+        && same(shownValue(next), shownValue(field))) {
+      return field;
+    }
+    changed = true;
+    return next;
+  });
+  return changed ? out : fields;
 }
 
 // --- the request, from the whole form -----------------------------------------------------
@@ -835,6 +924,8 @@ export interface LaunchItem {
   mine: boolean;
   name: string;
   harness: string;
+  /** The name a person knows the harness by: the row's `harness_name`, else the page's. */
+  harnessName: string;
   model: string | null;
   effort: string | null;
   /** Where it ran (`slot 3`, `headless`, `terminal`) and its comms name. */
@@ -862,6 +953,7 @@ export function dropsShown(shown: Launches | null, next: Launches | null): boole
 /** The launch log's newest rows, then the `older` pages read after them, each launch once,
  * each live one marked so from the live launches' states. */
 export function launchesView(launches: FeedState<Launches>, states: FeedState<States> | null,
+                             times: Times,
                              mine: ReadonlySet<string> = new Set(),
                              older: readonly LaunchRow[] = []): LaunchesView {
   const live = new Set(states?.value?.state === "up" ? states.value.sessions.map((entry) => entry.request_id) : []);
@@ -872,7 +964,7 @@ export function launchesView(launches: FeedState<Launches>, states: FeedState<St
     label: launchLabel(row),
     state: row.stale ? `${row.state} (stale)` : row.state,
     started: row.state !== "spawning" && row.state !== "failed",
-    when: when(row.created_at),
+    when: when(row.created_at, times),
     at: row.created_at,
     cwd: row.cwd,
     preset: row.preset_kind && row.preset_name ? `${row.preset_kind} ${row.preset_name}` : null,
@@ -882,6 +974,7 @@ export function launchesView(launches: FeedState<Launches>, states: FeedState<St
     mine: mine.has(row.request_id),
     name: row.name,
     harness: row.harness,
+    harnessName: row.harness_name || displayName(row.harness),
     model: row.model,
     effort: row.effort,
     where: launchWhere(row),
@@ -983,7 +1076,7 @@ export interface PastItem {
   why: string | null;
 }
 
-export function pastItem(past: Past): PastItem {
+export function pastItem(past: Past, times: Times): PastItem {
   const where = past.target === "slot" && past.slot ? `slot ${past.slot}` : past.target;
   const why = !past.resumable ? [past.why, past.hint].filter((part) => part).join(". ") || null
     : past.unread;
@@ -991,7 +1084,7 @@ export function pastItem(past: Past): PastItem {
     request: past.request_id,
     session: past.session_id,
     label: [past.harness, where, past.identity].filter((part) => part).join(" · "),
-    when: when(past.created_at),
+    when: when(past.created_at, times),
     cwd: past.cwd,
     live: past.live === null ? "unknown" : past.live ? "live" : "ended",
     resume: !past.resumable || !past.session_id ? "none" : past.target === "slot" ? "slot" : "terminal",
@@ -1005,10 +1098,10 @@ export interface PastView {
   detail: string | null;
 }
 
-export function pastView(pasts: FeedState<Pasts>, older: readonly Past[] = []): PastView {
+export function pastView(pasts: FeedState<Pasts>, times: Times, older: readonly Past[] = []): PastView {
   const kept = pasts.value?.state === "up" ? pasts.value.sessions : [];
   const seen = new Set(kept.map((item) => item.request_id));
-  const rows = [...kept, ...older.filter((item) => !seen.has(item.request_id))].map(pastItem);
+  const rows = [...kept, ...older.filter((item) => !seen.has(item.request_id))].map((past) => pastItem(past, times));
   if (pasts.gone) return { state: "gone", rows: [], detail: null };
   if (pasts.failure !== null) return { state: "failed", rows, detail: pasts.failure.why };
   if (pasts.loading || pasts.value === null) return { state: "loading", rows: [], detail: null };

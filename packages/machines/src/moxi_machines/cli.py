@@ -8,9 +8,13 @@
     moxi machines set NAME [the same field flags] [--no-roles]
     moxi machines remove NAME
     moxi machines check [NAME]...
+    moxi machines watch [--dry-run]
 
 `add` asks a machine reached by ssh for its system and shell first, unless `--no-check`;
-`check` asks each named machine, or every one, and writes nothing. A write prints the
+`check` asks each named machine, or every one, and writes nothing. `watch` runs one pass
+of the watch timer by hand (`moxi_machines.watch`): it asks each machine holding a role of
+`watch.roles`, records what it found and tells the queue owner of a drop or a return;
+`--dry-run` asks the machines and prints what it would record and tell, writing nothing. A write prints the
 machine as it now stands (`remove` prints it as it was). Every verb takes `--json`, which
 prints the read API's field names instead. Warnings and notes go to stderr. `list
 --start-line` prints exactly the line a session started here reads, or nothing: what a
@@ -19,8 +23,8 @@ lead pastes into the brief of a worker that turns doesn't reach.
 A refusal prints its reason and the command that fixes it to stderr, and exits 1 (an
 error: the record can't be read, or `check` found a machine that doesn't answer or
 differs from the record), 2 (asked wrongly), 3 (refused: a name taken or unknown, or `add`
-with no `--os` for a machine that doesn't answer) or 75 (the config file stayed locked;
-try again).
+with no `--os` for a machine that doesn't answer) or 75 (the config file stayed locked,
+or another watch pass is running; try again).
 """
 
 from __future__ import annotations
@@ -33,7 +37,7 @@ from collections.abc import Sequence
 
 from moxi import exit as codes
 
-from . import acts, probe, record
+from . import acts, probe, record, watch
 from .acts import ConfigError, MachinesError
 
 _PARSERS: dict[str, argparse.ArgumentParser] = {}
@@ -123,6 +127,12 @@ def _parser(prog: str) -> argparse.ArgumentParser:
 
     p = verb("check", "ask each named machine, or every one, whether it answers")
     p.add_argument("names", nargs="*", metavar=NAME_METAVAR)
+
+    p = verb("watch", "run one pass of the watch: ask each machine holding a watched role, "
+                      "and tell the queue owner of a drop or a return")
+    p.add_argument("--dry-run", action="store_true",
+                   help="ask the machines and print what would be recorded and told; write "
+                        "and send nothing")
 
     _PARSERS[prog] = parser
     return parser
@@ -264,8 +274,29 @@ def _check(args, out) -> int:
     return codes.OK if all(r.ok for r in results) else codes.ERROR
 
 
-_VERBS = {"list": _list, "show": _show, "add": _add, "set": _set, "remove": _remove,
-          "check": _check}
+def _watch(args, out) -> int:
+    def say(text: str) -> None:
+        print(text, file=sys.stderr if args.json else out, flush=True)
+
+    try:
+        found = watch.run(dry_run=args.dry_run, say=say)
+    except watch.WatchBusy as exc:
+        raise MachinesError(str(exc), "wait for it to end, then run this again",
+                            exit_code=exc.exit_code) from None
+    if args.json:
+        print(json.dumps([entry.as_dict() for entry in found.seen], indent=2), file=out)
+        return codes.OK
+    if not found.seen:
+        roles = ", ".join(found.roles) or "none"
+        print(f"no machine reached by ssh holds a watched role (watch.roles: {roles})",
+              file=out)
+    for entry in found.seen:
+        print(watch.line(entry), file=out)
+    return codes.OK
+
+
+_VERBS = {"add": _add, "check": _check, "list": _list, "remove": _remove, "set": _set,
+          "show": _show, "watch": _watch}
 
 
 # --- printing -------------------------------------------------------------------------------

@@ -6,7 +6,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import { ROOT_ARGV, SOCK, commandRow, world } from './world'
 import type { World } from './world'
-import { noteReached, noteStands, skipsHold, unsent } from '../hooks/register'
+import { noteReached, noteStands, replyFromMessages, skipsHold, unsent } from '../hooks/register'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type E = any
@@ -31,9 +31,11 @@ const readies = (w: World) => w.got.filter(g => g.path === '/ask/context' && g.b
   return body
 })
 const DROPPED = 'moxi-turns: the ready context was dropped: SessionStart ran out its 1 s hold before session.start'
-const NOT_INTERACTIVE = 'moxi-turns: session.start says the session is not interactive: a guards-only endpoint, and every hook but the guards passes'
+const NOT_INTERACTIVE = 'moxi-turns: session.start says the session is not interactive: a headless endpoint, with no question mode'
 /** A headless session's endpoint command. */
-const GUARDS_ONLY_ARGV = [...ROOT_ARGV, '--guards-only']
+const HEADLESS_ARGV = [...ROOT_ARGV, '--headless']
+/** The late ready's ask. */
+const LATE_READY = { ...READY, late: true }
 /** A data-only ask entry: it denies every Bash permission ask. */
 const ASK_GUARD = { id: 't.asks', calls: ['Bash'], who: 'any', match: null, match_flags: '', judge: false, deny: 'nobody is there to ask', wants: [], on_error: 'allow', deadline_ms: 500, step: 'ask' }
 const permission = ($: E) => $.classic.PermissionRequest({
@@ -49,19 +51,18 @@ async function settled(w: World, p: Promise<unknown>): Promise<boolean> {
   return done
 }
 
-/** After a headless decision: the endpoint was spawned guards-only; once its first line
- *  brings an empty table, the later hooks of a turn and an ask post nothing but the
- *  session line, and nothing else is spawned or written for the gate. */
-async function quietAfter($: E, w: World): Promise<void> {
-  await w.hello({ guards: [] })
+/** After a headless decision and the endpoint's first line: the endpoint was spawned
+ *  `--headless`, and a turn's hooks report to it and its Stop is asked, as in any
+ *  session. */
+async function fullAfter($: E, w: World): Promise<void> {
   await turnStart($, 't1')
   await turnEnd($, 't1')
-  await $.classic.Stop({ stop_hook_active: false })
+  w.answers['/ask/stop'] = { reason: 'report first' }
+  expect((await $.classic.Stop({ stop_hook_active: false })).block).toBe('report first')
   expect((await permission($)).decision).toBeUndefined()
-  expect(w.spawned).toEqual([GUARDS_ONLY_ARGV])
-  expect(w.kinds()).toEqual(['session'])
-  expect(w.got.map(g => g.path)).toEqual(['/report'])
-  expect(w.stateWrites.filter(x => x.value !== null)).toEqual([])
+  expect(w.spawned).toEqual([HEADLESS_ARGV])
+  expect(w.kinds().slice(0, 3)).toEqual(['session', 'turn.start', 'turn.complete'])
+  expect(w.got.map(g => g.path)).toContain('/ask/stop')
 }
 
 describe('the non-interactive rule', () => {
@@ -79,13 +80,15 @@ describe('the non-interactive rule', () => {
     expect(w.spawned).toEqual([ROOT_ARGV])
   })
 
-  test('session.start first, not interactive: spawned guards-only, SessionStart passes at once, later hooks post nothing', async ($: E, on) => {
+  test('session.start first, not interactive: spawned headless, SessionStart asks as on any start, later hooks report', async ($: E, on) => {
     const w = world(on)
+    w.answers['/ask/context'] = { context: 'DUTY' }
     await startAs($, false)
-    const r = await sessionStart($)
-    expect(w.clock.now()).toBe(1_000)
-    expect(r.additionalContext ?? []).toEqual([])
-    await quietAfter($, w)
+    const r = sessionStart($)
+    await w.hello({ guards: [] })
+    expect((await r).additionalContext).toEqual(['DUTY'])
+    expect(readies(w)).toEqual([READY])
+    await fullAfter($, w)
     expect(w.logs).toContain(NOT_INTERACTIVE)
   })
 
@@ -106,7 +109,7 @@ describe('the non-interactive rule', () => {
     expect(w.clock.now()).toBe(1_150)
   })
 
-  test('the -p order: SessionStart holds 1 s and passes with nothing, then session.start not interactive spawns guards-only and makes no ready', async ($: E, on) => {
+  test('the -p order: SessionStart holds 1 s and passes with nothing, then session.start not interactive spawns headless and makes the late ready', async ($: E, on) => {
     const w = world(on)
     const r = sessionStart($)
     await w.clock.advance(999)
@@ -114,9 +117,12 @@ describe('the non-interactive rule', () => {
     await w.clock.advance(1)
     expect((await r).additionalContext ?? []).toEqual([])
     expect(w.spawned).toEqual([])
-    await startAs($, false)
-    await quietAfter($, w)
-    expect(w.logs).not.toContain(DROPPED)
+    const s = startAs($, false)
+    await w.clock.settle()
+    await w.hello({ guards: [] })
+    await s
+    expect(readies(w)).toEqual([LATE_READY])
+    await fullAfter($, w)
   })
 
   test('a missed hold: session.start interactive spawns and makes the ready itself, settling only after the ask', async ($: E, on) => {
@@ -137,7 +143,7 @@ describe('the non-interactive rule', () => {
     expect(done).toBe(false)
     await w.hello()
     await s
-    expect(readies(w)).toEqual([READY])
+    expect(readies(w)).toEqual([LATE_READY])
     expect(doneAtAsk).toBe(false)
     expect(w.logs).toContain(DROPPED)
   })
@@ -151,9 +157,7 @@ describe('the non-interactive rule', () => {
   test('surfaces do not decide: a terminal and not interactive is headless', async ($: E, on) => {
     const w = world(on, { surfaces: ['terminal'] })
     await startAs($, false)
-    await sessionStart($)
-    expect(w.clock.now()).toBe(1_000)
-    await quietAfter($, w)
+    expect(w.spawned).toEqual([HEADLESS_ARGV])
   })
 
   for (const [name, carried, logged] of [['absent', undefined, 'nothing'], ['a string', 'yes', '"yes"'], ['null', null, 'null'], ['a number', 0, '0']] as const) {
@@ -194,15 +198,17 @@ describe('the non-interactive rule', () => {
     expect((await permission($)).decision).toEqual({ behavior: 'deny', message: 'nobody is there to ask' })
   })
 
-  test('in the -p order the ask goes to the guards-only table', async ($: E, on) => {
+  test('in the -p order the ask goes to the headless table', async ($: E, on) => {
     const w = world(on)
     const r = sessionStart($)
     await w.clock.advance(1_000)
     await r
-    await startAs($, false)
+    const s = startAs($, false)
+    await w.clock.settle()
     await w.hello({ guards: [ASK_GUARD] })
+    await s
     expect((await permission($)).decision).toEqual({ behavior: 'deny', message: 'nobody is there to ask' })
-    expect(readies(w)).toEqual([])
+    expect(readies(w)).toEqual([LATE_READY])
   })
 
   test('a subagent\'s SessionStart never holds, even before the decision, and leaves nothing missed', async ($: E, on) => {
@@ -231,7 +237,7 @@ describe('the non-interactive rule', () => {
       await s
       release()
       expect((await r).additionalContext ?? []).toEqual([])
-      expect(readies(w)).toEqual([READY])
+      expect(readies(w)).toEqual([LATE_READY])
       expect(w.logs).toContain(DROPPED)
     })
 
@@ -261,21 +267,23 @@ describe('the non-interactive rule', () => {
       await w.clock.settle()
       await w.hello()
       await s
-      expect(readies(w)).toEqual([READY])
+      expect(readies(w)).toEqual([LATE_READY])
       expect(w.logs).toContain(DROPPED)
     })
   })
 
-  test('a not-interactive decision inside the hold: SessionStart resumes at once with nothing', async ($: E, on) => {
+  test('a not-interactive decision inside the hold: SessionStart resumes and makes the ready', async ($: E, on) => {
     const w = world(on)
+    w.answers['/ask/context'] = { context: 'DUTY' }
     const r = sessionStart($)
     await w.clock.advance(150)
     await startAs($, false)
-    expect(await settled(w, r)).toBe(true)
-    expect((await r).additionalContext ?? []).toEqual([])
+    expect(w.spawned).toEqual([HEADLESS_ARGV])
+    await w.hello({ guards: [] })
+    expect((await r).additionalContext).toEqual(['DUTY'])
     expect(w.clock.now()).toBe(1_150)
-    expect(w.spawned).toEqual([GUARDS_ONLY_ARGV])
-    expect(w.got).toEqual([])
+    expect(readies(w)).toEqual([READY])
+    expect(w.logs).not.toContain(DROPPED)
   })
 
   describe('the switch at the hold\'s entry, as shipped (on)', () => {
@@ -288,9 +296,12 @@ describe('the non-interactive rule', () => {
       expect(w.clock.now()).toBe(1_000)
       expect(r.additionalContext ?? []).toEqual([])
       expect(w.logs).toContain(SKIPPED)
-      await startAs($, false)
-      await quietAfter($, w)
-      expect(w.logs).not.toContain(DROPPED)
+      const s = startAs($, false)
+      await w.clock.settle()
+      await w.hello({ guards: [] })
+      await s
+      expect(readies(w)).toEqual([LATE_READY])
+      await fullAfter($, w)
     })
 
     test('an sdk- entrypoint, then session.start interactive: the late ready, as after a missed hold', async ($: E, on) => {
@@ -303,7 +314,7 @@ describe('the non-interactive rule', () => {
       expect(w.spawned).toEqual([ROOT_ARGV])
       await w.hello({ guards: [ASK_GUARD] })
       await s
-      expect(readies(w)).toEqual([READY])
+      expect(readies(w)).toEqual([LATE_READY])
       expect(w.logs).toContain(DROPPED)
       expect((await permission($)).decision).toEqual({ behavior: 'deny', message: 'nobody is there to ask' })
     })
@@ -432,7 +443,7 @@ describe('the report queue', () => {
     expect(w.got).toEqual([])
     await w.hello()
     expect(w.kinds()).toEqual(['session', 'turn.start', 'turn.complete'])
-    expect(w.reports()[0]).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.9' })
+    expect(w.reports()[0]).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.17' })
     expect(w.reports().map(r => r.seq)).toEqual([1, 2, 3])
     expect(w.reports()[2]).toEqual({ seq: 3, kind: 'turn.complete', turn_id: 't1', reason: 'answer', is_aborted: false, answer: 'done.' })
   })
@@ -479,7 +490,7 @@ describe('main-loop turns only', () => {
     await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 'a-t1', reason: 'answer', agentId: 'a1' })
     expect(w.kinds()).toEqual(['session', 'turn.start', 'turn.complete'])
     expect(w.reports().slice(1)).toEqual([
-      { seq: 2, kind: 'turn.start', turn_id: 't1' },
+      { seq: 2, kind: 'turn.start', turn_id: 't1', prompted: false },
       { seq: 3, kind: 'turn.complete', turn_id: 't1', reason: 'answer', is_aborted: false, answer: '' },
     ])
   })
@@ -644,7 +655,22 @@ describe('the tie: one window per submit', () => {
     const n = w.stateWrites.length
     await w.line(submitLine('d1', 'hello\nsecond line', N1, 'start'))
     expect(w.submits).toEqual([`moxi-turns-window: ${N1}\nhello\nsecond line`])
-    expect(w.stateWrites.slice(n)).toEqual([{ key: 'endpoint', value: { sock: SOCK } }]) // again, before the submit
+    // Again, before the submit; then the prompt's turn.start keeps its id.
+    expect(w.stateWrites.slice(n)).toEqual([{ key: 'endpoint', value: { sock: SOCK } }, { key: 'session', value: { session_id: 'S-1', turn_id: 't1' } }])
+    expect(w.kinds()).toEqual(['session', 'turn.start', 'submit.close'])
+    expect(w.reports()[2]).toMatchObject({ delivery: 'd1', end: 'resolve', reason: null })
+  })
+
+  test("a submit the harness resolves while the prompt's turn.start hook still runs closes after its turn-start", async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    let started: Promise<unknown> = Promise.resolve()
+    w.settle = async () => {
+      started = turnStart($, 't1') // the hook starts, and the resolve comes before it returns
+      return { text: 'x' }
+    }
+    await w.line(submitLine('d1', 'hello', N1, 'start'))
+    await started
     expect(w.kinds()).toEqual(['session', 'turn.start', 'submit.close'])
     expect(w.reports()[2]).toMatchObject({ delivery: 'd1', end: 'resolve', reason: null })
   })
@@ -784,7 +810,7 @@ describe('the other lines', () => {
     await attached($, w)
     w.agents = [
       { id: 'a', type: 'Explore', description: 'look', status: 'running' },
-      { id: 'b', type: 'fork', description: 'subconscious', status: 'waiting', parentId: 'a' },
+      { id: 'b', type: 'fork', description: 'recall', status: 'waiting', parentId: 'a' },
       { id: 'c', type: 'teammate', description: 'mate', status: 'idle', teammateId: 'ann@crew' },
     ]
     w.box = 'half typed'
@@ -886,7 +912,7 @@ describe('the session record: the transcript path kept across a reload', () => {
     await sessionStart($)
     expect(w.stateWrites).toContainEqual({ key: 'session', value: RECORD })
     // A fresh start has nothing kept yet, so its session report names no path.
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.9' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.17' })
   })
 
   test("a clear's ready keeps the new session's path in place of the old", async ($: E, on) => {
@@ -909,7 +935,7 @@ describe('the session record: the transcript path kept across a reload', () => {
     const w = world(on)
     w.keptSession = RECORD
     await attached($, w)
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.9', transcript_path: '/p/S-1.jsonl' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.17', transcript_path: '/p/S-1.jsonl' })
     expect(readies(w)).toEqual([])
   })
 
@@ -935,6 +961,91 @@ describe('the session record: the transcript path kept across a reload', () => {
     w.keptSession = { session_id: 'S-0', transcript_path: '/p/S-0.jsonl' }
     await attached($, w)
     expect(session(w)).not.toHaveProperty('transcript_path')
+  })
+})
+
+describe('the session record: the open turn carried across a reload', () => {
+  const session = (w: World) => w.reports().find(r => r.kind === 'session')
+  const kept = (w: World) => w.stateWrites.filter(s => s.key === 'session').map(s => s.value)
+  const uncarried = (w: World) => w.reports().filter(r => r.kind === 'turn.uncarried')
+
+  test("a turn.start writes its id and the session id before its hook returns, into a record with no session id too", async ($: E, on) => {
+    const w = world(on)
+    w.keptSession = { transcript_path: '/p/old.jsonl' }
+    await attached($, w)
+    await turnStart($, 'T1')
+    expect(kept(w)).toEqual([{ session_id: 'S-1', turn_id: 'T1' }])
+    expect(w.kinds()).toEqual(['session', 'turn.start'])
+  })
+
+  test('a turn.complete clears the id before its report', async ($: E, on) => {
+    const w = world(on)
+    let atReport: unknown[] = []
+    w.answers['/report'] = async body => {
+      if (body.kind === 'turn.complete') atReport = kept(w)
+      return {}
+    }
+    await attached($, w)
+    await turnStart($, 'T1')
+    await turnEnd($, 'T1')
+    expect(atReport).toEqual([{ session_id: 'S-1', turn_id: 'T1' }, { session_id: 'S-1', turn_id: null }])
+  })
+
+  test('a ready inside a turn keeps its id, even when the record was emptied', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    await turnStart($, 'T1')
+    w.keptSession = null
+    await sessionStart($)
+    expect(kept(w).at(-1)).toEqual({ session_id: 'S-1', transcript_path: '/p/S-1.jsonl', turn_id: 'T1' })
+  })
+
+  test("loaded again mid-turn: the turn is open and the session report carries its id", async ($: E, on) => {
+    const w = world(on)
+    w.keptSession = { session_id: 'S-1', turn_id: 'T1' }
+    await attached($, w)
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.17', turn_id: 'T1' })
+    // The carried turn is the runner's open turn: a typed prompt does not open one.
+    await $.classic.UserPromptSubmit({ session_id: 'S-1', prompt: 'hi' })
+    expect(w.got.find(g => g.body.event === 'prompt')?.body.opens).toBe(false)
+  })
+
+  for (const [what, record] of [["another session's record", { session_id: 'S-0', turn_id: 'T1' }], ['a record whose turn completed', { session_id: 'S-1', turn_id: null }]] as const) {
+    test(`${what} carries nothing`, async ($: E, on) => {
+      const w = world(on)
+      w.keptSession = record
+      await attached($, w)
+      expect(session(w)).not.toHaveProperty('turn_id')
+    })
+  }
+
+  test('the re-check reports turn.uncarried when the id was cleared after the read', async ($: E, on) => {
+    const w = world(on)
+    w.keptSession = { session_id: 'S-1', turn_id: 'T1' }
+    await attached($, w)
+    w.keptSession = { session_id: 'S-1', turn_id: null }     // an old copy's late clear
+    await w.clock.advance(1999)
+    expect(uncarried(w)).toEqual([])
+    await w.clock.advance(1)
+    expect(uncarried(w)).toEqual([{ seq: 2, kind: 'turn.uncarried', turn_id: 'T1' }])
+  })
+
+  test('the re-check reports nothing while the record holds the id', async ($: E, on) => {
+    const w = world(on)
+    w.keptSession = { session_id: 'S-1', turn_id: 'T1' }
+    await attached($, w)
+    await w.clock.advance(2000)
+    expect(uncarried(w)).toEqual([])
+  })
+
+  test('the re-check reports nothing once the carried turn completed', async ($: E, on) => {
+    const w = world(on)
+    w.keptSession = { session_id: 'S-1', turn_id: 'T1' }
+    await attached($, w)
+    await turnEnd($, 'T1')
+    w.keptSession = { session_id: 'S-1', turn_id: null }
+    await w.clock.advance(2000)
+    expect(uncarried(w)).toEqual([])
   })
 })
 
@@ -1503,5 +1614,83 @@ describe('unsent', () => {
     expect(unsent([null, { role: 'user', content: 'alpha' }], steers)).toEqual([])
     // No assistant message at all: every user message counts.
     expect(unsent([{ role: 'user', content: [{ type: 'text', text: 'alpha' }] }], steers)).toEqual(['a'])
+  })
+})
+
+describe('replyFromMessages and reply op', () => {
+  test('joins visible assistant text in the current turn and skips thinking, tool_use and earlier turns', () => {
+    const messages = [
+      { role: 'user', content: [{ type: 'text', text: 'earlier prompt' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'earlier reply' }] },
+      { role: 'user', content: [{ type: 'text', text: 'current prompt' }] },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'thinking', thinking: 'private reasoning' },
+          { type: 'text', text: 'checking ' },
+          { type: 'text', text: 'logs' },
+          { type: 'tool_use', id: 't1', name: 'Read', input: {} },
+        ],
+      },
+      {
+        role: 'user',
+        content: [
+          { type: 'tool_result', tool_use_id: 't1', content: 'ok' },
+          { type: 'text', text: '<system-reminder>after-tool context</system-reminder>' },
+        ],
+      },
+      {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'found the issue' }, { type: 'tool_use', id: 't2', name: 'Grep', input: {} }],
+      },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't2', content: 'match' }] },
+    ]
+    expect(replyFromMessages(messages, 'current prompt')).toBe('checking logs\n\nfound the issue')
+    expect(replyFromMessages(messages)).toBe('checking logs\n\nfound the issue')
+  })
+
+  test('keeps earlier assistant text across a mid-turn steer when promptText names the opening prompt', () => {
+    const messages = [
+      { role: 'user', content: [{ type: 'text', text: 'q1' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'old' }] },
+      { role: 'user', content: [{ type: 'text', text: 'opening prompt' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'first part' }, { type: 'tool_use', id: 't1', name: 'Read', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] },
+      { role: 'user', content: [{ type: 'text', text: 'a mid-turn note' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'second part' }] },
+    ]
+    expect(replyFromMessages(messages, 'opening prompt')).toBe('first part\n\nsecond part')
+  })
+
+  test('returns null when the current turn has no visible assistant text yet', () => {
+    const messages = [
+      { role: 'user', content: [{ type: 'text', text: 'q1' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'old reply' }] },
+      { role: 'user', content: [{ type: 'text', text: 'q2' }] },
+      { role: 'assistant', content: [{ type: 'thinking', thinking: 'hmm' }, { type: 'tool_use', id: 't1', name: 'Read', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] },
+    ]
+    expect(replyFromMessages(messages, 'q2')).toBeNull()
+    expect(replyFromMessages([], 'q2')).toBeNull()
+    expect(replyFromMessages(null, 'q2')).toBeNull()
+  })
+
+  test('op reply answers /reply with the current turn text, and null when messages cannot be read', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    await $.turn.start({ text: 'check this', turnId: 'T1' })
+    w.messages = [
+      { role: 'user', content: [{ type: 'text', text: 'check this' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'looking now' }, { type: 'tool_use', id: 't1', name: 'Read', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] },
+    ]
+    await w.line({ op: 'reply', ask: 1 })
+    w.messages = null
+    await w.line({ op: 'reply', ask: 2 })
+    const replies = w.got.filter(g => g.path === '/reply').map(g => g.body)
+    expect(replies).toEqual([
+      { ask: 1, text: 'looking now' },
+      { ask: 2, text: null },
+    ])
   })
 })

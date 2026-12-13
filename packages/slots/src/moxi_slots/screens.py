@@ -3,26 +3,30 @@
 slots types only on screens no session has control of: Claude Code's startup warnings
 (folder trust, development channels, the bypass-permissions warning) and its exit
 dialog. Each is a `Screen` here, and `answer_screen` presses a key only after a full
-match against one of them (see `answer`). Three more screens are declared to be read and
+match against one of them (see `answer`). Six more screens are declared to be read and
 never answered (`answerable` False): Claude Code's first-run theme picker and welcome
-screen, and its Claude-in-Chrome dialog. A caller can name them, so it knows what holds a
-session, and `answer_screen` refuses them.
+screen, its Claude-in-Chrome dialog, Antigravity CLI's folder-trust screen and its
+permission cards, including its file-access card. A caller
+can name them, so it knows what holds a session, and `answer_screen` refuses them.
 
 The matcher reads plain text: `capture-pane -p`, or an `-e` capture with its escape
 sequences removed (`plain`), since a capture with colour can put a colour change between
 the words of one phrase. Claude Code draws a no-break space after its marker; it reads
 as a space.
 
-The region of a screen is the rows below the last full-width rule: a row of `─` at
-least as wide as the pane at the read. A pane with no such row has no region for it, so
-it matches nothing. A screen Claude Code draws with no rule (`ruled` False: the
-first-run theme picker and welcome screen) has the whole pane as its region.
+The region of a screen is the rows below the last full-width rule: a row of `─`, or a
+row of `▔`, at least as wide as the pane at the read. Claude Code 2.1.340 draws its exit
+dialog below a row of `▔` and no `─` row at all. A pane with no such row has no region for it, so
+it matches nothing. A screen drawn with no rule (`ruled` False: the first-run theme
+picker and welcome screen, and Antigravity CLI's folder-trust screen) has the whole pane
+as its region.
 
 The rule: a screen fully matches when every phrase is in its region in order, its
 option row is there, exactly one row in the region is marked, its item rows are only of
-the kinds allowed, and the pane is not in copy mode. Where the marker sits is not part of
-the match; it decides the key. A screen slots never answers needs no marked row, since
-no key is decided on it.
+the kinds allowed, and the pane is not in copy mode. A card screen instead needs a
+question, at least two numbered options, at most one option marked, and its phrases as
+the last rows. Where the marker sits is not part of the match; it decides the key. A
+screen slots never answers needs no marked row, since no key is decided on it.
 
 An option row is a region row whose text, without the marker, spaces and any
 `<digits>. ` index, equals the option. A marked row is a region row whose text starts
@@ -41,6 +45,9 @@ from dataclasses import dataclass
 MARKER = "❯"
 #: The rule a dialog sits below.
 RULE = "─"
+#: The other rule a dialog may sit below: Claude Code 2.1.340 draws its exit dialog under
+#: a row of `▔`.
+TOP_RULE = "▔"
 #: What `then` may be: the pane must die, or the screen must leave.
 ENDED = "ended"
 GONE = "gone"
@@ -51,6 +58,7 @@ _CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 _ESC = re.compile(r"\x1b[@-Z\\-_]")
 _INDEX = re.compile(r"\d+\.\s+")
+_CARD_INDEX = re.compile(r"(\d+)\.\s+")
 
 
 @dataclass(frozen=True)
@@ -75,7 +83,9 @@ class Screen:
     False the key is Enter alone); `then` is what must follow Enter: `ended` (the pane
     dies) or `gone` (the screen leaves). `ruled` False means the screen draws no
     full-width rule and is read over the whole pane. `answerable` False means slots
-    reads the screen and never presses a key on it."""
+    reads the screen and never presses a key on it. `card` replaces the named option
+    check with Antigravity CLI's question-and-numbered-options card shape; a card is
+    always read only."""
 
     name: str
     phrases: tuple[str, ...]
@@ -86,28 +96,32 @@ class Screen:
     items: Items | None = None
     ruled: bool = True
     answerable: bool = True
+    card: bool = False
 
     def __post_init__(self):
         if self.then not in (ENDED, GONE):
             raise ValueError(f"then is {ENDED!r} or {GONE!r}, not {self.then!r}")
         if not self.phrases or not self.option or not self.marker:
             raise ValueError("a screen needs phrases, an option and a marker")
+        if self.card and self.answerable:
+            raise ValueError("a card screen is read, never answered")
 
     def to_json(self) -> dict:
         return {"name": self.name, "phrases": list(self.phrases), "option": self.option,
                 "move": self.move, "then": self.then, "marker": self.marker,
                 "items": None if self.items is None else
                 {"after": self.items.after, "kinds": list(self.items.kinds)},
-                "ruled": self.ruled, "answerable": self.answerable}
+                "ruled": self.ruled, "answerable": self.answerable, "card": self.card}
 
 
 #: Claude Code's exit dialog with background work running. Its one key is Enter, on
-#: "Exit and stop tasks", and only shells and monitors may be listed.
+#: "Exit and stop tasks", and only shells, monitors and scheduled tasks may be listed.
 CLAUDE_EXIT_DIALOG = Screen(
     name="CLAUDE_EXIT_DIALOG",
     phrases=("Background work is running", "will stop when you exit"),
     option="Exit and stop tasks", move=False, then=ENDED,
-    items=Items(after="will stop when you exit", kinds=("shell", "monitor")))
+    items=Items(after="will stop when you exit",
+                kinds=("shell", "monitor", "scheduled task")))
 
 #: The folder trust warning. It draws the marker on "No, exit" above the option, so
 #: answering it takes one Down, then Enter.
@@ -156,9 +170,36 @@ CLAUDE_CHROME_DIALOG = Screen(
     phrases=("Claude in Chrome extension detected", "Enter to confirm"),
     option="No, keep browser tools off", move=True, then=GONE, answerable=False)
 
+#: Antigravity CLI's folder-trust screen. It draws no full-width rule, and slots reads it
+#: only in panes 80 columns and wider, the captured widths. slots never answers it: the
+#: choice is the person's.
+AGY_TRUST_DIR = Screen(
+    name="AGY_TRUST_DIR",
+    phrases=("Accessing workspace:", "Do you trust the contents of this project?",
+             "Antigravity CLI requires permission to read, edit, and execute files here."),
+    option="Yes, I trust this folder", move=True, then=GONE, marker=">", ruled=False,
+    answerable=False)
+
+#: Antigravity CLI's file-access card, drawn mid-run below a full-width rule when its
+#: file tool reads a guarded file. slots never answers it: the choice is the person's.
+AGY_FILE_ACCESS = Screen(
+    name="AGY_FILE_ACCESS",
+    phrases=("Allow access to this file?", "No, deny access"),
+    option="Yes, allow access", move=True, then=GONE, marker=">", ruled=True,
+    answerable=False)
+
+#: Any Antigravity CLI permission card, recognized by the question, numbered options
+#: and footer it draws below the pane's last full-width rule. slots never answers it.
+AGY_CARD = Screen(
+    name="AGY_CARD",
+    phrases=("↑/↓ Navigate", "esc to cancel"),
+    option="(any)", move=True, then=GONE, marker=">", ruled=True,
+    answerable=False, card=True)
+
 #: Every screen slots ships.
-SCREENS = (CLAUDE_EXIT_DIALOG, CLAUDE_TRUST_DIR, CLAUDE_DEV_CHANNELS, CLAUDE_BYPASS_WARNING,
-           CLAUDE_THEME_PICKER, CLAUDE_WELCOME, CLAUDE_CHROME_DIALOG)
+SCREENS = (CLAUDE_EXIT_DIALOG, CLAUDE_TRUST_DIR, CLAUDE_DEV_CHANNELS,
+           CLAUDE_BYPASS_WARNING, CLAUDE_THEME_PICKER, CLAUDE_WELCOME,
+           CLAUDE_CHROME_DIALOG, AGY_FILE_ACCESS, AGY_CARD, AGY_TRUST_DIR)
 
 
 def plain(text: str) -> str:
@@ -175,9 +216,10 @@ def rows(text: str) -> list[str]:
 
 
 def is_rule(row: str, width: int) -> bool:
-    """Whether `row` is a full-width rule: only `─`, at least `width` of them."""
+    """Whether `row` is a full-width rule: only `─`, or only `▔`, at least `width` of
+    them."""
     row = row.rstrip()
-    return len(row) >= max(width, 1) and set(row) == {RULE}
+    return len(row) >= max(width, 1) and set(row) in ({RULE}, {TOP_RULE})
 
 
 def region(text: str, width: int, *, ruled: bool = True) -> tuple[str, ...] | None:
@@ -258,6 +300,59 @@ def _items_why(screen: Screen, region_rows: tuple[str, ...]) -> str:
     return ""
 
 
+def _card_index(row: str, marker: str) -> int | None:
+    """The numbered option index at the start of `row`, after an optional marker."""
+    text = row.strip()
+    if text.startswith(marker):
+        text = text[len(marker):].strip()
+    found = _CARD_INDEX.match(text)
+    return int(found.group(1)) if found else None
+
+
+def _card_shape(screen: Screen, region_rows: tuple[str, ...]) \
+        -> tuple[str, list[int], int | None, int | None]:
+    """Why `region_rows` is not an agy card, its option rows, mark and first option.
+
+    The option block is anchored backwards from the navigation row. Blank rows and
+    wrapped continuation rows may sit inside it. Numbered rows must count back to one,
+    and the non-blank row immediately before option one is the question.
+    """
+    first_phrase = next((i for i, row in enumerate(region_rows)
+                         if screen.phrases[0] in row), None)
+    if first_phrase is None:
+        return f"no row holds {screen.phrases[0]!r}", [], None, None
+    if not region_rows or screen.phrases[-1] not in region_rows[-1]:
+        return f"the last row does not hold {screen.phrases[-1]!r}", [], None, None
+
+    option_rows: list[int] = []
+    expected: int | None = None
+    for i in range(first_phrase - 1, -1, -1):
+        index = _card_index(region_rows[i], screen.marker)
+        if index is None:
+            continue
+        if expected is not None and index != expected - 1:
+            return "the numbered option rows are not consecutive from 1", [], None, None
+        option_rows.append(i)
+        expected = index
+        if index == 1:
+            break
+    option_rows.reverse()
+    if len(option_rows) < 2 or expected != 1:
+        return "fewer than two numbered option rows start at 1", [], None, None
+
+    question = option_rows[0] - 1
+    while question >= 0 and not region_rows[question].strip():
+        question -= 1
+    if question < 0 or not region_rows[question].strip().endswith("?"):
+        return "the row before option 1 is not a question", [], None, None
+
+    marks = [i for i in option_rows if marked(region_rows[i], screen.marker)]
+    if len(marks) > 1:
+        return f"{len(marks)} option rows are marked with {screen.marker!r}, not at most one", \
+            option_rows, None, option_rows[0]
+    return "", option_rows, marks[0] if marks else None, option_rows[0]
+
+
 def match(screen: Screen, text: str, width: int, *, in_mode: bool = False) -> Match:
     """Hold `screen` against a capture `text` of a pane `width` columns wide."""
     found = region(text, width, ruled=screen.ruled)
@@ -269,14 +364,21 @@ def match(screen: Screen, text: str, width: int, *, in_mode: bool = False) -> Ma
         return Match(screen, present=False, full=False,
                      why=f"{missing!r} is not below the last full-width rule, after the "
                          "phrases before it", rows=found)
-    marks = [i for i, row in enumerate(found) if marked(row, screen.marker)]
-    options = [i for i, row in enumerate(found)
-               if bare(row, screen.marker) == screen.option]
-    mark = marks[0] if len(marks) == 1 else None
-    option = options[-1] if options else None
+    if screen.card:
+        card_why, _, mark, option = _card_shape(screen, found)
+        marks = [] if mark is None else [mark]
+    else:
+        card_why = ""
+        marks = [i for i, row in enumerate(found) if marked(row, screen.marker)]
+        options = [i for i, row in enumerate(found)
+                   if bare(row, screen.marker) == screen.option]
+        mark = marks[0] if len(marks) == 1 else None
+        option = options[-1] if options else None
     why = ""
     if in_mode:
         why = "the pane is in copy mode"
+    elif card_why:
+        why = card_why
     elif option is None:
         why = f"no row is the option {screen.option!r}"
     elif len(marks) != 1 and screen.answerable:
@@ -297,7 +399,7 @@ def find(screens: Sequence[Screen], text: str, width: int, *,
     return None
 
 
-__all__ = ["MARKER", "RULE", "ENDED", "GONE", "Items", "Screen", "CLAUDE_EXIT_DIALOG",
+__all__ = ["AGY_CARD", "AGY_FILE_ACCESS", "AGY_TRUST_DIR", "MARKER", "RULE", "TOP_RULE", "ENDED", "GONE", "Items", "Screen", "CLAUDE_EXIT_DIALOG",
            "CLAUDE_TRUST_DIR", "CLAUDE_DEV_CHANNELS", "CLAUDE_BYPASS_WARNING",
            "CLAUDE_THEME_PICKER", "CLAUDE_WELCOME", "CLAUDE_CHROME_DIALOG", "SCREENS",
            "plain", "rows",

@@ -15,7 +15,6 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import tomllib
@@ -26,7 +25,7 @@ import pytest
 import fake_codex
 from conftest import write_config
 from moxi import paths as core_paths
-from moxi_dev.testing import PROC_WAIT_S
+from moxi_dev.testing import PROC_WAIT_S, toml_string
 from moxi_turns import codex, codex_appserver, codex_hooks, codex_shell, codex_user
 from moxi_turns import codex_protocol, codex_ws, guards_ping, harness_setup
 from moxi_turns.codex_user import CONFIG_FILE, HOOKS_FILE
@@ -75,7 +74,7 @@ def user_group(command: str, matcher: str = "Bash") -> dict:
 
 def entry_line(path: Path, index: int, hash_value: str, **extra) -> str:
     fields = "".join(f"{k} = {json.dumps(v)}\n" for k, v in extra.items())
-    return (f'[hooks.state."{codex_user.trust_key(path, index)}"]\n'
+    return (f'[hooks.state.{toml_string(codex_user.trust_key(path, index))}]\n'
             f"trusted_hash = {json.dumps(hash_value)}\n{fields}\n")
 
 
@@ -103,30 +102,6 @@ def _all_groups():
                     hooks_json().get("hooks", {}).get("PreToolUse", [])))
     out.append((config_dir() / CONFIG_FILE, (config().get("hooks") or {}).get("PreToolUse", [])))
     return out
-
-
-def hooks_list(program: str, cwd: Path, flags=()) -> list[dict]:
-    """`hooks/list` from `program`'s own app-server, started with `flags`."""
-    from moxi_turns.codex_appserver import AppServer, listen_argv
-    from moxi_turns.codex_ws import AppServerClient
-
-    server_dir = Path(tempfile.mkdtemp(prefix="cx"))
-    sock = server_dir / "a.sock"
-    server = AppServer(sock, argv=listen_argv(sock, program) + list(flags))
-    ws = None
-    try:
-        server.start()
-        assert server.wait_for_socket(timeout=30)
-        ws = AppServerClient(sock, timeout=30)
-        ws.connect()
-        ws.initialize()
-        result = ws.call("hooks/list", {"cwds": [str(cwd)]})
-    finally:
-        if ws is not None:
-            ws.close()
-        server.stop()
-        shutil.rmtree(server_dir, ignore_errors=True)
-    return [h for entry in result.get("data") or [] for h in entry.get("hooks") or []]
 
 
 def hooks_list_stdio(program: str, cwd: Path, flags=()) -> list[dict]:
@@ -190,7 +165,7 @@ def hooks_list_stdio(program: str, cwd: Path, flags=()) -> list[dict]:
 
 
 def real_trust(tmp_path) -> dict[str, str]:
-    listed = {h["key"]: h["trustStatus"] for h in hooks_list(REAL_CODEX, tmp_path)}
+    listed = {h["key"]: h["trustStatus"] for h in hooks_list_stdio(REAL_CODEX, tmp_path)}
     out = {}
     for path, groups in _all_groups():
         for i, g in enumerate(groups):
@@ -706,7 +681,8 @@ def test_the_row_fails_when_codex_lists_the_hook_disabled(stub_codex, here_ping)
     key = codex_user.trust_key(config_dir() / HOOKS_FILE, 0)
     text = (config_dir() / CONFIG_FILE).read_text()
     (config_dir() / CONFIG_FILE).write_text(text.replace(
-        f'[hooks.state."{key}"]\n', f'[hooks.state."{key}"]\nenabled = false\n'))
+        f'[hooks.state.{toml_string(key)}]\n',
+        f'[hooks.state.{toml_string(key)}]\nenabled = false\n'))
     row = doctor_row()
     assert row.state == "fail" and "disabled" in row.detail, row
     assert "moxi install turns turns it back on" in row.detail
@@ -723,7 +699,8 @@ def test_install_turns_its_own_disabled_hook_back_on_and_no_users(stub_codex, he
     users, ours = (codex_user.trust_key(config_dir() / HOOKS_FILE, i) for i in (0, 1))
     text = (config_dir() / CONFIG_FILE).read_text()
     (config_dir() / CONFIG_FILE).write_text(text.replace(
-        f'[hooks.state."{ours}"]\n', f'[hooks.state."{ours}"]\nenabled = false\n'))
+        f'[hooks.state.{toml_string(ours)}]\n',
+        f'[hooks.state.{toml_string(ours)}]\nenabled = false\n'))
     assert codex_user.files_status()[1] == codex_user.DISABLED
     assert "wrote" in codex_user.place(ping=here_ping)
     assert "enabled" not in state()[ours]

@@ -41,7 +41,8 @@ def recorded(module: str, timer: str) -> str | None:
 def record(module: str, timer: str, digest: str) -> None:
     """Record `digest` as applied for `module`'s timer `timer` (the settle step, after it
     wrote the switch)."""
-    at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    at = time.strftime(  # noqa: MX7 -- a stored UTC stamp
+        "%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     _change(lambda data: data.__setitem__(f"{module}/{timer}",
                                           {"digest": digest, "at": at}))
 

@@ -7,6 +7,35 @@
 # install suggests the removal guard on, and the no-nested-agents guard and question mode
 # off.
 
+[acp.v2_harnesses]
+type = "list"
+items = "str"
+default = []
+doc = "The ACP harnesses that request protocol v2 once turns ships a v2 layer; until then, naming a harness refuses its launch."
+read = "start"
+label = "ACP v2 harnesses"
+line = "Takes effect once turns ships an ACP v2 layer; until then, a named harness does not launch."
+group = "ACP"
+
+[acp.commands]
+type = "table"
+default = {}
+doc = "Per ACP harness, the exact command words that replace its profile's default command."
+read = "start"
+label = "ACP commands"
+line = "Per harness, the command and arguments used in place of its default."
+group = "ACP"
+
+[acp.bundled_cli]
+type = "list"
+items = "str"
+default = []
+doc = "The ACP harnesses whose adapter runs its bundled vendor CLI instead of your installed CLI."
+read = "start"
+label = "Bundled ACP CLIs"
+line = "Every other adapter that bundles a vendor CLI uses your installed CLI."
+group = "ACP"
+
 [guards.removal]
 type = "bool"
 default = false
@@ -104,7 +133,7 @@ unit = "ms"
 [start.order]
 type = "list"
 items = "str"
-default = ["launcher", "comms", "notes", "memory", "machines", "fleet"]
+default = ["launcher", "comms", "notes", "directories", "memory", "machines", "fleet"]
 doc = "What adds start context, in order: module names, file paths and run entries (run:<path>, a program whose output is added); setting it replaces the whole list."
 read = "start"
 label = "Start context, in order"
@@ -158,6 +187,23 @@ label = "How long the Codex window waits"
 line = "For its thread to be ready. A value below 1 is read as 1."
 group = "Codex"
 unit = "seconds"
+
+[run_limit.warn_percent]
+type = "int"
+default = 80
+doc = "The percent of either of a launch's run limits for a turn at which the call that crosses it runs with one warning line, once a turn; 0 gives no warning."
+read = "use"
+label = "Run limit warning at"
+line = "The call that crosses this percent of either run limit gets one warning. 0 is no warning."
+unit = "percent"
+
+[run_limit.warning_text]
+type = "string"
+default = ""
+doc = "The run limit's warning line; {limit}, {calls}, {seconds} and {handoff} are filled in. Empty: turns' own text, naming the launch's hand-off file when it has one, else the report."
+read = "use"
+label = "Run limit warning text"
+line = "{limit}, {calls}, {seconds} and {handoff} are filled in. Empty, turns' own text."
 
 [prompt.own_origins]
 type = "list"

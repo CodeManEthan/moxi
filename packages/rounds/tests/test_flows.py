@@ -8,8 +8,8 @@ from moxi import config
 
 from moxi_rounds import flows, settings
 
-TEN = ["design", "verify-design", "docket", "commission", "build", "check",
-       "verify-build", "finish", "ratify", "retro"]
+ELEVEN = ["design", "verify-design", "docket", "commission", "build", "check", "render",
+          "verify-build", "finish", "ratify", "retro"]
 
 REPORT_STEP = ('{ step = "security-review", does = "report", before = "finish", '
                'by = "checker", model = "second", reads = ["the diff"] }')
@@ -39,10 +39,10 @@ def refusal(text: str) -> config.ConfigError:
 
 # -- the steps and the flows rounds ships ------------------------------------------------
 
-def test_rounds_defines_ten_steps_each_for_a_round_or_a_stage():
-    assert list(flows.STEPS) == TEN
+def test_rounds_defines_eleven_steps_each_for_a_round_or_a_stage():
+    assert list(flows.STEPS) == ELEVEN
     assert [name for name, scope in flows.STEPS.items() if scope == flows.STAGE] == [
-        "commission", "build", "check", "verify-build", "finish"]
+        "commission", "build", "check", "render", "verify-build", "finish"]
     assert set(flows.STEPS.values()) == {flows.ROUND, flows.STAGE}
 
 
@@ -74,7 +74,35 @@ def test_a_built_in_flow_says_who_does_each_step_and_at_which_tier():
 def test_no_built_in_flow_lists_a_step_every_flow_has_unlisted():
     for flow in flows.BUILT_IN.values():
         assert not {entry["step"] for entry in flow} & set(flows.UNLISTED_STEPS)
-    assert set(flows.UNLISTED_STEPS) == {"commission", "check", "ratify", "docket"}
+    assert set(flows.UNLISTED_STEPS) == {"commission", "check", "render", "ratify",
+                                         "docket"}
+
+
+def test_render_comes_with_build_and_carries_its_default_entry():
+    built_flow = flows.BUILT_IN["fix"]
+    assert flows.has(built_flow, "render")
+    assert flows.entry_of(built_flow, "render") == {
+        "step": "render", "by": "judge", "model": "second", "recheck_model": "third"}
+    assert flows.entry_of(built_flow, "build") is built_flow[0]
+    unbuilt = [{"step": "design", "by": "lead"}]
+    assert not flows.has(unbuilt, "render")
+    assert flows.entry_of(unbuilt, "render") is None
+    assert flows.entry_of(built_flow, "check") is None
+    own_entry = {"step": "render", "by": "looker", "model": "first"}
+    listed = [*built_flow, own_entry]
+    assert flows.entry_of(listed, "render") is own_entry
+    assert flows.RECHECK_STEPS == ("verify-design", "verify-build", "render")
+
+
+def test_a_flow_may_list_render_with_its_own_tiers():
+    settings.check_text(built('{ step = "render", by = "looker", model = "first", '
+                              'recheck_model = "second" }'))
+
+
+def test_a_step_of_your_own_named_render_is_refused():
+    error = refusal(built('{ step = "render", does = "report", before = "finish" }'))
+    assert error.key.endswith(".does")
+    assert error.problem == "is not a key of the step 'render'"
 
 
 def test_the_built_in_flows_pass_the_check_written_as_config():
@@ -207,6 +235,7 @@ def test_verify_design_with_no_design_is_refused():
 
 
 @pytest.mark.parametrize("entry, name", [
+    ('{ step = "render", by = "judge" }', "render"),
     ('{ step = "verify-build", by = "checker" }', "verify-build"),
     ('{ step = "finish", by = "builder" }', "finish"),
     (REPORT_STEP, "security-review"),

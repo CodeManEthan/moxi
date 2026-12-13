@@ -7,6 +7,8 @@ from __future__ import annotations
 import os
 import sys
 import threading
+import time
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -32,9 +34,12 @@ def put_key(name: str, *, enabled: bool) -> None:
     moxi.config.set_value("services", state.key(name), enabled, by="test")
 
 
-def other_system(monkeypatch, platform: str = "darwin") -> None:
+def other_system(
+        monkeypatch,
+        other_platform: str = "linux" if sys.platform == "darwin" else "darwin",
+) -> None:
     """Make every row of this system read as added on another one."""
-    monkeypatch.setattr(rows, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(rows, "sys", SimpleNamespace(platform=other_platform))
 
 
 # --- add, written -----------------------------------------------------------------------
@@ -153,6 +158,34 @@ def test_add_waits_for_the_core_lock_then_writes_nothing(fake, monkeypatch, stor
         holder.join()
     assert out.code == 75 and "core lock" in out.lines[0]
     assert not store_path.exists() and fake.calls == []
+
+
+def test_a_core_lock_wait_that_gives_up_early_is_waited_again_for_the_time_left(
+        monkeypatch):
+    asked = []
+
+    def lock(path, *, timeout_s=None, nested=False):
+        asked.append(timeout_s)
+        if len(asked) == 1:  # a timed wait that ended before its time, as on Windows
+            raise moxi.files.LockTimeout(path, None)
+        return nullcontext()
+
+    monkeypatch.setattr(moxi.files, "lock", lock)
+    with acts.between_acts(30.0):
+        pass
+    assert len(asked) == 2 and asked[0] == 30.0 and 0 < asked[1] <= 30.0
+
+
+def test_a_core_lock_wait_lasts_its_whole_time_before_busy(monkeypatch):
+    def lock(path, *, timeout_s=None, nested=False):
+        time.sleep(max(timeout_s - 0.05, 0.0))  # each wait gives up short
+        raise moxi.files.LockTimeout(path, None)
+
+    monkeypatch.setattr(moxi.files, "lock", lock)
+    began = time.perf_counter()
+    with pytest.raises(Busy, match="stayed held"), acts.between_acts(0.2):
+        pass
+    assert time.perf_counter() - began >= 0.2
 
 
 def test_a_killed_add_leaves_a_row_remove_deletes(fake):
@@ -451,6 +484,55 @@ def test_adopt_refuses_a_unit_whose_on_off_cant_be_read(fake):
     assert out.code == 3 and "can't be read" in out.lines[0]
 
 
+def test_adopt_a_triggered_service_stores_it_on_and_start_runs_it(fake):
+    fake.foreign["x@failure.service"] = Unit("daemon", enabled=None, detail="static")
+    out = acts.add_adopted("note", "x@failure.service", enable=None, triggered=True)
+    assert out.code == 0, out
+    row = store.get("note")
+    assert (row.form, row.kind, row.unit, row.enabled) == (
+        "adopted", "triggered", "x@failure.service", True)
+    assert out.lines[-1] == "services/note adopts x@failure.service as triggered, on"
+    assert fake.acts() == []
+    st = state.read_one(row)
+    assert st.enabled is None and "static" in (st.detail or "")
+    assert ("status", {"x@failure.service": "daemon"}) in fake.kinds
+    started = acts.start("note")
+    assert started.code == 0, started
+    assert ("start", "services", ("x@failure.service",), True) in fake.acts()
+    assert ("start", {"x@failure.service": "daemon"}) in fake.kinds
+    said = "services/note runs when another unit's run ends; turn that unit's row off"
+    for verb in (acts.enable, acts.disable):
+        refused = verb("note")
+        assert refused.code == 3 and refused.lines[0] == said
+
+
+@pytest.mark.parametrize("supervisor", ["launchd", "schtasks", None])
+def test_adopt_triggered_off_systemd_is_refused(fake, supervisor, store_path):
+    fake.supervisor = supervisor
+    out = acts.add_adopted("note", "x@failure.service", enable=None, triggered=True)
+    assert out.code == 3
+    assert out.lines[0] == "only systemd starts a unit when another unit's run ends"
+    assert not store_path.exists()
+
+
+@pytest.mark.parametrize(("kwargs", "said"), [
+    ({"is_timer": True}, "--triggered takes no --timer"),
+    ({"enable": True}, "--triggered takes neither --enable nor --disable"),
+    ({"enable": False}, "--triggered takes neither --enable nor --disable"),
+    ({"every": "15m"}, "--triggered takes no schedule"),
+    ({"at": ["09:00"]}, "--triggered takes no schedule"),
+    ({"health": ["/bin/true"]}, "--triggered takes no --health"),
+    ({"launches_session": True}, "--triggered takes no --launches-session"),
+])
+def test_adopt_triggered_refuses_a_switch_a_timer_a_schedule_or_a_health_check(
+        fake, store_path, kwargs, said):
+    fake.foreign["x@failure.service"] = Unit("daemon", enabled=None, detail="static")
+    out = acts.add_adopted("note", "x@failure.service", triggered=True,
+                           **{"enable": None, **kwargs})
+    assert out.code == 2 and said in out.lines[0]
+    assert not store_path.exists()
+
+
 def test_adopt_refuses_moxis_own_namespace(fake):
     out = acts.add_adopted("web", "moxi-notes-sync.service", enable=True)
     assert out.code == 3 and "moxi's own unit namespace" in out.lines[0]
@@ -596,6 +678,33 @@ def test_adopt_a_linux_timer_wraps_it_and_sets_its_key(fake):
     assert "backup.timer: runs on (services adopted.backup = true)" in out.lines
     assert fake.foreign["backup.timer"].enabled  # the schedule is armed
     assert all(held for _, held in fake.locked)
+
+
+@LINUX
+@pytest.mark.parametrize(("schedule", "kept"), [
+    ({"every": "5m"}, ("5m", None, None)),
+    ({"at": ["8:00 AM", "09:00"], "days": ["mon", "fri"]},
+     (None, ("08:00", "09:00"), ("mon", "fri"))),
+    ({}, (None, None, None)),
+])
+def test_adopt_a_timer_records_the_schedule_its_unit_runs_on(fake, schedule, kept):
+    fake.foreign["backup.timer"] = Unit("timer", enabled=True)
+    out = acts.add_adopted("backup", "backup.timer", enable=False, **schedule)
+    assert out.code == 0, out
+    row = store.get("backup")
+    assert (row.every, row.at, row.days) == kept
+    # Recorded only: nothing is written but the gate's drop-in.
+    assert [c[0] for c in fake.calls if c[0] in ("plan", "apply", "wrap")] == ["wrap"]
+
+
+@pytest.mark.parametrize("schedule", [{"every": "5m"}, {"at": ["09:00"]}])
+def test_adopt_a_daemon_with_a_schedule_is_a_usage_error(fake, store_path, schedule):
+    fake.foreign["web.service"] = Unit("daemon", enabled=True, active=True)
+    out = acts.add_adopted("web", "web.service", enable=True, **schedule)
+    assert out.code == 2
+    assert "a daemon takes no schedule" in out.lines[-1]
+    assert store.read_rows() == []
+    assert not fake.calls
 
 
 @LINUX
@@ -970,6 +1079,34 @@ def test_module_row_enable_flips_its_switch(fake, notes):
     assert fake.acts() == []
 
 
+UNWRITTEN = "notes/snapshot is not written yet; moxi install notes --units-only writes it"
+
+
+def test_module_timer_enabled_with_its_unit_not_written_names_the_command(fake, notes):
+    asked = []
+
+    def unwritten_timers(module, key):
+        asked.append((module, key))
+        return [UNWRITTEN]
+
+    fake.unwritten_timers = unwritten_timers
+    out = acts.enable("notes/snapshot")
+    assert out.code == 0, out
+    assert out.lines == ("notes snapshot.enabled set to true", UNWRITTEN)
+    assert asked == [("notes", "snapshot.enabled")]
+    # Turning it off says nothing about it.
+    out = acts.disable("notes/snapshot")
+    assert out.lines == ("notes snapshot.enabled set to false",)
+    assert asked == [("notes", "snapshot.enabled")]
+
+
+def test_module_timer_enabled_with_a_core_without_unwritten_timers_says_only_the_switch(
+        fake, notes):
+    assert not hasattr(fake, "unwritten_timers")
+    out = acts.enable("notes/snapshot")
+    assert out.code == 0 and out.lines == ("notes snapshot.enabled set to true",)
+
+
 def test_module_row_without_a_switch_refuses_enable(fake, notes):
     out = acts.enable("notes/sync")
     assert out.code == 3 and "declares no switch" in out.lines[0]
@@ -1009,6 +1146,79 @@ def test_module_timer_run_now_with_its_switch_off_says_so(fake, notes, monkeypat
 def test_module_rows_refuse_add_and_remove(fake, notes):
     out = acts.remove("notes/sync")
     assert out.code == 3 and out.fix == "moxi uninstall notes"
+
+
+# --- services' own timer ------------------------------------------------------------------
+
+OWN = "alerts is services' own timer; choose another name"
+
+
+@pytest.fixture
+def switch_sets(fake, monkeypatch):
+    """Each `moxi.config.set_value` call, recorded in place of the write."""
+    sets = []
+
+    def config_set(module, key, value, *, by):
+        sets.append((module, key, value, by))
+        return []
+
+    monkeypatch.setattr(moxi.config, "set_value", config_set)
+    return sets
+
+
+def test_services_own_timer_is_a_module_row_by_either_id(fake):
+    row = acts.resolve("services/alerts")
+    assert isinstance(row, rows.ModuleRow)
+    assert (row.id, row.kind, row.switch) == ("services/alerts", "timer", "alerts.enabled")
+    assert acts.resolve("alerts") == row
+
+
+def test_services_own_timer_is_turned_on_and_off_through_its_switch(fake, switch_sets):
+    assert acts.enable("services/alerts").code == 0
+    assert acts.disable("alerts").code == 0
+    assert switch_sets == [("services", "alerts.enabled", True, "moxi services"),
+                           ("services", "alerts.enabled", False, "moxi services")]
+    assert fake.acts() == []
+
+
+@pytest.mark.parametrize("add_one", [
+    lambda: acts.add_written("alerts", [PY], is_timer=True, every="15m"),
+    lambda: acts.add_adopted("alerts", "alerts.timer", enable=True),
+], ids=["written", "adopted"])
+def test_add_refuses_services_own_timers_name_before_storing_anything(fake, store_path,
+                                                                      add_one):
+    out = add_one()
+    assert out.code == 3 and out.lines[-1] == OWN
+    assert not store_path.exists() and store.get("alerts") is None
+    assert fake.calls == []
+
+
+def test_a_stored_row_named_as_services_own_timer_is_hidden_but_for_remove(
+        fake, switch_sets):
+    add(**written("alerts", kind="timer", every="1h", enabled=True))
+    assert isinstance(acts.resolve("alerts"), rows.ModuleRow)
+    out = acts.disable("alerts")
+    assert out.code == 0, out
+    assert switch_sets == [("services", "alerts.enabled", False, "moxi services")]
+    assert store.get("alerts").enabled is True
+    out = acts.remove("alerts")
+    assert out.code == 0, out
+    assert store.get("alerts") is None
+    # The unit of that name is services' own timer's: no plan touches it, and its switch
+    # is as it was.
+    assert not any(call[0] in ("plan", "apply") for call in fake.calls)
+    assert len(switch_sets) == 1
+    out = acts.remove("services/alerts")
+    assert out.code == 3 and out.fix == "moxi uninstall services"
+    assert "services/alerts comes with its module" in out.lines[-1]
+
+
+def test_a_stored_adopted_row_named_as_services_own_timer_is_removed_as_adopted(fake):
+    add(**adopted("alerts", unit="tick.service", kind="daemon"))
+    out = acts.remove("services/alerts")
+    assert out.code == 0, out
+    assert "services/alerts removed; tick.service is left as it is" in out.lines
+    assert store.get("alerts") is None
 
 
 def test_busy_store_is_75(fake, monkeypatch):

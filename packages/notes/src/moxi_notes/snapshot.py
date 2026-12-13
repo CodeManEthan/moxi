@@ -9,6 +9,12 @@ takes on the commit and push duties the settle steps describe (`moxi_notes.settl
 Repo's committer writes its own records. A failure before the pass (notes' config
 unreadable, the root missing or no work tree's top) is the doctor record `snapshot`, and
 the next pass that reaches the committer clears it.
+
+After a pass that committed, every way a pass runs (the timer, `moxi notes snapshot` and
+`--settle`) exports each row whose export the commit touched, in the same process, one
+after another (`export_after`; off with `export.after_snapshot`). The timer and the verb
+print each export's lines after the snapshot's; `--settle` prints nothing. An export's
+failure never changes the snapshot's result or exit code.
 """
 
 from __future__ import annotations
@@ -56,6 +62,26 @@ def one_pass():
     return result, spec, True
 
 
+def export_after(result, spec, *, say=None) -> list:
+    """After a pass that committed, the export of each row its commit touched
+    (`moxi_notes.export.after_snapshot`): a list of `moxi_notes.export.Ran`. Each pass's
+    line and its further lines, indented, go to `say` when given. Never raises."""
+    if result.status != "committed" or spec is None or not result.files:
+        return []
+    try:
+        from . import export
+
+        rans = export.after_snapshot(result.files)
+    except Exception:  # noqa: BLE001 - the snapshot's own result stands
+        return []
+    if say is not None:
+        for ran in rans:
+            say(ran.line)
+            for line in ran.lines:
+                say(f"  {line}")
+    return rans
+
+
 class Real:
     """The settle steps' ops for a real process: the wall clock, real passes, the runtime
     files and the doctor."""
@@ -75,6 +101,7 @@ class Real:
         end = self.now()
         if spec is not None:
             self.spec = spec
+        export_after(result, spec)
         unpushed = (result.status == "committed" and spec is not None
                     and spec.push is not None and not result.pushed)
         return _settle.Pass(status=result.status, start=start, end=end,
@@ -165,12 +192,13 @@ def main(argv=None) -> int:
     if args.settle:
         _settle.run(_settle.settle(Real()))
         return 0
-    result, _, _ = one_pass()
+    result, spec, _ = one_pass()
     print(result.line())
+    export_after(result, spec, say=print)
     return result.exit_code
 
 
-__all__ = ["RECORD", "one_pass", "Real", "main"]
+__all__ = ["RECORD", "one_pass", "export_after", "Real", "main"]
 
 
 if __name__ == "__main__":

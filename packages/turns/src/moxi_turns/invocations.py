@@ -78,6 +78,9 @@ class Invocation:
     #: The `time.monotonic()` time by which some word must come, else `no-word`.
     launch_by: float
     launch_s: float
+    #: The open life bound, counted from `launched`; None for no bound.
+    life_s: float | None = None
+    life_by: float | None = None
     state: str = OPEN
     end: str | None = None
     reason: str | None = None
@@ -146,6 +149,7 @@ class Invocations:
     # -- the calls -----------------------------------------------------------------------
 
     def register(self, invocation: str, child: str, *, launch_s: float,
+                 life_s: float | None = None,
                  lifetime: str = UNTIL_REPORT) -> bool:
         """Register a firing. Under `until-report` an earlier `open` invocation of the
         same child ends `superseded`; one in flight is left to its flight. False, logged,
@@ -168,9 +172,10 @@ class Invocations:
                         self._end(earlier, "superseded", f"a newer firing {invocation}",
                                   "endpoint")
                         ended.append(earlier)
+            life = None if life_s is None else max(0.0, float(life_s))
             self._held[invocation] = Invocation(
                 invocation, child, lifetime, launch_by=now + max(0.0, launch_s),
-                launch_s=max(0.0, launch_s))
+                launch_s=max(0.0, launch_s), life_s=life)
             log.info("invocation.registered session=%s invocation=%s child=%s "
                      "launch_s=%s", self._session(), invocation, child, launch_s)
             self._start_timer()
@@ -202,10 +207,12 @@ class Invocations:
             return inv.answer()
 
     def ended(self, invocation: str, end: str, reason: str | None = None, *,
-              by: str | None = None) -> dict[str, Any]:
+              by: str | None = None, tell: bool = True) -> dict[str, Any]:
         """An end reaching the endpoint. Answers `{taken, state, end}`: `taken` true when
-        this end is the invocation's end. Raises `ValueError` for an end not in
-        `ENDS`."""
+        this end is the invocation's end. With `tell` false an end taken is not handed to
+        `on_end` here: the caller decides it inside a step of its own (under its own
+        lock) and calls `tell_end` once that step is done. Raises `ValueError` for an end
+        not in `ENDS`."""
         if end not in ENDS:
             raise ValueError(f"{end!r} is not an end; use {', '.join(ENDS)}")
         with self._lock:
@@ -222,8 +229,17 @@ class Invocations:
                          f" ({inv.end})" if inv.end else "")
                 return {"taken": False, **inv.answer()}
             self._end(inv, end, reason, by)
-        self._tell([inv])
+        if tell:
+            self._tell([inv])
         return {"taken": True, **inv.answer()}
+
+    def tell_end(self, invocation: str) -> None:
+        """Hand an end taken with `tell` false to `on_end`, outside this lock."""
+        with self._lock:
+            inv = self._held.get(invocation)
+            if inv is None or inv.state != ENDED:
+                return
+        self._tell([inv])
 
     def launched(self, invocation: str, launch: str | None, *,
                  session_id: str | None = None) -> dict[str, Any]:
@@ -247,6 +263,8 @@ class Invocations:
                 return {"taken": False, **inv.answer()}
             inv.launch = launch
             inv.child_session = session_id
+            if inv.life_s is not None:
+                inv.life_by = self._clock() + inv.life_s
             log.info("invocation.launched session=%s invocation=%s launch=%s child_session"
                      "=%s", self._session(), invocation, launch, session_id)
             start_watch = session_id is not None
@@ -344,6 +362,13 @@ class Invocations:
                             ended.append(inv)
                             continue
                         nearest = _soonest(nearest, inv.launch_by)
+                    elif inv.state == OPEN and inv.life_by is not None:
+                        if now >= inv.life_by:
+                            self._end(inv, "capped", "the life bound of "
+                                      f"{inv.life_s:g} s from launch passed", "endpoint")
+                            ended.append(inv)
+                            continue
+                        nearest = _soonest(nearest, inv.life_by)
                     elif inv.state == ENDED and inv.ended_at is not None:
                         if now - inv.ended_at > KEEP_ENDED_S:
                             del self._held[inv.id]

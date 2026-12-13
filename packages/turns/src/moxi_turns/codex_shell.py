@@ -18,6 +18,7 @@ such a change for the shell this mirror names.
 from __future__ import annotations
 
 import os
+import ntpath
 import shlex
 import shutil
 import subprocess
@@ -42,6 +43,8 @@ POSIX_FALLBACKS = {
     "pwsh": ("/usr/local/bin/pwsh",),
 }
 RUN_CHECK_S = 10.0
+LOOKUP_S = 5.0
+MODEL_ARGS = {POSIX: ("-lc",), POWERSHELL: ("-Command",), CMD: ("/c",)}
 
 
 @dataclass(frozen=True)
@@ -65,6 +68,15 @@ class Ran:
     stdout: str
     stderr: str
     error: str | None
+
+
+@dataclass(frozen=True)
+class CommandLookup:
+    """An agent command shell and its conservative lookup of bare ``moxi``."""
+
+    shell: HookShell
+    path: str | None
+    ran: Ran
 
 
 def _shell_name(path: str) -> str | None:
@@ -142,6 +154,75 @@ def hook_shell(
         if found:
             return HookShell(POSIX, found, ARGS[POSIX])
     return HookShell(POSIX, "/bin/sh", ARGS[POSIX])
+
+
+def model_command_shell(
+    env: Mapping[str, str] | None = None,
+    **selection,
+) -> HookShell:
+    """The Codex model-command shell mirror, with its command-call arguments.
+
+    Program selection and fallbacks are exactly `hook_shell`'s. The model command uses
+    a login POSIX shell, profile-enabled PowerShell, or cmd.
+    """
+    shell = hook_shell(env, **selection)
+    return HookShell(shell.kind, shell.program, MODEL_ARGS[shell.kind])
+
+
+def _lookup_command(kind: str) -> str:
+    if kind == POSIX:
+        return "command -v moxi"
+    if kind == POWERSHELL:
+        return ("$c = Get-Command moxi -ErrorAction SilentlyContinue; "
+                "if ($null -eq $c -or $c.CommandType -ne 'Application') { exit 1 }; "
+                "[Console]::Out.WriteLine($c.Source)")
+    if kind == CMD:
+        return "where moxi"
+    raise ValueError(f"unknown agent shell dialect: {kind!r}")
+
+
+def _one_application_path(ran: Ran, kind: str) -> str | None:
+    if ran.error is not None or ran.returncode != 0:
+        return None
+    lines = [line.strip() for line in ran.stdout.splitlines() if line.strip()]
+    if len(lines) != 1:
+        return None
+    path = lines[0]
+    absolute = ntpath.isabs(path) if kind in {POWERSHELL, CMD} else os.path.isabs(path)
+    return path if absolute else None
+
+
+def lookup_moxi(
+    shell: HookShell,
+    env: Mapping[str, str],
+    *,
+    run=None,
+    timeout_s: float = LOOKUP_S,
+) -> CommandLookup:
+    """Run the shell's own bare-``moxi`` lookup and accept one application path only."""
+    runner = run or run_command
+    try:
+        ran = runner(_lookup_command(shell.kind), shell, stdin="", timeout_s=timeout_s,
+                     env=env)
+    except Exception as exc:  # noqa: BLE001 -- a lookup failure is an unavailable result
+        ran = Ran(None, "", "", f"lookup failed: {exc}")
+    return CommandLookup(shell, _one_application_path(ran, shell.kind), ran)
+
+
+def model_command_lookup(
+    env: Mapping[str, str] | None = None,
+    *,
+    run=None,
+    timeout_s: float = LOOKUP_S,
+    **selection,
+) -> CommandLookup:
+    """Resolve bare ``moxi`` in the shell Codex's model command is expected to use."""
+    effective = dict(os.environ if env is None else env)
+    shell = model_command_shell(effective, **selection)
+    return lookup_moxi(shell, effective, run=run, timeout_s=timeout_s)
+
+
+codex_command_lookup = model_command_lookup
 
 
 def _form(argv: list[str], kind: str) -> str:
@@ -306,7 +387,8 @@ def run_command(command: str, shell: HookShell, *, stdin: str, timeout_s: float,
 
 
 __all__ = [
-    "ARGS", "CMD", "POSIX", "POSIX_FALLBACKS", "POWERSHELL", "PS_QUOTES", "RUN_CHECK_S",
-    "WINDOWS_FALLBACKS", "CommandFormError", "HookShell", "Ran", "command_line",
-    "hook_shell", "run_command", "split_command",
+    "ARGS", "CMD", "LOOKUP_S", "MODEL_ARGS", "POSIX", "POSIX_FALLBACKS", "POWERSHELL",
+    "PS_QUOTES", "RUN_CHECK_S", "WINDOWS_FALLBACKS", "CommandFormError", "CommandLookup",
+    "HookShell", "Ran", "codex_command_lookup", "command_line", "hook_shell", "lookup_moxi",
+    "model_command_lookup", "model_command_shell", "run_command", "split_command",
 ]

@@ -13,9 +13,10 @@ as version 1 left them (see "Versions").
 
 Each session turns can reach has one endpoint: one turns process, keyed by its launch.
 
-- The endpoint's name is `<harness>-<nonce>`, where `harness` is `claude`, `codex` or
-  `opencode` and the nonce is minted when the endpoint starts. So the key is the launch,
-  not the session id: a `/clear` keeps the endpoint, and its files follow the new id.
+- The endpoint's name is `<harness>-<nonce>`, where `harness` is `claude`, `codex`,
+  `opencode`, `copilot`, `muse`, `antigravity` or `grok`, and the nonce is minted when the
+  endpoint starts. So the key is the launch, not the session id: a `/clear` keeps the
+  endpoint, and its files follow the new id.
 - Its caller address is `moxi.ipc.address("turns", "<harness>-<nonce>")`. On Linux and
   macOS that is the Unix socket `moxi.paths.socket_path` gives, `RUNTIME/turns/<name>.sock`
   (or a short hashed path under `/tmp/moxi-<uid>/` when that path is too long), with
@@ -24,11 +25,15 @@ Each session turns can reach has one endpoint: one turns process, keyed by its l
   `MOXI_TURNS_RUNTIME_DIR`, `MOXI_TURNS_HOME` or `MOXI_HOME` move).
 - The endpoint keeps a directory, 0700, under version 2's own root:
   `RUNTIME/turns/v2/<harness>-<nonce>/`. It holds `hello.json` and the files of the
-  endpoint's internal legs, which no caller uses.
+  endpoint's internal legs, which no caller uses. On Linux and macOS the endpoint holds
+  the lock `RUNTIME/turns/v2/<harness>-<nonce>.lock` (`moxi.files.lock`) from before it
+  makes the directory until it has removed it, and then removes the lock file.
 - `hello.json` holds `address` (the caller address), `protocol: 2`, and every field of the
   `session` method's answer. It is written after the endpoint listens, and rewritten,
   atomically, when the session id changes.
-- A directory with no readable `hello.json` is an endpoint starting, and is left alone.
+- A directory with no readable `hello.json` is an endpoint starting, and is left alone
+  while its lock is held or has no file. When its lock is free, its endpoint ended before
+  it opened, and a caller removes the directory's files, the directory and the lock file.
 
 **By session id.** Read every `RUNTIME/turns/v2/*/hello.json`. An endpoint matches when
 its current `session_id` is the id, or else when `earlier` holds it. A match counts only if
@@ -40,8 +45,8 @@ an endpoint's `pid` matches. Never match on `endpoint_pid` (see `session`).
 
 **Sweeping.** A caller removes a version 2 directory only on `moxi.ipc.sweep(address)`'s
 word, never because a connect failed. When a connect to a directory's `address` fails, the
-caller calls `sweep(address)`: on `removed` or `absent` it removes the directory's files
-and then the directory; on `live` it leaves it. On Windows `sweep` only reports, `live` or
+caller calls `sweep(address)`: on `removed` or `absent` it removes the directory's files,
+then the directory, then the directory's lock file; on `live` it leaves it. On Windows `sweep` only reports, `live` or
 `absent`, since a pipe goes with its server; a caller acts on those two the same way.
 
 **Version 1 directories.** A directory directly under `RUNTIME/turns/` with a readable
@@ -86,26 +91,36 @@ A connection's first request is `rpc.hello`, which `moxi.ipc` answers for the en
 
 The session's capabilities:
 
-| capability | Claude Code | Codex | OpenCode | what it offers |
-|---|---|---|---|---|
-| `deliver` | yes | yes | yes | `deliver` |
-| `only-if-idle` | yes | yes | yes | `deliver` with `only_if_idle` |
-| `steer` | yes | yes | no | `steer` |
-| `stop-handler` | yes | yes | no | `stops.handle` |
-| `clear` | yes | no | no | `command` `clear` |
-| `exit` | yes | no | no | `command` `exit` |
-| `compact` | yes | yes | yes | `command` `compact` |
-| `agents` | yes | yes | yes | `agents` |
-| `shells` | no | yes | no | `shells` |
-| `stop-shells` | yes | yes | no | `command` `clear` or `compact` with `stop_shells: true` |
-| `guards` | yes | yes | no | the guard list runs at the session's tool calls |
-| `after-tool` | yes | yes | no | an `after-tool` listener row's text reaches the model after the tool |
-| `usage` | yes | yes | no | Claude Code reports its usage to `usage` listener rows; the Codex host hands each rate-limits reading to `codex_limits` rows and answers `usage.codex_limits` |
-| `mcp-token` | no | yes | no | `mcp.reload` |
-| `environ` | yes | yes | yes | `environ` |
-| `fork` | yes | no | no | `fork` |
-| `keep` | yes | yes | yes | `keep` on `deliver`, `fork` and `fork.continue`, and `ack` |
-| `stale-agents` | yes | no | no | `agents`, `facts.agents` and the busy checks read a stale `waiting` subagent `idle` |
+| capability | Claude Code | Codex | OpenCode | ACP Claude | ACP Codex | ACP OpenCode | Copilot | Muse | Antigravity | Grok | what it offers |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `deliver` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `deliver` |
+| `only-if-idle` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `deliver` with `only_if_idle` |
+| `steer` | yes | yes | no | yes | yes | no | no | no | yes | yes | `steer` |
+| `stop-handler` | yes | yes | no | yes | yes | yes | yes | yes | yes | yes | `stops.handle` |
+| `clear` | yes | no | no | yes | yes | yes | yes | yes | yes | yes | `command` `clear` |
+| `exit` | yes | no | no | yes | yes | yes | yes | yes | yes | yes | `command` `exit` |
+| `compact` | yes | yes | yes | profile | profile | profile | profile | profile | profile | profile | `command` `compact` |
+| `agents` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `agents` |
+| `shells` | no | yes | no | no | no | no | no | no | no | no | `shells` |
+| `stop-shells` | yes | yes | no | profile | profile | profile | profile | profile | profile | profile | `command` `clear` or `compact` with `stop_shells: true` |
+| `guards` | yes | yes | no | profile | profile | profile | profile | profile | profile | profile | the guard list runs at the session's tool calls |
+| `after-tool` | yes | yes | no | profile | profile | profile | profile | profile | profile | profile | an `after-tool` listener row's text reaches the model after the tool |
+| `usage` | yes | yes | no | profile | profile | profile | profile | profile | profile | profile | Claude Code reports its usage to `usage` listener rows; the Codex host hands each rate-limits reading to `codex_limits` rows and answers `usage.codex_limits`; usage readings the profile reports |
+| `reply-text` | yes | yes | no | no | no | no | no | no | no | no | listener events can carry the main loop's visible assistant text |
+| `mcp-token` | no | yes | no | no | no | no | no | no | no | no | `mcp.reload` |
+| `environ` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `environ` |
+| `fork` | yes | no | no | no | no | no | no | no | no | no | `fork` |
+| `keep` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `keep` on `deliver`, `fork` and `fork.continue`, and `ack` |
+| `stale-agents` | yes | no | no | no | no | no | no | no | no | no | `agents`, `facts.agents` and the busy checks read a stale `waiting` subagent `idle` |
+| `interactions` | no | no | no | no | no | no | no | no | no | no | the reserved `interaction.*` methods and notifications |
+| `chat` | no | no | no | no | no | no | no | no | no | no | the reserved `chat` and `chat.*` methods and notifications |
+| `options` | no | no | no | no | no | no | no | no | no | no | the reserved `options` and `options.*` methods |
+| `cancel` | no | no | no | no | no | no | no | no | no | no | the reserved `cancel` method |
+| `turn-end` | no | no | no | no | no | no | no | no | no | no | the reserved `turn.end` method |
+| `interaction-guards` | no | no | no | no | no | no | no | no | no | no | policy guards at ACP interaction points |
+
+`profile` means the ACP profile offers the capability only when its pinned agent and
+launch path provide it. The hello is authoritative for that live session.
 
 `session`, `facts`, `watch` and `wait` are always there and carry no capability. A method or
 option the session lacks is answered with the `capability` error, never a refusal. OpenCode
@@ -179,7 +194,9 @@ is null but for a `fork`'s. turns never acts on a
   `{turn_id, opening, command, started_at}`, or null. `opening` is the opening delivery's
   `{id, ref}`, or null when no delivery opened the turn: the person's own turn when
   `command` is also null, a turns command's turn (a Codex `compact`) when it is not.
-  `started_at` is the wall-clock time (Unix seconds, a float like `at`) the turn began.
+  `started_at` is the wall-clock time (Unix seconds, a float like `at`) the turn began; for
+  a turn the endpoint took over from an earlier load of the harness's plugin (Claude Code,
+  a plugin reload mid-turn) it is the time of the takeover.
   `turn` is set in the same step that sends `turn.started` and cleared in the step that
   sends `turn.ended`. So a watch sees an open turn in its first facts or in a
   `turn.started`, never both and never neither. A turn the endpoint holds for its tie to a
@@ -407,7 +424,7 @@ Params are an object; a missing optional param takes its default. In short:
 | `facts` | `{}` | `<facts>` |
 | `agents` | `{}` | `<agents>` |
 | `shells` | `{}` | `{entries, complete, at}` |
-| `deliver` | `{text, ref?, only_if_idle?, if_turn_number?, refuse_draft?, refuse_agents?, keep?}` | `{delivery, ref, result?}` |
+| `deliver` | `{text, ref?, only_if_idle?, if_turn_number?, refuse_draft?, refuse_agents?, keep?, invocation?}` | `{delivery, ref, result?}` |
 | `steer` | `{text, ref?}` | `{delivery, ref, result?}` |
 | `fork` | `{text, by, ref?, keep?, round_timeout_ms?, name?, fresh?, report?}` | `{delivery, ref, result?}` |
 | `fork.continue` | `{delivery, text, ref?, keep?, round_timeout_ms?}` | `{delivery, ref, result?}` |
@@ -442,9 +459,11 @@ bound, `command`, `usage.codex_limits` (one app-server request, unless `cached`)
 ### `session`
 
 Result: `{harness, pid, endpoint_pid, session_id, earlier, cwd, nonce, started,
-endpoint_version, mod_version, trouble?}`.
+endpoint_version, mod_version, transport?, trouble?, after_tool_dropped?}`.
 
-- `harness` is `claude`, `codex` or `opencode`.
+- `harness` is one of the names under "Finding an endpoint". A caller with no note for a
+  name treats it as a harness it knows nothing about and reads what the session offers
+  from the hello's capabilities.
 - `pid` is the harness process, the root of the session's process tree.
 - `endpoint_pid` is the process that serves the endpoint, fixed for its life. A caller that
   names the session's tree uses `pid`; a caller that names the endpoint itself uses
@@ -458,8 +477,12 @@ endpoint_version, mod_version, trouble?}`.
   wall-clock time it started.
 - `endpoint_version` is turns' package version; `mod_version` the version of the endpoint's
   harness-side code where there is one, else null.
+- `transport` is `acp` on an ACP host and absent on another endpoint.
 - `trouble` is absent when the endpoint is healthy, and otherwise gives the host's current
   load warning or failure.
+- `after_tool_dropped` is absent until an after-tool row that names a tool got a call of
+  it without the call's input and result, because they would not fit a message; then it
+  maps each such row's id to how many calls came so.
 
 `moxi_turns` calls `session` right after `rpc.hello` on every connection it opens.
 
@@ -490,7 +513,13 @@ or null), `refuse_draft` and `refuse_agents` (booleans), all three valid only be
 `only_if_idle: true`; `by` (a non-empty string, or null), the module that asked; `senders`
 (a list of non-empty strings, default empty), the names the text speaks for; `keep`
 (boolean, default false; true needs a `ref` and the `keep` capability): the delivery's end
-is kept until the caller acks its `ref` (see `ack`).
+is kept until the caller acks its `ref` (see `ack`); `invocation` (an invocation id), on a
+session stamped with a report duty (`MOXI_TURNS_REPORT`): the text is a later brief of a
+child that lives with its parent, for the firing that minted the id. The endpoint puts the
+child's duty line ahead of the text, and when the turn the delivery opens starts (its
+prompt, or its tie), the duty moves to that invocation, with a fresh candidate and tries;
+an earlier invocation still open then ends `failed`. A session with no report duty refuses
+it as invalid params.
 
 `by` and `senders` change nothing about how the delivery goes in. The endpoint hands them
 to the session's `prompt` listeners on the prompt the delivery raises, as `delivery_by`
@@ -548,7 +577,8 @@ required); `ref`; `keep`, as `deliver`'s; `round_timeout_ms`, a number of millis
 0 and at most 2147483647 (about 24.8 days, the longest timer a runner keeps), or null: how
 long the harness's half waits for the fork's answer to its task before the fork reads
 `lost` `gone`. Absent or null, the harness's half waits its own default (120 s on Claude
-Code). `name` labels the agent in the session's agent list; `fresh` starts a subagent
+Code). `name` labels the agent in the session's agent list (absent, Claude Code's runner
+labels it with its subagent type); `fresh` starts a subagent
 with no context instead of a fork; `report`, a child fork's check (`invocation`,
 `fields`, `references`, `tries`, `nothing_found`, `deliver_nothing_found`, `cwd`),
 makes the endpoint check each round's answer before it is returned, a refusal going
@@ -730,12 +760,18 @@ caller hangs up to stop watching.
 `stops.handle {}` makes this connection the session's one stop handler. Result `{}`, or the
 `stop-handler-taken` error when another connection handles stops. Needs `stop-handler`.
 
-While the connection lives, each Stop of the main loop sends the notification
+At each Stop the endpoint first checks a reporting child's report, then asks every
+registered `stop` listener. A listener gets a `SessionEvent` whose `turn_id` is the
+Stop's turn and may answer with text to hold the Stop for that reason. Only then, while
+the connection lives, the Stop sends the notification
 `stop.asked {ask, facts: <stop>}` on it. The handler answers with the request
 `stops.answer {ask, reason}`, where `reason` is a string or null: a string holds the turn
 open with that text, null lets it end. Result `{taken: bool}`. `taken` is false for a late
 answer, past `stop_handler.wait_ms` (turns config, default 2000), which let the turn end,
-or for an unknown `ask`. Closing the connection gives the handler up.
+or for an unknown `ask`. The report check, listeners and handler share that one bound.
+On a second Stop whose `stop_hook_active` is true, listeners are told but their answers
+are ignored, so a listener holds a Stop once; the report check and the handler act on
+it as on any Stop. Closing the connection gives the handler up.
 
 ### `environ`
 
@@ -842,11 +878,13 @@ a turn of its own when none runs.
 
 `report {text}` hands a child session's report to its own endpoint, which keeps it as the
 candidate of the invocation it owes a report for, replacing an earlier one, for the check
-at the session's next Stop. It answers `{held: true, reason: "held for check",
-invocation}`, or `{held: false, reason: "no-report-owed", invocation}` when the session
-owes no report now (no `MOXI_TURNS_REPORT` stamp, or its report was already accepted or
-ended). Nothing is sent anywhere by this call. `text` is non-empty and at most 200000
-characters. `moxi turns report` calls it.
+at the session's next Stop. It answers `{held: true, reason, invocation}`, with `reason`
+`"report held: the check runs when you stop. Stop now."`, or, in a Claude Code fork,
+`"report held: the check runs when you stop. End with one word."`. It answers
+`{held: false, reason: "no-report-owed", invocation}` when the session owes no report now
+(no `MOXI_TURNS_REPORT` stamp, or its report was already accepted or ended). Nothing is
+sent anywhere by this call. `text` is non-empty and at most 200000 characters. The
+`moxi turns report` command calls it.
 
 ## Notifications
 
@@ -857,7 +895,7 @@ On a `watch` connection, in the order the endpoint's ledger saw them:
 | `session.ready` | `source`, `session_id` |
 | `turn.started` | `turn_id`, `session_id`, `turn_number`, `deliveries`, `command` |
 | `turn.steered` | `turn_id`, `session_id`, `delivery: {id, ref}` |
-| `turn.ended` | `turn_id`, `session_id`, `turn_number`, `outcome`, `deliveries`, `command`, `error` |
+| `turn.ended` | `turn_id`, `session_id`, `turn_number`, `outcome`, `deliveries`, `command`, `error`, `stop_reason` |
 | `session.gone` | `reason`; the connection closes after it |
 
 - `session.ready` comes at a start, resume, clear or compaction.
@@ -868,11 +906,16 @@ On a `watch` connection, in the order the endpoint's ledger saw them:
   empty for a turn no delivery opened. On `turn.ended` it holds every delivery the turn
   took: the opening one first, then each steered one in the order taken. So a caller needs
   no table of its own: a turn's notifications name each delivery and its `ref`.
+- A `turn.ended` can name a turn the endpoint holds no record of: one whose start went to
+  an earlier load of the harness's plugin, or one the endpoint already ended. Its
+  `deliveries` is then empty, and it still marks a turn boundary.
 - `turn.steered` comes when the harness confirms it took a steered delivery into the
   running turn.
 - `command` is `compact` for a turn the harness ran to compact on a turns command (Codex),
   else null.
 - `error` is the harness's one-line turn error when it supplied one, else null.
+- `stop_reason` is the ACP stop reason on an ACP turn and null on another transport. It is
+  an optional notification field, so an older caller ignores it.
 - A connection that ends without `session.gone` means the endpoint went away.
 
 On a `stops.handle` connection the one notification is `stop.asked`.
@@ -931,11 +974,18 @@ needs that connection.
 ## Reserved names
 
 These are reserved for later additions, each one a hello can carry without a version bump.
-An endpoint of this version offers none of them:
+An endpoint offers one only when its hello names the matching capability:
 
-- the client capability `guards`;
+- the capabilities `interactions`, `chat`, `options`, `cancel`, `turn-end` and
+  `interaction-guards`;
+- the method spaces `interaction.*`, `chat`, `chat.*`, `options`, `options.*`, `cancel`
+  and `turn.end`;
+- the notifications `interaction.*` and `chat.*`;
 - the method spaces `guard.*`, `tool.*`, `usage.*` and `mcp.*` beyond the methods this
   document names, and the notifications `tool.*`.
+
+The client capability `guards` is no longer reserved: `guards` is an offered capability
+in the table above, so its name left this list when the ACP columns landed.
 
 ## Versions
 

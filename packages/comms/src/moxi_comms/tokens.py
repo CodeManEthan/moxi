@@ -48,10 +48,11 @@ import logging
 import os
 import re
 import stat
-import sys
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
+
+from moxi import files
 
 from .constants import TOKEN_STORE_ENV
 
@@ -61,7 +62,6 @@ log = logging.getLogger("comms.tokens")
 #: (settings.toml declares it; moxi.config reads it).
 DIR_MODE = 0o700
 FILE_MODE = 0o600
-LOOSE_MASK = 0o077                      # any group/other bit at all is too wide
 
 ROLE_READER = "reader"
 ROLE_DAEMON = "daemon"
@@ -94,46 +94,12 @@ NOT_A_MAP = (
 # Agent-facing, so it names no path and no seat: the store is operator inventory and the
 # cure is the operator's (same shape as the CLI's malformed-stamp refusal).
 LOOSE_PERMISSIONS = (
-    "a stored posting credential is not readable safely: its file permissions are wider "
-    "than 0600 and comms refuses to read a credential the rest of the box can see. "
-    "Nothing was attempted. The store is the operator's; ask them. (The path is named in "
-    "this process's comms log.)")
-
-
-#: The platform the store's privacy check is for; a test sets it.
-_PLATFORM = sys.platform
-
-OUTSIDE_PROFILE = (
-    "a stored posting credential is not where comms keeps credentials private: on "
-    "Windows the token store sits under the user's profile (%USERPROFILE% or "
-    "%LOCALAPPDATA%), whose access list grants only the user, and this file is outside "
-    "it. Nothing was attempted. The store is the operator's; ask them. (The path is named "
-    "in this process's comms log.)")
-
-
-def private_file(path, env=None) -> bool:
-    """On Windows, the store's privacy check: is `path` under the user's profile
-    (`%USERPROFILE%` or `%LOCALAPPDATA%`)? A file's mode bits mean nothing there, so the
-    POSIX check (0600 in 0700) would refuse every file; the profile's access list is what
-    keeps the file the user's own.
-
-    It compares real paths, the target's and each root's: links and junctions resolved,
-    each part spelled long. A path inside the profile that leads out of it through a
-    junction is outside, where the profile's access list doesn't reach; a short (8.3)
-    spelling of a place inside it is inside."""
-    env = env if env is not None else os.environ
-    target = os.path.normcase(os.path.realpath(os.fspath(path)))
-    for var in ("USERPROFILE", "LOCALAPPDATA"):
-        root = (env.get(var) or "").strip()
-        if not root:
-            continue
-        root = os.path.normcase(os.path.realpath(root))
-        try:
-            if os.path.commonpath([root, target]) == root:
-                return True
-        except ValueError:                  # another drive
-            continue
-    return False
+    "a stored posting credential is not readable safely: its file or its folder belongs "
+    "to another account or grants access to someone else (on Linux and macOS, wider than "
+    "0600 in a 0700 folder), and comms refuses to read a credential the rest of the box "
+    "can see. A store written from an elevated (administrator) shell is refused from a "
+    "plain one: rewrite it from a plain shell. Nothing was attempted. The store is the "
+    "operator's; ask them. (The path is named in this process's comms log.)")
 
 
 class TokenStoreError(Exception):
@@ -360,8 +326,8 @@ class TokenStore:
         except OSError as exc:
             raise TokenStoreError(f"the token store is unreadable ({exc.strerror}). "
                                   "Nothing was attempted.") from None
-        self._check_mode(path, st.st_mode, "file")
-        self._check_mode(self.root, self.root.stat().st_mode, "directory")
+        self._check_private(path, "file")
+        self._check_private(self.root, "directory")
         entries = _entries(path.read_text())
         if entries is None:
             if writing:
@@ -373,20 +339,21 @@ class TokenStore:
             return {}
         return entries
 
-    def _check_mode(self, path: Path, mode: int, what: str) -> None:
-        if _PLATFORM == "win32":
-            if not private_file(path, None if not self.env else
-                                {**os.environ, **self.env}):
-                log.error("token store %s %s is outside the user's profile; comms keeps "
-                          "credentials only under it on Windows", what, path)
-                raise TokenStoreError(OUTSIDE_PROFILE)
+    def _check_private(self, path: Path, what: str) -> None:
+        """Refuse `path` unless this user owns it and it grants access to no one else (the
+        core's `is_private`, on every system). A link is read where it leads, which is
+        where `_mkdirs` made the folder private."""
+        if files.is_private(os.path.realpath(path)):
             return
-        if stat.S_IMODE(mode) & LOOSE_MASK:
-            log.error("token store %s %s is mode %04o; 0%o is the rule and comms refuses "
-                      "to read a credential wider than that",
-                      what, path, stat.S_IMODE(mode),
-                      DIR_MODE if what == "directory" else FILE_MODE)
-            raise TokenStoreError(LOOSE_PERMISSIONS)
+        try:
+            st = path.stat()
+            shown = f"mode {stat.S_IMODE(st.st_mode):04o}, owner uid {st.st_uid}"
+        except OSError as exc:
+            shown = f"unreadable ({exc.strerror})"
+        log.error("token store %s %s is not private (%s); comms reads a credential only "
+                  "from a file and folder this user owns that grant access to no one else",
+                  what, path, shown if os.name != "nt" else "its owner or access list")
+        raise TokenStoreError(LOOSE_PERMISSIONS)
 
     def has_any(self) -> bool:
         """Could ANY holder resolve from this store?"""
@@ -434,19 +401,18 @@ class TokenStore:
         if not entries:
             path.unlink(missing_ok=True)
         else:
-            from moxi import files
-
             files.atomic_write(path, _emit(entries), mode=FILE_MODE)
         log.info("token store: removed [%s] from %s", key, path)
         return True
 
     def _mkdirs(self, holder_dir: Path) -> None:
-        root = self.root
-        root.mkdir(mode=DIR_MODE, parents=True, exist_ok=True)
-        os.chmod(root, DIR_MODE)
-        if holder_dir != root:
-            holder_dir.mkdir(mode=DIR_MODE, parents=True, exist_ok=True)
-            os.chmod(holder_dir, DIR_MODE)
+        """Make the store's root and the holder's folder private (the core's `private_dir`:
+        0700 on POSIX, an access list of this user alone on Windows). A root reached
+        through a link is made private where the link leads, as a chmod would."""
+        root = Path(os.path.realpath(self.root))
+        files.private_dir(root)
+        if holder_dir != self.root:
+            files.private_dir(root / holder_dir.relative_to(self.root))
 
     def owners_present(self) -> list[str]:
         """Holder keys with a file, for the provision verb's summary. Never values."""
@@ -456,7 +422,7 @@ class TokenStore:
         return sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file())
 
 
-__all__ = ["TokenOwner", "TokenStore", "TokenStoreError", "private_file", "OUTSIDE_PROFILE", "TOKEN_STORE_ENV", "DIR_MODE",
+__all__ = ["TokenOwner", "TokenStore", "TokenStoreError", "TOKEN_STORE_ENV", "DIR_MODE",
            "FILE_MODE", "PROVISIONER_FENCE", "LOOSE_PERMISSIONS", "NOT_A_MAP",
            "ROLE_READER", "ROLE_DAEMON", "ROLE_PROVISIONER", "ROLE_OPERATOR",
            "OPERATOR_SECRET_ID", "COMPONENT_RE", "box_roles", "owner_for_role", "holder_of_key",

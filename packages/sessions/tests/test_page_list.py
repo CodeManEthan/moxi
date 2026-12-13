@@ -16,7 +16,7 @@ import time
 from urllib.parse import quote
 
 import pytest
-from moxi_dev.testing import time_settings
+from moxi_dev.testing import time_settings, toml_string
 
 from moxi_sessions import catalog as catalog_module, page
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb
@@ -183,7 +183,7 @@ def every_leaf() -> dict[str, str | None]:
 
 #: Within one row: the string leaves that are an id, a word of a fixed set or a model's
 #: name, and so carry no mark; the ones a person or a model wrote; and the paths.
-ROW_PLAIN = {"harness", "session", "model", "activity.who", "project"}
+ROW_PLAIN = {"harness", "session", "held_in", "model", "activity.who", "project"}
 ROW_REDACT = {"name", "activity.text", "prompt.text"}
 ROW_PATH = {"path", "folder"}
 #: Where a row sits in the four answers.
@@ -201,7 +201,9 @@ def test_every_string_leaf_is_plain_only_for_an_id_a_key_or_a_word():
         "/api/list today", "/api/session today", "/api/list roots[].harness",
         "/api/list harnesses[].harness",
         "/api/list harness_names.claude", "/api/list harness_names.codex",
-        "/api/list harness_names.opencode",
+        "/api/list harness_names.opencode", "/api/list harness_names.muse",
+        "/api/list harness_names.grok", "/api/list harness_names.antigravity",
+        "/api/list harness_names.pi",
         "/api/list groups[].key", "/api/list groups[].before",
         "/api/more group", "/api/more kind", "/api/more before",
         "/api/more groups[].key", "/api/more groups[].before",
@@ -292,7 +294,7 @@ def test_a_row_carries_what_was_read_and_null_for_what_was_not(roots):
 def test_a_configured_root_that_does_not_exist_is_named_and_the_others_answer(
         roots, tmp_path, own_config):
     seed(roots)
-    write_config(own_config, f'[codex]\nsessions = "{tmp_path / "nowhere"}"\n')
+    write_config(own_config, f'[codex]\nsessions = {toml_string(tmp_path / "nowhere")}\n')
 
     answer = read("/api/list")
 
@@ -342,7 +344,9 @@ def test_a_default_root_that_exists_and_cannot_be_read_is_named(roots):
     assert [h["harness"] for h in answer["harnesses"]] == ["claude", "codex"]
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root lists a folder without permission")
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0,
+                    reason="Windows has no POSIX modes to take a read away with, "
+                           "and root lists a folder without permission")
 def test_parts_that_could_not_be_listed_are_said_and_a_count_not_read_is_null(roots):
     now = time.time()
     claude(roots, 1, now - 600)
@@ -491,12 +495,15 @@ def test_more_refuses_what_it_cannot_answer(roots):
     assert get("/api/more", "")[0] == 400
 
 
-def test_the_list_and_an_opened_session_carry_the_accounts_home_dir(roots, monkeypatch):
+def test_the_list_and_an_opened_session_carry_the_accounts_home_dir(roots, monkeypatch,
+                                                                    tmp_path):
     seed(roots)
-    monkeypatch.setenv("HOME", "/home/alice")
+    home = str(tmp_path / "alice")
+    monkeypatch.setenv("HOME", home)
+    monkeypatch.setenv("USERPROFILE", home)  # what `~` reads on Windows
 
-    assert read("/api/list")["home"] == "/home/alice"
-    assert read("/api/session", f"harness=claude&session={sid(1)}")["home"] == "/home/alice"
+    assert read("/api/list")["home"] == home
+    assert read("/api/session", f"harness=claude&session={sid(1)}")["home"] == home
 
 
 def test_an_opened_session_carries_the_servers_today_as_the_list_does(roots):

@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 
 import pytest
-from moxi import cli
+from moxi import cli, times as moxi_times
 
 from moxi_rounds import (asking, dropping, holds, index, log, marking, moving, numbers,
                          opening, questions, ruling, state, write)
@@ -458,7 +458,7 @@ def test_a_drop_waits_for_both_locks(rounds, holder, which):
     with pytest.raises(Locked) as stopped:
         drop(wait_s=0.2)
 
-    assert (stopped.value.file, stopped.value.holder) == (path, busy.pid)
+    assert (stopped.value.file, stopped.value.holder) == (path, busy.own_pid)
     assert logs(rounds) == before
 
 
@@ -696,10 +696,12 @@ def test_the_next_opening_prints_the_questions_a_dropped_round_left(rounds, caps
         "ones whose work this round takes up:",
         f"  moxi rounds ask {B} --adopt P<n>",
         f"  P1: {SAID}",
-        f"    from: comms:11   blocks: none   state: open   by: scout   at: {ASKED_AT}"
+        f"    from: comms:11   blocks: none   state: open   by: scout   at: "
+        f"{moxi_times.moment(ASKED_AT)}"
         f"   moved from: {A}:Q1   held up there: all",
         f"  P2: {OTHER}",
-        f"    from: comms:11   blocks: none   state: parked   by: scout   at: {ASKED_AT}"
+        f"    from: comms:11   blocks: none   state: parked   by: scout   at: "
+        f"{moxi_times.moment(ASKED_AT)}"
         f"   moved from: {A}:Q2   held up there: B2"]
 
 
@@ -779,7 +781,8 @@ def test_a_dropped_round_is_shown_as_dropped_with_who_and_when(rounds, capsys):
     assert main(["show", A]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert lines[0].startswith(f"round {A}   dropped   flow fix")
-    assert (f"ended: dropped by operator at {DROPPED_AT}, record comms:30; "
+    assert (f"ended: dropped by operator at {moxi_times.moment(DROPPED_AT)}, "
+            "record comms:30; "
             "questions: Q1 to P1") in lines
     assert "questions: 1 moved" in lines
     assert main(["show", A, "--json"]) == 0
