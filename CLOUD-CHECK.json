@@ -1,0 +1,28 @@
+{
+  "tip": "5c362d3c97abbe1681a3dc056a53f209dc2b865d",
+  "base": "9bdf66cc65b47a0a0da7c59db4e5b5ee7a4f5966",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 9bdf66cc65b47a0a0da7c59db4e5b5ee7a4f5966",
+  "exit": 1,
+  "packages": {
+    "turns": "failed",
+    "comms": "passed",
+    "moxi-dev": "passed"
+  },
+  "failed_ids": [
+    "packages/turns/tests/test_hold.py::test_the_cap_ends_an_open_invocation_capped"
+  ],
+  "flaky": [],
+  "environment_failures": [
+    {
+      "id": "packages/comms/tests/test_page_messages.py::test_no_connection_stays_open_after_the_read_answers",
+      "kind": "root-only",
+      "why": "psutil open_files() got AccessDenied stat-ing the runner's stdout log, which lived in a root-only folder (/tmp/claude-0); passes alone with output in a checker-readable folder",
+      "rerun": "passed"
+    }
+  ],
+  "failure_text": {
+    "packages/turns/tests/test_hold.py::test_the_cap_ends_an_open_invocation_capped": "        holding: list[Fired] = []\n        for f in fired:\n            try:\n                turns_invocations.check_id(f.invocation)\n                if f.hold not in HOLDS:\n                    raise ValueError(f\"hold {f.hold!r} is not one of {', '.join(HOLDS)}\")\n            except ValueError as exc:\n                log.warning(\"a Fired answer for %r is not read: %s\", f.child, exc)\n                continue\n            launch_s = f.launch_s if f.launch_s is not None else f.wait_s\n>           if not self.invocations.register(f.invocation, f.child, launch_s=launch_s,\n                                             life_s=f.life_s, lifetime=f.lifetime):\nE                                            TypeError: test_the_cap_ends_an_open_invocation_capped.<locals>.register_after_word() got an unexpected keyword argument 'life_s'\n\nsrc/moxi_turns/endpoint.py:929: TypeError"
+  },
+  "duration_s": 1203,
+  "notes": "git 2.43.0 (git-core PPA blocked by proxy); no old-git failures in scope. Chromium 1248 symlinked to preinstalled 1243 (cdn.playwright.dev blocked); browser tests ran. A first run was killed by the harness's background time limit and restarted from scratch; this is the second, complete run. turns failure reproduces alone: a test fake register() lacks the new life_s keyword."
+}
