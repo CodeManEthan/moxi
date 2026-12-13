@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A round whose stage needs another round's stage no longer folds that round's log again
+  for every need, step and past event in one call: `moxi rounds next` on such a round at
+  its retro took minutes and now takes seconds. A fold no longer copies each frozen
+  version's design block. The read API offers `reading()` (interface 8).
 - `moxi rounds render [ROUND B<n>] [--max-pages N] [--at base] [--no-wait]` runs a
   project's new `projects.<key>.render.command` at a build's tip, in its worktree, under
   the machine's check lock and `render.timeout_s`, to take the screenshots the render

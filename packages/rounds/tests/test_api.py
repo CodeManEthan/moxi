@@ -129,8 +129,8 @@ def spoil(rounds, slug="a-round"):
 
 def test_the_api_has_its_calls_and_no_other():
     assert api.__all__ == ["builds", "check_due", "check_requests", "check_runs",
-                           "operator_items", "questions", "queue_work", "round_data",
-                           "rounds", "stage_build", "step_launch", "waiting"]
+                           "operator_items", "questions", "queue_work", "reading",
+                           "round_data", "rounds", "stage_build", "step_launch", "waiting"]
     for interface in (1, 2, 3, 4, 5, 6):
         assert modules.load("rounds", interface=interface).api is api
 

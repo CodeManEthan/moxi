@@ -598,7 +598,10 @@ may do. A need is met once that round records the stage finished. Until then the
 `commission` waits and `next` names the build; `commission` refuses with
 `needs-unfinished`. A later design only adds needs; only the operator takes one off, with
 `unafter:B<n>=<project>/<slug>:B<m>`. A need whose stage left its round's plan, or whose
-round ended without finishing it, never is met.
+round ended without finishing it, never is met. One call (a command, a call of the read
+API, a notice-timer pass or a page gather) reads a needed round's log once while it is
+unchanged, however many needs, steps or past events ask about it; a log that changed is
+read again, and nothing is kept past the call.
 
 **Target systems.** A stage that fixes something on macOS or Windows says so:
 `systems = ["macos"]`, `["windows"]` or both in its `[[stage]]`, or `--system SYSTEM`,
@@ -4117,6 +4120,11 @@ lock.
 
 Interface 7 widens `stage_build` with an open build's `worktree` and `scratch`
 folders, each with `~` expanded and None where the stage has no open build.
+
+Interface 8 adds `reading()`, a context manager: the calls made inside one
+`with api.reading():` block share their reads of other rounds, each round's log read
+once while it is unchanged and again once it changes. Each call opens a block of its
+own, which joins the caller's. The launcher's queue tick runs its whole pass in one.
 
 A call never writes, the index included. A round whose log can't be read is returned as
 unreadable, with the file and the line, and is never left out. What a command refuses,

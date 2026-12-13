@@ -6,6 +6,7 @@ the queued check's ends told by `notify_on`."""
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
 import pytest
@@ -473,3 +474,63 @@ def test_the_launchers_words_for_rounds_say_a_check_follows_a_build():
     words = module.OPTIONAL["rounds"]
     assert "a stage's check due after its build job ends is queued" in words
     assert "no check follows a build" in words
+
+
+# -- one read of rounds per tick --------------------------------------------------------
+
+
+class Reading(Rounds):
+    """rounds' read API with `reading()`: `queue_work`, `step_launch` and `check_due`
+    each note how many `reading()` blocks were open when called."""
+
+    def __init__(self, cwd) -> None:
+        super().__init__(cwd)
+        self.due = CheckDue(cwd)
+        self.open = 0
+        self.entered = 0
+        self.calls: list[tuple[str, int]] = []
+
+    @contextmanager
+    def reading(self):
+        self.entered += 1
+        self.open += 1
+        try:
+            yield
+        finally:
+            self.open -= 1
+
+    def queue_work(self):
+        self.calls.append(("queue_work", self.open))
+        return super().queue_work()
+
+    def step_launch(self, name, step, stage=None):
+        self.calls.append(("step_launch", self.open))
+        return super().step_launch(name, step, stage)
+
+    def check_due(self, name, stage):
+        self.calls.append(("check_due", self.open))
+        return self.due.check_due(name, stage)
+
+
+def test_a_tick_makes_every_call_of_rounds_inside_one_reading_block(
+        monkeypatch, brief, tmp_path, worktree):
+    api = Reading(worktree)
+    monkeypatch.setattr(round_step, "rounds_api", lambda: api)
+    write_rotation(("c1", "claude", 1))
+    job = running(brief, tmp_path, api, api)
+    end_row(job.request_id, 0)
+    api.entered, api.calls = 0, []
+    run_tick(api, api)
+    assert api.entered == 1
+    assert {"queue_work", "check_due"} <= {call for call, _ in api.calls}
+    assert all(open_ == 1 for _, open_ in api.calls), api.calls
+    assert api.open == 0
+    [added] = checks_added()
+    assert added.command[1:] == ["rounds", "check", "p/r", "B2", "--if-due"]
+
+
+def test_a_rounds_api_without_reading_ticks_in_no_block(tmp_path):
+    for rounds_api, check_api in ((None, None), (None, ...), (Rounds(tmp_path), None),
+                                  (None, CheckDue(tmp_path))):
+        with tick._rounds_reading(rounds_api, check_api) as found:
+            assert found is None
