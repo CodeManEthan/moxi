@@ -69,7 +69,8 @@ from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 from ._fence import Fence, Ran
-from ._types import Acted, Applied, PathSource, SearchPath, UnitChange, UnitState, Wrapped
+from ._types import (
+    Acted, Applied, Definition, PathSource, SearchPath, UnitChange, UnitState, Wrapped)
 
 # The paths `backend()` reads. Tests point them into their tmp.
 _SYSTEMD_INIT = "/run/systemd/system"
@@ -670,6 +671,14 @@ class Backend(Protocol):
         On a `"units"` backend a daemon whose service text has no install section reads
         `static`, so its own `enabled` is its socket's, from the same read; one whose text
         has an install section reads its own."""
+        ...
+
+    def definition(self, ref: str, fence: Fence) -> Definition:
+        """The definition the supervisor holds for the unit `ref` (a systemd `.timer` or
+        `.service`, a launchd label, a task path), through read-only verbs alone: on
+        systemd what the manager has loaded, with a pending reload kept and a wrap's
+        gate left out; on launchd the plist; on Task Scheduler the task's XML. A unit it
+        can't read gives a `Definition` with `problem` set, never an error."""
         ...
 
     def log(self, unit: UnitRef) -> str | None:

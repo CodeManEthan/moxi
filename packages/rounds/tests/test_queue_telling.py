@@ -15,7 +15,7 @@ from test_queue_batch import (  # noqa: F401 -- fixtures
     repo)
 
 from moxi_rounds import (batching, ci, joining, lander, leads, module, queue_file, queue_view,
-                         telling)
+                         switches, telling)
 from moxi_rounds.cli import main
 
 AT = "2026-11-08T19:12:30Z"
@@ -611,6 +611,29 @@ def test_a_landing_sends_the_landed_line_with_its_batch_to_names_not_told_of_it(
     assert ("landed", ROUND, "B1", member.tip) in comms.told
     lander_pass()
     assert landed_lines(comms, "claude-app") == [line]
+
+
+def test_a_still_off_landed_line_goes_to_every_name_the_end_notice_reached_too(
+        repo, ready, lander_pass, comms, write_config):
+    write_config(config_text(
+        defaults='landed_to = ["owner-a", "claude-app", "lead-a", "coder"]'))
+    ready()
+    switches.record(ROUND, what="ci.retest in the proj-a row", how="set it",
+                    needs="operator", stage="B1", by="lead",
+                    core=switches.Core(read=lambda module, name: switches.Reading(
+                        declared=False), timers=lambda module, name: []))
+    leads.mark(ROUND, "lead-a", by="planner")
+    comms.queue_owner_name = "owner-a"
+    lander_pass()
+    lander_pass()
+
+    batch = queue().batches[-1].id
+    landing = next(one for one in queue().events
+                   if one.get("event") == queue_file.LANDED)["landing"]
+    line = (f"Landed, still off: {ROUND} B1 is on main ({landing[:12]}, batch {batch})."
+            " Yours: N1 ci.retest in the proj-a row: set it.")
+    for name in ("owner-a", "claude-app", "lead-a", "coder"):
+        assert [text for text in comms.to(name) if text.startswith("Landed")] == [line]
 
 
 def test_with_no_queue_owner_the_lead_told_of_a_landing_gets_no_landed_line(

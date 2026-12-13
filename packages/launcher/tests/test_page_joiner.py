@@ -306,6 +306,37 @@ def test_a_worker_makes_no_call_after_the_deadline(monkeypatch):
     assert set(join.kept) == {"quick"}
 
 
+def test_a_first_prepared_longer_than_the_budget_still_runs_the_read(monkeypatch):
+    kit.seed(HERE, "r1", live=True)
+    clock = Skewed()
+    join = joiner.Joiner(clock=clock)
+    real_prepared = joiner._prepared
+    first = True
+    seen: list[str] = []
+
+    def prepared():
+        # The first load takes longer than the budget, on the joiner's own clock.
+        nonlocal first
+        got = real_prepared()
+        if first:
+            clock.skew += joiner.JOIN_BUDGET_S + 1.0
+            first = False
+        return got
+
+    def read(each, launch):
+        try:
+            each.call(lambda: seen.append("ran"))
+        except joiner.Late:
+            seen.append("late")
+            raise
+        return {"covered": True}
+
+    monkeypatch.setattr(joiner, "_prepared", prepared)
+    monkeypatch.setattr(joiner, "READS", (read,))
+    one_pass(join)
+    assert seen == ["ran"]
+
+
 def test_a_launch_whose_read_did_not_finish_keeps_its_facts_for_45_seconds(monkeypatch):
     monkeypatch.setattr(joiner, "JOIN_BUDGET_S", 0.3)
     kit.seed(HERE, "r1", live=True)

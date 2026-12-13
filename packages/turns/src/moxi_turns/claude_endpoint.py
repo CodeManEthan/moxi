@@ -92,9 +92,11 @@ submits nothing. The host's endpoint is the session's one endpoint. A Claude Cod
 host's run starts in turn is not the host's child, so its endpoint is the full one.
 
 After-tool and usage: the hello carries each after-tool row's floor, and a `floors` line
-follows each change. The runner asks `/ask/after-tool` after a call ran, naming the rows
-the floors let through on the main loop (every row for an agent's call), and the
-endpoint asks those rows (`Endpoint.after_tool`), with the call's `record_path` (below).
+follows each change. While hidden wake items wait the map also names `WAKE_FLOOR_ROW`
+at 0, and omits it once they are taken. The runner asks `/ask/after-tool` after a call
+ran, naming the rows the floors let through on the main loop (every row for an agent's
+call), and the endpoint asks those rows (`Endpoint.after_tool`), with the call's
+`record_path` (below).
 The hello's `after_tool_io` names the tools some row names; for a call of one the ask
 carries the call's input and the tool's result, which reach only the rows naming it.
 It posts `/report/usage` with each
@@ -157,6 +159,29 @@ subagent (its runner never kept the path) looks for the session's record by its 
 per session id: `<Claude Code's folder>/projects/<any>/<session id>.jsonl`, the folder
 `moxi.paths.claude_home` places. It takes the file only when exactly one matches; with
 none or several it logs once, and the list comes back with `judged` False.
+
+The carry: a runner loaded again while a main-loop turn ran names that turn on its
+`session` report (`turn_id`, from its session record). When the ledger has no turn open,
+the endpoint opens it there, marked carried (`Endpoint.turn_carried`), before it learns
+the session id, so no caller reads the session idle in between. A carried turn is taken
+as unconfirmed, and ends at the first of:
+
+1. its `turn.complete`, with its outcome;
+2. a main-loop `turn.start` (the ledger closes the open turn `error`);
+3. the runner's `turn.uncarried` naming it, as `error`;
+4. the transcript's last `user` or `assistant` record ending the turn (an assistant record
+   whose `stop_reason` is `end_turn`, `claude_stale.ends_turn`) once neither the runner nor
+   the transcript has moved for `CARRY_SETTLE_S`, as `error`: the turn completed while no
+   runner was loaded to clear it. A turn a Stop hook keeps going can end here early;
+5. the bound: `CARRY_QUIET_S` with no report or ask from the runner and no change to the
+   transcript's modification time since the last read, as `error`. With no record path,
+   the runner's traffic alone.
+
+Every look reads the monotonic clock and compares the modification time with the last
+one read, never with the clock, so a stepped wall clock or a coarse filesystem time
+cannot end a live turn. A thread looks every `CARRY_TICK_S` while a carried turn is open.
+A turn ended early settles its digest unhandled, so it goes again, and the turn's own
+`turn.complete` still reaches every watcher as a turn end with no deliveries.
 """
 
 from __future__ import annotations
@@ -192,6 +217,14 @@ from .results import (Agent, Agents, BOX_STATES, COMMAND_REFUSALS, LOST_DENIED, 
 
 log = logging.getLogger("moxi.turns.claude")
 
+#: How long a carried turn may go with no report or ask from the runner and no write to
+#: the transcript before the endpoint ends it (the carry, above).
+CARRY_QUIET_S = 600.0
+#: How long the runner and the transcript must both be still before a transcript whose last
+#: record ends the turn ends a carried turn (the carry, above).
+CARRY_SETTLE_S = 5.0
+#: How often the endpoint looks at a carried turn while one is open.
+CARRY_TICK_S = 1.0
 #: How long `live()` waits for the runner's `/live` answer. Past it the live facts are
 #: unreadable: a start that asked for the draft or subagent refusal refuses, and a
 #: command refuses `draft` (an unreadable box holds).
@@ -233,12 +266,27 @@ class _Window:
 
 
 @dataclass
+class _Carry:
+    """The carried turn the endpoint watches (the carry, in the module's doc)."""
+
+    turn_id: str
+    #: The monotonic time the runner or the transcript last moved.
+    moved_at: float
+    #: The transcript's modification time at the last read, or None when unread.
+    mtime: float | None = None
+    #: Whether the transcript's last record was read at `mtime`.
+    judged: bool = False
+
+
+@dataclass
 class _ContextTask:
     """One context ask running once while the runner polls for its answer."""
 
     done: threading.Event = field(default_factory=threading.Event)
     context: str | None = None
     error: Exception | None = None
+    #: Wake items the prompt answer took, until the runner accepts or abandons it.
+    loan: list[tuple[str, str, str]] | None = None
 
 
 class ClaudeHarness(Harness):
@@ -247,6 +295,7 @@ class ClaudeHarness(Harness):
     name = "claude"
     can = frozenset({"deliver", "only-if-idle", "steer", "stop-handler", "clear", "exit",
                      "compact", "agents", "stop-shells", "guards", "after-tool", "usage",
+                     "reply-text",
                      "environ", "fork", "keep", "stale-agents"})
     live_wait_s = LIVE_WAIT_S
 
@@ -285,6 +334,7 @@ class ClaudeHarness(Harness):
         self._last_seq = 0
         self._report_replies: OrderedDict[int, dict[str, Any]] = OrderedDict()
         self._asks = itertools.count(1)
+        self._live_lock = threading.Lock()
         self._live: dict[int, list] = {}
         self._context_ids = itertools.count(1)
         self._context_tasks: dict[int, _ContextTask] = {}
@@ -300,6 +350,13 @@ class ClaudeHarness(Harness):
         #: The fork deliveries handed to the runner and not yet settled by a report.
         self._forks: set[str] = set()
         self.session_known = threading.Event()
+        #: The monotonic clock the carry reads.
+        self.clock = time.monotonic
+        #: How often the carry's thread looks (`CARRY_TICK_S`).
+        self.carry_tick_s = CARRY_TICK_S
+        self._carry: _Carry | None = None
+        self._ticker: threading.Thread | None = None
+        self._closing = threading.Event()
         #: Set once this process raised `load`.
         self._loaded = False
         self.server: leg.LegServer | None = None
@@ -337,13 +394,17 @@ class ClaudeHarness(Harness):
             "endpoint_version": ep.version, "pid": os.getpid(),
             "stop_after_clear": leg.STOP_AFTER_CLEAR, "guards": table,
             "after_tool_wait_ms": int(ep.after_tool_wait_s * 1000),
-            "floors": ep.floors.values(), "after_tool_io": list(ep.after_tool_io),
+            "floors": ep.gate_floors(), "after_tool_io": list(ep.after_tool_io),
             **health})
 
     def handle(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
+        carry = self._carry                     # a runner report or ask moves its turn
+        if carry is not None and path not in (
+                leg.PATH_LIVE, leg.PATH_AGENTS, leg.PATH_RECENT):
+            carry.moved_at = self.clock()
         if path == leg.PATH_REPORT:
             return self.report(body)
-        if path in (leg.PATH_LIVE, leg.PATH_AGENTS, leg.PATH_RECENT):
+        if path in (leg.PATH_LIVE, leg.PATH_AGENTS, leg.PATH_RECENT, leg.PATH_REPLY):
             self._live_answer(body)
             return {}
         if path == leg.PATH_STOP:
@@ -374,6 +435,7 @@ class ClaudeHarness(Harness):
         raise leg.BadRequest(f"no such path {path!r}")
 
     def close(self) -> None:
+        self._closing.set()
         if self.guards is not None:
             self.guards.close()
         if self.server is not None:
@@ -421,6 +483,13 @@ class ClaudeHarness(Harness):
             return ()
         return tuple((str(t[0]), str(t[1])) for t in turns
                      if isinstance(t, (list, tuple)) and len(t) >= 2)
+
+    def reply_text(self) -> str | None:
+        """The main loop's visible assistant text in the current turn so far, from the
+        runner's messages; None when there is none."""
+        answer = self._ask_runner(leg.LINE_REPLY, "reply text")
+        text = answer.get("text")
+        return text if isinstance(text, str) and text else None
 
     def _busy_agents(self, agents: Any) -> bool:
         """What the gate read of the subagents keeps the session busy: its entries, judged,
@@ -475,7 +544,7 @@ class ClaudeHarness(Harness):
         answer. Raises when the line is closed, the answer is late or it names an error."""
         ask = next(self._asks)
         slot: list = [threading.Event(), None]
-        with self._lock:
+        with self._live_lock:
             self._live[ask] = slot
         try:
             if not self._lines.write({"op": op, "ask": ask, **extra}):
@@ -483,7 +552,7 @@ class ClaudeHarness(Harness):
             if not slot[0].wait(LIVE_WAIT_S):
                 raise TimeoutError(f"the runner did not answer {what} within {LIVE_WAIT_S} s")
         finally:
-            with self._lock:
+            with self._live_lock:
                 self._live.pop(ask, None)
         answer = slot[1] or {}
         if answer.get("error") is not None:
@@ -670,22 +739,37 @@ class ClaudeHarness(Harness):
             record_path = _opt_str(body, "transcript_path")
             if record_path is not None:
                 self.record_path = record_path
+            turn_id = _opt_str(body, "turn_id")
+            if turn_id is not None and ep.turn_carried(turn_id):
+                log.info("the runner carried turn %s across its reload; it is open", turn_id)
+                self._carry = _Carry(turn_id, self.clock(), _mtime(self.record_path))
+                if self._ticker is None:
+                    self._ticker = threading.Thread(target=self._carry_loop, daemon=True,
+                                                    name="moxi-turns-carry")
+                    self._ticker.start()
             self._learn(_opt_str(body, "session_id"))
         elif kind == leg.R_TURN_START:
             turn_id = _opt_str(body, "turn_id")
+            prompted = _opt_bool(body, "prompted")
             w = self._window
             if w is None:
-                ep.turn_started(turn_id)
+                ep.turn_started(turn_id, prompted=prompted)
                 return
             if w.held_set:
                 ep.turn_released(w.held)   # only the last can be the delivery's
-            ep.turn_started(turn_id, held=True)
+            ep.turn_started(turn_id, held=True, prompted=prompted)
             w.held, w.held_set = turn_id, True
         elif kind == leg.R_TURN_COMPLETE:
             # A turn with no final text ends with no answer (None), as on Codex.
             answer = body.get("answer")
             ep.turn_ended(_opt_str(body, "turn_id"), _outcome(body),
                           answer=answer if isinstance(answer, str) and answer else None)
+        elif kind == leg.R_TURN_UNCARRIED:
+            turn_id = _opt_str(body, "turn_id")
+            if turn_id is None or not ep.end_carried(
+                    turn_id, "the runner's session record no longer holds it"):
+                log.info("turn.uncarried for %s, which is not the open carried turn; it "
+                         "changes nothing", turn_id)
         elif kind == leg.R_SUBMIT_CLOSE:
             delivery, end = body.get("delivery"), body.get("end")
             if end not in leg.ENDS:
@@ -758,6 +842,47 @@ class ClaudeHarness(Harness):
         ep.lost(delivery, reason)
         return {}
 
+    def carry_tick(self) -> None:
+        """One look at the carried turn: end it when the transcript shows it ended or the
+        bound passed (the carry, in the module's doc)."""
+        with self._lock:
+            carry = self._carry
+            if carry is None:
+                return
+            turn = self.endpoint.ledger.open
+            if turn is None or not turn.carried or turn.turn_id != carry.turn_id:
+                self._carry = None
+                return
+            now, path = self.clock(), self.record_path
+            mtime = _mtime(path)
+            if mtime != carry.mtime:
+                carry.mtime, carry.moved_at, carry.judged = mtime, now, False
+            quiet = now - carry.moved_at
+            why = None
+            if quiet >= CARRY_QUIET_S:
+                why = (f"no word from the runner and no write to the transcript in "
+                       f"{int(CARRY_QUIET_S)} s")
+            elif path is not None and quiet >= CARRY_SETTLE_S and not carry.judged:
+                carry.judged = True
+                if claude_stale.ends_turn(path):
+                    why = "the transcript's last record ends the turn"
+            if why is None:
+                return
+            self._carry = None
+            self.endpoint.end_carried(carry.turn_id, why)
+        self._hand_next()
+
+    def _carry_loop(self) -> None:
+        while not self._closing.wait(self.carry_tick_s):
+            try:
+                self.carry_tick()
+            except Exception:  # noqa: BLE001 - one failed look leaves the next
+                log.exception("the look at the carried turn failed")
+            with self._lock:
+                if self._carry is None:
+                    self._ticker = None
+                    return
+
     def _learn(self, session_id: str | None) -> None:
         if not session_id:
             return
@@ -771,7 +896,7 @@ class ClaudeHarness(Harness):
     # -- asks ---------------------------------------------------------------------------
 
     def _live_answer(self, body: dict[str, Any]) -> None:
-        with self._lock:
+        with self._live_lock:
             slot = self._live.get(body.get("ask"))
         if slot is not None:
             slot[1] = body
@@ -815,8 +940,13 @@ class ClaudeHarness(Harness):
             if isinstance(ask, bool) or not isinstance(ask, int):
                 raise leg.BadRequest('a context cancellation needs "ask", a whole number')
             with self._lock:
-                cancelled = self._context_tasks.pop(ask, None) is not None
-            return {"cancelled": cancelled}
+                task = self._context_tasks.pop(ask, None)
+                loan = None if task is None else task.loan
+                if task is not None:
+                    task.loan = None
+            if loan:
+                self.endpoint.restore_wake_loan(loan)
+            return {"cancelled": task is not None}
         if ask is None:
             ask = next(self._context_ids)
             task = _ContextTask()
@@ -835,8 +965,12 @@ class ClaudeHarness(Harness):
             if abandon_ms is not None:
                 def abandon() -> None:
                     with self._lock:
-                        if self._context_tasks.get(ask) is task:
-                            self._context_tasks.pop(ask, None)
+                        if self._context_tasks.get(ask) is not task:
+                            return
+                        self._context_tasks.pop(ask, None)
+                        loan = task.loan
+                        task.loan = None
+                    self.endpoint.restore_wake_loan(loan)
 
                 timer = threading.Timer(abandon_ms / 1000, abandon)
                 timer.daemon = True
@@ -848,6 +982,16 @@ class ClaudeHarness(Harness):
                 except Exception as exc:  # noqa: BLE001 -- returned on the polling request
                     task.error = exc
                 finally:
+                    task.loan = self.endpoint.detach_wake_loan()
+                    with self._lock:
+                        abandoned = self._context_tasks.get(ask) is not task
+                        if abandoned:
+                            loan = task.loan
+                            task.loan = None
+                        else:
+                            loan = None
+                    if loan:
+                        self.endpoint.restore_wake_loan(loan)
                     task.done.set()
 
             threading.Thread(target=answer, daemon=True,
@@ -867,7 +1011,10 @@ class ClaudeHarness(Harness):
             return {"ask": ask, "pending": True}
         with self._lock:
             self._context_tasks.pop(ask, None)
+            loan = task.loan
+            task.loan = None
         if task.error is not None:
+            self.endpoint.restore_wake_loan(loan)
             raise task.error
         return {"context": task.context}
 
@@ -1191,9 +1338,24 @@ def find_record(session_id: str, env: Mapping[str, str] | None = None) -> list[P
     return found
 
 
+def _mtime(path: str | None) -> float | None:
+    """The modification time of the file at `path`, or None with no path or no file."""
+    if path is None:
+        return None
+    try:
+        return os.stat(path).st_mtime
+    except OSError:
+        return None
+
+
 def _opt_str(body: dict[str, Any], key: str) -> str | None:
     value = body.get(key)
     return value if isinstance(value, str) and value else None
+
+
+def _opt_bool(body: dict[str, Any], key: str) -> bool | None:
+    value = body.get(key)
+    return value if isinstance(value, bool) else None
 
 
 def _outcome(body: dict[str, Any]) -> str:

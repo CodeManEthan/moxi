@@ -509,11 +509,16 @@ class HeldApi:
     class SlotsError(Exception):
         pass
 
-    def __init__(self, *, error=False):
-        self.screen_obj = SimpleNamespace(name="AGY_FILE_ACCESS")
-        self.AGY_FILE_ACCESS = self.screen_obj
+    def __init__(self, *, name="AGY_FILE_ACCESS", error=False, rows=()):
+        self.file_screen_obj = SimpleNamespace(name="AGY_FILE_ACCESS")
+        self.card_screen_obj = SimpleNamespace(
+            name="AGY_CARD", phrases=("↑/↓ Navigate", "esc to cancel"), marker=">")
+        self.AGY_FILE_ACCESS = self.file_screen_obj
+        self.AGY_CARD = self.card_screen_obj
+        self.screen_obj = self.card_screen_obj if name == "AGY_CARD" else self.file_screen_obj
         self.showing = True
         self.error = error
+        self.rows = tuple(rows)
         self.reads = []
         self.keys = []
 
@@ -521,9 +526,10 @@ class HeldApi:
         self.reads.append((slot, list(screens)))
         if self.error:
             raise self.SlotsError("slots is down")
+        showing = self.showing and self.screen_obj in screens
         return SimpleNamespace(
-            screen=self.screen_obj if self.showing else None,
-            full=self.showing, why="", rows=(), dead=False)
+            screen=self.screen_obj if showing else None,
+            full=showing, why="", rows=self.rows, dead=False)
 
     def answer_screen(self, slot, screen, wait_s=5):
         self.keys.append(screen)
@@ -548,7 +554,9 @@ def test_startup_held_skips_a_name_an_older_slots_lacks():
     from moxi_launcher import startup
 
     api = HeldApi()
-    assert startup.held("antigravity", api) == [api.screen_obj]
+    assert startup.held("antigravity", api) == [api.file_screen_obj, api.card_screen_obj]
+    older = SimpleNamespace(AGY_FILE_ACCESS=api.file_screen_obj)
+    assert startup.held("antigravity", older) == [api.file_screen_obj]
     assert startup.held("antigravity", SimpleNamespace()) == []
     assert startup.held("claude", api) == []
 
@@ -569,6 +577,7 @@ def test_a_held_screen_is_told_once_per_showing_and_cleared(tmp_path):
         held_notices = [e for e in notices if "is held at" in e.detail.get("text", "")]
         assert len(held_notices) == 1
         assert "AGY_FILE_ACCESS" in held_notices[0].detail["text"]
+        assert "question" not in events(job, "held-screen")[0].detail
         assert "queue remove --end j" in held_notices[0].detail["text"]
         assert api.keys == []
         assert "held at AGY_FILE_ACCESS" in "\n".join(tick.listing().lines)
@@ -583,6 +592,70 @@ def test_a_held_screen_is_told_once_per_showing_and_cleared(tmp_path):
         assert len(events(job, "held-screen")) == 2
         assert len([e for e in events(job, "notice")
                     if "is held at" in e.detail.get("text", "")]) == 2
+    finally:
+        conn.close()
+
+
+def test_an_agy_card_is_told_with_its_anchored_question(tmp_path):
+    job = running(tmp_path, rule="")
+    rows = (
+        "",
+        "Reason: Sending an HTTP POST request to the external server https://example.com/ "
+        "transmits data to a remote system and may trigger state changes that the user "
+        "cannot undo.",
+        "Requesting permission for:",
+        "   curl -sS -X POST https://example.com/ -d probe=1",
+        "",
+        "Run this command?",
+        "> 1. Yes, run command",
+        "  2. Yes, and always allow in this conversation for commands that start with "
+        "'curl -sS -X POST https://example.com/ -d probe=1'",
+        "  3. Yes, and always allow for commands that start with 'curl -sS -X POST "
+        "https://example.com/ -d probe=1' (Persist to settings.json)",
+        "  4. No, cancel",
+        "",
+        "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command",
+        "esc to cancel" + " " * 160 + "auto · Gemini 4 Neon · high",
+    )
+    api, clock = HeldApi(name="AGY_CARD", rows=rows), Clock()
+    conn = store.connect()
+    try:
+        held_watch(conn, job, api, clock)(held_row(conn, job))
+        [event] = events(job, "held-screen")
+        assert event.detail["screen"] == "AGY_CARD"
+        assert event.detail["question"] == "Run this command?"
+        notices = [e for e in events(job, "notice")
+                   if "is held at" in e.detail.get("text", "")]
+        assert len(notices) == 1
+        assert 'is held at agy\'s card "Run this command?" in slot 3' \
+            in notices[0].detail["text"]
+        assert api.reads == [("3", [api.file_screen_obj, api.card_screen_obj])]
+    finally:
+        conn.close()
+
+
+def test_an_agy_card_without_a_readable_question_is_told_by_screen_name(tmp_path):
+    job = running(tmp_path, rule="")
+    rows = (
+        "Run this command",
+        "> 1. Yes, run command",
+        "  2. No, cancel",
+        "  ↑/↓ Navigate",
+        "esc to cancel                         auto · Gemini 4 Neon · high",
+    )
+    api, clock = HeldApi(name="AGY_CARD", rows=rows), Clock()
+    conn = store.connect()
+    try:
+        watch = held_watch(conn, job, api, clock)
+        watch(held_row(conn, job))
+        [event] = events(job, "held-screen")
+        assert event.detail["screen"] == "AGY_CARD"
+        assert "question" not in event.detail
+        notices = [e for e in events(job, "notice")
+                   if "is held at" in e.detail.get("text", "")]
+        assert len(notices) == 1
+        assert "is held at antigravity's AGY_CARD in slot 3" in notices[0].detail["text"]
+        assert not any("held screen unread" in line for line in watch.lines)
     finally:
         conn.close()
 

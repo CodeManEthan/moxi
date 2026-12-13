@@ -1,5 +1,5 @@
-"""A granted sender posts one message to its recipient, and the hand-in carries the
-invocation id.
+"""A granted sender posts one report or finding to its recipient, and the hand-in
+carries its invocation id and, for a finding, its kind.
 
 `deliver` answers before it returns. A revoked grant, a wrong credential, or a send
 that names anyone but the recipient posts nothing. The invocation rides on the
@@ -21,12 +21,15 @@ from moxi.store import transaction
 from moxi_comms import api, grants, machine_line, store, wire
 from moxi_comms.adapters import harness
 from moxi_comms.adapters.claude_adapter import ClaudeAdapter
-from moxi_comms.adapters.claude_shim import first_hand, invocation_of, report_kw
+from moxi_comms.adapters.claude_adapter import _hand_args as claude_hand_args
+from moxi_comms.adapters.claude_shim import (first_hand, invocation_of, report_kind_of,
+                                             report_kw)
 from moxi_comms.adapters.codex import CodexAdapter
+from moxi_comms.adapters.codex import _hand_args as codex_hand_args
 from moxi_comms.adapters.opencode import OpenCodeAdapter
 from moxi_comms.client import DaemonClient, DaemonError, DaemonNoAnswer
 from moxi_comms.paths import daemon_socket
-from moxi_comms.record import AUTHOR_RESERVED
+from moxi_comms.record import AUTHOR_RESERVED, RecordError
 from moxi_comms.store import open_read, open_write
 
 NAME = "builder-subconscious@acme"
@@ -228,6 +231,34 @@ def test_a_daemon_with_no_granted_senders_posts_nothing(monkeypatch):
     assert messages() == 0
 
 
+def test_a_daemon_from_before_findings_refuses_one_and_still_posts_a_report(monkeypatch):
+    """A daemon that grants sends but does not list findings must not store a finding."""
+    sent = []
+
+    class Before:
+        capabilities = (grants.GRANTED_CAPABILITY,)
+
+        def connect(self):
+            return self
+
+        def send(self, *args, **kwargs):
+            sent.append(kwargs.get("report_kind"))
+            return {"message_id": "m-1"}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(grants, "DaemonClient", lambda path: Before())
+    _grant_id, got = claimed()
+    finding = grants.deliver(got, "inv-1", "the streamed finding", kind="finding")
+    assert finding.outcome == REFUSED and finding.message_id is None
+    assert "finding" in (finding.reason or "")
+    assert sent == []
+    report = grants.deliver(got, "inv-1", "the report")
+    assert report.outcome == POSTED and report.message_id == "m-1"
+    assert sent == ["report"]
+
+
 def test_a_post_that_gets_no_answer_says_so(monkeypatch):
     class Silent:
         capabilities = (grants.GRANTED_CAPABILITY,)
@@ -332,6 +363,8 @@ def test_one_hand_in_carries_one_invocation():
     first = {"message_id": "2", "text": "b", "report": "inv-1"}
     second = {"message_id": "3", "text": "c", "report": "inv-2"}
     same = {"message_id": "4", "text": "d", "report": "inv-1"}
+    finding = {"message_id": "5", "text": "e", "report": "inv-1",
+               "report_kind": "finding"}
     assert invocation_of(ordinary) is None
     assert invocation_of({"report": ""}) is None
     assert invocation_of(first) == "inv-1"
@@ -339,6 +372,9 @@ def test_one_hand_in_carries_one_invocation():
     assert take == [first] and rest == [ordinary, second]
     take, rest = first_hand([first, same, second])
     assert take == [first, same] and rest == [second]
+    take, rest = first_hand([first, finding, same])
+    assert take == [first, same] and rest == [finding]
+    assert report_kind_of(first) == "report" and report_kind_of(finding) == "finding"
     whole, left = first_hand([ordinary, {"message_id": "9", "text": "e"}])
     assert left == [] and len(whole) == 2
 
@@ -351,24 +387,46 @@ def test_one_hand_in_carries_one_invocation():
     def stars(text, **kwargs):
         del text, kwargs
 
+    def kinds(text, *, report=None, report_kind=None):
+        del text, report, report_kind
+
     assert report_kw(accepts, [first]) == {"report": "inv-1"}
     assert report_kw(stars, [first]) == {"report": "inv-1"}
+    assert report_kw(kinds, [first]) == {"report": "inv-1"}
+    assert report_kw(kinds, [finding]) == {
+        "report": "inv-1", "report_kind": "finding"}
+    assert report_kw(stars, [finding]) == {
+        "report": "inv-1", "report_kind": "finding"}
     assert report_kw(plain, [first]) == {}
     assert report_kw(accepts, [ordinary]) == {}
 
 
-def test_the_claude_hand_in_passes_the_invocation_when_the_session_accepts_it():
+def test_adapter_hand_ins_omit_the_default_report_kind_for_older_endpoints():
+    def endpoint(text, **kwargs):
+        del text, kwargs
+
+    for hand_args in (claude_hand_args, codex_hand_args):
+        assert hand_args(endpoint, "r", (), "inv-1", "report") == {
+            "ref": "r", "by": "comms", "senders": (), "report": "inv-1"}
+        assert hand_args(endpoint, "r", (), "inv-1", "finding") == {
+            "ref": "r", "by": "comms", "senders": (), "report": "inv-1",
+            "report_kind": "finding"}
+
+
+def test_the_claude_hand_in_passes_a_findings_invocation_and_kind_on_the_fallback():
     seen = []
 
     class Session:
         capabilities = {"steer"}
 
-        def steer(self, text, *, ref=None, by=None, senders=(), report=None):
-            seen.append(("steer", report, ref, by, tuple(senders)))
+        def steer(self, text, *, ref=None, by=None, senders=(), report=None,
+                  report_kind=None):
+            seen.append(("steer", report, report_kind, ref, by, tuple(senders)))
             return Box(Refused("idle"))
 
-        def deliver(self, text, *, ref=None, by=None, senders=(), report=None):
-            seen.append(("deliver", report, ref, by, tuple(senders)))
+        def deliver(self, text, *, ref=None, by=None, senders=(), report=None,
+                    report_kind=None):
+            seen.append(("deliver", report, report_kind, ref, by, tuple(senders)))
             return Box(Refused("busy"))
 
     shim = SimpleNamespace(
@@ -381,11 +439,12 @@ def test_the_claude_hand_in_passes_the_invocation_when_the_session_accepts_it():
     )
     adapter = ClaudeAdapter(shim, 1, turns=Turns)
     adapter.session = Session()
-    adapter._handover("hello", 9, steer=True, senders=(NAME,), report="inv-1")
+    adapter._handover("hello", 9, steer=True, senders=(NAME,), report="inv-1",
+                      report_kind="finding")
     join_named("comms-claude-wait")
     assert seen == [
-        ("steer", "inv-1", "9", "comms", (NAME,)),
-        ("deliver", "inv-1", "9", "comms", (NAME,)),
+        ("steer", "inv-1", "finding", "9", "comms", (NAME,)),
+        ("deliver", "inv-1", "finding", "9", "comms", (NAME,)),
     ]
 
 
@@ -418,18 +477,20 @@ def test_the_claude_hand_in_omits_the_invocation_when_the_session_has_no_paramet
     assert seen == [("steer", "9", "comms", (NAME,)), ("deliver", "9", "comms", (NAME,))]
 
 
-def test_the_codex_hand_in_repeats_the_invocation_on_the_fallback():
+def test_the_codex_hand_in_repeats_a_findings_invocation_and_kind_on_the_fallback():
     seen = []
     wait_threads = []
 
     class Session:
-        def steer(self, text, *, ref=None, by=None, senders=(), report=None):
-            seen.append(("steer", report))
+        def steer(self, text, *, ref=None, by=None, senders=(), report=None,
+                  report_kind=None):
+            seen.append(("steer", report, report_kind))
             return Box(Refused("idle"), delay_s=0.05)
 
-        def deliver(self, text, *, ref=None, by=None, senders=(), report=None):
+        def deliver(self, text, *, ref=None, by=None, senders=(), report=None,
+                    report_kind=None):
             wait_threads.append(threading.current_thread().name)
-            seen.append(("deliver", report))
+            seen.append(("deliver", report, report_kind))
             return Box(Refused("busy"))
 
     host = SimpleNamespace(
@@ -441,11 +502,13 @@ def test_the_codex_hand_in_repeats_the_invocation_on_the_fallback():
     host._live = lambda hand: CodexAdapter._live(host, hand)
     host._on_result = lambda hand, value: None
     CodexAdapter._hand_in(host, "hello", 4, ("4",), steer=True, senders=(NAME,),
-                          report="inv-9")
+                          report="inv-9", report_kind="finding")
     join_named("comms-hosted-wait")
     assert wait_threads == ["comms-hosted-wait"]
-    assert seen == [("steer", "inv-9"), ("deliver", "inv-9")]
+    assert seen == [("steer", "inv-9", "finding"),
+                    ("deliver", "inv-9", "finding")]
     assert host.hands["4"].report == "inv-9"
+    assert host.hands["4"].report_kind == "finding"
 
 
 def test_a_harness_digest_carries_one_invocation_and_ordinary_mail_stays_whole():
@@ -625,4 +688,29 @@ def test_the_route_answers_none_when_posted(rig):
     assert (row.author_kind, row.author_id) == (AUTHOR_RESERVED, NAME)
     assert "the finding" in row.content and credential not in row.content
     assert rig.record.report_of(row.id) == "inv-1"
-    assert wait_for_payload(shim, row.id)["report"] == "inv-1"
+    assert rig.record.report_kind_of(row.id) == "report"
+    payload = wait_for_payload(shim, row.id)
+    assert payload["report"] == "inv-1" and "report_kind" not in payload
+
+
+def test_the_route_marks_a_finding_in_the_store_and_daemon_payload(rig):
+    shim = parent(rig)
+    route = session_route()
+    token = route.claim(grant())
+    before = len(history(rig))
+    assert route.finding(token, "inv-1", "the streamed finding") is None
+    rows = history(rig)
+    assert len(rows) == before + 1
+    row = rows[-1]
+    assert rig.record.report_of(row.id) == "inv-1"
+    assert rig.record.report_kind_of(row.id) == "finding"
+    payload = wait_for_payload(shim, row.id)
+    assert (payload["report"], payload["report_kind"]) == ("inv-1", "finding")
+
+
+@pytest.mark.parametrize("backend", ["mock", "local"], indirect=True)
+def test_both_records_refuse_an_unknown_granted_post_kind(rig):
+    with pytest.raises(RecordError, match="kind is one of report, finding"):
+        rig.record.post_as_granted(
+            NAME, rig.names_channel, "the text", grant_id="grant-1",
+            invocation="inv-1", kind="note")

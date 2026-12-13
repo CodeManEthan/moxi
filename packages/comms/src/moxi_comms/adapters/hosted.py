@@ -112,7 +112,7 @@ from pathlib import Path
 from . import headless as headless_mod
 from .headless import ANSWER
 from .claude_shim import (DELIVERY_BY, digest_senders, first_hand, invocation_of,
-                          render_digest, takes_report)
+                          render_digest, report_kind_of, takes_report, takes_report_kind)
 from .harness import (FLUSH_RETRY, SOURCE_CLEAR, SOURCE_COMPACT, SOURCE_RESUME,
                       SOURCE_STARTUP, HarnessAdapter, launch_stamp)
 
@@ -160,11 +160,13 @@ class _Unsent:
         return self._value
 
 
-def _hand_args(fn, ref, senders, report) -> dict:
+def _hand_args(fn, ref, senders, report, report_kind=None) -> dict:
     """The keyword arguments of one hand-in. `report` is included when `fn` accepts it."""
     args = {"ref": ref, "by": DELIVERY_BY, "senders": senders}
     if report is not None and takes_report(fn):
         args["report"] = report
+        if report_kind == "finding" and takes_report_kind(fn):
+            args["report_kind"] = report_kind
     return args
 
 
@@ -177,13 +179,14 @@ class Hand:
     one is not, nor is its fallback. The headless brief's hand has no senders."""
 
     def __init__(self, ref: str, digest, ids, text: str, *, steer: bool, senders=(),
-                 report: str | None = None):
+                 report: str | None = None, report_kind: str | None = None):
         self.ref = ref
         self.digest = digest
         self.ids = tuple(ids)
         self.text = text
         self.senders = tuple(senders)
         self.report = report
+        self.report_kind = report_kind
         self.steer = steer
         self.delivery = None
         self.fell_back = False
@@ -748,7 +751,7 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
             self.hands.clear()
             self.turn_open = False
         if ids:
-            self.report_turn_end(unhandled=ids)
+            self.report_turn_end(unhandled=ids, hand_in_failed=True)
         self.log.info("the hosted session of %s ended: %s", self.agent.qualified, reason)
         if not self._stop.is_set():
             self.exit_hook()
@@ -853,7 +856,8 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
             self.marks[str(high)] = self.claims.hold_mark()
             receipt = self._hand_in(text, high, ids, steer=True,
                                     senders=digest_senders(batch),
-                                    report=invocation_of(batch[0]) if batch else None)
+                                    report=invocation_of(batch[0]) if batch else None,
+                                    report_kind=report_kind_of(batch[0]) if batch else None)
         except BaseException:
             self.release_held(ids)
             raise
@@ -868,7 +872,8 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
         self.on_delivered(text, high, identity, len(batch), receipt)
         return text
 
-    def deliver(self, text: str, high: int, identity, count: int, *, report=None):
+    def deliver(self, text: str, high: int, identity, count: int, *, report=None,
+                report_kind=None):
         """Hand the boundary digest to turns by `deliver`, named by its digest id. The
         receipt is the ref; the digest settles from its turn's end, or from its own
         outcome when no turn will name it. Never `REQUEUE`: a hand-in whose answer did
@@ -876,10 +881,10 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
         `report` is the invocation id when the digest is one granted send."""
         return self._hand_in(text, high, self.digest_ids(high), steer=False,
                              senders=digest_senders(self.digest_batch(high)),
-                             report=report)
+                             report=report, report_kind=report_kind)
 
     def _hand_in(self, text: str, high: int, ids, *, steer: bool, senders=(),
-                 report: str | None = None) -> str:
+                 report: str | None = None, report_kind: str | None = None) -> str:
         """One digest to the session, by `steer` or `deliver`, with `by="comms"` and its
         messages' `senders`, and a thread that waits for its outcome. `report` goes
         along when the session's method accepts it. The hand is recorded before the
@@ -888,12 +893,12 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
             digest = self.digest_of.get(str(high))
             ref = str(digest) if digest is not None else f"message-{high}"
             hand = Hand(ref, digest, ids, text, steer=steer, senders=senders,
-                        report=report)
+                        report=report, report_kind=report_kind)
             self.hands[ref] = hand
             session = self.session
         try:
             call = session.steer if steer else session.deliver
-            delivery = call(text, **_hand_args(call, ref, senders, report))
+            delivery = call(text, **_hand_args(call, ref, senders, report, report_kind))
         except Exception as exc:                              # noqa: BLE001
             self.log.warning("the hand-in of digest %s failed: %s", ref, exc)
             delivery = _Unsent(HandInFailed(f"the hand-in failed: {type(exc).__name__}: "
@@ -946,7 +951,7 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
         try:
             hand.delivery = session.deliver(
                 hand.text, **_hand_args(session.deliver, hand.ref, hand.senders,
-                                        hand.report))
+                                        hand.report, hand.report_kind))
         except Exception as exc:                              # noqa: BLE001
             hand.delivery = _Unsent(HandInFailed(f"the hand-in failed: "
                                                  f"{type(exc).__name__}: {exc}"), hand.ref)
@@ -977,7 +982,7 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
                          self.agent.qualified,
                          "was refused" if kind == "Refused" else "was lost", reason,
                          len(hand.ids))
-        self.report_turn_end(unhandled=hand.ids)
+        self.report_turn_end(unhandled=hand.ids, hand_in_failed=True)
 
     def on_delivered(self, text: str, high: int, identity, count: int, receipt) -> None:
         if self._daemon is not None:

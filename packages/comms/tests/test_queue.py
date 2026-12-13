@@ -119,7 +119,8 @@ class Peer:
                            {"identity": self.q, **fields})
         self.sync()
 
-    def turn(self, handled=(), unhandled=(), *, answered=False) -> dict:
+    def turn(self, handled=(), unhandled=(), *, answered=False,
+             hand_in_failed=False, turned=True) -> dict:
         """A turn end, as an adapter sends it: one digest opened for the `handled`
         message ids and one for the `unhandled` ones, then `turn_ended` naming them,
         marked `answered` when the turn ended with the model's answer. Returns the
@@ -131,10 +132,12 @@ class Peer:
             return [self.client.call("open_digest", {"ids": ids}, timeout=5.0)["digest"]]
 
         handled_d, unhandled_d = opened(handled), opened(unhandled)
-        fields = {"identity": self.q, "turned": True, "handled": handled_d,
+        fields = {"identity": self.q, "turned": turned, "handled": handled_d,
                   "unhandled": unhandled_d}
         if answered:
             fields["answered"] = True
+        if hand_in_failed:
+            fields["hand_in_failed"] = True
         answer = self.client.call("turn_ended", fields, timeout=5.0)
         self.sync()
         return answer
@@ -429,6 +432,8 @@ RELEASE_TABLE = [
     ("ready none", cache.WARM, "none"),
     ("turn", cache.WARM, "all"),
     ("turn", cache.COLD, "none"),
+    ("turn hand-in-failed", cache.WARM, "none"),
+    ("turn hand-in-failed", cache.COLD, "none"),
     ("turn none", cache.WARM, "none"),
     ("register", cache.WARM, "unflagged"),
     ("register", cache.COLD, "none"),
@@ -469,6 +474,8 @@ def test_the_release_table(rig, reads, peers, kind, event, read, releases):
                        .get(arg, arg))
         elif event == "turn":
             peer.turn()
+        elif event == "turn hand-in-failed":
+            peer.turn(hand_in_failed=True, turned=False)
         elif event == "turn none":
             peer.activity(kind="turn", turned=True)
         elif event == "relook":
@@ -480,6 +487,34 @@ def test_the_release_table(rig, reads, peers, kind, event, read, releases):
     assert peer.handed() == expected
     assert peer.held() == expected, "every release carries held: true"
     assert rows(rig, q) == {plain, flagged}, "a release deletes no row"
+
+
+def test_a_failed_hand_in_settles_inside_an_earlier_turns_window_without_closing_it(
+        rig, reads, peers):
+    """A failed hand-in joins an earlier turn's exclusion set before its row waits.
+    The earlier window stays open and its passing read hands the other row only."""
+    reads[REVIEWER_Q] = cache.WARM
+    peer = peers()
+    failed = post(rig, [REVIEWER_Q], "the hand-in fails")
+    assert wait_until(lambda: peer.handed() == [failed])
+    reads[REVIEWER_Q] = cache.COLD
+    other = post(rig, [REVIEWER_Q], "waits for the earlier turn")
+    row_for(rig, REVIEWER_Q, other)
+    peer.turn(turned=False)
+    window = rig.daemon._windows[REVIEWER_Q]
+    binding = rig.daemon.bindings[REVIEWER_Q]
+    with rig.daemon._lock:
+        binding.turned = False
+        rig.daemon.turned_ids.discard(binding.session_id)
+    peer.turn(unhandled=[failed], hand_in_failed=True, turned=False)
+    assert rig.daemon._windows[REVIEWER_Q] is window and not window.closed
+    assert failed in window.exclude
+    assert binding.turned is False, "a failed hand-in is no evidence of a turn"
+    reads[REVIEWER_Q] = cache.WARM
+    rig.daemon._window_read(window)
+    peer.sync()
+    assert peer.handed() == [failed, other]
+    assert rows(rig, REVIEWER_Q) == {failed, other}
 
 
 # ============================================================ (d) re-hand

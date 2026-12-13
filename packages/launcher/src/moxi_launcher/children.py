@@ -20,6 +20,11 @@ user's table of a shipped name replaces the shipped one whole. A child preset ma
 from another with `from = "NAME"`, one level deep: its own keys win key by key, its
 `report` table's included.
 
+A shipped `[child.NAME]` table holding only `retired = "TEXT"` is a retired marker,
+not a preset. It is left out of the catalogue. Turning it on is refused
+`retired-child` with the shipping module's text; using it as `from` adds the copy fix.
+A user's table of the same name replaces the marker as it replaces a shipped preset.
+
 **Turning one on.** A child is on for a launch when its name appears in the launch's
 nested settings: `[defaults.child.NAME]` (every launch), the named preset's
 `child.NAME` (`[seat.S.child.NAME]`, `[project.P.child.NAME]`), or `--child NAME`; and
@@ -81,6 +86,8 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
+from moxi import modules
+
 # keep-sorted start
 from . import parent_refuse
 from .catalog import Refused
@@ -112,6 +119,8 @@ _STATUS_LABEL = re.compile(r"[A-Za-z0-9_-]+(?: [A-Za-z0-9_-]+){0,5}")
 _STATUS_TAG = re.compile(r"[A-Za-z0-9_-]{1,40}")
 #: The heading line the fire text goes under, below a brief that does not hold it.
 FIRE_HEADING = "The text that fired you:"
+#: The heading for the fire text of a child started by its parent's by-name ask.
+ASK_HEADING = "The main agent asks:"
 #: The contexts that put the fire text in a fresh child's first turn ahead of its brief.
 _CONTEXT_HOLDS_TEXT = frozenset({"prompt", "recent-turns"})
 #: The prefix `--leave-out` takes a child out by.
@@ -158,6 +167,14 @@ KEYS: Mapping[str, KeySpec] = MappingProxyType({
                        doc="The parent event that starts this child."),
     "trigger_prompts": KeySpec(_ENUM, "own", ("own", "own-and-deliveries"),
                                doc="Which submitted prompts trigger the child."),
+    "refire": KeySpec(_ENUM, "replace", ("replace", "feed"),
+                      doc="Replace an earlier firing, or feed work into its running turn."),
+    "parent_replies": KeySpec(_ENUM, "none", ("none", "feed", "feed-and-wait"),
+                              doc="Whether the parent's own-turn replies feed the child.",
+                              label="Parent replies"),
+    "parent_instructions": KeySpec(_STR, "", doc="Start context given to the parent while "
+                                                   "this child is on.",
+                                  label="Parent instructions"),
     "hold": KeySpec(_ENUM, "none", ("none", "timed", "until-report"),
                     doc="How long the parent waits after starting the child."),
     "hold_s": KeySpec(_INT, 10, low=1, high=600,
@@ -204,6 +221,8 @@ _SUBAGENT_ROWS = frozenset({"tool_limit", "tool_limit_list"})
 #: The harnesses a launch runs no children on: a child there is refused `child-needs`, and
 #: the page server's catalog sends such a harness no child form.
 NO_CHILDREN = frozenset({"codex"})
+#: The turns interface that exposes adapter capabilities.
+_TURNS_INTERFACE = 6
 #: The values this launcher can't run yet, by key: a child naming one is refused
 #: `not-yet`, naming the value. Every value of every key runs now, so it is empty.
 NOT_YET: Mapping[str, frozenset] = MappingProxyType({})
@@ -229,6 +248,14 @@ def _hint_leave_out(name: str) -> str:
     return f"or leave the child out with --leave-out {LEAVE_OUT_PREFIX}{name}"
 
 
+def _adapter_capabilities(harness: str) -> frozenset[str]:
+    """Capabilities turns' adapter for ``harness`` declares, or none without that API."""
+    found = modules.load("turns", interface=_TURNS_INTERFACE)
+    if not found.ok or found.api is None:
+        return frozenset()
+    return frozenset(found.api.adapter_capabilities(harness))
+
+
 # -- the presets -------------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -238,6 +265,15 @@ class Saved:
 
     name: str
     values: Mapping[str, object]
+    origin: str
+
+
+@dataclass(frozen=True)
+class Retired:
+    """A child preset name a module retired: its name, migration text and module."""
+
+    name: str
+    text: str
     origin: str
 
 
@@ -277,17 +313,21 @@ def _module_entries(entries: Iterable | None) -> list:
     return list(modules.extensions(GROUP))
 
 
-def shipped(entries: Iterable | None = None) -> tuple[dict[str, Saved], dict[str, list[str]]]:
-    """The child presets installed modules ship: `(by name, conflicts)`, conflicts naming
-    each name two or more modules ship, with the modules. Each entry (`moxi.modules`'
-    `Extension`) names its module (`.module`) and a TOML file in a package (`.target`,
-    `package:file.toml`); `entries` stand in for the group (tests). A file that does not
-    read is skipped and logged."""
+def _read_shipped(entries: Iterable | None = None
+                  ) -> tuple[dict[str, Saved], dict[str, Retired], dict[str, list[str]]]:
+    """The child presets installed modules ship: `(active, retired, conflicts)`.
+
+    A retired marker is a child table holding only a text `retired` key. Conflicts name
+    each name two or more modules claim, active or retired, with the modules. Each entry
+    (`moxi.modules`' `Extension`) names its module (`.module`) and a TOML file in a
+    package (`.target`, `package:file.toml`); `entries` stand in for the group (tests). A
+    file that does not read is skipped and logged.
+    """
     import logging
     from importlib import resources
 
     log = logging.getLogger("moxi.launcher")
-    found: dict[str, list[Saved]] = {}
+    found: dict[str, list[Saved | Retired]] = {}
     for ep in _module_entries(entries):
         package, _, file = str(ep.target).partition(":")
         try:
@@ -304,16 +344,37 @@ def shipped(entries: Iterable | None = None) -> tuple[dict[str, Saved], dict[str
             continue
         for name, values in tables.items():
             if isinstance(values, dict):
-                found.setdefault(name, []).append(
-                    Saved(name, MappingProxyType(dict(values)), str(ep.module)))
+                if set(values) == {"retired"} and isinstance(values["retired"], str):
+                    item: Saved | Retired = Retired(
+                        name, values["retired"], str(ep.module))
+                else:
+                    item = Saved(name, MappingProxyType(dict(values)), str(ep.module))
+                found.setdefault(name, []).append(item)
     by_name: dict[str, Saved] = {}
+    retired: dict[str, Retired] = {}
     conflicts: dict[str, list[str]] = {}
     for name, saved in found.items():
         if len(saved) > 1:
             conflicts[name] = sorted(s.origin for s in saved)
+        elif isinstance(saved[0], Retired):
+            retired[name] = saved[0]
         else:
             by_name[name] = saved[0]
-    return by_name, conflicts
+    return by_name, retired, conflicts
+
+
+def shipped(entries: Iterable | None = None
+            ) -> tuple[dict[str, Saved], dict[str, list[str]]]:
+    """The active child presets installed modules ship and their name conflicts, as
+    ``(active, conflicts)``.
+
+    Each entry (`moxi.modules`' `Extension`) names its module (`.module`) and a TOML file
+    in a package (`.target`, `package:file.toml`); `entries` stand in for the group
+    (tests). A file that does not read is skipped and logged. Retired markers are not
+    active presets.
+    """
+    active, _retired, conflicts = _read_shipped(entries)
+    return active, conflicts
 
 
 @dataclass(frozen=True)
@@ -323,14 +384,15 @@ class Catalogue:
 
     user: Mapping[str, Mapping[str, object]] = field(default_factory=dict)
     modules: Mapping[str, Saved] = field(default_factory=dict)
+    retired: Mapping[str, Retired] = field(default_factory=dict)
     conflicts: Mapping[str, Sequence[str]] = field(default_factory=dict)
 
     @classmethod
     def of(cls, user: Mapping[str, Mapping[str, object]] | None,
            entries: Iterable | None = None) -> "Catalogue":
-        mods, conflicts = shipped(entries)
+        mods, retired, conflicts = _read_shipped(entries)
         return cls(MappingProxyType(dict(user or {})), MappingProxyType(mods),
-                   MappingProxyType(conflicts))
+                   MappingProxyType(retired), MappingProxyType(conflicts))
 
     def names(self) -> list[str]:
         return sorted({*self.user, *self.modules, *self.conflicts})
@@ -347,6 +409,11 @@ class Catalogue:
                                "all but one")
         if name in self.modules:
             return self.modules[name]
+        if name in self.retired:
+            marker = self.retired[name]
+            raise ChildRefused(
+                "retired-child", name,
+                f"child preset {name!r} was retired by {marker.origin}", marker.text)
         raise ChildRefused("unknown-child", name, f"no child preset is named {name!r}",
                            "moxi launcher presets list shows them")
 
@@ -366,7 +433,11 @@ class Catalogue:
         try:
             base = self.saved(base_name)
         except ChildRefused as exc:
-            raise ChildRefused(exc.code, name, exc.problem, exc.hint) from exc
+            hint = exc.hint
+            if exc.code == "retired-child":
+                hint = (f"{hint}; copy the keys child.{name} took from "
+                        f"child.{base_name} into [child.{name}], then remove from")
+            raise ChildRefused(exc.code, name, exc.problem, hint) from exc
         if base.values.get("from") not in (None, ""):
             raise ChildRefused("child-key", name, f"child.{name} starts from "
                                f"{base_name}, which starts from another; a child starts "
@@ -702,6 +773,18 @@ def check_child_problems(name: str, values: Mapping[str, object], harness: str, 
         refuse("not-yet", "lifetime = 'with-parent' is not built yet on the subagent "
                "route, whose child ends with its round",
                "set lifetime = \"until-report\", or route = \"session\"")
+    if not reads_refused("refire", "lifetime", "harness") \
+            and settings["refire"] == "feed" \
+            and settings["lifetime"] == "until-report" \
+            and "steer" not in _adapter_capabilities(child_harness):
+        refuse("not-yet", f"refire = 'feed' is not built yet on {child_harness}, where "
+               "turns cannot steer a running turn", _hint_leave_out(name))
+    if not reads_refused("parent_replies") \
+            and settings["parent_replies"] != "none" \
+            and "reply-text" not in _adapter_capabilities(harness):
+        refuse("not-yet", f"parent_replies = {settings['parent_replies']!r} is not built "
+               f"yet on {harness}, where turns cannot read the turn's text",
+               _hint_leave_out(name))
     if not reads_refused(parent_refuse.KEY) and settings[parent_refuse.KEY]:
         try:
             parent_refuse.check(settings[parent_refuse.KEY], harness)
@@ -928,6 +1011,7 @@ class BriefFacts:
     child: str
     recent_turns: tuple = ()
     caller_text: str | None = None
+    fire_heading: str = FIRE_HEADING
 
 
 @dataclass(frozen=True)
@@ -978,11 +1062,13 @@ def build_brief(child: Child, facts: BriefFacts, *, entries: Iterable | None = N
     got = _brief(child, facts, entries=entries, bound_s=bound_s)
     if got.outcome != BUILT:
         return got
-    return Brief(BUILT, with_fire_text(got.text or "", facts.prompt, child.settings))
+    return Brief(BUILT, with_fire_text(got.text or "", facts.prompt, child.settings,
+                                       heading=facts.fire_heading))
 
 
-def with_fire_text(brief: str, text: str, settings: Mapping[str, object]) -> str:
-    """`brief` with the fire text `text` below it, after a blank line and `FIRE_HEADING`;
+def with_fire_text(brief: str, text: str, settings: Mapping[str, object], *,
+                   heading: str = FIRE_HEADING) -> str:
+    """`brief` with the fire text `text` below it, after a blank line and `heading`;
     `brief` as it is when `text` is empty, when the child is a fresh one whose context
     puts it ahead of the brief (`first_turn`), or when the brief is a `brief_from`
     builder's that quotes it (`quotes_fire_text`). A `brief` or `brief_file` brief that
@@ -994,7 +1080,30 @@ def with_fire_text(brief: str, text: str, settings: Mapping[str, object]) -> str
     from_builder = not settings.get("brief") and not settings.get("brief_file")
     if from_builder and quotes_fire_text(brief, text):
         return brief
-    return f"{brief.rstrip()}\n\n{FIRE_HEADING}\n{text}"
+    return f"{brief.rstrip()}\n\n{heading}\n{text}"
+
+
+def warnings(child: Child) -> tuple[str, ...]:
+    """Warnings for one resolved child. `refire` has no effect on a child that already
+    takes each firing as its next turn (`lifetime = "with-parent"`). Parent replies use
+    the feed queue and have no effect without `refire = "feed"`."""
+    found = []
+    if child.settings.get("lifetime") == "with-parent" \
+            and child.settings.get("refire") != "replace":
+        found.append("refire has no effect with lifetime = \"with-parent\"; each firing "
+                     "is already handed to the running child")
+    if child.settings.get("parent_replies") != "none" \
+            and child.settings.get("refire") != "feed":
+        found.append("parent_replies has no effect without refire = \"feed\"; no feed "
+                     "queue exists to receive the replies")
+    return tuple(found)
+
+
+def warning_hint(problem: str) -> str:
+    """The setting change that resolves one of `warnings`' problems."""
+    if problem.startswith("parent_replies"):
+        return "set refire = \"feed\", or parent_replies = \"none\""
+    return "set refire = \"replace\", or lifetime = \"until-report\""
 
 
 def quotes_fire_text(brief: str, text: str) -> bool:
@@ -1207,6 +1316,7 @@ def customization(cat: Catalogue, name: str) -> dict[str, object]:
 
 __all__ = [
     # keep-sorted start
+    "ASK_HEADING",
     "BRIEFS_GROUP",
     "BRIEF_BOUND_S",
     "BUILT",
@@ -1257,6 +1367,7 @@ __all__ = [
     "show",
     "target_here",
     "tool_rows",
+    "warnings",
     "with_fire_text",
     "with_own_children",
     # keep-sorted end
