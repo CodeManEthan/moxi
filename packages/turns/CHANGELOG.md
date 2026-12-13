@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `moxi_turns.adapter_capabilities(harness)` reads the capabilities declared by turns'
+  adapter for a harness, or an empty set when turns has no adapter for it. Adapters that
+  can put the main loop's visible assistant text on listener events now declare the
+  `reply-text` capability.
 - A reporting child's stamp takes a `checklist` (built-in items `assumptions` and
   `claims`, or `Heading: what to check`, each item marked true, false, no record or not
   applicable), `await_by` (the stop waits for a steer from that sender) and `at_limit`

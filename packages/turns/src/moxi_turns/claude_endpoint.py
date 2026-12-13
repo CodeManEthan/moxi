@@ -247,6 +247,7 @@ class ClaudeHarness(Harness):
     name = "claude"
     can = frozenset({"deliver", "only-if-idle", "steer", "stop-handler", "clear", "exit",
                      "compact", "agents", "stop-shells", "guards", "after-tool", "usage",
+                     "reply-text",
                      "environ", "fork", "keep", "stale-agents"})
     live_wait_s = LIVE_WAIT_S
 

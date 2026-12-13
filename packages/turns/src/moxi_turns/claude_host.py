@@ -6,7 +6,7 @@ An internal entry, spawned and never typed: comms' Claude wrapper execs it once 
 bound its name and forked its adapter. The host serves a turns endpoint whose harness is
 `claude` and whose pid is the host's own, so `turns.find(pid=<host>)` finds it. It
 offers `deliver`, `only-if-idle`, `steer`, `stop-handler`, `exit`, `agents`,
-`after-tool` and `usage`; no `clear` and no `compact`.
+`after-tool`, `usage` and `reply-text`; no `clear` and no `compact`.
 
 The run. A delivered turn runs in a `claude -p --input-format stream-json
 --output-format stream-json --verbose --replay-user-messages` run on the session, in
@@ -556,7 +556,7 @@ class ClaudeHostHarness(Harness):
 
     name = "claude"
     can = frozenset({"deliver", "only-if-idle", "steer", "stop-handler", "exit",
-                     "agents", "after-tool", "usage"})
+                     "agents", "after-tool", "usage", "reply-text"})
     mod_version = None
     #: The first run's SessionStart raises the session's Ready (`answer_hook`).
     ready_at_load = False

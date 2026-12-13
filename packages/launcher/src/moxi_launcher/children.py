@@ -86,6 +86,8 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
+from moxi import modules
+
 # keep-sorted start
 from . import parent_refuse
 from .catalog import Refused
@@ -219,11 +221,8 @@ _SUBAGENT_ROWS = frozenset({"tool_limit", "tool_limit_list"})
 #: The harnesses a launch runs no children on: a child there is refused `child-needs`, and
 #: the page server's catalog sends such a harness no child form.
 NO_CHILDREN = frozenset({"codex"})
-#: Harnesses whose turns endpoint can steer a running turn. Child presets currently run
-#: only on catalogued harnesses, so Pi's adapter is not named here.
-STEER_HARNESSES = frozenset({"claude", "codex"})
-#: Harnesses from which turns can read visible reply text, at least at turn end.
-REPLY_TEXT_HARNESSES = frozenset({"claude", "codex"})
+#: The turns interface that exposes adapter capabilities.
+_TURNS_INTERFACE = 6
 #: The values this launcher can't run yet, by key: a child naming one is refused
 #: `not-yet`, naming the value. Every value of every key runs now, so it is empty.
 NOT_YET: Mapping[str, frozenset] = MappingProxyType({})
@@ -247,6 +246,14 @@ class ChildRefused(Refused):
 
 def _hint_leave_out(name: str) -> str:
     return f"or leave the child out with --leave-out {LEAVE_OUT_PREFIX}{name}"
+
+
+def _adapter_capabilities(harness: str) -> frozenset[str]:
+    """Capabilities turns' adapter for ``harness`` declares, or none without that API."""
+    found = modules.load("turns", interface=_TURNS_INTERFACE)
+    if not found.ok or found.api is None:
+        return frozenset()
+    return frozenset(found.api.adapter_capabilities(harness))
 
 
 # -- the presets -------------------------------------------------------------------------
@@ -769,12 +776,12 @@ def check_child_problems(name: str, values: Mapping[str, object], harness: str, 
     if not reads_refused("refire", "lifetime", "harness") \
             and settings["refire"] == "feed" \
             and settings["lifetime"] == "until-report" \
-            and child_harness not in STEER_HARNESSES:
+            and "steer" not in _adapter_capabilities(child_harness):
         refuse("not-yet", f"refire = 'feed' is not built yet on {child_harness}, where "
                "turns cannot steer a running turn", _hint_leave_out(name))
     if not reads_refused("parent_replies") \
             and settings["parent_replies"] != "none" \
-            and harness not in REPLY_TEXT_HARNESSES:
+            and "reply-text" not in _adapter_capabilities(harness):
         refuse("not-yet", f"parent_replies = {settings['parent_replies']!r} is not built "
                f"yet on {harness}, where turns cannot read the turn's text",
                _hint_leave_out(name))
@@ -1330,14 +1337,12 @@ __all__ = [
     "NAME_FORM",
     "NOT_YET",
     "NO_CHILDREN",
-    "REPLY_TEXT_HARNESSES",
     "REPORT_KEYS",
     "SLOT",
     "STATUS",
     "STATUS_LABEL",
     "STATUS_PARENT_TOOLS",
     "STATUS_TAGS",
-    "STEER_HARNESSES",
     "Saved",
     "TABLE",
     "USER",

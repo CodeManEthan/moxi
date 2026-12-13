@@ -105,6 +105,7 @@ The session's capabilities:
 | `guards` | yes | yes | no | the guard list runs at the session's tool calls |
 | `after-tool` | yes | yes | no | an `after-tool` listener row's text reaches the model after the tool |
 | `usage` | yes | yes | no | Claude Code reports its usage to `usage` listener rows; the Codex host hands each rate-limits reading to `codex_limits` rows and answers `usage.codex_limits` |
+| `reply-text` | yes | yes | no | listener events can carry the main loop's visible assistant text |
 | `mcp-token` | no | yes | no | `mcp.reload` |
 | `environ` | yes | yes | yes | `environ` |
 | `fork` | yes | no | no | `fork` |

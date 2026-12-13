@@ -430,6 +430,30 @@ def test_with_parent_warns_but_feed_capability_gaps_refuse():
                for problem in problems)
 
 
+def test_feed_checks_follow_turns_adapter_capabilities(monkeypatch):
+    asked = []
+
+    class Turns:
+        @staticmethod
+        def adapter_capabilities(harness):
+            asked.append(harness)
+            return frozenset({"reply-text", "steer"})
+
+    loaded = SimpleNamespace(ok=True, api=Turns())
+    monkeypatch.setattr(children.modules, "load", lambda _name, **_kwargs: loaded)
+    runs = {"target": ["slot"], "trigger": "prompt-submit", "hold": "until-report",
+            "delivery": "with-prompt", "lifetime": "until-report",
+            "report": {"to": "parent"}}
+    problems = children.check_child_problems(
+        "probe", {**runs, "harness": "opencode", "refire": "feed",
+                  "parent_replies": "feed"}, "opencode",
+        available=lambda _name: True, conditions=lambda _name: True,
+        briefs=lambda _name: True)
+
+    assert not [problem for problem in problems if problem.code == "not-yet"]
+    assert asked == ["opencode", "opencode"]
+
+
 def test_preset_check_prints_the_with_parent_warning():
     path = presets.path()
     path.parent.mkdir(parents=True, exist_ok=True)
