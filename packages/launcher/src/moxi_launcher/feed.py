@@ -23,6 +23,7 @@ from typing import Any
 from moxi import files, paths, proc, times
 from moxi.paths import Layout
 
+from . import children
 from .first import MODULE
 
 log = logging.getLogger("moxi.launcher.feed")

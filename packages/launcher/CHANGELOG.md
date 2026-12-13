@@ -34,6 +34,12 @@
   start context to the parent while the child is on. Preset checks warn when `refire`
   is set on a `with-parent` child or parent replies lack a feed queue, and refuse feed
   refiring where turns cannot steer or parent replies where it can read no reply text.
+- Child reports take `checklist`, `stream_findings` and `at_limit`. A child that receives
+  parent replies defaults to the built-in assumptions and prompt-claims checklist, and
+  an explicit empty list turns it off. `late_report = "wake"` keeps findings and the
+  final report hidden until the parent's turn ends, and is refused where turns cannot
+  add context to a tool result. `report_grace_s` adds 60 seconds by default to a
+  reporting child's positive seconds run limit and registers that sum as its life bound.
 - A child preset takes `parent_refuse`, a list of `command:<words>` and `tool:<name>`
   entries (default `[]`). The launch that turns the child on stamps the list on the
   parent session through turns' tool-list guard, which refuses those calls there and

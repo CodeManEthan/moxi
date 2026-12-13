@@ -45,7 +45,7 @@ from typing import Any
 
 from moxi import modules
 
-from . import listeners
+from . import children, listeners
 
 log = logging.getLogger("moxi.launcher.listen_children")
 

@@ -937,7 +937,11 @@ def tool_rows(settings: Mapping[str, object],
 
 def report_life_s(settings: Mapping[str, object]) -> float | None:
     """A reporting child's open-invocation bound from launch: its positive
-    ``run_limit_s`` plus ``report_grace_s``; None when it has no seconds limit."""
+    ``run_limit_s`` plus ``report_grace_s``; None when it owes no report or has no
+    seconds limit."""
+    report = settings.get("report")
+    if not isinstance(report, Mapping) or report.get("to") == "none":
+        return None
     limit = (settings.get("rows") or {}).get("run_limit_s")
     if not isinstance(limit, (int, float)) or isinstance(limit, bool) or limit <= 0:
         return None
@@ -1387,6 +1391,7 @@ __all__ = [
     "needs",
     "nested",
     "quotes_fire_text",
+    "report_life_s",
     "registered",
     "reports_to_caller",
     "resolve_on",

@@ -168,6 +168,37 @@ def test_an_own_prompt_fires_each_child_with_an_invocation(conn, started):
     assert second[0].invocation != fired.invocation
 
 
+def test_a_named_ask_registers_the_reporting_childs_life_bound(
+        conn, started, monkeypatch):
+    parent(conn, kids=[child("sub", report_grace_s=60,
+                             rows={"run_limit_s": 180})])
+    registered = []
+
+    class Session:
+        session_id = PARENT_SID
+
+        def register_invocation(self, invocation, child_name, **facts):
+            registered.append((invocation, child_name, facts))
+
+        def close(self):
+            pass
+
+    fake_turns = SimpleNamespace(
+        find=lambda **_kwargs: Session(),
+        report_flight_s=lambda _env: 10,
+    )
+    monkeypatch.setattr(firing, "_turns", lambda _given: fake_turns)
+    monkeypatch.setattr(firing, "note_fired", lambda *_args, **_kwargs: None)
+    invocation = firing.fire_one(
+        "sub", prompt="look deeper", env={listeners.REQUEST_ENV: "p1"})
+
+    assert invocation is not None and started["jobs"][0].source == "ask"
+    assert registered == [(invocation, "sub", {
+        "hold": "none", "lifetime": "until-report", "delivery": "while-running",
+        "late_report": "at-once", "launch_s": 100.0, "life_s": 240.0,
+    })]
+
+
 def test_an_own_prompt_fires_a_child_recorded_by_a_real_launch(
         conn, started, tmp_path, monkeypatch):
     work = tmp_path / "work"
