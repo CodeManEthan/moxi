@@ -333,9 +333,11 @@ alive: `comms: this session's comms adapter had stopped at <HH:MM>. A new one ha
 runtime directory and the line is printed once. When no adapter serves the session at a
 start or prompt (the daemon's cap was reached, or its new adapter couldn't bind), comms'
 listener starts one itself, waits for its word within its 1.5-second bound and says the
-same line without the time. A daemon that is not running is no failure: the new adapter
-binds when it returns. Mail sent while the session was unbound waits at the daemon and is
-delivered once the name is bound again.
+same line without the time. A refusal that arrives after that wait stays in its own note
+until the next start or prompt, when it is printed before that event's line. No later
+ordinary note or binding line replaces an unshown refusal. A daemon that is not running
+is no failure: the new adapter binds when it returns. Mail sent while the session was
+unbound waits at the daemon and is delivered once the name is bound again.
 
 When no new adapter can be started (the claim file's `claude` can't be found, or the
 system has no process handle to watch it with) or the new one's bind is refused (another
