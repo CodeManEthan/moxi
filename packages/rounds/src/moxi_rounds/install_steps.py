@@ -1,10 +1,10 @@
 """Whether a finish owes an install step, and when this environment carries one.
 
 `check` reads the finishing environment's record and, for a source whose `repo` or
-`root` is the build's project checkout and whose `branch` is the build's target,
+`root` is the build's project checkout and whose `branch` names the build's target,
 runs `git diff --name-only <target_before> <landing> -- <paths>` in the checkout. A
 local origin records the origin as `repo` and the checkout as `root`, so either path
-names the build. The branch is matched as written, so `origin/main` is not `main`.
+names the build. A branch may be bare (`main`) or remote-qualified (`origin/main`).
 
 No step is owed when the finish recorded no landing, there is no record, no source
 names the repo and branch, or the diff is empty. A record that can't be read, or a
@@ -87,7 +87,9 @@ def _fault(prefix: str, host: str, repo: str, landing: str, why: str, how: str) 
 def _matches(record: dict, root: Path, target: str) -> list[dict]:
     found = []
     for one in record["sources"]:
-        if one.get("branch") != target:
+        branch = one.get("branch")
+        if branch != target and (not isinstance(branch, str)
+                                 or not branch.endswith("/" + target)):
             continue
         if _same_path(one.get("repo", ""), root) or _same_path(one.get("root", ""), root):
             found.append(one)

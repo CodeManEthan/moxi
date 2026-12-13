@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 
 import pytest
@@ -129,12 +128,13 @@ def test_a_change_under_a_recorded_path_is_owed(git_repo, tmp_path):
         "proj-a", held, places.host(), landing)
 
 
-def test_a_source_whose_root_is_the_checkout_is_owed_when_its_repo_is_the_origin(
-        git_repo, tmp_path):
+@pytest.mark.parametrize("branch", ["main", "origin/main"])
+def test_a_source_whose_root_is_the_checkout_matches_the_target_branch(
+        git_repo, tmp_path, branch):
     before, landing = changed(git_repo)
     prefix = tmp_path / "py"
     write_record(prefix, repo=str(tmp_path / "origin.git"), root=str(git_repo.root),
-                 branch="main", paths=["work.txt"])
+                 branch=branch, paths=["work.txt"])
 
     outcome = install_steps.check("proj-a", "main", landing, before, git_repo.root,
                                   prefix=str(prefix))
@@ -148,7 +148,7 @@ def test_another_repo_or_another_branch_owes_nothing(git_repo, tmp_path):
     elsewhere = tmp_path / "elsewhere"
     write_record(elsewhere, repo=str(tmp_path / "other"), branch="main", paths=["work.txt"])
     other_branch = tmp_path / "other-branch"
-    write_record(other_branch, repo=str(git_repo.root), branch="origin/main",
+    write_record(other_branch, repo=str(git_repo.root), branch="origin/release",
                  paths=["work.txt"])
 
     missed = install_steps.check("proj-a", "main", landing, before, git_repo.root,
@@ -160,6 +160,16 @@ def test_another_repo_or_another_branch_owes_nothing(git_repo, tmp_path):
     assert missed.why == "no source names proj-a on main"
     assert remote.record is False
     assert remote.why == "no source names proj-a on main"
+
+
+def test_the_default_source_record_is_inside_the_test_fence(git_repo, source_prefix):
+    before, landing = changed(git_repo)
+
+    outcome = install_steps.check("proj-a", "main", landing, before, git_repo.root)
+
+    assert install_steps._held(None) == str(source_prefix)
+    assert outcome.record is False
+    assert outcome.why == "the finishing environment has no source record"
 
 
 def test_an_empty_diff_owes_nothing_and_a_failed_record_still_diffs(git_repo, tmp_path):
@@ -560,13 +570,13 @@ def _read_as(monkeypatch, body: dict) -> dict:
 
 
 def test_mark_done_refuses_while_the_record_does_not_carry_the_landing(
-        git_repo, tmp_path, monkeypatch):
+        git_repo, tmp_path, monkeypatch, source_prefix):
     head = git_repo.rev()
     landing = git_repo.commit("work.txt", "the work")
     held = _read_as(monkeypatch, record_body(
         repo=str(git_repo.root), branch="main", paths=["work.txt"], commit=head))
     add_project("proj-a", git_repo.root, tmp_path / "notes")
-    path = put_switch("proj-a/a-round", landing=landing, prefix=Path(sys.prefix))
+    path = put_switch("proj-a/a-round", landing=landing, prefix=source_prefix)
     before = path.read_bytes()
 
     with pytest.raises(Refused) as raised:
@@ -586,13 +596,13 @@ def test_mark_done_refuses_while_the_record_does_not_carry_the_landing(
 
 
 def test_mark_done_records_the_source_commit_when_the_record_carries_it(
-        git_repo, tmp_path, monkeypatch, capsys):
+        git_repo, tmp_path, monkeypatch, capsys, source_prefix):
     parent = git_repo.rev()
     landing = git_repo.commit("work.txt", "the work")
     _read_as(monkeypatch, record_body(
         repo=str(git_repo.root), branch="main", paths=["work.txt"], commit=landing))
     add_project("proj-a", git_repo.root, tmp_path / "notes")
-    put_switch("proj-a/a-round", landing=parent, prefix=Path(sys.prefix))
+    put_switch("proj-a/a-round", landing=parent, prefix=source_prefix)
 
     assert main(["mark", "proj-a/a-round", "N1", "--done", "--as", "lead"]) == 0
 
@@ -620,18 +630,18 @@ def test_mark_record_marks_an_install_step_not_read(git_repo, tmp_path, capsys):
 
 
 def test_the_installed_command_prints_what_it_closed(git_repo, tmp_path, monkeypatch,
-                                                     capsys):
+                                                     capsys, source_prefix):
     landing = git_repo.rev()
     _read_as(monkeypatch, record_body(
         repo=str(git_repo.root), branch="main", paths=["README"], commit=landing))
     add_project("proj-a", git_repo.root, tmp_path / "notes")
-    put_switch("proj-a/a-round", landing=landing, prefix=Path(sys.prefix))
+    put_switch("proj-a/a-round", landing=landing, prefix=source_prefix)
     capsys.readouterr()
 
     assert main(["installed", "--as", "lead"]) == 0
 
     assert capsys.readouterr().out.strip() == (
-        f"closed proj-a/a-round N1 B1: the install at {Path(sys.prefix)} on "
+        f"closed proj-a/a-round N1 B1: the install at {source_prefix} on "
         f"{places.host()} is at {landing[:12]}")
 
 
