@@ -1,5 +1,5 @@
 """turns' SETUP and TEARDOWN, the placed copy of the marketplace, the plugin folders for
-one launch (which writes nothing), and the Claude doctor rows.
+one launch, and the Claude doctor rows.
 `claude` is a stand-in on PATH; no test runs the real one, and none reads or writes the
 package's own folder (conftest's `claude_root`). The placed copy goes to turns' data dir
 in the test's own home."""
@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -418,6 +419,56 @@ def test_launch_uses_the_current_copy_and_writes_nothing(placed, claude_root):
     assert _tree(*roots) == before
 
 
+def test_two_installs_launch_alternately_without_replacing_each_others_copy(
+        placed, claude_root, tmp_path, monkeypatch, caplog):
+    owner_env = tmp_path / "owner-env"
+    other_env = tmp_path / "other-env"
+    claude_setup.write_endpoint_file()
+    endpoint = placed / "moxi-turns" / "endpoint.json"
+    endpoint.write_text(json.dumps({**json.loads(endpoint.read_text()),
+                                    "environment": str(owner_env)}))
+    ledger = paths.core().state_dir() / "placed.json"
+    other_source = tmp_path / "other-source"
+    shutil.copytree(claude_root, other_source)
+    (other_source / "moxi-turns" / "other-install.txt").write_text("other")
+
+    def use(source, prefix):
+        monkeypatch.setattr(claude_setup, "claude_root", lambda: source)
+        monkeypatch.setattr(claude_setup.sys, "prefix", str(prefix))
+
+    original = _tree(placed, ledger)
+    endpoint_bytes = endpoint.read_bytes()
+    use(other_source, other_env)
+    state, detail = claude_setup.placed_copy()
+    assert state == "foreign" and str(owner_env) in detail
+    other_dirs = ((other_source / "moxi-turns").resolve(),
+                  (other_source / "moxi-turns-gate").resolve())
+    with caplog.at_level(logging.WARNING, logger="moxi.turns.claude"):
+        assert claude_setup.claude_plugin_dirs() == other_dirs
+    assert _tree(placed, ledger) == original
+    assert endpoint.read_bytes() == endpoint_bytes
+    with pytest.raises(claude_setup.SetupError, match=str(owner_env)):
+        claude_setup.place_copy(lock_timeout_s=0)
+    assert _tree(placed, ledger) == original
+
+    use(claude_root, owner_env)
+    assert claude_setup.claude_plugin_dirs() == (
+        (placed / "moxi-turns").resolve(), (placed / "moxi-turns-gate").resolve())
+    assert _tree(placed, ledger) == original
+    assert endpoint.read_bytes() == endpoint_bytes
+
+    use(other_source, other_env)
+    with caplog.at_level(logging.WARNING, logger="moxi.turns.claude"):
+        assert claude_setup.claude_plugin_dirs() == other_dirs
+    assert _tree(placed, ledger) == original
+    assert endpoint.read_bytes() == endpoint_bytes
+    messages = [record.getMessage() for record in caplog.records
+                if record.name == "moxi.turns.claude"]
+    assert len(messages) == 2
+    assert all(str(owner_env) in message and "without changing" in message
+               for message in messages)
+
+
 @pytest.mark.parametrize("kind", ["source", "endpoint"])
 def test_launch_refreshes_a_behind_copy_and_uses_it(placed, claude_root, kind):
     package = ((claude_root / "moxi-turns").resolve(),
@@ -441,6 +492,44 @@ def test_launch_refreshes_a_behind_copy_and_uses_it(placed, claude_root, kind):
 
     assert claude_setup.read_endpoint_file()["version"] == package_version()
     assert claude_setup.claude_plugin_dirs() != package
+
+
+def test_launch_does_not_wait_for_the_core_lock(placed, claude_root, caplog):
+    from concurrent.futures import ThreadPoolExecutor
+
+    claude_setup.write_endpoint_file()
+    (claude_root / "moxi-turns" / "hooks.json").write_text("{}")
+    package = ((claude_root / "moxi-turns").resolve(),
+               (claude_root / "moxi-turns-gate").resolve())
+    holder = subprocess.Popen(
+        [sys.executable, "-c",
+         "import sys\nfrom moxi import files\n"
+         "with files.lock(sys.argv[1], timeout_s=5):\n"
+         "    print('held', flush=True)\n    sys.stdin.read()\n",
+         str(paths.core_lock())],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    pool = ThreadPoolExecutor(max_workers=1)
+    timed_out = False
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        with caplog.at_level(logging.WARNING, logger="moxi.turns.claude"):
+            launched = pool.submit(claude_setup.claude_plugin_dirs)
+            try:
+                result = launched.result(timeout=2)
+            except TimeoutError:
+                timed_out = True
+                result = None
+    finally:
+        holder.stdin.close()
+        holder.wait(PROC_WAIT_S)
+    if timed_out:
+        launched.result(timeout=PROC_WAIT_S)
+    pool.shutdown(wait=True)
+    assert not timed_out, "the launch waited for the held core lock"
+    assert result == package
+    messages = [record.getMessage() for record in caplog.records
+                if record.name == "moxi.turns.claude"]
+    assert len(messages) == 1 and "could not be placed again" in messages[0]
 
 
 @pytest.mark.parametrize("failure", ["raises", "stays-behind"])
