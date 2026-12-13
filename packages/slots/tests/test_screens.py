@@ -29,6 +29,7 @@ pytestmark = pytest.mark.touches("packages/slots/src/moxi_slots/screens*")
 
 FIXTURES = Path(__file__).parent / "fixtures" / "screens"
 AGY_CAPTURES = Path(__file__).parent / "fixtures" / "agy-1.5.28-captures.txt"
+AGY_CARD_CAPTURES = Path(__file__).parent / "fixtures" / "agy-1.5.30-card-captures.txt"
 
 
 def fixture(name: str) -> str:
@@ -37,6 +38,13 @@ def fixture(name: str) -> str:
 
 def agy_capture(name: str) -> str:
     captures = AGY_CAPTURES.read_text(encoding="utf-8")
+    marker = f"=== {name} ===\n"
+    body = captures.split(marker, 1)[1]
+    return body.split("=== ", 1)[0].rstrip("\n") + "\n"
+
+
+def agy_card_capture(name: str) -> str:
+    captures = AGY_CARD_CAPTURES.read_text(encoding="utf-8")
     marker = f"=== {name} ===\n"
     body = captures.split(marker, 1)[1]
     return body.split("=== ", 1)[0].rstrip("\n") + "\n"
@@ -198,49 +206,31 @@ def test_agy_file_access_matches_at_captured_widths(width):
     assert bare(held.rows[held.option], ">") == "Yes, allow access"
 
 
-def agy_card_capture(kind: str, width: int) -> str:
+def synthetic_wrapped_card(width: int) -> str:
     rule = "─" * width
     footer = "esc to cancel"
     tail = "auto · Gemini 4 Neon · high"
     footer += " " * max(1, width - len(footer) - len(tail)) + tail
-    if kind == "create":
-        body = [
-            "/home/you/.local/state/probe/1.md  +1",
-            "  1  +  state: done",
-            "Reason: outside workspace",
-            "Allow creation of this file?",
-            "> 1. Yes, allow creation",
-            "  2. Yes, and always allow non-workspace access",
-            "  3. No, deny creation",
-        ]
-        if width == 80:
-            body[5:6] = ["  2. Yes, and always allow non-workspace", "     access"]
-    else:
-        body = [
-            "Reason: Could sending this request have side effects?",
-            "> curl -sS -X POST https://example.com/ -d probe=1",
-            "Run this command?",
-            "> 1. Yes, run command",
-            "  2. Yes, and always allow in this conversation for commands that start with",
-            "     'curl -sS -X POST https://example.com/ -d probe=1'",
-            "  3. Yes, and always allow for commands that start with 'curl -sS -X POST",
-            "     https://example.com/ -d probe=1' (Persist to settings.json)",
-            "  4. No, cancel",
-            "",
-        ]
+    body = [
+        "Allow creation of this file?",
+        "> 1. Yes, allow creation",
+        "  2. Yes, and always allow non-workspace",
+        "     access",
+        "  3. No, deny creation",
+    ]
     return "\n".join(["Card", rule, *body, "  ↑/↓ Navigate", footer, ""])
 
 
-@pytest.mark.parametrize(("kind", "width"), [
-    ("create", 200),
-    ("create", 80),
-    ("command", 200),
-    ("command", 80),
-])
-def test_agy_card_matches_captured_shapes_with_wrapped_options(kind, width):
-    held = match(AGY_CARD, agy_card_capture(kind, width), width)
+@pytest.mark.parametrize("name", ["command-200", "create-200"])
+def test_agy_card_matches_each_real_capture(name):
+    held = match(AGY_CARD, agy_card_capture(name), 200)
     assert held.present and held.full, held.why
     assert held.rows[held.option].lstrip().startswith("> 1.")
+
+
+def test_agy_card_matches_a_synthetic_wrapped_option():
+    held = match(AGY_CARD, synthetic_wrapped_card(80), 80)
+    assert held.present and held.full, held.why
 
 
 def test_agy_file_access_wins_before_the_general_card():
@@ -249,13 +239,13 @@ def test_agy_file_access_wins_before_the_general_card():
 
 
 def test_agy_card_counts_markers_only_on_numbered_option_rows():
-    held = match(AGY_CARD, agy_card_capture("command", 200), 200)
+    held = match(AGY_CARD, agy_card_capture("command-200"), 200)
     assert held.full, held.why
     assert held.rows[held.marked].strip() == "> 1. Yes, run command"
 
 
 def test_agy_card_refuses_two_marked_option_rows():
-    text = agy_card_capture("create", 200).replace(
+    text = agy_card_capture("create-200").replace(
         "  2. Yes, and always", "> 2. Yes, and always")
     held = match(AGY_CARD, text, 200)
     assert held.present and not held.full
@@ -275,8 +265,13 @@ def test_agy_card_does_not_match_ready_working_survey_trust_or_model_output():
         "Could this be a card?", "1. Yes", "2. No", "↑/↓ Navigate", "esc to cancel",
         "─" * 80, "> Auto mode: edits & safe commands auto-approved", "─" * 80,
         "? for shortcuts", ""])
-    panes = [(agy_capture("ready-200"), 200), (working, 80), (survey, 80),
-             (agy_capture("trust-200-root"), 200), (model, 80)]
+    agy_panes = [(agy_capture(name), width) for name, width in (
+        ("ready-200", 200),
+        ("trust-200-root", 200),
+        ("trust-200-subdir", 200),
+        ("trust-80", 80),
+    )]
+    panes = [*agy_panes, (working, 80), (survey, 80), (model, 80)]
     for text, width in panes:
         assert not match(AGY_CARD, text, width).present
 
@@ -284,6 +279,14 @@ def test_agy_card_does_not_match_ready_working_survey_trust_or_model_output():
 def test_agy_card_matches_no_claude_capture():
     for name in EXPECTED:
         assert not match(AGY_CARD, fixture(name), width_of(name)).present, name
+
+
+@pytest.mark.parametrize("name", ["command-200", "create-200"])
+def test_no_claude_screen_matches_an_agy_card(name):
+    text = agy_card_capture(name)
+    for screen in SCREENS:
+        if screen.name.startswith("CLAUDE_"):
+            assert not match(screen, text, 200).present, screen.name
 
 
 def test_agy_file_access_does_not_match_other_panes():

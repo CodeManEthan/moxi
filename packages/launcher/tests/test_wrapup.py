@@ -526,9 +526,10 @@ class HeldApi:
         self.reads.append((slot, list(screens)))
         if self.error:
             raise self.SlotsError("slots is down")
+        showing = self.showing and self.screen_obj in screens
         return SimpleNamespace(
-            screen=self.screen_obj if self.showing else None,
-            full=self.showing, why="", rows=self.rows, dead=False)
+            screen=self.screen_obj if showing else None,
+            full=showing, why="", rows=self.rows, dead=False)
 
     def answer_screen(self, slot, screen, wait_s=5):
         self.keys.append(screen)
@@ -598,15 +599,23 @@ def test_a_held_screen_is_told_once_per_showing_and_cleared(tmp_path):
 def test_an_agy_card_is_told_with_its_anchored_question(tmp_path):
     job = running(tmp_path, rule="")
     rows = (
-        "Reason: Could this command change remote state?",
-        "> curl -sS -X POST https://example.com/ -d probe=1",
+        "",
+        "Reason: Sending an HTTP POST request to the external server https://example.com/ "
+        "transmits data to a remote system and may trigger state changes that the user "
+        "cannot undo.",
+        "Requesting permission for:",
+        "   curl -sS -X POST https://example.com/ -d probe=1",
+        "",
         "Run this command?",
         "> 1. Yes, run command",
-        "  2. Yes, always allow this command",
-        "  3. No, cancel",
+        "  2. Yes, and always allow in this conversation for commands that start with "
+        "'curl -sS -X POST https://example.com/ -d probe=1'",
+        "  3. Yes, and always allow for commands that start with 'curl -sS -X POST "
+        "https://example.com/ -d probe=1' (Persist to settings.json)",
+        "  4. No, cancel",
         "",
-        "  ↑/↓ Navigate · tab Amend",
-        "esc to cancel                         auto · Gemini 4 Neon · high",
+        "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command",
+        "esc to cancel" + " " * 160 + "auto · Gemini 4 Neon · high",
     )
     api, clock = HeldApi(name="AGY_CARD", rows=rows), Clock()
     conn = store.connect()
@@ -620,6 +629,33 @@ def test_an_agy_card_is_told_with_its_anchored_question(tmp_path):
         assert len(notices) == 1
         assert 'is held at agy\'s card "Run this command?" in slot 3' \
             in notices[0].detail["text"]
+        assert api.reads == [("3", [api.file_screen_obj, api.card_screen_obj])]
+    finally:
+        conn.close()
+
+
+def test_an_agy_card_without_a_readable_question_is_told_by_screen_name(tmp_path):
+    job = running(tmp_path, rule="")
+    rows = (
+        "Run this command",
+        "> 1. Yes, run command",
+        "  2. No, cancel",
+        "  ↑/↓ Navigate",
+        "esc to cancel                         auto · Gemini 4 Neon · high",
+    )
+    api, clock = HeldApi(name="AGY_CARD", rows=rows), Clock()
+    conn = store.connect()
+    try:
+        watch = held_watch(conn, job, api, clock)
+        watch(held_row(conn, job))
+        [event] = events(job, "held-screen")
+        assert event.detail["screen"] == "AGY_CARD"
+        assert "question" not in event.detail
+        notices = [e for e in events(job, "notice")
+                   if "is held at" in e.detail.get("text", "")]
+        assert len(notices) == 1
+        assert "is held at antigravity's AGY_CARD in slot 3" in notices[0].detail["text"]
+        assert not any("held screen unread" in line for line in watch.lines)
     finally:
         conn.close()
 

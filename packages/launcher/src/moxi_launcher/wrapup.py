@@ -440,8 +440,6 @@ class Watch:
             screen = seen.screen
             name = str(getattr(screen, "name", screen))
             question = _card_question(seen) if name == "AGY_CARD" else None
-            if name == "AGY_CARD" and question is None:
-                raise ValueError("AGY_CARD has no anchored question row")
             count = 1 + sum(1 for e in held_events
                             if e.kind == HELD_EVENT and e.detail.get("screen") == name)
             at = store.now()
