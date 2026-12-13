@@ -1,0 +1,27 @@
+{
+  "tip": "600d94d5e60a32b30f67055a71aadc8a2ce3f8da",
+  "base": "e82c4fc242fd611750bc984b0be1b1d0567beee8",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base e82c4fc242fd611750bc984b0be1b1d0567beee8",
+  "exit": 1,
+  "packages": {
+    "comms": "passed",
+    "launcher": "failed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/comms/tests/test_page_messages.py::test_no_connection_stays_open_after_the_read_answers"
+  ],
+  "environment_failures": [
+    {
+      "id": "packages/launcher/tests/test_folder_trust.py::test_a_relative_paths_worktree_opened_through_a_symlink_gets_rules",
+      "kind": "old-git",
+      "why": "git 2.43.0 is older than 2.54: 'git worktree add --relative-paths' is unsupported (exit 129)",
+      "rerun": "failed"
+    }
+  ],
+  "duration_s": 1290,
+  "notes": "git 2.43.0 (git-core PPA blocked by proxy); browser tests ran (Playwright chromium-1248 symlinked to preinstalled 1243). All static steps passed; comms 6057 passed/1 flaky, launcher 8087 passed/1 old-git failure.",
+  "failure_text": {
+    "packages/comms/tests/test_page_messages.py::test_no_connection_stays_open_after_the_read_answers": "    return self._proc.open_files()\n           ^^^^^^^^^^^^^^^^^^^^^^^\n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\nself = <psutil._pslinux.Process object at 0x7f07aedb82c0>, args = ()\nkwargs = {}\n\n    @functools.wraps(fun)\n    def wrapper(self, *args, **kwargs):\n        pid, name = self.pid, self._name\n        try:\n            return fun(self, *args, **kwargs)\n        except PermissionError as err:\n>           raise AccessDenied(pid, name) from err\nE           psutil.AccessDenied: (pid=1588)"
+  }
+}
