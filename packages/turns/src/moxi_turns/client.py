@@ -337,8 +337,9 @@ class Session:
     `info` is the last `session` answer: `harness`, `pid` (the harness process, the
     root of the session's process tree), `endpoint_pid` (the process serving the
     endpoint), `session_id`, `earlier`, `cwd`, `nonce`, `started`, `endpoint_version`,
-    `mod_version`, `trouble` when the endpoint has some, and `after_tool_dropped` once an
-    after-tool row has had a call's input and result dropped. `refresh()` asks again.
+    `mod_version`, optional `transport`, `trouble` when the endpoint has some, and
+    `after_tool_dropped` once an after-tool row has had a call's input and result dropped.
+    `refresh()` asks again.
     `capabilities` is what the session offers, as its hello answered. Close it with
     `close()`, or use it as a context manager; collecting it closes it too.
     """
@@ -385,6 +386,10 @@ class Session:
     @property
     def endpoint_pid(self) -> int | None:
         return self._info.get("endpoint_pid")
+
+    @property
+    def transport(self) -> str | None:
+        return self._info.get("transport")
 
     @property
     def session_id(self) -> str | None:

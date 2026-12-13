@@ -6602,6 +6602,8 @@ turns	packages/turns/src/moxi_turns/__init__.py	d.wait_started(timeout)  # Start
 turns	packages/turns/src/moxi_turns/__init__.py	e = s.environ(names)   # {name: value | None}: the session's own environment, read	use	environ	env
 turns	packages/turns/src/moxi_turns/__init__.py	r = s.command("clear" | "exit" | "compact", *, if_turn_number=None, timeout=None,	use	timeout=None	timeout_s=None
 turns	packages/turns/src/moxi_turns/__init__.py	s = turns.wait_ready(session_id="…", timeout=30)   # or pid=: found, and its Ready seen	use	timeout=30	timeout_s=30
+turns	packages/turns/src/moxi_turns/acp/host.py	if self._sessions.close and self.session_id and self._conn and not self._conn.closed:	keep	closed	closed
+turns	packages/turns/src/moxi_turns/acp/host.py	self.can = frozenset({"agents", "deliver", "environ", "exit", "keep",	keep	environ	environ
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	ClaudeHarness	name	expired	on_expired
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	ep.refused(delivery, "idle")	use	refused	on_refused
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	ep.refused(w.delivery, reason if reason in leg.GATE_CODES	use	refused	on_refused
@@ -6811,7 +6813,7 @@ turns	packages/turns/src/moxi_turns/results.py	Agents.busy	name	shells	include_s
 turns	packages/turns/src/moxi_turns/results.py	LOST_EXPIRED = "expired"	keep	expired	expired
 turns	packages/turns/src/moxi_turns/results.py	after `compact`, None. `shells` reports the stop of a command given `stop_shells`, and	keep	shells	shells
 turns	packages/turns/src/moxi_turns/results.py	tells the endpoint's own two apart: True for `untied` and `expired`, where the	keep	expired	expired
-turns	packages/turns/src/moxi_turns/results.py	"mcp-token", "environ", "fork", "keep", "stale-agents")	keep	environ	environ
+turns	packages/turns/src/moxi_turns/results.py	"mcp-token", "environ", "fork", "keep", "stale-agents", "interactions",	keep	environ	environ
 turns	packages/turns/src/moxi_turns/rpc.py	"environ": self._env,	keep	environ	environ
 turns	packages/turns/src/moxi_turns/rpc.py	#: A name `environ` may ask: an environment variable's name.	keep	environ	environ
 turns	packages/turns/src/moxi_turns/rpc.py	Rpc	name	_environ	_env
@@ -6907,6 +6909,7 @@ turns	packages/turns/tests/test_commands.py	t, out = in_thread(lambda: s.command
 turns	packages/turns/tests/test_commands.py	t, out = in_thread(lambda: s.command("compact", timeout=3))	use	timeout=	timeout_s=
 turns	packages/turns/tests/test_contract.py	"environ": ("environ", {"values"}),	keep	environ	environ
 turns	packages/turns/tests/test_contract.py	"environ": (True, True, True),	keep	environ	environ
+turns	packages/turns/tests/test_contract.py	"environ": ("yes",) * 7,	keep	environ	environ
 turns	packages/turns/tests/test_contract.py	"timeout_ms": 0}, timeout=5)	use	timeout=	timeout_s=
 turns	packages/turns/tests/test_contract.py	("environ", {"names": "HOME"}),	keep	HOME	HOME
 turns	packages/turns/tests/test_contract.py	("environ", {"names": "HOME"}),	keep	environ	environ

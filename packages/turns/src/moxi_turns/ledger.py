@@ -60,6 +60,8 @@ class Turn:
     answer: str | None = None
     #: The harness's error for this turn, or None where it gave none.
     error: str | None = None
+    #: The ACP stop reason for this turn, or None on another transport.
+    stop_reason: str | None = None
     #: The turn's events wait for a decision about which delivery, if any, it took:
     #: the ledger has it open or ended, `watch()` has not seen it yet.
     held: bool = False

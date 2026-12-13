@@ -31,7 +31,8 @@ from typing import Any, ClassVar
 CAPABILITIES = ("deliver", "only-if-idle", "steer", "stop-handler", "clear", "exit",
                 "compact", "agents", "shells", "stop-shells", "guards", "after-tool", "usage",
                 "reply-text",
-                "mcp-token", "environ", "fork", "keep", "stale-agents")
+                "mcp-token", "environ", "fork", "keep", "stale-agents", "interactions",
+                "chat", "options", "cancel", "turn-end", "interaction-guards")
 
 #: The most names one `environ` call may ask.
 ENV_MAX_NAMES = 64
@@ -363,7 +364,8 @@ class TurnEnded(_Notification):
 
     `deliveries` holds every delivery the turn took: the opening one first (`opened`),
     then each steered one in the order taken (`steered`). `command` is as on
-    `TurnStarted`. `error` is the harness's one-line error when it supplied one.
+    `TurnStarted`. `error` is the harness's one-line error when it supplied one;
+    `stop_reason` is the ACP reason, or None on another transport.
     """
 
     METHOD = "turn.ended"
@@ -375,6 +377,7 @@ class TurnEnded(_Notification):
     deliveries: tuple[DeliveryRef, ...] = ()
     command: str | None = None
     error: str | None = None
+    stop_reason: str | None = None
 
 
 @dataclass(frozen=True)
