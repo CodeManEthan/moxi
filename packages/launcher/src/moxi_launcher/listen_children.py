@@ -59,6 +59,9 @@ UNTIL_REPORT = "until-report"
 #: The reason last told for each (launch, child) whose firing failed at the trigger.
 _told: dict[tuple[str, str], str] = {}
 _told_lock = threading.Lock()
+#: Visible reply text already fed in the current own turn, by launch and child.
+_replied: dict[tuple[str, str], str] = {}
+_replied_lock = threading.Lock()
 
 
 def _children(row) -> list[dict]:
@@ -235,10 +238,27 @@ def prompt(event):
                          cwd=str(event.cwd or row.cwd), prompt=str(event.text or ""),
                          child=child, launch_s=launch_s, flight_s=flight_s,
                          failed=problem,
-                         recent_turns=tuple(getattr(event, "recent_turns", None) or ()))
+                         recent_turns=tuple(getattr(event, "recent_turns", None) or ()),
+                         source="prompt", note_prompted=name in noted)
+        queued = False
+        if child.get("refire") == "feed" \
+                and child.get("lifetime") == UNTIL_REPORT:
+            from . import feed
+
+            queued = not feed.submit(job, feed.PROMPT, env=listeners.event_env(event))
+        if queued:
+            log.info("child.queued session=%s child=%s kind=prompt", event.session_id,
+                     name)
+            continue
         try:
             firing.start(job, env=listeners.event_env(event))
         except OSError as exc:
+            if child.get("refire") == "feed" \
+                    and child.get("lifetime") == UNTIL_REPORT:
+                from . import feed
+
+                feed.reset_current(job.parent, job.name, invocation,
+                                   env=listeners.event_env(event))
             log.warning("child.not-fired session=%s child=%s: %s", event.session_id, name,
                         exc)
             continue
@@ -279,8 +299,69 @@ def start(event) -> str | None:
         conn.close()
     if row is None:
         return None
-    lines = [start_line(c) for c in _children(row) if c.get("trigger") == NO_TRIGGER]
+    instructions = [str(c.get("parent_instructions") or "") for c in _children(row)
+                    if c.get("parent_instructions")]
+    lines = [*instructions,
+             *(start_line(c) for c in _children(row) if c.get("trigger") == NO_TRIGGER)]
     return "\n".join(lines) or None
+
+
+def reply_text_wanted(env: Mapping[str, str]) -> bool:
+    """Whether this launch has a child whose reply feed asks turns for visible text."""
+    from . import store
+
+    request_id = (env or {}).get(listeners.REQUEST_ENV)
+    if not request_id:
+        return False
+    conn = listeners.open_store()
+    if conn is None:
+        return False
+    try:
+        row = store.get(conn, request_id)
+    finally:
+        conn.close()
+    return bool(row is not None and any(c.get("parent_replies") != "none"
+                                        for c in _children(row)))
+
+
+def _reply(event, *, ending: bool) -> None:
+    """Feed the unfed suffix of an own turn's visible text to each child that asks."""
+    if getattr(event, "own", None) is not True:
+        return
+    text = getattr(event, "reply_text", None)
+    conn = listeners.open_store()
+    if conn is None:
+        return
+    try:
+        row = listeners.claim(event, conn)
+    finally:
+        conn.close()
+    if row is None or not event.session_id:
+        return
+    from . import feed
+
+    for child in _children(row):
+        if child.get("parent_replies") == "none":
+            continue
+        name = _name(child)
+        key = (row.request_id, name)
+        with _replied_lock:
+            before = _replied.get(key, "")
+            suffix = (text[len(before):] if isinstance(text, str) and text.startswith(before)
+                      else text if isinstance(text, str) else "")
+        if suffix and feed.append_reply(event.session_id, row.request_id, name, suffix,
+                                        env=listeners.event_env(event)):
+            with _replied_lock:
+                _replied[key] = text
+        if ending:
+            with _replied_lock:
+                _replied.pop(key, None)
+
+
+def after_tool(event) -> None:
+    """The `after-tool` row: feed newly visible own-turn reply text."""
+    _reply(event, ending=False)
+    return None
 
 
 def _end(row, event) -> None:
@@ -298,6 +379,7 @@ def _end(row, event) -> None:
 def turn(event) -> None:
     """The `turn` row: a child that lives until its report ends with its turn, a caller's
     child with no parent among them."""
+    _reply(event, ending=True)
     conn = listeners.open_store()
     if conn is None:
         return None
@@ -322,6 +404,12 @@ def invocation(event) -> None:
     """The `invocation` row: an until-report child ends with its invocation."""
     from . import firing
 
+    from . import feed
+
+    if event.session_id and getattr(event, "child", None) \
+            and getattr(event, "invocation", None):
+        feed.ended(event.session_id, str(event.child), str(event.invocation),
+                   env=listeners.event_env(event))
     conn = listeners.open_store()
     if conn is None:
         return None
@@ -352,6 +440,7 @@ def gone(event) -> None:
     return None
 
 
-__all__ = ["NO_TRIGGER", "PROMPT_SUBMIT", "UNTIL_REPORT", "admits", "gone", "granted_names",
-           "invocation", "prompt", "recent_turns_wanted", "start", "start_line",
-           "trigger_problem", "turn", "wait_ms"]
+__all__ = ["NO_TRIGGER", "PROMPT_SUBMIT", "UNTIL_REPORT", "admits", "after_tool", "gone",
+           "granted_names", "invocation", "prompt", "recent_turns_wanted",
+           "reply_text_wanted", "start", "start_line", "trigger_problem", "turn",
+           "wait_ms"]

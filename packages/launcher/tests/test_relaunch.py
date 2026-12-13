@@ -1503,7 +1503,7 @@ def waiting_in(monkeypatch, tmp_path):
     handoff_dir = tmp_path / "seat-handoffs"
     handoff_dir.mkdir()
     monkeypatch.setattr(relaunch.handoffs, "handoff_dir_of_row",
-                        lambda row, create=True: handoff_dir)
+                        lambda row, create=True, **kwargs: handoff_dir)
     return handoff_dir
 
 
@@ -1555,6 +1555,83 @@ def test_a_waiting_handoff_already_given_is_not_used_again(conn, tmp_path, monke
     with pytest.raises(relaunch.Refused) as caught:
         call(conn, handoff=None, slots_api=FakeSlots())
     assert caught.value.code == "handoff"
+
+
+# -- outside handoff -------------------------------------------------------------------------
+
+
+def test_an_outside_relaunch_uses_the_newest_self_handoff(conn, tmp_path, monkeypatch):
+    handoff_dir = waiting_in(monkeypatch, tmp_path)
+    older = handoff(handoff_dir, name="2026-11-23-planner.md")
+    newest = handoff(handoff_dir, name="2026-11-24-planner.md")
+    ended(conn, "not-exited", mode="self", handoff_path=str(older))
+    ended(conn, "not-exited", mode="self", handoff_path=str(newest))
+
+    chosen = relaunch.prepare_outside_handoff(
+        conn, store.get(conn, "r1"), SID, sessions=None)
+
+    assert chosen == newest
+
+
+def test_an_invalid_newest_self_handoff_falls_through_to_the_waiting_handoff(
+        conn, tmp_path, monkeypatch):
+    handoff_dir = waiting_in(monkeypatch, tmp_path)
+    older = handoff(handoff_dir, name="2026-11-23-planner.md")
+    waiting = handoff(handoff_dir, name="2026-11-25-planner.md")
+    ended(conn, "not-exited", mode="self", handoff_path=str(older))
+    ended(conn, "not-exited", mode="self",
+          handoff_path=str(handoff_dir / "2026-11-24-planner.md"))
+
+    chosen = relaunch.prepare_outside_handoff(
+        conn, store.get(conn, "r1"), SID, sessions=None)
+
+    assert chosen == waiting
+
+
+def test_an_outside_relaunch_uses_the_fresh_waiting_handoff(conn, tmp_path,
+                                                             monkeypatch):
+    handoff_dir = waiting_in(monkeypatch, tmp_path)
+    chosen = handoff(handoff_dir, name="2026-11-24-planner.md")
+
+    assert relaunch.prepare_outside_handoff(
+        conn, store.get(conn, "r1"), SID, sessions=None) == chosen
+
+
+def test_an_outside_relaunch_writes_a_checked_pointer_handoff(conn, tmp_path,
+                                                               monkeypatch):
+    handoff_dir = waiting_in(monkeypatch, tmp_path)
+    earlier = handoff(handoff_dir, name="2025-12-31-planner.md")
+    old = datetime(2025, 12, 31, tzinfo=timezone.utc).timestamp()
+    os.utime(earlier, (old, old))
+    available = relaunch.modules.available
+    monkeypatch.setattr(relaunch.modules, "available",
+                        lambda name: True if name == "sessions" else available(name))
+
+    chosen = relaunch.prepare_outside_handoff(
+        conn,
+        store.get(conn, "r1"),
+        SID,
+        stopped_at="2026-12-12T17:30:00Z",
+        sessions=None,
+    )
+
+    assert chosen.parent == handoff_dir
+    assert relaunch.check_handoff(str(chosen), conn, store.get(conn, "r1"), SID,
+                                  sessions=None, by_director=True) == chosen
+    text = chosen.read_text(encoding="utf-8")
+    assert f"newest earlier handoff is {earlier}" in text
+    assert f"`moxi sessions read {SID}`" in text
+
+
+def test_an_outside_relaunch_with_no_handoff_dir_leaves_the_job_to_hold(
+        conn, monkeypatch):
+    def no_handoff_dir(*args, **kwargs):
+        raise relaunch.handoffs.NoNotesDir("/work")
+
+    monkeypatch.setattr(relaunch.handoffs, "handoff_dir_of_row", no_handoff_dir)
+
+    assert relaunch.prepare_outside_handoff(
+        conn, store.get(conn, "r1"), SID, sessions=None) is None
 
 
 # -- following the run ------------------------------------------------------------------------
@@ -1685,6 +1762,33 @@ def test_a_directors_relaunch_line_says_when_comms_could_not_be_read(conn):
 def test_a_directors_relaunch_without_comms_names_no_bind(conn):
     run = came_back(conn, state=None)
     assert "comms" not in relaunch.status(run.run_id, conn=conn).lines[0]
+
+
+def test_an_outside_relaunch_status_says_what_came_back(conn):
+    run = store.insert_run(conn, kind="relaunch", mode="outside", request_id="r1",
+                           session_id=SID, by="launcher", slot="3", job="slots:x")
+    store.end_run(conn, run.run_id, "relaunched", new_request_id="r2")
+    store.add_run_event(conn, run.run_id, "ended", {
+        "outcome": "relaunched", "word": None, "detail": None,
+        "new_request_id": "r2", "session_id": "new-sid", "identity": "planner",
+        "posture": "relaunched (handoff: /work/h.md)", "model": "opus",
+        "model_how": "row", "identity_state": "held",
+    })
+
+    assert relaunch.status(run.run_id, conn=conn).lines[0] == (
+        f"run {run.run_id}: relaunched planner in slot 3 as session new-sid, posture "
+        "relaunched (handoff: /work/h.md), model opus (the row's); comms bound; new "
+        "launch r2")
+
+
+def test_an_outside_answer_needs_no_next_step_and_other_holds_name_theirs(conn):
+    answered = ended(conn, "held", mode="outside", word="answered")
+    person = ended(conn, "held", mode="outside", word="person")
+    subagents = ended(conn, "held", mode="outside", word="subagents")
+
+    assert "Next:" not in relaunch.run_line(answered)
+    assert "once they've left" in relaunch.run_line(person)
+    assert "once they finish" in relaunch.run_line(subagents)
 
 
 def stale_run(conn, *, mode="self", exited=True):
