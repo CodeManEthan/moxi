@@ -52,8 +52,8 @@ def _stem(parent: str, child: str) -> str:
 
 def state_path(parent: str, child: str,
                env: Mapping[str, str] | None = None) -> Path:
-    """The feed state file for `parent` and `child`. The parent is hashed so an
-    arbitrary harness session id never becomes a path component."""
+    """The feed state file for `parent` and `child`. Both are hashed so neither an
+    arbitrary session id nor a child name becomes a path component."""
     return Layout(MODULE).state_dir(env) / FEEDS / f"{_stem(parent, child)}.json"
 
 

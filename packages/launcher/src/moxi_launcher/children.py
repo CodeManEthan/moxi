@@ -1061,7 +1061,7 @@ def build_brief(child: Child, facts: BriefFacts, *, entries: Iterable | None = N
 
 def with_fire_text(brief: str, text: str, settings: Mapping[str, object], *,
                    heading: str = FIRE_HEADING) -> str:
-    """`brief` with the fire text `text` below it, after a blank line and `FIRE_HEADING`;
+    """`brief` with the fire text `text` below it, after a blank line and `heading`;
     `brief` as it is when `text` is empty, when the child is a fresh one whose context
     puts it ahead of the brief (`first_turn`), or when the brief is a `brief_from`
     builder's that quotes it (`quotes_fire_text`). A `brief` or `brief_file` brief that
