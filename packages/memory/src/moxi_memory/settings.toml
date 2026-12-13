@@ -54,6 +54,26 @@ default = ""
 doc = "A file of glue words, one per line, used in place of the packaged English list. Empty uses the packaged list."
 read = "use"
 
+[prompt_note.enabled]
+type = "bool"
+default = false
+doc = "Add the prompt note in place of the reminder at each prompt of every session."
+read = "use"
+
+[prompt_note.identities]
+type = "list"
+items = "str"
+default = []
+doc = "The comms identities whose sessions get the prompt note while prompt_note.enabled is off."
+read = "use"
+needs = "comms"
+
+[prompt_note.wait_ms]
+type = "int"
+default = 800
+doc = "The most the note may take at a prompt, in milliseconds, 100 to 1500; past it the note is sent with what was counted, or the reminder."
+read = "use"
+
 [reminder.enabled]
 type = "bool"
 default = true

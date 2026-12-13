@@ -252,6 +252,10 @@ archive folder not listed whole yet, one the last rebuild didn't read, and one s
 config no longer names); and the session table's
 count by launch kind and by whether a session has an identity, or that memory's state
 store, which holds the session table, can't be read (the index line is apart from it).
+It also says whether the prompt note covers every session, a number of identities or
+none, then gives the last seven days' notes shown, partial notes, reminders sent instead
+by reason and median elapsed milliseconds; `--json` carries the same fields in
+`prompt_note`.
 For an index made before memory kept delivered messages (below), a `delivered messages:`
 line says it holds none for the sessions it had read and names `moxi memory reindex`;
 `--json` gives `keeps_delivered` false. An index built by `moxi memory import` adds an
@@ -388,6 +392,23 @@ At each prompt of the main loop, unless `reminder.enabled` is off:
 ```text
 memory: search past sessions if this turn needs them.
 ```
+
+The prompt note is off by default. Set `prompt_note.enabled` to add it for every session,
+or list comms names in `prompt_note.identities` to try it on those identities alone. It
+weighs the prompt against past sessions and puts the same reminder sentence at the start
+of the note. A missing or unreadable index, state store or replacement glue file, an
+error, nothing to weigh, or a deadline with no history part counted falls back to the
+reminder. With `reminder.enabled` off, a fallback sends nothing.
+
+turns fixes a session's prompt bound when its endpoint starts. A session started before
+either prompt-note switch was set keeps the reminder until its next start. Inside a
+raised bound, memory subtracts identity lookup time from the weighing timeout and keeps
+a 500 ms margin for its record, first-use imports and returning the answer to turns. The
+margin is not a display guarantee: the stored `shown` value says what memory's listener
+returned, and turns can still drop a late answer. The state store keeps no prompt or note
+text, removes its small trial records after 90 days, and `moxi memory status` summarizes
+the last seven days. The one-week comparison trial holds `reminder.enabled` on, so the
+note's opening reminder and the comparison sessions' reminder stay like for like.
 
 A launch through turns also lets the two commands the start line names run without an
 approval prompt: Claude Code gets `Bash(moxi memory search:*)` and `Bash(moxi sessions
@@ -797,6 +818,9 @@ effect at the next read.
 | `export.sets` | `["credentials", "broad", "private-names"]` | the secrets sets an export redacts every text and name with again; at least one |
 | `import.from` | none | the export folder `moxi memory import` built the index from; set by the import, and while it is set memory reads no transcripts |
 | `weigh.glue` | none | a UTF-8 file of glue words, one per line, used in place of the packaged English list |
+| `prompt_note.enabled` | `false` | add the prompt note in place of the reminder for every session |
+| `prompt_note.identities` | `[]` | comms identities whose sessions get the prompt note while the global switch is off |
+| `prompt_note.wait_ms` | `800` | the most the note may take at a prompt, in milliseconds, from 100 to 1500 |
 | `reminder.enabled` | `true` | send the reminder at each prompt |
 | `ingest.timer.enabled` | `false` | run a catch-up walk every hour, outside sessions |
 | `recall.scope` | `project-first` | where a recall looks: `project`; `project-first`, every search covering the project and everything beyond it, the project's results first; or `everywhere`; a session with no project label (its folder unknown) searches everywhere under each |
