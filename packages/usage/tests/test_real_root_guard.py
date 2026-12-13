@@ -3,6 +3,7 @@ usage writes during a run, and only those."""
 
 from __future__ import annotations
 
+import ast
 import os
 from pathlib import Path
 
@@ -16,6 +17,21 @@ def _state():
     (state,) = {store.parent for store in conftest.LIVE}
     assert state in conftest.GUARDED
     return state
+
+
+def _path_key(path) -> str:
+    """One spelling of `path`: separators folded, and case folded on Windows."""
+    return os.path.normcase(os.path.normpath(os.fsdecode(os.fspath(path))))
+
+
+def _recorded_paths(violations) -> set[str]:
+    """Paths in the audit hook's records, read back from the stored repr."""
+    found = set()
+    for violation in violations:
+        _event, separator, recorded = violation.partition(" ")
+        if separator:
+            found.add(_path_key(ast.literal_eval(recorded)))
+    return found
 
 
 def test_the_stores_usage_writes_while_it_runs_are_left_out():
@@ -80,14 +96,16 @@ def test_the_audit_hook_still_catches_writes_to_live_paths(monkeypatch, tmp_path
     monkeypatch.setattr(conftest, "GUARDED", [scratch])
     monkeypatch.setattr(conftest, "LIVE", [runs, notice, logs])
 
-    runs.write_text("{}\n", encoding="utf-8")
-    notice.write_text("", encoding="utf-8")
-    logs.mkdir()
-
-    assert any(os.fspath(runs) in violation for violation in conftest.VIOLATIONS)
-    assert any(os.fspath(notice) in violation for violation in conftest.VIOLATIONS)
-    assert any(os.fspath(logs) in violation for violation in conftest.VIOLATIONS)
-    conftest.VIOLATIONS.clear()
+    try:
+        runs.write_text("{}\n", encoding="utf-8")
+        notice.write_text("", encoding="utf-8")
+        logs.mkdir()
+        recorded = _recorded_paths(conftest.VIOLATIONS)
+        assert _path_key(runs) in recorded, conftest.VIOLATIONS
+        assert _path_key(notice) in recorded, conftest.VIOLATIONS
+        assert _path_key(logs) in recorded, conftest.VIOLATIONS
+    finally:
+        conftest.VIOLATIONS.clear()
 
 
 def test_core_state_file_writers_leave_their_locks_beside_them(tmp_path):
