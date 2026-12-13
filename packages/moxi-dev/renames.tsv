@@ -9065,6 +9065,9 @@ rounds	packages/rounds/tests/test_step_launch.py	"round": ROUND, "step": "verify
 rounds	packages/rounds/tests/test_step_launch.py	marks = {f"req-{step}": {"round": ROUND, "stage": "B1" if step.endswith("build")	keep	round	round
 rounds	packages/rounds/tests/test_step_launch.py	marks["req-claimed"] = {"round": ROUND, "stage": None, "step": "build"}	keep	round	round
 rounds	packages/rounds/tests/test_step_launch.py	assert found["req-verify-build"] == {"round": ROUND, "step": "verify-build",	keep	round	round
+rounds	packages/rounds/tests/test_step_launch.py	"round": ROUND, "step": "verify-build", "stage": "B1",	keep	round	round
+rounds	packages/rounds/tests/test_step_reports.py	marks = {f"req-{step}": {"round": ROUND, "stage": "B1", "step": step}	keep	round	round
+rounds	packages/rounds/tests/test_step_reports.py	assert found[f"req-{REVIEW}"] == {"round": ROUND, "step": REVIEW, "stage": "B1",	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/api.py	return {"project": entry["round"].partition("/")[0], "round": entry["round"],	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/board.py	if one.get("round") == name and waits.is_job(one["id"])),	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/board.py	if one.get("round") == name))	keep	round	round

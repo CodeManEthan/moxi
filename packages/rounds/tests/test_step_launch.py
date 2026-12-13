@@ -580,6 +580,17 @@ def test_launch_results_holds_no_result_for_what_is_not_its_launchs_step(full_ro
     assert found["req-c"]["claimed"] == {"n": claim["n"], "at": claim["at"]}
 
 
+def test_a_checkers_build_claim_with_no_verdict_reads_verify_build(full_round):
+    # The full flow has verify-design before verify-build, both by the checker: a
+    # build claim is for the stage's step alone.
+    claim = _logged(full_round, "build.claimed", {"stage": "B1", "role": "checker",
+                                                  "launch": "req-check"})
+
+    assert api.launch_results(["req-check"]) == {"req-check": {
+        "round": ROUND, "step": "verify-build", "stage": "B1",
+        "claimed": {"n": claim["n"], "at": claim["at"]}, "result": None}}
+
+
 def test_a_builders_claim_gets_no_answer(full_round):
     _logged(full_round, "build.claimed", {"stage": "B1", "role": "builder",
                                           "launch": "req-builder"})

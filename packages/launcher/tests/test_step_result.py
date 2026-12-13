@@ -16,7 +16,8 @@ from moxi import proc
 from moxi_launcher import queue, queue_store, round_step, step_result, store, tick
 from test_queued_check import all_events, events, find
 from test_round_step import Rounds
-from test_tick import Launcher, Usage, end_at_wall_clock, end_row, write_rotation
+from test_tick import (Launcher, Usage, end_at_wall_clock, end_row, write_later_result,
+                       write_rotation)
 
 AT = "2026-12-13T08:06:36Z"
 SLEEPER = ("import subprocess, sys, time\n"
@@ -233,7 +234,7 @@ def test_a_wall_clock_cut_after_a_recorded_result_starts_no_second_run(brief, tm
     assert len(launcher.requests) == 1
 
 
-@pytest.mark.parametrize("state", ["continuing", "held"])
+@pytest.mark.parametrize("state", ["continuing", "held", "waiting"])
 def test_a_job_not_running_with_a_result_is_ended_done(brief, tmp_path, rounds, results,
                                                        state):
     launcher = Launcher()
@@ -245,6 +246,8 @@ def test_a_job_not_running_with_a_result_is_ended_done(brief, tmp_path, rounds, 
     assert find("r").state == "continuing"
     if state == "held":
         set_job("r", state="held", reason="held by hand")
+    elif state == "waiting":
+        set_job("r", state="waiting", reason="backoff c1 until 2026-01-01T00:00:00Z")
     results.claim(rid_of("r", 0))
     run(rounds, results, launcher)
     assert find("r").state == "done"
@@ -399,6 +402,22 @@ def test_a_never_claimed_run_of_a_result_step_ends_no_result(brief, tmp_path, ro
     assert any("its run never claimed p/r's verify-design" in t for t in notices("v"))
 
 
+def test_a_build_step_job_whose_builder_claim_has_no_answer_ends_done(brief, tmp_path,
+                                                                       rounds, results):
+    launcher = Launcher()
+    queue.add(queue.Asked(brief_file=str(brief), caller_cwd=str(tmp_path), job_id="b",
+                          round="p/r", stage="B2", step="build", harness="claude"))
+    add(brief, tmp_path, "tail", after=["b"])
+    run(rounds, results, launcher)
+    rid = rid_of("b")
+    end_row(rid, 0)
+    waiter_settles("b", results)
+    assert (find("b").state, find("b").reason) == ("done", None)
+    assert results.calls[-1][2] == {rid: {"round": "p/r", "stage": "B2", "step": "build"}}
+    run(rounds, results, launcher)
+    assert len(launcher.requests) == 2 and find("tail").runs
+
+
 def test_out_of_scope_ends_done_and_its_tail_launches(brief, tmp_path, rounds, results):
     launcher = Launcher()
     add(brief, tmp_path, "r")
@@ -417,13 +436,50 @@ def test_an_end_that_is_not_done_keeps_its_outcome(brief, tmp_path, rounds, resu
     results.claim(rid_of("r"), verdict=None)
     end_at_wall_clock(rid_of("r"))
     run(rounds, results, launcher)
-    assert find("r").runs[0]["end"]["outcome"] == "cut-off"
+    job = find("r")
+    assert job.runs[0]["end"]["outcome"] == "cut-off"
+    assert (job.state, len(job.runs), len(launcher.requests)) == ("running", 2, 2)
     results.claim(rid_of("r"), verdict=None)
     queue.remove("r", end=True)
     end_row(rid_of("r"), lost=True)
     run(rounds, results, launcher)
     assert find("r").state == "removed"
     assert not all_events(step_result.NO_RESULT)
+
+
+def test_the_third_cut_in_a_row_with_a_claim_and_no_result_is_a_wall_clock_loop(
+        brief, tmp_path, rounds, results):
+    launcher = Launcher()
+    add(brief, tmp_path, "r")
+    run(rounds, results, launcher)
+    for _ in range(tick.wall_clock_cutoffs()):
+        results.claim(rid_of("r"), verdict=None)
+        end_at_wall_clock(rid_of("r"))
+        run(rounds, results, launcher)
+    job = find("r")
+    assert (job.state, job.reason, len(job.runs)) == ("failed", "wall-clock-loop", 3)
+    assert not all_events(step_result.NO_RESULT)
+
+
+@pytest.mark.parametrize("how", ["turn-failed", "lost"])
+def test_a_turn_failure_or_a_first_lost_run_with_a_claim_and_no_result_keeps_its_outcome(
+        brief, tmp_path, rounds, results, how):
+    launcher = Launcher()
+    add(brief, tmp_path, "r")
+    run(rounds, results, launcher)
+    results.claim(rid_of("r"), verdict=None)
+    results.calls.clear()
+    if how == "turn-failed":
+        write_later_result(rid_of("r"), "error", "the tool server crashed")
+        end_row(rid_of("r"), 0)
+    else:
+        end_row(rid_of("r"), lost=True)
+    waiter_settles("r", results)
+    job = find("r")
+    want = (("failed", "turn-failed") if how == "turn-failed"
+            else ("continuing", "lost"))
+    assert (job.state, job.runs[0]["end"]["outcome"]) == want
+    assert not all_events(step_result.NO_RESULT) and results.calls == []
 
 
 def test_an_unread_result_ends_no_result_and_an_old_rounds_done(brief, tmp_path, rounds,
@@ -461,3 +517,38 @@ def test_one_read_at_an_end_and_none_at_an_end_that_is_not_done(brief, tmp_path,
     end_row(rid_of("f"), 3)
     waiter_settles("f", results)
     assert find("f").state == "failed" and results.calls == []
+
+
+@pytest.mark.parametrize("kind", ["command", "base", "marked"])
+def test_no_read_at_a_done_end_of_a_command_job_a_fork_base_or_a_marked_run(
+        brief, tmp_path, rounds, results, monkeypatch, kind):
+    launcher = Launcher()
+    if kind == "command":
+        monkeypatch.setattr(tick._Tick, "_start_command",
+                            lambda self, job, request_id=None: None)
+        queue.add(queue.Asked(command=True, argv=["true"], caller_cwd=str(tmp_path),
+                              cwd=str(tmp_path), job_id="r"))
+        add(brief, tmp_path, "other")
+        run(rounds, NoResults(), launcher)
+        set_job("r", state="running", runs=[{"request_id": rid_of("other")}],
+                request_id=rid_of("other"))
+    else:
+        add(brief, tmp_path, "r")
+        run(rounds, NoResults(), launcher)
+        job = find("r")
+        if kind == "base":
+            set_job("r", settings={**job.settings, "base": True})
+        else:
+            runs = [dict(one) for one in job.runs]
+            runs[-1][step_result.RESULT] = step_result.mark(
+                rid_of("r"), {"round": "p/r", "step": "verify-design", "stage": None,
+                              "result": {"verdict": "publishable", "at": AT}},
+                end_asked=False)
+            set_job("r", runs=runs)
+    results.claim(rid_of("r"), verdict=None)
+    end_row(rid_of("r"), 0)
+    waiter_settles("r", results)
+    job = find("r")
+    assert results.calls == []
+    assert job.state == "done"
+    assert job.reason == (step_result.RECORDED if kind == "marked" else None)

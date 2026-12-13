@@ -516,13 +516,15 @@ def _in_reach(summary, since: float | None) -> bool:
 
 def _claimed_steps(event: dict, state: states.State) -> tuple[str | None, list[str]]:
     """The stage and the steps a claim event is for that record their own result: a
-    step claim's step; a build claim's stage, with each step of the flow its role does."""
+    step claim's step; a build claim's stage, with each stage step of the flow its role
+    does (a checker's build claim is for verify-build, never verify-design)."""
     if event.get("type") == "step.claimed":
         step = event.get("step")
         return None, ([step] if _records_result(step, state) else [])
     role = event.get("role")
     found = [step for step, entry in steps.order(state.steps)
-             if board.by_of(steps.Step(step, steps.NOT_BUILT, entry=entry)) == role
+             if flows.STEPS.get(step, flows.STAGE) == flows.STAGE
+             and board.by_of(steps.Step(step, steps.NOT_BUILT, entry=entry)) == role
              and _records_result(step, state)]
     return event.get("stage"), found
 
