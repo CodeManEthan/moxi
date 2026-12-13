@@ -23,7 +23,7 @@
   run_limit_s = 60
   run_limit_calls = 8
 
-  [report]
+  [child.NAME.report]
   to = "parent"
   references = ["path", "session"]
   tries = 3
@@ -31,9 +31,9 @@
   deliver_nothing_found = false
   ```
 
-  Put the values you want in a child preset of your own. `chat-recall` now carries every
-  value it inherited before, including the 60-second and 8-call limits, directly in its
-  own table. It runs as before.
+  Put the values you want in a child preset of your own, with `NAME` as its name.
+  `chat-recall` now carries every value it inherited before, including the 60-second
+  and 8-call limits, directly in its own table. It runs as before.
 - memory indexes Pi sessions, read through sessions as the other harnesses' are: config
   `harnesses` may name `pi` and names it by default, `moxi memory search --harness`, the
   search API and `search_memory`'s `harness` take `pi`, and the tool's description names
