@@ -29,6 +29,8 @@ file it did not mark unless told to move it aside (`replace=True`).
                                    stop what runs, with a record, and start exactly that
     status(modules, foreign=(), kinds=None)
                                    what the supervisor says (`UnitState` per unit)
+    definition(ref)                what runs and when for one unit, as its supervisor
+                                   holds it (`Definition`)
     starts(found)                  what starts each socket daemon now: login or connection
     switched_timers(module, key)   the timers a setting is the switch of
     write_fix(module, replace=, shared=)
@@ -44,7 +46,7 @@ file it did not mark unless told to move it aside (`replace=True`).
     start_in_session(name, argv, env=, cwd=, output=)
                                    one job run once in that session (`SessionJob`)
 
-`plan`, `status`, `last_runs` and `wraps` only read and take no lock. `apply`, `remove`,
+`plan`, `status`, `definition`, `last_runs` and `wraps` only read and take no lock. `apply`, `remove`,
 the acts, `resume`, `wrap` and `unwrap` take the core lock with `nested=True`, so a module
 or services may call them alone and the settle step calls them under its install. To plan
 and apply as one step outside an install, hold
@@ -90,12 +92,13 @@ from ._declare import UNITS_FROM_SECONDS, declarations, digest, switch_problem
 from ._home import unit_env, home_tag
 from ._listener import is_listener
 from ._path import NOT_INSTALLED, NO_SUPERVISOR, recorded_path
-from ._fence import TASK_REFS_ENV
+from ._fence import TASK_REFS_ENV, FenceError
 from ._plan import plan
 from ._status import last_runs, status
 from ._task import Registered, register_task, remove_task
 from ._types import (
-    TASK_STATUS_CODES, Acted, Applied, DeclarationError, Declarations, Stopped, UnitChange,
+    TASK_STATUS_CODES, Acted, Applied, DeclarationError, Declarations, Definition, Stopped,
+    UnitChange,
     PathSource, SearchPath, TakenPath, UnitState, Wrapped)
 from ._session import (SessionJob, SessionStartFailed, SessionUnavailable, has_session,
                        start_in_session)
@@ -121,6 +124,39 @@ def ids(module: str, name: str, kind: str = "daemon") -> tuple[str, ...]:
     if impl is None:
         return ()
     return tuple(impl.ids(module, name, kind))
+
+
+def definition(ref: str, *, runner=None) -> Definition:
+    """What runs and when for the unit `ref`, as the supervisor here holds it: a systemd
+    `.timer` or `.service`, a launchd label, or a Task Scheduler task path. Read through
+    the fence's read-only verbs (systemd `show`, Task Scheduler `/query /xml`) or, on
+    launchd, from the label's plist in `~/Library/LaunchAgents`; it changes nothing and
+    takes no lock.
+
+    On systemd it is what the manager has loaded: a timer's schedule and what it
+    triggers, then each triggered service's commands, working directory and environment,
+    each with `NeedDaemonReload`, so an edited unit file not yet reloaded reads as a
+    change; the gate a wrap adds to the service is left out, so wrapping or unwrapping a
+    timer doesn't change it. On launchd it is the plist's keys and values; on Task
+    Scheduler the task's XML, which holds no run history. What changes at each run (a
+    command's last run, a timer's next elapse) is never in it, so `Definition.digest` of
+    two reads differs exactly when the definition does.
+
+    A unit that can't be read (no supervisor, a name the fence refuses, a unit the
+    supervisor doesn't hold, a failed read) gives a `Definition` with `problem` set.
+    Raises `ValueError` for a ref that is no string, empty, or padded with blank space."""
+    if not isinstance(ref, str) or not ref.strip() or ref != ref.strip():
+        raise ValueError(f"a unit's ref is a name with no blank space around it, not {ref!r}")
+    try:
+        impl = _backend.implementation()
+    except NotImplementedError as exc:
+        return Definition(ref, _backend.backend(), problem=str(exc))
+    if impl is None:
+        return Definition(ref, None, problem=NO_SUPERVISOR)
+    try:
+        return impl.definition(ref, _apply.fence(impl, runner))
+    except FenceError as exc:
+        return Definition(ref, impl.name, problem=f"{ref}: {exc}; not read")
 
 
 def path_source() -> PathSource | None:
@@ -336,10 +372,11 @@ def apply_switch(module: str, key: str, *, runner=None,
 
 
 __all__ = [
-    "Acted", "Applied", "Backend", "DeclarationError", "Declarations", "PathSource", "Registered",
+    "Acted", "Applied", "Backend", "DeclarationError", "Declarations", "Definition", "PathSource", "Registered",
     "SearchPath", "SessionJob", "SessionStartFailed", "SessionUnavailable", "Stopped", "TakenPath", "NOT_INSTALLED", "NO_SUPERVISOR",
     "TASK_REFS_ENV", "TASK_STATUS_CODES", "TIMER_ON_REFUSED", "UNITS_FROM_SECONDS", "UnitChange", "UnitState", "Wrapped",
-    "apply", "apply_switch", "backend", "core_lock", "declarations", "digest", "disable",
+    "apply", "apply_switch", "backend", "core_lock", "declarations", "definition", "digest",
+    "disable",
     "enable", "has_session", "unit_env", "home_tag", "ids",
     "is_listener",
     "last_runs", "path_source", "plan", "recorded_path",
