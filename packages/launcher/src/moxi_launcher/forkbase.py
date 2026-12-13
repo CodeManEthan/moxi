@@ -416,7 +416,7 @@ class Bases:
                                       first=not job.runs, run_n=len(job.runs) + 1,
                                       selected=self._selected(item))
         try:
-            return compared_rows(request, item, env=self.env)
+            return compared_rows(request, item, env=self.env, draw_name=False)
         except (catalog.Refused, ConfigError, ValueError):
             return None
 
@@ -435,8 +435,8 @@ class Bases:
                                       first=not job.runs, run_n=len(job.runs) + 1,
                                       selected=self._selected(item))
         try:
-            resolved = presets.resolve(request, env=self.env)
-            rows = compared_rows(request, item, env=self.env)
+            resolved = presets.resolve(request, env=self.env, draw_name=False)
+            rows = compared_rows(request, item, env=self.env, draw_name=False)
         except (catalog.Refused, ConfigError, ValueError):
             return None
         cwd = str(resolved.values.get("cwd") or job.cwd)
@@ -692,10 +692,12 @@ class Bases:
 
 
 def compared_rows(request: api.LaunchRequest, item: rotation.Entry, *,
-                  env: Mapping[str, str] | None = None) -> dict[str, object]:
+                  env: Mapping[str, str] | None = None,
+                  draw_name: bool = True) -> dict[str, object]:
     """The rows a job and a base compare on `item`: `api.compared_rows` and the entry's
     usage account."""
-    return {**api.compared_rows(request, env=env), USAGE_ACCOUNT_ROW: item.usage_account}
+    return {**api.compared_rows(request, env=env, draw_name=draw_name),
+            USAGE_ACCOUNT_ROW: item.usage_account}
 
 
 def base_settings(item: rotation.Entry, table: rotation.ForkBase) -> dict[str, Any]:

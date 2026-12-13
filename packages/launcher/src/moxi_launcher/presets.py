@@ -2715,7 +2715,8 @@ def _left_out(names: Sequence[str], typed: Mapping[str, object]) -> frozenset[st
 
 def resolve(request, *, presets: Presets | None = None,
             env: Mapping[str, str] | None = None,
-            available: Callable[[str], bool] | None = None) -> Resolved:
+            available: Callable[[str], bool] | None = None,
+            draw_name: bool = True) -> Resolved:
     """Resolve one launch's values: shipped defaults, then `[defaults]`, then the one
     preset named, then the flags typed (`layered`), each row the request leaves out
     holding its shipped default, except that a seat or Codex launch that sets no
@@ -2724,7 +2725,10 @@ def resolve(request, *, presets: Presets | None = None,
     from `[defaults]`; typed or set by the preset, the pair is refused
     (`catalog.ScratchRecycle`). A queued request's `sequence_identity` is the name it
     already drew from its project preset's sequence; resolution uses that name without
-    drawing another. Then `_settle_recycle`: a relaunch set for a launch that
+    drawing another. With `draw_name` False, resolution fills no name and draws none:
+    a probe that reads a launch's rows (its place, its account or its compared rows)
+    leaves the one draw to the launch itself, and still records the sequence's key.
+    Then `_settle_recycle`: a relaunch set for a launch that
     can't act on it is warned of; and `_settle_stop`: a `stop_at` on a launch that can't
     relaunch itself is refused, or left out when it came from `[defaults]`, unless it is
     a queued run's own stop (the request's `queue_stop`). Reads
@@ -2781,7 +2785,8 @@ def resolve(request, *, presets: Presets | None = None,
     mode, turns, more, name_sequence = _settle_identity_and_mode(
         harness, target, identity, preset=preset, project=project, values=values,
         sources=sources, warnings=warnings, env=env, available=avail,
-        sequence_identity=getattr(request, "sequence_identity", None))
+        sequence_identity=getattr(request, "sequence_identity", None),
+        draw_name=draw_name)
     warnings += more
     identity = values.get("identity") or None
 
@@ -2850,11 +2855,14 @@ def _settle_identity_and_mode(
         project: object | None, values: dict, sources: dict, warnings: list[str],
         env: Mapping[str, str] | None, available: Callable[[str], bool],
         sequence_identity: str | None = None,
+        draw_name: bool = True,
 ) -> tuple[str, bool, list[str], str | None]:
     """Fill a comms name for a fresh project preset launch that sets none: the request's
     already-drawn `sequence_identity`, else the next free name, checked in the scope the
     launch binds it in; then compute `mode_of`. With it, return the key of the sequence
     the name was drawn from (`agent_names.sequence_key`), or None when no name was filled.
+    With `draw_name` False no name is drawn or filled, and the sequence's key is still
+    returned.
     A plain harness (`catalog.plain`) takes no name: its launches carry no comms name.
     When `mode_of` refuses a launch under that sequence name
     (Codex without comms' Codex wrapper or turns' host; headless for a harness comms'
@@ -2874,9 +2882,12 @@ def _settle_identity_and_mode(
         if key and own is None:
             own = agent_names.named_project(preset, available)
         candidate = sequence_identity
-        if candidate is None:
+        if candidate is None and draw_name:
             candidate, _ = agent_names.next_name(preset, project=own, env=env,
                                                  available=available, scope=scope)
+        if candidate is None and not draw_name:
+            return (*mode_of(harness, target, identity=None, available=available),
+                    agent_names.sequence_key(preset, own))
         if candidate is not None:
             try:
                 mode, turns, more = mode_of(harness, target, identity=candidate,

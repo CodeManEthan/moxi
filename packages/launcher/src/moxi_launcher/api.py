@@ -981,11 +981,12 @@ def _with_remote(values: Mapping[str, object], remote: Remote | None
 # -- the parts ----------------------------------------------------------------------------
 
 
-def _resolve(request, env: Mapping[str, str] | None = None):
+def _resolve(request, env: Mapping[str, str] | None = None, *,
+             draw_name: bool = True):
     if getattr(request, "replay", False):
         return _replayed(request)
     resolved = accounts.apply(
-        presets.resolve(request, env=env), env,
+        presets.resolve(request, env=env, draw_name=draw_name), env,
         choice=getattr(request, "account_choice", None),
         caller_env=getattr(request, "account_caller_env", None),
         rotation_account=getattr(request, "rotation_account", None),
@@ -1076,13 +1077,16 @@ def reuse_mismatch(request: LaunchRequest, parent_request_id: str, *,
 
 
 def compared_rows(request: LaunchRequest, *,
-                  env: Mapping[str, str] | None = None) -> dict[str, object]:
+                  env: Mapping[str, str] | None = None,
+                  draw_name: bool = True) -> dict[str, object]:
     """The rows `reuse_mismatch` compares, as `request` resolves fresh: every row of the
     launcher's and its harness's catalogs but the job-owned and per-launch ones, an absent
     row as its unset value, each as `compared_value` gives it (a drawn identity as its
     sequence), and `target` and `stable_prefix` beside them. Two requests with equal
-    answers pass the comparison against each other's launch."""
-    resolved = _resolve(request, env)
+    answers pass the comparison against each other's launch. With `draw_name` False the
+    resolution draws no name: a probe's rows still compare a sequence identity as its
+    sequence."""
+    resolved = _resolve(request, env, draw_name=draw_name)
     rows = {**catalog.launcher().rows, **catalog.load(resolved.harness).rows}
     out: dict[str, object] = {
         "harness": resolved.harness, "target": resolved.target,

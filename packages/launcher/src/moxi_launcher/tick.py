@@ -812,7 +812,7 @@ class _Tick:
         request = launch_request(job, item, f"probe-{uuid.uuid4()}", first=not job.runs,
                                  run_n=len(job.runs) + 1)
         try:
-            resolved = presets.resolve(request, env=self.env)
+            resolved = presets.resolve(request, env=self.env, draw_name=False)
         except (catalog.Refused, ConfigError, ValueError):
             return None
         return held_place(str(resolved.values.get("cwd") or job.cwd),
@@ -1170,7 +1170,7 @@ class _Tick:
                                  selected=selected)
         selected_env = usage_client.launch_env(selected, self.env)
         try:
-            base = presets.resolve(request, env=selected_env)
+            base = presets.resolve(request, env=selected_env, draw_name=False)
             choice = recorded or accounts.choose(
                 base, selected_env,
                 rotation_account=item.usage_account, selected=selected,
@@ -1430,18 +1430,6 @@ class _Tick:
         if again and runs and runs[-1].get("fork_base"):
             planned = dict(runs[-1]["fork_base"])
         fresh_why = [str(w) for w in fresh_because]
-        if planned is not None:
-            forked = dataclasses.replace(
-                request, reuse=api.Reuse(str(planned["session_id"]), "fork"))
-            try:
-                mismatch = api.reuse_mismatch(forked, str(planned["request_id"]),
-                                              env=self.env)
-            except catalog.Refused as exc:
-                mismatch = (getattr(exc, "code", None) or "refused",)
-            if mismatch:
-                fresh_why, planned = list(mismatch), None
-            else:
-                request, fresh_why = forked, []
         try:
             selected_env = usage_client.launch_env(selected_seed, self.env)
             base = presets.resolve(request, env=selected_env)
@@ -1459,6 +1447,21 @@ class _Tick:
             self._fail(job, getattr(exc, "code", "refused"), _words(exc),
                        expect=(job.state,))
             return None
+        if planned is not None:
+            drawn = (resolved.identity
+                     if resolved.sources.get("identity") == presets.FILLED else None)
+            forked = dataclasses.replace(
+                request, reuse=api.Reuse(str(planned["session_id"]), "fork"),
+                sequence_identity=drawn)
+            try:
+                mismatch = api.reuse_mismatch(forked, str(planned["request_id"]),
+                                              env=self.env)
+            except catalog.Refused as exc:
+                mismatch = (getattr(exc, "code", None) or "refused",)
+            if mismatch:
+                fresh_why, planned = list(mismatch), None
+            else:
+                request, fresh_why = forked, []
         if not again:
             place = held_place(cwd, job.settings.get("one_per") or "repo")
             busy = _busy(place, job, self.held_places)
