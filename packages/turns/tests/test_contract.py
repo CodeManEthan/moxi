@@ -64,7 +64,8 @@ VALUES = {
     "started": ("delivery", "ref", "turn_id", "agent_id"),
     "refused": ("delivery", "ref", "reason"),
     "lost": ("delivery", "ref", "reason"),
-    "ended": ("delivery", "ref", "turn_id", "outcome", "answer", "error"),
+    "ended": ("delivery", "ref", "turn_id", "outcome", "answer", "error", "synthetic",
+              "error_kind", "resets_at"),
     "ran": ("new_session_id", "shells"),
     "failed": ("reason",),
     "passed": (),
@@ -90,7 +91,7 @@ NOTIFICATIONS = {
     "turn.started": ("turn_id", "session_id", "turn_number", "deliveries", "command"),
     "turn.steered": ("turn_id", "session_id", "delivery"),
     "turn.ended": ("turn_id", "session_id", "turn_number", "outcome", "deliveries",
-                   "command", "error", "stop_reason"),
+                   "command", "error", "stop_reason", "synthetic", "error_kind", "resets_at"),
     "session.gone": ("reason",),
 }
 
