@@ -131,12 +131,19 @@ def _prompt_identity(event) -> str | None:
 
     from . import state, table
 
+    deadline = time.monotonic() + PROMPT_IDENTITY_WAIT
     conn = None
     try:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return None
         conn = state.connect(getattr(event, "env", None) or None,
-                             timeout=PROMPT_IDENTITY_WAIT,
+                             timeout=left,
                              create=False)
-        with state.bounded(conn, PROMPT_IDENTITY_WAIT):
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return None
+        with state.bounded(conn, left):
             found = table.row(conn, harness, session_id)
         identity = None if found is None else found.identity
         if identity:
@@ -167,11 +174,18 @@ def _record_prompt(event, *, at: float, identity: str | None, shown: str, why: s
         delivered=getattr(event, "delivery_by", None) is not None, shown=shown, why=why,
         elapsed_ms=elapsed_ms, parts_count=parts_count, new_count=new_count,
         common=common, uncounted=uncounted, closest=closest)
+    deadline = time.monotonic() + PROMPT_RECORD_WAIT
     conn = None
     try:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return
         conn = state.connect(getattr(event, "env", None) or None,
-                             timeout=PROMPT_RECORD_WAIT)
-        with state.bounded(conn, PROMPT_RECORD_WAIT):
+                             timeout=left)
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return
+        with state.bounded(conn, left):
             state.write_prompt_note(conn, record)
     except Exception:  # noqa: BLE001 - a record never costs the prompt answer
         pass
@@ -187,17 +201,14 @@ def prompt(event) -> str | None:
     A record's `shown` says what this function returned; turns may still drop an answer
     that reaches it after the remaining margin.
     """
-    from moxi.config import ConfigError
-
     from . import settings
 
     entered = time.monotonic()
     at = time.time()
     try:
         config = settings.read(getattr(event, "env", None) or None)
-    except ConfigError:
-        on = bool(settings.schema().keys["reminder.enabled"].default)
-        return REMINDER if on else None
+    except Exception:  # noqa: BLE001 - unreadable config keeps today's reminder
+        return REMINDER
 
     fallback = REMINDER if config["reminder.enabled"] else None
     if not (config["prompt_note.enabled"] or config["prompt_note.identities"]):

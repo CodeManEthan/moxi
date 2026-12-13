@@ -60,7 +60,7 @@ default = false
 doc = "Add the prompt note in place of the reminder at each prompt of every session."
 read = "use"
 
-[prompt_note.identities]
+[prompt_note.identities]  # noqa: MX4 -- this is a list of comms identities; comms' archive.identities is its legacy identities file
 type = "list"
 items = "str"
 default = []

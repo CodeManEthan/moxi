@@ -1,5 +1,6 @@
 """The prompt-note switch, listener record, retention and status summary."""
 
+from contextlib import contextmanager
 import time
 from types import SimpleNamespace
 
@@ -45,6 +46,58 @@ def test_a_switch_turned_on_after_the_endpoint_started_records_unbound():
     finally:
         conn.close()
     assert row == ("reminder", "unbound")
+
+
+def test_an_unreadable_config_keeps_the_reminder(monkeypatch):
+    from moxi_memory import settings
+
+    monkeypatch.setattr(settings, "read",
+                        lambda env: (_ for _ in ()).throw(RuntimeError("broken")))
+
+    assert listener.prompt(event()) == listener.REMINDER
+
+
+def test_the_identity_read_uses_one_deadline_for_open_and_query(monkeypatch):
+    moments = iter([10.0, 10.02, 10.07])
+    monkeypatch.setattr(listener.time, "monotonic", lambda: next(moments))
+    waits = []
+    conn = SimpleNamespace(close=lambda: None)
+    monkeypatch.setattr(state, "connect",
+                        lambda *args, timeout, **kwargs: waits.append(timeout) or conn)
+
+    @contextmanager
+    def bounded(_conn, timeout_s):
+        waits.append(timeout_s)
+        yield
+
+    monkeypatch.setattr(state, "bounded", bounded)
+    monkeypatch.setattr(table, "row",
+                        lambda *_args: SimpleNamespace(identity="seat"))
+
+    assert listener._prompt_identity(event()) == "seat"
+    assert waits == pytest.approx([0.08, 0.03])
+
+
+def test_the_record_uses_one_deadline_for_open_and_write(monkeypatch):
+    moments = iter([20.0, 20.01, 20.06])
+    monkeypatch.setattr(listener.time, "monotonic", lambda: next(moments))
+    waits = []
+    conn = SimpleNamespace(close=lambda: None)
+    monkeypatch.setattr(state, "connect",
+                        lambda *args, timeout, **kwargs: waits.append(timeout) or conn)
+
+    @contextmanager
+    def bounded(_conn, timeout_s):
+        waits.append(timeout_s)
+        yield
+
+    monkeypatch.setattr(state, "bounded", bounded)
+    monkeypatch.setattr(state, "write_prompt_note", lambda *_args: None)
+
+    listener._record_prompt(event(), at=1.0, identity=None, shown="reminder",
+                            why="late", elapsed_ms=5)
+
+    assert waits == pytest.approx([0.09, 0.04])
 
 
 def test_an_identity_switch_weighs_and_records_what_the_listener_sent(monkeypatch):
@@ -172,4 +225,4 @@ def test_status_reports_scope_and_the_last_seven_days():
                        "median_elapsed_ms": 20}
     assert cli._prompt_note_line(summary) == (
         "prompt note: on for 2 identities; last 7 days: 2 notes (1 partial), "
-        "1 reminders (late 1), median 20 ms")
+        "1 reminder (late 1), median 20 ms")

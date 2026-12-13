@@ -421,8 +421,9 @@ def _prompt_note_line(summary: dict[str, object]) -> str:
                else "")
     median = summary.get("median_elapsed_ms")
     median_text = "none" if median is None else f"{median:g} ms"
+    reminder_word = "reminder" if reminder_count == 1 else "reminders"
     return (f"prompt note: {setting}; last 7 days: {notes} notes ({partial} partial), "
-            f"{reminder_count} reminders{reasons}, median {median_text}")
+            f"{reminder_count} {reminder_word}{reasons}, median {median_text}")
 
 
 def _status(args, out, prog: str) -> int:

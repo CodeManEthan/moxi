@@ -187,7 +187,7 @@ def _prompt_note_scope(env) -> dict[str, object]:
     from . import settings
 
     try:
-        config = settings.read(env)
+        config = settings.read(env or None)
     except ConfigError:
         scope, identities = "unknown", 0
     else:
