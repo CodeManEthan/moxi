@@ -12,7 +12,7 @@ RemoteTrigger result shows, which `moxi cloud triggers check` joins with the gat
 admissions and tells, once each, through comms (optional).
 """
 
-INTERFACES = frozenset({1})
+INTERFACES = frozenset({1, 2})
 API = "moxi_cloud.api"
 #: The verb `moxi cloud`: script, start, setup and triggers check.
 CLI = "moxi_cloud.cli:main"
@@ -24,12 +24,19 @@ OPTIONAL = {
              "comms it prints them.",
     "memory": "start has memory export the project's past sessions, and setup hands the "
               "attached export to memory in the session.",
+    "notes": "a project's notes in its cloud sessions: start gives its export, picks "
+             "at launch, the VM catalogue and the doctor's export lines.",
     "projects": "moxi cloud start KEY takes a projects key, from any folder.",
+    "repo": "the notes watcher's commits and pushes go through repo's one committer "
+            "in the session.",
     "rounds": "the trigger gate's round half reads the stage a brief's commission line "
               "names (stage_build); without rounds it refuses every build.",
+    "secrets": "the notes watcher scans what it commits with secrets' credentials "
+               "set in the session.",
     "turns": "the trigger gate, the guard cloud.triggers, runs before RemoteTrigger and "
-             "shell calls while triggers_guard.round or triggers_guard.setup is on, and "
-             "the trigger ledger's after-tool row reads each RemoteTrigger result.",
+             "shell calls while triggers_guard.round or triggers_guard.setup is on; the "
+             "notes watcher's ready listener runs where a session reads turns' plugins, "
+             "and the trigger ledger's after-tool row reads each RemoteTrigger result.",
 }
 GATED = {}
 #: The send-only name moxi cloud triggers check tells under, through comms' teller.

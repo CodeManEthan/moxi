@@ -1974,7 +1974,8 @@ def _queue_parsers(verbs) -> None:
     add.add_argument("--again", metavar="JOB", help="copy an ended job's brief and "
                      "settings, then lay the flags given over them")
     add.add_argument("--declaration", metavar="ID",
-                     help="the mark moxi launcher declare gave; its first run uses it")
+                     help="accepted for compatibility but not used; the queue declares "
+                          "each run for the lane that takes it")
     add.add_argument("--no-reuse", action="store_true",
                      help="launch every run fresh: never fork a fork base, hold for one or "
                           "count toward building one")
