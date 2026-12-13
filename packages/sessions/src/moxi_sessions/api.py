@@ -1,4 +1,4 @@
-"""sessions' interfaces 2 to 9, the module other Moxi modules import
+"""sessions' interfaces 2 to 10, the module other Moxi modules import
 (`moxi_sessions.api`).
 
 Interface 3 is interface 2 plus `retention()` and `Retention`; interface 4 is interface 3
@@ -18,6 +18,9 @@ the `SkillLoad` record and
 `SKILL_LOAD_VERSION`, which a caller that keeps loads uses to decide when to read every
 source again. Interface 9 is interface 8 plus `turn_end` and `TurnEnd`
 (`moxi_sessions.turnend`), whether an Antigravity session's last turn has ended.
+Interface 10 is interface 9 plus the `unmapped` kind (`Unmapped`), which an Antigravity
+read gives for every record it doesn't map, where interface 9 gave `other`: a caller
+whose `kinds` names `other` gets none of them, and one that names `unmapped` gets them.
 Every call of interface 7 behaves as it did.
 A caller loads sessions with the newest interface whose names it uses.
 
@@ -27,7 +30,9 @@ The one shape (`moxi_sessions.shape`):
 * The record kinds: `Record`, `Request`, `Message`, `ToolCall`, `ToolResult`, `Marker`
   (with `MARKERS`), `Limits` (with `LimitWindow`), `Malformed` and `Other`, by name in
   `KINDS`, which also holds `hook` (`shape.Hook`: what a hook added or refused, read
-  from Claude Code's transcript only) and `skill_load` (`SkillLoad`, interface 8);
+  from Claude Code's transcript only), `skill_load` (`SkillLoad`, interface 8) and
+  `unmapped` (`Unmapped`, interface 10: a record kept with its type, key names and
+  metadata values, never its content);
   `SKILL_LOAD_VERSION` (interface 8); `UNKNOWN` and `known`; `to_json`, `from_json` and
   `document`.
 
@@ -198,7 +203,7 @@ _HOMES: dict[str, str] = {
                      "CURSOR_VERSION", "BLOCK", "BACK_LIMIT", "WINDOW_LIMIT"), "read"),
     **dict.fromkeys(("SHAPE", "UNKNOWN", "known", "Record", "Request", "Message",
                      "ToolCall", "ToolResult", "Marker", "MARKERS", "LimitWindow",
-                     "Limits", "Malformed", "Other", "SkillLoad", "SKILL_LOAD_VERSION",
+                     "Limits", "Malformed", "Other", "SkillLoad", "SKILL_LOAD_VERSION", "Unmapped",
                      "KINDS", "to_json", "from_json", "document"), "shape"),
 }
 

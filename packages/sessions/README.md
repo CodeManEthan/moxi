@@ -45,7 +45,7 @@ and its mapping tested.
 
 ## The records
 
-Every harness's lines and rows map into the same ten kinds of record:
+Every harness's lines and rows map into the same eleven kinds of record:
 
 - `request`, one model request: its id, model, provider, token counts (the whole prompt
   in `input_tokens`, with cache reads and cache writes also counted apart), cost where the
@@ -72,6 +72,20 @@ Every harness's lines and rows map into the same ten kinds of record:
   mapping knows.
 - `skill_load`, one skill that one of the harness's own skill mechanisms loaded, given
   only to a read that names the kind in `kinds`.
+- `unmapped`, an Antigravity record no other kind maps, kept without its content: its
+  `type` (as `raw_kind`), its key names (`keys`, an object's names one level down as
+  `key.name`, an object that reads as a map, such as environment names or paths, giving
+  none), the values of its top-level metadata keys (`meta`: `status`, `step_index`,
+  `id`, a key ending in `_at`, `_id` or `Id`, or one holding `conversation`, each only
+  when it is a number, a boolean, null or one word of at most 64 characters), and
+  `linked`, the subagent tracking file it came from. No content, tool input or tool
+  output reaches it. A whole forward read (`records`, `moxi sessions read --all`) also
+  reads the conversation's subagent tracking files: the `.jsonl` files in its own
+  `brain/<id>` folder or one folder below whose name holds `subagent`, the transcript
+  aside, no symlink followed, at most 64 files and 8 MiB in all (a record of type
+  `subagent_tracking_skipped` counts the rest); with none, one record of type
+  `subagent_tracking_none` says so. A reverse read, a window and `records_since` read no
+  tracking file.
 
 A `skill_load` is one harness skill mechanism firing for one skill. Sessions gives each
 mechanism's own name, folder, id, turn, agent, time and outcome. It gives a failed load
@@ -1278,7 +1292,10 @@ decide when it must read every source again. A module that calls them loads sess
 with `interface=8`. Interface 9 is interface 8 plus `turn_end(harness, *, opening,
 since, root=None)` and `TurnEnd`, which say whether an Antigravity session's last turn
 has ended from its own transcript; a module that calls it loads sessions with
-`interface=9`. Every call of interface 7 behaves as it did.
+`interface=9`. Interface 10 is interface 9 plus the `unmapped` kind (`Unmapped`): an
+Antigravity record interface 9 gave as `other` now comes as `unmapped`, so a caller whose
+`kinds` names `other` no longer gets it, and one that names `unmapped` does; a module that
+reads it loads sessions with `interface=10`. Every call of interface 7 behaves as it did.
 
 `writer(record)` names who a message or tool call's harness says wrote it, from the
 record's role, `injected`, `origin_kind` and flags, never its text: `person` (typed at

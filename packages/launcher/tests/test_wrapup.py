@@ -65,7 +65,7 @@ class Session:
 
     def facts(self):
         return SimpleNamespace(turn_number=self.turns.turn_number,
-                               turn_open=self.turns.turn_open)
+                               turn_open=self.turns.turn_open, agents=self.turns.agents)
 
     def close(self):
         pass
@@ -79,6 +79,7 @@ class Turns:
         self.steers: list = []
         self.answer = SimpleNamespace(KIND="started", turn_id="t1")
         self.turn_number, self.turn_open = 1, False
+        self.agents: int | None = 0
 
     def find(self, *, session_id=None, harness_pid=None):
         return Session(self) if self.found else None
@@ -381,6 +382,26 @@ def test_a_slot_run_is_exited_once_its_first_turn_has_ended(tmp_path):
         clock.now += wrapup.EXIT_POLL_S
         watch(store.get(conn, job.request_id))
         assert exits == [job.request_id]
+        clock.now += wrapup.EXIT_POLL_S
+        watch(store.get(conn, job.request_id))
+        assert exits == [job.request_id]
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("agents", [1, None])
+def test_a_slot_run_is_not_exited_while_an_agent_it_started_runs(tmp_path, agents):
+    turns = Turns()
+    job = running(tmp_path, rule="")
+    clock = Clock()
+    conn, watch, exits = a_watch(job, slot=True, turns=turns, clock=clock)
+    try:
+        first_sent(job)
+        turns.agents = agents
+        clock.now += wrapup.EXIT_POLL_S
+        watch(store.get(conn, job.request_id))
+        assert exits == []  # its turn has ended, but a subagent is still to come back
+        turns.agents = 0
         clock.now += wrapup.EXIT_POLL_S
         watch(store.get(conn, job.request_id))
         assert exits == [job.request_id]

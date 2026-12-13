@@ -346,7 +346,11 @@ FEEDS = {CLAUDE: "file", CODEX: "file", OPENCODE: "database", MUSE: "file",
          GROK: "file", ANTIGRAVITY: "file", PI: "file"}
 
 def _mapper(source: Source, *, keep_raw: bool, wanted: frozenset[str] | None, prompt_id: str | None = None, open_key: str | None = None,
-            state: codex.State | None = None, loads: claude.SkillLoads | None = None):
+            state: codex.State | None = None, loads: claude.SkillLoads | None = None,
+            linked: bool = False):
+    """The mapper for one read of `source`. `linked` marks a whole forward read: only it
+    hands Antigravity's mapper the transcript's path, so only it reads the subagent
+    tracking files beside it."""
     mapper = MAPPERS[source.harness]
     if mapper is claude.Mapper:
         if cowork.is_audit_source(source):
@@ -360,7 +364,10 @@ def _mapper(source: Source, *, keep_raw: bool, wanted: frozenset[str] | None, pr
         return codex.Mapper(session_id=source.session_id, agent_id=source.agent_id,
                             keep_raw=keep_raw, state=state, kinds=wanted,
                             sessions_root=sessions_root_of(source.path))
-    if mapper in (muse.Mapper, grok.Mapper, antigravity.Mapper):
+    if mapper is antigravity.Mapper:
+        return antigravity.Mapper(session_id=source.session_id, agent_id=source.agent_id,
+                                  keep_raw=keep_raw, path=source.path if linked else None)
+    if mapper in (muse.Mapper, grok.Mapper):
         return mapper(session_id=source.session_id, agent_id=source.agent_id,
                       keep_raw=keep_raw)
     if mapper is pi.Mapper:
@@ -400,9 +407,10 @@ def _feed(source: Source, mapper: Any, data: bytes, wanted: frozenset[str] | Non
 
 
 def _file_records(source: Source, handle: BinaryIO, end: int,
-                  wanted: frozenset[str] | None, *, keep_raw: bool) -> Iterator[Record]:
+                  wanted: frozenset[str] | None, *, keep_raw: bool,
+                  linked: bool = False) -> Iterator[Record]:
     try:
-        mapper = _mapper(source, keep_raw=keep_raw, wanted=wanted)
+        mapper = _mapper(source, keep_raw=keep_raw, wanted=wanted, linked=linked)
         handle.seek(0)
         offset = 0
         number = 0
@@ -462,7 +470,9 @@ def records(source: Any, *, kinds: Iterable[str] | None = None,
         return Read(OPENCODE, _Once(value=opencode_header(src, row)), stream(), snap.close)
     handle, st, end = _open(src, bound)
     return Read(src.harness, _Once(_lazy_header(src, st.st_dev, st.st_ino, end)),
-                _file_records(src, handle, end, wanted, keep_raw=keep_raw), handle.close)
+                _file_records(src, handle, end, wanted, keep_raw=keep_raw,
+                              linked=wanted is None or "unmapped" in wanted),
+                handle.close)
 
 
 # --- the backward read ---------------------------------------------------------------------

@@ -23,7 +23,7 @@ CODEX_NAMES = {"TOP_KINDS", "EVENT_KINDS", "RESPONSE_KINDS", "META_KEYS", "HISTO
 
 
 def test_the_announcement_offers_interfaces_2_to_9():
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9})
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10})
     assert module.API == "moxi_sessions.api"
     assert module.CLI == "moxi_sessions.cli:main"
     assert module.SETTINGS == "settings.toml"
@@ -63,8 +63,8 @@ def test_load_finds_the_module_and_its_api():
     assert modules.load("sessions", interface=6).ok
     assert modules.load("sessions", interface=7).ok
     assert modules.load("sessions", interface=8).ok
-    assert modules.load("sessions", interface=9).ok
-    assert not modules.load("sessions", interface=10).ok
+    assert modules.load("sessions", interface=10).ok
+    assert not modules.load("sessions", interface=11).ok
 
 
 def test_interface_3_adds_retention():
@@ -203,7 +203,7 @@ def test_interface_2_reads_and_holds_the_shape():
         assert getattr(api, name) is getattr(shape, name), name
     assert api.SHAPE == 1
     assert set(api.KINDS) == {"request", "message", "tool_call", "tool_result", "marker",
-                              "limits", "hook", "malformed", "other", "skill_load"}
+                              "limits", "hook", "malformed", "other", "skill_load", "unmapped"}
     sig = inspect.signature(api.records_since)
     assert list(sig.parameters)[:4] == ["source", "cursor", "kinds", "max_bytes"]
     assert list(inspect.signature(api.last_request).parameters)[:3] == [

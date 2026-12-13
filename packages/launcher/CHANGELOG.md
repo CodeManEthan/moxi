@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A queued slot run's waiter no longer tries its first-turn exit while turns counts an
+  agent the session started still running (a subagent, or on Codex a background
+  terminal) or can't read the count; before, the exit was tried and held every 30
+  seconds until the subagents ended.
 - A queued round job on Antigravity adds its round stage's scratch folder to agy's
   workspace through `--add-dir`, after its hand-off folder, when the job runs in the
   open build's worktree. When no folder is passed, the launch's reach line says why.
