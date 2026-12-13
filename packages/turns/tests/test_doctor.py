@@ -14,8 +14,10 @@ import pytest
 from conftest import write_config
 from moxi import doctor as moxi_doctor
 from moxi import modules
+from moxi import proc as moxi_proc
 from moxi_turns import (claude_leg, client, codex, codex_hooks, codex_user, doctor, hooktimes,
                         listeners, module, opencode, opencode_plugin, pi_setup)
+from moxi_turns.acp import profiles
 
 
 class Entry:
@@ -123,6 +125,126 @@ def test_an_endpoint_that_dropped_a_tools_input_and_result_gets_a_warn_row(
     assert row.name.startswith("endpoint fake pid")
     assert row.state == "warn" and row.fix
     assert "a.rows:after 1, cloud.rows:after 2" in row.detail and "4 MiB" in row.detail
+
+
+def test_the_base_acp_row_checks_command_pin_and_selected_protocol(monkeypatch):
+    profile = profiles.Profile(
+        name="sample",
+        title="Sample",
+        command=lambda _settings, _env: ("sample-acp",),
+        tested="1.2.3",
+        version_cmd=("sample-acp", "--version"),
+    )
+    monkeypatch.setattr(profiles, "_PROFILES", {"sample": profile})
+    monkeypatch.setattr(doctor, "_found_command", lambda _word: "/bin/sample-acp")
+    monkeypatch.setattr(
+        moxi_proc, "run",
+        lambda *_args, **_kwargs: types.SimpleNamespace(
+            returncode=0, stdout=b"sample-acp 1.2.3\n", stderr=b""),
+    )
+    records = [(object(), {}, {"harness": "sample", "started": 20.0,
+                               "protocol_version": 1, "agent_version": "1.2.3"})]
+    rows = list(doctor._acp_rows({}, records))  # noqa: SLF001 -- doctor seam test
+    assert len(rows) == 1 and rows[0].state == "ok"
+    assert "command /bin/sample-acp" in rows[0].detail
+    assert "version 1.2.3, tested 1.2.3; ACP v1" in rows[0].detail
+
+
+@pytest.mark.parametrize(
+    ("override", "found", "expected"),
+    [
+        (("npx", "-y", "@example/acp@2.0.0"), "/tools/npx",
+         ("/tools/npx", "-y", "@example/acp@2.0.0", "--version")),
+        (("/tools/sample-acp",), "/tools/sample-acp",
+         ("/tools/sample-acp", "--version")),
+    ],
+)
+def test_the_base_acp_row_versions_the_command_in_use(
+        monkeypatch, override, found, expected):
+    profile = profiles.Profile(
+        name="sample",
+        title="Sample",
+        command=lambda _settings, _env: ("npx", "-y", "@example/acp@1.0.0"),
+        tested="9.9",
+        version_cmd=("npx", "-y", "@example/acp@1.0.0", "--version"),
+    )
+    monkeypatch.setattr(profiles, "_PROFILES", {"sample": profile})
+    monkeypatch.setattr(doctor, "_found_command", lambda _word: found)
+    seen = []
+
+    def run(cmd, **_kwargs):
+        seen.append(cmd)
+        return types.SimpleNamespace(returncode=0, stdout=b"sample-acp 9.9\n", stderr=b"")
+
+    monkeypatch.setattr(moxi_proc, "run", run)
+    settings = {"acp.commands": {"sample": list(override)}}
+    rows = list(doctor._acp_rows(settings, []))  # noqa: SLF001 -- doctor seam test
+    assert seen == [expected]
+    assert rows[0].state == "ok"
+
+
+@pytest.mark.parametrize(
+    ("override", "expected"),
+    [
+        (("/tools/other-acp",), ("/tools/other-acp", "--version")),
+        (("node", "/tools/other-acp.js"),
+         ("/tools/node", "/tools/other-acp.js", "--version")),
+    ],
+)
+def test_an_override_replaces_a_separate_default_version_command(
+        monkeypatch, override, expected):
+    profile = profiles.Profile(
+        name="sample",
+        title="Sample",
+        command=lambda _settings, _env: ("python", "/tools/sample-acp.py"),
+        tested="9.9",
+        version_cmd=("python", "--version"),
+    )
+    monkeypatch.setattr(profiles, "_PROFILES", {"sample": profile})
+    monkeypatch.setattr(
+        doctor, "_found_command",
+        lambda word: word if os.path.dirname(word) else f"/tools/{word}",
+    )
+    seen = []
+
+    def run(cmd, **_kwargs):
+        seen.append(cmd)
+        return types.SimpleNamespace(returncode=0, stdout=b"sample-acp 9.9\n", stderr=b"")
+
+    monkeypatch.setattr(moxi_proc, "run", run)
+    settings = {"acp.commands": {"sample": list(override)}}
+    rows = list(doctor._acp_rows(settings, []))  # noqa: SLF001 -- doctor seam test
+    assert seen == [expected]
+    assert rows[0].state == "ok"
+
+
+def test_a_sweep_keeps_a_live_orphans_agent_record(tmp_path, monkeypatch):
+    from moxi_turns import protocol
+
+    endpoint_dir = tmp_path / "ep"
+    endpoint_dir.mkdir()
+    (endpoint_dir / protocol.HELLO).write_text("{}")
+    (endpoint_dir / protocol.ACP_AGENT).write_text(
+        json.dumps({"harness": "sample", "pid": 42, "started": 10.0}))
+    monkeypatch.setattr(moxi_proc, "alive", lambda _identity: True)
+    protocol.remove_endpoint_dir(endpoint_dir)
+    assert (endpoint_dir / protocol.ACP_AGENT).exists()
+    assert not (endpoint_dir / protocol.HELLO).exists()
+    monkeypatch.setattr(moxi_proc, "alive", lambda _identity: False)
+    protocol.remove_endpoint_dir(endpoint_dir)
+    assert not endpoint_dir.exists()
+
+
+def test_the_doctor_reports_but_does_not_stop_an_orphaned_acp_agent(monkeypatch):
+    record = {"harness": "sample", "pid": 42, "started": 10.0}
+    seen = []
+    monkeypatch.setattr(moxi_proc, "alive", lambda identity: seen.append(identity) or True)
+    rows = list(doctor._orphaned_acp_rows(  # noqa: SLF001 -- doctor seam test
+        [(object(), {}, record)], set()))
+    assert [(identity.pid, identity.started) for identity in seen] == [(42, 10.0)]
+    assert len(rows) == 1 and rows[0].state == "warn"
+    assert rows[0].name == "orphaned sample agent pid 42"
+    assert "sends no signal" in rows[0].detail
 
 
 def test_the_start_list_rows(turns_env, registry, tmp_path, monkeypatch):

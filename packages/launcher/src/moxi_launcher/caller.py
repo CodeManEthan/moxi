@@ -158,9 +158,12 @@ def _duty(turns: Any, child: children.Child, invocation: str,
                       target=CALLER, grant=None,
                       fields=tuple(str(f) for f in report.get("fields") or ()),
                       references=tuple(str(r) for r in report.get("references") or ()),
+                      checklist=tuple(str(item) for item in report.get("checklist") or ()),
                       tries=int(report.get("tries") or 1),
                       nothing_found=str(report.get("nothing_found") or ""),
-                      deliver_nothing_found=bool(report.get("deliver_nothing_found")))
+                      deliver_nothing_found=bool(report.get("deliver_nothing_found")),
+                      stream_findings=bool(report.get("stream_findings")),
+                      at_limit=str(report.get("at_limit") or "checked"))
     return {str(turns.REPORT_ENV): duty.stamp()}
 
 

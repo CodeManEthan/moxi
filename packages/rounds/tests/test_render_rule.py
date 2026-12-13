@@ -53,8 +53,8 @@ def declare(path: Path, *, pages: tuple[str, ...] = ()) -> None:
 
 @pytest.fixture
 def command_set(monkeypatch):
-    """The project's render table reads as giving a command, as it will once the
-    command is a setting."""
+    """The project's render table reads as giving a command, so a commission records
+    `command_set = true`, with no config written."""
     monkeypatch.setattr(own, "has_render_command", lambda _settings, _repo: True)
 
 

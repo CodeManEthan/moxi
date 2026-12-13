@@ -80,6 +80,7 @@ resolved and checked. The launch row records them under `children`.
 
 from __future__ import annotations
 
+import importlib
 import re
 import tomllib
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -181,9 +182,12 @@ KEYS: Mapping[str, KeySpec] = MappingProxyType({
                       doc="Seconds the parent waits for a timed hold."),
     "hold_cap_s": KeySpec(_INT, 120, low=1, high=3600,
                           doc="Most seconds the parent waits for a report."),
+    "report_grace_s": KeySpec(_INT, 60, low=0, high=3600,
+                              doc="Seconds a reporting child gets after its run limit.",
+                              label="Report grace"),
     "delivery": KeySpec(_ENUM, "while-running", ("with-prompt", "while-running"),
                         doc="When the child receives its work."),
-    "late_report": KeySpec(_ENUM, "at-once", ("at-once", "next-prompt", "log"),
+    "late_report": KeySpec(_ENUM, "at-once", ("at-once", "next-prompt", "log", "wake"),
                            doc="What happens when a report arrives after the hold."),
     "name": KeySpec(_STR, "", doc="The name used for the child session."),
     "lifetime": KeySpec(_ENUM, "with-parent", ("until-report", "with-parent"),
@@ -200,6 +204,10 @@ REPORT_KEYS: Mapping[str, KeySpec] = MappingProxyType({
                       items="field"),
     "references": KeySpec(_LIST, [], doc="Reference kinds included in the report.",
                           group="Report", items="reference"),
+    "checklist": KeySpec(_LIST, [], doc="Checklist items the report must mark. When "
+                         "this is not set, a child whose parent replies are fed checks "
+                         "assumptions and claims; an empty list turns the check off.",
+                         group="Report", items="checklist item"),
     "tries": KeySpec(_INT, 3, low=1, high=10,
                      doc="Attempts made to deliver the report.", group="Report"),
     "nothing_found": KeySpec(_STR, "", doc="Report text when the child finds nothing.",
@@ -207,6 +215,12 @@ REPORT_KEYS: Mapping[str, KeySpec] = MappingProxyType({
     "deliver_nothing_found": KeySpec(_BOOL, default=False,
                                      doc="Deliver a report when nothing is found.",
                                      group="Report"),
+    "stream_findings": KeySpec(_BOOL, default=False,
+                               doc="Send unchecked findings before the final report.",
+                               group="Report"),
+    "at_limit": KeySpec(_ENUM, "checked", ("checked", "as-is"),
+                        doc="How the final report is accepted at the run limit.",
+                        group="Report", label="At run limit"),
 })
 #: The catalog rows a fork takes though their `fork` class is not `own`: the tool and
 #: run limits, which the child may make narrower than the copied parent rows.
@@ -254,6 +268,36 @@ def _adapter_capabilities(harness: str) -> frozenset[str]:
     if not found.ok or found.api is None:
         return frozenset()
     return frozenset(found.api.adapter_capabilities(harness))
+
+
+def _checklist_problems(name: str, entries: Sequence[str]) -> list[ChildRefused]:
+    """Refusals for a report `checklist`, checked with turns' own `checklist_item`:
+    a `child-needs` naming turns when turns cannot be loaded, and a `child-key` for
+    each entry turns' rule refuses, naming the entry and the accepted forms."""
+    found = modules.load("turns", interface=_TURNS_INTERFACE)
+    api = found.api if found.ok and found.api is not None else None
+    check = getattr(api, "checklist_item", None) if api is not None else None
+    if not callable(check) and isinstance(getattr(api, "__name__", None), str):
+        try:
+            check = getattr(importlib.import_module(f"{api.__name__}.report"),
+                            "checklist_item", None)
+        except Exception:  # noqa: BLE001 -- an unreadable turns leaves the need below
+            check = None
+    if not callable(check):
+        return [ChildRefused(
+            "child-needs", name, f"child.{name} needs turns: turns checks its "
+            "report checklist", "install or upgrade moxi-turns, or remove "
+            f"report.checklist from child.{name}")]
+    problems: list[ChildRefused] = []
+    for entry in entries:
+        try:
+            check(entry)
+        except Exception as exc:  # noqa: BLE001 -- turns names the accepted forms
+            problems.append(ChildRefused(
+                "child-key", name, f"report.checklist: {exc}",
+                "use a built-in item (assumptions, claims) or "
+                "'Heading: what to check' in report.checklist"))
+    return problems
 
 
 # -- the presets -------------------------------------------------------------------------
@@ -498,6 +542,7 @@ def _check_keys_all(name: str, values: Mapping[str, object], harness: str
 
     settings: dict[str, object] = {k: _copy(s.default) for k, s in KEYS.items()}
     report: dict[str, object] = {k: _copy(s.default) for k, s in REPORT_KEYS.items()}
+    explicit_report_keys: set[str] = set()
     rows: dict[str, object] = {}
     problems: list[ChildRefused] = []
     refused: set[str] = set()
@@ -510,6 +555,7 @@ def _check_keys_all(name: str, values: Mapping[str, object], harness: str
                 refused.add("report")
                 continue
             for rkey, rvalue in value.items():
+                explicit_report_keys.add(rkey)
                 spec = REPORT_KEYS.get(rkey)
                 if spec is None:
                     problems.append(ChildRefused(
@@ -524,6 +570,12 @@ def _check_keys_all(name: str, values: Mapping[str, object], harness: str
                         f"fix report.{rkey} in child.{name}"))
                     refused.add(f"report.{rkey}")
                     continue
+                if rkey == "checklist" and rvalue:
+                    bad = _checklist_problems(name, rvalue)
+                    if bad:
+                        problems.extend(bad)
+                        refused.add("report.checklist")
+                        continue
                 report[rkey] = _copy(rvalue)
             continue
         if key == TABLE:
@@ -576,6 +628,9 @@ def _check_keys_all(name: str, values: Mapping[str, object], harness: str
             problems.append(ChildRefused("child-key", name, f"{key}: {exc.problem}",
                                          exc.hint))
             refused.add(key)
+    if "checklist" not in explicit_report_keys \
+            and settings["parent_replies"] in ("feed", "feed-and-wait"):
+        report["checklist"] = ["assumptions", "claims"]
     settings["report"] = report
     settings["rows"] = rows
     return settings, problems, refused
@@ -785,6 +840,10 @@ def check_child_problems(name: str, values: Mapping[str, object], harness: str, 
         refuse("not-yet", f"parent_replies = {settings['parent_replies']!r} is not built "
                f"yet on {harness}, where turns cannot read the turn's text",
                _hint_leave_out(name))
+    if not reads_refused("late_report") and settings["late_report"] == "wake" \
+            and "after-tool" not in _adapter_capabilities(harness):
+        refuse("not-yet", f"late_report = 'wake' is not built yet on {harness}, where "
+               "turns cannot add context to a tool result", _hint_leave_out(name))
     if not reads_refused(parent_refuse.KEY) and settings[parent_refuse.KEY]:
         try:
             parent_refuse.check(settings[parent_refuse.KEY], harness)
@@ -913,6 +972,52 @@ def tool_rows(settings: Mapping[str, object],
     if report.get("to") in ("parent", "caller"):
         own = tool_limit.with_report(own)
     return own
+
+
+def _run_limit_value(value: object) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value)
+        except ValueError:
+            return None
+    return None
+
+
+def _parent_run_limit(parent: Mapping[str, object]) -> object:
+    if "run_limit_s" in parent:
+        return parent.get("run_limit_s")
+    for key in ("rows", "values"):
+        nested = parent.get(key)
+        if isinstance(nested, Mapping) and "run_limit_s" in nested:
+            return nested.get("run_limit_s")
+    return None
+
+
+def report_life_s(settings: Mapping[str, object],
+                  parent: Mapping[str, object] | None = None) -> float | None:
+    """A reporting child's open-invocation bound from launch: the positive
+    ``run_limit_s`` it actually runs under plus ``report_grace_s``; None when it
+    owes no report or has no seconds limit. A fork with no ``run_limit_s`` row of
+    its own runs under its parent's, so `parent` (the parent launch's values)
+    gives that limit; a fresh child and a fork that sets its own row, zero
+    included, do not inherit it."""
+    report = settings.get("report")
+    if not isinstance(report, Mapping) or report.get("to") == "none":
+        return None
+    rows = settings.get("rows") or {}
+    if "run_limit_s" in rows:
+        limit = _run_limit_value(rows.get("run_limit_s"))
+    elif parent is not None and str(settings.get("start") or "fork") == "fork":
+        limit = _run_limit_value(_parent_run_limit(parent))
+    else:
+        limit = None
+    if limit is None or limit <= 0:
+        return None
+    return float(limit) + float(settings.get("report_grace_s", 60))
 
 
 def _check_tools(name: str, harness: str, settings: Mapping[str, object]) -> None:
@@ -1359,6 +1464,7 @@ __all__ = [
     "nested",
     "quotes_fire_text",
     "registered",
+    "report_life_s",
     "reports_to_caller",
     "resolve_on",
     "runs_children",
