@@ -421,6 +421,18 @@ def test_preset_check_prints_the_with_parent_warning():
     assert len(warnings) == 1 and "has no effect" in warnings[0].problem
 
 
+def test_preset_check_warns_when_parent_replies_have_no_feed_queue():
+    path = presets.path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('[child.probe]\nparent_replies = "feed-and-wait"\n',
+                    encoding="utf-8")
+    found = presets.check(available=lambda _name: True)
+    warnings = [problem for problem in found if problem.code == "child-warning"]
+    assert len(warnings) == 1
+    assert "no effect without refire" in warnings[0].problem
+    assert warnings[0].hint == 'set refire = "feed", or parent_replies = "none"'
+
+
 def test_child_command_says_when_an_ask_was_queued(monkeypatch, capsys):
     monkeypatch.setattr(firing, "fire_one", lambda *_args, **_kwargs: None)
     assert cli.main(["child", CHILD, "find it"]) == 0

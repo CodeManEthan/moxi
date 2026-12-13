@@ -529,8 +529,7 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
             if mark in seen:
                 continue
             seen.add(mark)
-            out.append(Problem(where, None, problem,
-                               "set refire = \"replace\", or lifetime = \"until-report\"",
+            out.append(Problem(where, None, problem, children.warning_hint(problem),
                                code="child-warning", level=WARNING, child=child.preset))
 
     def collect(where: str, name: str, values, harness: str, origin: str, *,

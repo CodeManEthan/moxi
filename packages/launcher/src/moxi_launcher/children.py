@@ -1078,12 +1078,25 @@ def with_fire_text(brief: str, text: str, settings: Mapping[str, object], *,
 
 def warnings(child: Child) -> tuple[str, ...]:
     """Warnings for one resolved child. `refire` has no effect on a child that already
-    takes each firing as its next turn (`lifetime = "with-parent"`)."""
+    takes each firing as its next turn (`lifetime = "with-parent"`). Parent replies use
+    the feed queue and have no effect without `refire = "feed"`."""
+    found = []
     if child.settings.get("lifetime") == "with-parent" \
             and child.settings.get("refire") != "replace":
-        return ("refire has no effect with lifetime = \"with-parent\"; each firing is "
-                "already handed to the running child",)
-    return ()
+        found.append("refire has no effect with lifetime = \"with-parent\"; each firing "
+                     "is already handed to the running child")
+    if child.settings.get("parent_replies") != "none" \
+            and child.settings.get("refire") != "feed":
+        found.append("parent_replies has no effect without refire = \"feed\"; no feed "
+                     "queue exists to receive the replies")
+    return tuple(found)
+
+
+def warning_hint(problem: str) -> str:
+    """The setting change that resolves one of `warnings`' problems."""
+    if problem.startswith("parent_replies"):
+        return "set refire = \"feed\", or parent_replies = \"none\""
+    return "set refire = \"replace\", or lifetime = \"until-report\""
 
 
 def quotes_fire_text(brief: str, text: str) -> bool:
