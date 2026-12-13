@@ -11,6 +11,9 @@ imports nothing heavy at module level, so a hook can import `moxi.files` cheaply
 - `lock` holds an exclusive lock on a lock file for the length of a `with` block. The
   lock dies with its process, so a crashed holder frees it at once. With `nested=True`
   it serves the core lock, which code under an install finds already held.
+- `shared_lock` holds an existing lock file shared: readers don't block each other, and
+  `lock` and readers exclude each other. `lock_held` says whether a process holds a lock
+  file through `lock`, and creates nothing.
 - `adopt_core_claim` lets an install's settle or teardown child keep the claim on the
   core lock that its parent handed it.
 - `update` reads a file, changes it and writes it back under that file's lock.
@@ -40,11 +43,15 @@ from pathlib import Path
 
 _WINDOWS = sys.platform == "win32"
 _BINARY = getattr(os, "O_BINARY", 0)
+# How `shared_lock` and `lock_held` open a lock file: read-only, kept from children.
+_READ_ONLY = (os.O_RDONLY | _BINARY | getattr(os, "O_CLOEXEC", 0) |
+              getattr(os, "O_NOINHERIT", 0))
 
 #: How often a waiting `lock` tries again, in seconds.
 POLL = 0.05
-#: On Windows, `msvcrt.locking` locks this one byte, past the pid text at offset 0, so a
-#: waiting process can still read the holder's pid.
+#: On Windows, `lock` locks this one byte with `msvcrt.locking` (Win32's LockFile) and
+#: `shared_lock` with LockFileEx shared, so the two exclude each other. It lies past the
+#: pid text at offset 0, so a waiting process can still read the holder's pid.
 LOCK_OFFSET = 2 ** 30
 #: On Windows an append holds this one byte of the log while it writes, far past any end
 #: a log reaches (`_append_held`).
@@ -533,6 +540,94 @@ def _holder(path: Path) -> int | None:
 
 def _lock_path(path: Path) -> Path:
     return path.with_name(path.name + ".lock")
+
+
+# -- shared holds ------------------------------------------------------------------------
+
+@contextmanager
+def shared_lock(path: str | os.PathLike, *, timeout_s: float | None = None) -> Iterator[None]:
+    """Hold the lock file `path` shared for the length of the block.
+
+    Any number of shared holds on one file go together, from this process or others;
+    `lock` on the file excludes them, and they exclude it, the same way between two holds
+    of this process. `timeout_s=None` waits as long as it takes; `timeout_s=0` tries
+    once; a number waits that many seconds. When the wait runs out, `LockTimeout` names
+    the pid `lock`'s holder wrote in the file.
+
+    The file must exist: it is opened read-only and never created, so a missing file
+    raises `FileNotFoundError`, and so does one unlinked while the hold was waited for.
+    The hold belongs to this block alone: it writes nothing in the file, is not refused
+    for a hold this process already has, and is freed when the block ends or the
+    process dies.
+    """
+    path = Path(path)
+    fd = os.open(path, _READ_ONLY)
+    try:
+        deadline = None if timeout_s is None else time.monotonic() + timeout_s
+        while not _try_shared(fd):
+            if deadline is not None and time.monotonic() >= deadline:
+                raise LockTimeout(path, _holder(path))
+            time.sleep(POLL)
+        try:
+            if os.fstat(fd).st_nlink == 0:
+                raise FileNotFoundError(2, "the lock file was removed", str(path))
+            yield
+        finally:
+            _release_shared(fd)
+    finally:
+        os.close(fd)
+
+
+def lock_held(path: str | os.PathLike) -> bool:
+    """Whether a process, this one included, holds the lock file `path` through `lock`.
+
+    It tries a shared hold once and lets it go at once, so shared holders alone read
+    False. A missing file is False, and nothing is created. A `lock(path, timeout_s=0)`
+    that lands in the probe's instant is refused, so a caller that takes the lock after
+    asking waits for it.
+    """
+    try:
+        fd = os.open(path, _READ_ONLY)
+    except FileNotFoundError:
+        return False
+    try:
+        if not _try_shared(fd):
+            return True
+        _release_shared(fd)
+        return False
+    finally:
+        os.close(fd)
+
+
+def _try_shared(fd: int) -> bool:
+    """One try at a shared hold of `fd`'s file: False when `lock` holds it. Any other
+    error raises `OSError`."""
+    if _WINDOWS:
+        import msvcrt
+
+        from . import _win
+
+        return _win.lock_shared(msvcrt.get_osfhandle(fd), LOCK_OFFSET)
+    import fcntl
+
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+def _release_shared(fd: int) -> None:
+    if _WINDOWS:
+        import msvcrt
+
+        from . import _win
+
+        _win.unlock_byte(msvcrt.get_osfhandle(fd), LOCK_OFFSET)
+        return
+    import fcntl
+
+    fcntl.flock(fd, fcntl.LOCK_UN)
 
 
 # -- read, change, write -----------------------------------------------------------------
@@ -1098,6 +1193,7 @@ def _owner(uid: int) -> str:
         return f"uid {uid}"
 
 
-__all__ = ["LockTimeout", "atomic_write", "replace", "lock", "adopt_core_claim", "update",
+__all__ = ["LockTimeout", "atomic_write", "replace", "lock", "shared_lock",
+           "lock_held", "adopt_core_claim", "update",
            "edit_toml", "toml_item", "append_record", "Collapse", "read_records", "writable",
            "private_dir", "is_private", "read_checked"]

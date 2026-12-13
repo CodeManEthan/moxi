@@ -16,6 +16,8 @@ calls it needs when first called, so importing this module costs nothing anywher
   `hold_known_folders()` asks for them all at once and keeps the answers.
 - `pipe_name(handle)` is the name of the pipe a handle is an end of.
 - `console(handle)` says whether a handle is a console's.
+- `lock_shared(handle, offset)` tries once to lock one byte of a file shared, and
+  `unlock_byte(handle, offset)` lets that byte go.
 - `pipe_client_pid(handle)` is the pid of the process at the client end of a named pipe,
   and `pipe_server_pid(handle)` the pid of the process at its server end.
 - `Job` is a Job Object: the processes put in it can be ended together, and, made with
@@ -51,6 +53,7 @@ from pathlib import Path
 # Win32 constants.
 _ERROR_FILE_EXISTS = 80
 _ERROR_INVALID_PARAMETER = 87
+_ERROR_LOCK_VIOLATION = 33
 _ERROR_ALREADY_EXISTS = 183
 _GENERIC_WRITE = 0x40000000
 _CREATE_NEW = 1
@@ -177,6 +180,11 @@ def _bind():
             ctypes.Structure):
         _fields_ = [("CompletionKey", void_pointer), ("CompletionPort", w.HANDLE)]
 
+    class OVERLAPPED(ctypes.Structure):
+        # Offset and OffsetHigh share a union with a pointer, which is no wider than both.
+        _fields_ = [("Internal", ctypes.c_size_t), ("InternalHigh", ctypes.c_size_t),
+                    ("Offset", w.DWORD), ("OffsetHigh", w.DWORD), ("hEvent", w.HANDLE)]
+
     class THREADENTRY32(ctypes.Structure):  # noqa: N801 -- Win32 structure name
         _fields_ = [("dwSize", w.DWORD), ("cntUsage", w.DWORD),
                     ("th32ThreadID", w.DWORD), ("th32OwnerProcessID", w.DWORD),
@@ -195,6 +203,7 @@ def _bind():
     api.JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION
     api.JOBOBJECT_ASSOCIATE_COMPLETION_PORT = JOBOBJECT_ASSOCIATE_COMPLETION_PORT
     api.THREADENTRY32 = THREADENTRY32
+    api.OVERLAPPED = OVERLAPPED
     api.GetCurrentProcess = bind(kernel32, "GetCurrentProcess", w.HANDLE)
     api.CloseHandle = bind(kernel32, "CloseHandle", w.BOOL, w.HANDLE)
     api.LocalFree = bind(kernel32, "LocalFree", void_pointer, void_pointer)
@@ -271,6 +280,10 @@ def _bind():
     api.GetFileType = bind(kernel32, "GetFileType", w.DWORD, w.HANDLE)
     api.GetConsoleMode = bind(kernel32, "GetConsoleMode", w.BOOL, w.HANDLE,
                               ctypes.POINTER(w.DWORD))
+    api.LockFileEx = bind(kernel32, "LockFileEx", w.BOOL, w.HANDLE, w.DWORD, w.DWORD,
+                          w.DWORD, w.DWORD, ctypes.POINTER(OVERLAPPED))
+    api.UnlockFileEx = bind(kernel32, "UnlockFileEx", w.BOOL, w.HANDLE, w.DWORD, w.DWORD,
+                            w.DWORD, ctypes.POINTER(OVERLAPPED))
     api.GetFileInformationByHandleEx = bind(kernel32, "GetFileInformationByHandleEx",
                                             w.BOOL, w.HANDLE, ctypes.c_int, void_pointer, w.DWORD)
     _api = api
@@ -469,6 +482,41 @@ def console(handle: int) -> bool:
 
 
 # -- private directories ------------------------------------------------------------------
+
+# -- byte locks ---------------------------------------------------------------------------
+
+_LOCKFILE_FAIL_IMMEDIATELY = 0x1
+
+
+def _at(api, offset: int):
+    """An OVERLAPPED that names the byte at `offset`."""
+    at = api.OVERLAPPED()
+    at.Offset = offset & 0xFFFFFFFF
+    at.OffsetHigh = offset >> 32
+    return at
+
+
+def lock_shared(handle: int, offset: int) -> bool:
+    """Try once to lock the one byte at `offset` of the file `handle` is open on, shared:
+    True when held, False when another handle holds it exclusively (any process's, this
+    one's included). Any other failure raises `OSError`."""
+    api = _bind()
+    at = _at(api, offset)
+    if api.LockFileEx(handle, _LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, api.ctypes.byref(at)):
+        return True
+    code = api.ctypes.get_last_error()
+    if code == _ERROR_LOCK_VIOLATION:
+        return False
+    raise _error("LockFileEx", code)
+
+
+def unlock_byte(handle: int, offset: int) -> None:
+    """Let go of this handle's lock on the one byte at `offset`. Raises `OSError` when it
+    holds none."""
+    api = _bind()
+    if not api.UnlockFileEx(handle, 0, 1, 0, api.ctypes.byref(_at(api, offset))):
+        raise _error("UnlockFileEx")
+
 
 def private_dir(path: str | os.PathLike) -> None:
     """Make directory `path` (and its parents) so that only the current user can use it.

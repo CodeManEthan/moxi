@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `moxi.files.shared_lock` holds a lock file shared: readers don't block each other, and
+  `lock` and readers exclude each other, on Windows, macOS and Linux.
+  `moxi.files.lock_held` says whether a process holds a lock file through `lock`, and
+  creates nothing.
+
 - New `moxi.units.definition(ref, *, runner=None)` and its record `moxi.units.Definition`:
   what runs and when for one unit, as its supervisor holds it, read only. On systemd it is
   the loaded timer's schedule and its services' commands, working directory and
