@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A Claude launch now uses turns' placed plugin copy whenever setup has made one. If the
+  copy is behind, the launch places it again and refreshes `endpoint.json` before loading
+  it; if that fails, it warns once and falls back to the package's folder. This keeps a
+  package reinstall from rewriting the plugin folder of an already running session.
 - A reporting child's stamp takes `stream_findings`; `moxi turns report --finding`
   posts one unchecked finding without changing its candidate, tries or invocation
   state. `late_report = "wake"` keeps findings and final reports hidden: they ride the

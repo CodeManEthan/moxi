@@ -25,8 +25,9 @@ What turns itself adds, per harness:
   give, read from this process's own environment as turns' setup reads it, not from
   `env`. `MOXI_TURNS_GUARDS_SEEN` names the record of the last guard table
   (`moxi_turns.guards.seen`), under turns' state directory as this process's environment
-  gives it. A launch writes nothing: launches in parallel share no write, and a read-only
-  install with no setup run launches.
+  gives it. A launch writes nothing unless setup's placed copy is behind; then it places
+  the copy again under the core lock and writes its endpoint file atomically. A read-only
+  install with no setup run still launches from the package's folders.
 - Pi: `-e` and the package's own extension file (`pi_endpoint.extension_path`), so the
   launch loads turns' extension whether or not setup placed a copy in Pi's extensions
   folder (a second copy in one process does nothing), and with `--no-extensions` too.

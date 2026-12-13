@@ -41,11 +41,13 @@ Only a user-scope install reads `endpoint.json`: it has no launch to name its en
 A launch that loads the plugins for itself gets them from
 `moxi_turns.launch_additions("claude", ...)`, which names both folders for `--plugin-dir`
 (`claude_plugin_dirs()`), the endpoint command in `MOXI_TURNS_ENDPOINT`
-(`launch_endpoint()`) and the record's path in `MOXI_TURNS_GUARDS_SEEN`. Its folders are the placed copy's when that copy is current and
-was placed by this version of turns, else the package's own, so a read-only install with
-no setup run still launches. A launch writes nothing. SETUP is the one writer of
-`endpoint.json`, and it writes through a temp file of its own beside the placed folder
-each time, so two setups at once don't fail each other.
+(`launch_endpoint()`) and the record's path in `MOXI_TURNS_GUARDS_SEEN`. Its folders are
+the placed copy's when that copy is current and was placed by this version of turns. A
+launch places a behind copy again before using it. The package's folders serve only when
+there is no placed copy or placing it again fails, so a read-only install with no setup
+run still launches. A launch writes nothing unless the placed copy is behind. SETUP and
+that refresh write `endpoint.json` through a temp file of their own beside the placed
+folder each time, so two writes at once don't fail each other.
 
 `TEARDOWN` removes the marketplace from Claude Code when it was added from the placed
 folder, then removes turns' placements.
@@ -262,12 +264,35 @@ def placed_copy() -> tuple[str, str]:
 
 def launch_root() -> Path:
     """The marketplace a launch and the plugin rows read: the placed copy when it is
-    current, else the package's own folder. Never raises for a copy it cannot read."""
+    current, placing a behind copy again first; otherwise the package's own folder.
+    Never raises for a copy it cannot read or refresh."""
     try:
-        if placed_copy()[0] == "current":
+        state, _ = placed_copy()
+        if state == "current":
             return placed_root()
     except Exception as exc:  # noqa: BLE001 - the package's folder always serves
         log.debug("the placed copy could not be read: %s", exc)
+        return claude_root()
+    if state == "none":
+        return claude_root()
+
+    root = placed_root()
+    try:
+        refresh_copy()
+        state, why = placed_copy()
+    except (SetupError, OSError) as exc:
+        why = str(exc)
+    except Exception as exc:  # noqa: BLE001 - the package's folder always serves
+        why = str(exc)
+    else:
+        if state == "current":
+            return root
+    log.warning(
+        "turns: the placed Claude plugin at %s is behind and could not be placed again "
+        "(%s); this launch loads the package's folder, which a reinstall rewrites",
+        root,
+        why,
+    )
     return claude_root()
 
 
@@ -301,13 +326,22 @@ def place_copy() -> tuple[Path, list[str]]:
     return root, lines
 
 
+def refresh_copy() -> Path:
+    """Place a behind copy again and write this environment's `endpoint.json` into it.
+    Unlike `setup()`, this does not change Claude Code's user-scope installation."""
+    root, _ = place_copy()
+    write_endpoint_file(root)
+    return root
+
+
 # -- launches ----------------------------------------------------------------------------
 
 
 def claude_plugin_dirs() -> tuple[Path, Path]:
     """The runner's and the gate's folders, for a per-launch `--plugin-dir` each: the
-    placed copy's when it is current, else the package's (`launch_root()`). Internal: a
-    launch reaches it through `launch_additions`. It writes nothing.
+    placed copy's when it is current or can be refreshed, else the package's
+    (`launch_root()`). Internal: a launch reaches it through `launch_additions`. It writes
+    only when refreshing a behind copy.
 
     Raises `moxi_turns.TurnsError` when the runner's folder is missing.
     """
