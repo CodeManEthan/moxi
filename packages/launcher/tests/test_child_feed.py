@@ -130,6 +130,36 @@ def test_an_open_fork_retries_a_refused_steer_then_removes_the_entry(
     assert slept == [feed.STEP_S] and read_state(feed_env)["queue"] == []
 
 
+def test_an_open_fork_waits_on_one_steer_after_its_start_wait_times_out(
+        feed_env, monkeypatch):
+    queued_state(feed_env, entry())
+    monkeypatch.setattr(feed, "_invocation", lambda *_args: ("open", {}))
+    monkeypatch.setattr(feed, "_child_row", lambda *_args: object())
+    waits = []
+    steers = []
+
+    class Delivery:
+        def wait_started(self, wait_s):
+            waits.append(wait_s)
+            if len(waits) == 1:
+                raise TimeoutError
+            return SimpleNamespace(KIND="started")
+
+    class Session:
+        def steer(self, text, *, by):
+            steers.append((text, by))
+            return Delivery()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(feed, "_session_of", lambda _row, _turns: Session())
+    assert feed.run(PARENT, CHILD, turns=object(), env=feed_env,
+                    sleep=lambda _seconds: None) == 0
+    assert waits == [feed.STEER_WAIT_S, feed.STEER_WAIT_S]
+    assert len(steers) == 1 and read_state(feed_env)["queue"] == []
+
+
 class ParentSession:
     def __init__(self):
         self.registered = []

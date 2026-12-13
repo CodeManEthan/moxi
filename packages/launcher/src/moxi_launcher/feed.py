@@ -274,7 +274,12 @@ def _steer(entry: Mapping[str, Any], row: Any, turns: Any) -> str:
         if session_obj is None:
             return "refused"
         delivery = session_obj.steer(format_entry(entry), by=BY[str(entry["kind"])])
-        result = delivery.wait_started(STEER_WAIT_S)
+        while True:
+            try:
+                result = delivery.wait_started(STEER_WAIT_S)
+                break
+            except TimeoutError:
+                continue
     except Exception as exc:  # noqa: BLE001 -- retry while the invocation stays open
         log.info("child.feed-steer-unread launch=%s: %s", row.request_id, exc)
         return "refused"
