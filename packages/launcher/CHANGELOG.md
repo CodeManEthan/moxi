@@ -6,6 +6,8 @@
 - A queued round job on Antigravity adds its round stage's scratch folder to agy's
   workspace through `--add-dir`, after its hand-off folder, when the job runs in the
   open build's worktree. When no folder is passed, the launch's reach line says why.
+- `moxi_launcher.api.stuck(session_id)` reads whether a launched session's current
+  request-free stretch carries a stuck mark, so another module can hold work for it.
 - A queued Antigravity run adds its own hand-off folder to agy's workspace through
   `--add-dir`. The plain-harness catalog's `reach` field names that path-list row; the
   launch records and previews the folder, while harnesses without `reach` are unchanged.
