@@ -42,6 +42,8 @@ _ARITHMETIC_ASSIGNMENT = re.compile(
     r"(?:\+\+|--)?([A-Za-z_][A-Za-z0-9_]*)(?:\[[^]]*\])?"
     r"(?:\+\+|--|[-+*/%&|^]?=(?!=))",
 )
+_ARITHMETIC_COMPARISON = re.compile(r"==|!=|<=|>=")
+_ARITHMETIC_WRITE = re.compile(r"\+\+|--|(?:<<|>>|\*\*|[-+*/%&|^])?=(?!=)")
 _JOB = re.compile(r"%[0-9]+")
 _USER_SERVICE = re.compile(r"user@[^/]+\.service", re.IGNORECASE)
 _DOMAIN = re.compile(r"gui/[0-9]+/?", re.IGNORECASE)
@@ -155,11 +157,12 @@ def _read(text: object, dialect: str, depth: int, system: str,
     shell = read_shell(text, dialect=dialect)
     scripts = shell_scripts(shell, dialect=dialect) if depth > 0 else ()
     own_vars: set[str] = set()
+    distrusted_vars: set[str] = set()
     for index, command in enumerate(shell.commands):
         before = shell.commands[index - 1] if index and \
             shell.commands[index - 1].ended_by == "|" else None
         if dialect == "sh":
-            _track_assignments(command, own_vars)
+            _track_assignments(command, own_vars, distrusted_vars)
         words = _command_words(command, dialect)
         if words:
             out.extend(_command(words, dialect, before, system, own_vars, local_names))
@@ -265,61 +268,93 @@ def _command(words: list[ShellWord], dialect: str, before: ShellCommand | None,
     return [stop] if stop is not None else []
 
 
-def _track_assignments(command: ShellCommand, own_vars: set[str]) -> None:
-    """Remember direct ``$!`` assignments and forget syntactic reassignments."""
+def _track_assignments(command: ShellCommand, own_vars: set[str],
+                       distrusted_vars: set[str]) -> None:
+    """Trust a variable only when every write in this call assigns it ``$!``."""
     words = [word.text for word in command.words]
     command_at = command_word_index(command, dialect="sh")
-    assignment_only = command_at is None or bool(
-        command_at == 0 and words and _ASSIGNMENT.fullmatch(words[0]),
-    )
-    if assignment_only:
-        for word in words:
-            match = _ASSIGNMENT.fullmatch(word)
-            if match is None:
-                continue
-            name, operator, value = match.groups()
-            if operator == "=" and value == "$!":
-                own_vars.add(name)
-            else:
-                own_vars.discard(name)
+    prefix_end = command_at or 0
+    if command_at in (None, 0):
+        while prefix_end < len(words) and _looks_like_assignment(words[prefix_end]):
+            prefix_end += 1
+    for word in words[:prefix_end]:
+        match = _ASSIGNMENT.fullmatch(word)
+        if match is None:
+            if _looks_like_assignment(word):
+                _distrust_unknown(word, own_vars, distrusted_vars)
+            continue
+        name, operator, value = match.groups()
+        if operator == "=" and value == "$!" and name not in distrusted_vars:
+            own_vars.add(name)
+        else:
+            _distrust(name, own_vars, distrusted_vars)
 
     if not words:
         return
     first = words[0]
     if first in ("for", "select") and len(words) > 1:
-        own_vars.discard(words[1])
+        if words[1].startswith("((") and words[1].endswith("))"):
+            _forget_arithmetic(words[1][2:-2], own_vars, distrusted_vars)
+        else:
+            _distrust(words[1], own_vars, distrusted_vars)
     if first.startswith("((") and first.endswith("))"):
-        _forget_arithmetic(first[2:-2], own_vars)
-    if assignment_only or command_at is None:
+        _forget_arithmetic(first[2:-2], own_vars, distrusted_vars)
+    if command_at is None:
         return
 
     name = _base(command.words[command_at]).lower()
     args = words[command_at + 1:]
     if name in ("declare", "export", "local", "readonly", "typeset", "unset"):
-        _forget_named_args(args, own_vars)
+        _forget_named_args(args, own_vars, distrusted_vars)
     elif name == "printf":
         for index, arg in enumerate(args[:-1]):
             if arg == "-v":
-                own_vars.discard(args[index + 1])
+                _distrust(args[index + 1], own_vars, distrusted_vars)
     elif name == "read":
-        _forget_read_args(args, own_vars)
+        _forget_read_args(args, own_vars, distrusted_vars)
     elif name in ("mapfile", "readarray"):
-        _forget_mapfile_args(args, own_vars)
+        _forget_mapfile_args(args, own_vars, distrusted_vars)
     elif name == "getopts" and len(args) > 1:
-        own_vars.discard(args[1])
+        _distrust(args[1], own_vars, distrusted_vars)
     elif name == "let":
         for arg in args:
-            _forget_arithmetic(arg, own_vars)
+            _forget_arithmetic(arg, own_vars, distrusted_vars)
 
 
-def _forget_named_args(args: Sequence[str], own_vars: set[str]) -> None:
+def _looks_like_assignment(word: str) -> bool:
+    return "=" in word and not word.startswith(("-", "=", "((", "[["))
+
+
+def _distrust(name: str, own_vars: set[str], distrusted_vars: set[str]) -> None:
+    own_vars.discard(name)
+    distrusted_vars.add(name)
+
+
+def _distrust_all(own_vars: set[str], distrusted_vars: set[str]) -> None:
+    distrusted_vars.update(own_vars)
+    own_vars.clear()
+
+
+def _distrust_unknown(text: str, own_vars: set[str],
+                      distrusted_vars: set[str]) -> None:
+    names = set(_VARIABLE_NAME.findall(text))
+    if not names:
+        _distrust_all(own_vars, distrusted_vars)
+        return
+    for name in names:
+        _distrust(name, own_vars, distrusted_vars)
+
+
+def _forget_named_args(args: Sequence[str], own_vars: set[str],
+                       distrusted_vars: set[str]) -> None:
     for arg in args:
         candidate = arg.split("=", 1)[0].split("[", 1)[0]
         if _VARIABLE_NAME.fullmatch(candidate):
-            own_vars.discard(candidate)
+            _distrust(candidate, own_vars, distrusted_vars)
 
 
-def _forget_read_args(args: Sequence[str], own_vars: set[str]) -> None:
+def _forget_read_args(args: Sequence[str], own_vars: set[str],
+                      distrusted_vars: set[str]) -> None:
     assigned: list[str] = []
     index = 0
     while index < len(args):
@@ -341,10 +376,11 @@ def _forget_read_args(args: Sequence[str], own_vars: set[str]) -> None:
         break
     if not assigned:
         assigned.append("REPLY")
-    _forget_named_args(assigned, own_vars)
+    _forget_named_args(assigned, own_vars, distrusted_vars)
 
 
-def _forget_mapfile_args(args: Sequence[str], own_vars: set[str]) -> None:
+def _forget_mapfile_args(args: Sequence[str], own_vars: set[str],
+                         distrusted_vars: set[str]) -> None:
     index = 0
     while index < len(args):
         arg = args[index]
@@ -361,12 +397,20 @@ def _forget_mapfile_args(args: Sequence[str], own_vars: set[str]) -> None:
         break
     else:
         args = ()
-    _forget_named_args(args[-1:] or ("MAPFILE",), own_vars)
+    _forget_named_args(args[-1:] or ("MAPFILE",), own_vars, distrusted_vars)
 
 
-def _forget_arithmetic(text: str, own_vars: set[str]) -> None:
-    for match in _ARITHMETIC_ASSIGNMENT.finditer(text):
-        own_vars.discard(match.group(1))
+def _forget_arithmetic(text: str, own_vars: set[str],
+                       distrusted_vars: set[str]) -> None:
+    matches = tuple(_ARITHMETIC_ASSIGNMENT.finditer(text))
+    for match in matches:
+        _distrust(match.group(1), own_vars, distrusted_vars)
+    unread = list(text)
+    for match in matches:
+        unread[match.start():match.end()] = " " * (match.end() - match.start())
+    remainder = _ARITHMETIC_COMPARISON.sub("", "".join(unread))
+    if _ARITHMETIC_WRITE.search(remainder):
+        _distrust_unknown(remainder, own_vars, distrusted_vars)
 
 
 def _kill(args: list[ShellWord], own_vars: set[str], *, git_bash: bool) -> KillAction:

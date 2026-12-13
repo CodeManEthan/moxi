@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 from collections.abc import Mapping, Sequence
 
 import pytest
 
-from moxi_turns.guards import ToolCall
+from moxi_turns.guards import KILL_MATCH, ToolCall
 from moxi_turns.guards.kill import (
     RUNTIME_STOP,
     KillAction,
@@ -164,7 +165,10 @@ def process_checker(*, root_env=None, cgroups=None, pty=()):
 
 
 def actions(text):
-    return classify(text, system="linux")
+    found = classify(text, system="linux")
+    if found:
+        assert re.search(KILL_MATCH, text, re.IGNORECASE), text
+    return found
 
 
 def check(text, manager, **process_values):

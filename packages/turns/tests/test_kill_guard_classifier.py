@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import re
 import sys
 
 import pytest
 
+from moxi_turns.guards import KILL_MATCH
 from moxi_turns.guards.kill import (GIT_BASH_PID, RUNTIME_PID, SESSION_ENDING,
                                     KillAction, KillTarget, classify)
 
 
 def actions(text, *, dialect="sh", system="linux"):
-    return classify(text, dialect=dialect, system=system, local_names=("workbox",))
+    found = classify(text, dialect=dialect, system=system, local_names=("workbox",))
+    if found:
+        assert re.search(KILL_MATCH, text, re.IGNORECASE), text
+    return found
 
 
 def target(kind, value=None, *args):
@@ -102,8 +107,11 @@ def test_a_variable_assigned_from_last_background_pid_is_own_until_reassigned():
     "child[0]=211; kill $child",
     "let child=211; kill $child",
     "((child=211)); kill $child",
+    "((child = 211)); kill $child",
     "mapfile child; kill $child",
     "getopts x child; kill $child",
+    "child=211 kill $child",
+    "for ((child=1; child<=1; child++)); do kill $child; done",
 ])
 def test_every_syntactic_reassignment_drops_last_background_pid_trust(reassignment):
     assert actions(f"child=$!; {reassignment}")[-1] == KillAction(
@@ -120,6 +128,13 @@ def test_every_syntactic_reassignment_drops_last_background_pid_trust(reassignme
 ])
 def test_non_assigning_arguments_do_not_drop_last_background_pid_trust(middle):
     assert actions(f"child=$!; {middle}; kill $child")[-1] == KillAction("kill")
+
+
+def test_an_unread_assignment_keeps_the_variable_distrusted_for_the_call():
+    assert actions("((child = 211)); child=$!; kill $child")[-1] == KillAction(
+        "kill",
+        refusal=RUNTIME_PID,
+    )
 
 
 @pytest.mark.parametrize("text", [
@@ -306,7 +321,9 @@ def test_windows_executable_suffixes_are_normalized():
 
 def test_system_defaults_to_the_running_platform(monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
-    assert classify("kill 213") == (
+    found = classify("kill 213")
+    assert re.search(KILL_MATCH, "kill 213", re.IGNORECASE)
+    assert found == (
         KillAction("kill", refusal=GIT_BASH_PID),)
 
 

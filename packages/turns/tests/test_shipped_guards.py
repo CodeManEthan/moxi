@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import os
 import random
+import re
 import sys
+from itertools import product
 from types import SimpleNamespace
 
 import pytest
@@ -19,8 +21,9 @@ from moxi_turns import claude_leg as leg
 from moxi_turns import config, listeners, protocol
 from moxi_turns.claude_endpoint import ClaudeHarness
 from moxi_turns.endpoint import Endpoint
-from moxi_turns.guards import (GUARDS, Deny, Found, Guard, Prompt, ToolCall, compile_match,
-                               judge_of, regex_problem)
+from moxi_turns.guards import (GUARDS, KILL_COMMAND_WORDS, Deny, Found, Guard, Prompt,
+                               ToolCall, _kill_match, compile_match, judge_of,
+                               regex_problem)
 from moxi_turns.guards import question as qm
 from moxi_turns.guards import removal
 from moxi_turns.guards.run import GuardRunner, break_deny, decide, entry_for
@@ -166,10 +169,26 @@ def test_the_kill_filter_passes_calls_the_judge_may_refuse(command):
     assert compile_match(BY_NAME["kill"])["command"].search(command)
 
 
+def test_the_kill_filter_passes_every_shell_script_shape_the_classifier_reads():
+    kill_filter = compile_match(BY_NAME["kill"])["command"]
+    prefixes = ("", "/bin/", "/usr/bin/")
+    shells = ("sh", "bash", "dash", "ash", "zsh")
+    options = ("-c", "-lc", "--posix -c")
+    wrappers = ("", "command ", "env ", "sudo ")
+
+    for prefix, shell, option, wrapper in product(prefixes, shells, options, wrappers):
+        command = f"{wrapper}{prefix}{shell} {option} 'kill 19'"
+        assert kill_filter.search(command), command
+
+
+def test_adding_a_classifier_word_adds_it_to_the_kill_filter():
+    words = (*KILL_COMMAND_WORDS, "terminate-worker")
+    assert re.search(_kill_match(words), "env terminate-worker 19")
+
+
 @pytest.mark.parametrize("command", [
     "cat ~/.claude/skills/killed-processes.md",
     "git log --grep=killed",
-    "printf '%s\\n' kill",
 ])
 def test_the_kill_filter_keeps_unrelated_text_out_of_the_judge(command):
     assert compile_match(BY_NAME["kill"])["command"].search(command) is None

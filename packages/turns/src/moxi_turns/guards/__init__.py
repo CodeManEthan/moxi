@@ -972,31 +972,16 @@ def judge_of(found: Found) -> Callable[[ToolCall], object]:
 #: run of `\`, `'` and `"` between its letters, since the judge also reads the command with
 #: those deleted. It passes every command the judge could refuse.
 REMOVAL_MATCH = r"""\b(r[\\'"]*m([\\'"]*d[\\'"]*i[\\'"]*r)?)(?![A-Za-z_])"""
-#: The kill guard's command-word pre-filter. The first branch covers direct commands,
-#: paths, assignments and shell reserved words; the second covers command wrappers; the
-#: third covers scripts handed to a shell; and the last covers PowerShell's
-#: ``(Get-Process ...).Kill()`` form. Its command words come from the classifier, so it
-#: accepts every command the judge can refuse, and it uses the regex subset shared by
-#: Python and JavaScript.
-_KILL_WORD = "(?:" + "|".join(KILL_COMMAND_WORDS) + ")"
-_KILL_EXE = rf"(?:[^\s;&|(){{}}]+[/\\])?{_KILL_WORD}(?:[.]exe)?"
-_KILL_START = r"(?:^|[\n;&|({`]|[$][(])\s*"
-_KILL_RESERVED = r"(?:(?:!|\{|if|then|elif|else|while|until|do|time(?:\s+-p)?)\s+)*"
-_KILL_ASSIGNMENT = r"(?:[A-Za-z_][A-Za-z0-9_]*=[^\s;&|(){}]+\s+)*"
-_KILL_WRAPPER = (
-    r"(?:builtin|command|doas|env|exec|nice|nohup|setsid|stdbuf|sudo|timeout)"
-    r"(?:\s+[^\s;&|(){}]+){0,8}\s+"
-)
-_KILL_SHELL = r"(?:ba|da|k|mk|z)?sh(?:\s+[^\s;&|(){}]+){0,8}\s+-c\s+['\"]?\s*"
-KILL_MATCH = (
-    rf"{_KILL_START}{_KILL_RESERVED}{_KILL_ASSIGNMENT}{_KILL_EXE}"
-    rf"(?=$|[\s;&|(){{}}])"
-    rf"|{_KILL_START}{_KILL_RESERVED}{_KILL_ASSIGNMENT}{_KILL_WRAPPER}{_KILL_EXE}"
-    rf"(?=$|[\s;&|(){{}}])"
-    rf"|{_KILL_START}{_KILL_SHELL}{_KILL_RESERVED}{_KILL_ASSIGNMENT}{_KILL_EXE}"
-    rf"(?=$|[\s;&|(){{}}'\"])"
-    r"|[.]kill\s*[(]"
-)
+def _kill_match(words: Iterable[str]) -> str:
+    """Build the loose kill pre-filter from the classifier's command words."""
+    choices = "|".join(re.escape(word) for word in words)
+    return (rf"(?:^|[^A-Za-z0-9_-])(?:{choices})(?:[.]exe)?"
+            rf"(?=$|[^A-Za-z0-9_-])")
+
+
+#: The kill guard's loose command-word pre-filter. It deliberately ignores shell shape:
+#: the judge parses the call and decides whether a matched word is a command.
+KILL_MATCH = _kill_match(KILL_COMMAND_WORDS)
 #: The no-nested-agents guard's refusal.
 NO_NESTED_AGENTS_DENY = (
     "Subagents may not start subagents. Finish what you can, then end your turn with a "
