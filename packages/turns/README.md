@@ -529,11 +529,15 @@ and sends the report itself:
 
     moxi turns report "Found: ..."
     moxi turns report --file report.md
+    moxi turns report --finding "Found so far: ..."
 
 The command hands the text to the session's own endpoint, which holds it for the check
 and answers `report held: the check runs when you stop. Stop now.`; nothing is sent yet.
 A Claude Code fork is told `End with one word.` in place of `Stop now.`, so its closing
 reply is as short as it can be.
+With `stream_findings` in the stamp, `--finding` posts one unchecked finding at once
+without changing the held final report, its tries or the invocation's state. A report
+route without a finding post refuses it.
 At each Stop the endpoint checks it: the fields it must hold (lines starting `<field>:`)
 and the references that must point to something real (`path`: a backticked path, relative
 to the child's folder; a module can register more kinds in `moxi.turns.reference_kinds`).
@@ -544,7 +548,7 @@ registers in `moxi.turns.report_routes` (comms, for a session child), all before
 goes through. A report that is exactly the nothing-found text is accepted and only
 logged.
 
-The stamp may add three things. A `checklist`, a list of headings, each a built-in item
+The stamp may also add these report controls. A `checklist`, a list of headings, each a built-in item
 by its name (`assumptions`: each assumption the main agent's replies and asks make;
 `claims`: each claim the person's own prompts make about work, state or records) or your
 own `Heading: what to check`: the report needs each `Heading:` line with one item line
@@ -593,9 +597,19 @@ placed by its timing; and `until-report`, it waits for the report. Where a repor
 reads is its `delivery`: `with-prompt` rides the prompt it held for, and a report that
 arrives after that prompt has gone is a late report, which its `late_report` sends
 `at-once` into the running turn (or as a turn of its own), keeps for the session's
-next prompt, or logs only; `while-running` slips it into the running turn as it
-arrives. A nothing-found answer a child delivers (`deliver_nothing_found`) travels
-like any report; with it off, it is only logged.
+next prompt, logs only, or sends by `wake`. A wake adds waiting findings and reports
+once to the next main-loop tool result while a turn runs. While those items wait, the
+floor map the runner gates on names `WAKE_FLOOR_ROW` at 0, so the trip is made even
+when every listener row is below the context; the row leaves the map once the items
+are taken. An answer past the harness's wait leaves them queued, and a context ask
+the runner abandons puts back any it had taken. When the session is idle or
+the turn ends with items waiting, it opens one turn whose visible prompt is only
+`Message from <child>` and whose added context carries the items; the delivery is
+withdrawn if a tool result drained them first. `while-running` slips a report into the
+running turn as it arrives. `Fired.life_s`, and `Session.register_invocation(life_s=)`,
+bound only the invocation's open state from its `launched` word; an accepted report
+keeps its existing flight bound. A nothing-found answer a child delivers
+(`deliver_nothing_found`) travels like any report; with it off, it is only logged.
 
 A child may run as a subagent in its parent's session: the fork request takes a
 `name` for the agent list and may start fresh, with no context; a fresh fork may

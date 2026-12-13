@@ -24,7 +24,7 @@ The interface, in full:
                                                            -- a module's post under a
                                                               name it reserved, after
                                                               the daemon checked its token
-                 post_as_granted(name, channel_id, content, *, grant_id, invocation)
+                 post_as_granted(name, channel_id, content, *, grant_id, invocation, kind)
                                                            -- a granted sender's post,
                                                               after the daemon checked
                                                               its credential; the
@@ -34,6 +34,10 @@ The interface, in full:
                                                            -- that invocation id, or
                                                               None when the message
                                                               has none
+                 report_kind_of(message_id) -> str | None
+                                                           -- `report` or `finding`, or
+                                                              None when the message has
+                                                              no granted post
                  max_content_length -> int   (attribute, not a method)
                  history_bound -> int | None (attribute: the most messages an
                                               unbounded `history(after=)` returns, or
@@ -191,7 +195,7 @@ class _State:
     denied: dict = field(default_factory=dict)
     users: dict = field(default_factory=dict)
     messages: list = field(default_factory=list)
-    #: message id -> the invocation id of a granted send. Absent for every other message.
+    #: message id -> `(invocation, kind)` of a granted send. Absent otherwise.
     grant_posts: dict = field(default_factory=dict)
     #: The record's meta keys (the operator's token hash among them).
     meta: dict = field(default_factory=dict)
