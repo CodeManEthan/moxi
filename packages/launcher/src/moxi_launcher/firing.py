@@ -920,7 +920,8 @@ def fire(invocation: str, *, turns: Any = None,
                   sleep=sleep)
         return 0
     brief_text = brief.text or ""
-    if job.child.get("refire") == "feed":
+    if job.child.get("refire") == "feed" \
+            and job.child.get("lifetime") == "until-report":
         from .feed import FEED_NOTICE
 
         brief_text = f"{brief_text.rstrip()}\n\n{FEED_NOTICE}"

@@ -389,6 +389,25 @@ def test_feed_notice_and_ask_heading_are_added_to_an_ask_started_fork(
     assert launched_text[0].endswith(feed.FEED_NOTICE)
 
 
+def test_feed_notice_is_not_added_to_a_with_parent_child(feed_env, monkeypatch):
+    next_job = replace(job(), child=child(lifetime="with-parent"))
+    firing.write_job(next_job, feed_env)
+    monkeypatch.setattr(firing, "_earlier", lambda _job: [])
+    launched_text = []
+
+    class Session:
+        def launched(self, *_args, **_kwargs):
+            return {"state": "open", "end": None}
+
+        def close(self):
+            pass
+
+    turns = SimpleNamespace(find=lambda **_kwargs: Session())
+    launch = lambda _job, text: launched_text.append(text) or firing.Launched("child-1", "sid")
+    assert firing.fire(next_job.invocation, turns=turns, launch=launch, env=feed_env) == 0
+    assert not launched_text[0].endswith(feed.FEED_NOTICE)
+
+
 def test_with_parent_warns_but_feed_capability_gaps_refuse():
     warning_child = children.Child(
         "probe", {"lifetime": "with-parent", "refire": "feed"}, children.USER)
