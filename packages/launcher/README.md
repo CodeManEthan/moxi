@@ -143,6 +143,15 @@ when excluding it leaves nobody. `moxi doctor` warns when a live launch would re
 the operator's mail. `moxi launcher show` lists direct operator tells and marks that line
 red when its chat ring did not ring, without making the session's overall state red.
 
+`"restart"` sends those notices and starts an outside relaunch. A safety hold before the
+close is told once for that reason and retried at most every 5 minutes while the session
+stays stuck; a newer or open turn ends that retry path. If the job closes the old session
+but the replacement does not come up, or the job disappears or stays open past 15
+minutes, the launcher tells once and starts no more outside relaunches in that launch
+chain until one of its sessions makes a later model request. This keeps a failed
+replacement from becoming a relaunch loop. An error after the close remains repairable
+with `moxi launcher relaunch --from-record RUN`.
+
 An outside relaunch is the close path for a stuck Claude slot launch. Before it acts, it
 confirms that the recorded process still belongs to the launch. It checks for a newer or
 open turn, a live subagent, a model request in the last 10 minutes when turns cannot judge
@@ -2562,20 +2571,23 @@ queue's events, newest first.
 
 The launcher's second timer, `watch`, runs `moxi-launcher-watch` every 5 minutes. It tells
 the queue owner (comms' `policy.queue_owner`) when the queue stops, and a round's lead
-when its launched session goes cold with work out. It acts only while `watch.enabled` is
-on (`moxi config set launcher watch.enabled true`); `moxi launcher watch` runs one pass by
-hand, `--dry-run` reads and prints what it would tell and writes and sends nothing, and
-`--json` prints `{queue: {reading, at, told}, cold: [{lead, session, since, told}],
-cold_failed}` on stdout, where `cold_failed` is null or why the cold-lead half failed, and
-sends the lines the pass says to stderr.
+when its launched session goes cold with work out. Those two checks act only while
+`watch.enabled` is on (`moxi config set launcher watch.enabled true`). With
+`relaunch.stuck = "restart"`, every pass also ends and tells stale or overdue outside
+relaunch jobs and retries eligible holds, even while `watch.enabled` is off. `moxi
+launcher watch` runs one pass by hand, `--dry-run` reads and prints what it would tell and
+writes and sends nothing, and `--json` prints `{queue: {reading, at, told}, cold: [{lead,
+session, since, told}], cold_failed}` on stdout, where `cold_failed` is null or why the
+cold-lead half failed, and sends the lines the pass says to stderr.
 
 **It has no switch of the core's.** A gated timer reads its switch from the launcher's
 config file through the core's gate, and a file that won't parse stops every timer gated
 on it. So `watch` is declared at run time with no switch, and each pass reads its settings
 itself and copies them into its record, `watch.json` beside the launch log. While the
 config can't be read (it won't parse, or holds a value of the wrong type), the watch acts
-on the settings it copied last, and does nothing if it never read them or they had the
-watch off. So a broken config is told too, once the watch was on before it broke.
+on the settings it copied last, and does nothing if it never read them or both the watch
+and stuck-session restart were off. So a broken config is told too, once the watch was on
+before it broke, and copied restart settings can still tend outside jobs.
 
 **A queue stop.** The watch never takes the queue's lock. It reads the queue timer's run
 lines (`STATE/launcher/runs.jsonl`, which the core's gate writes when a run ends) and
@@ -3203,6 +3215,9 @@ Set with `moxi config set launcher <key> <value>`:
 - `relaunch.name_wait_s` (15): how long a relaunch waits for the old session's comms name
   to be let go.
 - `relaunch.follow_s` (300): how long a director's relaunch, or a repair, follows its run.
+- `relaunch.stuck` (`off`): what to do after two unanswered inputs mark a session stuck:
+  `off` only stops later clears, `tell` also tells awake directors and the operator, and
+  `restart` also starts and tends an outside relaunch.
 - `relaunch.fallback` (empty): a comms identity told of a failed relaunch when the launch
   has no director, or when the notice to its directors is refused or fails.
 - `relaunch.pass_env` (empty): variable names a self relaunch, a repair or a resume

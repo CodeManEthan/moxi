@@ -10,12 +10,13 @@ at run time with no switch, so the core's gate runs it with no `--if`: a launche
 the gate can't read stops the queue's timer (its run lines read `unreadable`) and not
 this one. Each pass reads its settings itself:
 
-- with the config readable, it copies `watch.enabled`, the thresholds and
-  `watch.queue_stop_to` into its record; with `watch.enabled` off it writes that and does
-  nothing else;
+- with the config readable, it copies `watch.enabled`, the thresholds,
+  `watch.queue_stop_to`, and the relaunch settings into its record; with
+  `watch.enabled` off it skips the queue-stop and cold-lead checks, but still checks
+  stale and overdue outside relaunches when `relaunch.stuck = restart`;
 - with the config unreadable (it won't parse, can't be read, or holds a value of the
   wrong type), it acts on the settings it copied at its last good read, and does nothing
-  when it has none or they had the watch off.
+  when it has none or both the watch and stuck-session restart were off.
 
 **The queue stop.** The watch never takes the queue's lock. It reads the gate's run lines
 of `launcher/queue` (`moxi.units.last_runs`) and the stamp a tick that took the lock

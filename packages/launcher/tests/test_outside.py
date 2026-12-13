@@ -499,14 +499,16 @@ def stuck_reading(*, newest_at=None):
                             "timeout")))
 
 
-def restart_outside(conn, monkeypatch, *, now=NOW, reading=None):
+def restart_outside(conn, monkeypatch, *, now=NOW, reading=None, row=None,
+                    session_id=SID):
     started = []
     monkeypatch.setattr(relaunch, "prepare_outside_handoff",
                         lambda *args, **kwargs: Path("/work/h.md"))
     monkeypatch.setattr(relaunch, "start_job",
                         lambda opened, run, kind, api, env: started.append(run.run_id))
     run = outside.restart(
-        conn, store.get(conn, "r1"), SID, reading=reading or stuck_reading(),
+        conn, row or store.get(conn, "r1"), session_id,
+        reading=reading or stuck_reading(),
         cache=Cache(newest_at=None), slots_api=Slots(), sessions=None,
         current={"relaunch.stuck": "restart", "relaunch.fallback": ""}, now=now)
     return run, started
@@ -574,6 +576,12 @@ def test_a_not_up_run_on_a_predecessor_blocks_the_replacement_chain(
         row=store.get(conn, "r2"), session_id=replacement)
 
     assert run is None and started == []
+
+    reopened, reopened_starts = restart_outside(
+        conn, monkeypatch, reading=stuck_reading(newest_at=NOW - 10),
+        row=store.get(conn, "r2"), session_id=replacement)
+
+    assert reopened is not None and reopened_starts == [reopened.run_id]
 
 
 class Tells:
