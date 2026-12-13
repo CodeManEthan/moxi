@@ -77,13 +77,14 @@ export function problemsOf(session: Session): Problem[] {
   return found;
 }
 
-export type Group = "problem" | "idle" | "working";
-export const GROUPS: readonly Group[] = ["problem", "idle", "working"];
+export type Group = "problem" | "idle" | "waiting" | "working";
+export const GROUPS: readonly Group[] = ["problem", "waiting", "working", "idle"];
 
 /** The first group that holds for the session, or null while it waits for its first read. */
 export function groupOf(session: Session): Group | null {
   if (problemsOf(session).length > 0) return "problem";
   if (session.facts === null) return null;
+  if ((session.facts.interactions ?? 0) > 0) return "waiting";
   return session.facts.turn_open ? "working" : "idle";
 }
 

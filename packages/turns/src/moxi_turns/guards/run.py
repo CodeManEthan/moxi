@@ -239,11 +239,13 @@ class Entry:
         return True
 
 
-def entry_for(on, harness: str, max_wait_ms: int) -> Entry | None:
+def entry_for(on, harness: str, max_wait_ms: int, *, reads_name: bool = False,
+              acp_match: bool = False) -> Entry | None:
     """`on`'s row in `harness`'s table, or None when it names no pattern there. Raises
     `re.error` when a `match` regex does not compile."""
     g = on.guard
-    patterns = g.patterns(harness)
+    patterns = g.patterns_for(harness, reads_name=reads_name) \
+        if acp_match and hasattr(g, "patterns_for") else g.patterns(harness)
     if not patterns:
         return None
     compile_match(g)                     # the loader checked; this raises if it lied
@@ -301,6 +303,8 @@ class Answer:
     lines: tuple[str, ...] = ()
     broken: tuple[str, ...] = ()
     breaks: tuple[Break, ...] = ()
+    #: At the interaction point only: a judge answered `Allow`.
+    allowed: bool = False
 
     def to_leg(self) -> dict[str, Any]:
         out: dict[str, Any] = {"lines": list(self.lines), "broken": list(self.broken)}
@@ -383,8 +387,11 @@ class GuardRunner:
                  load: Callable[[list[str]], Loaded] | None = None,
                  settings: Settings | None = None, record: Record | None = None,
                  clear: Clear | None = None, clock: Callable[[], float] = time.monotonic,
-                 watched: bool = True, seen_path=None):
+                 watched: bool = True, seen_path=None, reads_name: bool = False,
+                 acp_match: bool = False):
         self.harness = harness
+        self.reads_name = reads_name
+        self.acp_match = acp_match
         self.watched = watched
         self.seen_path = seen_path
         #: The record's three facts as of the last `reload`; all true before the first.
@@ -468,7 +475,8 @@ class GuardRunner:
             if not self.watched and o.id == QUESTION_MODE_ID:
                 continue
             try:
-                e = entry_for(o, self.harness, max_wait)
+                e = entry_for(o, self.harness, max_wait, reads_name=self.reads_name,
+                              acp_match=self.acp_match)
             except re.error as exc:
                 self._note(o.id, f"its match does not compile: {exc}",
                            refused=o.id in seen.FACT_IDS.values())
@@ -639,7 +647,8 @@ class GuardRunner:
 
     # -- asking ------------------------------------------------------------------------
 
-    def ask(self, call: ToolCall, ids: Iterable[str], step: str = "call") -> Answer:
+    def ask(self, call: ToolCall, ids: Iterable[str], step: str = "call", *,
+            interaction: bool = False) -> Answer:
         """Judge `call` by the guards `ids` names, each bounded by its deadline from now.
         An id not on the table (it changed at a `ready`), or of another step, is skipped.
         Never raises."""
@@ -722,7 +731,8 @@ class GuardRunner:
             except concurrent.futures.TimeoutError:
                 outcomes[gid] = _Outcome(
                     why=f"it took longer than {by_id[gid].deadline_ms} ms", clean=False)
-        return self._answer(call, chosen, outcomes, step, prior_deny=fork_deny)
+        return self._answer(call, chosen, outcomes, step, prior_deny=fork_deny,
+                            interaction=interaction)
 
     def _start(self, lane: _Lane, e: Entry, call: ToolCall,
                deadline: float) -> concurrent.futures.Future:
@@ -773,11 +783,12 @@ class GuardRunner:
 
     def _answer(self, call: ToolCall, chosen: list[Entry],
                 outcomes: dict[str, _Outcome], step: str = "call",
-                *, prior_deny: str | None = None) -> Answer:
+                *, prior_deny: str | None = None, interaction: bool = False) -> Answer:
         deny = prior_deny
         lines: list[str] = []
         broken: list[str] = []
         breaks: list[Break] = []
+        allowed = False
         for e in chosen:
             o = outcomes.get(e.id)
             if o is None:
@@ -796,7 +807,9 @@ class GuardRunner:
             if o.deny is not None and deny is None:
                 deny = o.deny
             elif o.allow is not None or o.allowed:
-                if step == "ask":
+                if step == "ask" and interaction:
+                    allowed = True
+                elif step == "ask":
                     self._allow_at_ask(e.id)
                 elif o.allow:
                     lines.append(o.allow)
@@ -812,7 +825,7 @@ class GuardRunner:
                 elif isinstance(limit, Allow) and limit.line:
                     lines.append(limit.line)
         if step == "ask":
-            return Answer(deny, (), (), tuple(breaks))
+            return Answer(deny, (), (), tuple(breaks), allowed=allowed)
         return Answer(deny, tuple(lines), tuple(broken), tuple(breaks))
 
     def _allow_at_ask(self, guard_id: str) -> None:

@@ -389,6 +389,22 @@ class Gone(_Notification):
     reason: str
 
 
+@dataclass(frozen=True)
+class InteractionOpened(_Notification):
+    """An interaction opened: `interaction` is its record as the host minted it."""
+
+    METHOD = "interaction.opened"
+    interaction: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class InteractionClosed(_Notification):
+    """An interaction closed: `interaction` is its record with `how` and `by` set."""
+
+    METHOD = "interaction.closed"
+    interaction: dict[str, Any] = field(default_factory=dict)
+
+
 # -- values -----------------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -430,6 +446,8 @@ class Facts(_Value):
     ended_at: float | None = None
     box: str | None = None
     live_error: str | None = None
+    #: The count of open interactions; None where the session has none to count.
+    interactions: int | None = None
 
 
 @dataclass(frozen=True)
@@ -690,6 +708,8 @@ class SessionEvent:
     #: visible assistant text in the current turn so far, read live from the harness;
     #: None when no row asked, there is no visible text yet, or the harness gives none.
     reply_text: str | None = None
+    #: On `interaction`: the interaction's record as it opened.
+    interaction: dict[str, Any] | None = None
 
 
 #: How a prompt waits for a child it fired: not at all, up to `wait_s`, or until the
@@ -726,7 +746,8 @@ _KINDS: dict[str, type[_Value]] = {
                               Passed, StopFacts)}
 
 _METHODS: dict[str, type[_Notification]] = {
-    cls.METHOD: cls for cls in (Ready, TurnStarted, TurnSteered, TurnEnded, Gone)}
+    cls.METHOD: cls for cls in (Ready, TurnStarted, TurnSteered, TurnEnded, Gone,
+                                InteractionOpened, InteractionClosed)}
 
 #: The notifications a `watch` connection carries, in no particular order.
 NOTIFICATIONS = tuple(_METHODS)
@@ -765,6 +786,7 @@ __all__ = ["CAPABILITIES", "ENV_MAX_NAMES", "MCP_SETTLE_S", "OUTCOMES",
            "FAILED_UNANSWERED",
            "FAILED_TIMEOUT", "SHELL_UNLISTED", "NOTIFICATIONS", "check_ref",
            "DeliveryRef", "OpenTurn", "Agent", "LeftShell", "Shells", "Ready",
+           "InteractionClosed", "InteractionOpened",
            "TurnStarted", "TurnSteered", "TurnEnded", "Gone", "Facts", "Agents", "Started",
            "Refused", "Lost", "Ended", "Ran", "Failed", "Passed", "StopFacts",
            "SessionEvent", "HOLDS", "Fired", "from_wire", "from_notification"]

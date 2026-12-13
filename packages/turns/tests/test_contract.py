@@ -59,7 +59,7 @@ def test_every_public_name_loads_on_first_use():
 #: alone; a delivery's writes all three.
 VALUES = {
     "facts": ("session_id", "turn_number", "turn_open", "turn", "agents", "draft", "at",
-              "stale", "ready", "ended_at", "box", "live_error"),
+              "stale", "ready", "ended_at", "box", "live_error", "interactions"),
     "agents": ("entries", "complete", "at", "judged"),
     "started": ("delivery", "ref", "turn_id", "agent_id"),
     "refused": ("delivery", "ref", "reason"),
@@ -92,6 +92,8 @@ NOTIFICATIONS = {
     "turn.ended": ("turn_id", "session_id", "turn_number", "outcome", "deliveries",
                    "command", "error", "stop_reason"),
     "session.gone": ("reason",),
+    "interaction.opened": ("interaction",),
+    "interaction.closed": ("interaction",),
 }
 
 #: The error codes a caller can meet: JSON-RPC's and the hello's from `moxi.ipc`, then
@@ -164,6 +166,8 @@ METHODS = {
     "invocation": (None, {"state", "end"}),
     "invocation.register": (None, {"state", "end"}),
     "report": (None, {"held", "reason", "invocation"}),
+    "interactions": ("interactions", {"interactions"}),
+    "interaction.answer": ("interactions", {"taken"}),
 }
 
 #: The fields of the `session` answer that may be absent.
@@ -293,12 +297,12 @@ ACP_CAPABILITIES = {
     "fork": ("no",) * 7,
     "keep": ("yes",) * 7,
     "stale-agents": ("no",) * 7,
-    "interactions": ("no",) * 7,
+    "interactions": ("profile",) * 7,
     "chat": ("no",) * 7,
     "options": ("no",) * 7,
     "cancel": ("no",) * 7,
     "turn-end": ("no",) * 7,
-    "interaction-guards": ("no",) * 7,
+    "interaction-guards": ("profile",) * 7,
 }
 
 
