@@ -364,6 +364,13 @@
   the object's `cold_failed` says why the cold-lead half failed. A tick that takes the queue's lock writes
   `queue-tick.json`. `queue.enabled`'s doc and the doctor's new `queue` row name
   `watch.enabled`.
+- Two unanswered inputs after the newest model request of a session or its subagents now
+  mark the session stuck, keep only a secrets-redacted pane capture, and stop later expiry
+  clears. `relaunch.stuck` ships `off`; `tell` also tells awake directors and the operator.
+  Relaunch notices exclude the old live session they describe, try `relaunch.fallback`,
+  and use the operator copy when no agent remains. Cold-lead alerts follow the same route
+  and tell whoever can relaunch the lead. Doctor warns about a live launch with no awake
+  agent route, and `moxi launcher show` lists each operator copy and ring result.
 - Automatic context compaction is off by default for launches. Claude gets
   `DISABLE_AUTO_COMPACT=1` plus per-run `autoCompactEnabled: false` and
   `idleCompaction: false` settings. Codex has no true off switch, so each launch uses
