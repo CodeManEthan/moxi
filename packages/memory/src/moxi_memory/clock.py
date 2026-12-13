@@ -1,8 +1,8 @@
-"""How memory shows a time to a person: `show(at)`.
+"""How memory shows a time to a person: `show(at)`, and a day alone: `day(at)`.
 
-Every time memory prints for a person goes through `show`, which hands it to the core's
-formatter (`moxi.times.moment`), so it follows the time settings: the zone and the 12- or
-24-hour clock. Machine-readable output (`--json`, stored times, the `--around` time handed
+Every time memory prints for a person goes through `show` or `day`, which hand it to the
+core's formatters (`moxi.times.moment`, `moxi.times.date`), so it follows the time
+settings: the zone and the 12- or 24-hour clock. Machine-readable output (`--json`, stored times, the `--around` time handed
 to `moxi sessions read`) is ISO 8601 in UTC instead and does not come through here.
 """
 
@@ -20,4 +20,10 @@ def show(at: float | None) -> str:
     return NONE if at is None else times.moment(at)
 
 
-__all__ = ["show"]
+def day(at: float | None) -> str:
+    """Seconds since the epoch as a day in words where one fits (`today`, `yesterday`, a
+    weekday within six days), else the date (`Nov 5`, `2025-11-05`); `-` for None."""
+    return NONE if at is None else times.date(at, words=True)
+
+
+__all__ = ["day", "show"]

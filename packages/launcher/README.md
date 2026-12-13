@@ -129,6 +129,20 @@ compaction default. While compaction is off, a launch cannot set
 `recycle_on_expiry = "compact"`; use `clear`, leave expiry recycling off, or turn
 compaction on.
 
+**Sessions that stop taking input.** The launcher counts an expiry clear that came back
+unconfirmed, a relaunch exit that found no dialog and did not exit, and a self-relaunch
+note that was lost or unconfirmed. Two such inputs after the session's or any subagent's
+newest model request mark the session stuck. From then on expiry asks end quietly as
+`stuck` and send no more clears. The mark keeps the slot pane's last 60 visible rows only
+when secrets can redact them; otherwise it records why the pane was not kept.
+
+`relaunch.stuck = "off"`, the shipped default, records the mark and stops the clears.
+`"tell"` also tells the launch's awake directors and the operator. Notices are not sent
+back to the old live session they describe; `relaunch.fallback` supplies another agent
+when excluding it leaves nobody. `moxi doctor` warns when a live launch would reach only
+the operator's mail. `moxi launcher show` lists direct operator tells and marks that line
+red when its chat ring did not ring, without making the session's overall state red.
+
 Every harness catalog also needs a row in the core harness table with at least one
 program or tool mark, so Moxi's agent test can distinguish that harness's shells from
 yours. Add a built-in row when Moxi ships the catalog, or a `moxi config set moxi
@@ -1807,10 +1821,10 @@ fails used its declaration too, and its retry declares again. `relaunch`, `resum
 **The declare guard**, `launcher.declare`, is a turns guard that asks for the mark. Before
 an agent's shell call runs (Claude Code's `Bash` and `PowerShell` tools, Codex's `Bash`, in
 a main session or a subagent), it reads the call through turns' shell reader, as the wake
-guard does, and refuses a `moxi launcher run` or `moxi launcher queue add` (or `launcher
-run` and `launcher queue add`, the shortcut) that has no `--declaration` with a value. A
-queued job's declaration is checked at add and used by its first run. The refusal names the step and the flag, so the agent can
-declare and run the launch again. `run --help` passes, and so does every other verb. Where
+guard does, and refuses `moxi launcher run` (or `launcher run`, the shortcut) when it has
+no `--declaration` with a value. The refusal names the step and the flag, so the agent can
+declare and run the launch again. `queue add`, `run --help` and every other verb pass.
+The queue declares each queued run itself, after it chooses the entry. Where
 comms isn't installed it lets every call through, since there a launch takes no name but a
 seat's. It judges only an agent's tool calls: a launch you type in a terminal, or make
 from Home's box, never meets it. It ships off; turn it on with
@@ -1865,14 +1879,14 @@ The settings, each a flag of `queue add`:
 | `--chain C` | the job's id | the chain name its notices carry (`queue: C: ...`) |
 | `--notify NAME` | `queue.notify_default` | who is told of the job's end and a cut-off; where comms is installed one is required (`no-notify`) |
 | `--notify-on failed` | unset | the notify name is told of a failure or a cut-off only; while comms names a queue owner, a `done` end goes to the owner alone |
-| `--preset P` | the rotation entry's | `seat.NAME` or `project.NAME`; one whose posture rows differ from `[defaults]` only as an entry's own preset with `off_posture` (`off-posture-preset`) |
+| `--preset P` | the rotation entry's | `seat.NAME` or `project.NAME`; a rotation entry's own preset is refused (`entry-preset`), since the job-level preset would apply wherever the job lands; another preset whose posture rows differ from `[defaults]` is refused (`off-posture-preset`) |
 | `--max-budget-usd N` | the preset's | Claude's own dollar stop for a headless run |
 | `--run-limit-s N`, `--run-limit-calls N` | the preset's | turns' run limit for each of the run's turns: past either, turns refuses the turn's further tool calls (0 is no limit); a limit turns would not judge at the job's harness and target is refused (`run-limit-unreachable`) |
 | `--keep-open` | off | a slot run stays open after its first turn, where without it its waiter exits the session once that turn has ended |
 | `--wall-clock-s N` | the rotation entry's `wall_clock_s` | how long each of the job's runs may last, in seconds, 60 to 86400, before its waiter ends it |
 | `--round R --step S [--stage B<n>]` | none | queue a round's step (below): its folder, work, notify name and tier's model come from rounds |
 | `--again JOB` | none | copy an ended job's brief and settings, its harness list included, then lay the flags given over them; a `--harness` given replaces the whole list. A base job's copy is an ordinary job: its fork-base build is not copied |
-| `--declaration ID` | none | the mark `moxi launcher declare` gave, checked at add and used by the job's first run |
+| `--declaration ID` | none | accepted for older callers with a warning, but not checked or kept; it stays unused, and the queue declares each run for the entry that takes it |
 | `--urgent` | off | mark the job urgent: the pick takes it ahead of every job in its group that is not urgent; an `--again` copy keeps the mark |
 | `--no-reuse` | off | launch every run fresh: the job never forks a fork base or asks for one, and is never made to wait or end for one (below). It is a queue setting, not a launch row, so the job's rows are the same as without it; `queue show` names it. A command job takes none (`command-takes-no-reuse`) |
 
@@ -2062,8 +2076,9 @@ queue asked for does, so a sliced build that commits a slice per run never loops
 whose commits can't be read (a folder outside git, no starting HEAD, a failed read)
 counts, since no evidence of work is not work. The line is the folder's, not the
 session's: a commit another session makes in the job's folder during the run, or a
-fast-forward pull there, counts as the run's and breaks the row too. A continuation is a fresh launch with the original brief, the last
-run's hand-off when it wrote one, a new destination, and no declaration.
+fast-forward pull there, counts as the run's and breaks the row too. A continuation is a
+fresh launch with the original brief, the last run's hand-off when it wrote one, a new
+destination, and a new declaration for the entry that takes it.
 
 Every queued Claude run, and every run of a `--work build` job on any harness, is meant
 to get two context marks from usage: a notice at `1x` of the run's own restart point and
@@ -2376,8 +2391,9 @@ the launch log as it leaves (when, its outcome and whether the switch was on), t
    keeping `harness-not-in-rotation <h>` at its place; an entry whose harness can't carry
    a row the job sets is passed over (`row-refused <entry>: <row>`); an entry is `full`
    at its `max_running`, or has `no-room` by usage's answer. The job launches on the first
-   entry with a place and room, its request id stored on the job before the launch, its
-   declaration on its first run only. Where that entry has a fork-base table for the
+   entry with a place and room, its request id stored on the job before the launch. Just
+   before each agent run launches, the queue declares it for the name that entry's launch
+   takes and keeps the declaration on the run. Where that entry has a fork-base table for the
    job's work, the job forks the base or starts fresh, as "Fork bases" says. Before this
    walk, a displacement pass ends any base job a job here needs the lane or place of;
    after it, a base-only pass makes and walks the base jobs asked for;

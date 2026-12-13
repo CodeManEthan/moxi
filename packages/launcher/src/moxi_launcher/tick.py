@@ -77,7 +77,8 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    left for the run; another failure, or a merge past `MERGE_WAIT_S`, which is ended and
    aborted, ends the job `failed` `pre-merge-failed`, told); the request id minted and
    stored on the job (`launching`) before the launcher's `launch` is called, the run's
-   hand-off file cleared, the declaration on the first run only. A refusal before the
+   hand-off file cleared, and a declaration made for the name the chosen lane's launch
+   takes. A refusal before the
    launch row, a hand-off folder that can't be made, or a launch row that fails, ends the
    job `failed`, told;
 8. tells a job that has waited without an entry past `queue.stall_notice_minutes`, once
@@ -1354,7 +1355,7 @@ class _Tick:
         """Launch `job`'s next run on `item` (with `request_id`, its stored run made
         again). With `fork`, the run forks that base build when the launcher's row
         comparison allows, else starts fresh naming why (`fresh_because`)."""
-        from . import api
+        from . import api, declare
 
         again = request_id is not None
         request_id = request_id or str(uuid.uuid4())
@@ -1477,6 +1478,28 @@ class _Tick:
                        f"{handoff_path(job, current)} can't be made ready: {exc}",
                        expect=("launching",))
             return None
+        name = api.launch_name(resolved)
+        declaration_id = None
+        kept_id = current.get("declaration") if again else None
+        if name is not None and kept_id is not None:
+            kept = store.get_declaration(self.conn, str(kept_id))
+            if kept is not None and kept.request_id is None and kept.name == name:
+                declaration_id = kept.declaration_id
+        if name is not None and declaration_id is None:
+            declaration_id = declare.declare_queued(
+                name, owner=job.notify or job.actor, by=job.actor,
+                env=self.env).declaration_id
+        sequence_identity = (resolved.identity
+                             if resolved.sources.get("identity") == presets.FILLED
+                             else None)
+        request = dataclasses.replace(request, declaration=declaration_id,
+                                      sequence_identity=sequence_identity)
+        if current.get("declaration") != declaration_id:
+            marked = queue_store.mark_last_run(
+                self.conn, job.seq, expect=("launching",), declaration=declaration_id)
+            if marked is None:
+                return None
+            job = marked
         try:
             try:
                 result = launch_call(
@@ -1556,7 +1579,8 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
     """The one `LaunchRequest` a job's run on `item` is: the job's preset, else the
     entry's; the job's rows typed; its brief with posture `go` where the harness carries a
     start posture (a plain harness carries none); off-posture only through the entry's
-    own preset; the declaration on the first run only. A marked run (`mark_choice`) is
+    own preset; and no declaration (the tick writes that after the lane is chosen). A
+    marked run (`mark_choice`) is
     typed `warn_at` 1x and `stop_at` 1.5x over any preset, told the slice words
     (`CONTEXT_HANDOFF`), and its stop is the queue's (`queue_stop`, its hand-off file);
     a marked round job also carries its confirmed round directory as usage's stop root;
@@ -1608,7 +1632,7 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
         project_preset=name if kind == "project" else None, typed=typed,
         off_posture=bool(item.off_posture and preset == item.preset),
         cwd=found.get("caller_cwd") or job.cwd, request_id=request_id, actor=job.actor,
-        declaration=found.get("declaration") if first else None,
+        declaration=None,
         wall_clock_s=bound_for(job, item)[0],
         append_flags=((CLAUDE_STABLE_PREFIX_FLAG,) if stable_prefix else ()),
         stable_prefix=stable_prefix,

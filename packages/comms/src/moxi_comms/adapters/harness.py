@@ -684,7 +684,8 @@ class HarnessAdapter:
                 if str(mid) not in self.unhandled_owed:
                     self.unhandled_owed.append(str(mid))
 
-    def report_turn_end(self, handled=(), unhandled=()) -> None:
+    def report_turn_end(self, handled=(), unhandled=(), *,
+                        hand_in_failed: bool = False) -> None:
         """A turn of the agent ended: the ids of the digests it completed (`handled`)
         and of those it ended without completing (`unhandled`), the owed ones included.
 
@@ -696,8 +697,9 @@ class HarnessAdapter:
         binding's end puts every row it held back to waiting."""
         handled = [str(m) for m in handled]
         with self._lock:
+            owed = list(self.unhandled_owed)
             unhandled = list(dict.fromkeys(
-                [*self.unhandled_owed, *(str(m) for m in unhandled)]))
+                [*owed, *(str(m) for m in unhandled)]))
             self.unhandled_owed = []
             identity = self.identity
             self.held_ids.difference_update(handled)
@@ -709,19 +711,23 @@ class HarnessAdapter:
         for mid in handled:
             self.marks.pop(mid, None)
         if identity:
-            self.send_turn_ended(identity, sorted(acked), sorted(back))
+            self.send_turn_ended(identity, sorted(acked), sorted(back),
+                                 hand_in_failed=hand_in_failed and not owed)
         self._wake.set()
 
-    def send_turn_ended(self, identity, handled, unhandled) -> dict | None:
+    def send_turn_ended(self, identity, handled, unhandled, *,
+                        hand_in_failed: bool = False) -> dict | None:
         """`turn_ended` with digest ids, and the session report: the daemon's answer
         (`cursor`), or None when it could not be sent or was refused."""
         daemon = self._daemon
         if daemon is None or not daemon.connected:
             return None
+        fields = {"identity": identity, "handled": list(handled),
+                  "unhandled": list(unhandled), **self.session_report(register=False)}
+        if hand_in_failed:
+            fields["hand_in_failed"] = True
         try:
-            return daemon.call("turn_ended", {"identity": identity, "handled": list(handled),
-                                              "unhandled": list(unhandled),
-                                              **self.session_report(register=False)})
+            return daemon.call("turn_ended", fields)
         except (DaemonOffline, DaemonError) as exc:
             self.log.warning("turn end for %s not reported: %s; the binding's end puts "
                              "its rows back", identity, exc)

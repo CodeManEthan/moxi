@@ -344,6 +344,7 @@ already handed, oldest first, with `held: true` on the payload:
 | `ready` with `source` `startup`, `clear` or `compact` | no | every row |
 | `ready` with `source` `resume`, or any other value | yes | every row if it passes |
 | `ready` with no `source` | - | nothing |
+| `turn_ended` with `hand_in_failed: true` | no | nothing; the report settles |
 | `turn_ended` with `answered: true` | no at the frame; its settle window reads | every row at once; then the report settles |
 | any other `turn_ended` | yes, and again for a settle window if it does not pass | every row at the first read that passes; then the report settles |
 | `look` | yes | every row if it passes; settles nothing |
@@ -371,16 +372,17 @@ opens a settle window for the binding and reads the cache again at 0.25, 0.5, 1,
 and 8 s after the frame (`RELEASE_SETTLE_STEPS`). At the first read that passes it
 releases every row then queued for the name, whenever the row was queued, except the
 rows of the digests that report named unhandled, which wait for the next release point.
-A newer `turn_ended` of the binding, or the binding's end, closes the window early; a `ready`, `look` or
-bind takes its own single read and leaves it open. A window whose last read still
-does not pass logs one line naming the binding, the read and the window's length, and
-the rows wait for the next release point. That line, and the line a release point's
-read that does not pass logs, are written only when rows wait for the name that the
-binding was not handed already; a turn end with an empty queue still opens its window,
-for a send that queues inside it, but logs nothing. Apart from a marked turn end, only
-cache's read of the harness's record says a cache is warm. A window lives in the daemon's memory,
-so a restart loses it; a `[held]` row then waits for the next turn end, and nothing goes
-out cold.
+A newer unmarked `turn_ended` of the binding, or the binding's end, closes the window
+early. A `turn_ended` with `hand_in_failed: true` leaves the window open and adds its
+unhandled ids to the window's exclusions. A `ready`, `look` or bind takes its own single
+read and leaves it open. A window whose last read still does not pass logs one line
+naming the binding, the read and the window's length, and the rows wait for the next
+release point. That line, and the line a release point's read that does not pass logs,
+are written only when rows wait for the name that the binding was not handed already; a
+turn end with an empty queue still opens its window, for a send that queues inside it,
+but logs nothing. Apart from a marked turn end, only cache's read of the harness's record
+says a cache is warm. A window lives in the daemon's memory, so a restart loses it; a
+`[held]` row then waits for the next turn end, and nothing goes out cold.
 
 A send whose gate read is cold inside a window is queued and goes at the window's pass;
 one whose read passes goes live. A send whose read began before a release of its name
@@ -496,7 +498,7 @@ line that isn't JSON-RPC 2.0 gets the JSON-RPC error and the connection closes.
 ->  {"jsonrpc": "2.0", "method": "injected", "params": {"digest": 17, "text": "...", "seq": 7}}
 ->  {"jsonrpc": "2.0", "method": "activity", "params": {"ref": 17, "seq": 8}}
 ->  {"jsonrpc": "2.0", "id": 4, "method": "turn_ended",
-     "params": {"turn_id": "...", "handled": [17], "unhandled": []}}
+     "params": {"handled": [17], "unhandled": []}}
 <-  {"jsonrpc": "2.0", "id": 4, "result": {"cursor": "<id>"}}
 ->  {"jsonrpc": "2.0", "method": "ready", "params": {"source": "clear", "seq": 9}}
 ```
@@ -565,11 +567,13 @@ later.
 
 `turn_ended` is sent at every turn end of the agent's session: `handled` lists the
 digests whose turn ended with an answer, and `unhandled` those whose turn ended any other
-way (interrupted, errored, refused, or a hand-in turns could not tie to a turn); empty
+way (interrupted, errored or refused); empty
 lists are the person's own turn ending. `answered: true`, when the adapter sets it, says
 the turn itself ended with the model's answer (see "Held mail"); a daemon that predates
-it ignores it. A `turn_ended` with no `turn_id` settles a hand-in
-that failed before any turn. When a turn takes a digest, at its start or by a steer, the
+it ignores it. `hand_in_failed: true` says the frame only settles a hand-in that failed
+before any turn. It opens or closes no settle window, records no turn and releases no
+mail. Its unhandled rows wait for the next release point. When a turn takes a digest, at
+its start or by a steer, the
 adapter sends `activity` with that digest's id as `ref`; `explain` reads it for
 `delivered-but-the-turn-never-completed`, and `readable` for an open thread's hour. It is
 not an ack. `ready` is sent at every session start, clear, compaction and resume, with

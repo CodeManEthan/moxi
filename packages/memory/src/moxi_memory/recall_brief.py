@@ -141,13 +141,13 @@ JOB_CALLER = ("Your one job: find facts from past work that the caller needs and
 
 def keywords(text: str) -> list[str]:
     """The first search's keywords in `text`, in order, each once."""
-    from .search import MAX_TOKENS, _token_char
+    from .search import MAX_TOKENS, token_char
 
     out: list[str] = []
     seen: set[str] = set()
     word: list[str] = []
     for ch in f"{text or ''} ":
-        if _token_char(ch) or ch == "'":
+        if token_char(ch) or ch == "'":
             word.append(ch)
             continue
         token = "".join(word).strip("'")
