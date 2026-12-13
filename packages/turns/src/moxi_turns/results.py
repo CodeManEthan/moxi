@@ -378,6 +378,9 @@ class TurnEnded(_Notification):
     command: str | None = None
     error: str | None = None
     stop_reason: str | None = None
+    synthetic: bool = False
+    error_kind: str | None = None
+    resets_at: float | None = None
 
 
 @dataclass(frozen=True)
@@ -536,6 +539,9 @@ class Ended(_Value):
     ref: str | None = None
     answer: str | None = None
     error: str | None = None
+    synthetic: bool = False
+    error_kind: str | None = None
+    resets_at: float | None = None
 
 
 @dataclass(frozen=True)

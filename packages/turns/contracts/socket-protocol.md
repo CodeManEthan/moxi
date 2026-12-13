@@ -174,7 +174,7 @@ turn, an agent, a shell) is a plain object with no `kind`.
 | `started` | `delivery`, `ref`, `turn_id`, `agent_id` |
 | `refused` | `delivery`, `ref`, `reason` (a delivery's); `reason` alone (a command's) |
 | `lost` | `delivery`, `ref`, `reason` |
-| `ended` | `delivery`, `ref`, `turn_id`, `outcome`, `answer`, `error` |
+| `ended` | `delivery`, `ref`, `turn_id`, `outcome`, `answer`, `error`, `synthetic`, `error_kind`, `resets_at` |
 | `ran` | `new_session_id`, `shells` |
 | `failed` | `reason` |
 | `passed` | none: an `exit` the harness's gate let through (see `command`) |
@@ -895,7 +895,7 @@ On a `watch` connection, in the order the endpoint's ledger saw them:
 | `session.ready` | `source`, `session_id` |
 | `turn.started` | `turn_id`, `session_id`, `turn_number`, `deliveries`, `command` |
 | `turn.steered` | `turn_id`, `session_id`, `delivery: {id, ref}` |
-| `turn.ended` | `turn_id`, `session_id`, `turn_number`, `outcome`, `deliveries`, `command`, `error`, `stop_reason` |
+| `turn.ended` | `turn_id`, `session_id`, `turn_number`, `outcome`, `deliveries`, `command`, `error`, `stop_reason`, `synthetic`, `error_kind`, `resets_at` |
 | `session.gone` | `reason`; the connection closes after it |
 
 - `session.ready` comes at a start, resume, clear or compaction.
@@ -916,6 +916,11 @@ On a `watch` connection, in the order the endpoint's ledger saw them:
 - `error` is the harness's one-line turn error when it supplied one, else null.
 - `stop_reason` is the ACP stop reason on an ACP turn and null on another transport. It is
   an optional notification field, so an older caller ignores it.
+- `synthetic` is true when the turn ended `error` on a reply the harness made up with no
+  real model request (a usage limit or an API error before a model turn); false otherwise.
+  `error_kind` is that error's kind and `resets_at` its stated reset (Unix seconds), each
+  null when none was stated. The same three fields ride an `ended` value. An older endpoint
+  sends none of them, and a caller reads them as false and null.
 - A connection that ends without `session.gone` means the endpoint went away.
 
 On a `stops.handle` connection the one notification is `stop.asked`.

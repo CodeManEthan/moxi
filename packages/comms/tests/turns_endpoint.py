@@ -283,7 +283,9 @@ class FakeEndpoint:
                                         "session_id": self.session_id,
                                         "delivery": {"id": delivery, "ref": d["ref"]}})
 
-    def end_turn(self, outcome: str = "answer", *, error: str | None = None) -> str:
+    def end_turn(self, outcome: str = "answer", *, error: str | None = None,
+                 synthetic: bool = False, error_kind: str | None = None,
+                 resets_at: float | None = None) -> str:
         with self._lock:
             turn, self.turn = self.turn, None
             assert turn is not None, "no turn is open"
@@ -291,7 +293,8 @@ class FakeEndpoint:
             for did, how in turn["deliveries"]:
                 d = self.deliveries[did]
                 d["ended"] = {"kind": "ended", "turn_id": turn["id"], "outcome": outcome,
-                              "delivery": did, "ref": d["ref"]}
+                              "delivery": did, "ref": d["ref"], "synthetic": synthetic,
+                              "error_kind": error_kind, "resets_at": resets_at}
                 named.append({"id": did, "ref": d["ref"], "how": how})
             # A steer the harness had not confirmed when the turn ended is refused
             # `idle`: it never went in.
@@ -302,7 +305,8 @@ class FakeEndpoint:
             self._emit("turn.ended", {"turn_id": turn["id"], "session_id": self.session_id,
                                       "turn_number": self.turn_number,
                                       "outcome": outcome, "deliveries": named,
-                                      "command": None,
+                                      "command": None, "synthetic": synthetic,
+                                      "error_kind": error_kind, "resets_at": resets_at,
                                       **({"error": error} if error else {})})
             if self.waiting and self.auto:
                 self.start_turn(self.waiting.pop(0))

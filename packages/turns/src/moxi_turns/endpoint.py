@@ -1516,7 +1516,9 @@ class Endpoint:
     def turn_ended(self, turn_id: str | None, outcome: str, *,
                    answer: str | None = None, error: str | None = None,
                    reply_text: str | None = None,
-                   stop_reason: str | None = None) -> None:
+                   stop_reason: str | None = None,
+                   synthetic: bool = False, error_kind: str | None = None,
+                   resets_at: float | None = None) -> None:
         """The open main-loop turn ended with `outcome` (one of `results.OUTCOMES`).
         `answer` is the turn's final text where the harness gives it, `reply_text` its
         full visible assistant text where the harness already holds it, and `error` its
@@ -1544,11 +1546,15 @@ class Endpoint:
                 log.warning("turn %s ended while no turn was open; it ends with no "
                             "deliveries", turn_id)
                 self._emit(TurnEnded(turn_id, self.ledger.session_id, self.ledger.turn_number,
-                                     outcome, (), None, error))
+                                     outcome, (), None, error, None, synthetic, error_kind,
+                                     resets_at))
                 return
             turn.answer = answer
             turn.error = error
             turn.stop_reason = stop_reason
+            turn.synthetic = synthetic
+            turn.error_kind = error_kind
+            turn.resets_at = resets_at
             turn.reply_text = resolved_reply
             turn.reply_text_askers = turn_askers
             if turn_id is not None and turn.turn_id is not None and turn_id != turn.turn_id:
@@ -3051,7 +3057,9 @@ class Endpoint:
             turn.ended_held = True   # its TurnEnded waits with its TurnStarted
             return
         outcome = turn.outcome or "error"
-        ended = Ended(turn.turn_id, outcome, answer=turn.answer, error=turn.error)
+        ended = Ended(turn.turn_id, outcome, answer=turn.answer, error=turn.error,
+                      synthetic=turn.synthetic, error_kind=turn.error_kind,
+                      resets_at=turn.resets_at)
         for delivery_id in [turn.delivery_id, *turn.steered]:
             d = self._deliveries.get(delivery_id) if delivery_id else None
             if d is not None and d.state != _DONE:
@@ -3059,7 +3067,8 @@ class Endpoint:
         self._last_closed = turn
         self._emit(TurnEnded(turn.turn_id, turn.session_id, turn.turn_number, outcome,
                              self._turn_deliveries(turn), turn.command, turn.error,
-                             turn.stop_reason))
+                             turn.stop_reason, turn.synthetic, turn.error_kind,
+                             turn.resets_at))
         reply = turn.reply_text if turn.reply_text_askers else None
         self._ask(self._event("turn", turn_id=turn.turn_id, outcome=outcome,
                               own=turn.own, reply_text=reply),

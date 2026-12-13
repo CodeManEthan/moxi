@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A Claude turn that ends on a reply Claude Code made up, with no model request, says so (`synthetic`), with the API error's kind and the limit's stated reset.
+
 - A Claude launch now uses turns' placed plugin copy when this environment owns it. If
   the copy is behind, the owner's launch tries the core lock once, places it again and
   refreshes `endpoint.json` before loading it. A held lock, failed refresh or copy owned

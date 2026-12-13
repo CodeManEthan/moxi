@@ -635,6 +635,8 @@ class ClaudeShim:
 
         self.identity: str | None = None
         self.tier: str | None = None
+        #: While True, no digest is handed in: the Claude adapter's limit hold stands.
+        self.delivery_hold: bool = False
         self.queue: list = []
         self.injected: list = []          # every digest text injected (test visibility)
         self.awaiting_completion: str | None = None
@@ -1375,7 +1377,7 @@ class ClaudeShim:
         the old, closed client would be dropped. `offline` turns False under this lock
         right after the install, so a flush that gets past it opens on the new client."""
         with self._lock:
-            if self.offline or not self.queue:
+            if self.offline or self.delivery_hold or not self.queue:
                 return None
             batch = sorted(self.queue, key=lambda p: int(p["message_id"]))
             self.queue = []
@@ -1440,7 +1442,7 @@ class ClaudeShim:
         It arms no stall timer: a steer starts no turn, so no turn start would answer
         it. The digest settles on its own (`settle_steered`)."""
         with self._lock:
-            if self.offline:
+            if self.offline or self.delivery_hold:
                 return None
             batch = [p for p in self.queue if p.get("interrupt")]
             if not batch:

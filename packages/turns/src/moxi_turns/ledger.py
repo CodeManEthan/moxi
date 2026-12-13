@@ -60,6 +60,12 @@ class Turn:
     answer: str | None = None
     #: The harness's error for this turn, or None where it gave none.
     error: str | None = None
+    #: Whether the turn ended on a synthetic reply with no real model request.
+    synthetic: bool = False
+    #: The API error's kind for a synthetic turn, or None.
+    error_kind: str | None = None
+    #: The limit's stated reset for a synthetic turn (Unix seconds), or None.
+    resets_at: float | None = None
     #: The ACP stop reason for this turn, or None on another transport.
     stop_reason: str | None = None
     #: The turn's events wait for a decision about which delivery, if any, it took:

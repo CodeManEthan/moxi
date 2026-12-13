@@ -216,9 +216,16 @@ own count from 1 for this load, and `kind`:
                                                     made (an older runner sends none)
     turn.uncarried {turn_id}                        the carried turn is not open: 2 s on,
                                                     the session record no longer held it
-    turn.complete  {turn_id, reason, is_aborted, answer}
+    turn.complete  {turn_id, reason, is_aborted, answer, synthetic?, error_kind?,
+                    error?, resets_at?}
                                                     a main-loop `turn.complete`; `answer`
-                                                    is its final visible text
+                                                    is its final visible text. An error
+                                                    turn with no usage is `synthetic`:
+                                                    `error_kind` and `error` come from
+                                                    its StopFailure (else its answer),
+                                                    and `resets_at` is the stated reset
+                                                    of a full usage window (ISO 8601),
+                                                    else null
     submit.close   {delivery, end, reason}          a submit settled: `end` is `resolve`,
                                                     `drop` or `fail` (it rejected); a
                                                     drop's `reason` is the gate's code read
