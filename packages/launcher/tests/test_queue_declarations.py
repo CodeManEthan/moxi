@@ -9,8 +9,8 @@ from types import SimpleNamespace
 import pytest
 from moxi import config
 
-from moxi_launcher import (agent_names, api, presets, queue, queue_store, rotation, slots,
-                           store, targets, tick)
+from moxi_launcher import (agent_names, api, catalog, forkbase, presets, queue, queue_store,
+                           rotation, slots, store, targets, tick)
 
 
 class Room:
@@ -48,13 +48,19 @@ class Launcher:
                 conn, request_id=request.request_id, by="queue",
                 harness=request.typed["harness"], target=request.typed["target"],
                 cwd=request.cwd, values={}, argv=["agent"], env={}, posture="go",
-                session_id=None, identity=resolved.identity, scope=resolved.scope,
+                session_id=request.session_id or minted(request), identity=resolved.identity,
+                scope=resolved.scope,
                 preset_kind=resolved.preset_kind, preset_name=resolved.preset_name,
                 declaration=request.declaration, declaration_check=check_one)
             targets._on_started(conn, request.request_id, os.getpid())
         finally:
             conn.close()
         return SimpleNamespace(state="started", target=request.typed["target"], reason=None)
+
+
+def minted(request) -> str | None:
+    """The session id a Claude launch mints for itself, which the queue leaves to it."""
+    return str(uuid.uuid4()) if request.typed["harness"] == "claude" else None
 
 
 @pytest.fixture(autouse=True)
@@ -86,13 +92,14 @@ max_running = 1
 """)
 
 
-def add_job(tmp_path, job_id: str, *, by: str = "builder", notify: str | None = None):
+def add_job(tmp_path, job_id: str, *, by: str = "builder", notify: str | None = None,
+            harness: str = "codex"):
     cwd = tmp_path / job_id
     cwd.mkdir()
     brief = tmp_path / f"{job_id}.md"
     brief.write_text("Do the work.\n")
     said = queue.add(
-        queue.Asked(brief_file=str(brief), job_id=job_id, harness="codex",
+        queue.Asked(brief_file=str(brief), job_id=job_id, harness=harness,
                     work="trial", cwd=str(cwd), caller_cwd=str(tmp_path), by=by,
                     notify=notify),
         comms=False)
@@ -215,6 +222,105 @@ preset = "project.workers"
     assert launcher.requests[0].sequence_identity == "workers-lead"
     assert launcher.requests[0].account_choice.id == "main"
     assert queue_job("job").last_run["usage_account"] == "main"
+
+
+def drawing(monkeypatch) -> list[str]:
+    """The names `agent_names.next_name` hands out, each kept as drawn."""
+    names = iter(("workers-lead", "workers-helper"))
+    drawn: list[str] = []
+
+    def next_name(*args, **kwargs):
+        name = next(names)
+        drawn.append(name)
+        return name, True
+
+    monkeypatch.setattr(agent_names, "next_name", next_name)
+    return drawn
+
+
+#: A sequence-bearing Claude project preset with a child that reports to it through comms.
+REPORTING = """\
+[child.reporter]
+target = ["slot"]
+trigger = "prompt-submit"
+hold = "until-report"
+delivery = "with-prompt"
+lifetime = "until-report"
+
+[child.reporter.report]
+to = "parent"
+
+[project.workers]
+harness = "claude"
+
+[project.workers.child.reporter]
+
+[rotation.first]
+harness = "claude"
+preset = "project.workers"
+"""
+
+
+def reporting(monkeypatch) -> list[str]:
+    """Write `REPORTING`, with comms, slots and turns at hand; the names drawn."""
+    presets.path().parent.mkdir(parents=True, exist_ok=True)
+    presets.path().write_text(REPORTING)
+    monkeypatch.setattr(slots, "links", lambda name: name in {"comms", "slots", "turns"})
+    monkeypatch.setattr(catalog, "CONDITIONS",
+                        {**catalog.CONDITIONS, "slots-here": lambda harness: None})
+    return drawing(monkeypatch)
+
+
+def test_a_sequence_launch_with_a_child_reporting_to_it_is_not_held_by_its_probes(
+        tmp_path, monkeypatch):
+    drawn = reporting(monkeypatch)
+    add_job(tmp_path, "job", harness="claude")
+    launcher = Launcher()
+
+    run_tick(launcher)
+
+    assert queue_job("job").state != "waiting"
+    assert drawn == ["workers-lead"]
+    assert launcher.accepted == [(declarations()[0].declaration_id, "workers-lead")]
+    assert [kid.preset for kid in presets.resolve(launcher.requests[0]).children] == [
+        "reporter"]
+
+
+def test_a_fork_base_probe_reads_a_launch_with_a_child_reporting_to_it(
+        tmp_path, monkeypatch):
+    drawn = reporting(monkeypatch)
+    job = add_job(tmp_path, "job", harness="claude")
+    (item,) = rotation.entries(presets.read())
+    request = tick.launch_request(job, item, "probe", first=True, run_n=1)
+
+    probed = forkbase.compared_rows(request, item, draw_name=False)
+
+    assert drawn == []
+    assert probed == forkbase.compared_rows(request, item, draw_name=True)
+
+
+def test_a_probe_compares_a_sequence_launch_as_the_launch_does(tmp_path, monkeypatch):
+    presets.path().parent.mkdir(parents=True, exist_ok=True)
+    presets.path().write_text("""\
+[project.workers]
+harness = "claude"
+target = "headless"
+headless_exit = ["done"]
+""")
+    monkeypatch.setattr(slots, "links", lambda name: name == "comms")
+    monkeypatch.setattr(presets, "comms_api",
+                        lambda: SimpleNamespace(HEADLESS=("claude",)))
+    drawn = drawing(monkeypatch)
+    request = api.LaunchRequest(project_preset="workers", typed={"brief": "Do it."},
+                                cwd=str(tmp_path), request_id="r1")
+
+    probed = api.compared_rows(request, draw_name=False)
+
+    assert drawn == []
+    assert presets.resolve(request, draw_name=False).identity is None
+    assert probed["headless_exit"] == ["done"]
+    assert probed == api.compared_rows(request, draw_name=True)
+    assert drawn == ["workers-lead"]
 
 
 def test_an_old_job_declaration_is_ignored_when_another_lane_takes_it(tmp_path):
