@@ -24,11 +24,11 @@ def _feed(entry):
 
 
 def _conversation(tmp_path, entries, *, name="brain-1"):
-    folder = tmp_path / "brain" / name
-    path = folder / ".system_generated" / "logs" / "transcript.jsonl"
+    conversation_dir = tmp_path / "brain" / name
+    path = conversation_dir / ".system_generated" / "logs" / "transcript.jsonl"
     path.parent.mkdir(parents=True)
     path.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
-    return folder, path
+    return conversation_dir, path
 
 
 def _source(tmp_path):
@@ -106,7 +106,7 @@ def test_the_unmapped_record_survives_its_json_form():
     assert back.keys == record.keys and back.meta == record.meta
 
 
-def test_a_folder_with_no_tracking_file_says_so_and_the_read_goes_on(tmp_path):
+def test_a_conversation_with_no_tracking_file_says_so_and_the_read_goes_on(tmp_path):
     _conversation(tmp_path, ENTRIES)
     with records(_source(tmp_path)) as read:
         got = list(read)
@@ -115,17 +115,17 @@ def test_a_folder_with_no_tracking_file_says_so_and_the_read_goes_on(tmp_path):
 
 
 def test_tracking_files_give_their_records_as_linked(tmp_path):
-    folder, _path = _conversation(tmp_path, ENTRIES)
-    (folder / "subagents").mkdir()
-    (folder / "subagents" / "Subagent-Tracking.jsonl").write_text(
+    conversation_dir, _path = _conversation(tmp_path, ENTRIES)
+    (conversation_dir / "subagents").mkdir()
+    (conversation_dir / "subagents" / "Subagent-Tracking.jsonl").write_text(
         json.dumps({"type": "SUBAGENT", "childConversationId": "child-1",
                     "status": "RUNNING", "prompt": SECRET}) + "\n"
         + "not json\n")
-    (folder / "subagents.jsonl").write_text(
+    (conversation_dir / "subagents.jsonl").write_text(
         json.dumps({"conversation_id": "child-2", "created_at": "2026-12-01T01:02:06Z"})
         + "\n")
-    (folder / "notes.jsonl").write_text(json.dumps({"type": "OTHER"}) + "\n")
-    (folder / "subagent.txt").write_text(json.dumps({"type": "OTHER"}) + "\n")
+    (conversation_dir / "notes.jsonl").write_text(json.dumps({"type": "OTHER"}) + "\n")
+    (conversation_dir / "subagent.txt").write_text(json.dumps({"type": "OTHER"}) + "\n")
     with records(_source(tmp_path)) as read:
         linked = [r for r in read if r.kind == "unmapped" and r.linked]
     assert [(r.linked, r.raw_kind, r.at["line"]) for r in linked] == [
@@ -140,26 +140,27 @@ def test_tracking_files_give_their_records_as_linked(tmp_path):
 
 
 def test_tracking_files_two_levels_down_or_through_a_symlink_are_not_read(tmp_path):
-    folder, _path = _conversation(tmp_path, ENTRIES)
-    deep = folder / "a" / "b"
+    conversation_dir, _path = _conversation(tmp_path, ENTRIES)
+    deep = conversation_dir / "a" / "b"
     deep.mkdir(parents=True)
     (deep / "subagent.jsonl").write_text(json.dumps({"type": "X"}) + "\n")
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "subagent.jsonl").write_text(json.dumps({"type": "X"}) + "\n")
     try:
-        os.symlink(outside, folder / "linked", target_is_directory=True)
-        os.symlink(outside / "subagent.jsonl", folder / "subagent-link.jsonl")
+        os.symlink(outside, conversation_dir / "linked", target_is_directory=True)
+        os.symlink(outside / "subagent.jsonl", conversation_dir / "subagent-link.jsonl")
     except (OSError, NotImplementedError):
         pytest.skip("this system makes no symlink here")
-    found = antigravity.tracking_files(folder)
+    found = antigravity.tracking_files(conversation_dir)
     assert (found.files, found.skipped) == ([], 0)
 
 
 def test_tracking_files_past_the_caps_are_counted_not_read(tmp_path, monkeypatch):
-    folder, _path = _conversation(tmp_path, ENTRIES)
+    conversation_dir, _path = _conversation(tmp_path, ENTRIES)
     for n in range(3):
-        (folder / f"subagent-{n}.jsonl").write_text(json.dumps({"type": "X"}) + "\n")
+        line = json.dumps({"type": "X"}) + "\n"
+        (conversation_dir / f"subagent-{n}.jsonl").write_text(line)
     monkeypatch.setattr(antigravity, "TRACKING_FILES_MAX", 2)
     with records(_source(tmp_path)) as read:
         got = [r for r in read if r.kind == "unmapped"]
@@ -169,8 +170,8 @@ def test_tracking_files_past_the_caps_are_counted_not_read(tmp_path, monkeypatch
 
 
 def test_only_a_whole_forward_read_reads_the_tracking_files(tmp_path):
-    folder, _path = _conversation(tmp_path, ENTRIES)
-    (folder / "subagent.jsonl").write_text(json.dumps({"type": "X"}) + "\n")
+    conversation_dir, _path = _conversation(tmp_path, ENTRIES)
+    (conversation_dir / "subagent.jsonl").write_text(json.dumps({"type": "X"}) + "\n")
     source = _source(tmp_path)
     with records(source, kinds={"request"}) as read:
         assert [r.kind for r in read] == ["request"]
@@ -182,8 +183,8 @@ def test_only_a_whole_forward_read_reads_the_tracking_files(tmp_path):
 
 
 def test_the_json_read_carries_the_rows_and_no_text(tmp_path):
-    folder, _path = _conversation(tmp_path, ENTRIES)
-    (folder / "subagent.jsonl").write_text(
+    conversation_dir, _path = _conversation(tmp_path, ENTRIES)
+    (conversation_dir / "subagent.jsonl").write_text(
         json.dumps({"type": "SUBAGENT", "conversationId": "child-1", "task": SECRET})
         + "\n")
     shown = whole(_source(tmp_path))

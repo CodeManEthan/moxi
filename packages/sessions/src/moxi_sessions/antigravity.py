@@ -199,7 +199,7 @@ def tracking_files(session_dir: Path) -> Tracking:
     """The subagent tracking files under `session_dir`, by the rule the module docstring
     gives; a folder that can't be listed has none."""
     candidates: list[tuple[str, int]] = []
-    for here, prefix in _folders(session_dir):
+    for here, prefix in _search_dirs(session_dir):
         try:
             entries = sorted(here.iterdir(), key=lambda item: item.name)
         except OSError:
@@ -229,7 +229,7 @@ def tracking_files(session_dir: Path) -> Tracking:
     return Tracking(files, skipped)
 
 
-def _folders(session_dir: Path) -> list[tuple[Path, str]]:
+def _search_dirs(session_dir: Path) -> list[tuple[Path, str]]:
     out = [(session_dir, "")]
     try:
         below = sorted(session_dir.iterdir(), key=lambda item: item.name)
