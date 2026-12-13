@@ -303,6 +303,10 @@ comms	packages/comms/src/moxi_comms/adapters/harness.py	self.injected.append(tex
 comms	packages/comms/src/moxi_comms/adapters/harness.py	self.injected: list = []           # digest texts, for the tests and the smoke	keep	injected	injected
 comms	packages/comms/src/moxi_comms/adapters/harness.py	while len(self._opened) > 64:	keep	_opened	_opened
 comms	packages/comms/src/moxi_comms/adapters/headless.py	self.brief_refused = why or "refused"	keep	refused	refused
+comms	packages/comms/src/moxi_comms/adapters/hosted.py	self.injected.append(text)	keep	injected	injected
+comms	packages/comms/src/moxi_comms/adapters/hosted_wrapper.py	raise refused("--headless goes with --name: a roster launch is not headless")	keep	refused	refused
+comms	packages/comms/src/moxi_comms/adapters/hosted_wrapper.py	raise refused(f"--headless runs no window and starts a new {state_noun}; drop "	keep	refused	refused
+comms	packages/comms/src/moxi_comms/adapters/hosted_wrapper.py	raise refused(str(exc)) from None	keep	refused	refused
 comms	packages/comms/src/moxi_comms/adapters/opencode.py	OpenCodeAdapter	name	_failed	_on_failed
 comms	packages/comms/src/moxi_comms/adapters/opencode.py	OpenCodeAdapter	name	_succeeded	_on_succeeded
 comms	packages/comms/src/moxi_comms/adapters/opencode.py	OpenCodeAdapter	name	delivered	on_delivered
