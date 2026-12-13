@@ -1,0 +1,32 @@
+{
+  "tip": "58ce01f6a2d8f73439566526b41bd068a1b7d8ec",
+  "base": "5fa0e4213120dc3df330d399dc33604c3ecd4829",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 5fa0e4213120dc3df330d399dc33604c3ecd4829",
+  "exit": 1,
+  "packages": {
+    "moxi": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/moxi/tests/test_proc_run_end.py::test_a_leftover_that_ignores_the_first_signal_is_killed_after_the_grace"
+  ],
+  "environment_failures": [
+    {
+      "id": "packages/moxi/tests/test_units_systemd.py::test_systemd_analyze_verifies_every_generated_file",
+      "kind": "no-system-bus",
+      "why": "systemd-analyze --user verify has no user manager/bus in the sandbox ('Cannot add dependency job ... bad unit file setting'); test file untouched by the build",
+      "rerun": "failed"
+    },
+    {
+      "id": "packages/moxi/tests/test_units_systemd.py::test_systemd_analyze_reads_the_path_line",
+      "kind": "no-system-bus",
+      "why": "systemd-analyze stderr: 'Failed to connect to system bus: No such file or directory'",
+      "rerun": "failed"
+    }
+  ],
+  "failure_text": {
+    "packages/moxi/tests/test_proc_run_end.py::test_a_leftover_that_ignores_the_first_signal_is_killed_after_the_grace": "    @POSIX\n    def test_a_leftover_that_ignores_the_first_signal_is_killed_after_the_grace(tmp_path):\n        marker = tmp_path / \"left.pid\"\n        began = time.monotonic()\n        proc.run([PY, script(tmp_path, \"leaves.py\", LEAVES_ONE),\n                  script(tmp_path, \"sleeper.py\", SLEEPER), str(marker), \"setsid\", \"ignore\"],\n                 timeout_s=60, tag=a_tag(), end_leftovers=True, grace_s=1.0)\n        took = time.monotonic() - began\n        left = read_pid(marker)\n        try:\n>           assert ended(left)\nE           assert False\nE            +  where False = ended(3652)\n\ntests/test_proc_run_end.py:190: AssertionError"
+  },
+  "duration_s": 308,
+  "notes": "git 2.43.0 (git-core PPA blocked by proxy; no failures traced to repo fallback mode). Only package moxi in scope; it has no browser tests (Chromium 1243 symlinked as 1248 and verified launching). 'web skipped' = no node_modules for built-web comparison."
+}
