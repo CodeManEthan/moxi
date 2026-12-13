@@ -4,6 +4,7 @@ open build's `worktree` and `scratch` folders."""
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import stat
@@ -133,6 +134,24 @@ def test_a_stage_with_no_build_gives_no_worktree_or_scratch(project):
 def test_an_open_build_gives_its_worktree_and_scratch(project):
     made = commissioning.commission(ROUND, "B1", builder="coder", by="planner")
     found = api.stage_build(ROUND, "B1")
+    assert (found["worktree"], found["scratch"]) == (str(made.worktree),
+                                                     str(made.scratch))
+
+
+def test_an_open_build_expands_its_recorded_home_paths(
+        project, tmp_path, monkeypatch, write_config):
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(home / ".cache"))
+    write_config(f"worktree_dir = {json.dumps(str(home / 'worktrees'))}\n")
+    env = dict(os.environ)
+    env[paths.CACHE_HOME_ENV] = str(home / ".cache")
+
+    made = commissioning.commission(ROUND, "B1", builder="coder", by="planner", env=env)
+    found = api.stage_build(ROUND, "B1")
+
+    assert made.event["worktree"].startswith("~" + os.sep)
+    assert made.event["scratch"].startswith("~" + os.sep)
     assert (found["worktree"], found["scratch"]) == (str(made.worktree),
                                                      str(made.scratch))
 
