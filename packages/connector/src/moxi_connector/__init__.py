@@ -1,4 +1,4 @@
-"""Moxi's connector: the public MCP door for the Claude apps.
+"""Moxi's connector: the public MCP door for chat apps.
 
 - `moxi_connector.provider`: what a module gives to serve its tools (the one part of the
   connector a provider imports);

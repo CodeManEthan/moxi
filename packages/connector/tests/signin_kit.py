@@ -97,20 +97,21 @@ class Door:
         assert got.status == 201, got.body
         return got.json()
 
-    def page(self, client: dict, *, label="phone", resource=None, under=None):
-        """The page's entry, in place of the page: check, keep, and issue. Returns the
-        verifier and the redirect's query."""
+    def page(self, client: dict, *, label="phone", resource=None, under=None,
+             redirect_uri=CALLBACK, identity=None):
+        """The page's entry, in place of the page: check, keep, and issue (as a code naming
+        `identity` would). Returns the verifier and the redirect's query."""
         under = under or self.oauth.current
         verifier, challenge = pkce()
-        params = {"client_id": client["client_id"], "redirect_uri": CALLBACK,
+        params = {"client_id": client["client_id"], "redirect_uri": redirect_uri,
                   "response_type": "code", "code_challenge": challenge,
                   "code_challenge_method": "S256", "state": "st-" + secrets.token_hex(4)}
         if resource is not None:
             params["resource"] = resource
         pid = under.open(under.check(params))
-        url = under.issue(pid, label=label)
+        url = under.issue(pid, label=label, identity=identity)
         parts = urlsplit(url)
-        assert f"{parts.scheme}://{parts.netloc}{parts.path}" == CALLBACK
+        assert f"{parts.scheme}://{parts.netloc}{parts.path}" == redirect_uri
         query = {k: v[0] for k, v in parse_qs(parts.query).items()}
         assert query["state"] == params["state"]
         return verifier, query
@@ -183,7 +184,8 @@ class Door:
     async def sign_in(self, client: dict | None = None, **kw):
         client = client or await self.client()
         verifier, query = self.page(client, **kw)
-        got = await self.token(client, query["code"], verifier)
+        got = await self.token(client, query["code"], verifier,
+                               redirect_uri=kw.get("redirect_uri", CALLBACK))
         assert got.status == 200, got.body
         return client, got.json()
 
