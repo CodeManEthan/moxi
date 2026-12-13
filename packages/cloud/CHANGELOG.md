@@ -2,7 +2,13 @@
 
 ## Unreleased
 
-The first version.
+- A project's notes reach its cloud sessions (interface 2): `moxi cloud start
+  --notes NAME [--no-own-notes]`, `api.start(notes=, own_notes=)` and
+  `api.notes_choices()`. `moxi cloud notes` pulls an export in mid-session,
+  `moxi cloud setup [--no-own-notes]` brings the project's own export in, and
+  `moxi cloud watch` sends notes written in a session home on
+  `notes-cloud/<id>` while it runs.
+- The first version.
 
 - `moxi cloud script [--env]` prints the setup script and the environment variable lines
   for a Claude Code cloud environment, the same for every project.
@@ -25,6 +31,20 @@ The first version.
   run by an agent, records admissions and refusals under cloud's state folder, and fails closed.
   `moxi doctor cloud` reports a switch on without what it needs. turns, rounds and comms
   are optional extras.
+- The trigger ledger: with turns, an after-tool row naming `RemoteTrigger` writes each
+  trigger a `list`, `get`, `create` or `update` result shows to `triggers/ledger.jsonl`
+  (no brief text, the brief's hash and declaration lines), and a line for each list page.
+  Because `list` returns only the newest page, a page feeds the ledger when it is newest
+  first and reaches back to a trigger an earlier page held, or when it is the whole list.
+  `moxi cloud triggers check [--all]` joins it with the admissions by brief hash and
+  tells, once each, the builds no admission covers (one counting line for those made
+  before the round half was first on), each declared non-build, the refusals per session
+  since the last check, each list page that did not feed the ledger, and a ledger no page
+  fed within `triggers_check.fresh_s`, to `triggers_check.tell`, and each admitted build
+  to its round's lead, through comms' teller under the new reserved name `cloud`; without
+  comms it prints. `moxi doctor cloud` shows the row's registration, warns while its
+  newest ledger line is unread, names the one-page limit until a page feeds the ledger,
+  and shows the results turns dropped.
 - The trigger gate judges Pi's `bash` and `powershell` calls by their `command`, a
   `codemode` script's nested calls included: `powershell` read as PowerShell, `bash` as a
   POSIX shell. Pi's row is declared to turns only while turns' guard table lists Pi, so the

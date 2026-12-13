@@ -18,8 +18,8 @@ from moxi import times as moxi_times
 from test_finish import ignored_file_in, kept_write_locked
 
 from moxi_rounds import (batching, check_line, checking, ci, commissioning, dropping,
-                         finishing, joining, log, opening, places, queue_ci, queue_file,
-                         queue_log, queue_view, settings, verdicts, write)
+                         finishing, joining, lander, log, opening, places, queue_ci,
+                         queue_file, queue_log, queue_view, settings, verdicts, write)
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
 from moxi_rounds.errors import Refused, Unmet
@@ -33,6 +33,14 @@ MOVE_CI = ('ci = { workflows = ["ci.yml"], local = "none", move = { '
            'jobs = ["mac *"], label = "hosted", slots = 5, after_s = 1200, '
            'to = "other", route = ["tool", "route"], '
            'unroute = ["tool", "unroute"] } }')
+
+
+@pytest.fixture(autouse=True)
+def no_lander_process(monkeypatch):
+    """`queue`, `next` and `finish` start no lander process here: one started would
+    outlive the test and change the queue it reads."""
+    monkeypatch.setattr(lander, "start", lambda repo, *, env=None, spawn=None: lander.Started(
+        "session", lander.log_file(repo)))
 
 
 class FakeCi:
@@ -327,7 +335,7 @@ def ready(repo, configure, capsys, tmp_path):
         checking.check(name, "B1", by="coder")
         report = path.parent / "build-report-B1.md"
         report.write_text("# report\n\n```toml rounds\n" + "\n".join([
-            'kind = "build"', 'verdict = "publishable"', 'pass = "full"',
+            'kind = "build"', 'switches = "none"', 'verdict = "publishable"', 'pass = "full"',
             'by = "critic"', 'model = "a-model"', 'stage = "B1"',
             f'head = "{tree.rev()}"']) + "\n```\n", encoding="utf-8")
         verdicts.record(name, report, by="critic")
@@ -2275,7 +2283,7 @@ def test_the_queue_says_a_run_is_still_running():
 def _gains_a_finding(tree, tmp_path):
     report = round_log_of(tmp_path, OTHER).parent / "second.md"
     report.write_text("# second\n\n```toml rounds\n" + "\n".join([
-        'kind = "build"', 'verdict = "publishable"', 'pass = "full"', 'by = "critic"',
+        'kind = "build"', 'switches = "none"', 'verdict = "publishable"', 'pass = "full"', 'by = "critic"',
         'model = "a-model"', 'stage = "B1"', f'head = "{tree.rev()}"',
         "[[finding]]", 'id = "L1"', 'severity = "minor"', 'state = "open"',
         'text = "a name is unclear"']) + "\n```\n", encoding="utf-8")

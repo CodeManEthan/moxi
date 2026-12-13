@@ -27,6 +27,18 @@ def denied(c) -> str | None:
     return answer.reason if isinstance(answer, Deny) else None
 
 
+def parent_call(tool, tool_input=None, *, rules=None, refuse_stamp=None, admit=None):
+    rules = rules or [("recall", ["command:moxi memory search",
+                                   "command:moxi sessions read",
+                                   "tool:mcp__memory__search"])]
+    env = {tl.REFUSE_ENV: refuse_stamp if refuse_stamp is not None
+           else tl.refuse_stamp(rules)}
+    if admit is not None:
+        env[tl.TOOLS_ENV] = tl.stamp(admit, None)
+    return ToolCall(harness="claude", session_id="s1", agent_id=None, tool=tool,
+                    input=tool_input or {}, cwd=None, env=env)
+
+
 def shell_refusal(entries=LISTED) -> str:
     forms = []
     for entry in entries:
@@ -52,6 +64,13 @@ def test_the_form_takes_four_kinds_and_refuses_the_rest():
         assert tl.entry_problem(bad) is not None, bad
     assert tl.list_problems(["read", "write"], "claude") == [
         (tl.ENTRY, tl.entry_problem("write"))]
+
+
+def test_the_parent_refusal_form_takes_commands_and_exact_tool_names():
+    for entry in ("command:moxi memory search", "tool:mcp__memory__search", "tool:Bash"):
+        assert tl.refuse_entry_problem(entry) is None
+    for bad in ("read", "command:", "command:   ", "tool:", "tool:two names", 3, None):
+        assert tl.refuse_entry_problem(bad) is not None, bad
 
 
 def test_claude_maps_every_entry_and_codex_is_not_yet():
@@ -225,8 +244,89 @@ def test_a_stamp_that_does_not_read_refuses_every_call():
 
 def test_the_stamp_turns_the_guard_on():
     assert tl.stamped({tl.TOOLS_ENV: '{"list":[]}'}) is True
+    assert tl.stamped({tl.REFUSE_ENV: '{"children":[]}'}) is True
     assert tl.stamped({tl.TOOLS_ENV: " "}) is False
     assert tl.stamped({}) is False
+
+
+# -- the parent refusal ------------------------------------------------------------------
+
+def test_the_parent_refusal_stamp_round_trips_children_and_entries():
+    from moxi_turns import module
+
+    assert tl.REFUSE_ENV in module.INTERNAL_ENV and tl.REFUSE_ENV in module.SESSION_ENV
+    value = tl.refuse_stamp([
+        ("recall", ["command:moxi memory search", "tool:mcp__memory__search"]),
+        ("history", ["command:moxi sessions read"]),
+    ])
+    assert tl.read_refuse_stamp(value) == tl.RefuseStamp((
+        tl.ChildRefusals("recall", ("command:moxi memory search",
+                                    "tool:mcp__memory__search")),
+        tl.ChildRefusals("history", ("command:moxi sessions read",)),
+    ))
+
+
+@pytest.mark.parametrize("command", [
+    "moxi memory search notes",
+    "cat x; moxi memory search notes",
+    "cat x | moxi sessions read session-1",
+    "echo $(moxi memory search notes)",
+    "sh -c 'moxi sessions read session-1'",
+])
+def test_a_parent_refusal_finds_plain_chained_piped_and_nested_commands(command):
+    reason = denied(parent_call("Bash", {"command": command}))
+    assert reason is not None
+    assert reason.startswith("command:moxi ")
+    assert reason.endswith(
+        'is refused while child recall is on: ask it with '
+        '`moxi launcher child recall "<what>"`')
+
+
+@pytest.mark.parametrize("tool, command", [
+    ("Bash", "/home/you/.local/bin/moxi memory search notes"),
+    ("Bash", "moxi.exe memory search notes"),
+    ("PowerShell", r"& 'C:\Tools\moxi.exe' memory search notes"),
+    ("Bash", "uv run moxi memory search notes"),
+    ("Bash", "uvx moxi memory search notes"),
+    ("Bash", "python -m moxi memory search notes"),
+    ("Bash", "python3.13 -m moxi memory search notes"),
+    ("Bash", "xargs moxi memory search notes"),
+    ("Bash", "moxi memory --json search notes"),
+])
+def test_a_parent_refusal_normalizes_the_command_name_known_launchers_and_options(tool,
+                                                                                  command):
+    reason = denied(parent_call(tool, {"command": command}))
+    assert reason is not None and reason.startswith("command:moxi memory search")
+
+
+def test_a_parent_refusal_does_not_match_words_that_are_only_an_argument():
+    for command in ("echo 'moxi memory search notes'", "printf '%s' moxi memory search"):
+        assert denied(parent_call("Bash", {"command": command})) is None
+
+
+def test_an_unreadable_shell_call_falls_back_to_its_text():
+    command = "echo 'unfinished; moxi memory search notes"
+    reason = denied(parent_call("Bash", {"command": command}))
+    assert reason is not None and reason.startswith("command:moxi memory search")
+
+
+def test_an_exact_tool_name_is_refused_and_a_near_name_runs():
+    reason = denied(parent_call("mcp__memory__search", {"query": "notes"}))
+    assert reason == ('tool:mcp__memory__search is refused while child recall is on: '
+                      'ask it with `moxi launcher child recall "<what>"`')
+    assert denied(parent_call("mcp__memory__search_more")) is None
+
+
+def test_the_parent_refusal_runs_before_an_admit_list():
+    call_ = parent_call("Bash", {"command": "moxi memory search notes"},
+                        admit=["command:moxi memory search"])
+    assert denied(call_).startswith("command:moxi memory search is refused")
+
+
+def test_a_parent_refusal_stamp_that_does_not_read_fails_closed():
+    for value in ("not json", "[]", '{"children":[]}',
+                  '{"children":[{"name":"recall","list":[]}]}'):
+        assert denied(parent_call("Read", refuse_stamp=value)) == tl.BAD_REFUSE_STAMP
 
 
 # -- the guard and its stand-in ----------------------------------------------------------
@@ -276,6 +376,53 @@ def test_a_stamped_session_with_the_guard_and_an_unstamped_one_get_no_stand_in(t
             assert not any(e["id"].startswith("stand-in:tool") for e in table)
         finally:
             runner.close()
+
+
+@pytest.mark.parametrize("fork_stamp", [
+    "",
+    tl.stamp(["command:moxi memory search"], None),
+])
+def test_a_fork_agent_keeps_the_calls_its_parent_reserves_for_it(tmp_path, fork_stamp):
+    from moxi_turns.guards.run import decide
+
+    found = Found(tl.GUARD_ID, GUARD, "module", module="turns")
+    env = {tl.REFUSE_ENV: tl.refuse_stamp([("recall", ["command:moxi memory search"])])}
+    runner = _runner("claude", env, Loaded(on=(On(found, ("sessions",)),)))
+    runner.seen_path = tmp_path / "seen.json"
+    runner.set_fork_list("fork-1", fork_stamp)
+
+    def ask(agent_id):
+        the_call = ToolCall(harness="claude", session_id="s1", agent_id=agent_id,
+                            tool="Bash", input={"command": "moxi memory search notes"},
+                            cwd=None, env=env)
+        decision = decide(runner.entries, the_call.tool, the_call.agent_id, the_call.input)
+        return runner.ask(the_call, decision.ask).deny
+
+    try:
+        runner.reload()
+        assert ask(None).startswith("command:moxi memory search is refused while child "
+                                    "recall is on")
+        assert ask("agent-2").startswith("command:moxi memory search is refused")
+        assert ask("fork-1") is None
+    finally:
+        runner.close()
+
+
+def test_a_session_stamped_only_with_refusals_gets_the_stand_in(tmp_path):
+    env = {tl.REFUSE_ENV: tl.refuse_stamp([("recall", ["tool:mcp__memory__search"])])}
+    runner = _runner("claude", env, Loaded())
+    runner.seen_path = tmp_path / "seen.json"
+    try:
+        assert runner.reload() == [] and tl.STAND_IN in runner.stand_in
+    finally:
+        runner.close()
+
+
+def test_a_powershell_call_is_read_in_its_own_dialect():
+    for tool in ("PowerShell", "powershell"):
+        reason = denied(parent_call(tool, {"command": "Get-Date; moxi memory search x"}))
+        assert reason is not None and reason.startswith("command:moxi memory search")
+    assert denied(parent_call("Read", {"file_path": "moxi memory search"})) is None
 
 
 def test_the_runners_copy_of_the_stand_in_refusal_is_the_guards():

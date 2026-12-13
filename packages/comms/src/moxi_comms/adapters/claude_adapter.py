@@ -526,7 +526,7 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
                 self.shim.settle_steered(hand.digest, handled=False)
             settled = True
         if settled:
-            self.shim._send_turn()
+            self.shim._send_turn(hand_in_failed=True)
 
     def _learn_session(self, session_id) -> None:
         """The session id a look read. The first one this adapter learns is not a new
@@ -789,10 +789,10 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
                     log.info("digest %s %s (%s): it is unhandled", hand.digest,
                              "was refused" if refused else "was lost", reason)
                 if hand.boundary:
-                    self.shim._complete_turn(failed=True)
+                    self.shim._complete_turn(failed=True, hand_in_failed=True)
                 else:
                     self.shim.settle_steered(hand.digest, handled=False)
-                    self.shim._send_turn()
+                    self.shim._send_turn(hand_in_failed=True)
         if gone:
             self._endpoint_gone(generation, f"digest {hand.digest}: {reason}")
 
@@ -818,7 +818,7 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
                 else:
                     self.shim.settle_steered(hand.digest, handled=False)
             if settled:
-                self.shim._send_turn()
+                self.shim._send_turn(hand_in_failed=True)
             self.shim._clear_block()
             self.shim.notify_endpoint(present=False)
         _close(*held)

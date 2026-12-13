@@ -46,8 +46,17 @@ What is read is one dict (`read`), printed as lines (`as_text`) or as JSON
   verification, a build's, a report step of the user's own) each `verifier_brief` line
   of its projects (`checklist.verifier_lines`). That group is the verifier's brief, as
   the commission block is a builder's: the lead puts it first.
+- `search`: in the design group, the `moxi rounds search` command of the round's
+  project, which the drafter runs for the design's subject and declares in the block's
+  `[[search]]`, every hit given a trace row or a place in `passed`. It is printed at
+  every design step, whether or not the trace check holds the round to the search.
 - `stepped`: in the design group of a round its opening stepped up for its checklist
   marks, the flow it was opened with (`was`) and the marks (`marked`).
+- `switch`: in the design group, the command that records a switch the design finds
+  (`moxi rounds switch`). After the groups of the steps, one group for each due
+  obligation the lead owes and each mark of an install question answered off, its
+  step `switch N<n>`, its switch details and the mark command in `then`; the
+  stall-notice clock reads it as any other group.
 - `numbers`: in the `retro` group, the round's numbers as they stand now, counted from
   its log as its ending will count them, for the retrospective to read.
 - `close`: for an open round, `waits`, what its close waits for (`closing.waits`). It
@@ -83,7 +92,7 @@ from moxi import times
 from . import (answer_block, brake, builds, checking, checklist, ci, closing,
                commission_block, decisions, drift, finish_gates, flows, holds, leads, log,
                model_tiers, notices, places, questions, queue_file, queue_view, rendering,
-               report_block, showing, sizing, stages, steps, tracing, versions,
+               report_block, showing, sizing, stages, steps, switches, tracing, versions,
                waits as waiting_items)
 from . import numbers as counted
 from . import settings as own
@@ -197,10 +206,18 @@ def _step_claim(found: showing.Shown, step: steps.Step) -> dict:
     return {"claim": f"moxi rounds claim {found.name} --step {step.step}"}
 
 
+def switch_command(name: str) -> str:
+    """The command that records a switch of the round `name`."""
+    return (f"moxi rounds switch {name} (--key MODULE:KEY | --what TEXT) --how TEXT "
+            f"--needs {switches.LEAD}|{switches.OPERATOR} [--stage B<n>]")
+
+
 def _design(found: showing.Shown, step: steps.Step) -> dict:
     said = {"reads": _named(step),
             "write": f"{versions.DESIGN_FILE} in {found.round_dir}",
+            "search": f"moxi rounds search {found.project} WORDS... [--tags LIST]",
             "then": [f"moxi rounds fold {found.name}"],
+            "switch": switch_command(found.name),
             **_step_claim(found, step),
             **_checklist_of(found, step, checklist.DRAFTING)}
     stepped = _stepped(found.state)
@@ -522,7 +539,7 @@ def group(found: showing.Shown, step: steps.Step, models, seen=None, *,
     if (step.stage is not None
             and stages.build_of(found.state, step.stage) == stages.BUILDING):
         group["changed"] = [one.data() for one in commission_block.changed(
-            found.state, found.register, step.stage)]
+            found.state, found.register, step.stage, others=found.others)]
     return group
 
 
@@ -553,10 +570,56 @@ def groups(found: showing.Shown, every: Sequence[steps.Step], models, seen=None,
     return found_groups
 
 
+def switch_group(name: str, one: switches.Switch,
+                 owed: switches.Obligation | None = None) -> dict:
+    """The group of `one`'s due obligation (`owed`; the lead's step, read from the log
+    alone, when not given). An answered-off install question says to mark it and
+    carries no `how`; a step carries the `how` of the way it turns, or none."""
+    owed = (switches.Obligation(switches.LEAD, switches.STEP_OWED,
+                                switches.step_how(one))
+            if owed is None else owed)
+    detail = ({"id": one.id, "line": one.line(), "mark": switches.OFF}
+              if owed.what == switches.MARK_OWED else
+              {"id": one.id, "line": one.line(), "how": owed.how, "turns": one.step})
+    return {"step": f"switch {one.id}", "stage": one.stage, "state": steps.READY,
+            "built": True, "by": owed.by, "tier": None, "model": None,
+            "reads": [], "write": None, "then": [switches.mark_line(name, one.id)],
+            "questions": [], "waits": [], "causes": [],
+            "switch": detail}
+
+
+def switch_steps(state: states.State, *,
+                 core: switches.Core | None = None) -> tuple[tuple[switches.Switch,
+                                                                  switches.Obligation], ...]:
+    """The due switch obligations `next` names, the lead's, each with what the lead
+    owes (`switches.obligation`). A step the operator owes whatever its key reads
+    (`switches.operator_owned`) is passed over before its key is read; the lists and
+    the Landed line carry it. The others' keys are read once per module."""
+    found = []
+    with switches.one_show_per_module():
+        for one in switches.steps_of(state):
+            if switches.operator_owned(one, core):
+                continue
+            owed = switches.obligation(one, core)
+            if owed is not None and owed.by == switches.LEAD:
+                found.append((one, owed))
+    return tuple(found)
+
+
+def lead_steps(state: states.State, *,
+               core: switches.Core | None = None) -> tuple[switches.Switch, ...]:
+    """The switches of `switch_steps`: the due steps the lead owes."""
+    return tuple(one for one, _owed in switch_steps(state, core=core))
+
+
 def _groups(found: showing.Shown, models, seen) -> list[dict]:
     every = steps.of(found.state, name=found.name, on_closed=found.on_closed,
                      register=found.register, seen=seen)
-    return groups(found, every, models, seen)
+    found_groups = groups(found, every, models, seen)
+    if found.state.status == states.OPEN:
+        found_groups += [switch_group(found.name, one, owed)
+                         for one, owed in switch_steps(found.state)]
+    return found_groups
 
 
 # -- the warnings ------------------------------------------------------------------------
@@ -585,7 +648,7 @@ def _warnings(found: showing.Shown) -> list[dict]:
             PROJECT_LOG_UNREADABLE,
             "the project's log cannot be read, so its standing rulings and the "
             f"round's trace cannot be checked: {found.register_unreadable.reason}"))
-    for one in tracing.stale(state, found.register):
+    for one in tracing.stale(state, found.register, others=found.others):
         warnings.append(_warning(
             STALE_ROW, "the design's row cites a ruling that stands no longer: "
                        f"{tracing.stale_line(tracing.stale_data(one))}",
@@ -730,10 +793,28 @@ def _group_lines(said: dict, group: dict) -> list[str]:
             lines.append(f"export: {group['export']}")
         if group.get("claim") is not None:
             lines.append(f"claim: {group['claim']}, first")
+        if group.get("switch") is not None:
+            one = group["switch"]
+            if isinstance(one, str):
+                lines.append("switch: a setting the work adds that is off by default, "
+                             f"or a step it needs after landing: {one}")
+            elif "mark" in one:
+                lines.append(f"switch: {one['id']} {one['line']}, answered "
+                             f"{one['mark']}; mark it")
+            else:
+                lines.append(f"switch: {one['id']} {one['line']}, a step that turns it "
+                             f"{one['turns']}")
+                if one["how"]:
+                    lines.append(f"how:   {one['how']}")
         if group["write"] is not None or group["reads"]:
             lines.append(f"reads: {'; '.join(group['reads']) or 'nothing named'}")
         if group["write"] is not None:
             lines.append(f"write: {group['write']}")
+        if group.get("search") is not None:
+            lines.append(f"search: run {group['search']} with words and tags for the "
+                         "design's subject; declare each search in [[search]], at least "
+                         "one with words; give every hit a [[trace]] row or a place in "
+                         "passed")
         lines += [f"then:  {line}" for line in group["then"]]
         lines += [f"briefs: {line}" for line in group.get("briefs", ())]
         if "checklist" in group:
@@ -823,6 +904,7 @@ def as_json(said: dict) -> str:
 
 
 __all__ = ["ANSWER", "SCHEMAS", "LINES", "OPERATOR", "schema", "model_of", "group",
-           "groups", "read", "stage_lines",
+           "groups", "lead_steps", "read", "stage_lines", "switch_command",
+           "switch_group", "switch_steps",
            "as_text", "as_json", "DESIGN_MOVED", "BELOW_TIER", "STALE_ROW",
            "HOLDS_STAGE", "PROJECT_LOG_UNREADABLE"]

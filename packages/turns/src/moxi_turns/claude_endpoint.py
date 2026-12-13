@@ -285,6 +285,7 @@ class ClaudeHarness(Harness):
         self._last_seq = 0
         self._report_replies: OrderedDict[int, dict[str, Any]] = OrderedDict()
         self._asks = itertools.count(1)
+        self._live_lock = threading.Lock()
         self._live: dict[int, list] = {}
         self._context_ids = itertools.count(1)
         self._context_tasks: dict[int, _ContextTask] = {}
@@ -343,7 +344,7 @@ class ClaudeHarness(Harness):
     def handle(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         if path == leg.PATH_REPORT:
             return self.report(body)
-        if path in (leg.PATH_LIVE, leg.PATH_AGENTS, leg.PATH_RECENT):
+        if path in (leg.PATH_LIVE, leg.PATH_AGENTS, leg.PATH_RECENT, leg.PATH_REPLY):
             self._live_answer(body)
             return {}
         if path == leg.PATH_STOP:
@@ -422,6 +423,13 @@ class ClaudeHarness(Harness):
         return tuple((str(t[0]), str(t[1])) for t in turns
                      if isinstance(t, (list, tuple)) and len(t) >= 2)
 
+    def reply_text(self) -> str | None:
+        """The main loop's visible assistant text in the current turn so far, from the
+        runner's messages; None when there is none."""
+        answer = self._ask_runner(leg.LINE_REPLY, "reply text")
+        text = answer.get("text")
+        return text if isinstance(text, str) and text else None
+
     def _busy_agents(self, agents: Any) -> bool:
         """What the gate read of the subagents keeps the session busy: its entries, judged,
         hold one pending, running or waiting, or could not be read whole; an older gate's
@@ -475,7 +483,7 @@ class ClaudeHarness(Harness):
         answer. Raises when the line is closed, the answer is late or it names an error."""
         ask = next(self._asks)
         slot: list = [threading.Event(), None]
-        with self._lock:
+        with self._live_lock:
             self._live[ask] = slot
         try:
             if not self._lines.write({"op": op, "ask": ask, **extra}):
@@ -483,7 +491,7 @@ class ClaudeHarness(Harness):
             if not slot[0].wait(LIVE_WAIT_S):
                 raise TimeoutError(f"the runner did not answer {what} within {LIVE_WAIT_S} s")
         finally:
-            with self._lock:
+            with self._live_lock:
                 self._live.pop(ask, None)
         answer = slot[1] or {}
         if answer.get("error") is not None:
@@ -673,13 +681,14 @@ class ClaudeHarness(Harness):
             self._learn(_opt_str(body, "session_id"))
         elif kind == leg.R_TURN_START:
             turn_id = _opt_str(body, "turn_id")
+            prompted = _opt_bool(body, "prompted")
             w = self._window
             if w is None:
-                ep.turn_started(turn_id)
+                ep.turn_started(turn_id, prompted=prompted)
                 return
             if w.held_set:
                 ep.turn_released(w.held)   # only the last can be the delivery's
-            ep.turn_started(turn_id, held=True)
+            ep.turn_started(turn_id, held=True, prompted=prompted)
             w.held, w.held_set = turn_id, True
         elif kind == leg.R_TURN_COMPLETE:
             # A turn with no final text ends with no answer (None), as on Codex.
@@ -771,7 +780,7 @@ class ClaudeHarness(Harness):
     # -- asks ---------------------------------------------------------------------------
 
     def _live_answer(self, body: dict[str, Any]) -> None:
-        with self._lock:
+        with self._live_lock:
             slot = self._live.get(body.get("ask"))
         if slot is not None:
             slot[1] = body
@@ -1194,6 +1203,11 @@ def find_record(session_id: str, env: Mapping[str, str] | None = None) -> list[P
 def _opt_str(body: dict[str, Any], key: str) -> str | None:
     value = body.get(key)
     return value if isinstance(value, str) and value else None
+
+
+def _opt_bool(body: dict[str, Any], key: str) -> bool | None:
+    value = body.get(key)
+    return value if isinstance(value, bool) else None
 
 
 def _outcome(body: dict[str, Any]) -> str:

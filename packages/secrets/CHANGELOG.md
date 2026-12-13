@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- credentials gains `moxi-connector-key`: a Moxi connector bearer key, `moxi_ck_` and 43
+  URL-safe characters, as `moxi connector key` prints it. Callers that judge with
+  credentials now refuse one, and memory and chat redact it. This changes rule data
+  only, so `REDACT_VERSION` stays at 3.
 - credentials gains `discord-webhook` and `bearer-token`. The first finds a Discord
   webhook URL on `discord.com` or `discordapp.com`, with or without an API version in
   its path; its secret is the token after the webhook's id. The second finds a Bearer
