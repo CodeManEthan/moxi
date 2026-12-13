@@ -18,8 +18,8 @@ from moxi import times as moxi_times
 from test_finish import ignored_file_in, kept_write_locked
 
 from moxi_rounds import (batching, check_line, checking, ci, commissioning, dropping,
-                         finishing, joining, log, opening, places, queue_ci, queue_file,
-                         queue_log, queue_view, settings, verdicts, write)
+                         finishing, joining, lander, log, opening, places, queue_ci,
+                         queue_file, queue_log, queue_view, settings, verdicts, write)
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
 from moxi_rounds.errors import Refused, Unmet
@@ -33,6 +33,14 @@ MOVE_CI = ('ci = { workflows = ["ci.yml"], local = "none", move = { '
            'jobs = ["mac *"], label = "hosted", slots = 5, after_s = 1200, '
            'to = "other", route = ["tool", "route"], '
            'unroute = ["tool", "unroute"] } }')
+
+
+@pytest.fixture(autouse=True)
+def no_lander_process(monkeypatch):
+    """`queue`, `next` and `finish` start no lander process here: one started would
+    outlive the test and change the queue it reads."""
+    monkeypatch.setattr(lander, "start", lambda repo, *, env=None, spawn=None: lander.Started(
+        "session", lander.log_file(repo)))
 
 
 class FakeCi:

@@ -33,6 +33,7 @@
   `moxi.proc.children` and `moxi.proc.cmdline`. A child that has ended but is not yet
   reaped is no longer listed, and a child whose start time the system refuses makes the
   child list unreadable, so the exit holds `unreadable` rather than missing a shell.
+- The preset sheet keeps the caret in Name when its names line arrives.
 - A queued Antigravity slot run held at agy's file-access card is told to its notify
   name and the chains behind it once per showing, and `queue list` marks it held. The
   waiter presses nothing and ends nothing.
