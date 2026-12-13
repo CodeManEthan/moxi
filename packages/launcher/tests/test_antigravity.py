@@ -52,7 +52,7 @@ def test_antigravity_is_a_plain_harness_anyone_may_start_in_the_three_lists():
     cat = catalog.load("antigravity")
     assert catalog.plain("antigravity") and cat.command == "agy"
     assert not hasattr(cat, "launched_by") and cat.links == ("slots",)
-    assert not cat.passthrough and cat.trust is not None
+    assert not cat.passthrough and cat.reach == "add_dir" and cat.trust is not None
     assert (cat.trust.flag, cat.trust.key, cat.trust.saved) == (
         "--settings", "trustedWorkspaces",
         "~/.gemini/antigravity-cli/settings.json")

@@ -51,6 +51,23 @@ def values(work: Path, **more) -> dict:
     return {"harness": "toy", "cwd": str(work), **more}
 
 
+REACH_ROW = """
+[add_dir]
+type = "list"
+default = []
+items = "path"
+repeatable = true
+doc = "Another workspace folder."
+fork = "copy"
+flag = "--add-dir"
+modes = ["interactive"]
+"""
+
+
+def install_reach(monkeypatch):
+    return kit.install(monkeypatch, meta='reach = "add_dir"', rows=REACH_ROW)
+
+
 # -- the composer ---------------------------------------------------------------------
 
 
@@ -115,6 +132,49 @@ modes = ["interactive"]
     assert got.settings_file is None
     assert got.values["settings"] == '{"theme":"dark"}'
     assert got.values["trust"] == record.recorded()
+
+
+def test_a_handoff_destination_adds_its_folder_to_the_reach_row_once(
+        monkeypatch, work):
+    install_reach(monkeypatch)
+    own = work / "own"
+    handoff_dir = work.parent / "queue" / "job"
+    got = compose.compose(
+        values(work, target="terminal", add_dir=[str(own), str(handoff_dir)],
+               handoff_to=str(handoff_dir / "1.md")),
+        ctx())
+    assert list(got.argv[-4:]) == [
+        "--add-dir", str(own), "--add-dir", str(handoff_dir)]
+    assert got.argv.count(str(handoff_dir)) == 1
+    assert got.values["reach"] == {
+        "dirs": [str(handoff_dir)],
+        "line": f"adds {handoff_dir} to add_dir for this launch",
+    }
+
+
+def test_reach_adds_nothing_without_a_handoff_destination(monkeypatch, work):
+    install_reach(monkeypatch)
+    own = work / "own"
+    got = compose.compose(values(work, target="terminal", add_dir=[str(own)]), ctx())
+    assert got.argv[-2:] == ("--add-dir", str(own))
+    assert "reach" not in got.values
+
+
+def test_a_harness_without_reach_composes_a_handoff_as_before(work):
+    handoff = work.parent / "queue" / "job" / "1.md"
+    got = compose.compose(
+        values(work, target="terminal", handoff_to=str(handoff)), ctx())
+    assert "--add-dir" not in got.argv and "reach" not in got.values
+
+
+def test_a_mode_that_does_not_take_the_reach_row_records_why(monkeypatch, work):
+    install_reach(monkeypatch)
+    handoff = work.parent / "queue" / "job" / "1.md"
+    got = compose.compose(
+        values(work, target="headless", handoff_to=str(handoff)), ctx(brief="do it"))
+    assert "--add-dir" not in got.argv
+    assert got.values["reach"] == {
+        "dirs": [], "line": "add_dir is not taken by toy --prompt-file"}
 
 
 def test_a_file_first_turn_goes_in_the_brief_run_file(work):
