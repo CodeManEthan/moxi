@@ -10,6 +10,7 @@ names only harnesses memory reads, `index.tail_chars` is at least 1, `redact.set
 and `export.sets` each name at least one set, `export.dirs` maps each project folder to
 an export folder, both absolute or starting with `~`, the counts in `FLOORS` are at
 least their floor, and the chat recall's counts lie in their ranges (`RANGES`).
+`weigh.glue` is the optional replacement for the packaged English glue list.
 
 memory reads no environment variable of its own. Its folders move with the core's root
 variables like every module's (`moxi.paths.Layout`): `state_dir()` holds the session table,

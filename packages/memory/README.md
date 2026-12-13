@@ -38,6 +38,7 @@ moxi doctor memory
 | Command | Does |
 |---|---|
 | `moxi memory search WORDS [--project P] [--since TIME] [--harness H] [--results] [--subagents] [--scratch] [--forks] [--limit N] [--json]` | search past sessions, best match first (below) |
+| `moxi memory weigh [TEXT] [--project P] [--session ID] [--scratch] [--forks] [--subagents] [--json]` | print the short memory note for a prompt (below) |
 | `moxi memory ingest [--all]` | ask for a catch-up walk in the background, or with `--all` a read of every transcript from its start, and return at once |
 | `moxi memory reindex [--relabel]` | ask for a rebuild of the index in the background, and return at once (below) |
 | `moxi memory status [--json]` | print the index's state (below) |
@@ -138,6 +139,36 @@ were added), `filling` (`{"sources_read", "listed"}` or null), `rebuild_started_
 (the rebuild's start in epoch seconds, or null), `top_read_command` (the first hit's
 `read_command`) and `notes` (the incomplete-answer lines). With no
 index it prints `{"error": "missing" | "unreadable", "message": ...}` and exits 1.
+
+### Weigh a prompt
+
+`moxi memory weigh TEXT` shows which searchable parts of a prompt came up in past
+sessions, how many sessions held them, when they last appeared, and the two closest
+sessions worth opening. The count is context, not a decision about what matters. Leave
+TEXT out, or give `-`, to read standard input as UTF-8; undecodable bytes are replaced.
+Empty input exits 2.
+
+By default it counts every project and leaves out scratch, fork and child sessions and
+subagent rows. `--project P` limits it to project label P; `--scratch`, `--forks` and
+`--subagents` include those rows, with the same meaning as search. `--session ID` leaves
+that session out, so a prompt already indexed does not count itself.
+
+A single word seen in 50 or more past sessions is shown as common, not as history. A
+topic word that common is named only inside a phrase; a phrase is shown as common at 200
+sessions. The common line gives the number of common parts without presenting those
+counts as useful history. At most five parts with history, four new units and two closest
+sessions are shown.
+
+The packaged English glue list keeps function words and common filler out of parts. Set
+`weigh.glue` to a UTF-8 file with one word per line to replace it; `#` starts a comment
+line. An empty setting uses the packaged list. A replacement that cannot be read exits 1
+and names the file.
+
+`--json` prints one object with `note`; `parts` (`text`, `sessions`, `last_at`); `new`
+(`text`, `sessions`); `common` and `common_at_least`; `uncounted` and `partial`;
+`closest` (`session_id`, `harness`, `around`, `read_command`); `weighed_tokens`;
+`elapsed_ms`; and `notes`. Times are UTC ISO 8601. With an incomplete index, the note
+calls no part new and the same incomplete-index lines follow it in human output.
 
 ### Ingest and reindex
 
@@ -765,6 +796,7 @@ effect at the next read.
 | `export.dirs` | `{}` | each project's root folder, mapped to its export folder, a clone of a private repo; both absolute or starting with `~` |
 | `export.sets` | `["credentials", "broad", "private-names"]` | the secrets sets an export redacts every text and name with again; at least one |
 | `import.from` | none | the export folder `moxi memory import` built the index from; set by the import, and while it is set memory reads no transcripts |
+| `weigh.glue` | none | a UTF-8 file of glue words, one per line, used in place of the packaged English list |
 | `reminder.enabled` | `true` | send the reminder at each prompt |
 | `ingest.timer.enabled` | `false` | run a catch-up walk every hour, outside sessions |
 | `recall.scope` | `project-first` | where a recall looks: `project`; `project-first`, every search covering the project and everything beyond it, the project's results first; or `everywhere`; a session with no project label (its folder unknown) searches everywhere under each |
@@ -862,10 +894,11 @@ failed ingest child.
 
 ## Library
 
-`moxi_memory.api` offers interfaces 2 and 3; another module loads it with
+`moxi_memory.api` offers interfaces 2, 3 and 4; another module loads it with
 `moxi.modules.load("memory", interface=2)`. Interface 3 is interface 2 and `export`; a
 module that calls `export` loads memory with `interface=3`, so a memory without it reads
-as absent.
+as absent. Interface 4 is interface 3 and `weigh`, `note` and `Weighing`; a module that
+weighs a prompt loads memory with `interface=4`.
 
 - `search(query, *, project=None, since=None, harness=None, results=False,
   subagents=False, scratch=False, forks=False, limit=10) -> Result`. `since` is epoch
@@ -888,6 +921,12 @@ as absent.
   `refused` says why. It holds the counts (`sessions`, `written`, `removed`,
   `redactions`, and those left out: `no_cwd`, `nested`, `scratch`, `unnamed`), repo's
   `commit` line, and `lines`, every line the command prints.
+- `weigh(text, *, project=None, session_id=None, scratch=False, forks=False,
+  subagents=False, timeout_s=None, env=None) -> Weighing`: the parts of a prompt found in
+  past sessions, their session counts and last times, its new and common parts, the
+  closest sessions and incomplete-index lines. With `timeout_s`, it returns what was
+  counted before one shared deadline, with `partial` true; it never raises for lateness.
+  `note(weighing)` returns the short note, or None when there was nothing to weigh.
 
 A search only reads: it never takes the lock an ingest writes under, and a rebuild that
 switches the index under it leaves the old one for it to read to the end.
