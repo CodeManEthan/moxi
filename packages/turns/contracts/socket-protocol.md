@@ -175,9 +175,9 @@ turn, an agent, a shell) is a plain object with no `kind`.
 | `refused` | `delivery`, `ref`, `reason` (a delivery's); `reason` alone (a command's) |
 | `lost` | `delivery`, `ref`, `reason` |
 | `ended` | `delivery`, `ref`, `turn_id`, `outcome`, `answer`, `error` |
-| `ran` | `new_session_id`, `shells` |
+| `ran` | `new_session_id`, `shells`, `warning` |
 | `failed` | `reason` |
-| `passed` | none: an `exit` the harness's gate let through (see `command`) |
+| `passed` | `warning` (an exit the harness's gate let through; see `command`) |
 | `stop` | `turn_id`, `session_id`, `stop_hook_active`, `task_types`, `crons` (each null when the harness did not give it) |
 
 Every value of a delivery (`started`, `refused`, `lost`, `ended`) names the `delivery` id
@@ -287,7 +287,8 @@ are the session's child sessions, `running` when busy or retrying, else `idle`, 
 know reads `unknown`, with `final` null.
 
 **Ran.** `new_session_id` is the new session's id after `clear`, and null after `compact`
-and `exit`. `shells` is null unless the command was given `stop_shells`, and then
+and `exit`. `warning` is the warning an `exit` carried (for a session whose harness does
+not report some work, that it may stop), and null otherwise. `shells` is null unless the command was given `stop_shells`, and then
 `{stopped, left, complete}`:
 
 - `stopped` lists the ids of the shells stopped.

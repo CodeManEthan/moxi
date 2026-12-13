@@ -78,7 +78,7 @@ export function problemsOf(session: Session): Problem[] {
 }
 
 export type Group = "problem" | "idle" | "waiting" | "working";
-export const GROUPS: readonly Group[] = ["problem", "waiting", "working", "idle"];
+export const GROUPS: readonly Group[] = ["problem", "waiting", "idle", "working"];
 
 /** The first group that holds for the session, or null while it waits for its first read. */
 export function groupOf(session: Session): Group | null {

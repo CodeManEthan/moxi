@@ -560,12 +560,13 @@ class Ended(_Value):
 class Ran(_Value):
     """A session command ran. After `clear`, `new_session_id` is the new session's id;
     after `compact`, None. `shells` reports the stop of a command given `stop_shells`, and
-    is None without it."""
+    is None without it. `warning` is the warning an `exit` carried, or None."""
 
     KIND = "ran"
     _NESTED = {"shells": Shells}
     new_session_id: str | None = None
     shells: Shells | None = None
+    warning: str | None = None
 
 
 @dataclass(frozen=True)
@@ -583,9 +584,11 @@ class Failed(_Value):
 class Passed(_Value):
     """The wire's answer to an `exit` the harness's gate let through. It is not a result a
     caller sees: the library turns it into `Ran` once the harness process is gone, or
-    `Failed("not-exited")` when it still runs after the bound."""
+    `Failed("not-exited")` when it still runs after the bound. `warning` is the warning
+    the exit carried, which that `Ran` keeps, or None."""
 
     KIND = "passed"
+    warning: str | None = None
 
 
 @dataclass(frozen=True)

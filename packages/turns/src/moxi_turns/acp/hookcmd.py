@@ -18,7 +18,8 @@ def form_command(words: Sequence[str], *, shell: str = "posix"):
     if shell == "cmd":
         return subprocess.list2cmdline(argv)
     if shell == "powershell":
-        return " ".join("'" + w.replace("'", "''") + "'" for w in argv)
+        return "& " + " ".join("'" + w.replace("'", "''") + "'" for w in argv) \
+            + "; exit $LASTEXITCODE"
     raise ValueError(f"unknown hook shell {shell!r}")
 
 

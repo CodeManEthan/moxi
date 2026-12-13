@@ -316,12 +316,14 @@ class AcpHost(Harness):
         agents = self.agents()
         live = Live.of(agents)
         if self.profile.agents:
-            unreported = sum(1 for a in agents.entries
-                             if a.busy and a.kind in self.profile.agents)
-            if unreported:
+            hidden = [a for a in agents.entries
+                      if a.busy and a.kind in self.profile.agents]
+            if hidden:
                 from dataclasses import replace as _replace
 
-                live = _replace(live, unreported=unreported)
+                live = _replace(
+                    live, unreported=len(hidden),
+                    unreported_shells=sum(1 for a in hidden if a.kind == "shell"))
         return live
 
     def agents(self) -> Agents:
@@ -468,7 +470,8 @@ class AcpHost(Harness):
             if self._sessions.close:
                 with contextlib.suppress(Exception):
                     self._call("session/close", {"sessionId": self.session_id})
-            self.endpoint.command_settled(request.id, Passed())
+            self.endpoint.command_settled(request.id,
+                                            Passed(warning=self.exit_warning))
             self.endpoint.on_gone("the ACP session exited")
         else:
             self.endpoint.command_settled(request.id, Refused("unsupported"))
@@ -537,10 +540,13 @@ class AcpHost(Harness):
         interaction_id = uuid.uuid4().hex
         with self._lock:
             turn_id = self._turn_id
+            own = set(self._own_session_ids)
+        sid = session_id if isinstance(session_id, str) else self.session_id
         record: dict = {
             "interaction": interaction_id,
-            "session_id": session_id if isinstance(session_id, str)
-            else self.session_id,
+            "session_id": sid,
+            "agent_id": sid if isinstance(sid, str) and sid != self.session_id
+            and sid not in own else None,
             "kind": kind,
             "title": title,
             "detail": detail,
@@ -561,6 +567,7 @@ class AcpHost(Harness):
 
     def _close_interaction(self, record: dict, *, how: str, by: str) -> dict:
         closed = dict(record)
+        closed.pop("_request", None)
         closed["closed_at"] = time.time()
         closed["how"] = how
         closed["by"] = by
@@ -577,10 +584,10 @@ class AcpHost(Harness):
             if current is None or current.get("closed_at") is not None:
                 return False
             reply = self._replies.get(str(record["interaction"]))
-        if reply is not None:
-            reply.send(payload)
-        self._close_interaction(record, how=how, by=by)
-        return True
+            if reply is not None and not reply.send(payload):
+                return False
+            self._close_interaction(current, how=how, by=by)
+            return True
 
     def answer_interaction(self, interaction: str, answer: dict, *,
                            by: str = "socket") -> bool:
@@ -609,13 +616,17 @@ class AcpHost(Harness):
         return self._answer_record(record, payload, how="answered", by=by)
 
     def _withdraw(self, params: dict) -> None:
-        request_id = params.get("id", params.get("requestId"))
+        request_id = params.get("requestId") if "requestId" in params \
+            else params.get("id")
         with self._lock:
             match = None
             for record in self._interactions.values():
-                if record.get("closed_at") is None and (
-                        record.get("_request") == request_id
-                        or str(request_id) == str(record["interaction"])):
+                if record.get("closed_at") is not None:
+                    continue
+                reply = self._replies.get(str(record["interaction"]))
+                seen = reply.request_id if reply is not None else None
+                if seen is not None and (seen == request_id
+                                         or str(seen) == str(request_id)):
                     match = dict(record)
                     break
         if match is not None:
@@ -628,7 +639,10 @@ class AcpHost(Harness):
         from moxi_turns.guards import ToolCall
         from moxi_turns.guards.run import decide
 
-        tool, _reads = self._tool_name(call)
+        tool, reads_name = self._tool_name(call)
+        kind = call.get("kind")
+        fallback_tool = None if reads_name else (
+            kind if isinstance(kind, str) and kind else "unknown")
         raw = call.get("rawInput")
         tool_input = raw if isinstance(raw, dict) else {}
         agent_id = record.get("agent_id")
@@ -638,7 +652,8 @@ class AcpHost(Harness):
                       env=self.env)
         entries = self.guards.entries
         # The call-step entries judge the call as if at the tool call.
-        call_step = decide(entries, tool, tc.agent_id, tool_input, step="call")
+        call_step = decide(entries, tool, tc.agent_id, tool_input, step="call",
+                           fallback_tool=fallback_tool)
         if call_step.ask:
             answer = self.guards.ask(tc, call_step.ask, step="call")
             if answer.deny is not None:
@@ -647,7 +662,8 @@ class AcpHost(Harness):
         deny = call_step.deny
         allowed = False
         if deny is None:
-            ask_step = decide(entries, tool, tc.agent_id, tool_input, step="ask")
+            ask_step = decide(entries, tool, tc.agent_id, tool_input, step="ask",
+                              fallback_tool=fallback_tool)
             if ask_step.deny is not None:
                 deny = ask_step.deny
             elif ask_step.ask:
@@ -675,8 +691,10 @@ class AcpHost(Harness):
             return self._answer_record(record,
                                        {"outcome": {"outcome": "cancelled"}},
                                        how="answered", by="policy")
-        return self._answer_record(record, {"action": "cancel"},
-                                   how="answered", by="policy")
+        return self._answer_record(
+            record, {"outcome": {"outcome": "selected",
+                                 "optionId": self.profile.reject_fallback}},
+            how="answered", by="policy")
 
     def _allow_interaction(self, record: dict) -> bool:
         if record["kind"] == "question":
@@ -703,7 +721,6 @@ class AcpHost(Harness):
         reply = Reply()
         with self._lock:
             self._replies[str(record["interaction"])] = reply
-            record["_request"] = str(record["interaction"])
         if self._guard_answer(record, call):
             return reply
         return reply
@@ -724,11 +741,13 @@ class AcpHost(Harness):
             from moxi_turns.guards import ToolCall
             from moxi_turns.guards.run import decide
 
+            seen_agent = record.get("agent_id")
+            agent_id = seen_agent if isinstance(seen_agent, str) else None
             tc = ToolCall(harness=self.name, session_id=record.get("session_id"),
-                          agent_id=None, tool=self.profile.question_tool,
+                          agent_id=agent_id, tool=self.profile.question_tool,
                           input={}, cwd=self.cwd, env=self.env)
             ask_step = decide(self.guards.entries, self.profile.question_tool,
-                              None, {}, step="ask")
+                              agent_id, {}, step="ask")
             deny = ask_step.deny
             if deny is None and ask_step.ask:
                 deny = self.guards.ask(tc, ask_step.ask, step="ask",

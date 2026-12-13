@@ -187,7 +187,7 @@ test("order: since-time newest first, then started newest first, then key", () =
   assert.deepEqual(ordered([e, c, f, a, d, b]).map((s) => s.key), ["b", "a", "d", "f", "c", "e"]);
 });
 
-test("groups carry their labels, come problem, waiting, working, idle, and leave out a group with no row", () => {
+test("groups carry their labels, come problem, waiting, idle, working, and leave out a group with no row", () => {
   const views = groupsOf([
     session({ key: "w", facts: facts({ turn_open: true }) }),
     session({ key: "p1", trouble: "t" }),
@@ -200,9 +200,11 @@ test("groups carry their labels, come problem, waiting, working, idle, and leave
     session({ key: "w", facts: facts({ turn_open: true }) }),
     session({ key: "i" }),
     session({ key: "p", trouble: "t" }),
+    session({ key: "q", facts: facts({ interactions: 1 }) }),
   ]);
   assert.deepEqual(all.map((v) => [v.group, v.label, v.sessions.map((s) => s.key)]),
-                   [["problem", "1 problem", ["p"]], ["working", "1 working", ["w"]], ["idle", "1 idle", ["i"]]]);
+                   [["problem", "1 problem", ["p"]], ["waiting", "1 waiting", ["q"]],
+                    ["idle", "1 idle", ["i"]], ["working", "1 working", ["w"]]]);
   const waiting = groupsOf([
     session({ key: "w", facts: facts({ turn_open: true }) }),
     session({ key: "q", facts: facts({ interactions: 1 }) }),

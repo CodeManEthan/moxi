@@ -80,20 +80,34 @@ for line in sys.stdin:
         if "hold-me" in text:
             pending_prompt = request_id
             continue
-        if text == "ask-permission":
+        if text in ("ask-permission", "ask-permission-child",
+                    "ask-permission-fallback", "ask-permission-cancel"):
             pending_prompt = request_id
             pending_session = params["sessionId"]
             pending_interaction = "perm-1"
+            options = [
+                {"option": "once", "name": "Allow once", "kind": "allow_once"},
+                {"option": "always", "name": "Always allow", "kind": "allow_always"},
+                {"option": "no", "name": "Reject", "kind": "reject_once"},
+            ]
+            if text == "ask-permission-fallback":
+                options = [
+                    {"option": "once", "name": "Allow once", "kind": "allow_once"},
+                    {"option": "cancel", "name": "Cancel", "kind": "reject_always"},
+                ]
             send({"jsonrpc": "2.0", "id": "perm-1",
                   "method": "session/request_permission", "params": {
-                      "sessionId": params["sessionId"],
+                      "sessionId": "child-9" if text == "ask-permission-child"
+                      else params["sessionId"],
                       "toolCall": {"toolCallId": "call-1", "title": "Run a command",
                                    "kind": "execute", "rawInput": {"command": "ls"}},
-                      "options": [
-                          {"option": "once", "name": "Allow once", "kind": "allow_once"},
-                          {"option": "always", "name": "Always allow", "kind": "allow_always"},
-                          {"option": "no", "name": "Reject", "kind": "reject_once"},
-                      ]}})
+                      "options": options}})
+            if text == "ask-permission-cancel":
+                send({"jsonrpc": "2.0", "method": "$/cancel_request",
+                      "params": {"requestId": "perm-1"}})
+                result(request_id, {"stopReason": "end_turn"})
+                pending_prompt = None
+                pending_interaction = None
             continue
         if text == "ask-question":
             pending_prompt = request_id

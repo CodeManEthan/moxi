@@ -65,9 +65,9 @@ VALUES = {
     "refused": ("delivery", "ref", "reason"),
     "lost": ("delivery", "ref", "reason"),
     "ended": ("delivery", "ref", "turn_id", "outcome", "answer", "error"),
-    "ran": ("new_session_id", "shells"),
+    "ran": ("new_session_id", "shells", "warning"),
     "failed": ("reason",),
-    "passed": (),
+    "passed": ("warning",),
     "stop": ("turn_id", "session_id", "stop_hook_active", "task_types", "crons"),
 }
 
@@ -195,6 +195,8 @@ SAMPLES = [
     results.Ran(None, results.Shells((), (), complete=True)),
     results.Failed("expired: no word"),
     results.Passed(),
+    results.Passed("background work may stop"),
+    results.Ran(None, warning="background work may stop"),
     results.StopFacts("t", "s", stop_hook_active=True, task_types=("shell",), crons=2),
     results.StopFacts(),
     results.Started(None, "d1", "r1", agent_id="a1"),
@@ -389,7 +391,8 @@ def test_the_nested_shapes_on_the_wire():
     assert SAMPLES[12].to_wire()["shells"] == {
         "stopped": ["b1"], "left": [{"id": "b2", "why": "timeout"},
                                     {"id": None, "why": "unlisted"}], "complete": False}
-    assert results.Ran("s2").to_wire() == {"kind": "ran", "new_session_id": "s2", "shells": None}
+    assert results.Ran("s2").to_wire() == {"kind": "ran", "new_session_id": "s2",
+                                           "shells": None, "warning": None}
     assert results.Refused("rate").to_wire() == {"kind": "refused", "reason": "rate"}
 
 

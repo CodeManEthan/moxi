@@ -812,7 +812,8 @@ class Session:
         gate passes it the endpoint answers `passed`, and this watches the process
         `pid` names (its identity taken before the request, so a reused pid cannot stand
         in for it) and answers `Ran` once it has ended, or `Failed("not-exited")` when
-        it still runs after `EXIT_BOUND_S`."""
+        it still runs after `EXIT_BOUND_S`. That `Ran` keeps the exit's `warning`, if
+        any."""
         if name not in COMMANDS:
             raise ValueError("a command is one of " + ", ".join(COMMANDS))
         if stop_shells and name == "exit":
@@ -852,7 +853,7 @@ class Session:
         if not isinstance(result, Passed):
             return result
         if watched and _exited(proc_id, EXIT_BOUND_S):
-            return Ran(None)
+            return Ran(None, warning=result.warning)
         return Failed(NOT_EXITED)
 
     # -- watching and the stop handler --------------------------------------------------

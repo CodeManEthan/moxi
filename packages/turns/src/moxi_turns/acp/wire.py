@@ -34,6 +34,9 @@ class Reply:
     """A deferred answer to one agent request: it sends once, on its first send."""
 
     def __init__(self) -> None:
+        #: The JSON-RPC id of the request this reply answers, once the connection
+        #: has seen it; None before then.
+        self.request_id: str | int | None = None
         self._lock = threading.Lock()
         self._sent = False
         self._send: Callable[[object], None] | None = None
@@ -213,6 +216,7 @@ class Connection:
         else:
             if request_id is not None:
                 if isinstance(result, Reply):
+                    result.request_id = request_id
                     result._bind(lambda value, rid=request_id: self._write(
                         {"jsonrpc": JSONRPC, "id": rid, "result": value}))
                 else:
