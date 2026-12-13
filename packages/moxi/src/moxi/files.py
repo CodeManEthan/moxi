@@ -347,8 +347,9 @@ def _gated_lock(path: Path, *, timeout: float | None = None,
         gate.acquire()
     else:
         deadline = time.monotonic() + timeout
-        if not gate.acquire(timeout=max(timeout, 0)):
-            raise LockTimeout(path, os.getpid())
+        while not gate.acquire(timeout=max(0.0, deadline - time.monotonic())):
+            if time.monotonic() >= deadline:
+                raise LockTimeout(path, os.getpid())
         timeout = max(0.0, deadline - time.monotonic())
     try:
         with _lock(path, timeout, nested_take=nested_take):

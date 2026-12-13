@@ -93,6 +93,8 @@
   `files.replace`, so an append that overlaps another writer's rollover rename waits and
   writes instead of failing. A real access denial now raises after that retry rather than
   at once.
+- `files.lock` with `nested=True` and `edit_toml` with a timeout no longer give up a few
+  milliseconds before the timeout on Windows under Python 3.13 and later.
 - `moxi.units.register_task` takes `enabled` (default true), written as the task's
   `Settings/Enabled`, so a tool can register its task off until a person turns it on.
   The read-back check reads `Enabled` too: a task that reads back otherwise is put back
