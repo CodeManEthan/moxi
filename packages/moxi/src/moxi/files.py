@@ -181,11 +181,18 @@ class Onward:
     def _checks(self, mark: Mark | None) -> bool:
         if mark is None:
             return False
+        sizes = (mark.end, mark.position, mark.head_bytes, mark.tail_bytes)
+        if not all(isinstance(value, int) for value in sizes):
+            return False
+        if not (0 <= mark.position <= mark.end <= self.end):
+            return False
+        if mark.head_bytes != min(HEAD_BYTES, mark.end):
+            return False
+        if not (0 <= mark.tail_bytes <= mark.position):
+            return False
         identity = ((self.stat.st_dev, self.stat.st_ino) == (mark.dev, mark.ino)
                     or self.stat.st_ino == 0 or mark.ino == 0)
-        if not identity or self.end < mark.end:
-            return False
-        if not (0 <= mark.head_bytes <= len(self._head)):
+        if not identity:
             return False
         if self._digest(self._head[:mark.head_bytes]).hexdigest() != mark.head:
             return False

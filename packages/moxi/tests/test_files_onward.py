@@ -188,6 +188,107 @@ def test_a_mark_without_a_tail_uses_identity_size_and_head(tmp_path):
     assert earlier.tail == ""
 
 
+@pytest.mark.parametrize("bound", [None, 1000])
+def test_a_returned_mark_records_the_read_end_head_and_identity(
+        tmp_path, monkeypatch, bound):
+    path = tmp_path / "log"
+    data = b"0123456789abcdef\n" * 400
+    path.write_bytes(data)
+    seen = []
+    real_fstat = os.fstat
+
+    def distinctive_fstat(fd):
+        fields = list(real_fstat(fd))
+        fields[1] += 1
+        fields[2] += 1
+        st = os.stat_result(fields)
+        seen.append(st)
+        return st
+
+    monkeypatch.setattr(files.os, "fstat", distinctive_fstat)
+    with files.open_onward(path, bound=bound) as onward:
+        mark = onward.mark()
+
+    expected_end = len(data) if bound is None else bound
+    assert len(seen) == 1
+    assert (mark.dev, mark.ino) == (seen[0].st_dev, seen[0].st_ino)
+    assert mark.end == expected_end
+    assert mark.head_bytes == min(files.HEAD_BYTES, expected_end)
+    assert mark.head == hashlib.sha256(data[:mark.head_bytes]).hexdigest()
+
+
+def test_a_tail_less_mark_restarts_when_the_head_changes(tmp_path):
+    path = tmp_path / "log"
+    path.write_bytes(b"one\ntwo\n")
+    with files.open_onward(path) as onward:
+        assert list(onward.lines()) == [(0, b"one\n"), (4, b"two\n")]
+        mark = onward.mark(position=4)
+
+    assert mark.tail_bytes == 0
+    with path.open("r+b") as fh:
+        fh.write(b"ONE")
+
+    onward, rows, _mark = _read(path, mark)
+    assert onward.same is False
+    assert rows == [(0, b"ONE\n"), (4, b"two\n")]
+
+
+@pytest.mark.parametrize("position", [-1, 9])
+def test_a_mark_with_a_position_outside_its_end_restarts(tmp_path, position):
+    path = tmp_path / "log"
+    data = b"one\ntwo\n"
+    path.write_bytes(data)
+    st = path.stat()
+    mark = files.Mark(
+        st.st_dev,
+        st.st_ino,
+        len(data),
+        position,
+        len(data),
+        hashlib.sha256(data).hexdigest(),
+        0,
+        "",
+    )
+
+    onward, rows, _mark = _read(path, mark)
+    assert onward.same is False
+    assert rows == [(0, b"one\n"), (4, b"two\n")]
+
+
+@pytest.mark.parametrize(
+    ("end", "position", "head_bytes", "tail_bytes"),
+    [
+        (-1, 0, 0, 0),
+        (8, 0, -1, 0),
+        (8, 0, 4, 0),
+        (8, 4, 8, -1),
+        (8, 4, 8, 5),
+    ],
+)
+def test_a_mark_with_inconsistent_sizes_restarts(
+        tmp_path, end, position, head_bytes, tail_bytes):
+    path = tmp_path / "log"
+    data = b"one\ntwo\n"
+    path.write_bytes(data)
+    st = path.stat()
+    head = hashlib.sha256(data[:max(0, head_bytes)]).hexdigest()
+    tail = hashlib.sha256(data[max(0, position - tail_bytes):position]).hexdigest()
+    mark = files.Mark(
+        st.st_dev,
+        st.st_ino,
+        end,
+        position,
+        head_bytes,
+        head,
+        tail_bytes,
+        tail,
+    )
+
+    onward, rows, _mark = _read(path, mark)
+    assert onward.same is False
+    assert rows == [(0, b"one\n"), (4, b"two\n")]
+
+
 class _CountedFile:
     def __init__(self, fh, reads):
         self._fh = fh
