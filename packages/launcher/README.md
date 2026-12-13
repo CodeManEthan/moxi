@@ -749,6 +749,29 @@ comms name for a report, or slots don't run here) launches nothing and adds one 
 `[child NAME not started: REASON]`, to the prompt, at the first such prompt and again when
 the reason changes.
 
+`refire` says what another firing does to an `until-report` child. `replace` (the
+default) ends the earlier firing and launches the next one. `feed` fires immediately when
+there is no running or queued firing; otherwise it queues the prompt or a named
+`moxi launcher child NAME "<what>"` ask, then steers it into the running child's turn
+under its own heading. A prompt or ask that waits past the earlier child's end starts a
+new child; a reply never starts one. The child's first turn says that later prompts,
+replies and asks may arrive this way. A child harness turns cannot steer is refused
+`not-yet`. `refire` has no effect with `lifetime = "with-parent"`, whose later firings
+already become later turns; `presets check` warns about that pairing.
+
+`parent_replies` is `none` (the default), `feed`, or `feed-and-wait`. The latter two feed
+the not-yet-fed part of the parent's visible reply from the person's own turn into an
+open or queued child. The reply is dropped if the child ends first and never starts a
+child. `feed-and-wait` also keeps a report from a prompt-fired child waiting for the
+first reply, until the child's run limit; an ask-fired child does not wait. This key
+needs `refire = "feed"`, which creates the queue: `presets check` warns when it is absent.
+A parent harness from which turns can read no reply text is refused `not-yet`.
+
+`parent_instructions` is text added to the parent session's start context while the
+child is on, and added again after the parent clears its context. It can tell the parent
+when and how to use `moxi launcher child NAME "<what>"`; the launcher otherwise treats
+the text as written.
+
 A session child runs in the first place of its `target` list that can run here: `slot`
 where slots run, `headless` on every system, so `["slot", "headless"]` is a slot you can
 watch where slots run and headless elsewhere. A child starts as its `start` says: `fork`,

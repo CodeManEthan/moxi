@@ -6,6 +6,13 @@
   `queue.context_handoffs` only for a context end whose run made no known commit. A run
   that committed records `spent: false` on its `context_handoff` and continues. Every
   other job spends on each context end, and a record with no `spent` key still counts.
+- Child presets take `refire = "feed"` to queue later prompts and named asks for an
+  `until-report` child instead of replacing it, and `parent_replies = "feed"` or
+  `"feed-and-wait"` to add the parent's visible reply to that queue. The wait form also
+  holds a prompt-fired child's report for its first reply. `parent_instructions` adds
+  start context to the parent while the child is on. Preset checks warn when `refire`
+  is set on a `with-parent` child or parent replies lack a feed queue, and refuse feed
+  refiring where turns cannot steer or parent replies where it can read no reply text.
 - A child preset takes `parent_refuse`, a list of `command:<words>` and `tool:<name>`
   entries (default `[]`). The launch that turns the child on stamps the list on the
   parent session through turns' tool-list guard, which refuses those calls there and
