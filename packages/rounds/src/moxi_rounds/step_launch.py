@@ -1,5 +1,5 @@
-"""Interface 2 and 4 reads for launching round steps, pulling queued round work and
-queuing a stage's check.
+"""Interface 2, 4 and 8 reads for launching round steps, pulling queued round work,
+queuing a stage's check and reading whether a launch's step has its result.
 
 - `queue_work()` lists every step across every open round whose active worker record has
   `queued` set and that `moxi rounds next` reports as ready with no waits.
@@ -13,6 +13,9 @@ queuing a stage's check.
 - `stage_build(name, stage)` reads one stage's build: its state (`STAGE_STATES`), its
   repo, that repo's `origin` URL, the round's lead and, for an open build, its
   `worktree` and `scratch` folders, reading git for that stage only.
+- `launch_results(launches, since=None, steps=None)` says, for each launcher request
+  id, whether the rounds step its launch claimed, or the step its job was queued for,
+  records its own result and whether that result is recorded from inside the launch.
 
 Nothing here writes: no log, no generated file, and not the index either.
 """
@@ -21,7 +24,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import (brake, builds, check_line, checking, drift, flows, folders, index, leads,
+from . import (board, brake, builds, check_line, checking, drift, flows, folders, index, leads,
                log, model_tiers, next_step, places, questions, report_block, showing,
                step_workers, steps)
 from . import settings as own
@@ -470,6 +473,170 @@ def _origin(repo: str | None) -> tuple[str | None, str | None]:
     return url, None
 
 
-__all__ = ["DUE_REASONS", "NOT_COMMISSIONED", "NO_SUCH_STAGE", "ROUND_CLOSED",
-           "STAGE_STATES", "UNREADABLE", "check_due", "queue_work", "stage_build",
-           "work_of", "step_launch"]
+# -- a launch's result -------------------------------------------------------------------
+
+#: The steps that record their own result in a verdict, besides the report steps of a
+#: round's own flow (`checking.verdict_steps`).
+RESULT_STEPS = (steps.VERIFIES, steps.VERIFY_BUILD, steps.RATIFY, steps.RETRO)
+
+
+def _records_result(step: object, state: states.State | None) -> bool:
+    """Whether `step` records its own result in a verdict, in the round whose state is
+    `state` (None when it wasn't read: the fixed steps alone then count)."""
+    if step in RESULT_STEPS:
+        return True
+    return state is not None and step in checking.verdict_steps(state)
+
+
+def _seconds(at: object) -> float | None:
+    """`at`, ISO 8601 text, as epoch seconds; None when it doesn't read as one."""
+    from datetime import datetime, timezone
+
+    if not isinstance(at, str):
+        return None
+    try:
+        found = datetime.fromisoformat(at.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if found.tzinfo is None:
+        found = found.replace(tzinfo=timezone.utc)
+    return found.timestamp()
+
+
+def _in_reach(summary, since: float | None) -> bool:
+    """Whether the round `summary` is read for a launch's result: open, or ended at or
+    after `since` (any ended round when `since` is None or its time can't be read)."""
+    if summary.status == states.OPEN:
+        return True
+    if since is None:
+        return True
+    ended = _seconds((summary.ended or {}).get("at"))
+    return ended is None or ended >= since
+
+
+def _claimed_steps(event: dict, state: states.State) -> tuple[str | None, list[str]]:
+    """The stage and the steps a claim event is for that record their own result: a
+    step claim's step; a build claim's stage, with each step of the flow its role does."""
+    if event.get("type") == "step.claimed":
+        step = event.get("step")
+        return None, ([step] if _records_result(step, state) else [])
+    role = event.get("role")
+    found = [step for step, entry in steps.order(state.steps)
+             if board.by_of(steps.Step(step, steps.NOT_BUILT, entry=entry)) == role
+             and _records_result(step, state)]
+    return event.get("stage"), found
+
+
+def _result_of(verdict: dict) -> dict:
+    return {"kind": verdict.get("kind"), "pass": verdict.get("pass"),
+            "verdict": verdict.get("verdict"), "report": verdict.get("report"),
+            "n": verdict.get("n"), "at": verdict.get("at")}
+
+
+def _answers(name: str, events: list[dict], asked: set[str]) -> dict[str, dict]:
+    """What the round `name`, whose log holds `events`, answers for the asked ids."""
+    state: states.State | None = None
+    found: dict[str, dict] = {}
+    for position, event in enumerate(events):
+        if event.get("type") not in ("step.claimed", "build.claimed"):
+            continue
+        launch = event.get("launch")
+        if launch not in asked:
+            continue
+        if found.get(launch, {}).get("result") is not None:
+            continue
+        if state is None:
+            state = states.fold(events)
+        stage, wanted = _claimed_steps(event, state)
+        if not wanted:
+            continue
+        result = None
+        step = wanted[0]
+        for later in events[position + 1:]:
+            if later.get("type") != "verdict.recorded" or later.get("launch") != launch:
+                continue
+            made, made_stage = board.event_step(later)
+            if made in wanted and (stage is None or made_stage == stage):
+                step, result = made, _result_of(later)
+                break
+        if launch in found and result is None:
+            continue
+        found[launch] = {"round": name, "step": step, "stage": stage,
+                         "claimed": {"n": event.get("n"), "at": event.get("at")},
+                         "result": result}
+    return found
+
+
+def launch_results(launches, since=None, steps=None, *, settings=None) -> dict:
+    """For each launcher request id in `launches`, whether the rounds step its launch
+    claimed has its result recorded from inside that launch.
+
+    It reads the log of every round open now, and of every round that ended at or after
+    `since` (an ISO 8601 time; every ended round when None). A log whose bytes hold none
+    of the asked ids is skipped before it is parsed. An id is answered when a claim
+    (`step.claimed`, or `build.claimed` for a stage's step whose flow `by` is the claim's
+    role) stamped with it is of a step that records its own result: verify-design,
+    verify-build (any pass), ratify, retro, or a report step of the round's flow. Its
+    answer is `{"round", "step", "stage", "claimed": {"n", "at"}, "result"}`, `result`
+    being `{"kind", "pass", "verdict", "report", "n", "at"}` of the first verdict stamped
+    with the id and recorded after the claim for that claim's step, or None when there
+    is none.
+
+    `steps` maps an asked id to the `round_step` mark (`{"round", "stage", "step"}`) its
+    job was queued with: an id there that no claim names is answered with `claimed` and
+    `result` None when the mark's step records its own result, and not at all otherwise.
+
+    A round that can't be read is skipped. It takes no lock, writes nothing and starts
+    no process.
+    """
+    asked = {str(one) for one in launches if isinstance(one, str) and one}
+    marks = {key: value for key, value in (steps or {}).items()
+             if isinstance(key, str) and isinstance(value, dict)}
+    asked |= set(marks)
+    if not asked:
+        return {}
+    settings = own.load() if settings is None else settings
+    since_s = _seconds(since)
+    needles = [one.encode("utf-8") for one in asked]
+    homes, _unresolved = folders.homes(settings)
+    found: dict[str, dict] = {}
+    states_of: dict[str, states.State | None] = {}
+    marked_rounds = {str(mark.get("round")) for mark in marks.values()}
+    for home in homes:
+        for summary in index.rounds(home.project, home.rounds_dir):
+            if summary.unreadable is not None:
+                continue
+            wanted = summary.name in marked_rounds
+            if not wanted and not _in_reach(summary, since_s):
+                continue
+            path = log.round_log(summary.log_dir)
+            try:
+                data = path.read_bytes()
+            except OSError:
+                continue
+            holds = any(needle in data for needle in needles)
+            if not holds and not wanted:
+                continue
+            try:
+                events = log.parse_round(path, data)
+            except (NoLog, Unreadable, OSError):
+                continue
+            if wanted:
+                states_of[summary.name] = states.fold(events)
+            if holds:
+                for launch, answer in _answers(summary.name, events, asked).items():
+                    if found.get(launch, {}).get("result") is None:
+                        found[launch] = answer
+    for launch, mark in marks.items():
+        if launch in found:
+            continue
+        name = str(mark.get("round"))
+        if _records_result(mark.get("step"), states_of.get(name)):
+            found[launch] = {"round": name, "step": mark.get("step"),
+                             "stage": mark.get("stage"), "claimed": None, "result": None}
+    return found
+
+
+__all__ = ["DUE_REASONS", "NOT_COMMISSIONED", "NO_SUCH_STAGE", "RESULT_STEPS",
+           "ROUND_CLOSED", "STAGE_STATES", "UNREADABLE", "check_due", "launch_results",
+           "queue_work", "stage_build", "work_of", "step_launch"]

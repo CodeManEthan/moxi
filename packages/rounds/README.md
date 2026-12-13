@@ -4118,6 +4118,18 @@ lock.
 Interface 7 widens `stage_build` with an open build's `worktree` and `scratch`
 folders, each with `~` expanded and None where the stage has no open build.
 
+Interface 8 adds `launch_results(launches, since=None, steps=None)` for the launcher's
+queue. A verdict recorded inside a launch carries the launch's request id (`launch` on
+`verdict.recorded`, read as a claim reads it). For each asked request id whose launch
+claimed a step that records its own result (verify-design, verify-build, ratify,
+retro, or a report step of the round's flow), it gives the round, the step and stage,
+the claim's `n` and time, and the first verdict recorded from inside that launch for
+that step, or None while there is none. It reads every open round and every round that
+ended at or after `since`. `steps` maps a request id to the `round_step` mark its job
+was queued with, so a launch that never claimed is answered, with no claim and no
+result, when its mark's step records its own result. A builder's claim gets no answer.
+Unlike the other calls, it skips a round whose log can't be read.
+
 A call never writes, the index included. A round whose log can't be read is returned as
 unreadable, with the file and the line, and is never left out. What a command refuses,
 its call raises as a `moxi_rounds.errors.RoundsError`, with `reason`, `fix` and

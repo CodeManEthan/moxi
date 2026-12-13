@@ -9049,6 +9049,10 @@ launcher	packages/launcher/src/moxi_launcher/queue_foreground.py	__all__ = ["CAL
 launcher	packages/launcher/tests/test_queued_check.py	assert added.settings["one_per"] == "folder"	keep	folder	folder
 rounds	packages/rounds/src/moxi_rounds/step_launch.py	said = {"round": found.name, "stage": stage, "due": False, "reason": None,	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/step_launch.py	return (fields.get("round") == name and fields.get("stage") == stage	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/step_launch.py	found[launch] = {"round": name, "step": step, "stage": stage,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/step_launch.py	marked_rounds = {str(mark.get("round")) for mark in marks.values()}	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/step_launch.py	name = str(mark.get("round"))	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/step_launch.py	found[launch] = {"round": name, "step": mark.get("step"),	keep	round	round
 rounds	packages/rounds/tests/test_render_step.py	("round", "its round is"),	keep	round	round
 rounds	packages/rounds/tests/test_render_step.py	@pytest.mark.parametrize("whole", [False, True], ids=["build", "round"])	keep	round	round
 rounds	packages/rounds/tests/test_render_step.py	assert Path(copied["folder"]).expanduser() == rendered.shots_dir	keep	folder	folder
@@ -9057,6 +9061,10 @@ rounds	packages/rounds/tests/test_step_launch.py	assert found == {"round": ROUND
 rounds	packages/rounds/tests/test_step_launch.py	other = check_line.take(lock, {**check_line.me(), "round": ROUND, "stage": "B2",	keep	round	round
 rounds	packages/rounds/tests/test_step_launch.py	ticket = check_line.take(lock, {**check_line.me(), "round": ROUND, "stage": "B1",	keep	round	round
 rounds	packages/rounds/tests/test_step_launch.py	check_line.write_holder(lock, {**check_line.me(), "round": ROUND, "stage": "B1",	keep	round	round
+rounds	packages/rounds/tests/test_step_launch.py	"round": ROUND, "step": "verify-design", "stage": None,	keep	round	round
+rounds	packages/rounds/tests/test_step_launch.py	marks = {f"req-{step}": {"round": ROUND, "stage": "B1" if step.endswith("build")	keep	round	round
+rounds	packages/rounds/tests/test_step_launch.py	marks["req-claimed"] = {"round": ROUND, "stage": None, "step": "build"}	keep	round	round
+rounds	packages/rounds/tests/test_step_launch.py	assert found["req-verify-build"] == {"round": ROUND, "step": "verify-build",	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/api.py	return {"project": entry["round"].partition("/")[0], "round": entry["round"],	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/board.py	if one.get("round") == name and waits.is_job(one["id"])),	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/board.py	if one.get("round") == name))	keep	round	round

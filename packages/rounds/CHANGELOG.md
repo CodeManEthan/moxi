@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A verdict recorded inside a launch carries the launch's request id, and the read API's
+  `launch_results` says, for each launch that claimed a step recording its own result or
+  was queued for one, whether that result is recorded.
 - `moxi rounds render [ROUND B<n>] [--max-pages N] [--at base] [--no-wait]` runs a
   project's new `projects.<key>.render.command` at a build's tip, in its worktree, under
   the machine's check lock and `render.timeout_s`, to take the screenshots the render

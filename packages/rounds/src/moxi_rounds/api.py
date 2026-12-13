@@ -1,4 +1,4 @@
-"""The rounds read API, interfaces 1 to 7: what the rounds on this machine say, read in
+"""The rounds read API, interfaces 1 to 8: what the rounds on this machine say, read in
 process.
 
 A module that takes rounds as optional reaches this through the core, `available()`
@@ -64,6 +64,13 @@ Interface 7 widens interface 5's call, with no new call of its own:
 
 - `stage_build(name, stage)` also gives an open build's `worktree` and `scratch`
   folders, each None where the stage has no open build.
+
+Interface 8 adds:
+
+- `launch_results(launches, since=None, steps=None)`: for each launcher request id,
+  the rounds step its launch claimed (or, through `steps`, the step its job was queued
+  for) when that step records its own result, and the verdict recorded from inside
+  that launch, or None while there is none.
 
 A read never writes: no log, no generated file, and not the index either. Where the
 index is behind a log, or there is none, the read works the answer out from the log
@@ -384,6 +391,22 @@ def stage_build(name: str, stage: str) -> dict:
     return launch_reads.stage_build(name, stage)
 
 
+def launch_results(launches, since: str | None = None, steps=None) -> dict:
+    """For each launcher request id in `launches`, the step its launch claimed and the
+    result recorded from inside it (interface 8): `{id: {"round", "step", "stage",
+    "claimed": {"n", "at"} | None, "result": {"kind", "pass", "verdict", "report", "n",
+    "at"} | None}}`.
+
+    Only a claim of a step that records its own result is answered: verify-design,
+    verify-build, ratify, retro or a report step of the round's flow. `since` widens the
+    read to rounds that ended at or after it. `steps` maps an id to the `round_step` mark
+    its job was queued with; an id there that no claim names is answered with `claimed`
+    and `result` None when the mark's step records its own result. Rounds that can't be
+    read are skipped; it takes no lock and writes nothing.
+    """
+    return launch_reads.launch_results(launches, since, steps)
+
+
 def check_requests(project: str | None = None) -> dict:
     """Each open request for a check in a cloud session (interface 6), across every
     open round or those of `project`: `{"requests", "unreadable"}`. Each request is
@@ -446,6 +469,7 @@ __all__ = [
     "check_due",
     "check_requests",
     "check_runs",
+    "launch_results",
     "operator_items",
     "questions",
     "queue_work",

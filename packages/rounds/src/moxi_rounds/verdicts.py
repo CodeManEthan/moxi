@@ -5,7 +5,9 @@ and appends one event, `verdict.recorded`. That event is the whole of the verdic
 holds the kind of report, what the pass was, the verdict's word, the version of the
 design the pass read, the model and the author the report names, the report's file
 and the SHA-256 of its bytes, every finding of its block, and what the verdict takes
-out of the record. The report's file is read and never written.
+out of the record. Recorded inside a launch, it also carries the launch's request id
+(`launch`, read as a claim reads it with `acts.launch_id`). The report's file is read
+and never written.
 
 A report of a design, of a build, of a step of the user's own, of a round's major
 decisions or a retrospective is recorded here.
@@ -120,8 +122,8 @@ from pathlib import Path
 
 from moxi import times
 
-from . import (brake, builds, checking, decisions, ending, findings, finish_gates, flows,
-               folders, model_tiers, open_builds, places, questions, render_step,
+from . import (acts, brake, builds, checking, decisions, ending, findings, finish_gates,
+               flows, folders, model_tiers, open_builds, places, questions, render_step,
                report_block, stages, stepping, switch_scan, switches, tracing, versions,
                waits, write)
 from . import settings as own
@@ -790,7 +792,15 @@ def record(name: str, report: Path | str, *, by: str, settings=None,
             return _Read(error=exc)
         return _Read(block=block, fenced=_fenced(block))
 
+    launch = acts.launch_id()
+
     def recorded(view, result):
+        entry = _recorded(view, result)
+        if launch is not None:
+            entry = replace(entry, fields={**entry.fields, "launch": launch})
+        return entry
+
+    def _recorded(view, result):
         if view.facts.error is not None:
             raise view.facts.error
         block = view.facts.block

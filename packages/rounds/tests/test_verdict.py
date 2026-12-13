@@ -1468,3 +1468,34 @@ def test_every_report_on_a_version_the_trace_check_did_not_run_on_is_refused(
         "trace: v1 holds no result: the check did not run on it; no report of v1 is "
         "recorded")
     assert unmet.fix.endswith(f"moxi rounds fold {ROUND}")
+
+
+# -- the launch a verdict was recorded in ------------------------------------------------
+
+@pytest.mark.parametrize("kind", ["design", "retro"])
+def test_a_verdict_recorded_inside_a_launch_carries_its_request_id(
+        round_dir, monkeypatch, kind):
+    fold(round_dir, question("Q1"), stage("B1"))
+    path = report(round_dir) if kind == "design" else other(round_dir, "retro")
+    monkeypatch.setenv("MOXI_LAUNCHER_REQUEST", "req-verdict-1")
+
+    record(path)
+
+    event = events(round_dir)[-1]
+    assert (event["type"], event["kind"], event["launch"]) == (
+        "verdict.recorded", kind, "req-verdict-1")
+
+
+def test_a_verdict_recorded_outside_a_launch_carries_no_launch(round_dir, monkeypatch):
+    from moxi import modules
+
+    fold(round_dir, question("Q1"), stage("B1"))
+    monkeypatch.delenv("MOXI_LAUNCHER_REQUEST", raising=False)
+    record(report(round_dir))
+    assert "launch" not in events(round_dir)[-1]
+
+    # With the stamp set but no launcher to name it, there is no launch either.
+    monkeypatch.setenv("MOXI_LAUNCHER_REQUEST", "req-absent")
+    monkeypatch.setattr(modules, "available", lambda name: False)
+    record(other(round_dir, "retro"))
+    assert "launch" not in events(round_dir)[-1]
