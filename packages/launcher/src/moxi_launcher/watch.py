@@ -43,8 +43,10 @@ this is the first pass to see it), the reading is `tick-running`, anchored at th
 holder's start, and its words name the pid, the start and the CPU used: a slow tick,
 not a stuck lock. Alive with no CPU since the pass before, it stays `lock-held` and its
 words say the holder looks hung. A pid that is gone (its holder died holding the lock,
-which the system freed with it) is said too. An open `tick-running` stop is replaced,
-and told, when the reading turns to another code.
+which the system freed with it) is said too, and so is a pid that now names a process
+started after the lock file was written: that process can't be the holder that wrote
+the pid, so the pid was reused and the lock is free. An open `tick-running` stop is
+replaced, and told, when the reading turns to another code.
 
 With no run line at all nothing reads as a stop, and reading 3 needs a stamp. A stop is
 told once under `("queue-stop", <code>, <anchor>)`, the anchor being the newest good run
@@ -494,7 +496,10 @@ def stop_reading(lines: Sequence[Mapping[str, Any]], stamp: Mapping[str, Any] | 
 
 def read_holder(env: Mapping[str, str] | None, now: float) -> tuple[int | None, Holder | None]:
     """The pid in the queue's lock file, and that process as a `Holder` while it lives
-    (None when there is no pid, it is gone, or it can't be read)."""
+    (None when there is no pid, it is gone, or it can't be read). A live process that
+    started after the lock file was last written can't be the holder that wrote its
+    pid (the pid was written when the lock was taken), so it reads as gone: the pid
+    a dead holder left was reused."""
     import psutil
     from moxi import proc
 
@@ -505,6 +510,14 @@ def read_holder(env: Mapping[str, str] | None, now: float) -> tuple[int | None, 
         return None, None
     found = proc.identity(pid)
     if found is None or not proc.alive(found):
+        return pid, None
+    try:
+        written = (tick_stamp.state_dir(env) / tick_stamp.LOCK_NAME).stat().st_mtime
+    except OSError:
+        written = None
+    # A start time read can move by about a second (see `proc.alive`), so only a
+    # start clearly after the write rules the process out.
+    if written is not None and found.started > written + 1.0:
         return pid, None
     try:
         cpu = psutil.Process(pid).cpu_times()
