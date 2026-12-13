@@ -163,6 +163,29 @@ def test_a_blocked_pass_releases_the_lock_and_starts_a_successor(monkeypatch):
     assert quiet.live_tickets() == []
 
 
+def test_a_changed_record_stops_the_pass_and_starts_a_successor(monkeypatch):
+    join()
+    stamps = iter([
+        quiet.RecordStamp("done", "first", ("a" * 40,)),
+        quiet.RecordStamp("done", "second", ("b" * 40,)),
+    ])
+    monkeypatch.setattr(quiet, "record_stamp", lambda **_more: next(stamps))
+    calls = []
+    monkeypatch.setattr(quiet, "wait_clear", lambda **_more: calls.append("wait"))
+
+    def ensure(repo, *, env=None, spawn=None):
+        assert not lander.held(repo, env)
+        calls.append("ensure")
+        return lander.Started("session", lander.log_file(repo, env))
+
+    monkeypatch.setattr(lander, "ensure", ensure)
+    ran = []
+
+    assert lander.run(REPO, step=ran.append, say=lambda _line: None) == "updated"
+    assert ran == [] and calls == ["wait", "ensure"]
+    assert quiet.live_tickets() == []
+
+
 def test_a_member_that_joins_while_the_lander_exits_is_taken(monkeypatch):
     join()
     reads = []

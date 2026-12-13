@@ -3,7 +3,8 @@
 ## Unreleased
 
 - `moxi rounds quiet -- COMMAND ...` now keeps install updates apart from checks,
-  finishes, verdicts and merge-queue lander passes with live process tickets. Both sides
+  finishes, verdicts, merge-queue lander passes and their background carry checks with
+  live process tickets. Both sides
   announce before they read, nested rounds commands share their holder's ticket, and a
   process that sees an update or a changed install record starts fresh. A lander starts
   its successor without inheriting the old ticket. Hand install updates can use the same

@@ -321,8 +321,8 @@ from moxi import times
 
 from . import (bookkeeping, builds, check_line, check_wait, checking, ci, claiming, drift,
                finish_gates, finish_lock, finishing, folders, landed, leads, log, places,
-               queue_ci, queue_file, queue_log, rebuilding, removal, retesting, step_workers,
-               telling, workers, write)
+               queue_ci, queue_file, queue_log, quiet, rebuilding, removal, retesting,
+               step_workers, telling, workers, write)
 from . import failures as failing
 from . import settings as own
 from . import state as states
@@ -3458,15 +3458,25 @@ class _Pass:
             return
         plan = pending.plan
         values = {**plan.values}
+        ticket = quiet.write_ticket("carry check", repo=self.repo, kind="carry",
+                                    env=self.env)
+        command_env = {quiet.TICKET_ENV: str(ticket.path)}
+
+        def on_done() -> None:
+            quiet.remove(ticket.path)
+
         try:
             if plan.kind == LOCAL_CHECK:
-                handle = self.ci.start_local(self.carry_place, values, wait_s=CARRY_WAIT_S)
+                handle = self.ci.start_local(
+                    self.carry_place, values, wait_s=CARRY_WAIT_S,
+                    command_env=command_env, on_done=on_done)
             else:
                 handle = self.ci.start_check(
                     self.carry_place, plan.argv, values, timeout_s=plan.timeout_s,
                     memory_mib=plan.memory_mib, workers=plan.workers, alone=plan.alone,
-                    wait_s=CARRY_WAIT_S)
+                    wait_s=CARRY_WAIT_S, command_env=command_env, on_done=on_done)
         except (OSError, GitError) as exc:
+            quiet.remove(ticket.path)
             self.say(f"lander of {self.repo}: batch {batch.id}: the check at "
                      f"{pending.commit[:12]} could not start: {exc}")
             return

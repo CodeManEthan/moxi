@@ -26,7 +26,7 @@ from test_queue_stack import configure_cap, make_stack, pass_obj
 from test_queue_telling import FakeComms
 
 from moxi_rounds import (batching, check_line, checking, ci, joining, leads, queue_ci,
-                         queue_file, queue_view, rebuilding, settings, telling)
+                         queue_file, queue_view, quiet, rebuilding, settings, telling)
 
 REACH_PY = """
 import sys
@@ -1031,6 +1031,29 @@ def ended_checks(batch_id: str | None = None) -> list[dict]:
     return [one for one in batch.runs if one.get("kind") == batching.CARRY_CHECK_ENDED]
 
 
+def test_a_background_carry_holds_its_own_quiet_ticket_until_the_check_ends(
+        repo, ready, fake, lander_pass, tmp_path):
+    gate = gated(fake)
+    moved(repo, ready, lander_pass)
+
+    lander_pass()
+
+    (handle,) = fake.started
+    (ticket,) = quiet.live_tickets()
+    assert ticket.verb == "carry check" and ticket.repo == "proj-a"
+    assert fake.checks[-1]["command_env"] == {quiet.TICKET_ENV: str(ticket.path)}
+    ran = tmp_path / "update-ran"
+    with pytest.raises(quiet.QuietTimeout):
+        quiet.run([sys.executable, "-c",
+                   f"from pathlib import Path; Path({str(ran)!r}).touch()"],
+                  patience_minutes=0, give_up_minutes=0, poll_s=0.01)
+    assert not ran.exists()
+
+    gate.set()
+    assert handle.wait(fake.GATE_S)
+    assert quiet.live_tickets() == []
+
+
 def test_the_check_starts_at_the_carrys_step_and_the_rest_of_the_pass_builds_nothing(
         repo, ready, fake, lander_pass, configure, monkeypatch):
     configure_cap(configure, 3)
@@ -1564,4 +1587,3 @@ def test_a_rerun_a_failure_log_and_a_removal_take_the_bound_they_are_given(
         queue_ci.PUSH_TIMEOUT_S, 60, queue_ci.PUSH_TIMEOUT_S, 60, queue_ci.PUSH_TIMEOUT_S,
         60, 60]
     assert queue_ci.PUSH_TIMEOUT_S == 300
-

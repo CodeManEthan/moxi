@@ -1,8 +1,9 @@
 """The quiet gate: keep gated rounds work and install updates from running together.
 
 A gated rounds process (`check` from the moment it holds its check slot, `finish`,
-`verdict`, and each lander pass) works only on the install it started on, and an update
-run through `moxi rounds quiet` runs only while no gated process is at work.
+`verdict`, each lander pass, and a carry's background check) works only on the install
+it started on, and an update run through `moxi rounds quiet` runs only while no gated
+process is at work.
 
 Both sides coordinate through ticket files under `STATE/rounds/quiet/` (`quiet_dir`):
 
@@ -184,8 +185,10 @@ def restart(argv: Sequence[str] | None = None, *,
     On POSIX this replaces the process (`exec`) and never returns. On Windows it
     runs itself as a child with the same arguments and returns the child's exit
     code, which the caller turns into its own exit (`Restarted`). `argv` defaults
-    to this process's own (`sys.argv`); `env` defaults to its environment."""
-    words = [str(word) for word in (sys.argv if argv is None else argv)]
+    to the interpreter and its original invocation (`sys.orig_argv`), preserving
+    interpreter flags and `-m`; `env` defaults to its environment."""
+    own = [sys.executable, *sys.orig_argv[1:]]
+    words = [str(word) for word in (own if argv is None else argv)]
     if not words:
         raise RuntimeError("no arguments to restart with")
     whole = dict(os.environ if env is None else env)
@@ -311,10 +314,13 @@ def is_live(pid: int, started: float) -> bool:
     return proc.alive(proc.ProcId(pid, float(started)))
 
 
-def ticket_path(who: proc.ProcId, *, env: Mapping[str, str] | None = None) -> Path:
-    """The ticket file path for `who`: `holders/<pid>-<start>.json`."""
+def ticket_path(who: proc.ProcId, *, kind: str | None = None,
+                env: Mapping[str, str] | None = None) -> Path:
+    """The ticket file path for `who`: `holders/<pid>-<start>.json`, or with
+    `kind`, `holders/<pid>-<start>-<kind>.json` for concurrent work in one process."""
     stamp = int(round(who.started * 1_000_000))
-    return holders_dir(env) / f"{who.pid}-{stamp}.json"  # noqa: MX7 -- machine identity stamp
+    suffix = "" if kind is None else f"-{kind}"
+    return holders_dir(env) / f"{who.pid}-{stamp}{suffix}.json"  # noqa: MX7 -- machine identity stamp
 
 
 # -- file helpers ------------------------------------------------------------------------
@@ -382,13 +388,13 @@ def remove(path: Path) -> bool:
 # -- tickets and pending -----------------------------------------------------------------
 
 def write_ticket(verb: str, *, round_name: str | None = None, stage: str | None = None,
-                 repo: str | None = None,
+                 repo: str | None = None, kind: str | None = None,
                  env: Mapping[str, str] | None = None) -> Ticket:
     """Write this process's holder ticket atomically under `holders_dir` and return it."""
     if not verb:
         raise ValueError("a quiet ticket names its verb")
     who = own_process()
-    path = ticket_path(who, env=env)
+    path = ticket_path(who, kind=kind, env=env)
     since = log.stamp()
     record: dict[str, object] = {
         "pid": who.pid,

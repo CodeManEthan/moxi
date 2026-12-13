@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import subprocess
 import sys
 import textwrap
 from pathlib import Path
@@ -101,6 +102,83 @@ def test_restart_windows_runs_itself_as_a_child_and_returns_its_code(monkeypatch
     code = quiet.restart(["moxi", "rounds", "finish", ROUND, "B1"])
     assert code == 7
     assert seen == [["moxi", "rounds", "finish", ROUND, "B1"]]
+
+
+@pytest.mark.parametrize("flags", [("-P",), ("-I",), ("-X", "utf8")])
+def test_restart_runs_a_real_second_interpreter_with_its_original_invocation(
+        tmp_path, flags):
+    seen = tmp_path / "restarted.json"
+    probe = "\n".join([
+        "import json, os, sys",
+        "from pathlib import Path",
+        "from moxi_rounds import quiet",
+        "target = Path(sys.argv[1])",
+        "if os.environ.get('MOXI_RESTART_PROBE') != 'second':",
+        "    os.environ['MOXI_RESTART_PROBE'] = 'second'",
+        "    quiet.restart()",
+        "target.write_text(json.dumps({'argv': sys.argv, 'orig': sys.orig_argv}), "
+        "encoding='utf-8')",
+    ])
+    argv = [PY, *flags, "-c", probe, str(seen), "same argument"]
+
+    done = subprocess.run(argv, check=False, capture_output=True, text=True, timeout=30)
+
+    assert done.returncode == 0, done.stderr
+    restarted = json.loads(seen.read_text(encoding="utf-8"))
+    assert restarted["argv"] == ["-c", str(seen), "same argument"]
+    assert any(restarted["orig"][at:at + len(flags)] == list(flags)
+               for at in range(len(restarted["orig"])))
+    assert restarted["orig"][-2:] == [str(seen), "same argument"]
+
+
+def test_python_m_gated_verb_restarts_in_a_real_second_interpreter(
+        build, declare, tmp_path):
+    declare("print('check ran after restart')")
+    starts = tmp_path / "starts.jsonl"
+    startup = tmp_path / "startup"
+    startup.mkdir()
+    (startup / "sitecustomize.py").write_text(textwrap.dedent(f"""
+        import json
+        import os
+        import sys
+        from pathlib import Path
+        from moxi_rounds import quiet
+
+        with Path({str(starts)!r}).open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps({{
+                "orig": sys.orig_argv,
+                "pending": quiet.read_pending() is not None,
+                "ticket": os.environ.get(quiet.TICKET_ENV),
+            }}) + "\\n")
+        original_wait_clear = quiet.wait_clear
+
+        def clear_then_wait(**kwargs):
+            pending = quiet.read_pending(env=kwargs.get("env"))
+            if pending is not None:
+                quiet.remove(pending.path)
+            return original_wait_clear(**kwargs)
+
+        quiet.wait_clear = clear_then_wait
+        """), encoding="utf-8")
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(
+        [str(startup), *([env["PYTHONPATH"]] if env.get("PYTHONPATH") else [])])
+    pending = quiet.write_pending(["update"])
+    try:
+        done = subprocess.run(
+            [PY, "-m", "moxi", "rounds", "check", ROUND, "B1"],
+            check=False, capture_output=True, text=True, timeout=30, env=env)
+    finally:
+        quiet.remove(pending.path)
+
+    assert done.returncode == 0, done.stderr
+    invocations = [json.loads(line) for line in starts.read_text(
+        encoding="utf-8").splitlines()]
+    expected = ["-m", "moxi", "rounds", "check", ROUND, "B1"]
+    gated = [one for one in invocations if one["orig"][-6:] == expected]
+    assert len(gated) == 2, (invocations, done.stdout, done.stderr)
+    assert [one["pending"] for one in gated] == [True, False]
+    assert [one["ticket"] for one in gated] == [None, None]
 
 
 # -- nested tickets ------------------------------------------------------------------------
@@ -217,6 +295,24 @@ def test_finish_restarts_on_a_live_pending(build, monkeypatch):
     assert quiet.live_tickets() == []
 
 
+def test_finish_restarts_before_work_on_a_changed_record(build, monkeypatch):
+    stamps = iter([
+        quiet.RecordStamp("done", "first", ("a" * 40,)),
+        quiet.RecordStamp("done", "second", ("b" * 40,)),
+    ])
+    monkeypatch.setattr(quiet, "record_stamp", lambda **_more: next(stamps))
+    calls = _blocked_restart(monkeypatch)
+    monkeypatch.setattr(
+        finishing, "_finish_gated",
+        lambda *_args, **_more: pytest.fail("finish ran after the install changed"))
+
+    with pytest.raises(quiet.Restarted) as raised:
+        finishing.finish(ROUND, "B1", by="coder")
+
+    assert raised.value.code == 99 and calls
+    assert quiet.live_tickets() == []
+
+
 def test_verdict_restarts_on_a_live_pending(build, monkeypatch, tmp_path):
     pending = quiet.write_pending(["update"])
     calls = _blocked_restart(monkeypatch, code=5)
@@ -225,6 +321,24 @@ def test_verdict_restarts_on_a_live_pending(build, monkeypatch, tmp_path):
             verdicts.record(ROUND, tmp_path / "report.md", by="critic")
     finally:
         quiet.remove(pending.path)
+    assert raised.value.code == 5 and calls
+    assert quiet.live_tickets() == []
+
+
+def test_verdict_restarts_before_work_on_a_changed_record(build, monkeypatch, tmp_path):
+    stamps = iter([
+        quiet.RecordStamp("done", "first", ("a" * 40,)),
+        quiet.RecordStamp("done", "second", ("b" * 40,)),
+    ])
+    monkeypatch.setattr(quiet, "record_stamp", lambda **_more: next(stamps))
+    calls = _blocked_restart(monkeypatch, code=5)
+    monkeypatch.setattr(
+        verdicts, "_record_gated",
+        lambda *_args, **_more: pytest.fail("verdict ran after the install changed"))
+
+    with pytest.raises(quiet.Restarted) as raised:
+        verdicts.record(ROUND, tmp_path / "report.md", by="critic")
+
     assert raised.value.code == 5 and calls
     assert quiet.live_tickets() == []
 

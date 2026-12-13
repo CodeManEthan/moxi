@@ -147,7 +147,7 @@ class FakeCi:
         return queue_ci.HeldRun(tuple(argv), code, self.check_ended, 2.5,
                                 str(place / "carry.log"), {"check_lock": 1})
 
-    def _background(self, place, argv, run):
+    def _background(self, place, argv, run, *, on_done=None):
         gate = self.check_gate
 
         def call(running):
@@ -158,28 +158,33 @@ class FakeCi:
                         raise queue_ci.Ended("the run was ended while it waited")
             return run()
 
-        started = queue_ci.Background(place, argv, call)
+        started = queue_ci.Background(place, argv, call, on_done=on_done)
         self.started.append(started)
         if gate is None:
             started.wait(self.GATE_S)
         return started
 
     def start_check(self, place, argv, values, *, timeout_s, memory_mib=None,
-                    workers=None, alone=False, wait_s=None):
+                    workers=None, alone=False, wait_s=None, command_env=None,
+                    on_done=None):
         record = len(self.checks)
         self.checks.append({})
-        started = self._background(place, argv, lambda: self.check(
-            place, argv, values, timeout_s=timeout_s, memory_mib=memory_mib,
-            workers=workers, alone=alone, wait_s=wait_s, record=record))
+        started = self._background(
+            place, argv, lambda: self.check(
+                place, argv, values, timeout_s=timeout_s, memory_mib=memory_mib,
+                workers=workers, alone=alone, wait_s=wait_s, record=record),
+            on_done=on_done)
         self.checks[record].update({"argv": list(argv), "values": dict(values),
                                     "timeout_s": timeout_s, "memory_mib": memory_mib,
                                     "workers": workers, "alone": alone, "wait_s": wait_s,
-                                    "place": place})
+                                    "place": place, "command_env": command_env})
         return started
 
-    def start_local(self, place, values, *, wait_s=None):
-        return self._background(place, ("ci-local", values["tip"]),
-                                lambda: self.local(place, values, wait_s=wait_s))
+    def start_local(self, place, values, *, wait_s=None, command_env=None,
+                    on_done=None):
+        return self._background(
+            place, ("ci-local", values["tip"]),
+            lambda: self.local(place, values, wait_s=wait_s), on_done=on_done)
 
     def local(self, place, values, *, wait_s=None):
         self.local_waits.append(wait_s)

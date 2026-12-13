@@ -1735,7 +1735,7 @@ for any other cause is said once in the lander's log, and the member is recorded
 landed without its Landed notice.
 
 **The quiet gate.** A check, from the moment it holds its check place, a finish, a
-verdict and each lander pass write a holder ticket under
+verdict, each lander pass and a carry's background check write a holder ticket under
 `STATE/rounds/quiet/holders/` before they work. They then read `pending.json` and the
 install's source record. A live pending update, an `updating` record or a record that
 changed since the process started makes the process remove its ticket and start again
@@ -1770,8 +1770,9 @@ taking the lock. A lander is started in a transient user unit (`systemd-run --us
 Either way it runs the interpreter of its starter in the repo's root, with its starter's
 `PATH`, `HOME`, `SSH_AUTH_SOCK`, `GH_TOKEN`, `GITHUB_TOKEN`, `GH_CONFIG_DIR`, the XDG
 roots and every `MOXI_` variable except `MOXI_ROUNDS_QUIET_TICKET`, and appends its
-output to `lander.log` beside the lock. Each pass has its own quiet ticket. If a pass
-finds an update or a changed install record, the lander releases its lock, waits for the
+output to `lander.log` beside the lock. Each pass has its own quiet ticket, and a carry's
+background check holds a separate one until it ends. If a pass finds an update or a changed
+install record, the lander releases its lock, waits for the
 update to clear, starts its successor through the same `ensure` path used by `next` and
 `queue`, and exits. It otherwise exits once nothing keeps it (no member waits, no batch
 runs, no message is still being tried, no head it pushed for a full run still owed a

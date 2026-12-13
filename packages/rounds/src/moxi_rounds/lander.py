@@ -50,8 +50,10 @@ through `ensure`, and exits. A successful pass removes its ticket before the nex
 
 **A carry's check** runs in a thread of the lander, beside its passes
 (`batching._Pass.start_carry`), in the carry worktree `batching.CARRY_PLACE`, its tag in that
-worktree's git folder; each pass reads its end first. When the lander ends while the
-check runs (a crash, a kill, a restart), the thread ends with it. In a transient unit
+worktree's git folder; each pass reads its end first. It holds a quiet ticket of its own
+until its background handle ends, so an install update waits for the check rather than
+making the lander exit around it. When the lander ends while the check runs (a crash, a
+kill, a restart), the thread ends with it. In a transient unit
 systemd ends the check's processes with the unit; started detached, they run on with no
 limit, holding their place in the machine's check line. The next lander's first pass
 finds the `carry check` with no end and no check of its own (`batching._Pass.sweep_carry`):
