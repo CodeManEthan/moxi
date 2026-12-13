@@ -3950,6 +3950,9 @@ a cloud session that has no result read yet, as `{"round", "stage", "repo", "tip
 "merge_base", "branch", "n", "at", "worktree"}`. It reads the logs alone: no git, no
 lock.
 
+Interface 7 widens `stage_build` with an open build's `worktree` and `scratch`
+folders, each with `~` expanded and None where the stage has no open build.
+
 A call never writes, the index included. A round whose log can't be read is returned as
 unreadable, with the file and the line, and is never left out. What a command refuses,
 its call raises as a `moxi_rounds.errors.RoundsError`, with `reason`, `fix` and
