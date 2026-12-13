@@ -197,8 +197,12 @@ def write_models_list(age: float) -> None:
 ])
 def test_a_refresh_that_fails_leaves_the_list_as_it_stands_and_says_so_with_its_age(
         launch, monkeypatch, mode, reason):
-    monkeypatch.setattr(oc, "MODELS_REFRESH_TIMEOUT", 0.5, raising=False)
+    monkeypatch.setattr(oc, "MODELS_REFRESH_TIMEOUT",
+                        0.5 if mode == "slow" else 60, raising=False)
     monkeypatch.setenv("FAKE_OPENCODE_REFRESH", mode)
+    if mode != "slow":
+        # A delay variable the fake does not read must not hold these answers.
+        monkeypatch.setenv("FAKE_OPENCODE_REFRESH_DELAY", "30")
     monkeypatch.setenv("FAKE_OPENCODE_FREE", f"{PICKLE},{MINIMAX},{GLM}")
     monkeypatch.setenv("FAKE_OPENCODE_FREE_REFRESHED", f"{PICKLE},{GLM}")
     write_models_list(age=2 * 3600 + 30)
@@ -211,6 +215,8 @@ def test_a_refresh_that_fails_leaves_the_list_as_it_stands_and_says_so_with_its_
     assert stale.startswith("OpenCode's model list could not be refreshed (")
     if mode == "slow":
         assert time.monotonic() - started < 15, "the refresh is bounded"
+    else:
+        assert time.monotonic() - started < 15, "a delay variable does not hold the answer"
 
 
 @pytest.mark.parametrize("pointed", [None, "OPENCODE_MODELS_URL", "OPENCODE_MODELS_PATH"])

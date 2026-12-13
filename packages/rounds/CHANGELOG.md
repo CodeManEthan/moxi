@@ -35,6 +35,12 @@
   `dark_widths`, `pages`, `max_pages` and `timeout_s`, each also settable in
   `[projects.<key>.render]` with `command` and `brief`; a `[[stage]]`'s `render_pages`;
   and `commission --render-page`.
+- A render of a round's note reads each repo's branch heads once, in one `git
+  for-each-ref`, in place of one `git rev-parse` per branch for each open build, and
+  writes a generated file (the note, the numbers, the register, the questions) only when
+  its text differs from the file on disk: an unchanged file keeps its time and inode.
+  The listing of open builds reads each repo's heads once per read the same way. The
+  text of every file, and when it is made, are as before.
 - A stage that names target systems is now proved on them before it finishes. The
   `ci` table takes `systems`, the full run's jobs that test each of macOS and Windows,
   and `systems_reference`, the branch of the target's reference run. Once `moxi rounds
