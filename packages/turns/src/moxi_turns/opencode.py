@@ -2,7 +2,7 @@
 
 ``launch`` owns one `opencode serve` (`opencode_server`) on loopback with a per-launch
 password, one OpenCode session it creates, and that server's event stream. The host is
-the endpoint: one process, the same socket protocol, `can` = start.
+the endpoint: one process, the same socket protocol.
 
 **Posting.** A delivery is posted with `POST /session/:id/prompt_async` under a message
 id the host mints, and only into an idle session, read from `GET /session/status`
@@ -13,7 +13,21 @@ taken at that turn's next step, and the running turn's own reply is never writte
 That status read is where a start takes effect: the ledger re-check
 (`entering`) runs first, then the status read, and a busy session refuses the start
 `busy-turn`. A deliver that meets a busy session waits for the next idle and is posted
-then. OpenCode has no Stop to hold.
+then. Before a delivery is posted the host asks the `prompt` listeners and puts their
+context before the delivery's text in the same post, separated by a blank line.
+
+**The stop handler.** At each idle of the session's main loop the host asks
+`endpoint.on_stop` before it ends the turn, with `stop_hook_active` true when this
+idle ends a turn the host already held once. A non-empty answer is posted into the
+idle session as one prompt, under a message id the host mints and records as part of
+the same turn, and the turn stays open. Each idle is held at most once, by one post
+that carries every answer given for it. A post that fails ends the turn as if nothing
+held it, logged.
+
+**Following `/new`.** While a window runs, a top-level session the window starts is
+followed: an open turn ends `aborted`, a delivery posted into the old session and not
+yet tied reads `Lost`, the host's session names the new session, `Ready(clear)` names
+it, and the host's session tree is rooted at the new session from then on.
 
 **Compaction.** `compact` posts `POST /session/:id/summarize` with the model of the
 session's last assistant message, or the launch's `model` option; with neither it fails
@@ -115,7 +129,7 @@ from .doctor import MODULE
 from .endpoint import EXPIRED, Endpoint
 from .harness import CommandRequest, Delivery, Harness, Live
 from .opencode_server import EventStream, Http, NoAnswer, Server, Unreachable
-from .results import Agent, Agents, Failed, Refused
+from .results import Agent, Agents, Failed, Refused, StopFacts
 
 log = logging.getLogger("moxi.turns.opencode")
 
@@ -312,7 +326,8 @@ class _Post:
 
 class OpenCodeHarness(Harness):
     name = "opencode"
-    can = frozenset({"deliver", "only-if-idle", "compact", "agents", "environ", "keep"})
+    can = frozenset({"deliver", "only-if-idle", "compact", "agents", "environ", "keep",
+                     "stop-handler"})
     mod_version = None
 
     def __init__(self, cwd, *, instructions: str | None = None, env=None, options=None,
@@ -393,6 +408,13 @@ class OpenCodeHarness(Harness):
         #: The session's context, in tokens, from its last assistant message that gave
         #: one; None before the first.
         self._context: int | None = None
+        #: Whether the open turn was already held once by a stop answer.
+        self._stop_held = False
+        #: A held post was sent and the loop has not resumed yet: a second idle
+        #: notice for the same idle is not a new idle.
+        self._hold_pending = False
+        #: Message ids of held posts, which belong to the turn they hold.
+        self._held_mids: set[str] = set()
 
     # -- life ----------------------------------------------------------------------------
 
@@ -596,6 +618,17 @@ class OpenCodeHarness(Harness):
         by_id = {i.get("id"): i for i in infos}
         last = next((i for i in reversed(infos) if i.get("role") == "assistant"), {})
         retry = None
+        held = False
+        if idle:
+            with self._lock:
+                open_turn = self._turn_id
+                was_held = self._stop_held
+                hold_pending = self._hold_pending
+            if open_turn is not None and not hold_pending:
+                if last:
+                    with self._lock:
+                        self._last = _brief(last)
+                held = self._attempt_hold(open_turn, sid, held_before=was_held)
         with self._lock:
             self._reconcile_wanted = False
             post = self._post
@@ -624,7 +657,7 @@ class OpenCodeHarness(Harness):
                     self._last = _brief(last)
                 elif self._held:
                     self._tie_locked(post)
-            if idle:
+            if idle and not held:
                 self._busy = False
                 self._end_turn_locked(outcome_of(self._last, errored=self._errored))
                 post = self._post
@@ -655,13 +688,24 @@ class OpenCodeHarness(Harness):
         compacted = False
         tool_call = None
         ask = None
+        idle_hit = False
+        follow: tuple[str, str | None] | None = None
         with self._lock:
             sid = self.session_id
             if kind in (PERMISSION_ASKED, QUESTION_ASKED):
                 ask = self._ask_of(kind, props, sid)
             elif kind == "message.part.updated":
                 tool_call = self._tool_part(props.get("part"), sid)
-            elif kind in ("session.created", "session.updated"):
+            elif kind == "session.created":
+                info = props.get("info") or {}
+                parent, child = info.get("parentID"), info.get("id")
+                if isinstance(child, str) and child and parent is not None and (
+                        parent == sid or parent in self._children):
+                    self._children.add(child)
+                elif (isinstance(child, str) and child and parent is None
+                        and child != sid and self.window is not None):
+                    follow = (child, self._follow_locked(child))
+            elif kind == "session.updated":
                 info = props.get("info") or {}
                 parent, child = info.get("parentID"), info.get("id")
                 if isinstance(child, str) and child and parent is not None and (
@@ -673,17 +717,25 @@ class OpenCodeHarness(Harness):
                     self._on_message(info)
             elif kind == "session.status" and props.get("sessionID") == sid:
                 if (props.get("status") or {}).get("type") == "idle":
-                    self._on_idle()
+                    idle_hit = True
                 elif not self._busy:
+                    self._hold_pending = False
                     self._open_turn_locked()
             elif kind == "session.idle" and props.get("sessionID") == sid:
-                self._on_idle()
+                idle_hit = True
             elif kind == "session.error" and props.get("sessionID") == sid:
                 if self._turn_id is not None:
                     self._errored = True
             elif kind == "session.compacted" and props.get("sessionID") == sid:
                 compacted = True
             self._changed.notify_all()
+        if follow is not None:
+            new_id, lost_id = follow
+            if lost_id is not None:
+                self.endpoint.lost(lost_id, "moved")
+            self._ready_event("clear", new_id)
+        if idle_hit:
+            self._handle_idle()
         if compacted:
             # Manual or automatic: `Ready(compact)`. An automatic compaction runs inside
             # the busy loop, so the open turn stays open.
@@ -857,7 +909,9 @@ class OpenCodeHarness(Harness):
         mid = info.get("id")
         post = self._post
         if info.get("role") == "user":
-            if mid is not None and mid not in self._seen_users:
+            if mid is not None and mid in self._held_mids:
+                self._hold_pending = False
+            elif mid is not None and mid not in self._seen_users:
                 self._seen_users.add(mid)
                 self._last_user = mid
             if post is not None and mid == post.mid:
@@ -883,18 +937,96 @@ class OpenCodeHarness(Harness):
             if self._held:
                 self._tie_locked(post)
 
-    def _on_idle(self) -> None:
-        """The session's loop ended. The server publishes both `session.status` idle and
-        `session.idle`; the second finds no open turn and does nothing."""
-        self._busy = False
-        if self._turn_id is None:
-            return
-        self._end_turn_locked(outcome_of(self._last, errored=self._errored))
+    def _follow_locked(self, new_id: str) -> str | None:
+        """Follow a window's new session, under the lock: the open turn ends
+        `aborted`, the session tree is rooted at `new_id`, and the id of a delivery
+        posted into the old session and not yet tied is returned for its `Lost`,
+        or None."""
+        lost_id = None
         post = self._post
-        if post is not None and post.admitted:
+        if post is not None:
+            lost_id = post.delivery.id
             self._post = None
-            self.endpoint.lost(post.delivery.id, "untied: the session went idle with no "
+        if self._turn_id is not None:
+            self._end_turn_locked("aborted")
+        self.session_id = new_id
+        self._children.clear()
+        self._busy = False
+        self._last = {}
+        self._errored = False
+        self._last_user = None
+        return lost_id
+
+    def _handle_idle(self) -> None:
+        """An idle of the main loop, outside the lock: ask the stop handler first;
+        a hold keeps the turn open, else the turn ends. The server publishes both
+        `session.status` idle and `session.idle` for one idle; the second finds
+        the hold pending, or no open turn, and does nothing."""
+        with self._lock:
+            if self._turn_id is None or self._hold_pending:
+                return
+            turn_id, held_before = self._turn_id, self._stop_held
+            sid = self.session_id
+        if self._attempt_hold(turn_id, sid, held_before=held_before):
+            return
+        with self._lock:
+            if self._turn_id != turn_id or self._hold_pending:
+                return
+            self._busy = False
+            self._end_turn_locked(outcome_of(self._last, errored=self._errored))
+            post = self._post
+            if post is not None and post.admitted:
+                self._post = None
+                lost_id = post.delivery.id
+            else:
+                lost_id = None
+        if lost_id is not None:
+            self.endpoint.lost(lost_id, "untied: the session went idle with no "
                                "reply to the posted message")
+
+    def _attempt_hold(self, turn_id: str, sid: str | None, *, held_before: bool) -> bool:
+        """Ask at one idle and post its answers as one held post. True when the
+        turn was held. A failed post is logged and reads as no hold."""
+        facts = StopFacts(turn_id=turn_id, session_id=sid,
+                          stop_hook_active=held_before)
+        answer = self.endpoint.on_stop(facts)
+        if not answer:
+            return False
+        return self._post_hold(turn_id, sid, [answer])
+
+    def _post_hold(self, turn_id: str, sid: str | None, answers: list[str]) -> bool:
+        """Post every answer given for one idle as one prompt of the same turn,
+        under a minted message id. True when the server took it."""
+        text = "\n\n".join(a for a in answers if a)
+        if not text or sid is None:
+            return False
+        mid = mint_message_id()
+        with self._lock:
+            if self._turn_id != turn_id or self._stop.is_set():
+                return False
+            http = self.http
+            if http is None:
+                return False
+            self._stop_held = True
+            self._hold_pending = True
+            self._held_mids.add(mid)
+        try:
+            code, _answer = http.request(
+                "POST", f"/session/{sid}/prompt_async",
+                {"messageID": mid, "parts": [{"type": "text", "text": text}]})
+        except (Unreachable, NoAnswer) as exc:
+            log.warning("the held post for turn %s had no answer: %s; the turn ends",
+                        turn_id, exc)
+            with self._lock:
+                self._hold_pending = False
+            return False
+        if 200 <= code < 300:
+            return True
+        log.warning("the held post for turn %s answered %s; the turn ends",
+                    turn_id, code)
+        with self._lock:
+            self._hold_pending = False
+        return False
 
     def _open_turn_locked(self) -> None:
         self._busy = True
@@ -904,6 +1036,7 @@ class OpenCodeHarness(Harness):
         turn_id = self._last_user or f"turn-{self.endpoint.nonce}-{self._turns}"
         self._last_user = None
         self._turn_id, self._errored, self._last = turn_id, False, {}
+        self._stop_held, self._hold_pending = False, False
         post = self._post
         if post is None:
             self._held = False
@@ -926,6 +1059,7 @@ class OpenCodeHarness(Harness):
             self._held = False
             self.endpoint.turn_released(turn_id)
         self._turn_id = None
+        self._stop_held, self._hold_pending = False, False
         self.endpoint.turn_ended(turn_id, outcome)
 
     # -- the core's calls ----------------------------------------------------------------
@@ -1069,9 +1203,16 @@ class OpenCodeHarness(Harness):
         with self._lock:
             self._changed.wait(WAIT_STEP)
 
+    def _prompted(self, d: Delivery) -> str:
+        """`d`'s text with the `prompt` listeners' context before it, separated
+        by a blank line, or `d`'s text alone when they give none."""
+        context = self.endpoint.prompt(d.text, d.by, delivery_id=d.id, opens=True)
+        return f"{context}\n\n{d.text}" if context else d.text
+
     def _submit(self, d: Delivery) -> None:
         """Post `d` once the host is ready and the session idle; settle it on every
         road (the adapter's duty, `harness.py`)."""
+        text = self._prompted(d)
         while True:
             if self._stop.is_set():
                 self.endpoint.on_refused(d.id, "gone")
@@ -1094,7 +1235,7 @@ class OpenCodeHarness(Harness):
                 if reason != EXPIRED:
                     self.endpoint.on_refused(d.id, reason)
                 return
-            outcome = self._post_once(d)
+            outcome = self._post_once(d, text)
             if outcome == "posted":
                 return
             if outcome == "busy" and d.only_if_idle:
@@ -1105,7 +1246,7 @@ class OpenCodeHarness(Harness):
             else:
                 self._wait()
 
-    def _post_once(self, d: Delivery) -> str:
+    def _post_once(self, d: Delivery, text: str) -> str:
         """One status read and post: "posted" (the stream or the reconcile settles it),
         "busy", "offline" or "retry" (nothing was admitted), or "refused" (settled)."""
         sid, http = self.session_id, self.http
@@ -1125,7 +1266,7 @@ class OpenCodeHarness(Harness):
         try:
             code, answer = http.request("POST", f"/session/{sid}/prompt_async",
                                         {"messageID": mid,
-                                         "parts": [{"type": "text", "text": d.text}]})
+                                         "parts": [{"type": "text", "text": text}]})
         except Unreachable as exc:
             self._unpost(post)
             log.warning("a post found no server: %s", exc)
@@ -1364,4 +1505,5 @@ atexit.register(_close_hosts)
 __all__ = [
     "launch",
     "launch_args",
+    "launch_config",
 ]

@@ -103,7 +103,11 @@ out of the harness. This package is turns' whole public API, the announcement's
                                             # host as a process of its own:
                                             # wait_ready(harness_pid=its pid)
     turns.opencode_host_available()      # True when the OpenCode host can start (an
-                                         # opencode binary, and Unix sockets here)
+                                         # opencode binary resolves)
+    turns.opencode.launch_config(options, instructions_path)
+                                         # the config object the host lays into its
+                                         # server: options, with turns' instructions
+                                         # named when there is an instructions file
     lookup = turns.opencode_command_lookup(binary, version, env)   # OpenCode's agent
                                          # shell and its bare-moxi application path
     turns.Guard(name, calls, *, who="any", match=None, match_flags="", judge=None,

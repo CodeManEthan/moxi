@@ -113,7 +113,7 @@ CAPABILITIES = {
     "deliver": (True, True, True),
     "only-if-idle": (True, True, True),
     "steer": (True, True, False),
-    "stop-handler": (True, True, False),
+    "stop-handler": (True, True, True),
     "clear": (True, False, False),
     "exit": (True, False, False),
     "compact": (True, True, True),
