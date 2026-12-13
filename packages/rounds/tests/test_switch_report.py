@@ -4,10 +4,12 @@ the lead."""
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
-from moxi_rounds import (commissioning, log, next_step, opening, report_block, state,
-                         switch_scan, switches, verdicts)
+from moxi_rounds import (commissioning, log, next_step, opening, report_block, showing,
+                         state, switch_scan, switches, verdicts)
 from moxi_rounds.errors import BadBlock, Refused
 from moxi_rounds.gitreads import Git
 from moxi_rounds.switches import Core, Reading
@@ -378,4 +380,27 @@ def test_next_does_not_read_a_key_the_operator_owes():
 
     core = Core(read=read, timers=lambda module, key: [])
 
+    assert next_step.switch_steps(view, core=core) == ()
     assert next_step.lead_steps(view, core=core) == ()
+
+
+def test_next_and_the_notice_pass_read_no_key_the_operator_owes(monkeypatch):
+    view = folded(recorded(key="rounds:a.key", stage="B1", needs="operator"),
+                  recorded("N2", key="rounds:b.key", stage="B1"),
+                  {"type": "finish.done", "stage": "B1", "tip": "abc"})
+    read = []
+
+    def counted(module, key):
+        read.append(key)
+        return Reading(declared=False)
+
+    def fenced(module, key):
+        return ["a-timer"] if key == "b.key" else []
+
+    monkeypatch.setattr(switches, "CORE", Core(read=counted, timers=fenced))
+    found = showing.Shown(name="proj-a/a-round", project="proj-a", slug="a-round",
+                          round_dir=Path("a-round"), state=view)
+
+    assert [group for group in next_step._groups(found, {}, {})
+            if group["step"].startswith("switch ")] == []
+    assert read == []

@@ -73,9 +73,9 @@ AS_TIMER = ("judged as a timer, so if it should keep running, remove it and add 
 #: means. The set may grow; a reader treats a word it does not know, and None, as its
 #: fallback.
 CAUSES = ("elsewhere", "no-supervisor", "removing", "switched-off", "unknown", "not-here",
-          "missing", "not-wrapped", "listening", "stopped", "not-running", "no-login",
-          "running", "running-off", "login-off", "off", "armed-off", "not-armed",
-          "schedule-failed", "last-run", "armed", "health")
+          "missing", "not-wrapped", "listening", "idle", "stopped", "not-running",
+          "no-login", "running", "running-off", "login-off", "off", "armed-off",
+          "not-armed", "schedule-failed", "last-run", "armed", "health")
 
 
 @dataclass(frozen=True)
@@ -300,10 +300,24 @@ def _state_verdict(row: Row, st, is_enabled, *, socket, supervisor, booted, unre
     if user and state.is_wrapped(row) and st.wrapped is None:
         return Verdict("warn", "not wrapped: runs are neither gated nor recorded",
                        _cmd("enable" if is_enabled else "disable", row), cause="not-wrapped")
+    if row.kind == "triggered":
+        return _triggered(st)
     if row.kind == "daemon":
         return _daemon(row, st, is_enabled=is_enabled, socket=socket, booted=booted,
                        module_stop=module_stop)
     return _timer(row, st, is_enabled=is_enabled)
+
+
+def _triggered(st) -> Verdict:
+    """A service another unit's run starts: missing was already said. A failed run is
+    warned with its log; a run in progress is ok; otherwise it is idle until that unit
+    ends a run."""
+    if st.state == "failed":
+        detail = f" ({st.detail})" if st.detail else ""
+        return Verdict("warn", f"last run failed{detail}", st.log, cause="last-run")
+    if st.state == "active":
+        return Verdict("ok", "running", cause="running")
+    return Verdict("ok", "idle until another unit's run starts it", cause="idle")
 
 
 def _missing(row: Row, *, is_enabled: bool) -> Verdict:
