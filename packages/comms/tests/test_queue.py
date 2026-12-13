@@ -604,6 +604,33 @@ def test_a_relook_before_backoff_ends_releases_at_the_due_time(
     assert wait_until(lambda: peer.handed() == [mid, mid])
 
 
+def test_a_backoff_timer_waits_when_the_session_has_gone_cold(
+        rig, reads, peers, caplog):
+    reads[REVIEWER_Q] = cache.WARM
+    peer = peers()
+    backed_off = post(rig, [REVIEWER_Q], "release this after its backoff")
+    assert wait_until(lambda: peer.handed() == [backed_off])
+
+    peer.turn(unhandled=[backed_off], hand_in_failed=True, turned=False)
+    rig.clock.advance(1)
+    peer.activity(kind="relook")
+    assert peer.handed() == [backed_off]
+
+    reads[REVIEWER_Q] = cache.COLD
+    cold_held = post(rig, [REVIEWER_Q], "hold this while the session is cold")
+    row_for(rig, REVIEWER_Q, cold_held)
+    rig.clock.advance(4)
+    with caplog.at_level(logging.INFO, logger="comms.daemon"):
+        with rig.daemon._backoff_cond:
+            rig.daemon._backoff_cond.notify_all()
+        assert wait_until(lambda: "its cache reads cold" in caplog.text)
+
+    assert peer.handed() == [backed_off]
+    reads[REVIEWER_Q] = cache.WARM
+    peer.ready("resume")
+    assert peer.handed() == [backed_off, backed_off, cold_held]
+
+
 def test_one_messages_backoff_does_not_hold_another_message(rig, reads, peers):
     reads[REVIEWER_Q] = cache.WARM
     peer = peers()

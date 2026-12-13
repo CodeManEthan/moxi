@@ -3869,7 +3869,7 @@ class Daemon:
                 self._backoff_cond.notify_all()
 
     def _backoff_loop(self) -> None:
-        """Release skipped rows when their earliest unhandled-hand delay ends."""
+        """Release skipped rows when their delay ends and the binding's read passes."""
         while not self._stop.is_set():
             with self._backoff_cond:
                 if not self._backoff_releases:
@@ -3884,8 +3884,12 @@ class Daemon:
                 if self._backoff_releases.get(q) is not release:
                     continue
                 del self._backoff_releases[q]
+            with self._lock:
+                if self.bindings.get(q) is not release.binding:
+                    continue
             try:
-                self._release(release.binding, flagged=release.flagged)
+                if self._passing(release.binding):
+                    self._release(release.binding, flagged=release.flagged)
             except Exception:                                      # noqa: BLE001
                 log.exception("back-off release for %s failed; its rows wait for the "
                               "next release point", release.binding.qualified)
