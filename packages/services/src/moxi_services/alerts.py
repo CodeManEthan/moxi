@@ -21,9 +21,10 @@ The rows failing in a pass come from three places:
 - `moxi doctor --json`, run as a child with the pass's own interpreter and bounded at
   `DOCTOR_TIMEOUT_S`: each `fail` row. A child that exits other than 0 or 1, overruns the
   bound or prints no list of rows gives the row `moxi doctor run` instead.
-- services' views: each timer (of any module, a user or adopted row) whose verdict cause
-  is `last-run`, as the row `services <id> last run`. Doctor gives such a run as `warn`,
-  so the two never name one failure twice.
+- services' views: each timer (of any module, services' own included, a user or adopted
+  row) whose verdict cause is `last-run`, as the row `services <id> last run`. Doctor
+  gives such a run as `warn`, so the two never name one failure twice. The pass's own
+  timer, `services/alerts`, is the one left out: its failure is the next source's row.
 - the pass's own previous run line: one whose exit is not 0, or that reads `not-started`
   or `unreadable`, gives the row `services alerts pass`, confirmed on sight.
 
@@ -440,10 +441,17 @@ def failing_rows(rows: Iterable[Mapping]) -> list[Failing]:
 
 def failing_views(views: Iterable) -> list[Failing]:
     """Each services view whose timer's newest run failed (verdict cause `last-run`), as
-    the row `services <id> last run` with the verdict's reason and fix."""
+    the row `services <id> last run` with the verdict's reason and fix. The pass's own
+    timer, `services/alerts`, is left out: its failed run is `PASS_ROW`, told on sight."""
     return [Failing(MODULE, f"{view.row.id} last run", view.verdict.reason,
                     view.verdict.fix)
-            for view in views if view.verdict.cause == "last-run"]
+            for view in views if view.verdict.cause == "last-run"
+            and not _is_pass(view.row)]
+
+
+def _is_pass(row) -> bool:
+    """True for the module row of the pass's own timer."""
+    return isinstance(row, rows.ModuleRow) and (row.module, row.name) == (MODULE, TIMER)
 
 
 def pass_failed(lines: Sequence[Mapping]) -> Failing | None:
@@ -747,10 +755,12 @@ def send(record: Record, owed: Sequence[Owed], episodes, *, now: float, host: st
 
 
 def _all_rows() -> list:
-    """Every row services lists: the user's, then every installed module's."""
+    """Every row services lists: the user's (but one hidden by a services unit's name),
+    then every installed module's, services' own included."""
     found: list = []
+    own = rows.own_units()
     try:
-        found += store.read_rows()
+        found += [r for r in store.read_rows() if r.name not in own]
     except ServicesError:
         pass
     return found + rows.module_rows()[0]

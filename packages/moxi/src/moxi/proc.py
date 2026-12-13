@@ -26,10 +26,12 @@
   lifeline) calls to stop when its parent goes, and `lifeline_kind` tells such a child
   which lifeline it holds, without reading stdin.
 - `identity` and `alive` name a process by its pid and start time, so a pid the system
-  has given to another process since never matches. `end_tree` ends the process such an
-  identity names and every descendant, TERM first, then KILL.
-- `process_env` reads another process's environment as it was started, where the system
-  lets one: Linux and macOS. `cmdline` reads its command line, on Windows too.
+  has given to another process since never matches. `children` lists the live direct
+  children of the process such an identity names, and `end_tree` ends that process and
+  every descendant, TERM first, then KILL.
+- `process_env` reads another process's environment, where the system lets one: on
+  Linux and macOS as it was started, on Windows as it is now. `cmdline` reads its
+  command line.
 - `status` says how a detached child this process started ended.
 - `parent` reads another process's parent pid, with the standard library only.
 - `run` and `spawn` take `cap=`, a memory cap (`Cap`) or its plan (`CapPlan`): the
@@ -1782,6 +1784,50 @@ def _listed_alive(proc: ProcId) -> bool:
         return False
 
 
+def children(proc: ProcId) -> list[ProcId] | None:
+    """The live direct children of the process `proc` names, ordered by start time, then
+    pid: `[]` when it has none, None when that can't be told.
+
+    A child is a process whose parent pid is `proc`'s pid and whose start time is not
+    earlier than the parent's: psutil's `Process.children()` reads the process table
+    (`/proc` on Linux, the kernel's process list on macOS, a Toolhelp snapshot on
+    Windows) and keeps only such children, so a process that names an earlier holder of
+    the pid as its parent is left out (Windows never reparents, so that happens there).
+    A child that ended and was not yet reaped (a zombie), or that ends while the read
+    runs, is left out, as `alive` reads it ended. Grandchildren are not listed: call
+    `children` on each child. On Linux and macOS a process whose parent ended is listed
+    under its new parent (init or a subreaper); on Windows it is listed under no one.
+
+    None when `proc` names no live process (`alive` is false before or after the walk,
+    so a pid given to another process while the read runs never lists that process's
+    children, and a pid that is not a positive `int` gives None), and when the system
+    refuses a child's start time or the process table can't be read: leaving such a
+    child out could read a busy parent as idle. It raises no psutil error. Each call
+    walks the whole process table once.
+    """
+    if not _a_pid(proc.pid) or not alive(proc):
+        return None
+    import psutil
+
+    try:
+        found = psutil.Process(proc.pid).children()
+    except psutil.Error:
+        return None
+    listed = []
+    for child in found:
+        try:
+            if child.status() == psutil.STATUS_ZOMBIE:
+                continue
+            listed.append(ProcId(child.pid, child.create_time()))
+        except psutil.NoSuchProcess:
+            continue
+        except psutil.Error:
+            return None
+    if not alive(proc):
+        return None
+    return sorted(listed, key=lambda item: (item.started, item.pid))
+
+
 def end_tree(root: ProcId, *, grace_s: float | None = None, reap: bool = True) -> None:
     """End the process `root` names and every descendant, on every system: TERM first,
     then KILL to whatever is left after `grace_s` seconds (`KILL_GRACE` when None).
@@ -1841,18 +1887,22 @@ def _quiet(call):
 # -- environment and command line ---------------------------------------------------------
 
 def process_env(pid: int) -> dict[str, str] | None:
-    """The environment process `pid` was started with, or None when it can't be read.
+    """The environment of process `pid`, or None when it can't be read.
 
-    Linux reads `/proc/<pid>/environ`. macOS asks the kernel for the process's arguments
-    (`sysctl` with `KERN_PROCARGS2`), which answers only for a process of the same user.
-    Windows, and any other system, returns None. A process that is gone, or one the
-    system won't show, returns None everywhere.
+    Linux reads `/proc/<pid>/environ` and macOS asks the kernel for the process's
+    arguments (`sysctl` with `KERN_PROCARGS2`), which answers only for a process of the
+    same user; both read the environment the process started with, so a variable it set
+    or removed itself since is not seen. Windows asks psutil, which reads the process's
+    current environment, so a variable it set or removed since it started is seen there,
+    and which is refused another account's processes and protected ones. Any other
+    system returns None. A process that is gone, or one the system won't show, returns
+    None everywhere.
 
-    What is read is the environment the process started with: a variable it set or
-    removed itself since is not seen. An entry without `=` is skipped, and bytes that are
-    not UTF-8 are replaced. Standard library only.
+    On Linux and macOS an entry without `=` is skipped and bytes that are not UTF-8 are
+    replaced. Names keep the case the process holds them in; Windows compares them
+    without case.
     """
-    if not _a_pid(pid) or _WINDOWS:
+    if not _a_pid(pid):
         return None
     try:
         return _env(pid)
@@ -2267,6 +2317,7 @@ __all__ = ["LIFELINE_ENV", "RUN_TAG_ENV", "CODES_KEPT", "CAP_START_S", "ENDED_EX
            "plain_text", "ProcId", "run",
            "spawn", "tie", "Handle", "exec_env", "lifeline", "lifeline_kind",
            "last_interrupt", "identity",
-           "alive", "end_tree", "process_env", "cmdline", "status", "parent", "Cap",
+           "alive", "children", "end_tree", "process_env", "cmdline", "status", "parent",
+           "Cap",
            "CapError", "CapPlan", "HeldCap", "Policy", "Reaped", "cap_plan",
            "cap_policy", "capped_argv", "capped_here", "reap"]

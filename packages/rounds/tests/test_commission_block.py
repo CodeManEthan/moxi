@@ -101,10 +101,14 @@ def test_the_block_says_the_build_its_dirs_commands_and_who_finishes_after_what(
     assert said[:2] == [f"round {ROUND}   stage B1   flow full",
                         f"repo proj-a   branch work   base {base}   target main"]
     assert said[4] == "         (logs and probes only: removed when the build ends)"
-    assert said[5:] [:6] == [
+    assert said[5:] [:7] == [
         "you run three commands, from the worktree: moxi rounds claim (first), moxi rounds "
         "next, moxi rounds finish",
         "a question for the operator: tell your lead",
+        "a setting you add that is off by default, or a step the work needs after landing "
+        "before it runs as built, is a switch: record it when you add it, moxi rounds "
+        f"switch {ROUND} (--key MODULE:KEY | --what TEXT) --how TEXT --needs "
+        "lead|operator --stage B1",
         "finish: merge into main, by builder, after its verification is recorded "
         "publishable by the checker.",
         "        You do not record a verdict or mark a finding.",

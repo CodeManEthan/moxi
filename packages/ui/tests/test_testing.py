@@ -924,11 +924,17 @@ def test_a_browser_and_its_playwright_that_have_gone_are_launched_again(tmp_path
     browsers_dir = Path(os.environ["PLAYWRIGHT_BROWSERS_PATH"])
     out = _run_inner_for(tmp_path, engine, browsers_dir, """
         import asyncio
+
+        import psutil
         from greenlet import GreenletExit
+        from moxi_ui.testing import WAIT_S
 
         def test_a_browser_ended_from_outside(ui_browser, tmp_path_factory):
             ui_browser.new_page().close()
-            end_the_browser(tmp_path_factory, end_driver=True)
+            child_pids = {found.pid for found in psutil.Process().children()}
+            ended = end_the_browser(tmp_path_factory, end_driver=True)
+            psutil.wait_procs([found for found in ended if found.pid not in child_pids],
+                              timeout=WAIT_S)
             ui_browser._dispatcher_fiber.throw(GreenletExit)
             assert ui_browser._dispatcher_fiber.dead
             asyncio._set_running_loop(ui_browser._loop)

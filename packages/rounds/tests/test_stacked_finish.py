@@ -62,7 +62,7 @@ class Built:
         checking.check(self.name, "B1", by="coder")
         report = self.path.parent / "build-report.md"
         report.write_text("# report\n\n```toml rounds\n" + "\n".join([
-            'kind = "build"', 'verdict = "publishable"', 'pass = "full"',
+            'kind = "build"', 'switches = "none"', 'verdict = "publishable"', 'pass = "full"',
             'by = "critic"', 'model = "a-model"', 'stage = "B1"',
             f'head = "{self.tree.rev()}"']) + "\n```\n", encoding="utf-8")
         verdicts.record(self.name, report, by="critic")

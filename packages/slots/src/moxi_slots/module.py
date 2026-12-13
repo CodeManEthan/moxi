@@ -5,7 +5,11 @@ Standard library only, and imports nothing of slots: it loads on every system.
 
 #: Schema 4: the server's daemon names its slice.
 ANNOUNCES = 4
-INTERFACES = frozenset({1})
+#: Interface 2 adds `capture`, a run pane's visible rows as plain text.
+INTERFACES = frozenset({
+    1,
+    2,
+})
 #: The module other code calls.
 API = "moxi_slots.api"
 #: What `moxi slots` runs, in process, as `main(argv, prog="moxi slots")`.

@@ -68,9 +68,12 @@ the directory.
 
 One file, `CONFIG/comms/config.toml`. Every key is optional, and so is the whole file.
 `moxi config comms init` writes it with every key commented out at its default, and
-`moxi config comms check` exits non-zero when it does not load. A malformed file, an
-unknown key, a retired key or a value of the wrong type is refused with the file, the
-key and the fix. The daemon refuses to start on such a file. Once it runs, a file that
+`moxi config comms check` exits non-zero when it does not load. A malformed file, a
+retired key or a value of the wrong type is refused with the file, the key and the
+fix. An unknown key is refused the same way, unless another copy of comms installed
+on this machine declares it: then the key is left out with a warning, and this copy
+runs without it. Every other unknown key, a typo included, is still refused. The
+daemon refuses to start on a file it refuses. Once it runs, a file that
 stops loading leaves it on its last good settings: it logs the error once for each
 change of the file, and picks the file up again when it loads.
 

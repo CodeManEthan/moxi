@@ -160,7 +160,7 @@ from typing import Any
 from moxi import files
 from moxi import times
 
-from . import catalog, notices, parks, quiet, slots, store, targets
+from . import catalog, notices, parks, quiet, slots, store, stuck, targets
 
 log = logging.getLogger("moxi.launcher.job")
 
@@ -560,6 +560,14 @@ class RelaunchJob:
         try:
             if self.ended_here:
                 self._tell()
+                run = store.get_run(self.conn, self.run_id)
+                if (run is not None and self.row is not None
+                        and stuck.run_has_input(run, store.run_events(self.conn,
+                                                                     self.run_id))):
+                    cache = stuck.LOOK if self._cache is LOOK else self._cache
+                    stuck.after(self.conn, self.row, run.session_id, run.run_id,
+                                cache=cache, slots_api=self.slots_api,
+                                comms=self.comms, current=self.settings, now=self.wall())
         finally:
             if self.target is not None:
                 self.target.close()

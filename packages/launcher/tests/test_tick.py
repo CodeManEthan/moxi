@@ -869,7 +869,7 @@ def test_claude_stable_prefix_support_does_not_cache_a_real_nonzero_exit(
     assert tick._CLAUDE_STABLE_PREFIX_SUPPORT == {}
 
 
-def test_the_declaration_goes_on_the_first_run_only(usage, brief, tmp_path):
+def test_a_probe_request_never_reads_the_jobs_stored_declaration(usage, brief, tmp_path):
     write_rotation(("a1", HARNESS_A, 1))
     job = add(brief, tmp_path, "--id", "j")
     conn = store.connect()
@@ -879,7 +879,7 @@ def test_the_declaration_goes_on_the_first_run_only(usage, brief, tmp_path):
         conn.close()
     item = rotation.entry("a1", {"harness": HARNESS_A})
     job = find("j")
-    assert tick.launch_request(job, item, "r", first=True).declaration == "d1"
+    assert tick.launch_request(job, item, "r", first=True).declaration is None
     assert tick.launch_request(job, item, "r", first=False).declaration is None
 
 

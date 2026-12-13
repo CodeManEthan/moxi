@@ -223,8 +223,9 @@ Each port maps its own outcomes to `REQUEUE`:
 - **Codex** never returns `REQUEUE`. Its receipt is the digest's id, which is also the
   `ref` it hands turns, and the digest settles from turns' own outcome: at the end of
   the turn that names the ref, or at once as `unhandled` when turns refuses it or says it
-  is lost, so the daemon hands it again. A hand-in whose answer never came is waited
-  on, not put back: the text may already be in a turn.
+  is lost. A refusal or loss carries `hand_in_failed: true`, so that report settles the
+  digest but releases no mail; its rows wait for the next release point. A hand-in whose
+  answer never came is waited on, not put back: the text may already be in a turn.
 - **OpenCode** returns `REQUEUE` when nothing was admitted: the status read before the
   post doesn't say idle, the post can't connect, or the server answers it with a 5xx, a
   429 or any refusal. Its receipt is the message id comms chose, also when a post got no
