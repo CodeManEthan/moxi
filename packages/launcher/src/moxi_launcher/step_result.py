@@ -43,6 +43,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from moxi import times
+
 from . import live, queue, queue_store, round_step, store
 
 #: rounds' read API interface that offers `launch_results`.
@@ -123,7 +125,7 @@ def done_words(answer: Mapping[str, Any], *, ended: bool) -> str:
     result = answer.get("result") or {}
     tail = ", and the queue ended its session." if ended else "."
     return (f"ended done: its run recorded {answer.get('round')}'s {answer.get('step')} "
-            f"result ({result.get('verdict')}) at {result.get('at')}{tail}")
+            f"result ({result.get('verdict')}) at {times.moment(result.get('at'))}{tail}")
 
 
 # -- the tick's read ---------------------------------------------------------------------
