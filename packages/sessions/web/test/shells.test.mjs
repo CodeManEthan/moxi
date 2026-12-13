@@ -4,7 +4,7 @@ import test from "node:test";
 import { countsOf, DEFAULT_LEVELS, threadOf } from "../src/activity.ts";
 import {
   LAST_4_KB, paneTail, parseLiveTails, parseShells, ranWords, runningKeys, shellEndWords, shellKey, shellMiniWords, shellsPath,
-  shellStartWords, shellStateWords, shellWhat, shownTail,
+  shellStartWords, shellStateWords, shellWhat, shownTail, tailsLive,
 } from "../src/shells.ts";
 import { itemOf } from "../src/views.ts";
 
@@ -47,20 +47,29 @@ test("both routes are asked for one session by harness and id", () => {
   assert.equal(shellsPath("codex", "019a-b"), "api/shells?harness=codex&session=019a-b");
 });
 
-test("an open shell runs only while turns lists the session, and on Codex only while its whole list names it", () => {
+test("an open shell runs only while turns lists the session, and where it offers shells only while its whole list names it", () => {
   const open = shell({ status: "open", ended_at: null, exit_code: null });
   const done = shell({ id: "t2" });
   // No turns session: nothing runs.
-  assert.deepEqual([...runningKeys([open], null, "claude")], []);
+  assert.deepEqual([...runningKeys([open], null)], []);
+  assert.equal(tailsLive(null), false);
   // Claude Code: every open shell of a listed session runs; an ended one never does.
-  assert.deepEqual([...runningKeys([open, done], live({ harness: "claude", agents: null }), "claude")], [shellKey(open)]);
-  // Codex: only where the whole list names it as a shell.
-  const named = live({ agents: { entries: [agent("t1")], complete: true } });
-  assert.deepEqual([...runningKeys([open], named, "codex")], [shellKey(open)]);
-  assert.deepEqual([...runningKeys([open], live({ agents: { entries: [agent("t1")], complete: false } }), "codex")], []);
-  assert.deepEqual([...runningKeys([open], live({ agents: null }), "codex")], []);
-  assert.deepEqual([...runningKeys([open], live({ agents: { entries: [agent("t9")], complete: true } }), "codex")], []);
-  assert.deepEqual([...runningKeys([open], live({ agents: { entries: [agent("t1", "subagent")], complete: true } }), "codex")], []);
+  assert.deepEqual([...runningKeys([open, done], live({ harness: "claude", agents: null }))], [shellKey(open)]);
+  // A session that offers `shells` (Codex): only where the whole list names it as a shell.
+  const codex = (over) => live({ capabilities: ["agents", "shells"], ...over });
+  const named = codex({ agents: { entries: [agent("t1")], complete: true } });
+  assert.equal(tailsLive(named), true);
+  assert.deepEqual([...runningKeys([open], named)], [shellKey(open)]);
+  assert.deepEqual([...runningKeys([open], codex({ agents: { entries: [agent("t1")], complete: false } }))], []);
+  assert.deepEqual([...runningKeys([open], codex({ agents: null }))], []);
+  assert.deepEqual([...runningKeys([open], codex({ agents: { entries: [agent("t9")], complete: true } }))], []);
+  assert.deepEqual([...runningKeys([open], codex({ agents: { entries: [agent("t1", "subagent")], complete: true } }))], []);
+  // The capability decides, not the name: a Codex session without `shells` (over ACP) and a
+  // harness the page has no note for read as a session whose agent list names no shells.
+  for (const other of [live({ agents: null }), live({ harness: "copilot", agents: null })]) {
+    assert.equal(tailsLive(other), false);
+    assert.deepEqual([...runningKeys([open], other)], [shellKey(open)]);
+  }
 });
 
 test("a shell's items say how it started and ended, shown and as one line", () => {
