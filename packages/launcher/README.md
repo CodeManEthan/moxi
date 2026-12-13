@@ -143,6 +143,27 @@ when excluding it leaves nobody. `moxi doctor` warns when a live launch would re
 the operator's mail. `moxi launcher show` lists direct operator tells and marks that line
 red when its chat ring did not ring, without making the session's overall state red.
 
+An outside relaunch is the close path for a stuck Claude slot launch. Before it acts, it
+confirms that the recorded process still belongs to the launch. It checks for a newer or
+open turn, a live subagent, a model request in the last 10 minutes when turns cannot judge
+the subagents, and person use of the pane. Any of those signs leaves the session alone. So
+does an unreadable request history or process tree, a failed launch check, a missing
+handoff folder, or a pane the launcher cannot read safely.
+
+On Linux and macOS, the close fixes the root process by pid and start time, gives it 10
+seconds to end, and reads its descendants throughout that grace. It then ends every
+descendant still alive by pid and start time. The launcher starts the replacement only
+after slots confirms that the old pane ended. On Windows, the outside close returns
+`held platform` and changes nothing.
+
+The replacement takes the newest checked handoff from a self-relaunch of the old session,
+then the seat's newest waiting handoff written since that session began. With neither, the
+launcher writes a private pointer handoff. The pointer names the stopped session and the
+seat's newest earlier handoff, and names `moxi sessions read SESSION_ID` when sessions is
+installed. The replacement's first turn says that the old session stopped taking input
+and the launcher closed and relaunched it. It includes the same sessions-read hint when
+available.
+
 Every harness catalog also needs a row in the core harness table with at least one
 program or tool mark, so Moxi's agent test can distinguish that harness's shells from
 yours. Add a built-in row when Moxi ships the catalog, or a `moxi config set moxi
@@ -3140,12 +3161,14 @@ Set with `moxi config set launcher <key> <value>`:
 - `relaunch.fallback` (empty): a comms identity told of a failed relaunch when the launch
   has no director, or when the notice to its directors is refused or fails.
 - `relaunch.pass_env` (empty): variable names a self relaunch, a repair or a resume
-  carries from the environment of the process running it into the new session. If you
-  sign in with a token or key in the environment (`CLAUDE_CODE_OAUTH_TOKEN`,
-  `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, a provider's keys), list it here: the launcher
-  never records a credential, so without this a relaunched or resumed session starts
-  signed out. `MOXI_USAGE_STATE_HOME` is refused here: all usage readers and writers on
-  a machine share one canonical store.
+  carries from the environment of the process running it into the new session. An
+  outside relaunch reads each named value from the old Claude process. If that read is
+  unavailable, it uses the launch's recorded base environment; a name missing there
+  leaves the run `held env` before the close. If you sign in with a token or key in the
+  environment (`CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, a
+  provider's keys), list it here: the launcher never records a credential, so without
+  this a relaunched or resumed session starts signed out. `MOXI_USAGE_STATE_HOME` is
+  refused here: all usage readers and writers on a machine share one canonical store.
 - `relaunch.director_pass_env` (empty): the same for a director's relaunch, read from
   the director's environment. Empty, nothing of the director's reaches the session;
   `MOXI_USAGE_STATE_HOME` is refused here too.

@@ -371,6 +371,17 @@
   and use the operator copy when no agent remains. Cold-lead alerts follow the same route
   and tell whoever can relaunch the lead. Doctor warns about a live launch with no awake
   agent route, and `moxi launcher show` lists each operator copy and ring result.
+- The launcher now has an outside relaunch job for a stuck Claude slot session. On Linux
+  and macOS it checks the recorded process, turns, subagents, recent model requests and
+  person use of the pane first. The close gives the root process 10 seconds to end,
+  watches for new descendants during that grace, and ends each remaining descendant by
+  pid and start time before it replays the launch. Windows holds the run without closing
+  anything.
+- An outside relaunch carries `relaunch.pass_env` names from the old process, or from the
+  launch's recorded base environment when that process cannot be read. It chooses the
+  newest valid self-relaunch handoff, then the seat's waiting handoff, and otherwise
+  writes a private pointer handoff. The replacement's first turn says why the launcher
+  closed it and points to `moxi sessions read` when sessions is installed.
 - Automatic context compaction is off by default for launches. Claude gets
   `DISABLE_AUTO_COMPACT=1` plus per-run `autoCompactEnabled: false` and
   `idleCompaction: false` settings. Codex has no true off switch, so each launch uses
