@@ -21,8 +21,12 @@ context before the delivery's text in the same post, separated by a blank line.
 idle ends a turn the host already held once. A non-empty answer is posted into the
 idle session as one prompt, under a message id the host mints and records as part of
 the same turn, and the turn stays open. Each idle is held at most once, by one post
-that carries every answer given for it. A post that fails ends the turn as if nothing
-held it, logged.
+that carries every answer given for it. One idle is asked once, whichever thread
+meets it. A post that fails ends the turn as if nothing held it, logged. A held post
+that had no answer keeps the turn open until a reconcile reads the session's
+messages: one the server took holds the turn, and one it never took ends the turn
+as if nothing held it. A held post the server answered while its loop has not
+resumed yet also holds the turn: an idle read in between ends nothing.
 
 **Following `/new`.** While a window runs, a top-level session the window starts is
 followed: an open turn ends `aborted`, a delivery posted into the old session and not
@@ -413,6 +417,11 @@ class OpenCodeHarness(Harness):
         #: A held post was sent and the loop has not resumed yet: a second idle
         #: notice for the same idle is not a new idle.
         self._hold_pending = False
+        #: One thread asks at one idle; the others that meet it ask nothing.
+        self._stop_asking = False
+        #: The message id of a held post that had no answer, which a reconcile
+        #: settles against the session's messages; None for any other held post.
+        self._hold_uncertain_mid: str | None = None
         #: Message ids of held posts, which belong to the turn they hold.
         self._held_mids: set[str] = set()
 
@@ -619,12 +628,43 @@ class OpenCodeHarness(Harness):
         last = next((i for i in reversed(infos) if i.get("role") == "assistant"), {})
         retry = None
         held = False
-        if idle:
+        hold_failed = False
+        with self._lock:
+            uncertain_mid = self._hold_uncertain_mid
+        if uncertain_mid is not None:
+            if uncertain_mid in by_id:
+                replied_done = any(
+                    i.get("role") == "assistant" and i.get("parentID") == uncertain_mid
+                    and (i.get("time") or {}).get("completed") for i in infos)
+                if not idle or replied_done:
+                    # The server took it: its loop resumed, or its held turn has
+                    # already run to its idle, which is asked again below.
+                    with self._lock:
+                        if self._hold_uncertain_mid == uncertain_mid:
+                            self._hold_uncertain_mid = None
+                            self._hold_pending = False
+                            self._stop_asking = False
+                else:
+                    # Taken, but its loop has not resumed yet.
+                    held = True
+            else:
+                # Never admitted: the held post failed, so this idle ends the
+                # turn with no second ask.
+                with self._lock:
+                    if self._hold_uncertain_mid == uncertain_mid:
+                        self._hold_uncertain_mid = None
+                        self._hold_pending = False
+                        self._held_mids.discard(uncertain_mid)
+                hold_failed = True
+        if idle and not hold_failed:
             with self._lock:
                 open_turn = self._turn_id
                 was_held = self._stop_held
                 hold_pending = self._hold_pending
-            if open_turn is not None and not hold_pending:
+            if open_turn is not None and hold_pending:
+                # A held post the server took has not resumed its loop yet.
+                held = True
+            elif open_turn is not None:
                 if last:
                     with self._lock:
                         self._last = _brief(last)
@@ -720,6 +760,8 @@ class OpenCodeHarness(Harness):
                     idle_hit = True
                 elif not self._busy:
                     self._hold_pending = False
+                    self._hold_uncertain_mid = None
+                    self._stop_asking = False
                     self._open_turn_locked()
             elif kind == "session.idle" and props.get("sessionID") == sid:
                 idle_hit = True
@@ -911,6 +953,9 @@ class OpenCodeHarness(Harness):
         if info.get("role") == "user":
             if mid is not None and mid in self._held_mids:
                 self._hold_pending = False
+                self._stop_asking = False
+                if mid == self._hold_uncertain_mid:
+                    self._hold_uncertain_mid = None
             elif mid is not None and mid not in self._seen_users:
                 self._seen_users.add(mid)
                 self._last_user = mid
@@ -955,15 +1000,19 @@ class OpenCodeHarness(Harness):
         self._last = {}
         self._errored = False
         self._last_user = None
+        self._context = None
+        self._stop_asking = False
+        self._hold_uncertain_mid = None
         return lost_id
 
     def _handle_idle(self) -> None:
         """An idle of the main loop, outside the lock: ask the stop handler first;
         a hold keeps the turn open, else the turn ends. The server publishes both
         `session.status` idle and `session.idle` for one idle; the second finds
-        the hold pending, or no open turn, and does nothing."""
+        the hold pending, another thread asking at this idle, or no open turn,
+        and does nothing."""
         with self._lock:
-            if self._turn_id is None or self._hold_pending:
+            if self._turn_id is None or self._hold_pending or self._stop_asking:
                 return
             turn_id, held_before = self._turn_id, self._stop_held
             sid = self.session_id
@@ -984,19 +1033,33 @@ class OpenCodeHarness(Harness):
             self.endpoint.lost(lost_id, "untied: the session went idle with no "
                                "reply to the posted message")
 
-    def _attempt_hold(self, turn_id: str, sid: str | None, *, held_before: bool) -> bool:
-        """Ask at one idle and post its answers as one held post. True when the
-        turn was held. A failed post is logged and reads as no hold."""
+    def _hold_answers(self, turn_id: str, sid: str | None, *,
+                      held_before: bool) -> list[str]:
+        """Every answer given for one idle, in post order: the stop handler's
+        answer today, as its one entry."""
         facts = StopFacts(turn_id=turn_id, session_id=sid,
                           stop_hook_active=held_before)
         answer = self.endpoint.on_stop(facts)
-        if not answer:
+        return [answer] if answer else []
+
+    def _attempt_hold(self, turn_id: str, sid: str | None, *, held_before: bool) -> bool:
+        """Ask at one idle and post its answers as one held post. True when the
+        turn was held, or another thread is asking at this idle and settles it.
+        A failed post is logged and reads as no hold."""
+        with self._lock:
+            if (self._turn_id != turn_id or self._hold_pending
+                    or self._stop_asking):
+                return True
+            self._stop_asking = True
+        answers = self._hold_answers(turn_id, sid, held_before=held_before)
+        if not answers:
             return False
-        return self._post_hold(turn_id, sid, [answer])
+        return self._post_hold(turn_id, sid, answers)
 
     def _post_hold(self, turn_id: str, sid: str | None, answers: list[str]) -> bool:
         """Post every answer given for one idle as one prompt of the same turn,
-        under a minted message id. True when the server took it."""
+        under a minted message id. True when the server took it, or may have
+        taken it and a reconcile will say."""
         text = "\n\n".join(a for a in answers if a)
         if not text or sid is None:
             return False
@@ -1014,18 +1077,29 @@ class OpenCodeHarness(Harness):
             code, _answer = http.request(
                 "POST", f"/session/{sid}/prompt_async",
                 {"messageID": mid, "parts": [{"type": "text", "text": text}]})
-        except (Unreachable, NoAnswer) as exc:
-            log.warning("the held post for turn %s had no answer: %s; the turn ends",
-                        turn_id, exc)
+        except Unreachable as exc:
+            log.warning("the held post for turn %s found no server: %s; the turn "
+                        "ends", turn_id, exc)
             with self._lock:
                 self._hold_pending = False
+                self._held_mids.discard(mid)
             return False
+        except NoAnswer as exc:
+            log.warning("the held post for turn %s had no answer: %s; the "
+                        "session's messages will say whether it was admitted",
+                        turn_id, exc)
+            with self._lock:
+                if self._turn_id == turn_id:
+                    self._hold_uncertain_mid = mid
+                    self._reconcile_wanted = True
+            return True
         if 200 <= code < 300:
             return True
         log.warning("the held post for turn %s answered %s; the turn ends",
                     turn_id, code)
         with self._lock:
             self._hold_pending = False
+            self._held_mids.discard(mid)
         return False
 
     def _open_turn_locked(self) -> None:
@@ -1037,6 +1111,8 @@ class OpenCodeHarness(Harness):
         self._last_user = None
         self._turn_id, self._errored, self._last = turn_id, False, {}
         self._stop_held, self._hold_pending = False, False
+        self._stop_asking = False
+        self._hold_uncertain_mid = None
         post = self._post
         if post is None:
             self._held = False
@@ -1060,6 +1136,8 @@ class OpenCodeHarness(Harness):
             self.endpoint.turn_released(turn_id)
         self._turn_id = None
         self._stop_held, self._hold_pending = False, False
+        self._stop_asking = False
+        self._hold_uncertain_mid = None
         self.endpoint.turn_ended(turn_id, outcome)
 
     # -- the core's calls ----------------------------------------------------------------
@@ -1206,7 +1284,7 @@ class OpenCodeHarness(Harness):
     def _prompted(self, d: Delivery) -> str:
         """`d`'s text with the `prompt` listeners' context before it, separated
         by a blank line, or `d`'s text alone when they give none."""
-        context = self.endpoint.prompt(d.text, d.by, delivery_id=d.id, opens=True)
+        context = self.endpoint.prompt(d.text, None, delivery_id=d.id, opens=True)
         return f"{context}\n\n{d.text}" if context else d.text
 
     def _submit(self, d: Delivery) -> None:

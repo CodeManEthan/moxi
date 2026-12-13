@@ -133,7 +133,7 @@ def test_the_entry_is_declared_and_needs_no_extra():
     ("/x/opencode", False, True),
     (None, False, False),
 ])
-def test_the_host_is_available_with_a_binary_and_unix_sockets(monkeypatch, binary, unix,
+def test_the_host_is_available_by_the_binary_alone(monkeypatch, binary, unix,
                                                                available):
     import moxi_turns
 
