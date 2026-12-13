@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The run queue now declares every agent run after it chooses the rotation entry, for
+  the name that entry's launch takes. Each continuation gets its own declaration, while
+  a launch made again with the same request id reuses its still-unused declaration.
+- `moxi launcher queue add --declaration ID` remains accepted for older callers, but
+  warns that the value is not used and stores no declaration on the job.
+- The declaration guard now requires `--declaration` only on `moxi launcher run`; queued
+  jobs pass because the queue declares them when they launch.
+- `moxi launcher queue add --preset` refuses a rotation entry's own preset
+  (`entry-preset`), because a job-level preset applies on whichever entry takes it.
 - A queued fix job, read from the rounds fixed line in its brief, spends
   `queue.context_handoffs` only for a context end whose run made no known commit. A run
   that committed records `spent: false` on its `context_handoff` and continues. Every
