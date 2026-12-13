@@ -1090,7 +1090,7 @@ def test_an_append_raises_when_a_rollover_delete_handle_outlasts_the_retry(
     log = tmp_path / "r.jsonl"
     log.write_text("")
     monkeypatch.setattr(files, "REPLACE_RETRY", 0.01)
-    thread = hold_delete_access(log, release_s=0.1)
+    thread = hold_delete_access(log, release_s=3)
     try:
         with pytest.raises(PermissionError):
             files.append_record(log, {"i": 1})
