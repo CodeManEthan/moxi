@@ -14,8 +14,8 @@ The record (`moxi.terminal._record`):
 - `keyboard(stdin=None)` is the positive half of the rule for who records: a terminal
   on the input.
 - `person(stdin=None, stdout=None, view=None, run=None)` says whether terminals are on
-  standard input and output, no agent harness is above the run, and nothing Moxi
-  started is above it.
+  standard input and output, no agent harness is above the run, and the process walk can
+  place it and finds nothing Moxi or an agent started above it.
 
 The walk (`moxi.terminal._walk`):
 

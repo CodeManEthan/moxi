@@ -179,7 +179,8 @@ the source repo.
 
 A module asks `moxi.terminal.person()` whether a run is at a person's own terminal. It
 is true only with terminals on both standard input and output, no agent harness above
-the run, and nothing Moxi started above it. A module that only needs the harness asks
+the run, and a process walk that can place the run and finds nothing Moxi or an agent
+started above it. A module that only needs the harness asks
 `moxi.terminal.agent()`, which names the harness whose session started the run (a row's
 name in the harness table below), or None. The tests read the process tree and the tool
 marks a harness sets, on Windows, macOS and Linux. They are fences, not locks: a process
