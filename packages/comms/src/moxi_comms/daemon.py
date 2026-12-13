@@ -367,6 +367,13 @@ class Binding:
     claim_key: str | None = None
 
 
+def _pulls(binding: Binding) -> bool:
+    """Whether the binding's session pulls its mail itself (comms' connector): the rows
+    handed to it fill the buffer its reads take from, so neither the unhandled-hand
+    back-off nor launcher's stuck hold applies to them, and its pull clears the count."""
+    return binding.adapter == kinds_mod.CONNECTOR_KIND
+
+
 @dataclass(frozen=True)
 class _UnhandledHand:
     """One name and message's consecutive unhandled-hand count and latest hand time."""
@@ -1095,6 +1102,9 @@ class Daemon:
         with self._lock:
             mine = [mid for mid in dict.fromkeys(str(i) for i in ids)
                     if mid in b.delivered]
+            if _pulls(b):
+                for mid in mine:
+                    self.unhandled_hands.pop((b.qualified, mid), None)
         if len(mine) < len(asked):
             log.info("open_digest from %s names %s, which it was not handed; left out",
                      b.qualified, ", ".join(sorted(asked - set(mine), key=_as_id)))
@@ -3711,6 +3721,10 @@ class Daemon:
         `exclude` are left too (a settle window's frame named them `unhandled`). Returns
         how many went out. The rows stay until the adapter names them `handled`.
 
+        A row still in its unhandled-hand back-off is skipped, and every row is held
+        while launcher marks the session stuck, unless the binding's session pulls its
+        own mail (`_pulls`): then each row goes and its back-off count is cleared.
+
         A row whose message the record does not have, or whose line zero does not
         parse, is skipped and kept: only a `handled` report deletes a row, and the trim
         keeps every queued message, so only a record damaged by hand gets here. It is
@@ -3732,7 +3746,8 @@ class Daemon:
                                  key=_as_id)
             if not waiting:
                 return 0
-            stuck = self._launcher_marks_stuck(binding, len(waiting))
+            pulls = _pulls(binding)
+            stuck = not pulls and self._launcher_marks_stuck(binding, len(waiting))
             now = self.clock()
             for n, mid in enumerate(waiting):
                 try:
@@ -3765,6 +3780,8 @@ class Daemon:
                 with self._lock:
                     if mid not in self.queue.get(q, {}):
                         continue                              # settled meanwhile
+                    if pulls:
+                        self.unhandled_hands.pop((q, mid), None)
                     due = self._unhandled_hand_due_at(q, mid)
                     if due is not None and now < due:
                         earliest_due = due if earliest_due is None else min(
@@ -3987,7 +4004,8 @@ class Daemon:
         """An ack, in memory, after the books took it: each `handled` id has no row now
         and is this binding's handled; each `unhandled` id waits again (while the
         binding is the name's) and leaves `delivered`, so the next release point hands
-        it again."""
+        it again. An `unhandled` id counts toward its back-off with `count_unhandled`,
+        unless the binding's session pulls its own mail: there the count is cleared."""
         q = binding.qualified
         with self._lock:
             rows = self.queue.get(q, {})
@@ -4001,7 +4019,9 @@ class Daemon:
                 binding.delivered.discard(mid)
                 if self.bindings.get(q) is binding:
                     self.queue.setdefault(q, {}).setdefault(mid, None)
-                    if count_unhandled:
+                    if _pulls(binding):
+                        self.unhandled_hands.pop((q, mid), None)
+                    elif count_unhandled:
                         key = (q, mid)
                         prior = self.unhandled_hands.get(key)
                         handed_at = self.handed_at.get(key, self.clock())

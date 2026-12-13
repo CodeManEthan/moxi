@@ -6,6 +6,8 @@
   minutes. An answered turn or new session clears the wait, while a same-session
   reconnect does not. With launcher installed, queued rows are held while launcher
   marks the session stuck; without a readable launcher, only the retry wait applies.
+  Neither hold applies to the connector's own reads: `check_messages` returns every
+  unread message and clears its wait.
 - A Claude session whose replacement adapter is refused after a prompt's wait is told
   why at its next prompt, before any new binding line.
 - `retry_told` reads its record once for the heads-ups its keys owe, instead of once for

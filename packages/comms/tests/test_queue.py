@@ -29,7 +29,7 @@ from conftest import (cursor_of, as_frames, digest_ids, projects_root, put_curso
 from moxi_comms import cache, constants, machine_line
 from moxi_comms.adapters.claude_shim import ACTIVITY_METHODS
 from moxi_comms.client import DaemonClient
-from moxi_comms.daemon import Daemon
+from moxi_comms.daemon import Daemon, _UnhandledHand
 from moxi_comms.paths import daemon_socket
 
 
@@ -680,6 +680,35 @@ def test_an_answered_turn_clears_unhandled_hand_backoff(rig, reads, peers):
     peer.turn(**{"answered": True})
 
     assert peer.handed() == [mid, mid]
+
+
+def test_a_pull_returns_a_backed_off_row_and_clears_its_count(
+        rig, reads, peers, monkeypatch):
+    """The connector's session pulls its own mail: a row in its back-off, even one
+    launcher marks stuck, still fills the buffer its pull reads, and the pull clears
+    the count."""
+    from moxi import modules
+
+    api = SimpleNamespace(stuck=lambda _: True)
+    monkeypatch.setattr(modules, "load",
+                        lambda name: SimpleNamespace(ok=True, api=api))
+    reads[REVIEWER_Q] = cache.WARM
+    peer = peers(adapter="connector")
+    mid = post(rig, [REVIEWER_Q], "pull this whatever its back-off")
+    assert wait_until(lambda: peer.handed() == [mid])
+    key = (REVIEWER_Q, mid)
+    with rig.daemon._lock:
+        rig.daemon.unhandled_hands[key] = _UnhandledHand(count=3,
+                                                         handed_at=rig.daemon.clock())
+
+    # A pull whose answer was never written settles its digest unhandled, then makes
+    # the release point that refills the buffer.
+    peer.turn(unhandled=[mid])
+    peer.turn()
+
+    assert peer.handed() == [mid, mid]
+    with rig.daemon._lock:
+        assert key not in rig.daemon.unhandled_hands
 
 
 def test_a_same_session_rebind_keeps_backoff_and_a_new_session_clears_it(

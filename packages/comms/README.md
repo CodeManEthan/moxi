@@ -162,7 +162,10 @@ clears the wait; reconnecting an adapter to the same session does not. When laun
 installed, comms also hands no queued rows to a session launcher marks stuck. If
 launcher is absent, cannot be read, or the binding has no session id, only the retry
 wait applies. These holds apply at every
-`relaunch.stuck` setting, including `off`, and neither drops the queued rows.
+`relaunch.stuck` setting, including `off`, and neither drops the queued rows. Both
+govern only comms handing mail to a session: a session that reads its own mail through
+the connector's `check_messages` gets every unread message whatever its wait or stuck
+mark, and that read clears the message's wait.
 
 ## Features
 
