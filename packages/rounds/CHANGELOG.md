@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The read API's interface 7 adds an open build's `worktree` and `scratch` folders
+  to `stage_build`, each None where the stage has no open build.
 - Rulings and questions carry tags: short index words of lower-case letters, digits and
   `-`, up to 8 each. `rule --tags LIST` and `ask --tags LIST` take them on every form,
   and a design's `[[question]]` takes `tags`. An answer or a pick takes its question's

@@ -252,6 +252,11 @@ hand-off destination to `add_dir`, after any folders the row already holds and o
 This lets agy write the hand-off file the launcher named without an outside-workspace
 card. No other harness catalog names a `reach` row, so their launches are unchanged.
 
+For a queued round job on such a harness, the launcher also adds the round stage's
+scratch folder, after the hand-off folder and once only, when rounds names an open
+build whose worktree the job runs in and the folder exists. When it passes none, the
+launch's `reach` line says why, and the launch goes on as before.
+
 **Where it runs.** `--target terminal` (the default) becomes the harness in this terminal:
 on Linux and macOS the launcher execs it, on Windows it starts the harness and waits for it.
 `--target headless` starts the harness's non-interactive mode (`claude -p`, `codex exec`)
