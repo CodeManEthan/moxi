@@ -134,7 +134,7 @@ modes = ["interactive"]
     assert got.values["trust"] == record.recorded()
 
 
-def test_a_handoff_destination_adds_its_folder_to_the_reach_row_once(
+def test_a_handoff_destination_adds_its_parent_dir_to_the_reach_row_once(
         monkeypatch, work):
     install_reach(monkeypatch)
     own = work / "own"
