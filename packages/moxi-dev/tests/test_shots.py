@@ -1,0 +1,261 @@
+"""`moxi-dev shots`: which pages a change names, how each package's render tests run, and
+the index it writes. A small workspace in git stands in for a checkout, and a stand-in
+for pytest writes what `ui_render` writes: a page's record and its PNG."""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from moxi_dev import check, shots
+
+#: Each package: its module's band place, and the pages its render tests shoot (None for
+#: a package with no render test).
+PACKAGES = {
+    "ui": (("setup", 0), None),
+    "cache": (("daily", 50), ["cache"]),
+    "rounds": (("daily", 45), ["rounds", "rounds:alpha/ranking"]),
+    "repo": (("setup", 20), ["repo"]),
+    "usage": (("daily", 30), ["usage"]),
+    "projects": (("daily", 60), None),
+}
+
+
+def git(root: Path, *args: str) -> str:
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com",
+                           "-c", "commit.gpgsign=false", *args],
+                          cwd=root, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def commit(root: Path, *rels: str) -> str:
+    for rel in rels:
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"{rel}\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "change")
+    return git(root, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def repo(tmp_path):
+    root = tmp_path / "r"
+    members = [*PACKAGES, "moxi-dev"]
+    (root / "packages").mkdir(parents=True)
+    (root / "pyproject.toml").write_text(
+        "[tool.uv.workspace]\nmembers = ["
+        + ", ".join(f'"packages/{name}"' for name in members) + "]\n")
+    for name, ((group, order), pages) in PACKAGES.items():
+        package_dir = root / "packages" / name
+        source_dir = package_dir / "src" / f"moxi_{name}"
+        source_dir.mkdir(parents=True)
+        (package_dir / "pyproject.toml").write_text(
+            f'[project]\nname = "moxi-{name}"\n\n'
+            f'[project.entry-points."moxi.modules"]\n{name} = "moxi_{name}.module"\n')
+        (source_dir / "module.py").write_text(
+            f'COMPONENTS = [{{"name": "page", "group": "{group}", "order": {order}}}]\n')
+        (package_dir / "tests").mkdir()
+        mark = "@pytest.mark.render\n" if pages else ""
+        (package_dir / "tests" / "test_page.py").write_text(f"{mark}def test_page(): pass\n")
+    (root / "packages" / "moxi-dev").mkdir()
+    (root / "packages" / "moxi-dev" / "pyproject.toml").write_text(
+        '[project]\nname = "moxi-dev"\n')
+    git(root, "init", "-q", "-b", "main")
+    git(root, "config", "maintenance.auto", "false")
+    git(root, "config", "gc.auto", "0")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "start")
+    return root
+
+
+def stem(page: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", page)
+
+
+class Pytest:
+    """A stand-in for each run's pytest: what `ui_render` writes for each page the
+    package's render tests shoot, or the empty-shell test the pages asked for."""
+
+    def __init__(self, *, codes=None):
+        self.calls = []
+        self.codes = codes or {}
+
+    def __call__(self, cmd, cwd, env):
+        args = dict(arg.split("=", 1) for arg in cmd if arg.startswith("--ui-shot"))
+        asked = [page for page in args.get("--ui-shot-pages", "").split(",") if page]
+        empty = str(shots.EMPTY_PAGE_TEST) in cmd
+        self.calls.append({"package": Path(cwd).name, "pages": asked, "empty": empty,
+                           "widths": args["--ui-shot-widths"],
+                           "dark": args["--ui-shot-dark-widths"]})
+        code = self.codes.get(Path(cwd).name, 0)
+        if code == 2:
+            return 2, "ERROR collecting\nboom"
+        pages = asked if empty else PACKAGES[Path(cwd).name][1] or []
+        shots_dir = Path(args["--ui-shots"])
+        shots_dir.mkdir(parents=True, exist_ok=True)
+        for page in pages:
+            if asked and page not in asked:
+                continue
+            module, _, route = page.partition(":")
+            files = [f"{stem(page)}-390-shown.png"]
+            (shots_dir / files[0]).write_bytes(b"\x89PNG " + page.encode())
+            (shots_dir / f"{stem(page)}.json").write_text(json.dumps({
+                "page": page, "stem": stem(page), "module": module, "route": route,
+                "data": "fixture", "shots": [{"width": 390, "band": "shown",
+                                              "theme": "light", "files": files,
+                                              "cut": False}],
+                "clipped": []}))
+        return code, "1 passed"
+
+
+def take(repo, since, pytest_run, **request):
+    out_dir = repo.parent / "set"
+    request = shots.Request(since=since, head=git(repo, "rev-parse", "HEAD"), **request)
+    taken = shots.take(repo, out_dir, request, python=Path("python"), env={},
+                       run=pytest_run, say=lambda line: None)
+    return taken, out_dir
+
+
+def test_only_a_modules_web_code_and_page_files_are_its_page_code():
+    assert shots.is_page_path("packages/rounds/web/src/page.ts")
+    assert shots.is_page_path("packages/rounds/src/moxi_rounds/web/page.js")
+    assert shots.is_page_path("packages/rounds/src/moxi_rounds/page.py")
+    assert shots.is_page_path("packages/rounds/src/moxi_rounds/pagehandlers.py")
+    assert not shots.is_page_path("packages/rounds/src/moxi_rounds/cli.py")
+    assert not shots.is_page_path("packages/rounds/src/moxi_rounds/web")
+    assert not shots.is_page_path("packages/rounds/tests/test_page.py")
+    assert not shots.is_page_path("README.md")
+
+
+def test_a_modules_place_in_the_band_is_read_from_its_announcement(repo):
+    modules = {module.name: module for module in
+               shots.modules_of(check.load_workspace(repo))}
+    assert (modules["rounds"].group, modules["rounds"].order) == ("daily", 45)
+    assert modules["rounds"].has_render_test and not modules["projects"].has_render_test
+    order = [module.name for module in sorted(modules.values(), key=shots.Module.band_key)]
+    assert order == ["usage", "rounds", "cache", "projects", "ui", "repo"]
+
+
+def test_a_changed_page_shoots_every_page_of_its_packages_render_tests(repo):
+    base = git(repo, "rev-parse", "HEAD")
+    commit(repo, "packages/rounds/web/src/board.ts", "packages/cache/src/moxi_cache/cli.py")
+    run = Pytest()
+    taken, out_dir = take(repo, base, run, widths=(390, 1280), dark_widths=())
+    assert [call["package"] for call in run.calls] == ["rounds"]
+    assert run.calls[0]["pages"] == [] and run.calls[0]["widths"] == "390,1280"
+    assert run.calls[0]["dark"] == ""
+    assert {page: one["why"] for page, one in taken.pages.items()} == {
+        "rounds": "changed", "rounds:alpha/ranking": "changed"}
+    assert sorted(path.name for path in out_dir.iterdir()) == [
+        "rounds-390-shown.png", "rounds_alpha_ranking-390-shown.png"]
+
+
+def test_a_change_to_no_page_shoots_nothing(repo):
+    base = git(repo, "rev-parse", "HEAD")
+    commit(repo, "packages/rounds/src/moxi_rounds/cli.py")
+    run = Pytest()
+    taken, _ = take(repo, base, run)
+    assert run.calls == [] and taken.pages == {} and taken.failed is None
+
+
+def test_a_changed_module_with_no_render_test_is_shot_on_an_empty_shell(repo):
+    base = git(repo, "rev-parse", "HEAD")
+    commit(repo, "packages/projects/src/moxi_projects/page.py")
+    run = Pytest()
+    taken, _ = take(repo, base, run)
+    assert [(call["package"], call["empty"]) for call in run.calls] == [
+        ("projects", False), ("moxi-dev", True)]
+    assert run.calls[1]["pages"] == ["projects"]
+    assert taken.pages["projects"]["data"] == "empty"
+    assert taken.pages["projects"]["why"] == "changed"
+
+
+def test_a_shared_kit_change_samples_other_modules_in_band_order_up_to_the_cap(repo):
+    base = git(repo, "rev-parse", "HEAD")
+    commit(repo, "packages/ui/web/src/kit.ts", "packages/cache/web/src/page.ts")
+    run = Pytest()
+    taken, _ = take(repo, base, run, max_pages=2)
+    # cache changed, so it is shot whole and left out of the sample; usage then rounds
+    # fill it, and rounds' second page and repo go over the cap.
+    assert [call["package"] for call in run.calls] == ["cache", "usage", "rounds"]
+    assert {page: one["why"] for page, one in taken.pages.items()} == {
+        "cache": "changed", "usage": "shared", "rounds": "shared"}
+    assert taken.left_out == [{"page": "rounds:alpha/ranking", "why": "over the sample cap"},
+                              {"page": "repo", "why": "over the sample cap"}]
+    assert not (repo.parent / "set" / "rounds_alpha_ranking-390-shown.png").exists()
+
+
+def test_named_pages_are_shot_by_their_packages_tests_or_listed_missing(repo):
+    base = git(repo, "rev-parse", "HEAD")
+    commit(repo, "packages/cache/src/moxi_cache/cli.py")
+    run = Pytest()
+    taken, _ = take(repo, base, run, pages=(
+        "rounds:alpha/ranking", "rounds:gone", "nosuch", "projects"))
+    assert [(call["package"], call["pages"]) for call in run.calls] == [
+        ("rounds", ["rounds:alpha/ranking", "rounds:gone"]), ("projects", ["projects"])]
+    assert {page: one["why"] for page, one in taken.pages.items()} == {
+        "rounds:alpha/ranking": "named"}
+    assert taken.missing == [
+        {"page": "nosuch", "why": "no such module"},
+        {"page": "rounds:gone", "why": "no render test of its module shoots it"},
+        {"page": "projects", "why": "no render test of its module shoots it"}]
+
+
+def test_a_run_that_fails_before_any_shot_takes_no_set(repo):
+    base = git(repo, "rev-parse", "HEAD")
+    commit(repo, "packages/rounds/web/src/board.ts")
+    taken, out_dir = take(repo, base, Pytest(codes={"rounds": 2}))
+    assert taken.failed.startswith("rounds's render tests failed before any shot (exit 2)")
+    assert "boom" in taken.failed
+    assert [path for path in taken.work_dirs if path.exists()] == []
+
+
+def test_a_run_that_fails_after_its_shots_keeps_them(repo):
+    base = git(repo, "rev-parse", "HEAD")
+    commit(repo, "packages/rounds/web/src/board.ts")
+    taken, _ = take(repo, base, Pytest(codes={"rounds": 1}))
+    assert taken.failed is None and len(taken.pages) == 2
+    assert taken.runs == [{"package": "rounds", "exit_code": 1, "pages": 2}]
+
+
+def test_the_verb_writes_the_index_the_render_verb_reads(repo, monkeypatch, capsys):
+    base = git(repo, "rev-parse", "HEAD")
+    head = commit(repo, "packages/rounds/src/moxi_rounds/page.py")
+    monkeypatch.setattr(check, "sync_suite_env", lambda root, env, run: (repo / "venv", {}))
+    monkeypatch.setattr(shots, "_run", Pytest())
+    out_dir = repo.parent / "set"
+    assert shots.main(["--root", str(repo), "--since", base, "--out", str(out_dir),
+                       "--round", "moxi/judge", "--stage", "B2", "--at", "base",
+                       "--widths", "390", "--dark-widths", "", "--pages", "nosuch"]) == 0
+    index = json.loads((out_dir / "index.json").read_text())
+    assert {key: index[key] for key in ("version", "round", "stage", "head", "since", "at",
+                                        "widths", "dark_widths")} == {
+        "version": 1, "round": "moxi/judge", "stage": "B2", "head": head, "since": base,
+        "at": "base", "widths": [390], "dark_widths": []}
+    assert [page["page"] for page in index["pages"]] == ["rounds", "rounds:alpha/ranking"]
+    assert index["missing"] == [{"page": "nosuch", "why": "no such module"}]
+    assert sorted(path.name for path in out_dir.iterdir()) == [
+        "index.json", "rounds-390-shown.png", "rounds_alpha_ranking-390-shown.png"]
+    assert str(out_dir / "index.json") in capsys.readouterr().out
+
+
+def test_the_verb_writes_no_index_when_it_takes_no_set(repo, monkeypatch, capsys):
+    base = git(repo, "rev-parse", "HEAD")
+    commit(repo, "packages/rounds/web/src/board.ts")
+    monkeypatch.setattr(check, "sync_suite_env", lambda root, env, run: (repo / "venv", {}))
+    monkeypatch.setattr(shots, "_run", Pytest(codes={"rounds": 2}))
+    out_dir = repo.parent / "set"
+    assert shots.main(["--root", str(repo), "--since", base, "--out", str(out_dir)]) == 1
+    assert not (out_dir / "index.json").exists()
+    assert "boom" in capsys.readouterr().err
+
+
+def test_a_since_git_cannot_read_stops_the_verb(repo, monkeypatch, capsys):
+    monkeypatch.setattr(check, "sync_suite_env", lambda root, env, run: (repo / "venv", {}))
+    assert shots.main(["--root", str(repo), "--since", "nosuch", "--out",
+                       str(repo.parent / "set")]) == 2
+    assert "git diff nosuch HEAD" in capsys.readouterr().err

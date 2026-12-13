@@ -570,6 +570,42 @@ stopped by one. To install it, put this in `.git/hooks/pre-commit` and make it e
 exec uv run --locked moxi-dev stamp --staged
 ```
 
+## Screenshots of the pages a change touches
+
+`moxi-dev shots` takes the screenshots `moxi rounds render` hands to the render judge, and
+writes their `index.json` (the rounds README, "The render index"). It reads the paths the
+commits from `--since` to HEAD change and finds the pages:
+
+- a changed path under a package's `web/` or `src/<name>/web/`, or its `page.py` or
+  `pagehandlers.py`, names the package; its tests marked `render` are run, and each
+  shoots its page through ui's `ui_render`. A changed module none of whose render tests
+  shot a page is shot on an empty shell, marked `data = "empty"`;
+- a changed path under `packages/ui/web/` or `packages/ui/src/moxi_ui/web/` adds a sample
+  of the other modules' render tests, in the band's order, up to `--max-pages` pages; the
+  rest are listed under `left_out`;
+- each page of `--pages` is shot by its package's render tests; one no module or test
+  shoots is listed under `missing`.
+
+Each package's run is `pytest -m render --ui-shots DIR` in its own directory, in the
+check's environment, so its conftest and the test kit's fence hold. `--widths` and
+`--dark-widths` reach the fixture as `--ui-shot-widths` and `--ui-shot-dark-widths`.
+`--round`, `--stage`, `--since` and `--at` are given back in the index, with HEAD as its
+`head`. It exits 0 whenever it wrote the index, 1 when a package's run failed before any
+shot, and 2 when it could not start.
+
+A Moxi checkout's render command, in the operator's config:
+
+```toml
+[projects.moxi.render]
+command = ["uv", "run", "--locked", "moxi-dev", "shots", "--root", "{root}",
+           "--round", "{round}", "--stage", "{stage}", "--since", "{since}",
+           "--at", "{shot_at}", "--out", "{shots}", "--widths", "{widths}",
+           "--dark-widths", "{dark_widths}", "--pages", "{pages}",
+           "--max-pages", "{max_pages}"]
+paths = ["packages/*/web/**", "packages/*/src/*/web/**",
+         "packages/*/src/*/page.py", "packages/*/src/*/pagehandlers.py"]
+```
+
 ## A test run inside an agent's session
 
 A test run started in an agent's session sees what a run in CI sees, in two parts.

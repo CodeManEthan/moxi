@@ -30,6 +30,9 @@ def _parser() -> argparse.ArgumentParser:
                      help="show, run or describe stateless pre-check parts")
     verbs.add_parser("rename", add_help=False,
                      help="rename [--dry-run] [ROOT]: apply the identifier rename table")
+    verbs.add_parser("shots", add_help=False,
+                     help="shots --since REV --out DIR [...]: screenshot the pages a change "
+                          "touches and write their index.json")
     verbs.add_parser("stamp", add_help=False,
                      help="check that each web page's build stamp matches its sources")
     verbs.add_parser("timed", add_help=False,
@@ -54,6 +57,9 @@ def main(argv: list[str] | None = None) -> int:
     if verb == "precheck":
         from moxi_dev import precheck
         return precheck.main(args[1:])
+    if verb == "shots":
+        from moxi_dev import shots
+        return shots.main(args[1:])
     if verb == "stamp":
         from moxi_dev import stamp
         return stamp.main(args[1:])

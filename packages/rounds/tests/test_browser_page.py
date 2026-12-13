@@ -11,7 +11,7 @@ word; the card staying open with its build when the strip moves; the folds of a
 many-stage round; a stage's name beside its line's rail, never on it; a long name and
 branch whole on two lines, with no ellipsis on the board, strip or phone; the full
 flow's board whole at desk width, its column labels clear of each other; a busy operator's board with no text or control cut off
-at desk and phone widths, the band of pages hidden and shown; the busy board's branches
+at desk and phone widths, the band of pages hidden and shown, which is the page's render test; the busy board's branches
 whole in their 38 px lines at desk widths, and wrapped after their hyphens on a board too
 narrow for them, a wider font loaded after the draw included; an unreadable round's
 reason inside the board when it scrolls; a current step's ▼ clear of the line above; each round in one box; a round's
@@ -623,8 +623,15 @@ def seed_busy_board(own):
                         argv=["false"], exit_code=1, duration_s=2.5, output="/scratch/check-2.log")
 
 
-def test_a_busy_board_cuts_off_no_text_at_any_width(ui_shells, install_options, ui_contexts,
-                                                    ui_clip_check):
+# The Rounds page's render test: with `--ui-shots` the small install's run shoots the busy
+# board for the render judge, and the full install's is skipped, as one page is shot once.
+@pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
+def test_a_busy_board_cuts_off_no_text_at_any_width(ui_shells, install, install_options,
+                                                    ui_contexts, ui_clip_check, ui_render,
+                                                    pytestconfig):
+    if install == "full" and pytestconfig.getoption("--ui-shots"):
+        pytest.skip("the small install's run shoots the Rounds page")
     # A shell of its own, holding only the busy board's rounds.
     own = ui_shells(**install_options)
     seed_busy_board(own)
@@ -635,8 +642,12 @@ def test_a_busy_board_cuts_off_no_text_at_any_width(ui_shells, install_options, 
         has=page.locator(f'moxi-ui-rail[data-round="{FOUR_CODES}"][data-line="0"]'))
     expect(line.locator(".phrase .code")).to_have_count(4)
     # Every text and control whole at three desk widths and a phone's, with the shell's
-    # band of pages hidden, shown, and hidden and shown again.
-    ui_clip_check(page)
+    # band of pages hidden, shown, and hidden and shown again; or, with `--ui-shots`, the
+    # page shot at the run's widths for the judge.
+    if install == "small":
+        ui_render(page, module="rounds")
+    else:
+        ui_clip_check(page)
     assert panel.evaluate(ELLIPSES) == []
 
 

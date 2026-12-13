@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `moxi-dev shots` screenshots the pages the commits since `--since` change, through each
+  package's render tests (`pytest -m render --ui-shots DIR`), with an empty-shell shot of
+  a changed module that has none and a capped sample when ui's shared kit changes, and
+  writes the `index.json` that `moxi rounds render` reads. The README shows a Moxi
+  checkout's render command.
 - The contract check counts `words` among the core modules another module may import.
 - The core's table of modules another module may import (`CORE_MODULES`) holds
   `owned`.
