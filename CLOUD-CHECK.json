@@ -1,0 +1,20 @@
+{
+  "tip": "641bf83110647c1d5857148631588bd0a7ab4d3f",
+  "base": "8a2974c293ad4b434a81da82537bea20e163cac4",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 8a2974c293ad4b434a81da82537bea20e163cac4",
+  "exit": 1,
+  "packages": {
+    "launcher": "failed",
+    "turns": "failed"
+  },
+  "failed_ids": [
+    "release"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "duration_s": 250,
+  "notes": "Static step 'release' failed on a line the build changed (packages/launcher/pyproject.toml:31 moxi-turns floor 0.2.9 -> 0.2.11; base has >=0.2.9), so the check stopped before any package steps or suites (browser tests never reached; Chromium was verified to launch via symlinked preinstalled build). turns is marked failed only because its suites did not run. git 2.43.0 (PPA blocked by proxy), but no git-dependent tests ran.",
+  "failure_text": {
+    "release": "moxi-dev check: packages/launcher: project.optional-dependencies.turns: moxi-turns>=0.2.9,<0.3 at the fork, moxi-turns>=0.2.11,<0.3 here, which raises its floor from 0.2.9 to 0.2.11; a build leaves floors on other packages alone and the release sets it (moxi publishing bump); set the floor back to 0.2.9\nmoxi-dev check: a static step failed, so the check stops before the packages' steps"
+  }
+}
