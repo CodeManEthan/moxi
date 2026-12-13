@@ -1,7 +1,8 @@
 """Recognising a launched session that has stopped taking input.
 
 An unanswered input is an expiry clear that ended unconfirmed, a relaunch exit that
-ended ``not-exited`` at ``no-dialog``, or a self relaunch's note that was lost or
+found no dialog, or a dialog it could not answer, and did not exit (``not-exited`` at
+``no-dialog`` or ``dialog-unmatched``), or a self relaunch's note that was lost or
 unconfirmed.  Two unanswered inputs after the newest model request of the session or
 one of its subagents mark the session stuck.
 
@@ -29,6 +30,9 @@ UNSCANNED = "[REDACTED:unscanned]"
 UNCONFIRMED = frozenset({"timeout", "unanswered"})
 NOTE_UNANSWERED = frozenset({"lost", "unconfirmed"})
 NO_DIALOG = "no-dialog"
+DIALOG_UNMATCHED = "dialog-unmatched"
+#: The words of a relaunch ended ``not-exited`` that count as an unanswered input.
+EXIT_UNANSWERED = frozenset({DIALOG_UNMATCHED, NO_DIALOG})
 KIND = "stuck"
 
 
@@ -124,7 +128,7 @@ def run_has_input(run: store.Run, events: Sequence[store.RunEvent]) -> bool:
     """Whether an ended relaunch run carries an unanswered input."""
     if run.kind != "relaunch" or run.open:
         return False
-    if run.outcome == "not-exited" and run.word == NO_DIALOG:
+    if run.outcome == "not-exited" and run.word in EXIT_UNANSWERED:
         return True
     return run.mode == "self" and any(
         event.kind == "note" and event.detail.get("verdict") in NOTE_UNANSWERED
@@ -148,11 +152,11 @@ def _inputs(conn: sqlite3.Connection, row: store.LaunchRow,
                                   Input("clear", run.run_id, event.at, run.word)))
             if run.kind != "relaunch":
                 continue
-            if run.outcome == "not-exited" and run.word == NO_DIALOG:
+            if run.outcome == "not-exited" and run.word in EXIT_UNANSWERED:
                 event = next((event for event in events if event.kind == "exit"), None)
                 if event is not None:
                     marks.append((event.at, event.id,
-                                  Input("exit", run.run_id, event.at, NO_DIALOG)))
+                                  Input("exit", run.run_id, event.at, run.word)))
             if run.mode == "self":
                 for event in events:
                     verdict = str(event.detail.get("verdict") or "")
@@ -295,6 +299,8 @@ def _words(exc: BaseException) -> str:
 
 __all__ = [
     # keep-sorted start
+    "DIALOG_UNMATCHED",
+    "EXIT_UNANSWERED",
     "Input",
     "KIND",
     "LOOK",

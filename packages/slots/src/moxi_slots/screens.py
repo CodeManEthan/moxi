@@ -66,7 +66,10 @@ class Items:
     """The rows a screen lists between a phrase and its choices, each `<kind> · <what>`.
 
     `after` is the phrase on the row they follow; `kinds` the kinds allowed. The item
-    rows end at the first marked or numbered row."""
+    rows end at the first marked or numbered row. The list may be a padded table that
+    wraps in a narrow pane: an item starts at a row holding `sep`, and each row after it
+    without `sep` adds its text left of the separator's column to the item's kind, until
+    the next item, a blank row or the choices."""
 
     after: str
     kinds: tuple[str, ...]
@@ -282,22 +285,57 @@ def _in_order(phrases: Sequence[str], body: str) -> str | None:
     return None
 
 
+@dataclass
+class _Item:
+    """One item of an `Items` list as read so far: its first row, stripped, the column
+    its separator starts at, its kind cells and how many rows it spans."""
+
+    first: str
+    column: int
+    cells: list[str]
+    count: int = 1
+
+
+def _item_why(item: _Item | None, items: Items) -> str:
+    """Why `item` is not of `items`' kinds, or "" when it is (or there is no item)."""
+    if item is None:
+        return ""
+    kind = " ".join(item.cells)
+    if kind in items.kinds:
+        return ""
+    read = "" if item.count == 1 else f" (read as {kind!r} over {item.count} rows)"
+    return f"the item row {item.first!r}{read} is not of the kinds {', '.join(items.kinds)}"
+
+
 def _items_why(screen: Screen, region_rows: tuple[str, ...]) -> str:
     items = screen.items
     start = next((i for i, row in enumerate(region_rows) if items.after in row), None)
     if start is None:
         return f"no row holds {items.after!r}"
+    item: _Item | None = None
     for row in region_rows[start + 1:]:
         text = row.strip()
-        if not text:
+        if not text or marked(row, screen.marker) or _INDEX.match(text):
+            why = _item_why(item, items)
+            if why or text:
+                return why
+            item = None
             continue
-        if marked(row, screen.marker) or _INDEX.match(text):
-            break
-        kind = text.split(items.sep, 1)[0] if items.sep in text else None
-        if kind not in items.kinds:
+        if items.sep in row:
+            why = _item_why(item, items)
+            if why:
+                return why
+            column = row.index(items.sep)
+            item = _Item(text, column, [row[:column].strip()])
+        elif item is None:
             return (f"the item row {text!r} is not of the kinds "
                     f"{', '.join(items.kinds)}")
-    return ""
+        else:
+            cell = row[:item.column].strip()
+            if cell:
+                item.cells.append(cell)
+            item.count += 1
+    return _item_why(item, items)
 
 
 def _card_index(row: str, marker: str) -> int | None:

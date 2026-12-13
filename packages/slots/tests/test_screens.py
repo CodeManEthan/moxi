@@ -9,7 +9,8 @@ matcher reads only below that rule, and the history above it carries the capturi
 machine's paths, prompts and status line. A capture of a screen drawn with no rule (the
 2.1.326 first-run screens) is kept whole, since its region is the whole pane, and so is the
 2.1.340 exit capture, whose only rule is a row of `▔`. Below the rule, a row that names the capturing
-user's own things (paths, skills, a custom status line) is rewritten or taken out.
+user's own things (paths, skills, a custom status line, a task's text) is rewritten or taken
+out; a rewritten task text keeps its length and where it wraps.
 """
 
 from __future__ import annotations
@@ -98,6 +99,10 @@ EXPECTED = {
         (CLAUDE_EXIT_DIALOG, True, "Exit and stop tasks", ""),
     # The whole pane of a 2.1.340 exit: no `─` anywhere, the dialog below a row of `▔`.
     "claude-2.1.340-exit-scheduled-task-200x50.plain.txt":
+        (CLAUDE_EXIT_DIALOG, True, "Exit and stop tasks", ""),
+    # An 80-column 2.1.346 exit, cropped at its rule: the scheduled task's kind is padded
+    # to a column and wraps onto a second row.
+    "claude-2.1.346-exit-scheduled-task-wrapped-80.plain.txt":
         (CLAUDE_EXIT_DIALOG, True, "Exit and stop tasks", ""),
     "claude-2.1.289-prompt-200.ansi.txt": (None, False, None, ""),
     "claude-2.1.289-permission-200.ansi.txt": (None, False, None, ""),
@@ -500,6 +505,68 @@ def test_exit_dialog_with_an_unknown_kind_beside_a_scheduled_task_is_not_a_full_
         held = match(CLAUDE_EXIT_DIALOG, dialog(*listed, width=120), 120)
         assert held.present and not held.full
         assert held.why.startswith("the item row 'subagent")
+
+
+WRAPPED = "claude-2.1.346-exit-scheduled-task-wrapped-80.plain.txt"
+KINDS = "shell, monitor, scheduled task"
+
+
+def test_the_wrapped_exit_table_is_a_full_match_on_its_first_option():
+    found = fixture(WRAPPED).split("\n")
+    assert found[4].startswith("  scheduled     · ") and found[5].startswith("  task   ")
+    held = match(CLAUDE_EXIT_DIALOG, fixture(WRAPPED), 80)
+    assert held.full, held.why
+    assert held.marked == held.option
+    assert held.rows[held.marked].strip() == "❯ 1. Exit and stop tasks"
+
+
+def test_the_same_table_unwrapped_is_a_full_match():
+    found = fixture(WRAPPED).split("\n")
+    text = found[4].split(" · ", 1)[1] + " " + found[5].strip().split(None, 1)[1]
+    unwrapped = [*found[:4], f"  scheduled task · {text}", *found[6:]]
+    held = match(CLAUDE_EXIT_DIALOG, "\n".join(unwrapped), 80)
+    assert held.full, held.why
+
+
+def test_a_wrapped_kind_the_table_does_not_know_is_not_a_full_match():
+    found = fixture(WRAPPED).split("\n")
+    agent = [*found[:5], found[5].replace("task ", "agent", 1), *found[6:]]
+    assert agent[5].startswith("  agent        ")
+    held = match(CLAUDE_EXIT_DIALOG, "\n".join(agent), 80)
+    assert held.present and not held.full
+    assert held.why == (f"the item row {found[4].strip()!r} (read as 'scheduled agent' "
+                        f"over 2 rows) is not of the kinds {KINDS}")
+
+
+def test_a_row_with_no_separator_after_an_item_wraps_that_item():
+    rows = list(EXIT_ROWS)
+    rows[5] = "  sleep 600"
+    held = match(CLAUDE_EXIT_DIALOG, dialog(*rows, width=50), 50)
+    assert held.present and not held.full
+    assert held.why == ("the item row 'shell · sleep 600' (read as 'shell sleep' over 2 rows) "
+                        f"is not of the kinds {KINDS}")
+
+
+def test_a_row_with_no_separator_before_any_item_is_not_an_item():
+    rows = list(EXIT_ROWS)
+    rows[4] = "  sleep 600"
+    held = match(CLAUDE_EXIT_DIALOG, dialog(*rows, width=50), 50)
+    assert held.present and not held.full
+    assert held.why == f"the item row 'sleep 600' is not of the kinds {KINDS}"
+
+
+def test_a_row_with_no_separator_after_a_blank_row_is_not_an_item():
+    rows = [*EXIT_ROWS[:6], "", "  task", *EXIT_ROWS[6:]]
+    held = match(CLAUDE_EXIT_DIALOG, dialog(*rows, width=50), 50)
+    assert held.present and not held.full
+    assert held.why == f"the item row 'task' is not of the kinds {KINDS}"
+
+
+def test_an_unknown_kind_of_one_row_keeps_its_why():
+    rows = list(EXIT_ROWS)
+    rows[5] = "  scheduled · x"
+    held = match(CLAUDE_EXIT_DIALOG, dialog(*rows, width=50), 50)
+    assert held.why == f"the item row 'scheduled · x' is not of the kinds {KINDS}"
 
 
 LIVE = "claude-2.1.340-exit-scheduled-task-200x50.plain.txt"

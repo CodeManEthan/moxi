@@ -109,7 +109,8 @@ class FakeSlots:
         screen = self.CLAUDE_EXIT_DIALOG if name == "dialog" else None
         if screen is not None:
             self.draw()
-        return SimpleNamespace(screen=screen, full=True, dead=False)
+        return SimpleNamespace(screen=screen, full=screen is not None, dead=False,
+                               why="" if screen is not None else "no dialog")
 
     def draw(self):
         """The dialog drawing itself; real slots see it as the pane's output."""
