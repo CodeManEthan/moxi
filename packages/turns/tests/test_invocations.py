@@ -301,6 +301,17 @@ def test_a_child_endpoint_that_never_comes_up_ends_it_child_gone(made):
     assert told[0].end == "child-gone" and "never came up" in told[0].reason
 
 
+def test_a_life_bound_does_not_extend_the_search_for_the_childs_endpoint(made):
+    """A missing endpoint ends at the launch bound, even when a life bound is set."""
+    invs, told = made(find=lambda sid: None)
+    invs.register("i1", "sub", launch_s=0.3, life_s=30)
+    begun = time.monotonic()
+    invs.launched("i1", "launch-1", session_id="child-s")
+    assert _until(lambda: told)
+    assert told[0].end == "child-gone" and "never came up" in told[0].reason
+    assert time.monotonic() - begun < 2
+
+
 # -- through the endpoint ---------------------------------------------------------------
 
 _POSIX = pytest.mark.skipif(sys.platform == "win32",

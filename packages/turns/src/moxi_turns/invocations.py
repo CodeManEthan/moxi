@@ -387,7 +387,7 @@ class Invocations:
 
             def find(sid: str):
                 return client_find(session_id=sid)
-        deadline = inv.life_by if inv.life_by is not None else self._clock() + inv.launch_s
+        deadline = self._clock() + inv.launch_s
         session = None
         delay = 0.1
         while session is None:
