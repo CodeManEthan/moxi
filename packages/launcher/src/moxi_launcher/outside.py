@@ -180,12 +180,19 @@ class OutsideJob(job.RelaunchJob):
             self._prepare_env(root)
             self.refresh_pin()
             self.hold()
+            self.check_stop()
             request = self.request()
             self._end_if_refused(request)
             self._session = self._find_session()
             self._last_reads()
             before = self._descendants(root)
             self._person()
+            latest = self._descendants(root)
+            known = {(item.pid, item.started): item for item in before}
+            known.update({(item.pid, item.started): item for item in latest})
+            before = tuple(sorted(known.values(), key=lambda item: (item.started,
+                                                                     item.pid)))
+            self.check_stop()
             self.guard()
             self.acting = True
             try:

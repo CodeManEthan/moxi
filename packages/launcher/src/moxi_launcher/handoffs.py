@@ -48,6 +48,7 @@ file named with a key must be named for that key, wherever it is. A refusal writ
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
@@ -298,7 +299,10 @@ def write_pointer_handoff(handoff_dir: str | Path, key: str, session_id: str, *,
 
     handoff_dir = Path(handoff_dir)
     written_at = at or store.now()
-    with files.lock(handoff_dir / ".launcher-pointer.lock"):
+    resolved = os.path.realpath(os.path.abspath(handoff_dir))
+    digest = hashlib.sha256(os.fsencode(resolved)).hexdigest()
+    lock_path = Layout(MODULE).state_dir() / "handoff-locks" / f"{digest}.lock"
+    with files.lock(lock_path):
         earlier = _newest_before(handoff_dir, key, began_at)
         lines = [
             "# Launcher handoff",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -158,6 +159,7 @@ def run_outside(conn, run, monkeypatch, *, session=None, turns=None, slots_api=N
     cache = Cache(newest_at=NOW - 601) if cache is None else cache
     handle = Handle()
     order = []
+    closed_before = []
     checked = []
     launched = []
 
@@ -171,6 +173,7 @@ def run_outside(conn, run, monkeypatch, *, session=None, turns=None, slots_api=N
 
     def fake_close(root, fixed, *, before=(), **kwargs):
         order.append("close")
+        closed_before.append(tuple(before))
         if isinstance(close, BaseException):
             raise close
         if close is not None:
@@ -202,6 +205,7 @@ def run_outside(conn, run, monkeypatch, *, session=None, turns=None, slots_api=N
         outcome=outcome, run=store.get_run(conn, run.run_id),
         events=store.run_events(conn, run.run_id), slots=slots_api, cache=cache,
         checked=checked, launched=launched, handle=handle, order=order,
+        closed_before=closed_before,
         session=session, runner=runner)
 
 
@@ -251,6 +255,22 @@ def test_a_person_check_that_does_not_answer_is_bounded(conn, monkeypatch):
     assert "within 0.01 s" in (got.run.detail or "") and got.order == []
 
 
+@pytest.mark.parametrize("step", ["hold", "_last_reads", "_person"])
+def test_a_stop_before_the_close_ends_the_outside_run_without_acting(
+        conn, monkeypatch, step):
+    original = getattr(outside.OutsideJob, step)
+
+    def ask_stop(self, *args, **kwargs):
+        result = original(self, *args, **kwargs)
+        self.ask_stop(signal.SIGTERM)
+        return result
+
+    monkeypatch.setattr(outside.OutsideJob, step, ask_stop)
+    got = run_outside(conn, arm(conn), monkeypatch)
+    assert (got.outcome, got.run.word) == ("stopped", "stopped")
+    assert got.order == [] and got.launched == []
+
+
 @pytest.mark.parametrize("judged, capability", [
     (True, True),
     (False, False),
@@ -262,6 +282,14 @@ def test_a_running_agent_holds_with_or_without_a_whole_judgment(
     got = run_outside(conn, arm(conn), monkeypatch, session=session)
     assert (got.outcome, got.run.word) == ("held", "subagents")
     assert got.cache.calls == []
+
+
+def test_a_judged_waiting_agent_holds_the_close(conn, monkeypatch):
+    session = Session(entries=(agent("waiting"),), judged=True,
+                      capabilities=("stale-agents",))
+    got = run_outside(conn, arm(conn), monkeypatch, session=session)
+    assert (got.outcome, got.run.word) == ("held", "subagents")
+    assert got.cache.calls == [] and got.order == []
 
 
 @pytest.mark.parametrize("age, outcome, word", [
@@ -357,6 +385,16 @@ def test_an_unreadable_process_tree_holds_the_close(conn, monkeypatch):
     got = run_outside(conn, arm(conn), monkeypatch)
     assert (got.outcome, got.run.word) == ("held", "not-ours")
     assert got.order == []
+
+
+def test_descendants_are_read_again_after_the_person_check(conn, monkeypatch):
+    late = proc.ProcId(999_999, NOW)
+    reads = iter(((), (late,)))
+    monkeypatch.setattr(outside.OutsideJob, "_descendants",
+                        lambda self, root: next(reads))
+    got = run_outside(conn, arm(conn), monkeypatch)
+    assert got.outcome == "relaunched"
+    assert got.closed_before == [(late,)]
 
 
 @pytest.mark.parametrize("ended, wait_error", [

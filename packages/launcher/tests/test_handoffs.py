@@ -95,6 +95,9 @@ def test_a_launcher_pointer_uses_the_next_name_and_names_the_earlier_handoff(tmp
     assert f"`moxi sessions read {CLAUDE_ID}`" in text
     if os.name != "nt":
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert not (tmp_path / ".launcher-pointer.lock").exists()
+    lock_dir = Layout("launcher").state_dir() / "handoff-locks"
+    assert len(tuple(lock_dir.glob("*.lock"))) == 1
 
 
 @pytest.mark.parametrize("name, order", [
