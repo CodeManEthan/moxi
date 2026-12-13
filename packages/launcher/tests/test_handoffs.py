@@ -65,6 +65,38 @@ def test_file_names_take_a_count_from_the_second():
     assert handoffs.file_name("lead", "2026-10-30", 2) == "2026-10-30-lead-2.md"
 
 
+def test_a_launcher_pointer_uses_the_next_name_and_names_the_earlier_handoff(tmp_path):
+    earlier = tmp_path / "2026-12-10-lead.md"
+    earlier.write_text("earlier", encoding="utf-8")
+    before = store.parse_time("2026-12-10T18:00:00Z").timestamp()
+    os.utime(earlier, (before, before))
+    not_earlier = tmp_path / "2026-12-10-lead-2.md"
+    not_earlier.write_text("began", encoding="utf-8")
+    began = store.parse_time("2026-12-11T18:00:00Z").timestamp()
+    os.utime(not_earlier, (began, began))
+    (tmp_path / "2026-12-12-lead.md").write_text("already here", encoding="utf-8")
+
+    path = handoffs.write_pointer_handoff(
+        tmp_path,
+        "lead",
+        CLAUDE_ID,
+        began_at="2026-12-11T18:00:00Z",
+        stopped_at="2026-12-12T17:30:00Z",
+        sessions_installed=True,
+        at="2026-12-12T18:00:00Z",
+    )
+
+    assert path.name == "2026-12-12-lead-2.md"
+    text = path.read_text(encoding="utf-8")
+    assert "The launcher wrote this handoff" in text
+    assert f"session {CLAUDE_ID} stopped taking input" in text
+    assert f"newest earlier handoff is {earlier}" in text
+    assert str(not_earlier) not in text
+    assert f"`moxi sessions read {CLAUDE_ID}`" in text
+    if os.name != "nt":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
 @pytest.mark.parametrize("name, order", [
     ("2026-10-30-lead.md", ("2026-10-30", 1)),
     ("2026-10-30-lead-2.md", ("2026-10-30", 2)),
