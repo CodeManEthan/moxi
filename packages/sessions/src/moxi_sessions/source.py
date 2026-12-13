@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, NamedTuple
 
 from moxi import accounts as moxi_accounts
+from moxi import archives as moxi_archives
 from moxi import harnesses as harness_table
 from moxi import paths as moxi_paths
 
@@ -753,6 +754,11 @@ def _norm_path(path: str | os.PathLike) -> str:
     return os.path.normpath(os.fspath(path))
 
 
+def _same_archive_text(one: str | os.PathLike, two: str | os.PathLike) -> bool:
+    """Whether two root spellings name the same place by the archive text rule."""
+    return moxi_archives.archive_below(os.fspath(one), os.fspath(two)) == ()
+
+
 def _roots_of(harness: str, env: Mapping[str, str] | None = None, *,
               existing_cowork_only: bool = True,
               include_archives: bool = True) -> tuple[HarnessRoot, ...]:
@@ -765,6 +771,7 @@ def _roots_of(harness: str, env: Mapping[str, str] | None = None, *,
     roots_env = dict(os.environ if env is None else env)
     ordered: list[HarnessRoot] = [HarnessRoot(root(harness, env), LIVE)]
     seen: set[str] = {moxi_accounts.path_key(ordered[0].path, roots_env)}
+    root_texts = [str(ordered[0].path)]
     try:
         listed_accounts = moxi_accounts.listed(harness, roots_env)
     except ConfigError:
@@ -782,6 +789,7 @@ def _roots_of(harness: str, env: Mapping[str, str] | None = None, *,
         key = moxi_accounts.path_key(account_root, roots_env)
         if key not in seen:
             seen.add(key)
+            root_texts.append(str(account_root))
             ordered.append(HarnessRoot(account_root, LIVE))
     if harness == CLAUDE:
         cowork_roots = (cowork.cowork_dirs(env) if existing_cowork_only
@@ -790,12 +798,16 @@ def _roots_of(harness: str, env: Mapping[str, str] | None = None, *,
             key = moxi_accounts.path_key(cowork_root, roots_env)
             if key not in seen:
                 seen.add(key)
+                root_texts.append(str(cowork_root))
                 ordered.append(HarnessRoot(cowork_root, COWORK))
+    archive_texts: list[str] = []
     for archive_dir in archives.archive_dirs(harness) if include_archives else ():
-        key = moxi_accounts.path_key(archive_dir, roots_env)
-        if key not in seen:
-            seen.add(key)
-            ordered.append(HarnessRoot(Path(archive_dir), ARCHIVE))
+        archive_text = os.fspath(archive_dir)
+        if any(_same_archive_text(archive_text, known)
+               for known in (*root_texts, *seen, *archive_texts)):
+            continue
+        archive_texts.append(archive_text)
+        ordered.append(HarnessRoot(Path(archive_text), ARCHIVE))
     return tuple(ordered)
 
 

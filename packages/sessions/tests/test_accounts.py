@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from conftest import write_config
 from moxi import accounts as core_accounts
+from moxi import archives as core_archives
 from moxi import config as core_config
 from moxi_dev.testing import need_symlinks
 
@@ -147,17 +148,49 @@ def test_an_archive_naming_the_live_root_through_a_link_is_dropped(accounts):
     (real / "projects").mkdir(parents=True)
     shutil.rmtree(accounts["own"])
     os.symlink(real, accounts["own"], target_is_directory=True)
-    archive = accounts["own"] / "projects"
+    live = accounts["own"] / "projects"
+    archive = real / "projects"
     write_config(accounts["config"], f'[claude]\narchives = ["{archive}"]\n')
-    assert roots(CLAUDE) == (HarnessRoot(archive, LIVE),)
+    assert roots(CLAUDE) == (HarnessRoot(live, LIVE),)
 
 
 def test_an_archive_naming_the_live_root_with_other_case_is_dropped(accounts, monkeypatch):
     monkeypatch.setattr(core_accounts, "_CASELESS", True)
+    monkeypatch.setattr(core_archives.sys, "platform", "darwin")
     live = accounts["own"] / "projects"
     archive = str(live).upper()
     write_config(accounts["config"], f'[claude]\narchives = ["{archive}"]\n')
     assert roots(CLAUDE) == (HarnessRoot(live, LIVE),)
+
+
+def test_archive_paths_are_not_resolved_while_roots_are_collected(accounts, monkeypatch):
+    archive = accounts["home"] / "archive" / "projects"
+    write_config(accounts["config"], f'[claude]\narchives = ["{archive}"]\n')
+    real_path_key = core_accounts.path_key
+    real_realpath = os.path.realpath
+    keyed: list[str] = []
+    resolved: list[str] = []
+
+    def unrelated(path) -> bool:
+        return not core_archives.archive_related(os.fspath(path), str(archive))
+
+    def path_key(path, env=None):
+        keyed.append(os.fspath(path))
+        assert unrelated(path)
+        return real_path_key(path, env)
+
+    def realpath(path, *args, **kwargs):
+        resolved.append(os.fspath(path))
+        assert unrelated(path)
+        return real_realpath(path, *args, **kwargs)
+
+    monkeypatch.setattr(core_accounts, "path_key", path_key)
+    monkeypatch.setattr(os.path, "realpath", realpath)
+
+    assert roots(CLAUDE)[-1] == HarnessRoot(archive, "archive")
+    assert api.corpus(CLAUDE)[-1].root == str(archive)
+    assert not api.find(CLAUDE, MISSING_SID).found
+    assert keyed and resolved
 
 
 def test_a_refused_accounts_setting_reads_as_implicit_only(accounts):
