@@ -1273,6 +1273,36 @@ A project's list holds questions that have no round yet, and they hold up nothin
 round's question on the list, which ends what it holds up, so it needs the operator's
 pointer.
 
+### A render command a repo key lacks
+
+A finish opens one question on the project's list for a repo key whose builds the render
+judge can't look at. It does so when the build's commission recorded the render judge on
+(`render.enabled`) and no `render.command` for its repo key, the build brings files its
+recorded `render.paths` match, and the project's list holds no such question for that
+key yet, open, ruled or withdrawn. The web files are read against the target as it was
+before the build's merge: the paths changed between the finished tip and the one merge
+base of that tip and the target before the merge, as the merge action recorded it. With
+no merge action that is `ok` or `found`, no target before it, or no single merge base,
+they are read against the build's base, and files a merge of the target into the branch
+brought are named too. The question is `P<n>`, written in the same write as the build's
+`finish.done` and before it, under the project's lock as well as the round's, so of two
+finishes at once only the first opens it. Its sentence names the repo key, the round,
+the build and the tip it finished at, up to 20 of the web files (then how many more),
+their pages (the stage's `render_pages`, then the recorded `render.pages`, or why none
+are named), and the address of The render index below, which is also its one reference.
+Its origin is the build at its tip, it is asked by whoever ran the finish (the lander, for
+a queue member), and it carries `about = "render.command:<key>"`. Its options are
+`command` (write the key a shot command and set `projects.<key>.render.command`) and
+`off` (set `projects.<key>.render.enabled = false`). Like every project question it holds
+up nothing, and it is listed under Waiting on you until the operator rules on it: `rule
+PROJECT P<n> --chose command|off`, an answer in the operator's own words, or `withdraw:`.
+Rounds reads no config to close it. `finish` prints `render: opened <project>:P<n>`,
+`render: <project>:P<n> already asks for a render command for <key>` for a later build
+under the key, or `render: the owed item could not be read: <why>` when git could not
+give the files, in which case nothing is opened, the finish stands, and the next build
+under the key is read again. A build dropped, or commissioned with no render settings,
+with the judge off or with a command, opens none.
+
 ### Answers prepared ahead
 
 An agent that has looked into a question can record what it recommends, for whoever
@@ -2677,7 +2707,7 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `defaults.render.max_pages` | `6` | the most pages one run shoots of the sample taken when shared page code changes, at least 0; the pages a build changes and those asked for by name are shot whatever it says; recorded at commission, and `render --max-pages` sets it for one run |
 | `defaults.render.timeout_s` | `900` | the time limit of one run of the render command, in seconds, at least 1 |
 | `projects` | `{}` | per-project tables, `[projects.<key>]`, which may set `dir`, `flow`, `trace` and `idle_days` for that project, and its own `checklist`, `watched_paths` and `verifier_brief` (see A project's checklist), `lanes`, the lanes it sends checks to (see Lanes), and `render`, its own render table: any `defaults.render` key, `command` and `brief` |
-| `projects.<key>.render.command` | none | the argv that takes a build's screenshots for the render judge, a list of one or more words (see The render index); a project's alone, since one command for all would assume one project's layout. With none the project's builds are not judged, and `moxi config rounds check` warns `warning: projects.<key> sets no render.command: its UI builds are not judged` for each project table whose render judge is on, or once for `defaults.render` when there is no project table |
+| `projects.<key>.render.command` | none | the argv that takes a build's screenshots for the render judge, a list of one or more words (see The render index); a project's alone, since one command for all would assume one project's layout. With none the project's builds are not judged, and `moxi config rounds check` warns `warning: projects.<key> sets no render.command: its UI builds are not judged` for each project table whose render judge is on, or once for `defaults.render` when there is no project table. The first finished build under a repo key with no command that changes web files opens a question on the project's list (see A render command a repo key lacks) |
 | `projects.<key>.render.brief` | `[]` | lines added to the judge's brief after rounds' own criteria |
 | `watched_paths_guard.enabled` | `false` | run the watched-paths guard (see A project's checklist); the install asks |
 | `check_lock.at_once` | `1` | how many runs may hold the machine's check lock at once, across every repo; at least 1 (see The machine's check lock) |

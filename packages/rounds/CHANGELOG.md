@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `finish`, and the lander's finish of a queue member, now opens one question on the
+  project's list, `P<n>`, the first time a build finishes with web files under a repo
+  key whose commission recorded the render judge on and no `render.command`. It names
+  the round, the build, its tip, the web files it brings to the target, their pages and
+  the address of the README's "The render index", offers `command` and `off`, and is
+  written before `finish.done` in the same write, which now takes the project's lock
+  too. A later build under the key opens none, whatever became of the first, and the
+  finish prints `render:` with what it did. `question.asked` gains an optional `about`.
 - `moxi rounds render [ROUND B<n>] [--max-pages N] [--at base] [--no-wait]` runs a
   project's new `projects.<key>.render.command` at a build's tip, in its worktree, under
   the machine's check lock and `render.timeout_s`, to take the screenshots the render

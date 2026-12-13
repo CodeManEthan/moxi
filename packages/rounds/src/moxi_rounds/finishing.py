@@ -29,6 +29,12 @@ tip as read (its head, once the branch is gone), in this order:
    now: `T` is what the merge took, and a commit made on the branch while the actions
    ran is not part of this finish. The record holds when the build's first commit
    past its base was committed (`first_commit_at`), where git gives it.
+   The write takes the project's log's lock too, for the render step's owed item
+   (`render_step.owed_item`): the web files are read before it, from the merge
+   action's `target_before` and `T`, and when the build's commission recorded a render
+   judge with no command and the project's log holds no question about its repo key,
+   the write appends one `question.asked` there, before `finish.done`, so
+   `finish.done` stays the last event and the one `Finished.event` gives.
    With the finish lock released, when a merge action is `ok` or `found`, the Landed
    line goes to every name the project's `landed_to` lists (`landed`), once per
    finish, saying what of the stage's switches is still off.
@@ -118,8 +124,8 @@ from moxi import exit as exits
 from moxi import proc
 
 from . import (builds, checking, ci_refs, finish_actions, finish_gates, finish_lock,
-               folders, gitreads, landed, open_builds, places, questions, rebuilding,
-               removal, render_step, sweeping, write)
+               folders, gitreads, landed, log, open_builds, places, questions,
+               rebuilding, removal, render_step, sweeping, write)
 from . import settings as own
 from . import state as states
 from .errors import RoundsError, Refused, UnfencedTest, Unmet
@@ -129,6 +135,8 @@ from .gitreads import Git, GitError, git_env
 #: finish left behind.
 ACTION = finish_actions.ACTION
 DONE = "finish.done"
+#: The event of the question the render step's owed item opens.
+QUESTION = "question.asked"
 KEPT = finish_actions.KEPT
 #: The states of a finish action's record: run and passed, run and failed, or a merge
 #: found already on the target.
@@ -215,9 +223,11 @@ class Finished:
     be recorded as `finish.kept`, None when it was or nothing was left; `landed`, the
     names comms' record says the Landed line reached, empty when it went to none;
     `landed_unsent`, why a Landed line owed was not sent, None when it was or none was
-    owed; and `started`, what the self-start did after this finish's `finish.done`
+    owed; `started`, what the self-start did after this finish's `finish.done`
     (`starting.after_finish`), one `starting.Start` per stage, empty where it is off or
-    did nothing."""
+    did nothing; and `owed`, what the finish says of the render step's owed item
+    (`render_step.owed_said`): the question it opened, the one already asking for the
+    repo key, why its web files could not be read, or None."""
 
     name: str
     stage: str
@@ -236,6 +246,7 @@ class Finished:
     landed: tuple[str, ...] = ()
     landed_unsent: str | None = None
     started: tuple = ()
+    owed: str | None = None
 
 
 def _start_next(name: str, stage: str, written: write.Written, *, by: str, settings,
@@ -379,8 +390,9 @@ def finish(name: str, stage: str, *, by: str, settings=None,
                 raise ActionFailed(name, stage, result.id, result.output,
                                    done=_acts(recorded[:-1], done, build, stage))
 
+        item = _owed_item(view.state, build, tip, done, root)
         written = _record_done(where, name, stage, tip, at_tip, settings=settings,
-                               by=by, wait_s=wait_s, at=at, env=env)
+                               by=by, wait_s=wait_s, at=at, env=env, item=item)
     except Refused as exc:
         said = _acts(recorded, done, build, stage)
         if not said or exc.done:
@@ -403,7 +415,8 @@ def finish(name: str, stage: str, *, by: str, settings=None,
                     unscanned=tuple(dict.fromkeys(unscanned + cleaned.unscanned)),
                     unrecorded=left.unrecorded, landed=told, landed_unsent=unsent,
                     started=_start_next(name, stage, written, by=by, settings=settings,
-                                        env=env))
+                                        env=env),
+                    owed=_owed_said(item, written))
 
 
 def _tell_landed(name: str, build: builds.Build, tip: str, done: list[Action],
@@ -484,11 +497,14 @@ def _record_kept(where: write.Where, build: builds.Build, tip: str, cleaned: _Cl
 
 def _record_done(where: write.Where, name: str, stage: str, tip: str,
                  at_tip: Mapping[str, str] | None, *, settings, by: str, wait_s: float,
-                 at: str | None, env) -> write.Written:
-    """Step 5: under the round's lock, append `finish.done` at `tip` when the log holds
-    none for the build and the gates read on the log (`AFTER`) still hold there; else
-    refuse with what is owed. `at_tip` is the tip to read the build at, by stage (None
-    to read it at its branch's tip)."""
+                 at: str | None, env,
+                 item: render_step.OwedItem | None = None) -> write.Written:
+    """Step 5: under the round's lock and the project's, append `finish.done` at `tip`
+    when the log holds none for the build and the gates read on the log (`AFTER`) still
+    hold there; else refuse with what is owed. `at_tip` is the tip to read the build at,
+    by stage (None to read it at its branch's tip). With the owed `item`, the question
+    `render_step.owed_question` gives on the project's log as this write reads it is
+    appended there first, so `finish.done` is the write's last event."""
 
     def after(view) -> list[Unmet]:
         if _ended(view.state, stage):
@@ -502,11 +518,40 @@ def _record_done(where: write.Where, name: str, stage: str, tip: str,
     def event(view, _result):
         if _ended(view.state, stage):
             return None
-        return write.Entry(DONE, {"stage": stage, "tip": tip,
+        done = write.Entry(DONE, {"stage": stage, "tip": tip,
                                   **_first_at(view.state, stage, tip)})
+        asked = (None if item is None else render_step.owed_question(
+            view.state, view.project_state, item, name=name, by=by,
+            at=log.stamp() if at is None else at))
+        if asked is None:
+            return done
+        return [write.Entry(QUESTION, asked, log=write.PROJECT), done]
 
     return write.record(where, by=by, gates=[after], event=event, wait_s=wait_s, at=at,
-                        env=env)
+                        env=env, with_project=True)
+
+
+def _owed_item(state: states.State, build: builds.Build, tip: str, done: list[Action],
+               root: Path) -> render_step.OwedItem | None:
+    """The render step's owed item of `build` finished at `tip`, read from the first
+    merge action of `done` in state `ok` or `found`, its `target_before` the target
+    before it as this finish recorded or found it on record."""
+    merged = next((one for one in done if one.kind == own.MERGE
+                   and one.state in (OK, FOUND)), None)
+    return render_step.owed_item(state, build, Git(root), tip=tip,
+                                 target_before=None if merged is None
+                                 else merged.target_before)
+
+
+def _owed_said(item: render_step.OwedItem | None, written: write.Written) -> str | None:
+    """What the finish whose write was `written` says of its owed `item`."""
+    if not written.events:
+        return None
+    first = written.events[0]
+    return render_step.owed_said(
+        item, project=written.where.project,
+        asked=first if first.get("type") == QUESTION else None,
+        project_state=written.view.project_state)
 
 
 # -- a queue member's finish -------------------------------------------------------------
@@ -566,8 +611,9 @@ def finish_member(name: str, stage: str, *, tip: str, by: str, settings,
                 f"moxi rounds queue --repo {build.repo}")])
         _record_action(where, stage, tip, result, by=by, wait_s=wait_s, at=at, env=env)
         done.append(result)
+    item = _owed_item(view.state, build, tip, done, root)
     written = _record_done(where, name, stage, tip, at_tip, settings=settings, by=by,
-                           wait_s=wait_s, at=at, env=env)
+                           wait_s=wait_s, at=at, env=env, item=item)
     cleaned = _clean_up(view.state, name, build, tip, done, root, settings=settings,
                         env=env)
     left = _record_kept(where, build, tip, cleaned, by=by, wait_s=wait_s, at=at, env=env)
@@ -578,7 +624,8 @@ def finish_member(name: str, stage: str, *, tip: str, by: str, settings,
                     kept=cleaned.kept, branch=cleaned.branch, refs=refs,
                     unscanned=cleaned.unscanned, unrecorded=left.unrecorded,
                     started=_start_next(name, stage, written, by=by, settings=settings,
-                                        env=env))
+                                        env=env),
+                    owed=_owed_said(item, written))
 
 
 def _acts(recorded: list[str], done: list[Action], build: builds.Build,
@@ -1022,7 +1069,7 @@ class MergeGit(Git):
         return done.returncode, said
 
 
-__all__ = ["ACTION", "DONE", "KEPT", "KEEP_BRANCH", "OK", "FAILED", "FOUND", "STARTED",
+__all__ = ["ACTION", "DONE", "QUESTION", "KEPT", "KEEP_BRANCH", "OK", "FAILED", "FOUND", "STARTED",
            "SETTLED", "REPEAT", "AGAIN", "SKIPPED", "UNDER_LOCK",
            "AFTER", "CHECKOUT_PREFIX", "MERGE_TIMEOUT_S", "PUSH_TIMEOUT_S", "ActionFailed",
            "Action", "Finished", "finish", "finish_member", "open_build", "seen_now",

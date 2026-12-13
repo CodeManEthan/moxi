@@ -2586,6 +2586,8 @@ def _finish(args, out) -> int:
                   f"{one.kept.line()}", file=out)
     print(f"finished {done.stage}" if done.event is not None
           else f"{done.stage} was already recorded as finished", file=out)
+    if done.owed is not None:
+        print(f"render: {done.owed}", file=out)
     _cleanup_lines(done.removed, done.kept, out, done.unscanned)
     if done.branch is not None:
         print(f"branch: {done.branch}", file=out)

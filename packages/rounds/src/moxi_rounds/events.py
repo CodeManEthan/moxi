@@ -95,10 +95,13 @@ TYPES = _types(
     # that came up in a build names that build's `builder`, whom the asker asked it for.
     # `see` lists its references, pointers to what bears on it. `tags` are its index
     # words, which an answer or a pick of it takes; written only when it has some.
+    # `about` says what one kind of question asks, so a later write can find it: a
+    # finish's question for a repo key's render command carries
+    # `render.command:<key>`.
     EventType("question.asked",
               ("id", "text", "from", "blocks", "state", "asked_by", "asked_at", "record",
                "options", "prepared", "until", "retired", "moved_from", "held",
-               "builder", "answered", "replied", "put", "see", "tags"),
+               "builder", "answered", "replied", "put", "see", "tags", "about"),
               required=("id", "text", "from", "blocks", "state", "asked_by", "asked_at")),
     # A question changed by something that is no ruling: its state or what it holds
     # up, with who changed it and the operator's pointer when the change needs one;

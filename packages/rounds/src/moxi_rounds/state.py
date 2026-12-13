@@ -306,6 +306,9 @@ class Question:
     #: Its tags, as it was asked with them, which an answer or a pick of it takes;
     #: empty when it carries none.
     tags: tuple[str, ...] = ()
+    #: What kind of thing it asks, as its `question.asked` said (`render.command:<key>`
+    #: for a finish's question for a repo key's render command), or None.
+    about: str | None = None
 
 
 @dataclass(frozen=True)
@@ -847,7 +850,8 @@ def _question_asked(state: State, event: dict) -> None:
         replied=None if answered is not None else _carried_mark(
             event.get("replied"), by=event["actor"], at=event["at"]),
         put=_carried_pointers(event.get("put")),
-        see=_references(event.get("see")), tags=tagging.of(event)))
+        see=_references(event.get("see")), tags=tagging.of(event),
+        about=event.get("about")))
 
 
 def _question_changed(state: State, event: dict) -> None:

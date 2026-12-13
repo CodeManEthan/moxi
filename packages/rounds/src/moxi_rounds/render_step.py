@@ -85,6 +85,18 @@ to be taken (an open finding asks for them), with a fix only for the open findin
 do not ask, and the base run that failed, when the newest since they were marked did; a fix is to be committed first (only open findings owe the
 step and the newest render verdict read `T`, so shooting `T` again shows the same
 pages); else the verb is to run.
+
+**The owed item** (`owed_item`, `owed_question`): a build whose commission recorded
+render settings with `enabled` true and `command_set` false is judged by no one, so the
+first such build under a repo key to finish with web files opens one question on the
+project's list, `P<n>`, about `render.command:<key>`. Its web files are the paths the
+recorded `render.paths` match among `git.changed_paths(B, T)`, `T` the finished tip and
+`B` the one merge base of `T` and the `target_before` of the finish's merge action (the
+build's base with no such action, no `target_before`, or no single merge base); the
+target's head now is never read. A git read that fails opens nothing and says why.
+`finishing` reads this before its write and appends the question in the write of
+`finish.done`, before it, under the project's lock; once the project's log holds a
+question about the key, in any state, no later build opens another.
 """
 
 from __future__ import annotations
@@ -96,7 +108,9 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from . import builds, drift, findings, folders, paths, places, stages
+from moxi import names
+
+from . import builds, drift, findings, folders, paths, places, pointers, questions, stages
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet
@@ -490,6 +504,111 @@ def asked(state: states.State, build: builds.Build, render: Mapping | None) -> t
     named = [*(stage.render_pages if stage is not None else ()),
              *((render or {}).get("pages") or ()), *finding_pages(state, build)]
     return tuple(dict.fromkeys(str(one) for one in named))
+
+
+# -- the owed item ----------------------------------------------------------------------
+
+#: What the question a finish opens for a repo key with no render command is about,
+#: before the key: `render.command:<key>`.
+ABOUT = "render.command:"
+#: The address of the render index's contract, the rounds README's heading `The render
+#: index` in Moxi's public repository; the owed question's one reference.
+CONTRACT = (f"https://github.com/{names.repo(paths.MODULE)}/blob/main/packages/rounds/"
+            "README.md#the-render-index")
+#: The most web files the owed question names; the commit holds the rest.
+NAMED_FILES = 20
+#: What the owed question says of its pages when nothing names them.
+NO_PAGES = ("not named: with no render command nothing ties a file to its page, and the "
+            "stage names no render_pages")
+
+
+@dataclass(frozen=True)
+class OwedItem:
+    """What a finish of `build` at `tip` reads for the owed item before its write: the
+    repo `key` it asks for, the web `files` the build brings, and `problem`, why they
+    could not be read (then no question is opened)."""
+
+    build: builds.Build
+    tip: str
+    key: str
+    files: tuple[str, ...] = ()
+    problem: str | None = None
+
+
+def owed_item(state: states.State, build: builds.Build, git: Git, *, tip: str,
+              target_before: str | None) -> OwedItem | None:
+    """The owed item of `build` finished at `tip`, `target_before` being that of the
+    finish's merge action in state `ok` or `found` (None with no such action). None
+    when the build's commission recorded no render settings, `enabled` false or a
+    render command: no question is asked for it."""
+    render = recorded(state, build)
+    if render is None or not render.get("enabled") or render.get("command_set"):
+        return None
+    globs = tuple(str(one) for one in render.get("paths") or ())
+    try:
+        bases = () if target_before is None else git.merge_bases(tip, target_before)
+        base = bases[0] if len(bases) == 1 else build.base
+        found = git.changed_paths(base, tip)
+    except GitError as exc:
+        return OwedItem(build, tip, build.repo, problem=exc.reason)
+    files = tuple(sorted(path for path in found if drift.is_shared(path, globs)))
+    return OwedItem(build, tip, build.repo, files=files)
+
+
+def asking_for(project_state: states.State, key: str) -> states.Question | None:
+    """The question of the project's log about `key`'s render command, in any state,
+    or None."""
+    return next((one for one in project_state.questions if one.about == ABOUT + key),
+                None)
+
+
+def owed_question(state: states.State, project_state: states.State, item: OwedItem, *,
+                  name: str, by: str, at: str) -> dict | None:
+    """The fields of the `question.asked` that opens the owed item on the project's
+    log as `project_state` reads it, numbered there; None when the item has no web
+    files or the log holds a question about its key, whatever its state. `state` is
+    the round's, for the stage's `render_pages`; `name` is the round's."""
+    if not item.files or asking_for(project_state, item.key) is not None:
+        return None
+    build, key = item.build, item.key
+    shown = list(item.files[:NAMED_FILES])
+    more = len(item.files) - len(shown)
+    files = ", ".join(shown) + ("" if more <= 0 else f" and {more} more")
+    stage = stages.find(state, build.stage)
+    named = [*(stage.render_pages if stage is not None else ()),
+             *((recorded(state, build) or {}).get("pages") or ())]
+    pages = ", ".join(dict.fromkeys(str(one) for one in named)) or NO_PAGES
+    text = (f"{key} sets no render.command, so no agent looked at the pages of {name} "
+            f"{build.stage}, finished at {item.tip[:12]}, which changed {files} (pages: "
+            f"{pages}); should {key} get a render command that writes the index.json "
+            f"contract ({CONTRACT}), or should its render judge be turned off?")
+    return {"id": questions.next_id("P", project_state), "text": text,
+            "from": pointers.build_origin(build.stage, item.tip),
+            "blocks": questions.stored(questions.NONE), "state": questions.OPEN,
+            "asked_by": by, "asked_at": at,
+            "options": {"command": f"Write {key} a shot command that writes the "
+                                   f"index.json contract and set projects.{key}.render."
+                                   "command",
+                        "off": f"Set projects.{key}.render.enabled = false, so its "
+                               "builds are not judged and warn no more"},
+            "see": [CONTRACT], "about": ABOUT + key}
+
+
+def owed_said(item: OwedItem | None, *, project: str, asked: Mapping | None,
+              project_state: states.State) -> str | None:
+    """What a finish says of its owed item: the question it `asked`, the one already
+    asking for the key on the project's log as `project_state` read it, why the files
+    could not be read, or None for nothing to say."""
+    if item is None:
+        return None
+    if item.problem is not None:
+        return f"the owed item could not be read: {item.problem}"
+    if asked is not None:
+        return f"opened {project}:{asked['id']}"
+    found = None if not item.files else asking_for(project_state, item.key)
+    if found is None:
+        return None
+    return f"{project}:{found.id} already asks for a render command for {item.key}"
 
 
 # -- the store -------------------------------------------------------------------------
@@ -1119,12 +1238,14 @@ def render(name: str, stage: str, *, by: str, at_base: bool = False,
 
 __all__ = [
     # keep-sorted start
+    "ABOUT",
     "AT_BASE",
     "AT_TIP",
     "BAND_WORDS",
     "BASE_DIR",
     "BASE_RUN",
     "BASE_WORKTREE",
+    "CONTRACT",
     "DATA_WORDS",
     "Expected",
     "FIX",
@@ -1134,8 +1255,11 @@ __all__ = [
     "KEPT_SETS",
     "MAX_TILES",
     "Move",
+    "NAMED_FILES",
+    "NO_PAGES",
     "OUTPUT",
     "Owed",
+    "OwedItem",
     "RAN",
     "RENDER",
     "RENDER_PLACEHOLDERS",
@@ -1147,6 +1271,7 @@ __all__ = [
     "WHY_WORDS",
     "asked",
     "asking_base",
+    "asking_for",
     "build_dir",
     "command_of",
     "copy_name",
@@ -1163,6 +1288,9 @@ __all__ = [
     "open_findings",
     "out_of_scope",
     "owed",
+    "owed_item",
+    "owed_question",
+    "owed_said",
     "recorded",
     "remove_sets",
     "render",
