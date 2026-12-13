@@ -23,6 +23,7 @@ from typing import Any
 from moxi import files, paths, proc, times
 from moxi.paths import Layout
 
+from . import children
 from .first import MODULE
 
 log = logging.getLogger("moxi.launcher.feed")
@@ -312,6 +313,18 @@ def _job(raw: Mapping[str, Any]):
     return Job(**data)
 
 
+def _parent_values(parent_request: str):
+    from . import store
+
+    try:
+        with contextlib.closing(store.connect(create=False)) as conn:
+            row = store.get(conn, parent_request)
+    except Exception as exc:  # noqa: BLE001 -- the child's own limit still bounds it
+        log.info("child.feed-parent-unread request=%s: %s", parent_request, exc)
+        return None
+    return row.values if row is not None else None
+
+
 def _fire_front(parent: str, child: str, entry: Mapping[str, Any], turns: Any, env) -> bool:
     from . import firing
 
@@ -334,7 +347,9 @@ def _fire_front(parent: str, child: str, entry: Mapping[str, Any], turns: Any, e
                 lifetime=str(job.child.get("lifetime") or "until-report"),
                 delivery=str(job.child.get("delivery") or "while-running"),
                 late_report=str(job.child.get("late_report") or "at-once"),
-                launch_s=job.launch_s)
+                launch_s=job.launch_s,
+                life_s=children.report_life_s(job.child,
+                                              _parent_values(job.parent_request)))
             registered = True
             state.update(current=job.invocation, current_at=time.time(),
                          launch_s=job.launch_s, flight_s=job.flight_s)
