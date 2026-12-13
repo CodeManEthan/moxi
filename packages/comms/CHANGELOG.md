@@ -10,6 +10,8 @@
   why at its next prompt, before any new binding line.
 - `retry_told` reads its record once for the heads-ups its keys owe, instead of once for
   every kept key with a subject.
+- The opencode model-refresh timing row sets its short limit only for the slow case,
+  so a fetch-fail or an exit keeps its own reason.
 - A teller call folds its told log once per hold, not once per write, and checks a key's
   characters without a per-character lookup. A tell on a long log is about twice as fast.
 - Claude and Codex adapters mark a `turn_ended` that only settles a refused or lost
