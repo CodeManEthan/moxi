@@ -123,6 +123,7 @@ CAPABILITIES = {
     "guards": (True, True, False),
     "after-tool": (True, True, False),
     "usage": (True, True, False),
+    "reply-text": (True, True, False),
     "mcp-token": (False, True, False),
     "environ": (True, True, True),
     "fork": (True, False, False),
@@ -286,6 +287,7 @@ ACP_CAPABILITIES = {
     "guards": ("profile",) * 7,
     "after-tool": ("profile",) * 7,
     "usage": ("profile",) * 7,
+    "reply-text": ("no",) * 7,
     "mcp-token": ("no",) * 7,
     "environ": ("yes",) * 7,
     "fork": ("no",) * 7,
@@ -298,6 +300,14 @@ ACP_CAPABILITIES = {
     "turn-end": ("no",) * 7,
     "interaction-guards": ("no",) * 7,
 }
+
+
+def test_adapter_capabilities_reads_the_adapters_declaration():
+    from moxi_turns import adapter_capabilities
+    from moxi_turns.pi_endpoint import PiHarness
+
+    assert adapter_capabilities("pi") == PiHarness.can
+    assert adapter_capabilities("unknown") == frozenset()
 
 
 def test_the_table_and_the_document_agree():

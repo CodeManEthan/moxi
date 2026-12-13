@@ -143,7 +143,7 @@ from moxi.proc import Handle, ProcId
 
 from .. import constants
 from . import headless as headless_mod
-from .claude_shim import DELIVERY_BY, ClaudeShim, takes_report
+from .claude_shim import DELIVERY_BY, ClaudeShim, takes_report, takes_report_kind
 
 log = logging.getLogger("comms.claude.adapter")
 
@@ -167,11 +167,13 @@ STEER_FALLBACK = ("idle", "loading")
 GONE = "gone"
 
 
-def _hand_args(fn, ref, senders, report) -> dict:
+def _hand_args(fn, ref, senders, report, report_kind=None) -> dict:
     """The keyword arguments of one hand-in. `report` is included when `fn` accepts it."""
     args = {"ref": ref, "by": DELIVERY_BY, "senders": senders}
     if report is not None and takes_report(fn):
         args["report"] = report
+        if report_kind == "finding" and takes_report_kind(fn):
+            args["report_kind"] = report_kind
     return args
 
 
@@ -210,12 +212,13 @@ class Hand:
     its endpoint's loss, for the next look to judge."""
 
     def __init__(self, ref, digest, text: str, delivery, *, steer: bool, senders=(),
-                 report: str | None = None):
+                 report: str | None = None, report_kind: str | None = None):
         self.ref = ref
         self.digest = digest
         self.text = text
         self.senders = tuple(senders)
         self.report = report
+        self.report_kind = report_kind
         self.delivery = delivery
         self.steer = steer
         self.boundary = not steer
@@ -526,7 +529,7 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
                 self.shim.settle_steered(hand.digest, handled=False)
             settled = True
         if settled:
-            self.shim._send_turn()
+            self.shim._send_turn(hand_in_failed=True)
 
     def _learn_session(self, session_id) -> None:
         """The session id a look read. The first one this adapter learns is not a new
@@ -674,7 +677,7 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
 
     # ------------------------------------------------------------------ delivery
     def _handover(self, text: str, digest, *, steer: bool = False, senders=(),
-                  report: str | None = None) -> None:
+                  report: str | None = None, report_kind: str | None = None) -> None:
         """The shim's hand-over: one digest to the endpoint, named by its id, with
         `by="comms"` and its messages' `senders`. `report` is the invocation id of a
         granted send, passed on only when the endpoint's method accepts it. Called
@@ -687,11 +690,12 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
         else:
             try:
                 call = s.steer if steer and self._can_steer() else s.deliver
-                d = call(text, **_hand_args(call, ref, senders, report))
+                d = call(text, **_hand_args(call, ref, senders, report, report_kind))
             except Exception as exc:                                 # noqa: BLE001
                 log.warning("the hand-in of digest %s failed: %s", digest, exc)
                 d = _Unsent(t.Lost(f"the hand-in failed: {type(exc).__name__}: {exc}"), ref)
-        hand = Hand(ref, digest, text, d, steer=steer, senders=senders, report=report)
+        hand = Hand(ref, digest, text, d, steer=steer, senders=senders, report=report,
+                    report_kind=report_kind)
         log.info("handed digest %s to turns by %s as delivery %s", digest,
                  "steer" if steer else "deliver", d.id)
         self.hands[ref] = hand
@@ -746,7 +750,7 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
             try:
                 hand.delivery = s.deliver(
                     hand.text, **_hand_args(s.deliver, hand.ref, hand.senders,
-                                            hand.report))
+                                            hand.report, hand.report_kind))
             except Exception as exc:                                 # noqa: BLE001
                 hand.delivery = _Unsent(t.Lost(f"the hand-in failed: {type(exc).__name__}: "
                                                f"{exc}"), hand.ref)
@@ -789,10 +793,10 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
                     log.info("digest %s %s (%s): it is unhandled", hand.digest,
                              "was refused" if refused else "was lost", reason)
                 if hand.boundary:
-                    self.shim._complete_turn(failed=True)
+                    self.shim._complete_turn(failed=True, hand_in_failed=True)
                 else:
                     self.shim.settle_steered(hand.digest, handled=False)
-                    self.shim._send_turn()
+                    self.shim._send_turn(hand_in_failed=True)
         if gone:
             self._endpoint_gone(generation, f"digest {hand.digest}: {reason}")
 
@@ -818,7 +822,7 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
                 else:
                     self.shim.settle_steered(hand.digest, handled=False)
             if settled:
-                self.shim._send_turn()
+                self.shim._send_turn(hand_in_failed=True)
             self.shim._clear_block()
             self.shim.notify_endpoint(present=False)
         _close(*held)

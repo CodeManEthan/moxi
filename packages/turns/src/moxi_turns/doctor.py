@@ -48,7 +48,7 @@ from moxi import doctor as moxi_doctor
 from moxi import times
 from moxi.config import ConfigError
 
-from . import client, config, hooktimes, kept, listeners, protocol
+from . import adapters, client, config, hooktimes, kept, listeners, protocol
 
 MODULE = "turns"
 
@@ -57,14 +57,8 @@ ADAPTER_ROWS: tuple[str, ...] = (
     "moxi_turns.claude_setup:rows", "moxi_turns.codex:rows", "moxi_turns.opencode:rows",
     "moxi_turns.pi_endpoint:rows", "moxi_turns.pi_setup:rows",
 )
-#: `"package.module:Class"` of each harness's adapter, whose `tool_points` say where a
-#: guard can run there.
-HARNESS_CLASSES: dict[str, str] = {
-    "claude": "moxi_turns.claude_endpoint:ClaudeHarness",
-    "codex": "moxi_turns.codex:CodexHarness",
-    "opencode": "moxi_turns.opencode:OpenCodeHarness",
-    "pi": "moxi_turns.pi_endpoint:PiHarness",
-}
+#: Each harness's adapter class, whose `tool_points` say where a guard can run there.
+HARNESS_CLASSES = adapters.ADAPTER_CLASSES
 #: Where a guard runs on a harness with a pre-tool point.
 GUARD_PLACES = {"claude": "in the runner", "codex": "behind the hook",
                 "opencode": "in the plugin", "pi": "in the extension"}

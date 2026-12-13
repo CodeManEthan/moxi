@@ -28,21 +28,25 @@ pass on (`passthrough`) and the environment names taken out of the child's
    adds the catalog's read rules. Quiet values are added unless the row set them. The
    flag and object follow the first turn and precede every row; the user's settings row
    is not also passed.
-5. **Rows.** The harness's rows in file order, through the modes rule (`catalog.fit`),
+5. **Reach.** A launch with `handoff_to` whose catalog names a `reach` row adds the
+   hand-off file's folder to that path-list row, after its own entries and once only.
+   The launch record keeps the folder and a line for `preview`. A mode that does not take
+   the row adds nothing and records why.
+6. **Rows.** The harness's rows in file order, through the modes rule (`catalog.fit`),
    then the flags passed on, which `catalog.refuse_passthrough` checks first. A `config`
    row's items (Muse's `-c key=value`) are checked as a passed-on override is: a held key
    (`catalog.HELD_KEYS`) or one that sets what a posture row sets (`catalog.POSTURE_KEYS`)
    is refused.
-6. **Compaction.** With the launcher's `compaction.enabled` off, a mode that has a
+7. **Compaction.** With the launcher's `compaction.enabled` off, a mode that has a
    per-run control (`compaction_off` in its table) adds its words after the rows and
    its names to the environment, and the launch counts as controlled; a `config` item,
    a passed-on override or the dedicated flag for a key the control sets is refused
    (`CompactionKey`), since the harness would refuse the run for the clash. A mode with
    no control launches as before, and `compose()` adds its warning.
-7. **Environment.** The request stamp and the option rows' stamps (`common.stamps`, with
+8. **Environment.** The request stamp and the option rows' stamps (`common.stamps`, with
    no turns), then the control's names. `Composition.unset_env` holds the file's
    `env_remove`, which `common.child_env` drops after the scrub.
-8. **Sizes.** `common.check_sizes`, as every composer.
+9. **Sizes.** `common.check_sizes`, as every composer.
 
     <command> [args] ["<first turn>"] [rows] [control] [extra flags]          prompt = argv
     <command> [args] [<prompt_flag> "<first turn>"] [rows] [control] [extra flags]
@@ -297,7 +301,26 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     extra = [str(token) for token in values.get(catalog.EXTRA) or ()]
     catalog.refuse_passthrough(harness, extra, mode.name)
     fit = catalog.fit(harness, mode.name, {**values, "cwd": cwd}, ctx.chosen)
-    config = fit.applied.get(CONFIG) or ()
+    applied = dict(fit.applied)
+    reach_record = None
+    if cat.reach is not None and (handoff_to := values.get("handoff_to")):
+        handoff_dir = str(Path(str(handoff_to)).parent)
+        reach_row = cat[cat.reach]
+        if mode.name not in reach_row.modes:
+            reach_record = {
+                "dirs": [],
+                "line": f"{cat.reach} is not taken by {mode.words}",
+            }
+        else:
+            reached = list(applied.get(cat.reach) or ())
+            if handoff_dir not in reached:
+                reached.append(handoff_dir)
+            applied[cat.reach] = reached
+            reach_record = {
+                "dirs": [handoff_dir],
+                "line": f"adds {handoff_dir} to {cat.reach} for this launch",
+            }
+    config = applied.get(CONFIG) or ()
     catalog.refuse_held_keys(harness, config)
     catalog.refuse_posture_keys(harness, config, mode.name)
     control = None if ctx.compaction_enabled else mode.compaction_off
@@ -332,9 +355,9 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
 
     flags: list[str] = []
     for row in cat:
-        if row.name in fit.applied and not (ctx.plain_trust is not None
-                                            and row.name == trust_row):
-            flags += row.tokens(mode.name, fit.applied[row.name], cwd=cwd)
+        if row.name in applied and not (ctx.plain_trust is not None
+                                        and row.name == trust_row):
+            flags += row.tokens(mode.name, applied[row.name], cwd=cwd)
     if control is not None:
         flags += control.args
 
@@ -356,6 +379,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     if control is not None:
         env.update(control.env)
     recorded = common.recorded(harness, values, mode.name, fit.not_applied)
+    if reach_record is not None:
+        recorded["reach"] = reach_record
     if ctx.plain_trust is not None:
         trust_record = ctx.plain_trust.recorded()
         if ctx.git_line is not None:

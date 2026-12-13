@@ -170,6 +170,7 @@ def test_every_verb_has_a_handler():
         "end-child",
         "exit-session",
         "exits",
+        "feed-child",
         "fire",
         "fork",
         "handoff",
@@ -485,11 +486,16 @@ def test_preview_puts_linked_worktree_reads_on_the_trust_line(
         env={}, values={"trust": {
             "line": "the folder is trusted for this launch",
             "git": {"line": "git: reads .git and the common directory"},
-        }}))
+        }, "reach": {"dirs": ["/state/queue/j"],
+                     "line": "adds /state/queue/j to add_dir for this launch"}}))
     code, out, err = run(["preview"], capsys)
     assert code == codes.OK and err == ""
-    assert ("folder trust: the folder is trusted for this launch; git: reads .git and "
-            "the common directory") in out
+    lines = out.splitlines()
+    trust = ("folder trust: the folder is trusted for this launch; git: reads .git and "
+             "the common directory")
+    assert trust in lines
+    assert lines[lines.index(trust) + 1] == (
+        "reach: adds /state/queue/j to add_dir for this launch")
 
 
 def test_a_go_preview_starts_on_a_typed_handoff_or_on_words_after_the_dashes(
