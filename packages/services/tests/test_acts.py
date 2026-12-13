@@ -484,6 +484,55 @@ def test_adopt_refuses_a_unit_whose_on_off_cant_be_read(fake):
     assert out.code == 3 and "can't be read" in out.lines[0]
 
 
+def test_adopt_a_triggered_service_stores_it_on_and_start_runs_it(fake):
+    fake.foreign["x@failure.service"] = Unit("daemon", enabled=None, detail="static")
+    out = acts.add_adopted("note", "x@failure.service", enable=None, triggered=True)
+    assert out.code == 0, out
+    row = store.get("note")
+    assert (row.form, row.kind, row.unit, row.enabled) == (
+        "adopted", "triggered", "x@failure.service", True)
+    assert out.lines[-1] == "services/note adopts x@failure.service as triggered, on"
+    assert fake.acts() == []
+    st = state.read_one(row)
+    assert st.enabled is None and "static" in (st.detail or "")
+    assert ("status", {"x@failure.service": "daemon"}) in fake.kinds
+    started = acts.start("note")
+    assert started.code == 0, started
+    assert ("start", "services", ("x@failure.service",), True) in fake.acts()
+    assert ("start", {"x@failure.service": "daemon"}) in fake.kinds
+    said = "services/note runs when another unit's run ends; turn that unit's row off"
+    for verb in (acts.enable, acts.disable):
+        refused = verb("note")
+        assert refused.code == 3 and refused.lines[0] == said
+
+
+@pytest.mark.parametrize("supervisor", ["launchd", "schtasks", None])
+def test_adopt_triggered_off_systemd_is_refused(fake, supervisor, store_path):
+    fake.supervisor = supervisor
+    out = acts.add_adopted("note", "x@failure.service", enable=None, triggered=True)
+    assert out.code == 3
+    assert out.lines[0] == "only systemd starts a unit when another unit's run ends"
+    assert not store_path.exists()
+
+
+@pytest.mark.parametrize(("kwargs", "said"), [
+    ({"is_timer": True}, "--triggered takes no --timer"),
+    ({"enable": True}, "--triggered takes neither --enable nor --disable"),
+    ({"enable": False}, "--triggered takes neither --enable nor --disable"),
+    ({"every": "15m"}, "--triggered takes no schedule"),
+    ({"at": ["09:00"]}, "--triggered takes no schedule"),
+    ({"health": ["/bin/true"]}, "--triggered takes no --health"),
+    ({"launches_session": True}, "--triggered takes no --launches-session"),
+])
+def test_adopt_triggered_refuses_a_switch_a_timer_a_schedule_or_a_health_check(
+        fake, store_path, kwargs, said):
+    fake.foreign["x@failure.service"] = Unit("daemon", enabled=None, detail="static")
+    out = acts.add_adopted("note", "x@failure.service", triggered=True,
+                           **{"enable": None, **kwargs})
+    assert out.code == 2 and said in out.lines[0]
+    assert not store_path.exists()
+
+
 def test_adopt_refuses_moxis_own_namespace(fake):
     out = acts.add_adopted("web", "moxi-notes-sync.service", enable=True)
     assert out.code == 3 and "moxi's own unit namespace" in out.lines[0]
@@ -1097,6 +1146,79 @@ def test_module_timer_run_now_with_its_switch_off_says_so(fake, notes, monkeypat
 def test_module_rows_refuse_add_and_remove(fake, notes):
     out = acts.remove("notes/sync")
     assert out.code == 3 and out.fix == "moxi uninstall notes"
+
+
+# --- services' own timer ------------------------------------------------------------------
+
+OWN = "alerts is services' own timer; choose another name"
+
+
+@pytest.fixture
+def switch_sets(fake, monkeypatch):
+    """Each `moxi.config.set_value` call, recorded in place of the write."""
+    sets = []
+
+    def config_set(module, key, value, *, by):
+        sets.append((module, key, value, by))
+        return []
+
+    monkeypatch.setattr(moxi.config, "set_value", config_set)
+    return sets
+
+
+def test_services_own_timer_is_a_module_row_by_either_id(fake):
+    row = acts.resolve("services/alerts")
+    assert isinstance(row, rows.ModuleRow)
+    assert (row.id, row.kind, row.switch) == ("services/alerts", "timer", "alerts.enabled")
+    assert acts.resolve("alerts") == row
+
+
+def test_services_own_timer_is_turned_on_and_off_through_its_switch(fake, switch_sets):
+    assert acts.enable("services/alerts").code == 0
+    assert acts.disable("alerts").code == 0
+    assert switch_sets == [("services", "alerts.enabled", True, "moxi services"),
+                           ("services", "alerts.enabled", False, "moxi services")]
+    assert fake.acts() == []
+
+
+@pytest.mark.parametrize("add_one", [
+    lambda: acts.add_written("alerts", [PY], is_timer=True, every="15m"),
+    lambda: acts.add_adopted("alerts", "alerts.timer", enable=True),
+], ids=["written", "adopted"])
+def test_add_refuses_services_own_timers_name_before_storing_anything(fake, store_path,
+                                                                      add_one):
+    out = add_one()
+    assert out.code == 3 and out.lines[-1] == OWN
+    assert not store_path.exists() and store.get("alerts") is None
+    assert fake.calls == []
+
+
+def test_a_stored_row_named_as_services_own_timer_is_hidden_but_for_remove(
+        fake, switch_sets):
+    add(**written("alerts", kind="timer", every="1h", enabled=True))
+    assert isinstance(acts.resolve("alerts"), rows.ModuleRow)
+    out = acts.disable("alerts")
+    assert out.code == 0, out
+    assert switch_sets == [("services", "alerts.enabled", False, "moxi services")]
+    assert store.get("alerts").enabled is True
+    out = acts.remove("alerts")
+    assert out.code == 0, out
+    assert store.get("alerts") is None
+    # The unit of that name is services' own timer's: no plan touches it, and its switch
+    # is as it was.
+    assert not any(call[0] in ("plan", "apply") for call in fake.calls)
+    assert len(switch_sets) == 1
+    out = acts.remove("services/alerts")
+    assert out.code == 3 and out.fix == "moxi uninstall services"
+    assert "services/alerts comes with its module" in out.lines[-1]
+
+
+def test_a_stored_adopted_row_named_as_services_own_timer_is_removed_as_adopted(fake):
+    add(**adopted("alerts", unit="tick.service", kind="daemon"))
+    out = acts.remove("services/alerts")
+    assert out.code == 0, out
+    assert "services/alerts removed; tick.service is left as it is" in out.lines
+    assert store.get("alerts") is None
 
 
 def test_busy_store_is_75(fake, monkeypatch):

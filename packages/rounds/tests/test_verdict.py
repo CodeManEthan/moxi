@@ -1002,7 +1002,7 @@ def of_build(round_dir, head, verdict="fold-first", *, findings=(), by="critic",
              name="build-report.md", pass_="full", model="a-model", more=(),
              prose="What the pass found in the build."):
     """Write a report of B1 read at `head` in the round's folder and return its path."""
-    keys = ['kind = "build"', f'verdict = "{verdict}"', f'pass = "{pass_}"',
+    keys = ['kind = "build"', 'switches = "none"', f'verdict = "{verdict}"', f'pass = "{pass_}"',
             f'by = "{by}"', f'model = "{model}"', 'stage = "B1"', f'head = "{head}"']
     text = (f"# A report\n\n{prose}\n\n```toml rounds\n" + "\n".join(keys)
             + "".join(f"\n\n{one}" for one in (*findings, *more)) + "\n```\n")
@@ -1242,7 +1242,7 @@ def of_render(round_dir, head, verdict="fold-first", *, findings=(), waits=(),
     path = of_build(round_dir, head, verdict, findings=findings, by=by, name=name,
                     pass_=pass_, more=more)
     text = path.read_text(encoding="utf-8").replace(
-        'kind = "build"', 'kind = "step"\nstep = "render"')
+        'kind = "build"\nswitches = "none"', 'kind = "step"\nstep = "render"')
     path.write_text(text, encoding="utf-8")
     return path
 
