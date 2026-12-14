@@ -2,6 +2,158 @@
 
 ## Unreleased
 
+- A Claude launch now uses turns' placed plugin copy when this environment owns it. If
+  the copy is behind, the owner's launch tries the core lock once, places it again and
+  refreshes `endpoint.json` before loading it. A held lock, failed refresh or copy owned
+  by another environment produces one warning and a fallback to this install's package
+  folder without changing the shared copy. This keeps a package reinstall from
+  rewriting the plugin folder of an already running session.
+- A reporting child's stamp takes `stream_findings`; `moxi turns report --finding`
+  posts one unchecked finding without changing its candidate, tries or invocation
+  state. `late_report = "wake"` keeps findings and final reports hidden: they ride the
+  next main-loop tool result once, or one visible `Message from <child>` turn whose
+  added context is built as it enters and which is withdrawn when nothing still waits.
+  While items wait, the floor map a runner gates on includes `WAKE_FLOOR_ROW` at 0, so
+  the main-loop trip is made even when every listener row is below its floor; the row
+  leaves the map once the items are taken. An after-tool or prompt answer past the
+  harness's wait leaves those items queued, and a context ask the runner abandons
+  puts back any it had taken.
+  A firing may carry `life_s`, counted from `launched`; it caps only an open invocation,
+  while an accepted report keeps the flight bound.
+- `moxi_turns.adapter_capabilities(harness)` reads the capabilities declared by turns'
+  adapter for a harness, or an empty set when turns has no adapter for it. Adapters that
+  can put the main loop's visible assistant text on listener events now declare the
+  `reply-text` capability.
+- A turn open while Claude's runner is loaded again is carried to the new endpoint, so a
+  reload no longer reads the session idle mid-turn. The runner keeps the open turn's id in
+  its session record (`turn_id`, written at `turn.start` alongside its report and cleared
+  first at `turn.complete`) and names it on the `session` report; the endpoint opens it
+  with no delivery before the session id is known. The new `turn.uncarried` report drops
+  it when the record no longer holds it 2 s on. The endpoint also ends a carried turn as
+  `error` when the transcript's last record ends the turn and nothing has moved for 5 s,
+  or after 600 s with no report or ask from the runner and no transcript write. A turn
+  end with no turn open now goes out as `turn.ended` with no deliveries, on every
+  harness, in place of being dropped. The runner is 0.3.17.
+- A reporting child's stamp takes a `checklist` (built-in items `assumptions` and
+  `claims`, or `Heading: what to check`, each item marked true, false, no record or not
+  applicable), `await_by` (the stop waits for a steer from that sender) and `at_limit`
+  (`as-is`: past the run limit's seconds turns asks for the report once and accepts it
+  as it is). The endpoint decides a reporting child's stop under the lock it admits
+  steers under: a steer the child has not seen refuses the stop once, quoted; a stop let
+  through marks the turn ending on every harness; steers from other sessions are refused
+  once the turn has run past its run limit's seconds.
+- The tool-list guard takes parent refusals: a launch stamps `MOXI_TURNS_REFUSE`
+  (`refuse_stamp`, entries `command:<words>` and `tool:<name>`, checked by
+  `refuse_entry_problem`) with the calls it reserves for its children, and the guard
+  refuses a matching call of that session, its agents included, naming the child and the
+  `moxi launcher child` command that asks it. Command names compare by basename without
+  `.exe`; known command launchers and intervening option words are normalized. Every
+  fork agent turns starts is exempt from its parent's refusals, whether or not it has a
+  tool list. A refusal stamp that does not read refuses every call. The variable is a
+  session stamp, so a launch's scrub drops it. A Claude Code fork's start note now reads
+  only the tool list's own stamp.
+- Main-loop `after-tool` and `turn` listener events carry `own` (true when the person's
+  own prompt opened or joined the turn, false otherwise; None for a subagent's `after-tool`;
+  never for a turn that Claude Code's runner or Pi's extension says no asked prompt opened,
+  through the new `prompted` on `turn.start`)
+  and, for a row whose `reply_text` option asks for it, `reply_text` (the main loop's
+  visible assistant text in the current turn so far, read live from the harness). Claude
+  Code's runner (0.3.16, on leg 6 with the new `reply` line and `/reply` path) and headless
+  host give both; Codex and Pi give `reply_text` on `turn`; OpenCode gives none.
+- Claude's endpoint keeps a record of the session commands it takes, in the new
+  `commands` store (`commands/<session id>.jsonl` under turns' state directory): a
+  `taken` line when it takes a `clear`, `exit` or `compact`, and a `settled` line with
+  the result when the command settles, however it settles. A `taken` line with no
+  `settled` line is a command received and never settled; a command that settled before
+  it was handed to Claude Code has a `settled` line alone, marked `"taken": false`. Each file keeps its newest 500
+  lines; files not written for 14 days are removed at the next write. The core endpoint
+  tells its adapter of every command's settle (`Harness.on_command_settled`).
+
+- The tool-list guard reads a Pi `write` or `edit` path through the core's reader,
+  `moxi.paths.pi_path`, in place of its own copy: the same paths are admitted, and a path
+  the reader can't place is refused as before, now also where Pi's home can't be found
+  (no `HOME` and no account home) and, on Windows, a `file://` URL whose host Node
+  rewrites (an IPv6, international or numeric one).
+- Where the system lacks a signal Claude's endpoint ignores (Windows has no `SIGHUP`),
+  `moxi-turns-endpoint` skips it, so on Windows it ends at its start with its `failed`
+  line naming `mod.sock` and exit 2, in place of a traceback the runner never reads.
+- `moxi install turns` places turns' Pi extension in Pi's global extensions folder where
+  `pi` is on PATH: `extensions/moxi-turns` in Pi's agent folder (`PI_CODING_AGENT_DIR`,
+  else `~/.pi/agent`, read as Pi reads it, `moxi.paths.pi_agent_dir`), with `index.ts`
+  and `moxi-turns-pi.json`, so every Pi run on the
+  machine, a hand-typed one too, loads turns' guards. Without Pi the step is skipped with
+  one line. `moxi uninstall turns` takes the two files out, then the folder when it is
+  empty, and `moxi doctor turns` has a `Pi placed extension` row. When a Moxi launch's
+  `-e` copy loads beside the placed one, only one copy registers turns' clear command,
+  so `clear` still runs. Pi joins the
+  hook-results store's harnesses; nothing writes Pi records there yet.
+- `moxi_turns.launch_additions("pi", ...)`: a Pi launch gets `-e` and the package's
+  extension file, `MOXI_TURNS_ENDPOINT` and `MOXI_TURNS_GUARDS_SEEN`, the session
+  commands grant, and the MCP servers modules add in `MOXI_TURNS_PI_MCP` (compact JSON
+  naming each server's URL and its token's variable, never the value). Pi has no
+  permission system, so a module's Pi tool rules are left out with a note and the rest of
+  its contribution goes in. A Pi launch writes nothing.
+- `moxi_turns.mcp_server_names(harness, cwd=, env=)` answers each MCP server name a launch
+  of that harness registers through the launch additions, with the module that adds it.
+- turns' Pi extension registers the servers `MOXI_TURNS_PI_MCP` names with Pi as it loads,
+  as `direct` servers whose tools reach the model like Pi's own, unless a `--tools` list
+  leaves them out (Pi then declares only the tools the list names), each token's
+  header a `${VARIABLE}` reference Pi expands; a server whose variable is missing, whose
+  entry is malformed or whose registration Pi refuses is left out with one notice. A line
+  a guard adds to a `codemode` script's call (the run limit's warning, a judge's allow
+  line) now also reaches the `codemode` call's own result, once, so the model reads it.
+  `mcp_server_names` also answers each module that adds to launches under its own name in
+  any environment, and `MOXI_TURNS_PI_MCP` is a per-launch stamp a launcher scrubs from
+  what it inherits.
+- Pi becomes a harness turns drives, experimental until a real Pi run confirms it.
+- turns' guards cover Pi. `moxi_turns.guards.HARNESSES` lists `pi`, so a guard may name
+  Pi's tools in `calls.pi` (Pi has no ask step, so an ask-step guard naming a Pi pattern
+  is refused). The removal guard covers Pi's `bash` and `powershell` by `command`, with
+  the reason for a harness nobody watches, and the tool-list and run-limit guards cover
+  every Pi call, so each call a `codemode` script makes is judged and counted as its own.
+  `touched_files` reads Pi's `write` and `edit`. `tool_map("pi")` is live: `read` admits
+  `read`, `search` `grep`, `find` and `ls`, `edit` `write` and `edit` inside the starting
+  folder with each path read as Pi reads it, every list `tool_search`, a new `codemode`
+  entry Pi's `codemode` (whose scripts can also make model calls no guard sees), and only
+  a command entry reaches Pi's `bash`. `run_limit_covers("pi")` is true and the run
+  limit marks Pi sessions. `/api/shells` takes `harness=pi` (it answers no shells), and
+  the page names Pi among the sessions started by hand that don't show.
+- Pi becomes a harness turns drives.
+  `moxi-turns-endpoint --harness pi` (with `--headless` for a session nobody attends)
+  runs Pi's endpoint half, which speaks the Claude runner's leg (version 6, unchanged)
+  to a Pi extension: submits tied at the run's start by their delivery, steers, held
+  steers handed back with their text, `clear`, `compact` and `exit`, live facts with no
+  subagents, guards, after-tool and usage. A prompt that holds for a fired child is
+  answered at once with the hold named, and the leg gains two paths for it: `/ask/hold`,
+  which waits on the hold once Pi has written the session's file, and
+  `/report/hold-release`, which lets it go (`aborted`, `no-file`); a hold nobody asks
+  for is let go at the session's prompt bound. A Claude request to either path is
+  answered 400. `moxi doctor turns` has Pi rows. A prompt typed in Pi, or passed to
+  `pi -p`, has the origin `composer`, so it counts as yours, as on Claude Code and Codex.
+  Where Python has no Unix socket server (Windows), Pi's endpoint refuses at its start,
+  naming the socket it could not listen on, and Pi runs on without turns.
+- turns ships its Pi extension, `pi-extension/moxi-turns.ts`: one TypeScript file Pi loads with no build step, which spawns the
+  endpoint (`MOXI_TURNS_ENDPOINT`, else `moxi-turns-pi.json` beside it) and runs every
+  part of the leg from inside Pi, one endpoint per process. It places the prompt's hold
+  after Pi wrote the session's file and sends the child's report as the first steer,
+  holds a steer an aborted run never sent, matches nested tool calls against the guards,
+  refuses removal by the record when no endpoint answers, asks the Stop at each settle
+  boundary (the run Pi starts after a refused Stop is the same turn, so the Stop is
+  asked again with `stop_hook_active` and the turn ends once), and cancels Pi's own threshold and overflow compactions under
+  `MOXI_TURNS_PI_COMPACTION=off`. It only appends to a session and never edits the
+  system prompt. The doctor's "Pi extension" row reads `ok` with it shipped.
+- A `prompt` listener event carries `api`, the request API of the session's model where
+  the harness names it, and a `ready` event carries `record_path`, the file the harness
+  writes the session's records to.
+- An after-tool listener row may name tools in its new `tools` option. On Claude Code,
+  for a call of a named tool, that row's event carries the call's input and the tool's
+  result whole (`tool_input`, `tool_response`); other rows and other tools' calls get
+  the event as before. A pair past 4 MiB is left out and the call is still asked about
+  with `tool_io_dropped`; the `session` answer counts such calls per row
+  (`after_tool_dropped`, an optional field: the socket protocol stays version 2), and
+  the doctor shows a `warn` row for an endpoint that has any. The runner reads the tools
+  from its hello's `after_tool_io` and is 0.3.15; the host's PostToolUse command names
+  them with `--io-tool`. Codex and OpenCode forward neither.
 - The run limit warns once a turn before it refuses: the call that crosses
   `run_limit.warn_percent` (default 80, 0 is off) of either bound runs with the line
   `run_limit.warning_text`, whose default names the launch's hand-off file and its first

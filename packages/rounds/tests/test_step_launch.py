@@ -4,10 +4,14 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import shlex
+import sys
 from pathlib import Path
 
 import pytest
 from moxi import modules
+from test_check_slots import refuse_holder_reads
 
 from moxi_rounds import (api, check_line, checking, commissioning, dropping, freezing,
                          leads, log, opening, paths, places, step_launch, step_workers,
@@ -15,7 +19,7 @@ from moxi_rounds import (api, check_line, checking, commissioning, dropping, fre
 from moxi_rounds.errors import BadArgument, NoRound, Refused
 
 ROUND = "proj-a/a-round"
-CHECK_OK = ["python3", "-c", "pass"]
+CHECK_OK = [sys.executable, "-c", "pass"]
 
 
 @pytest.fixture
@@ -34,7 +38,7 @@ def project_env(git_repo, tmp_path, write_config, capsys):
         'second = { claude = "claude-second", codex = "codex-second" }\n'
         'third = "model-three"\n'
         '[projects.proj-a]\n'
-        'check = { command = "python3 -c pass" }\n'
+        f'check = {{ command = {json.dumps(shlex.join(CHECK_OK))} }}\n'
     )
     capsys.readouterr()
     return git_repo, notes_dir
@@ -217,7 +221,7 @@ def test_step_launch_for_stage_steps_reuses_next_reads_tier_and_work_mapping(
     # (single-string tier in config -> default_model).
     vb_report = round_dir / "verify-b1.md"
     vb_report.write_text(
-        f'# Report\n\n```toml rounds\nkind = "build"\nstage = "B1"\nhead = "{tip}"\n'
+        f'# Report\n\n```toml rounds\nkind = "build"\nswitches = "none"\nstage = "B1"\nhead = "{tip}"\n'
         'pass = "full"\nverdict = "fold-first"\nmodel = "claude-second"\n'
         'by = "checker"\n```\n', encoding="utf-8")
     verdicts.record(ROUND, vb_report, by="checker")
@@ -432,6 +436,21 @@ def test_check_due_reads_in_line_for_a_waiting_ticket_or_a_held_place_of_the_sta
                                    "step": "check", "check_lock": 1})
     try:
         found = api.check_due(ROUND, "B1")
+    finally:
+        check_line.remove_holder(lock)
+    assert reason_of(found) == (False, "check-in-line")
+    assert "holds place 1" in found["detail"]
+
+
+def test_on_windows_check_due_reads_in_line_when_the_holders_first_read_is_refused(
+        checked_build, monkeypatch):
+    lock = checking.lock_file()
+    check_line.write_holder(lock, {**check_line.me(), "round": ROUND, "stage": "B1",
+                                   "step": "check", "check_lock": 1})
+    opens = refuse_holder_reads(monkeypatch, lock, 1, windows=True)
+    try:
+        found = api.check_due(ROUND, "B1")
+        assert len(opens) == 2
     finally:
         check_line.remove_holder(lock)
     assert reason_of(found) == (False, "check-in-line")

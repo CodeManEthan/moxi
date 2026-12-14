@@ -9,8 +9,8 @@ import json
 import time
 
 import pytest
-
 from moxi import doctor, modules, units
+from moxi_dev.testing import timed_slack
 from moxi_cache import health, records
 
 #: 14:30 UTC, so in every zone the times a row words lie on the same local day.
@@ -154,11 +154,35 @@ def test_one_old_clock_is_enough():
     assert (row.state, row.detail) == ("ok", "3 live clock record(s), 1 with a clock")
 
 
-def test_it_returns_well_inside_the_doctors_bound_on_500_records():
+# The 500-record read is checked twice. The land-check test keeps every behaviour
+# assertion and holds the time to `LOOSE` times `DOCTOR_S`, with no factor: a read that
+# hangs fails it, and load alone doesn't. Its `_in_time` twin is `timed`, holds `DOCTOR_S`
+# times `timed_slack()`, and reports its reading.
+#: The doctor's bound on a health target.
+DOCTOR_S = 5.0
+LOOSE = 5
+
+
+def _check_500_records() -> float:
+    """`health.check` over 500 live records, half with a clock: the row is `ok` and counts
+    them. Returns the time the check took."""
     _reading(NOW - 2, NOW - 2)
     for n in range(500):
         _record(f"{n:08x}-2222-4222-8222-222222222222", clock=n % 2 == 0)
     start = time.perf_counter()
     row = health.check(NOW)
-    assert time.perf_counter() - start < 5.0
+    took = time.perf_counter() - start
     assert row.state == "ok" and row.detail == "500 live clock record(s), 250 with a clock"
+    return took
+
+
+def test_it_returns_well_inside_the_doctors_bound_on_500_records():
+    took = _check_500_records()
+    assert took < LOOSE * DOCTOR_S, took
+
+
+@pytest.mark.timed
+def test_it_returns_well_inside_the_doctors_bound_on_500_records_in_time(timed_reading):
+    took = _check_500_records()
+    timed_reading(took, DOCTOR_S, "s")
+    assert took < DOCTOR_S * timed_slack(), took

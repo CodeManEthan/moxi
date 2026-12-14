@@ -62,10 +62,12 @@ real directory carrying that marker and only after `sweep.age_hours`. It never f
 link or reparse point. The sweep runs before each new run, so a later run removes stale
 work left by an earlier sender that was killed.
 
-The run session keeps its stdin open and sends a heartbeat every ten seconds. If stdin
-ends, heartbeats stop for a minute, or `--timeout-s` passes, the far script ends the
-command's process tree and removes the directory. On Windows the command runs in a
-kill-on-close job object. On Linux and macOS the script ends descendants and processes
+The run session keeps its stdin open and sends a heartbeat every ten seconds. A command
+runs as long as the near side stays connected: the minute is the time without a
+heartbeat, not a limit on the command. If stdin ends, heartbeats stop for a minute, or
+`--timeout-s` passes, the far script ends the command's process tree and removes the
+directory. On Windows the command runs in a kill-on-close job object, and Windows' own
+`findstr.exe` reads the heartbeat from the session's stdin, in the same job. On Linux and macOS the script ends descendants and processes
 that still use the directory. Linux also finds descendants that re-parented themselves
 by the run tag in their environment.
 

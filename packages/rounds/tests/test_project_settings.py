@@ -42,7 +42,8 @@ def test_an_empty_config_gives_a_build_a_local_merge_and_no_check():
     read = settings.load()
     assert {key: settings.build_setting(read, "proj-a", key)
             for key in settings.BUILD_KEYS} == {
-        "into": None, "land": "finish", "check": None, "check_by": "local", "ci": None,
+        "into": None, "land": "finish", "check": None, "check_by": "local",
+        "cloud_check": None, "ci": None,
         "finish": [{"do": "merge", "id": "merge"}],
         "check_on": "merged", "shared_paths": [], "drift_ignore": [], "drift_merge": "always",
         "keep_branch": False,
@@ -852,10 +853,12 @@ def test_moxi_config_rounds_check_refuses_a_default_brief_line_by_its_key(write_
 
 
 def test_a_legacy_drift_ignore_is_warned_by_the_config_check_and_never_refused(capsys):
-    assert settings.check_text(project('drift_ignore = ["docs/ledger.tsv"]')) is None
+    # With the render judge off, the config check warns of nothing else.
+    off = "\nrender = { enabled = false }"
+    assert settings.check_text(project('drift_ignore = ["docs/ledger.tsv"]' + off)) is None
     assert capsys.readouterr().err.splitlines() == [
         "warning: [projects.proj-a] sets drift_ignore, which is read as more globs of "
         "bookkeeping.paths; fix: move its globs to bookkeeping.paths and remove "
         "drift_ignore"]
-    assert settings.check_text(project('bookkeeping = { paths = ["docs/*"] }')) is None
+    assert settings.check_text(project('bookkeeping = { paths = ["docs/*"] }' + off)) is None
     assert capsys.readouterr().err == ""

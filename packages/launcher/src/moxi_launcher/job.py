@@ -120,6 +120,10 @@ session's transcript when it wrote none.
 Each run ends with its outcome and tells whom `notices` says. As it starts, each job
 deletes ended runs older than `records.keep_days`.
 
+An outside relaunch (mode `outside`) uses `outside.OutsideJob`: it skips the wait and
+turns exit, makes the last safety reads, and closes the launch's checked process tree
+before returning to this job's name, respawn and first-turn steps.
+
 **A launch through the page server** is no run: its record is its launch row. The
 launcher's page server writes what it was asked for as a request file,
 `STATE/runs/<request id>.request.json` (0600, made only if it is not there, so a ticket
@@ -160,7 +164,7 @@ from typing import Any
 from moxi import files
 from moxi import times
 
-from . import catalog, notices, parks, quiet, slots, store, targets
+from . import catalog, notices, parks, quiet, slots, store, stuck, targets
 
 log = logging.getLogger("moxi.launcher.job")
 
@@ -560,6 +564,14 @@ class RelaunchJob:
         try:
             if self.ended_here:
                 self._tell()
+                run = store.get_run(self.conn, self.run_id)
+                if (run is not None and self.row is not None
+                        and stuck.run_has_input(run, store.run_events(self.conn,
+                                                                     self.run_id))):
+                    cache = stuck.LOOK if self._cache is LOOK else self._cache
+                    stuck.after(self.conn, self.row, run.session_id, run.run_id,
+                                cache=cache, slots_api=self.slots_api,
+                                comms=self.comms, current=self.settings, now=self.wall())
         finally:
             if self.target is not None:
                 self.target.close()
@@ -1476,7 +1488,7 @@ def launch_request(request_id: str, data: Mapping[str, Any]):
     rows filled in from an earlier launch (none when the file names none) and
     `off_posture`, under `request_id`. It names no caller's directory: a page launch
     names its own place."""
-    from . import api, fence
+    from . import api
 
     def text(key: str) -> str | None:
         value = data.get(key)
@@ -1490,13 +1502,6 @@ def launch_request(request_id: str, data: Mapping[str, Any]):
             or not isinstance(left_out, list) or not isinstance(filled, list):
         raise NotHere(None, f"the page's request for launch {request_id} is not one the "
                             "launcher wrote", "preview the launch again and launch it")
-    if data.get("via") != "page":
-        fence.refuse_person_only(typed.get("harness"))
-    else:
-        fence.refuse_page_request(
-            str(typed.get("harness") or ""), seat=text("seat"),
-            project_preset=text("project_preset"), values=typed, extra=extra,
-            left_out=left_out, filled=filled)
     return api.LaunchRequest(seat=text("seat"), project_preset=text("project_preset"),
                              typed=typed, extra=tuple(str(word) for word in extra),
                              off_posture=bool(data.get("off_posture")),
@@ -1643,7 +1648,7 @@ def run_request(request_id: str, *, wait_s: float | None = None,
                 if resolved.target == "terminal":
                     raise NotHere("target", "a launch in a terminal is not run from the page",
                                   "run its command in a terminal of your own")
-                done["state"] = go(request, page=True).state
+                done["state"] = go(request).state
             except BaseException as exc:  # noqa: BLE001  (each end is recorded)
                 done["error"] = exc
 
@@ -1675,7 +1680,14 @@ def run(kind: str, run_id: str, *, signals: bool = False, **seams: Any) -> str:
     signal (SIGTERM, SIGINT, SIGHUP) is noted for the job to act on at its next step."""
     conn = store.connect(create=False)
     try:
-        job = JOBS[kind](conn, run_id, **seams)
+        job_class = JOBS[kind]
+        if kind == "relaunch":
+            recorded = store.get_run(conn, run_id)
+            if recorded is not None and recorded.mode == "outside":
+                from .outside import OutsideJob
+
+                job_class = OutsideJob
+        job = job_class(conn, run_id, **seams)
         if signals:
             for name in ("SIGTERM", "SIGINT", "SIGHUP"):
                 if hasattr(signal, name):

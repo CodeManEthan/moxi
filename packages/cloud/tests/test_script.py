@@ -7,10 +7,11 @@ import os
 import shutil
 import subprocess
 import tomllib
+from pathlib import Path
 
 import pytest
 from moxi import config
-from moxi.paths import Layout
+from moxi.paths import HOME_ENV, Layout
 
 from moxi_cloud import block, cli, script
 
@@ -93,11 +94,60 @@ def test_the_script_text(loadout_clone):
     assert 'loadout_path = "dotfiles/loadout"' in lines
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_the_notes_script_uses_moxi_home_and_keeps_the_live_lock(loadout_clone,
+                                                                 monkeypatch):
+    ready(loadout_clone)
+    monkeypatch.setattr(script, "_notes_catalogue",
+                        lambda: [{"name": "api", "made": "2026-01-01T00:00:00Z"}])
+    text = script.make(made="2026-12-08T10:00:00Z").text
+    assert '${MOXI_HOME:+$MOXI_HOME/state/cloud}' in text
+    assert "moxi install repo --none --no-skills" in text
+    assert "moxi install secrets --none --no-skills" in text
+    assert "moxi install turns --none --no-skills" in text
+    assert f"printf '%s\\n' {script.shlex.quote(script.SHELL_STARTER)}" in text
+    cleanup = next(line for line in text.splitlines() if line.startswith("rm -f "))
+    assert "watch.pid" in cleanup and "watch.json" in cleanup
+    assert "watch-hook.json" in cleanup and "watch.lock" not in cleanup
+
+
+@pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None,
+                    reason="the shell starter runs in the cloud VM's Bash")
+def test_the_shell_starter_starts_when_no_watcher_holds_a_lock(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "calls"
+    stub = bin_dir / "moxi"
+    stub.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> {log}\n")
+    stub.chmod(0o755)
+    env = {HOME_ENV: str(tmp_path), "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    done = subprocess.run(["bash", "-c", script.SHELL_STARTER + " wait"], env=env,
+                          capture_output=True, check=False)
+    assert done.returncode == 0
+    assert log.read_text().splitlines() == ["cloud watch"]
+
+
+def working_bash() -> str | None:
+    """A `bash` that runs a script. On Windows the `bash` on PATH can be WSL's launcher,
+    which with no Linux distribution installed fails every script, so Git for Windows'
+    own `bash.exe`, in the `bin` folder above `git`'s, comes next."""
+    found = [shutil.which("bash")]
+    git_exe = shutil.which("git")
+    if os.name == "nt" and git_exe:
+        found += [str(parent / "bin" / "bash.exe") for parent in Path(git_exe).parents]
+    for bash in found:
+        if bash and Path(bash).is_file() and subprocess.run(
+                [bash, "-c", "exit 0"], capture_output=True, check=False).returncode == 0:
+            return bash
+    return None
+
+
 def test_bash_reads_the_script(loadout_clone):
+    bash = working_bash()
+    if bash is None:
+        pytest.skip("needs a bash that runs")
     ready(loadout_clone)
     text = script.make().text
-    assert subprocess.run(["bash", "-n"], input=text.encode(), check=False).returncode == 0
+    assert subprocess.run([bash, "-n"], input=text.encode(), check=False).returncode == 0
 
 
 @pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None,
@@ -159,4 +209,3 @@ def test_cloud_needs_loadout_from_the_same_source():
     assert found[0] == "moxi-cloud" and "moxi-loadout" in found and "moxi" not in found
     assert script.distributions("cloud", ("memory",))[-1] != "moxi-cloud"
     assert "moxi-memory" in script.distributions("cloud", ("memory",))
-

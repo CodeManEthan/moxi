@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import json
 import os
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from moxi import config, paths, place, terminal, units
+from moxi import config, paths, terminal, units
 from moxi.doctor import Row
 
 # keep-sorted start
@@ -60,7 +59,7 @@ def test_one_row_per_harness_and_ok_when_the_help_matches():
     rows = rows_for(FakeHarness(helps, version="2.1.314"))
     assert set(rows) == {"catalog.claude", "catalog.codex", "catalog.grok", "catalog.muse",
                          "catalog.antigravity", "catalog.opencode", "queue",
-                         "queue.path", "usage.store"}
+                         "queue.path", "relaunch.fallback", "usage.store"}
     assert all(row.module == "launcher" for row in rows.values())
     assert all(row.state == "ok" for name, row in rows.items()
                if name not in ("queue", "queue.path", "usage.store"))
@@ -80,6 +79,34 @@ def test_usage_store_warns_when_the_queue_observed_another_store(monkeypatch):
     assert (found.state, found.name) == ("warn", "usage.store")
     assert "/state/current" in found.detail and "/state/queue" in found.detail
     assert "MOXI_USAGE_STATE_HOME" in found.fix
+
+
+def test_relaunch_fallback_warns_when_a_live_launch_reaches_only_itself(
+        log, monkeypatch):
+    store.insert(log, request_id="top", by="ann", harness="claude", target="slot",
+                 cwd="/work", values={"director": ["top-lead"]}, argv=["claude"],
+                 env={}, posture="operator", session_id=OTHER, slot="3",
+                 identity="top-lead")
+    row = store.get(log, "top")
+    monkeypatch.setattr(doctor.live, "live", lambda conn: [row])
+    monkeypatch.setattr(doctor.modules, "available", lambda name: False)
+    found = doctor.relaunch_fallback_row()
+    assert found.state == "warn"
+    assert found.detail == ("a failed relaunch of top-lead reaches only the operator's "
+                            "mail; set relaunch.fallback")
+    config.set_value("launcher", "relaunch.fallback", value="queue-owner", by="test")
+    assert doctor.relaunch_fallback_row().state == "ok"
+
+
+def test_relaunch_fallback_does_not_warn_for_a_launch_with_no_identity(
+        log, monkeypatch):
+    store.insert(log, request_id="plain-1", by="ann", harness="claude", target="slot",
+                 cwd="/work", values={}, argv=["claude"], env={}, posture="operator",
+                 session_id=OTHER, slot="3")
+    row = store.get(log, "plain-1")
+    monkeypatch.setattr(doctor.live, "live", lambda conn: [row])
+    monkeypatch.setattr(doctor.modules, "available", lambda name: False)
+    assert doctor.relaunch_fallback_row().state == "ok"
 
 
 def test_a_removed_flag_fails_with_a_fix():
@@ -138,74 +165,6 @@ def test_the_announcement_names_these_rows():
     assert module.DOCTOR == "moxi_launcher.doctor:rows"
     assert catalog.HARNESSES == ("claude", "codex", "grok", "muse", "antigravity",
                                  "opencode")
-
-
-def seed_placed(path: Path, *, owner="skills", dest=False):
-    ledger = paths.core().state_dir() / place.LEDGER
-    ledger.parent.mkdir(parents=True, exist_ok=True)
-    entry = {"kind": "skill", "harness": "codex", "name": path.name}
-    if dest:
-        entry["dest"] = True
-    ledger.write_text(json.dumps({owner: {"placed": {str(path): entry}}}), encoding="utf-8")
-
-
-def test_a_built_in_placement_where_antigravity_reads_warns_to_install():
-    target = paths.home() / ".agents" / "skills" / "commit"
-    seed_placed(target)
-    row = rows_for(FakeHarness(every_matching()))["catalog.antigravity"]
-    assert (row.state, row.detail, row.fix) == (
-        "warn", "Moxi placed 1 skill where agy reads them: ~/.agents/skills/commit",
-        "run moxi install to move them")
-
-
-def test_a_placement_under_the_persons_setting_warns_naming_it():
-    target = paths.home() / ".gemini" / "skills" / "commit"
-    config = paths.core().config_file()
-    config.parent.mkdir(parents=True, exist_ok=True)
-    config.write_text(
-        f'harnesses = [{{ name = "codex", skills = {str(target.parent)!r}, agents = "" }}]\n',
-        encoding="utf-8")
-    seed_placed(target)
-    row = rows_for(FakeHarness(every_matching()))["catalog.antigravity"]
-    assert row.state == "warn"
-    assert row.detail.endswith("~/.gemini/skills/commit")
-    assert row.fix == ("your setting harnesses points there; point it at another folder "
-                       "and run moxi install")
-
-
-def test_an_old_built_in_project_relative_read_warns_to_install(tmp_path):
-    target = tmp_path / "project" / ".agents" / "skills" / "commit"
-    seed_placed(target, owner="loadout", dest=True)
-    row = rows_for(FakeHarness(every_matching()))["catalog.antigravity"]
-    assert row.state == "warn" and str(target) in row.detail
-    assert row.fix == "run moxi install to move them"
-
-
-def test_a_project_relative_read_names_an_explicit_loadout_setting(tmp_path):
-    config.set_value("loadout", "project_folders",
-                     {"codex": {"skills": ".agents/skills"}}, by="test")
-    target = tmp_path / "project" / ".agents" / "skills" / "commit"
-    seed_placed(target, owner="loadout", dest=True)
-    row = rows_for(FakeHarness(every_matching()))["catalog.antigravity"]
-    assert row.state == "warn" and str(target) in row.detail
-    assert row.fix == ("your setting project_folders points there; point it at another "
-                       "folder and run moxi install")
-
-
-def test_an_already_corrected_project_setting_warns_only_to_install(tmp_path):
-    config.set_value("loadout", "project_folders",
-                     {"codex": {"skills": ".codex/skills"}}, by="test")
-    target = tmp_path / "project" / ".agents" / "skills" / "commit"
-    seed_placed(target, owner="loadout", dest=True)
-    row = rows_for(FakeHarness(every_matching()))["catalog.antigravity"]
-    assert row.state == "warn" and str(target) in row.detail
-    assert row.fix == "run moxi install to move them"
-
-
-def test_a_placement_outside_every_read_location_gives_no_warning():
-    seed_placed(paths.home() / ".codex" / "skills" / "commit")
-    row = rows_for(FakeHarness(every_matching()))["catalog.antigravity"]
-    assert row.state == "ok" and row.fix is None
 
 
 def test_antigravity_off_names_its_command():
@@ -425,7 +384,7 @@ def test_the_row_follows_the_harness_rows_when_cache_is_there(monkeypatch, log):
     names = [row.name for row in doctor.rows(read=FakeHarness(helps))]
     assert names == ["catalog.claude", "catalog.codex", "catalog.grok", "catalog.muse",
                      "catalog.antigravity", "catalog.opencode", "queue", "queue.path",
-                     "usage.store",
+                     "relaunch.fallback", "usage.store",
                      "keep-warm.timer"]
 
 

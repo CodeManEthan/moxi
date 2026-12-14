@@ -56,7 +56,8 @@ other, so its row says when the stage reads as skipped.
   design for the design to declare one; in any other flow it is the form that
   declares the stage as it commissions it, and waits for a frozen design where the
   flow has a design step and for no question that would hold the stage
-  (`held_unbuilt`).
+  (`held_unbuilt`). Each wait says where it comes from in its `kind`, one of
+  `WAIT_KINDS`, and what it waits on in its `subject`, so no reader parses its words.
 
 - `build` of a stage: not due until the stage has a build that is open or finished;
   then ready until the build has work, which is when git reads it `building` or
@@ -67,7 +68,12 @@ other, so its row says when the stage reads as skipped.
   where the repo declares `ci`, once CI's form of the gate is met there apart from the
   target (`ci.why_not`), in a queue project checked by CI (`Seen.check_by`), once the
   newest check by CI passed at the tip under the build workflows named now
-  (`ci.build_why_not`), and once the build is finished. A report that leaves a finding
+  (`ci.build_why_not`), in a queue project checked in a cloud session, once the newest
+  check in the cloud read green at the tip (`cloud_check.why_not`), and once the build
+  is finished. For a stage that names `systems`, each of these also needs the newest
+  read of its target systems at the tip to cover each one, each met
+  (`system_check.owed`), whatever `Seen.check_by` is; until then `Step.owes` names
+  each system's problem and the read that meets it. A report that leaves a finding
   open after a run makes the check wait for its settlement. Where neither check form is
   met in a repo with `ci`, `Step.owes` says what each still owes. Until then it waits for
   the build to have work and for its worktree to be clean. It is read from what
@@ -149,6 +155,7 @@ from __future__ import annotations
 import dataclasses
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from . import (brake, builds, checking, decisions, findings, finish_actions, finish_gates,
                flows, holds, needs, queue_log, questions, render_step, skips, stages,
@@ -157,6 +164,9 @@ from . import ci as ci_reads
 from . import settings as own
 from . import state as states
 from .errors import Unmet
+
+if TYPE_CHECKING:
+    from . import system_check
 
 NOT_DUE = "not-due"
 WAITING = "waiting"
@@ -199,7 +209,8 @@ class Seen:
     not read, as `numbers.logged` gives the newest run's own; `ci`, what CI's form of
     the check gate compares at `head` where the repo declares `ci` (`ci.Now`), in a queue
     project only where it is checked by CI, else None; `check_by`, `local`, or `ci` in a
-    queue project whose builds are checked by CI (`checking.by_ci`);
+    queue project whose builds are checked by CI (`checking.by_ci`), `cloud` in one
+    whose builds are checked in a cloud session (`checking.by_cloud`);
     `head`, the tip, or the build's head where its branch is gone; `since`, the commits
     from the head its newest build verdict read to `head`, None with no such verdict or
     when git does not hold that head; `drift`, the build's drift against that verdict
@@ -223,7 +234,9 @@ class Seen:
     None where git did not give it (`checking.first_commit_at`); `problem`, what kept
     the build from being read, in which case nothing else is known; `render`, what the
     render step's owed rule reads of the build at `head` (`render_step.Owed`), None where
-    the round's flow has no such step or it was not read. What was read for
+    the round's flow has no such step or it was not read; `systems`, what the gate of a
+    stage's target systems reads of the repo's settings now (`system_check.Now`), None
+    where it was not read. What was read for
     the round's own steps is kept under no stage (`None`),
     with `ratify` and `design` alone filled, so it is there with no build open."""
 
@@ -256,6 +269,7 @@ class Seen:
     check_from_at: str | None = None
     problem: Unmet | None = None
     render: render_step.Owed | None = None
+    systems: system_check.Now | None = None
 
 
 @dataclass(frozen=True)
@@ -366,6 +380,19 @@ def _docket(state: states.State, about: Asked) -> Step:
 
 COMMISSION = "commission"
 
+#: Where a wait of a stage's `commission` comes from, its `Unmet.kind`: another build in
+#: the repo of a flow that does not verify its design (`REPO`, the other stage its
+#: subject), no version frozen (`FROZEN`), the design changed since its freeze
+#: (`MOVED`), the design not verified (`VERIFIED`), a question that holds the stage
+#: (`QUESTION`, the question its subject), a stage of its `after` not finished
+#: (`AFTER`, that stage its subject), a need not finished or never to be finished
+#: (`needs.WAIT_KIND`, `needs.GONE_KIND`, the need its subject), and a ruling that holds
+#: it until the design has a row for it (`TRACE`, the ruling its subject).
+REPO, FROZEN, MOVED, VERIFIED = "repo", "frozen", "moved", "verified"
+QUESTION, AFTER, TRACE = "question", "after", "trace"
+WAIT_KINDS = (REPO, FROZEN, MOVED, VERIFIED, QUESTION, AFTER, needs.WAIT_KIND,
+              needs.GONE_KIND, TRACE)
+
 
 def _commission(state: states.State, about: Asked) -> Step:
     if about.stage is None:
@@ -388,24 +415,25 @@ def _commission(state: states.State, about: Asked) -> Step:
                 f"the flow {state.flow} does not verify its design: such a round builds "
                 "one stage in a repo",
                 f"move the round up to a flow that has a {VERIFIES} step: moxi rounds "
-                f"mark {name} --flow NAME"))
+                f"mark {name} --flow NAME", kind=REPO, subject=other.id))
     if not is_settled(state, DESIGN, on_closed=about.on_closed):
         waits.append(Unmet("no version of the design is frozen",
-                           f"moxi rounds fold {name}"))
+                           f"moxi rounds fold {name}", kind=FROZEN))
     waits += _design_moved(about)
     if not is_settled(state, VERIFIES, on_closed=about.on_closed):
         word = versions.standing(state).word
         waits.append(Unmet(f"the design is not verified: it stands at {word}",
-                           f"moxi rounds next {name}"))
+                           f"moxi rounds next {name}", kind=VERIFIED))
     waits += held_by(state, stage.id, name=name, on_closed=about.on_closed)
     waits += [Unmet(f"{stage.id} waits for {other}, which is not finished",
-                    f"moxi rounds next {name}")
+                    f"moxi rounds next {name}", kind=AFTER, subject=other)
               for other in stages.waits_for(state, stage.id)]
     waits += needs.waits(state, stage.id, name=name)
     fold = f"moxi rounds fold {name}"
     waits += [Unmet(f"{one.id} holds {stage.id} until a version of the design has a "
                     f"row for it: {one.text}",
-                    f"give {versions.DESIGN_FILE} a row for {one.id}, then {fold}")
+                    f"give {versions.DESIGN_FILE} a row for {one.id}, then {fold}",
+                    kind=TRACE, subject=one.id)
               for one in tracing.holding(state, stage.id, about.register)]
     return Step(COMMISSION, WAITING if waits else READY, stage=stage.id,
                 waits=tuple(waits))
@@ -413,9 +441,12 @@ def _commission(state: states.State, about: Asked) -> Step:
 
 def _design_moved(about: Asked) -> tuple[Unmet, ...]:
     """What `commission` refuses on while the design file changed since its freeze, as
-    the reader read it under no stage; nothing where that was not read."""
+    the reader read it under no stage, of kind `MOVED`; nothing where that was not
+    read."""
     seen = (about.seen or {}).get(None)
-    return () if seen is None or seen.design is None else (seen.design,)
+    if seen is None or seen.design is None:
+        return ()
+    return (dataclasses.replace(seen.design, kind=MOVED),)
 
 
 def _declaring(state: states.State, about: Asked) -> Step:
@@ -434,7 +465,7 @@ def _declaring(state: states.State, about: Asked) -> Step:
                   f"give {versions.DESIGN_FILE} a [[stage]], then {fold}"),))
     waits: list[Unmet] = []
     if not is_settled(state, DESIGN, on_closed=about.on_closed):
-        waits.append(Unmet("no version of the design is frozen", fold))
+        waits.append(Unmet("no version of the design is frozen", fold, kind=FROZEN))
     waits += _design_moved(about)
     waits += held_unbuilt(state, stages.next_id(state), name=name, on_closed=about.on_closed)
     return Step(COMMISSION, WAITING if waits else READY, waits=tuple(waits))
@@ -495,25 +526,50 @@ def _check(state: states.State, about: Asked) -> Step:
             argv is not None and checking.passes(state, stage, CHECK, tip=seen.head,
                                                  argv=argv)
             for argv in (seen.check, seen.full_check)):
-        return Step(CHECK, DONE, stage=stage)
+        return _checked(state, stage, seen, about.name)
     # A queue member the lander landed is met by its candidate's records at the tip.
     if (seen.land == own.LAND_QUEUE and seen.head is not None
             and ci_reads.candidate_why_not(
                 state, stage, tip=seen.head,
                 has_local=seen.ci is not None and seen.ci.local is not None) is None):
-        return Step(CHECK, DONE, stage=stage)
+        return _checked(state, stage, seen, about.name)
     owes: tuple[str, ...] = ()
-    if seen.check_by == own.CHECK_BY_CI and seen.ci is not None and seen.head is not None:
+    if seen.check_by == own.CHECK_BY_CLOUD and seen.head is not None:
+        from . import cloud_check
+
+        in_cloud = cloud_check.why_not(state, stage, tip=seen.head)
+        if in_cloud is None:
+            return _checked(state, stage, seen, about.name)
+        owes = (f"in the cloud: {in_cloud}",)
+    elif seen.check_by == own.CHECK_BY_CI and seen.ci is not None and seen.head is not None:
         by_ci = ci_reads.build_why_not(state, stage, tip=seen.head, now=seen.ci)
         if by_ci is None:
-            return Step(CHECK, DONE, stage=stage)
+            return _checked(state, stage, seen, about.name)
         owes = (f"by CI: {by_ci}",)
     elif seen.ci is not None and seen.head is not None and seen.check is not None:
         by_ci = ci_reads.why_not(state, stage, tip=seen.head, now=seen.ci)
         if by_ci is None:
-            return Step(CHECK, DONE, stage=stage)
+            return _checked(state, stage, seen, about.name)
         full = checking.why_not(state, stage, CHECK, tip=seen.head, argv=seen.check)
         owes = (f"by the full check: {full}", f"by CI: {by_ci}")
+    waits = _before_a_run(stage, seen, "check")
+    return Step(CHECK, WAITING if waits else READY, stage=stage, waits=waits, owes=owes)
+
+
+def _checked(state: states.State, stage: str, seen: Seen, name: str) -> Step:
+    """The check step of a stage whose check is met at the head: done, unless the stage
+    names `systems` and their read at the head is not met (`system_check.owed`), when
+    it owes that read. Where the settings were not read (`seen.systems` None, as in
+    `numbers.logged`), the log alone decides."""
+    planned = stages.find(state, stage)
+    if planned is None or not planned.systems or seen.head is None:
+        return Step(CHECK, DONE, stage=stage)
+    from . import system_check
+
+    owes = system_check.owed(state, stage, tip=seen.head, systems=planned.systems,
+                             now=seen.systems, name=name)
+    if not owes:
+        return Step(CHECK, DONE, stage=stage)
     waits = _before_a_run(stage, seen, "check")
     return Step(CHECK, WAITING if waits else READY, stage=stage, waits=waits, owes=owes)
 
@@ -662,7 +718,8 @@ RATIFY_OFF = "off"
 
 def _ratify(state: states.State, about: Asked) -> Step:
     # The decisions that may be the operator's: open, of a finished build. Which are is
-    # read under the project's setting (`decisions.to_rule`).
+    # read under the project's setting (`decisions.to_rule`). Both readings share the
+    # decisions kept for this history.
     candidates = tuple(one for one in decisions.reached(state)
                        if one.state == decisions.OPEN)
     seen = (about.seen or {}).get(None)
@@ -690,7 +747,8 @@ RETRO = "retro"
 def _retro(state: states.State, about: Asked) -> Step:
     if any(one.kind == RETRO for one in state.verdicts):
         return Step(RETRO, DONE)
-    # Imported here: the close reads every step, this one among them.
+    # Imported here: the close reads every step, this one among them. This row reads the
+    # close with retro left out; its decision reads share the outer close's kept result.
     from . import closing
 
     seen = (about.seen or {}).get(None)
@@ -814,9 +872,11 @@ def held_by(state: states.State, stage: str, *, name: str = "ROUND",
             on_closed: Callable[[str], bool] | None = None) -> tuple[Unmet, ...]:
     """What the questions that hold the stage `stage` make it wait for, in the order
     they were asked: each names the question and the command that records the
-    operator's answer. Empty when nothing holds the stage."""
+    operator's answer, of kind `QUESTION` with the question its subject. Empty when
+    nothing holds the stage."""
     return tuple(
-        Unmet(f"{one.id} holds {stage}: {one.text}", answer(name, one))
+        Unmet(f"{one.id} holds {stage}: {one.text}", answer(name, one), kind=QUESTION,
+              subject=one.id)
         for one in holds.on_stage(state, stage, on_closed=on_closed))
 
 
@@ -825,7 +885,8 @@ def held_unbuilt(state: states.State, stage: str, *, name: str = "ROUND",
     """What the questions that would hold the stage `stage`, not declared yet, make a
     `commission` that declares it wait for: a question whose `blocks` is every stage
     holds a stage the moment it is declared, so nothing is declared while one is
-    open. Each names the operator's ways past it."""
+    open. Each names the operator's ways past it, of kind `QUESTION` with the question
+    its subject."""
     found = []
     for one in holds.on_stage(state, stage, on_closed=on_closed):
         said = ("holds every stage" if one.blocks == questions.ALL
@@ -836,7 +897,7 @@ def held_unbuilt(state: states.State, stage: str, *, name: str = "ROUND",
             f"the operator rules it ({answer(name, one)}), withdraws or parks it "
             f"(moxi rounds rule {name} withdraw:{one.id} --record PTR, or "
             f"park:{one.id} --until WHAT), or narrows it (moxi rounds rule {name} "
-            f"narrow:{one.id}=LIST|none --record PTR)"))
+            f"narrow:{one.id}=LIST|none --record PTR)", kind=QUESTION, subject=one.id))
     return tuple(found)
 
 
@@ -988,7 +1049,8 @@ def said(step: Mapping | None) -> str:
 
 
 __all__ = ["NOT_DUE", "WAITING", "READY", "DONE", "SKIPPED", "STATES", "NOT_BUILT",
-           "SETTLED", "HELD", "COMMISSION", "BUILD", "CHECK", "RENDER", "FINISH",
+           "SETTLED", "HELD", "COMMISSION", "REPO", "FROZEN", "MOVED", "VERIFIED",
+           "QUESTION", "AFTER", "TRACE", "WAIT_KINDS", "BUILD", "CHECK", "RENDER", "FINISH",
            "RATIFY",
            "RATIFY_OFF", "RETRO", "Seen", "Asked",
            "Step", "Row",

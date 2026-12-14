@@ -138,6 +138,33 @@ def waiter_in_process(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_waiter_outlives_its_test(fence, monkeypatch):
+    """End, with its tree, every real waiter (`moxi launcher wait`) a test started that
+    still runs when the test ends. A waiter's paths are in the test's short directory,
+    whose one-character name the fence gives again to a later test once it is removed,
+    so a waiter left running settles under that later test's queue lock, and the later
+    test's tick reads `busy`."""
+    from moxi import proc
+
+    from moxi_launcher import targets
+
+    started: list[proc.ProcId] = []
+    real = targets._spawn
+
+    def spawn(argv, *args, **kwargs):
+        pid = real(argv, *args, **kwargs)
+        if isinstance(pid, int) and list(argv[1:3]) == ["launcher", "wait"] \
+                and (found := proc.identity(pid)) is not None:
+            started.append(found)
+        return pid
+
+    monkeypatch.setattr(targets, "_spawn", spawn)
+    yield
+    for waiter_id in started:
+        proc.end_tree(waiter_id)
+
+
+@pytest.fixture(autouse=True)
 def short_startup_watch(monkeypatch):
     """Every Claude slot launch watches its startup screens, and without turns the watch
     runs to `startup.wait_s` (20 s by default). A test that sets the key in its config

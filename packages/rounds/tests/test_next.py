@@ -98,8 +98,13 @@ def design(round_dir, *entries) -> None:
     (round_dir / "design.md").write_text(text, encoding="utf-8")
 
 
+#: A ruling search by words that no ruling of these tests matches, which a round
+#: held to the ruling search declares.
+SEARCH = '[[search]]\nwords = "zebrafinch"'
+
+
 def fold(round_dir, *entries):
-    design(round_dir, *entries)
+    design(round_dir, *entries, SEARCH)
     return freezing.freeze(ROUND, by="scout")
 
 
@@ -182,10 +187,24 @@ def test_the_design_step_names_who_writes_it_the_file_and_the_command(round_dir,
     assert printed == [
         f"round {ROUND}   flow full   step design   by lead, tier second",
         f"claim: moxi rounds claim {ROUND} --step design --role lead, first",
+        "switch: a setting the work adds that is off by default, or a step it needs "
+        f"after landing: moxi rounds switch {ROUND} (--key MODULE:KEY | --what TEXT) "
+        "--how TEXT --needs lead|operator [--stage B<n>]",
         "reads: nothing named",
         f"write: design.md in {round_dir}",
+        "search: run moxi rounds search proj-a WORDS... [--tags LIST] with words and tags "
+        "for the design's subject; declare each search in [[search]], at least one with "
+        "words; give every hit a [[trace]] row or a place in passed",
         f"then:  moxi rounds fold {ROUND}",
         "waits: nothing"]
+
+
+def test_the_design_step_names_the_search_with_the_round_s_project(round_dir, capsys):
+    assert main(["next", ROUND, "--json"]) == 0
+    group = json.loads(capsys.readouterr().out)["groups"][0]
+
+    assert group["step"] == "design"
+    assert group["search"] == "moxi rounds search proj-a WORDS... [--tags LIST]"
 
 
 def test_each_command_printed_completes_its_step_through_a_round_s_design(
@@ -604,6 +623,59 @@ def test_the_model_of_a_tier_is_what_the_table_names_for_it(models, tier, expect
 def warned(capsys, what: str) -> list[dict]:
     found = json.loads(run(capsys, "next", ROUND, "--json"))
     return [one for one in found["warnings"] if one["what"] == what]
+
+
+@pytest.fixture
+def web_build(git_repo, tmp_path, write_config, capsys):
+    """`web_build(config="")`: B1 of a round in `fix`, commissioned in proj-a, whose
+    root is the test's git repo, under `config`. Gives the git repo of its worktree."""
+    from moxi import cli
+    from moxi_rounds import commissioning
+
+    assert cli.main(["projects", "add", "proj-a", "--root", str(git_repo.root)]) == 0
+    assert cli.main(["projects", "set", "proj-a", "--notes-root",
+                     str(tmp_path / "notes")]) == 0
+
+    def make(config: str = ""):
+        write_config(config)
+        opening.open_round(ROUND, description="a placeholder round", by="planner",
+                           flow="fix")
+        path = log.round_log(tmp_path / "notes" / "rounds" / "a-round")
+        log.append(path, "stage.declared",
+                   {"id": "B1", "repo": "proj-a", "branch": "work", "after": []},
+                   by="planner")
+        made = commissioning.commission(ROUND, "B1", builder="coder", by="planner")
+        capsys.readouterr()
+        return type(git_repo)(made.worktree)
+
+    return make
+
+
+def test_a_build_that_changes_web_files_with_no_render_command_is_warned_of(
+        web_build, capsys):
+    work = web_build()
+    assert warned(capsys, next_step.RENDER_UNJUDGED) == []
+
+    work.commit("page.html", "<p>a page</p>")
+
+    [one] = warned(capsys, next_step.RENDER_UNJUDGED)
+    assert one["text"] == ("B1 changes web files and proj-a sets no render.command, so no "
+                           "agent looks at its pages")
+    assert "set projects.proj-a.render.command" in one["fix"]
+    assert f"warning: {one['text']}" in run(capsys, "next", ROUND)
+
+
+def test_a_build_that_changes_no_web_file_is_not_warned_of(web_build, capsys):
+    web_build().commit("tool.py", "print('a tool')")
+
+    assert warned(capsys, next_step.RENDER_UNJUDGED) == []
+
+
+def test_a_build_commissioned_with_a_render_command_is_not_warned_of(web_build, capsys):
+    web_build('[projects.proj-a.render]\ncommand = ["./shoot", "{shots}"]\n').commit(
+        "page.html", "<p>a page</p>")
+
+    assert warned(capsys, next_step.RENDER_UNJUDGED) == []
 
 
 def test_a_design_edited_since_it_was_frozen_is_warned_of(round_dir, capsys):

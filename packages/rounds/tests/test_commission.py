@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 from moxi_dev.testing import toml_string
+from test_system_check import fake, systems_readable  # noqa: F401 -- fixtures
 
 from moxi_rounds import (by_branch, commissioning, freezing, log, opening, places, steps,
                          write)
@@ -881,11 +882,16 @@ def test_a_rerun_of_a_stopped_declaring_commission_declares_one_stage(
      "given twice"),
     ({"repo": "proj-a", "branch": "work", "slices": [("1a", " ", 5)]}, "says nothing"),
     ({"repo": "proj-a", "branch": "work", "slices": [("1a", "x", 0)]}, "whole number"),
-    ({"stage_id": "B1", "render_pages": ["rounds"]}, "--render-page declare a stage"),
+    ({"stage_id": "B1", "render_pages": ["rounds"]}, "--render-page and --system declare a stage"),
     ({"repo": "proj-a", "branch": "work", "render_pages": ["two words"]},
      "is not <module> or <module>:<route>"),
     ({"repo": "proj-a", "branch": "work", "render_pages": ["rounds", "rounds"]},
      "the render page rounds is given twice"),
+    ({"stage_id": "B1", "systems": ["macos"]}, "--system declare a stage"),
+    ({"repo": "proj-a", "branch": "work", "systems": ["linux"]},
+     "the system is 'linux', which is not macos or windows"),
+    ({"repo": "proj-a", "branch": "work", "systems": ["macos", "macos"]},
+     "the system macos is given twice"),
 ])
 def test_a_form_that_mixes_or_lacks_what_declaring_needs_is_bad_arguments(
         repo, opened, given, said):
@@ -927,7 +933,89 @@ def test_the_render_page_flag_is_refused_with_a_stage_of_the_plan(repo, opened, 
 
     assert run(ROUND, "B1", "--builder", "coder", "--render-page", "rounds") == 2
 
-    assert "--render-page declare a stage of their own" in capsys.readouterr().err
+    assert "--render-page and --system declare a stage of their own" in capsys.readouterr().err
+    assert path.read_bytes() == before
+
+
+#: The push clause of the target systems line, in a repo whose `ci` names a `full_ref`.
+PUSH = ("; before finish your lead pushes your checked tip to ci-full/<B12>-work, <B12> "
+        "its merge-base's first 12 hex digits; moxi rounds check prints the commands")
+
+
+def target_line(made) -> list[str]:
+    return [one for one in made.block.lines if one.startswith("target systems:")]
+
+
+def test_a_stage_declared_at_commission_keeps_the_systems_given(
+        repo, opened, capsys, systems_readable):  # noqa: F811 -- a fixture
+    path = opened(stages=())
+
+    assert run(ROUND, "--repo", "proj-a", "--branch", "work", "--builder", "coder",
+               "--system", "macos", "--system", "windows") == 0
+
+    [declared] = events(path, "stage.declared")
+    assert declared["systems"] == ["macos", "windows"]
+    [stage] = states.fold(log.read(path)).stages
+    assert stage.systems == ("macos", "windows")
+    assert ("target systems: macos: prove the fix with moxi remote run; windows: prove "
+            "the fix with moxi remote run" + PUSH) in capsys.readouterr().out.splitlines()
+
+
+def test_a_stage_declared_at_commission_with_no_system_records_none(repo, opened):
+    path = opened(stages=())
+
+    made = declare(repo="proj-a", branch="work")
+
+    [declared] = events(path, "stage.declared")
+    assert "systems" not in declared
+    assert states.fold(log.read(path)).stages[0].systems == ()
+    assert target_line(made) == []
+
+
+def test_the_target_systems_line_names_the_first_test_machine_of_each_system(
+        repo, opened, machines_record, systems_readable):  # noqa: F811 -- a fixture
+    machines_record.add("mac-old", os="macos")
+    machines_record.add("mac-away", os="macos", reach="none", roles=["test"])
+    machines_record.add("mac-box", os="macos", roles=["test"])
+    machines_record.add("mac-two", os="macos", roles=["test"])
+    machines_record.add("win-box", os="windows", roles=["gpu"])
+    opened(stages=())
+
+    made = declare(repo="proj-a", branch="work", systems=["windows", "macos"])
+
+    assert target_line(made) == [
+        "target systems: windows: prove the fix with moxi remote run; macos: prove the "
+        "fix on mac-box with moxi remote run" + PUSH]
+
+
+def test_the_target_systems_line_names_no_machine_without_machines(
+        repo, opened, machines_absent, systems_readable):  # noqa: F811 -- a fixture
+    opened(stages=())
+
+    made = declare(repo="proj-a", branch="work", systems=["macos"])
+
+    assert target_line(made) == [
+        "target systems: macos: prove the fix with moxi remote run" + PUSH]
+
+
+def test_the_target_systems_line_names_no_machine_from_a_record_that_cant_be_read(
+        repo, opened, machines_record, systems_readable):  # noqa: F811 -- a fixture
+    machines_record.write_text("[machines.mac-box\n")
+    opened(stages=())
+
+    made = declare(repo="proj-a", branch="work", systems=["macos"])
+
+    assert target_line(made) == [
+        "target systems: macos: prove the fix with moxi remote run" + PUSH]
+
+
+def test_the_system_flag_is_refused_with_a_stage_of_the_plan(repo, opened, capsys):
+    path = opened()
+    before = path.read_bytes()
+
+    assert run(ROUND, "B1", "--builder", "coder", "--system", "macos") == 2
+
+    assert "--system declare a stage of their own" in capsys.readouterr().err
     assert path.read_bytes() == before
 
 

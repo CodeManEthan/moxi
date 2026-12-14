@@ -540,6 +540,18 @@ function Remote-Run([string]$WorkRaw, [string]$RunDir, [string]$Cwd,
   $Info.WorkingDirectory = $Here
   $Info.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $Wrapper + '"'
   $Process = New-Object Diagnostics.Process; $Process.StartInfo = $Info
+  # The lifeline reads the near side's heartbeat with Windows' own findstr on this
+  # process's stdin, never with a PowerShell read: a .NET read of an sshd stdin that starts
+  # while the pipe is empty is never woken by the bytes that arrive after it. The pattern
+  # matches no heartbeat, so findstr writes nothing; each byte it reads shows in its I/O
+  # counters, and it exits when stdin closes.
+  $ReaderExe = [IO.Path]::Combine([Environment]::SystemDirectory, 'findstr.exe')
+  if (-not [IO.File]::Exists($ReaderExe)) { $ReaderExe = 'findstr.exe' }
+  $ReaderInfo = New-Object Diagnostics.ProcessStartInfo
+  $ReaderInfo.FileName = $ReaderExe; $ReaderInfo.UseShellExecute = $false
+  $ReaderInfo.Arguments = '/x /c:moxi-remote-heartbeat'
+  $ReaderInfo.WorkingDirectory = [Environment]::SystemDirectory
+  $Reader = New-Object Diagnostics.Process; $Reader.StartInfo = $ReaderInfo
   $Job = Remote-NewJob
   try {
     if (-not $Process.Start()) { Remote-Fail 'could not start the command' }
@@ -547,18 +559,25 @@ function Remote-Run([string]$WorkRaw, [string]$RunDir, [string]$Cwd,
       try { $Process.Kill() } catch {}; Remote-Fail 'could not put the command in its process job'
     }
     $Process.StandardInput.Close()
+    if (-not $Reader.Start()) { Remote-Fail 'could not start the heartbeat reader' }
+    if (-not [MoxiRemote.Native]::AssignProcessToJobObject($Job, $Reader.Handle)) {
+      try { $Reader.Kill() } catch {}
+      Remote-Fail 'could not put the heartbeat reader in its process job'
+    }
     Add-Content -LiteralPath (Join-Path $FullRun 'moxi-work.marker') -Encoding UTF8 -Value @(
       "pid=$($Process.Id)", "started=$($Process.StartTime.ToUniversalTime().ToString('o'))")
+    # The command waits for this gate, so it runs only once the reader reads.
     [IO.File]::WriteAllText((Join-Path $FullRun 'tmp\.remote-gate'), '')
-    $Buffer = New-Object byte[] 1
-    $ReadTask = $RemoteInput.ReadAsync($Buffer, 0, 1)
+    $Read = [uint64]0
     $LastBeat = [Diagnostics.Stopwatch]::StartNew()
     $Whole = [Diagnostics.Stopwatch]::StartNew()
     $Reason = $null
     while (-not $Process.HasExited) {
-      if ($ReadTask.IsCompleted) {
-        if ($ReadTask.Result -eq 0) { $Reason = 'lost'; break }
-        $LastBeat.Restart(); $ReadTask = $RemoteInput.ReadAsync($Buffer, 0, 1)
+      if ($Reader.HasExited) { $Reason = 'lost'; break }
+      $Counters = New-Object MoxiRemote.IoCounters
+      if ([MoxiRemote.Native]::GetProcessIoCounters($Reader.Handle, [ref]$Counters) -and
+          $Counters.ReadTransferCount -ne $Read) {
+        $Read = $Counters.ReadTransferCount; $LastBeat.Restart()
       }
       if ($LastBeat.Elapsed.TotalSeconds -ge [double]$SilenceText) { $Reason = 'lost'; break }
       if ($Whole.Elapsed.TotalSeconds -ge [double]$TimeoutText) { $Reason = 'timeout'; break }
@@ -569,6 +588,8 @@ function Remote-Run([string]$WorkRaw, [string]$RunDir, [string]$Cwd,
   } finally {
     [MoxiRemote.Native]::CloseHandle($Job) | Out-Null
     if (-not $Process.HasExited) { $Process.WaitForExit(5000) | Out-Null }
+    try { if (-not $Reader.HasExited) { $Reader.Kill(); $Reader.WaitForExit(5000) | Out-Null } }
+    catch {}
     Remote-TakeWithin $FullRun 15 | Out-Null
   }
   $global:LASTEXITCODE = $Code

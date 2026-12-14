@@ -9,8 +9,8 @@
 OpenCode session under the database's path), with its lane, rank, header facts, reuse
 keys and sessions' cursor. `requests` holds one row per request per file, keyed on
 `(file_id, key)`, with its token counts, the window the harness reported and whether a
-Claude fork carried it from its parent. An unknown count is NULL and its column is named
-in `unknown`; 0 means the harness wrote 0. `marks`
+Claude or Pi fork carried it from its parent. An unknown count is NULL and its column is
+named in `unknown`; 0 means the harness wrote 0. `marks`
 holds the compaction markers the harness wrote, one row per `(file_id, seq, kind)`, and
 `files.marks_read` is 1 when the index holds every marker of the reads that gave the
 file's requests. `prompts` holds the prompt ids a Claude transcript wrote, one row per
@@ -622,8 +622,10 @@ def request_row(request: Request, *, lane: str, path: str) -> RequestRow:
     else its `time`, else 0. A token count sessions reports unknown, or as null, is NULL
     and named in `unknown`; 0 stays 0. `context_window` is the window the harness
     reported, when it gave a whole number. Every other unknown fact is NULL, and an
-    unknown `sidechain` or `synthetic` is 0. `carried` is 1 only when sessions mapped a
-    Claude transcript's `forkedFrom` object into the request's `extra`.
+    unknown `sidechain` or `synthetic` is 0. `carried` is 1 only when sessions marked the
+    request as copied from a fork's parent: a Claude transcript's `forkedFrom` object in
+    the request's `extra`, or the carried fact sessions' Pi reader sets
+    (`moxi_sessions.api.pi.is_carried`), read on every read, never from a fork marker.
     """
     unknown = [column for column, name in TOKEN_COLUMNS.items()
                if not _is_count(getattr(request, name))]
@@ -644,9 +646,19 @@ def request_row(request: Request, *, lane: str, path: str) -> RequestRow:
         agent_id=_text(request.agent_id),
         unknown=",".join(unknown) or None,
         context_window=_count(request.context_window),
-        carried=1 if request.harness == "claude" and isinstance(request.extra, Mapping)
-        and isinstance(request.extra.get("forkedFrom"), Mapping) else 0,
+        carried=1 if _carried(request) else 0,
     )
+
+
+def _carried(request: Request) -> bool:
+    if request.harness == "claude":
+        return (isinstance(request.extra, Mapping)
+                and isinstance(request.extra.get("forkedFrom"), Mapping))
+    if request.harness == "pi":
+        from moxi_sessions.api import pi
+
+        return pi.is_carried(request)
+    return False
 
 
 def _seq(request: Request) -> int:

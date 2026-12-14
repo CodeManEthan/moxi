@@ -93,6 +93,10 @@ def test_cli_needs_claude_on_path(tmp_path, monkeypatch):
 
 def test_cli_refuses_where_no_private_terminal_opens(tmp_path, monkeypatch):
     record = stand_in(tmp_path, monkeypatch, "say('never')\n")
+    if os.name == "nt":
+        # Windows finds a command only by an extension PATHEXT names. This one writes the
+        # record too, should it run.
+        (record.parent / "claude.cmd").write_text(f'@echo ran> "{record}"\n')
     monkeypatch.setattr(proc, "terminal_here", lambda: "this Windows has no pseudo-console")
     found = api.start(root=project(tmp_path), task="go", how="cli")
     assert found.refused == (
@@ -319,7 +323,8 @@ def test_cli_prints_lines_output_and_the_link(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out.splitlines()
     assert out[-2:] == [SESSION, SESSION]
     assert any(line.startswith("cli: the session attaches none") for line in out)
-    assert any(line.startswith("notes: none (") for line in out)
+    assert ("notes: skipped (this project has no notes export; moxi config set notes "
+            "exports.<key> ...)") in out
 
 
 @POSIX_ONLY

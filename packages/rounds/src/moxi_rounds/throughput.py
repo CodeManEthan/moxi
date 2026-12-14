@@ -754,12 +754,24 @@ def recent_effects(records: Records, settings) -> list[Effect]:
 
 # -- the watcher -------------------------------------------------------------------------
 
+def utc_now() -> datetime:
+    """The time `moxi rounds throughput` reads as now, UTC."""
+    return datetime.now(timezone.utc)
+
+
 def told_today(queue: queue_file.Queue, now: datetime) -> set[str]:
-    """The metrics a throughput message has named on the UTC day of `now`."""
-    day = now.astimezone(timezone.utc).date()
+    """The metrics a throughput message has named on the UTC day of `now`: the `day` its
+    record holds, the UTC day of the check that sent it, or for a record without one the
+    UTC day of its `at`."""
+    day = now.astimezone(timezone.utc).date().isoformat()
     found: set[str] = set()
     for one in queue.told:
-        if one.get("about") == ABOUT and one.get("at") and _when(one["at"]).date() == day:
+        if one.get("about") != ABOUT:
+            continue
+        told_day = one.get("day") or (
+            _when(one["at"]).astimezone(timezone.utc).date().isoformat()
+            if one.get("at") else None)
+        if told_day == day:
             found.update(one.get("metrics") or ())
     return found
 
@@ -802,11 +814,11 @@ class Watcher:
         queue = queue_file.read(self.repo, self.env)
         metrics = [one for one in comparison.worse if one not in told_today(queue, now)]
         if metrics:
-            day = now.strftime("%Y-%m-%d")  # noqa: MX7 -- a UTC message key
+            day = now.astimezone(timezone.utc).date().isoformat()
             key = f"{ABOUT}:{self.repo}:{day}:{'+'.join(metrics)}:{to}"
             self.teller.tell(to, ABOUT, key,
                              message(records, comparison, metrics, tie(records, settings)),
-                             why_nobody="no director set", metrics=metrics)
+                             why_nobody="no director set", metrics=metrics, day=day)
         self.tell_effects(records, settings, queue, to)
 
     def tell_effects(self, records: Records, settings, queue: queue_file.Queue,
@@ -1035,7 +1047,7 @@ __all__ = ["WATCH_S", "WATCH_READS", "ABOUT", "METRICS", "CAUSES", "FACTOR",
            "TOO_FEW", "Ruling", "Records", "Figures", "Measure", "Comparison", "Landing",
            "Tie", "Effect", "Report", "Watcher", "load", "figures", "cause_of", "measure",
            "verdict", "way_of", "compare", "worse_line", "message", "tie", "effects",
-           "expected_of", "recent_effects", "told_today", "report", "as_text", "as_json",
+           "expected_of", "recent_effects", "told_today", "utc_now", "report", "as_text", "as_json",
            "since_for", "since_of", "ruling_at", "round_landing", "as_words",
            "rulings_of", "round_events", "landings_on", "landed_rounds", "design_file",
            "place", "unread_line", "figures_json", "effect_json", "value_of"]

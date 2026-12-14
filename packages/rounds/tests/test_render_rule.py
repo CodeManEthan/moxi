@@ -53,8 +53,8 @@ def declare(path: Path, *, pages: tuple[str, ...] = ()) -> None:
 
 @pytest.fixture
 def command_set(monkeypatch):
-    """The project's render table reads as giving a command, as it will once the
-    command is a setting."""
+    """The project's render table reads as giving a command, so a commission records
+    `command_set = true`, with no config written."""
     monkeypatch.setattr(own, "has_render_command", lambda _settings, _repo: True)
 
 
@@ -246,6 +246,8 @@ def reported(path: Path, head: str, verdict: str = "publishable", *,
             'model = "a-model"', 'stage = "B1"', f'head = "{head}"']
     if kind == report_block.STEP:
         keys.append('step = "render"')
+    else:
+        keys.append('switches = "none"')
     listed = "".join(
         f'\n\n[[finding]]\nid = "{id_}"\nseverity = "{severity}"\nstate = "{state}"\n'
         'text = "the run button is cut at 390 px"'

@@ -391,7 +391,7 @@ SHIPPED_RENDER = {
     "enabled": True,
     "paths": ["*.html", "*.css", "*.scss", "*.tsx", "*.jsx", "*.vue", "*.svelte"],
     "widths": [390, 1280, 1440, 1920], "dark_widths": [1280], "pages": [],
-    "max_pages": 6, "timeout_s": 900, "brief": []}
+    "max_pages": 6, "timeout_s": 900, "brief": [], "command": None}
 
 
 def test_an_empty_config_gives_a_project_the_shipped_render_settings_and_no_command():
@@ -431,8 +431,14 @@ def test_the_render_settings_are_a_copy(write_config):
 
 
 @pytest.mark.parametrize("text, key, words", [
-    ("[projects.proj-a.render]\ncommand = [\"./shoot\"]\n", "projects.proj-a.render.command",
-     "is not a key of a project's render table"),
+    ("[projects.proj-a.render]\ncommand = []\n", "projects.proj-a.render.command",
+     "is not a list of one or more words"),
+    ("[projects.proj-a.render]\ncommand = \"./shoot {shots}\"\n",
+     "projects.proj-a.render.command", "is not a list of one or more words"),
+    ("[projects.proj-a.render]\ncommand = [\"./shoot\", \" \"]\n",
+     "projects.proj-a.render.command", "is not a list of one or more words"),
+    ("[defaults.render]\ncommand = [\"./shoot\"]\n", "defaults.render.command",
+     "is not a setting of this module"),
     ("[projects.proj-a.render]\nsize = 1\n", "projects.proj-a.render.size",
      "is not a key of a project's render table"),
     ("[defaults.render]\nbrief = []\n", "defaults.render.brief",
@@ -473,6 +479,50 @@ def test_the_check_refuses_a_render_value_it_cannot_read(text, key, words):
     assert caught.value.key == key
     assert words in caught.value.problem, caught.value.problem
     assert caught.value.fix
+
+
+def test_a_projects_render_command_is_read_as_its_argv(write_config):
+    write_config('[projects.proj-a.render]\ncommand = ["./shoot", "--out", "{shots}"]\n')
+    read = settings.load()
+
+    assert settings.render_settings(read, "proj-a")["command"] == [
+        "./shoot", "--out", "{shots}"]
+    assert settings.has_render_command(read, "proj-a") is True
+    assert settings.has_render_command(read, "proj-b") is False
+
+
+#: What the config check says of a project whose UI builds no agent looks at.
+UNJUDGED = "sets no render.command: its UI builds are not judged"
+
+
+def test_the_check_warns_of_each_project_whose_judge_is_on_with_no_command(capsys):
+    settings.check_text('[projects.proj-a]\ninto = "main"\n'
+                        '[projects.proj-b.render]\ncommand = ["./shoot"]\n'
+                        '[projects.proj-c.render]\nenabled = false\n'
+                        '[projects.proj-d]\ninto = "main"\n')
+
+    said = capsys.readouterr().err.splitlines()
+    assert [line for line in said if UNJUDGED in line] == [
+        f"warning: projects.proj-a {UNJUDGED}", f"warning: projects.proj-d {UNJUDGED}"]
+
+
+def test_the_check_warns_once_for_defaults_with_no_project_table(capsys):
+    settings.check_text("")
+    assert capsys.readouterr().err.count(UNJUDGED) == 1
+
+    settings.check_text("[defaults.render]\nenabled = false\n")
+    assert UNJUDGED not in capsys.readouterr().err
+
+
+def test_moxi_config_check_warns_and_passes_a_project_with_no_command(write_config,
+                                                                      capsys):
+    path = write_config('[projects.proj-a]\ninto = "main"\n')
+
+    assert cli.main(["config", "rounds", "check"]) == 0
+
+    said = capsys.readouterr()
+    assert said.out == f"ok: {path}\n"
+    assert f"warning: projects.proj-a {UNJUDGED}" in said.err
 
 
 def test_an_unknown_project_key_is_refused_with_render_among_the_keys_it_takes():

@@ -1,7 +1,7 @@
 """`moxi sessions`: where a session's records are, which root each harness is read from,
 the newest sessions, and one session's turns.
 
-    moxi sessions find SESSION [--harness claude|codex|opencode] [--root PATH] [--json]
+    moxi sessions find SESSION [--harness H] [--root PATH] [--json]
     moxi sessions root [--json]
     moxi sessions list [--harness H] [--since TIME] [--folder PATH] [--limit N] [--text]
                        [--json]
@@ -9,7 +9,8 @@ the newest sessions, and one session's turns.
                        [--results] [--json]
 
 `find` prints where the session's records are (a Claude Code transcript, every rollout
-file of a Codex thread, or the OpenCode database that holds the session), or every root it
+file of a Codex thread, the OpenCode database that holds the session, or a Pi session file
+in either of Pi's layouts), or every root it
 probed and why each held none, and exits 1 then. It asks every non-archive root, then the
 archive folders sessions' config names for the harness (`claude.archives`,
 `codex.archives`), then each `--root`. Asking for a session this way is asking the
@@ -93,7 +94,7 @@ LIST_DEFAULT = 30
 #: What `find` calls a harness's record when it finds none.
 RECORD = {CLAUDE: "transcript", CODEX: "rollout", "opencode": "session row",
           "muse": "session file", GROK: "updates file",
-          "antigravity": "transcript file"}
+          "antigravity": "transcript file", "pi": "session file"}
 
 
 def main(argv: Sequence[str] | None = None, *, prog: str = "moxi sessions") -> int:

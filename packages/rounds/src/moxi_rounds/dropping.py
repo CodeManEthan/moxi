@@ -48,7 +48,9 @@ goes on.
 **What goes.** A drop deletes no branch, so the work can be commissioned again. Once
 its event is on the log, the worktree and scratch folder of each build it ended are
 removed under the removal rule (`removal`), and those the rule keeps are named with
-why (`kept`) and left for a later sweep. Then CI's own refs of each such build (those
+why (`kept`) and left for a later sweep. Its shots, its folder in rounds' `shots` store,
+go too (`render_step.remove_sets`); one that can't be removed is named in `kept` and
+stays, since no sweep takes it. Then CI's own refs of each such build (those
 it recorded pushing, and those `ref` and `full_ref` give its branch) are removed from
 the remote under the keep rule (`ci_refs.remove`), and each is named with what became
 of it (`refs`); one left there stays for `drop --leftovers --refs`. The build's branch
@@ -66,7 +68,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import (builds, checking, ci_refs, closing, ending, folders, index, log, moving,
-               open_builds, pointers, questions, removal, sweeping, waits, write)
+               open_builds, pointers, questions, removal, render_step, sweeping, waits,
+               write)
 from . import numbers as counted
 from . import settings as own
 from . import state as states
@@ -365,8 +368,10 @@ class _Cleaned:
 
 def _remove_dirs(state: states.State, name: str, ended, settings) -> _Cleaned:
     """Remove the folders of the builds `ended`, which the drop just ended, under the
-    removal rule, leaving a scratch folder a process uses for the sweep. No branch is
-    deleted, so B reads every branch as staying."""
+    removal rule, leaving a scratch folder a process uses for the sweep, and each one's
+    shots (`render_step.remove_sets`). No branch is deleted, so B reads every branch as
+    staying."""
+    project, slug = folders.split(name)
     removed, kept, unscanned = [], [], []
     for build in ended:
         commissioned = checking.commission_of(state, build)
@@ -375,6 +380,9 @@ def _remove_dirs(state: states.State, name: str, ended, settings) -> _Cleaned:
         removed += done.removed
         kept += done.kept
         unscanned += unread
+        shots_removed, shots_kept = render_step.remove_sets(project, slug, build.stage)
+        removed += shots_removed
+        kept += shots_kept
     return _Cleaned(tuple(removed), tuple(kept), tuple(unscanned))
 
 

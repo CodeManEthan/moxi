@@ -11,10 +11,15 @@ the project's git work tree: exactly one is given. `task` is the session's first
 message. `how` is `"link"`, which makes the session's link, or `"cli"`, which needs a
 task and runs `claude --cloud <task>` in the project's root on a private terminal of its
 own, types nothing into it, and ends it at Claude Code's folder trust question or at
-cloud's `cli_wait_s`, each refused. Any other `how` is refused. It never raises for a case
-it refuses: `Started.refused` says why and `code` is 1.
+cloud's `cli_wait_s`, each refused. Any other `how` is refused. Called from inside an
+agent's session with cloud's `triggers_guard.round` on, its task is judged as the trigger
+gate judges a cloud start, and a refusal gives the judge's reasons. It never raises for a
+case it refuses: `Started.refused` says why and `code` is 1.
 
 `Started` is a start's result and `Line` one line of it.
+
+Interface 2 adds `start(..., notes=(), own_notes=True)`, `Started.notes` and
+`notes_choices(key=None, root=None) -> NotesChoices` for a launch picker.
 """
 
 from __future__ import annotations
@@ -45,6 +50,37 @@ class Line:
 
 
 @dataclass(frozen=True)
+class NotesGiven:
+    """One export a start gave: `given` is attached, in-task, left-out or none;
+    `export` notes' state for it, or None when left out; `repo` the GitHub
+    owner/name or the own-server host."""
+
+    name: str
+    own: bool
+    given: str
+    export: str | None = None
+    repo: str | None = None
+    line: str = ""
+
+
+@dataclass(frozen=True)
+class NotesChoice:
+    name: str
+    label: str
+    own: bool
+    pickable: bool
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class NotesChoices:
+    available: bool
+    reason: str = ""
+    place_refused: str | None = None
+    choices: tuple = ()
+
+
+@dataclass(frozen=True)
 class Started:
     """What a start did.
 
@@ -67,15 +103,25 @@ class Started:
     output: tuple[str, ...] = ()
     refused: str | None = None
     code: int = 0
+    notes: tuple = ()
 
 
 def start(*, key: str | None = None, root: str | os.PathLike | None = None,
-          task: str | None = None, how: str = LINK) -> Started:
+          task: str | None = None, how: str = LINK, notes=(), own_notes: bool = True) -> Started:
     """Start a session for a project; see the module's docs."""
     from .start import start as _start
 
-    return _start(key=key, root=root, task=task, how=how)
+    return _start(key=key, root=root, task=task, how=how, notes=tuple(notes),
+                  own_notes=own_notes)
 
 
-__all__ = ["CLI", "DONE", "HOWS", "LINK", "Line", "NOT_CHECKED", "SKIPPED", "STATES",
-           "Started", "WARNING", "start"]
+def notes_choices(*, key: str | None = None, root: str | os.PathLike | None = None) -> NotesChoices:
+    """Every export a picker may offer for this place; never raises."""
+    from .start import notes_choices as _choices
+
+    return _choices(key=key, root=root)
+
+
+__all__ = ["CLI", "DONE", "HOWS", "LINK", "Line", "NOT_CHECKED", "NotesChoice",
+           "NotesChoices", "NotesGiven", "SKIPPED", "STATES", "Started", "WARNING",
+           "notes_choices", "start"]

@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 
 from moxi import files
 
-from . import builds, decisions, flows, log, paths, questions, queue_file, waits
+from . import builds, decisions, flows, log, paths, questions, queue_file, switches, waits
 
 RECORD = "notices.jsonl"
 SEEN = "seen"
@@ -237,8 +237,10 @@ def elapsed(first_at: str, now: float) -> float:
         return 0.0
 
 
-def operator_wait(group: dict, state) -> bool:
-    """Whether every active cause is durably in the operator's hands."""
+def operator_wait(group: dict, state, *, core: switches.Core | None = None) -> bool:
+    """Whether every active cause is durably in the operator's hands. A `switch` cause
+    (`id` an `N<n>`) is when its open step is the operator's or waits on the operator's
+    answer (`switches.owed_by`, which reads the core through `core`)."""
     causes = list(group.get("causes") or ())
     if not causes:
         return False
@@ -254,6 +256,11 @@ def operator_wait(group: dict, state) -> bool:
                 return False
         elif kind == "wait":
             if ".M" in key or key not in {one.key for one in waits.open_of(state)}:
+                return False
+        elif kind == "switch":
+            one = switches.find(state, key)
+            if one is None or switches.owed_by(one, core) not in (
+                    switches.OPERATOR, switches.ANSWER_OWED):
                 return False
         else:
             return False

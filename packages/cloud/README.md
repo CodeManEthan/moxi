@@ -21,6 +21,7 @@ moxi cloud start --task "fix the failing test"
 | `moxi cloud script [--env]` | print the setup script for a cloud environment, the same for every project; `--env` prints the `NAME=value` lines for its Environment variables box instead |
 | `moxi cloud start [KEY] [--task TEXT] [--open \| --cli]` | on your machine: get the project's data ready, then print the session link, or with `--cli` run `claude --cloud` |
 | `moxi cloud setup` | inside a cloud session: take the script's block out of `CLAUDE.md`, find the attached repos, place loadout, hand the export to memory; safe to run again after attaching a repo |
+| `moxi cloud triggers check [--all]` | join the trigger ledger with the gate's admissions and tell each line once (see [The trigger ledger and its check](#the-trigger-ledger-and-its-check)); `--all` prints every line again |
 
 `start` checks your loadout folder is current on GitHub and names the fix when it isn't
 (`moxi loadout push` when loadout's push is on, else the git push, which no secrets scan
@@ -95,6 +96,10 @@ has no bound.
 | `loadout_repo` | empty | the GitHub repo, `owner/name`, that holds your loadout folder |
 | `env` | `{ CLAUDE_CODE_PROMPT_CACHE_TTL = "1h" }` | the lines `moxi cloud script --env` prints; anyone who uses the environment can read them, so no secrets |
 | `cli_wait_s` | `120` | how long, in seconds, `start --cli` lets `claude --cloud` run on a private terminal |
+| `triggers_guard.round` | `false` | the trigger gate's round half: a cloud build starts only from a commissioned stage of a round (needs turns and rounds) |
+| `triggers_guard.setup` | `false` | the trigger gate's setup half: a trigger's environment and sources must carry your loadout (needs turns) |
+| `triggers_check.tell` | `[]` | the comms names `moxi cloud triggers check` tells of skipped rounds, non-builds, refusals, each list page that did not feed the ledger and a ledger no page fed recently; empty prints only |
+| `triggers_check.fresh_s` | `3600` | seconds the trigger ledger stays fresh after a `RemoteTrigger` list page feeds it; past them the check says it isn't fed |
 
 The `env` default asks Claude Code for the 1-hour prompt cache, which needs Claude Code
 2.1.242 or later. A subscription within its included usage already gets the 1-hour cache.
@@ -111,6 +116,133 @@ moxi config set cloud repos.acme/api '{ memory_repo = "acme/api-memory" }'
 A row may set `memory_repo` (the repo memory exports this project to), `environment`
 and `loadout_repo` (each in place of the module key for this project).
 
+## The trigger gate
+
+An agent can start work in Claude's cloud in three ways: a trigger it makes or changes
+(Claude Code's `RemoteTrigger`), a `claude --cloud` command, or `moxi cloud start --task`.
+Work started there can change a repository as work on your machine can, out of sight of
+your local checks. The trigger gate holds such work to the same rule as any other build
+when you use rounds: a cloud build starts only from a commissioned stage.
+
+It is a turns guard, `cloud.triggers`, so it needs turns
+(`moxi install cloud --with turns`), and its round half needs rounds too. Two switches turn it on, both off by
+default; a switch takes effect for agent sessions started after it is set:
+
+- `triggers_guard.round`, the round half. A task whose repositories, less your data repos
+  (the loadout repo and each `memory_repo`), are not empty is a build. Its brief must
+  hold, on a line of its own, the first line of the block `moxi rounds commission`
+  prints:
+
+  ```
+  round <project>/<slug>   stage B<n>   flow <flow>
+  ```
+
+  The stage must be an open build, and the repositories the task attaches must be
+  exactly the stage's repo. A task that changes no repository says so with a line
+  `Not a build: <what it does>` instead, and passes. With rounds missing, every build is
+  refused, since a gate that admits because its reader is gone is no gate.
+- `triggers_guard.setup`, the setup half. A trigger made or changed must name an
+  environment cloud's settings name (as an `env_` id) and attach the loadout repo, so
+  every trigger session gets your skills and global instructions. The loadout check is
+  off while `loadout_repo` is empty, and the environment check while `environment` is
+  empty or not an `env_` id.
+
+Calls that only read or fire a trigger already judged pass without the gate reading
+anything: `list`, `get`, `list_runs`, `get_run_log`, `create_webhook_trigger`, a `run`
+with no body, and an `update` that sets only its name, schedule, enabled state or MCP
+connections. A `create` is judged whole. With the round half on, an `update` or `run`
+that changes the brief or the sources must send both, plus
+`job_config.ccr.environment_id`, so the brief is judged against the repositories it will
+run with and RemoteTrigger accepts the partial `job_config`; the setup half alone judges
+only the environment and the sources it sets. An action or a body field the gate doesn't
+know is refused until cloud names it.
+
+In a shell command, the gate reads Claude Code's `Bash` and `PowerShell` calls and each
+other harness's shell call, Pi's `bash` and `powershell` among them. A `PowerShell` call,
+Pi's `powershell` call, and Codex's shell call on Windows, where Codex runs PowerShell,
+are read as PowerShell; the rest as a POSIX shell, Pi's `bash` included (on Windows it
+runs Git Bash or another `bash.exe`). A call a Pi `codemode` script makes is judged as the
+model's own. On Pi the gate runs only where turns serves Pi's endpoint, which is not on
+Windows, and only once turns' guard table lists Pi: until then cloud declares Pi's calls
+to turns not at all. A
+`claude --cloud` start's task is `--cloud`'s own argument, the word right after it (or
+`--cloud=<task>`), as Claude Code reads it; a start that gives `--cloud` none and has
+more than one other word that is no option is refused, asking for the task right after
+`--cloud`.
+
+A refusal tells the agent each reason and its fix. A gate that errors or runs out of
+time refuses what it would judge, naming `moxi doctor cloud`; a broken gate never stops a
+read or a disable. `moxi cloud start` judges its own task only when an agent session
+started it; a person at their own terminal is not judged.
+
+The gate keeps records under cloud's state folder, in `triggers/`: `admitted.jsonl`
+(each build admitted, with its round, stage, the round's lead and a hash of the brief),
+`refusals.jsonl` (each refusal and its reasons), and `round_on.json` (when the round half
+was first found on).
+
+What it can't see:
+
+- shell indirection: a `claude --cloud` inside `bash -c` is read, but one in a script
+  file, behind a variable or inside `eval` is not seen, and one after a `cd` is judged
+  against the folder the command started in;
+- a command or flag spelt through an expansion, such as `--cl$'o'ud` or `--c${X}loud`:
+  the shell builds `--cloud` only when it runs, so the gate never sees it;
+- a trigger made on claude.ai or in the Claude app, outside an agent's tools;
+- a bodiless `run` or a webhook firing a trigger that was made around the gate;
+- a repo whose `origin` is an SSH host alias: the stage's repo is read from the URL
+  without resolving the alias, so the build is refused; use a `github.com` origin.
+
+## The trigger ledger and its check
+
+With turns installed, cloud registers an after-tool row that names Claude Code's
+`RemoteTrigger`, so each of its calls hands the row the call's input and the tool's whole
+result (turns' `tools` option). On a `list`, `get`, `create` or `update` the row writes
+each trigger it finds to `triggers/ledger.jsonl`, one line each time a trigger changes:
+its id, name, when and how it was made, its environment, its repos, the lines of its
+brief that say what it is, and the same hash of the brief the gate's admissions hold. It
+keeps no brief text. `RemoteTrigger list` returns only the newest page. Each `list` writes
+a line saying whether that page fed the ledger and, for a newest-first page, the trigger
+ids in page order. A whole list feeds the ledger. Otherwise a page feeds it only when
+its oldest trigger was on an earlier newest-first page, which proves nothing sat between
+the page and what the ledger already held. The first page does not feed unless it is the
+whole list. A page that does not feed still keeps its ids, so the next page can reach
+back to it. A result that doesn't read writes one line saying why; so does a result turns
+dropped for passing the 4 MiB it carries in a message. The doctor warns while the newest
+ledger line is unread, counts the dropped ones, and says when a list page last fed the
+ledger. The row reads nothing else, rounds included, and a fault in it never stops the
+call.
+
+`moxi cloud triggers check` joins the ledger with `admitted.jsonl` by brief hash and finds:
+
+- **skipped round**: a build no admission covers, with its name, repos and when it was
+  made. A trigger is a build when it attaches a repo other than a data repo and its brief
+  has no `Not a build:` line standing alone. Builds made before the round half was first
+  on (`round_on.json`) get one line counting them, not one each. While that file is
+  missing, a larger count is shown again so later builds do not go quiet;
+- **not a build**: each trigger whose brief says `Not a build:`, with that line, so a
+  false declaration is seen;
+- **admitted**: each build an admission covers, with its stage and the session that sent
+  it. This one goes to the round's lead the admission names;
+- **refusals**: how many calls the gate refused per session since the last check;
+- **not fed**: one line for each `list` page that did not feed the ledger, keyed by that
+  list's time, even if a later page fed it before the check ran; and a separate line when
+  no page fed it within `triggers_check.fresh_s`, since an empty check would otherwise
+  read as all clear. Both lines name the one-page limit and say to run `list` more often.
+
+With comms installed, each line goes through comms' teller under cloud's reserved name
+`cloud`, to `triggers_check.tell` (or the lead), and is tried again while comms can't be
+reached. Without comms, or with no one to tell, it is printed. The check keeps its own
+record, `triggers/check.json`, of each line shown, so each is shown once; a trigger given
+a new brief is a new line. `--all` prints every line again. The check reads no rounds.
+
+What the ledger can't see: a trigger no `RemoteTrigger` result in a session with this row
+has shown. A trigger made on claude.ai, in the Claude app or by a session on a machine
+without cloud and turns is seen only when a later `list` page reaches it. A trigger older
+than the newest page is known only when its own `create`, `update` or `get` result reached
+the row, or a chain of newest-first pages reached back to it. More triggers made between
+two lists than one page holds leave a gap, which the check reports as not fed. Codex and
+OpenCode have no `RemoteTrigger`, and their events carry no input or result.
+
 ## Notes
 
 A cloud session gets no notes yet. cloud attaches a project's notes only through a
@@ -122,4 +254,47 @@ doctor each say so.
 `moxi doctor cloud` checks the settings and the `repos` rows, the loadout folder's
 remote, loadout's push (a warning when it is off, naming the install line that turns it
 on), the notes line, each `memory_repo`'s export folder, what `start --cli` needs here
-(`claude` on `PATH` and signed in, and a private terminal), and `install_from`.
+(`claude` on `PATH` and signed in, and a private terminal), `install_from`, the trigger
+gate (an error when a switch is on and turns is missing, or the round half is on and
+rounds is missing or too old), the setup half's checks (a warning for each one left
+off by an empty `loadout_repo` or an `environment` that is not an `env_` id), the trigger
+ledger's row (a warning when it isn't registered with turns or its newest line is
+unread, else how many triggers the ledger holds and when a list page last fed it; while
+none has, the row names the one-page limit), and
+the results turns dropped before they reached the ledger (a warning naming how many).
+
+## Notes in a session
+
+With notes at interface 2 (`moxi install cloud --with notes`), a session gets its
+project's notes export by default. `moxi cloud start --notes NAME` (repeatable, or a
+comma list) gives it other projects' exports too, and `--no-own-notes` leaves its own
+out. The same choices are `api.start(notes=, own_notes=)`, and a launch picker builds
+on `api.notes_choices()`. A start inside your notes repo is refused: a session there
+would get every note.
+
+For a start made by hand, put `run moxi cloud setup --no-own-notes` in the task to leave
+the project's own notes out. If that flag is dropped, a GitHub export gets an `attach:`
+line, while an export on your own server is cloned without an attachment approval.
+
+In the session, `moxi cloud setup` brings the project's own export in however the
+session started, unless the launch left it out. `moxi cloud notes NAME` pulls another
+project's export in; an export on your own git server is cloned from its URL, and
+every line that names one says the bound: this session can read and write every repo
+the environment's token for that host can. Give each environment a token that reads
+and writes only the exports its sessions should get, with write access to each export
+whose notes a session should send home; a read-only token leaves a session's notes
+unpushed, which the watcher's doctor row shows.
+
+Notes written in a session come home on their own only while the session's notes
+watcher runs. It does from the session's start or resume where the session reads
+Moxi's session-start hook, and otherwise after any shell command, `moxi cloud setup`
+or `moxi cloud notes`. Where the session reads no hook, after it resumes from idle or
+in a session that runs none of those, what is written stays in the session until one
+runs. `moxi cloud doctor` in the session shows whether the watcher and the hook run.
+The watcher commits only what the watcher itself commits, scanned with the
+credentials set; a commit an agent makes by hand on the session branch is not pushed
+by the watcher, and its doctor row says so.
+
+The watcher pushes its commits to `notes-cloud/<id>`. The id contains only lowercase
+ASCII letters, digits and hyphens. Landing reads that branch prefix as the contract for
+notes written in a cloud session.

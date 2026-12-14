@@ -19,6 +19,8 @@ import getpass
 import json
 import os
 import sys
+import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from moxi_dev.testing import console_script
@@ -180,6 +182,41 @@ class FakeTailscale:
     @property
     def calls(self) -> list[list[str]]:
         return self.load()["calls"]
+
+    @contextmanager
+    def holding(self):
+        """Hold the state lock the stand-in takes, until the block ends.
+
+        While this holds, a stand-in a caller starts waits in its own lock
+        and never reads or records its call, however long its start takes.
+        The lock is released when the block ends, even when it raises.
+        """
+        lock_path = self.path.with_name("tailscale-state.lock")
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT)
+        try:
+            if sys.platform != "win32":
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            else:
+                import msvcrt
+
+                while True:
+                    try:
+                        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError:
+                        time.sleep(0.01)
+            yield
+        finally:
+            if sys.platform == "win32":
+                import msvcrt
+
+                try:
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+            os.close(fd)
 
     def changes(self) -> list[list[str]]:
         """The calls that change config."""

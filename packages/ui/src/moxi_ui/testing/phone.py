@@ -29,7 +29,8 @@ pair route and the gateway's open routes, and gives a `PhoneSession` over the br
 A module's phone test starts its shell with `gateway_shell(home, site)`: gateway mode, the
 gateway's port set, the tunnel address written and the hold waited for. With a browser,
 `pair_page(context, shell)` pairs a context made from `PhoneBridge.context_args` and gives
-its page on the signed-in shell document:
+its page on the signed-in shell document, once the gateway's worker has taken the page and
+loaded it again (`loaded_by`, which reads what `watch_loads` notes in each document):
 
     shell = gateway_shell(tmp_path / "gw", [site])
     with PhoneBridge(shell.home, shell.gateway_port) as bridge:
@@ -69,6 +70,71 @@ ORIGIN = f"https://{HOST}"
 HOLD_WAIT_S = 10.0
 #: Ports `gateway_shell` tries when another program takes the one it picked.
 PORT_TRIES = 3
+#: Milliseconds `loaded_by` waits for a worker to take a tab and load it again.
+WORKER_LOAD_MS = 30_000
+#: Milliseconds a `loaded_by` that failed waits for the tab to answer a read of its
+#: document, for the message. Chromium holds a read while a load of the tab is under way,
+#: so the read has a bound of its own and the failure comes even when the tab never answers.
+LOAD_READ_MS = 3_000
+#: Run at the start of each document: the script URL of the worker that answered its load
+#: (`__moxiLoadedBy`), each worker that takes the document over after that, with the page's
+#: clock then (`__moxiTaken`), and the origin's registration as its events say it stands
+#: (`__moxiWorkers`: each slot's script URL and state), which a polled predicate can read.
+_LOADED_BY = """(() => {
+  const sw = navigator.serviceWorker;
+  window.__moxiLoadedBy = sw?.controller?.scriptURL ?? null;
+  window.__moxiTaken = [];
+  window.__moxiWorkers = null;
+  if (sw === undefined) return;
+  sw.addEventListener("controllerchange", () => {
+    window.__moxiTaken.push([performance.now(), sw.controller?.scriptURL ?? null]);
+  });
+  const slot = (one) => one ? [one.scriptURL, one.state] : null;
+  const note = (reg) => {
+    window.__moxiWorkers = {active: slot(reg.active), waiting: slot(reg.waiting),
+                            installing: slot(reg.installing)};
+  };
+  const watch = (reg) => {
+    if (!reg) return;
+    note(reg);
+    for (const one of [reg.active, reg.waiting, reg.installing]) {
+      one?.addEventListener("statechange", () => note(reg));
+    }
+    reg.addEventListener("updatefound", () => {
+      reg.installing?.addEventListener("statechange", () => note(reg));
+      note(reg);
+    });
+  };
+  sw.getRegistration().then(watch, () => undefined);
+  sw.ready.then(watch, () => undefined);
+})();"""
+#: The steps of a worker's takeover `loaded_by` waits through, in order: each step's name
+#: and its number for `_STEP`.
+_STEPS = ("installed and activated", "controlling the tab", "loading the tab")
+#: A predicate of the page's for the step `[want, step]` names: `done` once that step or a
+#: later one is reached, `left` once the worker has left without loading the tab, so no
+#: later step can come, else false. A worker has left once the tab's document isn't its
+#: load, the tab's controller isn't it and no slot of the registration holds it, after an
+#: earlier step saw it there.
+_STEP = """([want, step]) => {
+  const loaded = window.__moxiLoadedBy === want;
+  if (loaded && document.readyState === "complete") return "done";
+  const controls = navigator.serviceWorker?.controller?.scriptURL === want;
+  const reg = window.__moxiWorkers;
+  const held = reg !== null && [reg.active, reg.waiting, reg.installing].some((one) => one?.[0] === want);
+  if (step === 0 && (controls || (reg?.active?.[0] === want && reg.active[1] === "activated"))) return "done";
+  if (step === 1 && controls) return "done";
+  if (step > 0 && !loaded && !controls && reg !== null && !held) return "left";
+  return false;
+}"""
+#: What a document shows of its load, for a `loaded_by` that ended without it, as JSON: a
+#: string comes back whole with its handle, so taking its value asks the page nothing more.
+_LOAD_STATE = """() => JSON.stringify({
+  by: window.__moxiLoadedBy, controller: navigator.serviceWorker?.controller?.scriptURL ?? null,
+  ready: document.readyState, url: location.href, title: document.title,
+  taken: (window.__moxiTaken ?? []).map(([at, url]) => [(performance.now() - at) / 1000, url]),
+  workers: window.__moxiWorkers ?? null,
+})"""
 #: The largest request head the 502 answer reads.
 _HEAD_MAX = 64 * 1024
 #: Sockets `_shut` has ended. On Windows a shutdown doesn't end a read another thread is
@@ -607,12 +673,115 @@ def gateway_shell(home: str | os.PathLike, site: Sequence[str | os.PathLike] = (
             raise AssertionError(lost)
 
 
-def pair_page(context: Any, shell: Any, *, passkey: bool = False) -> Any:
+def watch_loads(context: Any) -> None:
+    """Notes, in each document `context` loads from now on, which worker answered its load,
+    for `loaded_by` to read."""
+    context.add_init_script(_LOADED_BY)
+
+
+def loaded_by(page: Any, script: str = "/sw.js", *, timeout_ms: int = WORKER_LOAD_MS) -> None:
+    """Waits until `page` shows a whole document whose load the worker at `script` answered.
+    The gateway's worker loads each tab it takes again, so a test that has a worker take its
+    tab acts after that load, not under it. The page's context needs `watch_loads`.
+
+    It waits through the takeover's steps in turn, each ending on the page's own evidence:
+    the worker installed and activated, then controlling the tab, then a load of the tab by
+    it. The steps share one deadline, `timeout_ms` from the first. A wait that runs out, or
+    finds the worker gone from the registration without loading the tab, fails naming the
+    step and what the page showed: the worker that answered the document's load, the one
+    controlling it, each takeover since that load, the registration's slots, its ready
+    state, URL and title, and each load of the tab that began or showed during the wait.
+    Reading the page for that message waits at most `LOAD_READ_MS` more; a tab that doesn't
+    answer in that time fails saying so, with the loads that began or showed."""
+    from playwright.sync_api import Error as PlaywrightError
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+    want = ORIGIN + script
+    started = time.monotonic()
+    deadline = started + timeout_ms / 1000
+    loads: list[str] = []
+
+    def on_request(request: Any) -> None:
+        try:
+            ours = request.is_navigation_request() and request.frame == page.main_frame
+        except PlaywrightError:  # a worker's request has no frame
+            return
+        if ours:
+            loads.append(f"{time.monotonic() - started:.1f} s: a load of {request.url} began")
+
+    def on_shown(frame: Any) -> None:
+        if frame == page.main_frame:
+            loads.append(f"{time.monotonic() - started:.1f} s: the tab showed {frame.url}")
+
+    page.on("request", on_request)
+    page.on("framenavigated", on_shown)
+    try:
+        for number, step in enumerate(_STEPS):
+            left_ms = max(1, round((deadline - time.monotonic()) * 1000))
+            try:
+                seen = page.wait_for_function(_STEP, arg=[want, number], polling=100,
+                                              timeout=left_ms).json_value()
+            except PlaywrightTimeoutError:
+                ended = f"the worker at {want} wasn't {step} within {timeout_ms} ms"
+                raise AssertionError(_unloaded(page, ended, loads, started)) from None
+            if seen == "left":
+                ended = (f"the worker at {want} left the registration before it loaded the tab, "
+                         f"{time.monotonic() - started:.1f} s into the wait, while it was "
+                         f"waited for as {step}")
+                raise AssertionError(_unloaded(page, ended, loads, started))
+    finally:
+        page.remove_listener("request", on_request)
+        page.remove_listener("framenavigated", on_shown)
+
+
+def _unloaded(page: Any, ended: str, loads: Sequence[str], started: float) -> str:
+    """The message of a `loaded_by` that ended as `ended` says, with what the page shows,
+    and when it was read: a read waits for a document that is still being made, for
+    `LOAD_READ_MS` at most."""
+    from playwright.sync_api import Error as PlaywrightError
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+    lines = [ended]
+    try:
+        state = json.loads(page.wait_for_function(_LOAD_STATE, polling=100,
+                                                  timeout=LOAD_READ_MS).json_value())
+    except PlaywrightTimeoutError:
+        lines.append(f"the tab didn't answer a read of its document within {LOAD_READ_MS} ms, "
+                     f"{time.monotonic() - started:.1f} s into the wait")
+    except PlaywrightError as exc:
+        lines.append(f"the tab's document couldn't be read: {exc}")
+    else:
+        read = time.monotonic() - started
+        lines += [f"read {read:.1f} s into the wait:",
+                  f"its document was loaded by {state['by']}, readyState {state['ready']}",
+                  f"its controller is {state['controller']}",
+                  f"the registration's slots, as its events say: {state['workers']}",
+                  f"its URL is {state['url']}, its title {state['title']!r}"]
+        lines += [f"{url} took it over {ago:.1f} s before that read"
+                  for ago, url in state["taken"]]
+        if not state["taken"]:
+            lines.append("no worker took it over after its load")
+    lines += loads or ["no load of the tab began or showed during the wait"]
+    return "\n".join(lines)
+
+
+def pair_page(context: Any, shell: Any, *, passkey: bool = False, worker: bool = True) -> Any:
     """Pair the phone of `context` (a Playwright context through a `PhoneBridge`) through
     the desk's pair link, with a passkey or without one. Returns its page, on the
-    signed-in shell document at `/m/ui/`: the context's first page, else a new one."""
+    signed-in shell document at `/m/ui/`: the context's first page, else a new one. With
+    `worker`, the gateway's worker has taken that page and loaded it again; give
+    `worker=False` for a context that blocks workers.
+
+    The arrival on `/m/ui/` is a first load (`moxi_ui.testing._first_load`), watched on
+    `context` from the request for that document: loaded again, the page reloads where it
+    stands and the worker's wait, with a deadline of its own, and the panel's run again.
+    The pair pages before it are not loaded again."""
     from playwright.sync_api import expect
 
+    from . import _first_load
+
+    if worker:
+        watch_loads(context)
     status, data = shell.session().post("/m/ui/api/gateway/pair")
     if status != 200:
         raise AssertionError(f"the desk's pair route answered {status}: {data}")
@@ -621,7 +790,21 @@ def pair_page(context: Any, shell: Any, *, passkey: bool = False) -> Any:
     expect(page).to_have_title("Moxi: pair this phone")
     page.get_by_role("button", name="Continue").click()
     name = "Create a passkey" if passkey else "Pair without a passkey"
-    page.get_by_role("button", name=name).click()
-    page.wait_for_url(ORIGIN + "/m/ui/")
-    page.locator("#moxi-panel > moxi-ui-page").wait_for(state="attached")
+    document = ORIGIN + "/m/ui/"
+
+    def reach() -> None:
+        page.get_by_role("button", name=name).click()
+        page.wait_for_url(document)
+
+    def arrived() -> None:
+        if worker:
+            loaded_by(page, timeout_ms=WORKER_LOAD_MS)
+        page.locator("#moxi-panel > moxi-ui-page").wait_for(state="attached")
+
+    def again() -> None:
+        page.reload()
+        arrived()
+
+    _first_load(context, arrived, again, reach=reach,
+                begins=lambda request: request.url == document)
     return page

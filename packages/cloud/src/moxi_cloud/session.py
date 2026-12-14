@@ -35,6 +35,7 @@ class Record:
     made: str = ""
     loadout_path: str = ""
     project: str = ""
+    no_own_notes: bool = False
 
 
 def path(env: Mapping[str, str] | None = None) -> Path:
@@ -60,7 +61,18 @@ def read(env: Mapping[str, str] | None = None) -> Record:
 
     project = get("project")
     return Record(made=get("made"), loadout_path=get("loadout_path").strip("/"),
-                  project=project if github.is_repo(project) else "")
+                  project=project if github.is_repo(project) else "",
+                  no_own_notes=data.get("no_own_notes") is True)
+
+
+def record_no_own_notes(env: Mapping[str, str] | None = None) -> None:
+    """Record the launch choice to leave the project's own notes out."""
+    from moxi import files
+
+    file = path(env)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    with files.edit_toml(file) as doc:
+        doc["no_own_notes"] = True
 
 
 def record_project(repo: str, env: Mapping[str, str] | None = None) -> None:
@@ -73,4 +85,5 @@ def record_project(repo: str, env: Mapping[str, str] | None = None) -> None:
         doc["project"] = repo
 
 
-__all__ = ["FILE", "REMOTE_ENV", "Record", "path", "read", "record_project"]
+__all__ = ["FILE", "REMOTE_ENV", "Record", "path", "read", "record_no_own_notes",
+           "record_project"]

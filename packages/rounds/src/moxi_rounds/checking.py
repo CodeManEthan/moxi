@@ -220,6 +220,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from moxi import proc
 
@@ -229,7 +230,10 @@ from . import (builds, check_line, check_wait, findings, flows, folders, gitread
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet
-from .gitreads import Git, GitError
+from .gitreads import Git, GitError, Snapshots
+
+if TYPE_CHECKING:
+    from . import cloud_check
 
 #: The step name a run of the repo's declared check is recorded under.
 CHECK = "check"
@@ -237,6 +241,8 @@ CHECK = "check"
 RAN = "check.ran"
 #: What a queue project's check by CI writes in its `check.ran`'s `by` field.
 BY_CI = "ci"
+#: What a queue project's check in a cloud session writes there (`cloud_check`).
+BY_CLOUD = "cloud"
 #: The branch name a check by CI refuses beside the target's and a queue candidate's:
 #: CI's own ref of it is the one the target's CI runs on.
 MAIN = "main"
@@ -367,6 +373,19 @@ def by_ci(settings, repo: str) -> bool:
     return isinstance(found, Mapping) and isinstance(found.get("ref"), str)
 
 
+def by_cloud(settings, repo: str) -> bool:
+    """Whether a build of the repo is checked in a cloud session (`check_by = "cloud"`):
+    read only in a queue project."""
+    return (own.build_setting(settings, repo, "check_by") == own.CHECK_BY_CLOUD
+            and queued(settings, repo))
+
+
+def checked_elsewhere(settings, repo: str) -> bool:
+    """Whether a build of the repo is checked off this machine, by CI or in a cloud
+    session (`by_ci`, `by_cloud`): its check has no pre-check."""
+    return by_ci(settings, repo) or by_cloud(settings, repo)
+
+
 def scoped(settings, repo: str, lane: str | None = None) -> list[str] | None:
     """The words of a queue project's `check.scoped`, placeholders and `{base}` as
     written but `{memory_mib}` and `{workers}`, filled as `declared` fills them; None when the repo is no
@@ -389,14 +408,16 @@ def fill_base(words: Sequence[str], base: str | None) -> list[str]:
 
 
 def argv_now(settings, name: str, build: builds.Build, *, root: str | os.PathLike,
-             tip: str, state: states.State | None = None) -> list[str] | None:
+             tip: str, state: states.State | None = None,
+             git: Git | None = None) -> list[str] | None:
     """The argv the repo's check gives now for the build at `tip`, placeholders filled;
     None when the repo declares no check. In a queue project it is the scoped command,
     `{base}` filled in with the newest run's own merge-base when that run is at `tip`
     and `state` is given, else with the merge-base git reads now. With `state`, the
     words are picked by the newest run's `lane` (`run_lane`): that lane's words when the
     project still names it, and an empty argv, which no run passes, when it names a lane
-    the project no longer names."""
+    the project no longer names. `git` reads the target's head and the merge-base, the
+    repo at `root` read now when left out."""
     lane = run_lane(state, build.stage)
     words = scoped(settings, build.repo, lane) or declared(settings, build.repo, lane)
     if words is None:
@@ -407,8 +428,9 @@ def argv_now(settings, name: str, build: builds.Build, *, root: str | os.PathLik
     run = None if state is None else newest(state, build.stage, CHECK)
     if run is not None and run.get("commit") == tip and run.get("merge_base"):
         return fill_base(filled, run["merge_base"])
-    target_head = Git(root).branch(build.target)
-    bases = () if target_head is None else Git(root).merge_bases(tip, target_head)
+    git = Git(root) if git is None else git
+    target_head = git.branch(build.target)
+    bases = () if target_head is None else git.merge_bases(tip, target_head)
     return fill_base(filled, bases[0] if len(bases) == 1 else None)
 
 
@@ -598,13 +620,20 @@ def read_tip(worktree: Path, branch: str) -> Tip:
     """The tip of `branch` and whether the worktree at `worktree` is clean on it.
     Raises `GitError` when git can't read it."""
     git = Git(worktree)
-    clean = git.checked_out() == branch and not git.has_changes()
+    clean = _is_clean(git, branch)
     return Tip(git.branch(branch), clean)
+
+
+def _is_clean(git: Git, branch: str) -> bool:
+    """Whether the worktree `git` reads holds nothing uncommitted with `branch` checked
+    out. Raises `GitError` when git can't read it."""
+    return git.checked_out() == branch and not git.has_changes()
 
 
 def seen_of(state: states.State, name: str, *, settings,
             read: Mapping[str, open_builds.OpenBuild] | None = None,
-            tips: Mapping[str, str] | None = None, run_trial: bool = False) -> dict:
+            tips: Mapping[str, str] | None = None, run_trial: bool = False,
+            heads: Snapshots | None = None, read_git: bool = True) -> dict:
     """What git and the settings say now of each open build of the round `name`, by
     stage, as the step function reads it (`steps.Seen`). `read` is the round's open
     builds by stage as `open_builds` read them, read here when left out. `tips` holds,
@@ -617,8 +646,12 @@ def seen_of(state: states.State, name: str, *, settings,
     except with `run_trial`: a reader that decides a finish's drift gate (`finish`, the
     join, `next` of a round, `verdict`'s note of what finish waits for) runs the trial
     merge of each build whose drift asks for one, and keeps its answer
-    (`drift.with_trial`); every other reader reads the kept answer."""
-    from . import closing, skips, steps, versions
+    (`drift.with_trial`); every other reader reads the kept answer. `heads` gives each
+    repo's branch heads, as a render reads them once for the whole of a note; each is
+    read from git when asked when it is left out. With `read_git` false only what sits
+    under no stage is given, read from the settings and the files: no open build is
+    read, so no process starts, and each step git decides reads as unread."""
+    from . import closing, skips, steps, system_check, versions
 
     found: dict = {}
     ratify = closing.RATIFY_DEFAULT
@@ -634,13 +667,15 @@ def seen_of(state: states.State, name: str, *, settings,
             # What sits under no stage reads as the settings read, so ratify is too.
             found[None] = steps.Seen(ratify=closing.ratify_of(settings, name),
                                      design=moved)
+    if not read_git:
+        return found
     opened = [one for one in builds.builds(state) if one.ended is None
               and builds.current(state, one.stage) == one]
     if not opened or state.status != states.OPEN:
         return found
     if read is None:
         read = open_builds.of_round(name, [one.repo for one in opened], settings=settings,
-                                    tips=tips)
+                                    tips=tips, heads=heads)
     tips = tips or {}
     ran: dict | None = {} if run_trial else None
     for build in opened:
@@ -655,28 +690,29 @@ def seen_of(state: states.State, name: str, *, settings,
         worktree = Path(places.expand_home(commissioned.get("worktree") or ""))
         try:
             _key, root = folders.root(build.repo)
-            tip = tips.get(build.stage) or Git(root).branch(build.branch)
+            git = Git(root) if heads is None else heads.git(root)
+            tip = tips.get(build.stage) or git.branch(build.branch)
             here = (places.made_here(commissioned, unrecorded_is_here=True)
                     and commissioned.get("worktree") and worktree.is_dir())
-            clean = bool(here) and read_tip(worktree, build.branch).clean
+            clean = bool(here) and _is_clean(Git(worktree), build.branch)
             head = tip if tip is not None else now.status.head
             tree = _tree(commissioned, worktree, here=bool(here))
             before = now.status.target_before
             holds = (None if before is None or head is None
-                     or set(Git(root).present([before, head])) != {before, head}
-                     else Git(root).is_ancestor(before, head))
-            since, moved = _since_verdict(state, build, now.status, Git(root),
+                     or set(git.present([before, head])) != {before, head}
+                     else git.is_ancestor(before, head))
+            since, moved = _since_verdict(state, build, now.status, git,
                                           head=head, settings=settings,
                                           run_trial=run_trial, ran=ran)
-            reported = {step: _since_verdict(state, build, now.status, Git(root),
+            reported = {step: _since_verdict(state, build, now.status, git,
                                              head=head, settings=settings, step=step,
                                              run_trial=run_trial, ran=ran)
                         for step in report_steps(state)}
-            private = _private_held(settings, build, commissioned, Git(root), head)
-            first_at = first_commit_at(Git(root), build.base, head)
-            head_at = committed_stamp(Git(root), head)
-            check_at = check_from_at(state, build, Git(root), head)
-            render = (render_step.owed(state, build, Git(root), head=head,
+            private = _private_held(settings, build, commissioned, git, head)
+            first_at = first_commit_at(git, build.base, head)
+            head_at = committed_stamp(git, head)
+            check_at = check_from_at(state, build, git, head)
+            render = (render_step.owed(state, build, git, head=head,
                                        settings=settings)
                       if flows.has(state.steps, render_step.RENDER) else None)
         except RoundsError as exc:
@@ -687,7 +723,7 @@ def seen_of(state: states.State, name: str, *, settings,
         # The check is read at the head, which is the tip while the branch is there:
         # a build whose branch is gone is finished at its head, so a run there counts.
         argv = None if head is None else argv_now(settings, name, build, root=root,
-                                                  tip=head, state=state)
+                                                  tip=head, state=state, git=git)
         found[build.stage] = steps.Seen(
             state=now.status.state, tip=tip, clean=clean,
             check=None if argv is None and declared(settings, build.repo) is None
@@ -700,6 +736,7 @@ def seen_of(state: states.State, name: str, *, settings,
                 else None if queued(settings, build.repo)
                 else _ci_now(settings, build, name=name, root=root, tip=head)),
             check_by=(own.CHECK_BY_CI if by_ci(settings, build.repo)
+                      else own.CHECK_BY_CLOUD if by_cloud(settings, build.repo)
                       else own.CHECK_BY_LOCAL),
             head=head, since=since, drift=moved, reported=reported,
             target_before=before, holds_target=holds, tree=tree,
@@ -709,7 +746,7 @@ def seen_of(state: states.State, name: str, *, settings,
             actions=tuple(own.build_setting(settings, build.repo, "finish")),
             shares=tuple(now.shares), ratify=ratify, private=private,
             first_commit_at=first_at, head_at=head_at, check_from_at=check_at,
-            render=render)
+            render=render, systems=system_check.now_of(settings, build.repo))
     return found
 
 
@@ -1196,15 +1233,24 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
           full: bool = False, timeout_s: float | None = None, settings=None,
           wait_s: float = write.WAIT_S, at: str | None = None,
           env=None, wait: bool = True, say=None, urgent: bool = False,
-          lane: str | None = None, if_due: bool = False) -> Ran | CiChecked | NotRun:
+          lane: str | None = None, if_due: bool = False, ask_again: bool = False,
+          wait_for_result: bool = False, local: bool = False
+          ) -> Ran | CiChecked | NotRun | cloud_check.CloudChecked:
     """Run the repo's check for the build of `stage` in the round `name` at its tip,
     and record the run; with `step`, run that command step of the user's own instead,
     and record the run under its name. In a repo that declares `ci`, with neither
     `step` nor `full`, check by CI instead (`CiChecked`): push the tip where the
     setting names a remote, run the local part unless it passed at the tip, and read
     CI; in a queue project, only where it is checked by CI (`by_ci`), by the build
-    workflows, with no local part. `timeout_s` is the time limit of the run rounds
-    makes, in place of its own.
+    workflows, with no local part. In a queue project checked in a cloud session
+    (`by_cloud`), with none of `step`, `full` and `local`, ask for the check or read
+    its result (`cloud_check.check`, giving a `cloud_check.CloudChecked`): `ask_again` asks
+    afresh at the same tip and `wait_for_result` reads a pending result until it is
+    there or the project's `cloud_check.wait_s` pass; neither is taken by any other
+    check. `local` runs such a build's check here in place of the cloud's, as a
+    project checked here would (the scoped check, with no pre-check gate, since such a
+    build has none), and its pass meets the check as any run here does; it is taken by
+    no other check. `timeout_s` is the time limit of the run rounds makes, in place of its own.
     `settings` is what `settings.load()` gives, read now when left out. `wait` says
     whether to wait for the machine's check lock while another run holds it; `say`
     gets the lines that say who holds it and how long the wait was.
@@ -1226,8 +1272,10 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
     yielded to.
 
     Raises `BadArgument` for no stage, a time limit that is not above 0, `step` with
-    `full`, `urgent` with `lane`, `step` with `lane`, and a `step` whose name no step of
-    the user's own can have; what
+    `full`, `urgent` with `lane`, `step` with `lane`, a `step` whose name no step of
+    the user's own can have, `local` with any of `step`, `full`, `ask_again` and
+    `wait_for_result`; `ask_again`, `wait_for_result` or `local` for a check that is not
+    in the cloud; and `urgent` or `lane` for one that is, unless with `local`; what
     `folders.home` raises for a round that can't be found; and `Refused` with every
     condition that does not hold before the run, with a refused push, with what
     changed during the run, with the check lock held and `wait` false, or with a
@@ -1250,12 +1298,34 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
         raise BadArgument("a command step of your own runs here: its words come from the "
                           "round's flow and may read this machine's state",
                           "leave --lane out")
+    if local and (step is not None or full or ask_again or wait_for_result):
+        raise BadArgument("--local runs the build's scoped check here in place of the "
+                          "cloud's, and --step, --full, --again and --wait each ask for "
+                          "something else", "leave them out, or leave --local out")
     project, slug = folders.split(name)
     settings = own.load() if settings is None else settings
     home = folders.home(project, settings)
     name = f"{home.project}/{slug}"
+    in_the_cloud = step is None and not full and _in_the_cloud(
+        home, slug, stage, settings, wait_s=wait_s, env=env)
+    if local and not in_the_cloud:
+        raise BadArgument(f"--local runs here the check of a build whose project is "
+                          f"checked in a cloud session (check_by = \"cloud\"), and the "
+                          f"check of {name} {stage} is not: it runs here already",
+                          "leave --local out")
+    if in_the_cloud and not local:
+        from . import cloud_check
+
+        cloud_check.refuse_elsewhere(urgent=urgent, lane=lane)
+        return cloud_check.check(name, stage, by=by, settings=settings, home=home,
+                                 slug=slug, again=ask_again, wait=wait_for_result,
+                                 wait_s=wait_s, at=at, env=env, say=say)
+    if ask_again or wait_for_result:
+        raise BadArgument("--again and --wait read a check in a cloud session, and this "
+                          "build's check is not one", "leave them out")
     run_as = CHECK if step is None else step
-    again = f"moxi rounds check {name} {stage}" + ("" if step is None else f" --step {step}")
+    again = (f"moxi rounds check {name} {stage}" + ("" if step is None else f" --step {step}")
+             + (" --local" if local else ""))
     looked: dict[int, _Look] = {}
     passed_over: set[str] = set()
     pick_read = False
@@ -1371,6 +1441,19 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
                exit_code=one["exit_code"], duration_s=one["duration_s"],
                output=Path(places.expand_home(one["output"])), event=one,
                failed=written.failed, lane=one.get("lane"), lane_host=one.get("lane_host"))
+
+
+def _in_the_cloud(home: folders.Home, slug: str, stage: str, settings, *,
+                  wait_s: float, env) -> bool:
+    """Whether the current build of `stage` is in a repo checked in a cloud session
+    (`by_cloud`), read under the round's lock; False when no project is, with nothing
+    read."""
+    if not any(table.get("check_by") == own.CHECK_BY_CLOUD
+               for table in settings["projects"].values()):
+        return False
+    where = write.Where(home.project, home.rounds_dir, slug)
+    build = builds.current(write.look(where, wait_s=wait_s, env=env).state, stage)
+    return build is not None and by_cloud(settings, build.repo)
 
 
 def _one_at_a_time() -> check_line.Limits:
@@ -1975,7 +2058,8 @@ class CiChecked:
     CI's own `ref` the tip was pushed to (None where the setting names no `ref`),
     whether that branch was `already` at the tip, so nothing was pushed, and, for a
     queue project's check by CI whose run had finished, the `check.ran` it wrote by CI
-    (`ran`, else None)."""
+    (`ran`, else None); `is_build` for a queue project's check by CI, which runs
+    nothing here."""
 
     name: str
     stage: str
@@ -1989,6 +2073,7 @@ class CiChecked:
     ref: str | None = None
     already: bool = False
     ran: dict | None = None
+    is_build: bool = False
 
     @property
     def passed(self) -> bool:
@@ -2174,7 +2259,7 @@ def _ci_checked(before: _Look, written, *, name: str, stage: str) -> CiChecked:
     return CiChecked(name=name, stage=stage, commit=before.tip, pushed=result.pushed,
                      local=local, local_passed=not before.local_due, reading=reading,
                      read_failed=failed, failed=written.failed, ref=result.ref,
-                     already=result.already, ran=ran)
+                     already=result.already, ran=ran, is_build=before.is_build)
 
 
 def _step_name(name: str, stage: str, step: str | None) -> None:
@@ -2319,8 +2404,8 @@ def _look(view, *, name: str, stage: str, step: str | None, settings, again: str
         table = own.build_setting(settings, build.repo, "check")
         found.memory_mib, found.workers = own.memory_mib(table), own.workers(table)
         found.alone = own.alone(table)
-        # A build checked by CI has no pre-check: the run's own jobs are its parts.
-        if not checked_by_ci:
+        # A build checked by CI or in the cloud has no pre-check: the run there is it.
+        if not checked_elsewhere(settings, build.repo):
             _gate_look(found, state, settings, root=root, name=name, stage=stage)
         if not (checked_by_ci and by_ci_run):
             _passing_look(found, state, settings, root=root)
@@ -2333,6 +2418,27 @@ def _look(view, *, name: str, stage: str, step: str | None, settings, again: str
     if by_ci_run:
         _by_ci_look(found, state, settings, timeout_s=timeout_s, name=name)
     return found
+
+
+def look_build(view, *, name: str, stage: str, settings, again: str) -> _Look:
+    """What a run of the repo's check reads of the build under the round's lock (the
+    run's step 1), with no pre-check gate for a build checked elsewhere
+    (`checked_elsewhere`): its `unmet`, `build`, `worktree`, `tip` and `merge_base`
+    among the rest. A check in the cloud reads the build with it."""
+    return _look(view, name=name, stage=stage, step=None, settings=settings, again=again,
+                 timeout_s=None, by_ci_run=False)
+
+
+def moved_since(before: _Look, *, name: str, stage: str, again: str) -> list[Unmet]:
+    """What changed in the build's worktree since `before` was read (`look_build`): the
+    tip, or anything uncommitted; empty when neither did."""
+    return _moved(before, name=name, stage=stage, again=again)
+
+
+def first_at(before: _Look) -> dict:
+    """A record's `first_commit_at` field for the build read in `before`, where git gave
+    it."""
+    return _first_at(before)
 
 
 def _queue_look(found: _Look, *, full: bool, name: str, stage: str) -> None:
@@ -2823,8 +2929,14 @@ __all__ = ["CHECK", "RAN", "PLACEHOLDERS", "WITH_WORK", "OUTPUT", "DEFAULT_TIMEO
            "values", "queued", "scoped", "lane_words", "lane_memory_mib", "lane_workers",
            "fill_base",
            "BY_CI",
+           "BY_CLOUD",
            "MAIN",
            "by_ci",
+           "by_cloud",
+           "checked_elsewhere",
+           "first_at",
+           "look_build",
+           "moved_since",
            "newest_by_ci",
            "argv_now", "run_lane", "runs", "newest", "why_not", "passes",
            "finding_waits", "recorded_argv",

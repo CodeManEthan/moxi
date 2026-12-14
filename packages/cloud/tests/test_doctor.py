@@ -158,9 +158,8 @@ def test_loadout_push_through_the_real_interface():
 
 def test_notes_is_an_information_row():
     row = doctor.notes_row()
-    assert row.state == "ok" and row.fix is None
-    assert row.detail == ("off: a cloud session gets notes only through notes' per-project "
-                          "export, which notes doesn't have yet")
+    assert row.name == "notes"
+    assert "no export rows" in row.detail or "exported" in row.detail
 
 
 # -- memory export ---------------------------------------------------------------------------
@@ -259,6 +258,95 @@ def test_install_from(text, state, words):
     assert row.state == state and words in row.detail
 
 
+# -- the trigger gate --------------------------------------------------------------------------
+
+def gate_config(*, round_on=False, setup_on=False, more=""):
+    write_config("cloud", f"{more}[triggers_guard]\nround = {str(round_on).lower()}\n"
+                          f"setup = {str(setup_on).lower()}\n")
+
+
+def stand_ins(monkeypatch, *, turns=True, rounds_why=""):
+    """turns present or not, and rounds' stage reader there or missing with `rounds_why`."""
+    from moxi_cloud import gate
+
+    real = modules.available
+    monkeypatch.setattr(modules, "available",
+                        lambda name: turns if name == "turns" else real(name))
+    monkeypatch.setattr(gate, "stage_reader", lambda: (
+        (None, rounds_why) if rounds_why else (lambda round_name, stage: {}, "")))
+
+
+def test_the_gate_is_off_with_both_switches_off(monkeypatch):
+    stand_ins(monkeypatch, turns=False, rounds_why="rounds is not installed")
+    gate_config()
+    row = doctor.trigger_gate_row()
+    assert row.state == "off" and "no cloud task is judged" in row.detail
+    assert row.needs is None
+
+
+@pytest.mark.parametrize(("switch", "turns", "rounds_why", "words", "fix"), [
+    ({"round_on": True}, False, "", "turns is not installed", "moxi install turns"),
+    ({"setup_on": True}, False, "", "turns is not installed", "moxi install turns"),
+    ({"round_on": True}, True, "rounds is not installed",
+     "rounds is not installed, so every cloud build is refused", "moxi install rounds"),
+    ({"round_on": True}, True, "rounds can't be loaded at interface 5: too old",
+     "interface 5: too old", "triggers_guard.round false"),
+])
+def test_a_switch_on_without_what_it_needs_fails(monkeypatch, switch, turns, rounds_why,
+                                                 words, fix):
+    stand_ins(monkeypatch, turns=turns, rounds_why=rounds_why)
+    gate_config(**switch)
+    row = doctor.trigger_gate_row()
+    assert row.state == "fail" and words in row.detail and fix in row.fix
+
+
+def test_the_setup_half_alone_needs_no_rounds(monkeypatch):
+    stand_ins(monkeypatch, rounds_why="rounds is not installed")
+    gate_config(setup_on=True)
+    row = doctor.trigger_gate_row()
+    assert row.state == "ok" and row.detail == "triggers_guard.setup on"
+
+
+def test_the_gate_on_with_what_it_needs(monkeypatch):
+    stand_ins(monkeypatch)
+    gate_config(round_on=True, setup_on=True)
+    row = doctor.trigger_gate_row()
+    assert row.state == "ok"
+    assert row.detail.startswith("triggers_guard.round and triggers_guard.setup on")
+
+
+def test_the_setup_checks_are_off_with_the_switch(monkeypatch):
+    gate_config()
+    row = doctor.trigger_setup_row()
+    assert row.state == "off" and "triggers_guard.setup true" in row.fix
+
+
+@pytest.mark.parametrize(("more", "words", "fix"), [
+    ('environment = "env_01"\n', "loadout_repo is not set", "loadout_repo <owner>/<name>"),
+    ('loadout_repo = "acme/loadout"\n', "environment is not set",
+     "environment env_<id>"),
+    ('loadout_repo = "acme/loadout"\nenvironment = "default"\n',
+     "environment is 'default', not an env_ id", "environment env_<id>"),
+])
+def test_a_setup_check_off_for_its_setting_warns(more, words, fix):
+    gate_config(setup_on=True, more=more)
+    row = doctor.trigger_setup_row()
+    assert row.state == "warn" and words in row.detail and fix in row.fix
+
+
+def test_both_setup_checks_off_name_both_fixes():
+    gate_config(setup_on=True)
+    row = doctor.trigger_setup_row()
+    assert row.state == "warn" and "loadout_repo" in row.fix and "env_<id>" in row.fix
+
+
+def test_the_setup_checks_on():
+    gate_config(setup_on=True, more='loadout_repo = "acme/loadout"\n'
+                                   'environment = "env_01"\n')
+    row = doctor.trigger_setup_row()
+    assert row.state == "ok" and "acme/loadout" in row.detail
+
+
 # -- the rows --------------------------------------------------------------------------------
 
 def test_the_rows_in_order(tmp_path, monkeypatch):
@@ -266,9 +354,71 @@ def test_the_rows_in_order(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
     assert [row.name for row in doctor.rows()] == [
         "settings and repos", "loadout folder", "loadout push", "notes", "memory export",
-        "terminal start", "install_from"]
+        "terminal start", "install_from", "trigger gate", "trigger setup checks",
+        "trigger ledger", "trigger ledger drops"]
+
+
+def test_the_notes_watcher_row_warns_only_on_a_lingering_push(monkeypatch):
+    monkeypatch.setattr("moxi_cloud.watch.doctor_lines", lambda: [
+        "notes watcher: running since now, watching 1 clones, 1 paths not pushed",
+        "api: push refused for more than five minutes: denied",
+        "session-start hook: on (last fired now, startup)"])
+    row = doctor.notes_watcher_row()
+    assert row.state == "warn"
+    assert "push refused for more than five minutes" in row.detail
 
 
 def test_the_announcement_names_the_rows():
     found = modules.load("cloud")
     assert found.ok and found.doctor == "moxi_cloud.doctor:rows"
+
+
+# -- the trigger ledger ------------------------------------------------------------------
+
+def test_the_ledger_row_is_off_without_turns(monkeypatch):
+    monkeypatch.setattr(modules, "available", lambda name: name != "turns")
+    row = doctor.trigger_ledger_row()
+    assert (row.state, row.needs) == ("off", "turns")
+
+
+def test_the_ledger_row_warns_when_the_row_is_not_registered(monkeypatch):
+    monkeypatch.setattr(modules, "extensions", lambda group: [])
+    row = doctor.trigger_ledger_row()
+    assert row.state == "warn" and "moxi.turns.listeners entry named cloud" in row.detail
+
+
+def test_the_ledger_row_says_what_fed_it(monkeypatch):
+    from moxi_cloud import ledger
+
+    monkeypatch.setattr(modules, "extensions",
+                        lambda group: [types.SimpleNamespace(name="cloud")])
+    row = doctor.trigger_ledger_row()
+    assert row.state == "ok" and "no RemoteTrigger list page has fed it yet" in row.detail
+    assert "list returns only the newest page" in row.detail
+    ledger.record("list", {"status": 200, "json": '{"data": [{"id": "trig_1", "name": "a"}]}'})
+    row = doctor.trigger_ledger_row()
+    assert "holds 1 trigger, and a RemoteTrigger list page last fed it" in row.detail
+
+
+def test_the_ledger_row_warns_while_its_latest_result_is_unread(monkeypatch):
+    from moxi_cloud import ledger
+
+    monkeypatch.setattr(modules, "extensions",
+                        lambda group: [types.SimpleNamespace(name="cloud")])
+    ledger.on_tool(types.SimpleNamespace(tool="RemoteTrigger", session_id="s", env={}))
+    row = doctor.trigger_ledger_row()
+    assert row.state == "warn" and "newest RemoteTrigger line is unread" in row.detail
+    assert "didn't reach the row" in row.detail
+    ledger.record("list", {"status": 200, "json": '{"data": []}'})
+    assert doctor.trigger_ledger_row().state == "ok"
+
+
+def test_the_drops_row_warns_once_a_result_was_dropped():
+    from moxi_cloud import ledger
+
+    assert doctor.trigger_drops_row().state == "ok"
+    for _ in range(2):
+        ledger.on_tool(types.SimpleNamespace(tool="RemoteTrigger", session_id="s",
+                                             env={}, tool_io_dropped=True))
+    row = doctor.trigger_drops_row()
+    assert row.state == "warn" and row.detail.startswith("2 RemoteTrigger results passed")
