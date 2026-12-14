@@ -538,6 +538,57 @@ def test_a_wrapped_kind_the_table_does_not_know_is_not_a_full_match():
                         f"over 2 rows) is not of the kinds {KINDS}")
 
 
+def test_a_wrapped_row_holding_a_separator_in_its_text_is_still_a_wrap():
+    found = fixture(WRAPPED).split("\n")
+    wrapped = [*found[:5], "  task         ones · w…", *found[6:]]
+    held = match(CLAUDE_EXIT_DIALOG, "\n".join(wrapped), 80)
+    assert held.full, held.why
+
+
+def test_a_wrapped_text_cell_holding_a_separator_in_a_narrow_pane_is_still_a_wrap():
+    rows = ("  Background work is running", "", "  The following will stop when you exit:",
+            "", "  scheduled     · runs once in", "  task         3h · check the",
+            "               open ones", "", "  ❯ 1. Exit and stop tasks",
+            "    2. Move to background and exit", "    3. Stay", "",
+            "  Enter to confirm · Esc to cancel")
+    held = match(CLAUDE_EXIT_DIALOG, dialog(*rows, width=36), 36)
+    assert held.full, held.why
+
+
+def test_a_wrapped_shell_whose_text_holds_a_separator_is_still_a_wrap():
+    rows = list(EXIT_ROWS)
+    rows[4] = "  shell         · echo a · b and"
+    rows[5] = "               c · d"
+    held = match(CLAUDE_EXIT_DIALOG, dialog(*rows, width=50), 50)
+    assert held.full, held.why
+
+
+def test_a_new_unpadded_item_after_a_padded_one_is_not_a_wrap():
+    rows = list(EXIT_ROWS)
+    rows[4] = "  shell         · sleep 600"
+    rows[5] = "  subagent · Run it"
+    held = match(CLAUDE_EXIT_DIALOG, dialog(*rows, width=50), 50)
+    assert held.present and not held.full
+    assert held.why.startswith("the item row 'subagent")
+
+
+def test_a_new_item_with_a_longer_kind_is_not_a_wrap_of_a_short_one():
+    rows = list(EXIT_ROWS)
+    rows[5] = "  scheduled agent · Run it"
+    held = match(CLAUDE_EXIT_DIALOG, dialog(*rows, width=50), 50)
+    assert held.present and not held.full
+    assert held.why == f"the item row 'scheduled agent · Run it' is not of the kinds {KINDS}"
+
+
+def test_a_wrapped_unknown_kind_whose_text_holds_a_separator_keeps_its_kind():
+    found = fixture(WRAPPED).split("\n")
+    agent = [*found[:5], "  agent        ones · w…", *found[6:]]
+    held = match(CLAUDE_EXIT_DIALOG, "\n".join(agent), 80)
+    assert held.present and not held.full
+    assert held.why == (f"the item row {found[4].strip()!r} (read as 'scheduled agent' "
+                        f"over 2 rows) is not of the kinds {KINDS}")
+
+
 def test_a_row_with_no_separator_after_an_item_wraps_that_item():
     rows = list(EXIT_ROWS)
     rows[5] = "  sleep 600"

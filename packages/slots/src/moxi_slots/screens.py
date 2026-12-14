@@ -69,7 +69,10 @@ class Items:
     rows end at the first marked or numbered row. The list may be a padded table that
     wraps in a narrow pane: an item starts at a row holding `sep`, and each row after it
     without `sep` adds its text left of the separator's column to the item's kind, until
-    the next item, a blank row or the choices."""
+    the next item, a blank row or the choices. A wrapped row whose text cell itself
+    holds `sep` is still a wrapped row when its kind cell is padded to that column and
+    that `sep` sits past it: a new item's `sep` in such a table sits at the column, and
+    in an unpadded list a new kind's cell holds no padding there."""
 
     after: str
     kinds: tuple[str, ...]
@@ -322,10 +325,17 @@ def _items_why(screen: Screen, region_rows: tuple[str, ...]) -> str:
             item = None
             continue
         if items.sep in row:
+            column = row.index(items.sep)
+            if item is not None and column > item.column:
+                cell = row[:item.column]
+                if not cell.strip() or cell.endswith("  "):
+                    if cell.strip():
+                        item.cells.append(cell.strip())
+                    item.count += 1
+                    continue
             why = _item_why(item, items)
             if why:
                 return why
-            column = row.index(items.sep)
             item = _Item(text, column, [row[:column].strip()])
         elif item is None:
             return (f"the item row {text!r} is not of the kinds "
