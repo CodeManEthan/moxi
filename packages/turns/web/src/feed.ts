@@ -38,6 +38,8 @@ export interface Facts {
   /** Why the live part did not read: `timeout` (the session did not answer in time) or
    * `failed`; null when it answered. */
   live_error: string | null;
+  /** Open interactions; null where the session has none to count. */
+  interactions?: number | null;
 }
 
 /** One subagent, teammate or background shell. */

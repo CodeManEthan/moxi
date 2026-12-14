@@ -44,8 +44,9 @@ RESERVED_NAMES = ["cloud"]
 #: CLAUDE_CODE_REMOTE is Claude Code's own, set to true in a cloud session's VM.
 INTERNAL_ENV = {}
 #: The module keys: the session's modules and extras, where it installs Moxi from, the
-#: environment, the loadout repo, the env lines, the longest start --cli run and the
-#: trigger gate's two switches.
+#: environment, the loadout repo, the env lines, the longest start --cli run, the
+#: scheduled tasks api.fire may start, the trigger gate's two switches and the trigger
+#: check's keys.
 SETTINGS = "settings.toml"
 #: The module's whole loader over a config text: the schema, then cloud's own checks.
 CONFIG_CHECK = "moxi_cloud.settings:check"

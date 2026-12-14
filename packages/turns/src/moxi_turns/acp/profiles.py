@@ -77,6 +77,18 @@ class Profile:
     own_cli: tuple[str, str] | None = None
     bundled_command: tuple[str, ...] | None = None
     mcp: Mcp = field(default_factory=Mcp)
+    #: The harness's own tool name for one tool call, or None to match `calls.acp`.
+    tool_name: Callable[[Mapping[str, object]], str | None] | None = None
+    #: The tool name a question is judged as at the ask step.
+    question_tool: str | None = None
+    #: What a deny answers when no `reject_once` option is offered.
+    reject_fallback: str = "cancelled"
+    #: Whether the pre-tool hook sees every call and a deny stops it.
+    pre_tool_complete: bool = False
+    #: Kinds of work the harness never reports over ACP; they never keep it busy.
+    agents: tuple[str, ...] = ()
+    #: Private methods that open interactions, keyed by method name.
+    extensions: Mapping[str, object] = field(default_factory=dict)
 
     def argv(self, settings: Mapping[str, object], env: Mapping[str, str]) -> tuple[str, ...]:
         """The profile command, with an exact settings override when present."""

@@ -21,7 +21,7 @@ from moxi_turns.results import Agent, Agents, Passed, Ran, Refused, StopFacts
 
 from . import mcp
 from .profiles import Profile, get
-from .wire import AcpError, Connection, ProtocolError
+from .wire import AcpError, Connection, ProtocolError, Reply
 
 OUTCOMES = {
     "cancelled": "aborted",
@@ -49,7 +49,8 @@ class AcpHost(Harness):
     def __init__(self, profile: Profile, *, cwd: str | os.PathLike,
                  env: Mapping[str, str] | None = None, resume: str | None = None,
                  instructions: str | None = None,
-                 launch: Mapping[str, object] | None = None):
+                 launch: Mapping[str, object] | None = None,
+                 needs_guards: bool = False):
         self.profile = profile
         self.name = profile.name
         self.cwd = os.path.abspath(cwd)
@@ -85,6 +86,11 @@ class AcpHost(Harness):
         self._opening_updates: list[tuple[dict, str]] | None = None
         self._sessions_resolved = profile.sessions
         self.mcp = mcp.Plan()
+        self.needs_guards = needs_guards
+        self.guards = None
+        self.exit_warning: str | None = None
+        self._interactions: dict[str, dict] = {}
+        self._replies: dict[str, Reply] = {}
         self.can = frozenset({"agents", "deliver", "environ", "exit", "keep",
                               "only-if-idle", "stop-handler"})
 
@@ -107,6 +113,12 @@ class AcpHost(Harness):
 
     def attach(self, endpoint) -> None:
         super().attach(endpoint)
+        from moxi_turns.guards.run import GuardRunner
+
+        self.guards = GuardRunner(self.name, env=endpoint.env,
+                                  reads_name=self.profile.tool_name is not None,
+                                  acp_match=True)
+        self.guards.reload()
 
     def start(self) -> str:
         """Start and initialize the agent, create or resume its session, and announce it."""
@@ -281,11 +293,28 @@ class AcpHost(Harness):
             self._update(queued_update, session_id=queued_session_id)
         return response
 
+    def _hooks_registered(self) -> bool:
+        hooks = self.profile.hooks
+        if hooks is None:
+            return False
+        if isinstance(hooks, dict):
+            return bool(hooks.get("pre") or hooks.get("registered"))
+        return bool(getattr(hooks, "pre", False)
+                    or getattr(hooks, "registered", False))
+
     def _set_capabilities(self) -> None:
         offered = set(self.can)
         if self._sessions.clear:
             offered.add("clear")
+        offered.add("interactions")
+        if self._hooks_registered() and self.profile.pre_tool_complete:
+            offered.add("guards")
+        else:
+            offered.add("interaction-guards")
         self.can = frozenset(offered)
+        if self.needs_guards and "guards" not in offered:
+            raise ValueError("this launch needs guards at the pre-tool point, but "
+                             "the session would read interaction-guards")
 
     def _write_agent_record(self) -> None:
         from moxi.files import atomic_write
@@ -304,7 +333,18 @@ class AcpHost(Harness):
         atomic_write(path, data)
 
     def live(self) -> Live:
-        return Live.of(self.agents())
+        agents = self.agents()
+        live = Live.of(agents)
+        if self.profile.agents:
+            hidden = [a for a in agents.entries
+                      if a.busy and a.kind in self.profile.agents]
+            if hidden:
+                from dataclasses import replace as _replace
+
+                live = _replace(
+                    live, unreported=len(hidden),
+                    unreported_shells=sum(1 for a in hidden if a.kind == "shell"))
+        return live
 
     def agents(self) -> Agents:
         with self._lock:
@@ -390,10 +430,28 @@ class AcpHost(Harness):
     def cancel(self) -> str:
         """Cancel immediately, outside the endpoint's ordered worker."""
         with self._lock:
-            if self._turn_id is None:
-                return "refused"
+            turn_id = self._turn_id
+        self._cancel_interactions()
+        if turn_id is None:
+            return "refused"
         self._notify("session/cancel", {"sessionId": self.session_id})
         return "sent"
+
+    def _cancel_interactions(self) -> None:
+        with self._lock:
+            open_ids = [iid for iid, r in self._interactions.items()
+                        if r.get("closed_at") is None]
+        for interaction_id in open_ids:
+            with self._lock:
+                record = self._interactions.get(interaction_id)
+            if record is None:
+                continue
+            if record["kind"] == "permission":
+                self._answer_record(record, {"outcome": {"outcome": "cancelled"}},
+                                    how="cancelled", by="policy")
+            else:
+                self._answer_record(record, {"action": "cancel"},
+                                    how="cancelled", by="policy")
 
     def release(self, turn_id: str) -> bool:
         """End a self-started turn for a profile with no idle signal."""
@@ -426,10 +484,14 @@ class AcpHost(Harness):
             except Exception as exc:  # noqa: BLE001 -- a command failure is its result
                 self.endpoint.command_settled(request.id, Refused(str(exc)))
         elif request.name == "exit":
+            if self.profile.agents:
+                self.exit_warning = ("background work may stop with this session: "
+                                     "the harness does not report it")
             if self._sessions.close:
                 with contextlib.suppress(Exception):
                     self._call("session/close", {"sessionId": self.session_id})
-            self.endpoint.command_settled(request.id, Passed())
+            self.endpoint.command_settled(request.id,
+                                            Passed(warning=self.exit_warning))
             self.endpoint.on_gone("the ACP session exited")
         else:
             self.endpoint.command_settled(request.id, Refused("unsupported"))
@@ -459,12 +521,261 @@ class AcpHost(Harness):
                 (self.endpoint.dir / "agent.json").unlink()
 
     def _incoming(self, method: str, params: object) -> object:
-        if method != "session/update" or not isinstance(params, dict):
-            raise AcpError(-32601, f"method not found: {method}")
-        update = params.get("update")
-        if isinstance(update, dict):
-            self._update(update, session_id=params.get("sessionId"))
-        return {}
+        if method == "session/update" and isinstance(params, dict):
+            update = params.get("update")
+            if isinstance(update, dict):
+                self._update(update, session_id=params.get("sessionId"))
+            return {}
+        if method == "session/request_permission" and isinstance(params, dict):
+            return self._permission(params)
+        if method == "elicitation/create" and isinstance(params, dict):
+            return self._elicitation(params)
+        if method in ("$/cancel_request", "request/cancelled") \
+                and isinstance(params, dict):
+            self._withdraw(params)
+            return {}
+        raise AcpError(-32601, f"method not found: {method}")
+
+    # -- interactions -----------------------------------------------------------
+
+    def _tool_call_of(self, params: dict) -> dict:
+        call = params.get("toolCall")
+        return call if isinstance(call, dict) else {}
+
+    def _tool_name(self, call: dict) -> tuple[str, bool]:
+        """(the name guards match, whether the profile read a harness name)."""
+        if self.profile.tool_name is not None:
+            try:
+                name = self.profile.tool_name(call)
+            except Exception:  # noqa: BLE001 -- a profile reader that fails reads no name
+                name = None
+            if isinstance(name, str) and name:
+                return name, True
+        kind = call.get("kind")
+        return (kind if isinstance(kind, str) and kind else "unknown"), False
+
+    def _open_interaction(self, kind: str, title: str, detail: dict,
+                          options: list | None, schema: dict | None,
+                          session_id: object) -> dict:
+        interaction_id = uuid.uuid4().hex
+        with self._lock:
+            turn_id = self._turn_id
+            own = set(self._own_session_ids)
+        sid = session_id if isinstance(session_id, str) else self.session_id
+        record: dict = {
+            "interaction": interaction_id,
+            "session_id": sid,
+            "agent_id": sid if isinstance(sid, str) and sid != self.session_id
+            and sid not in own else None,
+            "kind": kind,
+            "title": title,
+            "detail": detail,
+            "turn_id": turn_id,
+            "opened_at": time.time(),
+            "closed_at": None,
+            "how": None,
+            "by": None,
+        }
+        if kind == "permission":
+            record["options"] = options or []
+        else:
+            record["schema"] = schema or {}
+        with self._lock:
+            self._interactions[interaction_id] = record
+        self.endpoint.interaction_opened(record)
+        return record
+
+    def _close_interaction(self, record: dict, *, how: str, by: str) -> dict:
+        closed = dict(record)
+        closed.pop("_request", None)
+        closed["closed_at"] = time.time()
+        closed["how"] = how
+        closed["by"] = by
+        with self._lock:
+            self._interactions[str(record["interaction"])] = closed
+            self._replies.pop(str(record["interaction"]), None)
+        self.endpoint.interaction_closed(closed)
+        return closed
+
+    def _answer_record(self, record: dict, payload: dict, *, how: str,
+                       by: str) -> bool:
+        with self._lock:
+            current = self._interactions.get(str(record["interaction"]))
+            if current is None or current.get("closed_at") is not None:
+                return False
+            reply = self._replies.get(str(record["interaction"]))
+            if reply is not None and not reply.send(payload):
+                return False
+            self._close_interaction(current, how=how, by=by)
+            return True
+
+    def answer_interaction(self, interaction: str, answer: dict, *,
+                           by: str = "socket") -> bool:
+        """One answer from the endpoint: the first one wins."""
+        with self._lock:
+            record = self._interactions.get(interaction)
+            if record is None or record.get("closed_at") is not None:
+                return False
+            record = dict(record)
+        if record["kind"] == "permission":
+            option = answer.get("option")
+            options = record.get("options") or []
+            if not isinstance(option, str) or not any(
+                    isinstance(o, dict) and o.get("option") == option
+                    for o in options):
+                return False
+            payload = {"outcome": {"outcome": "selected", "optionId": option}}
+        else:
+            action = answer.get("action")
+            if action not in ("accept", "decline", "cancel"):
+                return False
+            payload = {"action": action}
+            if action == "accept":
+                content = answer.get("content")
+                payload["content"] = content if isinstance(content, dict) else {}
+        return self._answer_record(record, payload, how="answered", by=by)
+
+    def _withdraw(self, params: dict) -> None:
+        request_id = params.get("requestId") if "requestId" in params \
+            else params.get("id")
+        with self._lock:
+            match = None
+            for record in self._interactions.values():
+                if record.get("closed_at") is not None:
+                    continue
+                reply = self._replies.get(str(record["interaction"]))
+                seen = reply.request_id if reply is not None else None
+                if seen is not None and (seen == request_id
+                                         or str(seen) == str(request_id)):
+                    match = dict(record)
+                    break
+        if match is not None:
+            self._close_interaction(match, how="withdrawn", by="policy")
+
+    def _guard_answer(self, record: dict, call: dict) -> bool:
+        """Judge one interaction with the guards; True when policy answered it."""
+        if self.guards is None:
+            return False
+        from moxi_turns.guards import ToolCall
+        from moxi_turns.guards.run import decide
+
+        tool, reads_name = self._tool_name(call)
+        kind = call.get("kind")
+        fallback_tool = None if reads_name else (
+            kind if isinstance(kind, str) and kind else "unknown")
+        raw = call.get("rawInput")
+        tool_input = raw if isinstance(raw, dict) else {}
+        agent_id = record.get("agent_id")
+        tc = ToolCall(harness=self.name, session_id=record.get("session_id"),
+                      agent_id=agent_id if isinstance(agent_id, str) else None,
+                      tool=tool, input=tool_input, cwd=self.cwd,
+                      env=self.env)
+        entries = self.guards.entries
+        # The call-step entries judge the call as if at the tool call.
+        call_step = decide(entries, tool, tc.agent_id, tool_input, step="call",
+                           fallback_tool=fallback_tool)
+        if call_step.ask:
+            answer = self.guards.ask(tc, call_step.ask, step="call")
+            if answer.deny is not None:
+                call_step = type(call_step)(call_step.covering, deny=answer.deny,
+                                            ask=())
+        deny = call_step.deny
+        allowed = False
+        if deny is None:
+            ask_step = decide(entries, tool, tc.agent_id, tool_input, step="ask",
+                              fallback_tool=fallback_tool)
+            if ask_step.deny is not None:
+                deny = ask_step.deny
+            elif ask_step.ask:
+                answer = self.guards.ask(tc, ask_step.ask, step="ask",
+                                         interaction=True)
+                deny = answer.deny
+                allowed = answer.allowed
+        if deny is not None:
+            return self._deny_interaction(record, deny)
+        if allowed:
+            return self._allow_interaction(record)
+        return False
+
+    def _deny_interaction(self, record: dict, _reason: str) -> bool:
+        if record["kind"] == "question":
+            return self._answer_record(record, {"action": "decline"},
+                                       how="answered", by="policy")
+        for option in record.get("options") or []:
+            if isinstance(option, dict) and option.get("kind") == "reject_once":
+                return self._answer_record(
+                    record, {"outcome": {"outcome": "selected",
+                                         "optionId": option.get("option")}},
+                    how="answered", by="policy")
+        if self.profile.reject_fallback == "cancelled":
+            return self._answer_record(record,
+                                       {"outcome": {"outcome": "cancelled"}},
+                                       how="answered", by="policy")
+        return self._answer_record(
+            record, {"outcome": {"outcome": "selected",
+                                 "optionId": self.profile.reject_fallback}},
+            how="answered", by="policy")
+
+    def _allow_interaction(self, record: dict) -> bool:
+        if record["kind"] == "question":
+            return False
+        for option in record.get("options") or []:
+            if isinstance(option, dict) and option.get("kind") == "allow_once":
+                return self._answer_record(
+                    record, {"outcome": {"outcome": "selected",
+                                         "optionId": option.get("option")}},
+                    how="answered", by="policy")
+        return False
+
+    def _permission(self, params: dict) -> object:
+        call = self._tool_call_of(params)
+        options = params.get("options")
+        options = options if isinstance(options, list) else []
+        detail = {"title": call.get("title"), "kind": call.get("kind"),
+                  "locations": call.get("locations"),
+                  "rawInput": call.get("rawInput")}
+        record = self._open_interaction(
+            "permission", str(call.get("title") or "permission"), detail,
+            [dict(o) for o in options if isinstance(o, dict)], None,
+            params.get("sessionId"))
+        reply = Reply()
+        with self._lock:
+            self._replies[str(record["interaction"])] = reply
+        if self._guard_answer(record, call):
+            return reply
+        return reply
+
+    def _elicitation(self, params: dict) -> object:
+        if params.get("mode", "form") != "form":
+            raise AcpError(-32601, "only form elicitation is offered")
+        schema = params.get("requestedSchema")
+        record = self._open_interaction(
+            "question", str(params.get("message") or "question"), {},
+            None, schema if isinstance(schema, dict) else {},
+            params.get("sessionId"))
+        reply = Reply()
+        with self._lock:
+            self._replies[str(record["interaction"])] = reply
+        # A question is judged as the profile's question tool at the ask step.
+        if self.profile.question_tool and self.guards is not None:
+            from moxi_turns.guards import ToolCall
+            from moxi_turns.guards.run import decide
+
+            seen_agent = record.get("agent_id")
+            agent_id = seen_agent if isinstance(seen_agent, str) else None
+            tc = ToolCall(harness=self.name, session_id=record.get("session_id"),
+                          agent_id=agent_id, tool=self.profile.question_tool,
+                          input={}, cwd=self.cwd, env=self.env)
+            ask_step = decide(self.guards.entries, self.profile.question_tool,
+                              agent_id, {}, step="ask")
+            deny = ask_step.deny
+            if deny is None and ask_step.ask:
+                deny = self.guards.ask(tc, ask_step.ask, step="ask",
+                                       interaction=True).deny
+            if deny is not None:
+                self._answer_record(record, {"action": "decline"},
+                                    how="answered", by="policy")
+        return reply
 
     def _register_child(self, child_id: str, update: dict) -> None:
         existing = self._children.get(child_id)
@@ -565,10 +876,12 @@ class AcpHost(Harness):
 
 def launch(profile: Profile, *, cwd: str | os.PathLike, env: Mapping[str, str] | None = None,
            resume: str | None = None, instructions: str | None = None,
-           launch_options: Mapping[str, object] | None = None) -> tuple[AcpHost, Endpoint]:
+           launch_options: Mapping[str, object] | None = None,
+           needs_guards: bool = False) -> tuple[AcpHost, Endpoint]:
     """Create, open and start one ACP endpoint."""
     host = AcpHost.of(profile)(profile, cwd=cwd, env=env, resume=resume,
-                               instructions=instructions, launch=launch_options)
+                               instructions=instructions, launch=launch_options,
+                               needs_guards=needs_guards)
     endpoint = Endpoint(host, env=host.env)
     endpoint.prepare()
     try:
@@ -591,6 +904,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cwd", required=True)
     parser.add_argument("--resume")
     parser.add_argument("--instructions-file")
+    parser.add_argument("--needs-guards", action="store_true")
     args = parser.parse_args(argv)
     instructions = Path(args.instructions_file).read_text(encoding="utf-8") \
         if args.instructions_file else None
@@ -601,7 +915,8 @@ def main(argv: list[str] | None = None) -> int:
     endpoint = None
     try:
         _host, endpoint = launch(get(args.harness), cwd=args.cwd, resume=args.resume,
-                                 instructions=instructions)
+                                 instructions=instructions,
+                                 needs_guards=args.needs_guards)
         while not endpoint.wait_closed(0.5):
             pass
     except _Stopped:

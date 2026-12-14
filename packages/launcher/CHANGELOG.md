@@ -399,22 +399,28 @@
   `watch.enabled`.
 - Two unanswered inputs after the newest model request of a session or its subagents now
   mark the session stuck, keep only a secrets-redacted pane capture, and stop later expiry
-  clears. `relaunch.stuck` ships `off`; `tell` also tells awake directors and the operator.
-  Relaunch notices exclude the old live session they describe, try `relaunch.fallback`,
-  and use the operator copy when no agent remains. Cold-lead alerts follow the same route
-  and tell whoever can relaunch the lead. Doctor warns about a live launch with no awake
-  agent route, and `moxi launcher show` lists each operator copy and ring result.
+  clears. `relaunch.stuck` ships `off`; `tell` also tells awake directors and the
+  operator, and `restart` also starts an outside relaunch. Relaunch notices exclude the
+  old live session they describe, try `relaunch.fallback`, and use the operator copy when
+  no agent remains. Cold-lead alerts follow the same route and tell whoever can relaunch
+  the lead. Doctor warns about a live launch with no awake agent route, and `moxi launcher
+  show` lists each operator copy and ring result.
 - The launcher now has an outside relaunch job for a stuck Claude slot session. On Linux
   and macOS it checks the recorded process, turns, subagents, recent model requests and
   person use of the pane first. The close gives the root process 10 seconds to end,
   watches for new descendants during that grace, and ends each remaining descendant by
   pid and start time before it replays the launch. Windows holds the run without closing
-  anything.
+  anything. A held safety check is told once and retried at most every 5 minutes while the
+  session remains stuck. A job that is gone or open past 15 minutes is ended and told by
+  the watch even when `watch.enabled` is off.
 - An outside relaunch carries `relaunch.pass_env` names from the old process, or from the
   launch's recorded base environment when that process cannot be read. It chooses the
   newest valid self-relaunch handoff, then the seat's waiting handoff, and otherwise
   writes a private pointer handoff. The replacement's first turn says why the launcher
-  closed it and points to `moxi sessions read` when sessions is installed.
+  closed it and points to `moxi sessions read` when sessions is installed. When the old
+  session was closed but the replacement did not come up, the launcher tells once and
+  starts nothing else in that launch chain until a later model request; the ended run can
+  still be repaired with `moxi launcher relaunch --from-record`.
 - Automatic context compaction is off by default for launches. Claude gets
   `DISABLE_AUTO_COMPACT=1` plus per-run `autoCompactEnabled: false` and
   `idleCompaction: false` settings. Codex has no true off switch, so each launch uses

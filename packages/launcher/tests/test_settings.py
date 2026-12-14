@@ -89,6 +89,12 @@ def test_the_schema_declares_exactly_these_keys():
         assert len(current[key]) == count and all(isinstance(t, str) for t in current[key])
 
 
+def test_relaunch_stuck_includes_restart_but_still_ships_off():
+    key = settings.schema().keys["relaunch.stuck"]
+    assert key.values == ("off", "tell", "restart")
+    assert key.default == "off"
+
+
 def test_the_startup_keys_need_slots():
     schema = settings.schema()
     for key in ("startup.wait_s", "startup.trust_dialog", "startup.dev_channels_dialog",

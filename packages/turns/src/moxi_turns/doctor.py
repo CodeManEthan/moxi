@@ -239,7 +239,7 @@ def _guards(settings) -> Iterator[moxi_doctor.Row]:
                     MODULE, f"guard {o.id}: {harness}", "ok",
                     f"on, but {absent[harness]}, so it runs nowhere there"))
                 continue
-            if not points[harness].get("pre"):
+            if not points.get(harness, {}).get("pre"):
                 if harness in GUARD_PLUGINS:
                     why = f"turns' plugin isn't in place for {harness}"
                 else:
@@ -293,6 +293,20 @@ def _guards(settings) -> Iterator[moxi_doctor.Row]:
         yield moxi_doctor.Row(MODULE, f"guard {gid}", "fail" if gid in fails else "warn",
                               "; ".join(reasons), fix)
     yield from info
+    yield _guard_coverage_row()
+
+
+def _guard_coverage_row() -> moxi_doctor.Row:
+    """Which guard point each ACP harness reads: `guards` or `interaction-guards`."""
+    from .acp import profiles
+
+    parts = []
+    for name in profiles.names():
+        profile = profiles.get(name)
+        cover = "guards" if profile.pre_tool_complete else "interaction-guards"
+        parts.append(f"{name}: {cover}")
+    detail = "; ".join(parts) if parts else "no ACP profile is registered"
+    return moxi_doctor.Row(MODULE, "guard coverage", "ok", detail)
 
 
 def _off_fix(on) -> str | None:

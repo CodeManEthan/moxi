@@ -104,7 +104,8 @@ ON_KEY = "guards.run"
 MAX_WAIT_KEY = "guards.max_wait_ms"
 #: The harnesses a guard may name in `calls`, in the order the docs and the doctor's rows
 #: follow.
-HARNESSES = ("claude", "codex", "opencode", "pi")
+HARNESSES = ("acp", "antigravity", "claude", "codex", "copilot", "grok", "muse",
+             "opencode", "pi")
 #: Whose calls a guard covers.
 WHO = ("any", "main", "agents")
 #: The facts a judge may ask for beyond the call.
@@ -117,7 +118,7 @@ MATCH_FLAGS = ("", "i")
 #: to the person for approval.
 STEPS = ("call", "ask")
 #: The harnesses with an ask step.
-ASK_HARNESSES = ("claude",)
+ASK_HARNESSES = ("acp", "antigravity", "claude", "copilot", "grok", "muse")
 #: A judge's bound when its guard names none, in milliseconds.
 DEADLINE_MS = 500
 #: `guards.max_wait_ms`'s default.
@@ -246,6 +247,14 @@ class Guard:
         """The patterns it covers on `harness`; none when it names no such harness."""
         calls = self.calls if isinstance(self.calls, Mapping) else {}
         return tuple(calls.get(harness, ()))
+
+    def patterns_for(self, harness: str, *, reads_name: bool = False) -> tuple[str, ...]:
+        """The patterns for one ACP call: `calls.<harness>` where the guard has that
+        entry and the profile reads the harness's tool name, else `calls.acp`."""
+        calls = self.calls if isinstance(self.calls, Mapping) else {}
+        if reads_name and tuple(calls.get(harness, ())):
+            return tuple(calls.get(harness, ()))
+        return tuple(calls.get("acp", ()))
 
     def deadline(self, max_wait_ms: int = MAX_WAIT_MS) -> int:
         """The judge's bound in milliseconds, clamped to `max_wait_ms`."""

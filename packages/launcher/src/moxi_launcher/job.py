@@ -213,8 +213,9 @@ BIND_WAIT_S, BIND_POLL_S = 60.0, 2.0
 FIRST_READS, FIRST_READ_S = 5, 0.2
 #: The outcomes after which a run's session is down and its record can launch it again.
 REPAIRABLE = ("relaunch-failed", "gone", "exit-pending", "error")
-#: The events that mark a run as having acted on its session (the exit, or later).
-ACTED = ("exit", "respawn")
+#: The events that mark a run as having acted on its session (the outside close, exit,
+#: or later).
+ACTED = ("close", "exit", "respawn")
 #: The most times a run follows its session to a new endpoint (`follow_move`).
 MOVES = 3
 #: How often a run looks a moved session up again, in seconds; a new endpoint takes the

@@ -118,7 +118,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds mark ROUND B<n> --brief FILE` | size a worker's brief before the worker gets it: one slice of the stage within `slice_minutes`, or one verification, or the whole of a stage that declares no slices |
 | `moxi rounds mark ROUND B<n>.L<k> --fixed --commit SHA... --no-behaviour-change` | the lead's mark of a minor or note finding fixed, naming every commit of the fix; run again with the same commits, it writes nothing |
 | `moxi rounds mark ROUND B<n>.W<k> --done --record PTR` | a waiting item is done, with a pointer to the report, commit or message that shows it |
-| `moxi rounds mark ROUND N<n> --done [--record PTR]` | a switch's step is done: a keyed switch is read on this machine and needs `--record` only when the read can't show it; a keyless one needs `--record` (see Switches) |
+| `moxi rounds mark ROUND N<n> --done [--record PTR]` | a switch's step is done: a keyed switch is read on this machine and needs `--record` only when the read can't show it; an install step is read from this environment's source record and refused while that record does not carry the landing, and `--record` marks one installed elsewhere; a keyless switch that is not an install step needs `--record` (see Switches) |
 | `moxi rounds mark ROUND B<n>.W<k> --misfiled --record PTR` | the lead's repair of a waiting item that is agents' work filed as the operator's, once the build whose report declared it has ended, PTR pointing to where the lead wrote why; it stays open and holds the close until `--done`, and is listed as agents' work |
 | `moxi rounds mark ROUND B<n>.M<k> --accept\|--reject --record PTR` | the lead's settlement of a minor decision that is not the operator's to rule; a reject owes a fix, a waiting item until `--done` names it |
 | `moxi rounds mark ROUND B<n>.M<k> --major --record PTR` | the lead's raise of a decision to major; a settlement of it lapses |
@@ -137,6 +137,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds merge-target [ROUND B<n>]` | in a repo that names `generated_files`: merge the build's target into its branch, in the build's worktree, rebuilding the generated files the merge left conflicted; a conflict on a source is left under way for you to resolve and stage, then run it again (see Generated files) |
 | `moxi rounds serve [--probe]` | the far side of a lane, which a lane's machine runs when another machine sends it a check over ssh; not typed by hand. With `--probe` it answers the doctor's round trip (see Lanes) |
 | `moxi rounds switch ROUND (--key MODULE:KEY \| --what TEXT) --how TEXT --needs lead\|operator [--stage B<n>]`, `switch ROUND N<n> [--stage B<n>] [--how TEXT] [--needs lead\|operator]` | record a switch, something that must be done after landing before the work runs as built, and print its id; with `N<n>`, attach a stage or say `how` or `needs` again (see Switches) |
+| `moxi rounds installed` | close the install steps this environment carries: when its source record's state is done, mark done each open install step of every open round whose prefix and host are this environment's and whose landing the record carries; prints each step closed, or `nothing closed` (see Switches) |
 | `moxi rounds show ROUND [--json]` | one round: status, lead, flow, the step it is at, what its close waits for, its design and stages, its switches, its builds (for a build not finished, where it was started, its workers and the newest record of each finish action at its head, with its state and landing; for every build, what its finish left behind, each as `kept worktree`, `kept scratch`, `kept shots`, `kept branch` or `kept merge checkout` with where it is, why and its line, and in `--json` under the build's `kept`), questions by state, rulings, verdicts and history |
 | `moxi rounds list [PROJECT] [--closed] [--json]` | the open rounds, each with its step and its counts, or with `--closed` the ended ones, each with how and when it ended; each row of `--json` also has the round's `lead` |
 | `moxi rounds list [PROJECT] --waiting [--json]` | what waits on the operator, the operator's own items first, then agents' work (see What waits on the operator) |
@@ -1173,14 +1174,35 @@ of its plan unfinished. `mark ROUND N1 --done` closes its step: a keyed switch i
 on this machine, and a key that reads other than its shipped default is recorded on
 with its value and host and needs no pointer. When the read can't show it, because it
 was turned on on another machine, the mark takes `--record PTR` and says it was not
-read. A keyless switch is marked with a pointer, as a waiting item is. An `off` given
-after a switch was turned on opens it again as a step that turns it off.
+read. A keyless switch that is not an install step is marked with a pointer, as a
+waiting item is. An `off` given after a switch was turned on opens it again as a step
+that turns it off.
+
+An install step is a switch rounds records when a finish lands a change under a path
+this environment's source record names. It has no key. It is owed by the project's
+director, the `director` setting, or by the round's lead when that name is empty.
+`moxi rounds switch` does not record one. `how` is the record's update line. When the
+record could not be read, `how` is `update this environment once its source record can
+be read`. A finish is never refused because the step could not be checked.
+
+`moxi rounds installed` reads this environment's source record. When that record's
+state is `done`, it marks done each open install step of every open round whose prefix
+and host are this environment's and whose landing the record carries. It prints each
+step it closed (`closed alpha/search N3 B1: the install at /opt/app on build-host is
+at abcdef123456`) and `nothing closed` when it closed none. A missing, unreadable or
+not-done record closes nothing. The notices timer runs the same close on each pass.
+`mark ROUND N1 --done` on an install step does that read and refuses while this
+environment does not carry the landing, naming the record's commit. `--record PTR`
+marks a landing that was installed elsewhere and does not read the record.
 
 The merge comes first, since the key has to exist before it can be set, so a switch
 holds no finish. It holds the round's close: the close waits for every open switch, due
-or not (`switch N1, open`). Until each is closed, `show` and the round's note read its
-finished stage as `landed, still off: N1, N2`, and list every switch with its state, who
-needs it, how it is turned on, the operator's answer or the command that records one,
+or not (`switch N1, open`). Until each is closed, `show` and the round's note read a
+finished stage with an open install step as `landed, not installed yet: N3 (how:
+update this environment from /opt/app)`, with the step's id and how. A finished stage
+with any other open switch reads `landed, still off: N1, N2`. Both list every switch
+with its state, who needs it, how it is turned on, the operator's answer or the command
+that records one,
 its mark, and when its step is due with the command that marks it. Neither reads the
 config to do it. The board reads the same way: a finished stage's finish cell says
 `still off` while a switch of that stage is open, its record lists the open ids, and it
@@ -3137,8 +3159,9 @@ ticket; the full command runs no pick.
 stack cap. It must be a whole
 number of at least 1, and defaults to 1. `defaults.director` (and a project's `director`)
 is a comms name told about a queue project's queue as a
-whole and about a red main whose owner has no running session. The module ships it
-empty, naming nobody, and `moxi config rounds check` refuses a value that is not a
+whole and about a red main whose owner has no running session. An open install step is
+owed by that name, or by the round's lead when the name is empty. The module ships it
+empty, so those notices name nobody, and `moxi config rounds check` refuses a value that is not a
 name: letters, digits, `.`, `_` and `-`, with at most one `@scope`.
 
 `models` maps each tier a step names to a model per harness. The order the tiers are

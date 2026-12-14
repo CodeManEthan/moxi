@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 from moxi import modules, paths, proc
 
-from moxi_launcher import cachetimers, catalog, job, recycle, store, stuck
+from moxi_launcher import cachetimers, catalog, job, outside, recycle, store, stuck
 
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
 NEW = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
@@ -635,6 +635,40 @@ def test_a_stuck_expiry_ask_sends_no_more_clear_even_at_off(conn, monkeypatch):
     got = ask(conn, session=FakeSession())
     assert (got.verdict.outcome, got.verdict.word) == (None, "stuck")
     assert got.session.commands == [] and got.runs == []
+
+
+def test_a_stuck_expiry_ask_at_restart_evaluates_the_outside_run(conn, monkeypatch):
+    reading = stuck.Reading(
+        "read", inputs=(stuck.Input("clear", "a", "2026-12-12T12:00:00Z", "timeout"),
+                        stuck.Input("clear", "b", "2026-12-12T12:05:00Z", "timeout")))
+    monkeypatch.setattr(recycle.stuck, "read", lambda *args, **kwargs: reading)
+    seen = []
+    monkeypatch.setattr(outside, "restart",
+                        lambda opened, row, session_id, **options:
+                        seen.append((row.request_id, session_id, options["reading"])) or None)
+    session = FakeSession()
+    verdict = recycle.ask_expiry(
+        SID, conn=conn, turns=FakeTurns(session), slots_api=FakeSlots(), cache=FakeCache(),
+        settings={**SETTINGS, "relaunch.stuck": "restart", "relaunch.fallback": ""})
+    assert (verdict.outcome, verdict.word) == (None, "stuck")
+    assert seen == [("r1", SID, reading)] and session.commands == []
+
+
+def test_a_stuck_compact_ask_at_restart_starts_no_outside_run(conn, monkeypatch):
+    monkeypatch.setattr(
+        recycle.stuck, "read",
+        lambda *args, **kwargs: stuck.Reading(
+            "read", inputs=(stuck.Input("clear", "a", "2026-12-12T12:00:00Z", "timeout"),
+                            stuck.Input("clear", "b", "2026-12-12T12:05:00Z", "timeout"))))
+    seen = []
+    monkeypatch.setattr(outside, "restart",
+                        lambda *args, **kwargs: seen.append((args, kwargs)) or None)
+    monkeypatch.setattr(
+        f"{__name__}.SETTINGS",
+        {**SETTINGS, "relaunch.stuck": "restart", "relaunch.fallback": ""})
+    got = ask_compact(conn)
+    assert (got.verdict.outcome, got.verdict.word) == (None, "stuck")
+    assert seen == [] and got.session.commands == [] and got.runs == []
 
 
 def test_a_stuck_compact_ask_sends_no_compaction(conn, monkeypatch):
