@@ -294,7 +294,8 @@ class FakeEndpoint:
                 d = self.deliveries[did]
                 d["ended"] = {"kind": "ended", "turn_id": turn["id"], "outcome": outcome,
                               "delivery": did, "ref": d["ref"], "synthetic": synthetic,
-                              "error_kind": error_kind, "resets_at": resets_at}
+                              "error_kind": error_kind, "resets_at": resets_at,
+                              **({"error": error} if error else {})}
                 named.append({"id": did, "ref": d["ref"], "how": how})
             # A steer the harness had not confirmed when the turn ended is refused
             # `idle`: it never went in.

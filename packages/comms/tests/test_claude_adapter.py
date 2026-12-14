@@ -40,6 +40,7 @@ from turns_endpoint import (CLAUDE, FakeEndpoint, drop, gone, hold, late, lose, 
 
 import moxi_turns
 from moxi_comms import api, owed, paths
+from moxi_comms import daemon as daemon_mod
 from moxi_comms.adapters import claude_adapter
 from moxi_comms.adapters.claude_adapter import ClaudeAdapter
 from moxi_comms.client import DaemonOffline
@@ -1262,8 +1263,17 @@ def test_a_synthetic_limit_reply_holds_the_next_hand_in(rig, adapter, endpoints,
     ep.end_turn("error", error="You've hit your weekly limit", synthetic=True,
                 error_kind="rate_limit", resets_at=resets_at)
     assert wait_until(lambda: a.limit_hold)
-    send(rig, "second held"); assert wait_until(lambda: len(a.shim.queue) == 1)
+    send(rig, "second held")
     code, out = send(rig, "interrupt held", "--interrupt"); assert code == 0, out
+
+    def both_queued() -> bool:
+        # The two later messages are in the shim's queue, by id: the first row, left
+        # unhandled, may be handed again beside them once its back-off ends.
+        rows = sorted(store_rows(REVIEWER), key=lambda r: int(r[0]))
+        queued = {str(p["message_id"]) for p in a.shim.queue}
+        return len(rows) == 3 and {rows[1][0], rows[2][0]} <= queued
+
+    assert wait_until(both_queued), (a.shim.queue, store_rows(REVIEWER))
     time.sleep(0.4)
     assert len(ep.texts) == 1, "nothing more is handed in under the hold"
     assert cursor_of(REVIEWER) is None, "no row is acked under the hold"
@@ -1336,7 +1346,7 @@ def test_no_reset_stated_backs_off_and_an_answer_resets_it(rig, adapter, endpoin
 
 def test_an_ended_before_its_turn_ended_arms_the_hold_once(
         rig, adapter, endpoints, monkeypatch):
-    _stub_tell(monkeypatch)
+    told = _stub_tell(monkeypatch)
     monkeypatch.setattr(claude_adapter, "LIMIT_HOLD_FIRST_S", 0.8)
     monkeypatch.setattr(claude_adapter, "LIMIT_HOLD_MAX_S", 3.0)
     ep = endpoints(); a = adapter(); assert found(a, ep)
@@ -1351,10 +1361,13 @@ def test_an_ended_before_its_turn_ended_arms_the_hold_once(
 
     monkeypatch.setattr(a, "_turn_ended", delayed)
     t0 = time.monotonic()
-    ep.end_turn("error", error="overloaded", synthetic=True, error_kind="overloaded")
+    ep.end_turn("error", error="Overloaded, try again later", synthetic=True,
+                error_kind="overloaded")
     assert wait_until(lambda: a.limit_hold)
     time.sleep(0.6)
     assert a._hold_step == 1.6, a._hold_step
+    assert wait_until(lambda: len(told) == 1), told
+    assert "try again later" in told[0][0][4], "the delivery's Ended carries the words"
     assert wait_until(lambda: len(ep.texts) == 2, timeout=5)
     first = time.monotonic() - t0
     assert 0.65 <= first < 1.3, first
@@ -1394,8 +1407,21 @@ def test_a_second_synthetic_turn_in_one_episode_tells_no_second_notice(
 
 def test_the_empty_queue_look_releases_the_waiting_row(
         rig, adapter, endpoints, monkeypatch):
+    """The unhandled row waits at the daemon in its unhandled-hand back-off, on the
+    rig's clock, which moves past it only as the deadline's look goes: every release
+    point before the look skips the row, and the look hands it in as the probe."""
     _stub_tell(monkeypatch)
     ep = endpoints(); a = adapter(); assert found(a, ep)
+    looks = []
+    real_notify = a.shim.notify_activity
+
+    def notify(kind, **kw):
+        if kind == claude_adapter.LOOK:
+            looks.append(kind)
+            rig.clock.advance(daemon_mod.UNHANDLED_BACKOFF_START_S + 1)
+        return real_notify(kind, **kw)
+
+    monkeypatch.setattr(a.shim, "notify_activity", notify)
     send(rig, "waiting row"); assert wait_until(lambda: len(ep.texts) == 1)
     ep.end_turn("error", error="limit", synthetic=True, error_kind="rate_limit",
                 resets_at=time.time() + 0.3)
@@ -1403,6 +1429,7 @@ def test_the_empty_queue_look_releases_the_waiting_row(
     assert not a.shim.queue, "the unhandled row waits at the daemon, not in the shim"
     assert wait_until(lambda: len(ep.texts) == 2, timeout=5), \
         "the deadline's look releases the waiting row as one probe"
+    assert looks, "the row went in at the look"
     assert "waiting row" in ep.texts[1]
 
 
