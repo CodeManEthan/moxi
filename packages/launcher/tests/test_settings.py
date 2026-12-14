@@ -28,6 +28,7 @@ DEFAULTS = {
     "relaunch.name_wait_s": 15,
     "relaunch.follow_s": 300,
     "relaunch.fallback": "",
+    "relaunch.stuck": "off",
     "relaunch.pass_env": [],
     "relaunch.director_pass_env": [],
     "relaunch.notice_retry_s": 30,
@@ -88,6 +89,12 @@ def test_the_schema_declares_exactly_these_keys():
         assert len(current[key]) == count and all(isinstance(t, str) for t in current[key])
 
 
+def test_relaunch_stuck_includes_restart_but_still_ships_off():
+    key = settings.schema().keys["relaunch.stuck"]
+    assert key.values == ("off", "tell", "restart")
+    assert key.default == "off"
+
+
 def test_the_startup_keys_need_slots():
     schema = settings.schema()
     for key in ("startup.wait_s", "startup.trust_dialog", "startup.dev_channels_dialog",
@@ -130,8 +137,9 @@ GROUPS = {
               "page.launch_wait_s", "park.wait_s", "child.end_grace_s"],
     "Context": ["compaction.enabled"],
     "Relaunch": ["relaunch.wait_s", "relaunch.person_s", "relaunch.dialog_s",
-                 "relaunch.name_wait_s", "relaunch.follow_s", "relaunch.director_pass_env",
-                 "relaunch.notice_retry_s", "wake_guard.enabled"],
+                 "relaunch.name_wait_s", "relaunch.follow_s", "relaunch.stuck",
+                 "relaunch.director_pass_env", "relaunch.notice_retry_s",
+                 "wake_guard.enabled"],
     "Keep warm": ["keep_warm.subagent_cap", "keep_warm.director_cap",
                   "keep_warm.subagent_texts", "keep_warm.director_texts",
                   "keep_warm.directing_texts", "asks.quiet_lines"],
@@ -184,7 +192,8 @@ def test_show_json_gives_every_key_but_the_templates_a_label(capsys):
     assert keys["keep_warm.subagent_cap"]["label"] == "Nudges in a row, waiting on subagents"
     for name, key in keys.items():
         assert key["pick"] is False and key["terminal"] is None
-        assert key["choices"] is None or name in ("declare.new_name", "queue.on_switch_off")
+        assert key["choices"] is None or name in (
+            "declare.new_name", "queue.on_switch_off", "relaunch.stuck")
     assert keys["declare.new_name"]["label"] == "A name never launched"
     assert keys["declare.new_name"]["choices"] == [
         {"value": "note", "words": "give the mark, with a note"},

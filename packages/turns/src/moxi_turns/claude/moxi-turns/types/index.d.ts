@@ -25,6 +25,8 @@ export type MoxiTurnsSession = {
   session_id: string
   /** The last SessionStart's transcript path. */
   transcript_path?: string
+  /** The open main-loop turn's id, or null once it completed. */
+  turn_id?: string | null
 }
 
 declare module 'claude-code' {

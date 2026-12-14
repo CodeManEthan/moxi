@@ -230,7 +230,7 @@ from . import (builds, check_line, check_wait, findings, flows, folders, gitread
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet
-from .gitreads import Git, GitError
+from .gitreads import Git, GitError, Snapshots
 
 if TYPE_CHECKING:
     from . import cloud_check
@@ -408,14 +408,16 @@ def fill_base(words: Sequence[str], base: str | None) -> list[str]:
 
 
 def argv_now(settings, name: str, build: builds.Build, *, root: str | os.PathLike,
-             tip: str, state: states.State | None = None) -> list[str] | None:
+             tip: str, state: states.State | None = None,
+             git: Git | None = None) -> list[str] | None:
     """The argv the repo's check gives now for the build at `tip`, placeholders filled;
     None when the repo declares no check. In a queue project it is the scoped command,
     `{base}` filled in with the newest run's own merge-base when that run is at `tip`
     and `state` is given, else with the merge-base git reads now. With `state`, the
     words are picked by the newest run's `lane` (`run_lane`): that lane's words when the
     project still names it, and an empty argv, which no run passes, when it names a lane
-    the project no longer names."""
+    the project no longer names. `git` reads the target's head and the merge-base, the
+    repo at `root` read now when left out."""
     lane = run_lane(state, build.stage)
     words = scoped(settings, build.repo, lane) or declared(settings, build.repo, lane)
     if words is None:
@@ -426,8 +428,9 @@ def argv_now(settings, name: str, build: builds.Build, *, root: str | os.PathLik
     run = None if state is None else newest(state, build.stage, CHECK)
     if run is not None and run.get("commit") == tip and run.get("merge_base"):
         return fill_base(filled, run["merge_base"])
-    target_head = Git(root).branch(build.target)
-    bases = () if target_head is None else Git(root).merge_bases(tip, target_head)
+    git = Git(root) if git is None else git
+    target_head = git.branch(build.target)
+    bases = () if target_head is None else git.merge_bases(tip, target_head)
     return fill_base(filled, bases[0] if len(bases) == 1 else None)
 
 
@@ -617,13 +620,20 @@ def read_tip(worktree: Path, branch: str) -> Tip:
     """The tip of `branch` and whether the worktree at `worktree` is clean on it.
     Raises `GitError` when git can't read it."""
     git = Git(worktree)
-    clean = git.checked_out() == branch and not git.has_changes()
+    clean = _is_clean(git, branch)
     return Tip(git.branch(branch), clean)
+
+
+def _is_clean(git: Git, branch: str) -> bool:
+    """Whether the worktree `git` reads holds nothing uncommitted with `branch` checked
+    out. Raises `GitError` when git can't read it."""
+    return git.checked_out() == branch and not git.has_changes()
 
 
 def seen_of(state: states.State, name: str, *, settings,
             read: Mapping[str, open_builds.OpenBuild] | None = None,
-            tips: Mapping[str, str] | None = None, run_trial: bool = False) -> dict:
+            tips: Mapping[str, str] | None = None, run_trial: bool = False,
+            heads: Snapshots | None = None, read_git: bool = True) -> dict:
     """What git and the settings say now of each open build of the round `name`, by
     stage, as the step function reads it (`steps.Seen`). `read` is the round's open
     builds by stage as `open_builds` read them, read here when left out. `tips` holds,
@@ -636,8 +646,12 @@ def seen_of(state: states.State, name: str, *, settings,
     except with `run_trial`: a reader that decides a finish's drift gate (`finish`, the
     join, `next` of a round, `verdict`'s note of what finish waits for) runs the trial
     merge of each build whose drift asks for one, and keeps its answer
-    (`drift.with_trial`); every other reader reads the kept answer."""
-    from . import closing, skips, steps, versions
+    (`drift.with_trial`); every other reader reads the kept answer. `heads` gives each
+    repo's branch heads, as a render reads them once for the whole of a note; each is
+    read from git when asked when it is left out. With `read_git` false only what sits
+    under no stage is given, read from the settings and the files: no open build is
+    read, so no process starts, and each step git decides reads as unread."""
+    from . import closing, skips, steps, system_check, versions
 
     found: dict = {}
     ratify = closing.RATIFY_DEFAULT
@@ -653,13 +667,15 @@ def seen_of(state: states.State, name: str, *, settings,
             # What sits under no stage reads as the settings read, so ratify is too.
             found[None] = steps.Seen(ratify=closing.ratify_of(settings, name),
                                      design=moved)
+    if not read_git:
+        return found
     opened = [one for one in builds.builds(state) if one.ended is None
               and builds.current(state, one.stage) == one]
     if not opened or state.status != states.OPEN:
         return found
     if read is None:
         read = open_builds.of_round(name, [one.repo for one in opened], settings=settings,
-                                    tips=tips)
+                                    tips=tips, heads=heads)
     tips = tips or {}
     ran: dict | None = {} if run_trial else None
     for build in opened:
@@ -674,28 +690,29 @@ def seen_of(state: states.State, name: str, *, settings,
         worktree = Path(places.expand_home(commissioned.get("worktree") or ""))
         try:
             _key, root = folders.root(build.repo)
-            tip = tips.get(build.stage) or Git(root).branch(build.branch)
+            git = Git(root) if heads is None else heads.git(root)
+            tip = tips.get(build.stage) or git.branch(build.branch)
             here = (places.made_here(commissioned, unrecorded_is_here=True)
                     and commissioned.get("worktree") and worktree.is_dir())
-            clean = bool(here) and read_tip(worktree, build.branch).clean
+            clean = bool(here) and _is_clean(Git(worktree), build.branch)
             head = tip if tip is not None else now.status.head
             tree = _tree(commissioned, worktree, here=bool(here))
             before = now.status.target_before
             holds = (None if before is None or head is None
-                     or set(Git(root).present([before, head])) != {before, head}
-                     else Git(root).is_ancestor(before, head))
-            since, moved = _since_verdict(state, build, now.status, Git(root),
+                     or set(git.present([before, head])) != {before, head}
+                     else git.is_ancestor(before, head))
+            since, moved = _since_verdict(state, build, now.status, git,
                                           head=head, settings=settings,
                                           run_trial=run_trial, ran=ran)
-            reported = {step: _since_verdict(state, build, now.status, Git(root),
+            reported = {step: _since_verdict(state, build, now.status, git,
                                              head=head, settings=settings, step=step,
                                              run_trial=run_trial, ran=ran)
                         for step in report_steps(state)}
-            private = _private_held(settings, build, commissioned, Git(root), head)
-            first_at = first_commit_at(Git(root), build.base, head)
-            head_at = committed_stamp(Git(root), head)
-            check_at = check_from_at(state, build, Git(root), head)
-            render = (render_step.owed(state, build, Git(root), head=head,
+            private = _private_held(settings, build, commissioned, git, head)
+            first_at = first_commit_at(git, build.base, head)
+            head_at = committed_stamp(git, head)
+            check_at = check_from_at(state, build, git, head)
+            render = (render_step.owed(state, build, git, head=head,
                                        settings=settings)
                       if flows.has(state.steps, render_step.RENDER) else None)
         except RoundsError as exc:
@@ -706,7 +723,7 @@ def seen_of(state: states.State, name: str, *, settings,
         # The check is read at the head, which is the tip while the branch is there:
         # a build whose branch is gone is finished at its head, so a run there counts.
         argv = None if head is None else argv_now(settings, name, build, root=root,
-                                                  tip=head, state=state)
+                                                  tip=head, state=state, git=git)
         found[build.stage] = steps.Seen(
             state=now.status.state, tip=tip, clean=clean,
             check=None if argv is None and declared(settings, build.repo) is None
@@ -729,7 +746,7 @@ def seen_of(state: states.State, name: str, *, settings,
             actions=tuple(own.build_setting(settings, build.repo, "finish")),
             shares=tuple(now.shares), ratify=ratify, private=private,
             first_commit_at=first_at, head_at=head_at, check_from_at=check_at,
-            render=render)
+            render=render, systems=system_check.now_of(settings, build.repo))
     return found
 
 

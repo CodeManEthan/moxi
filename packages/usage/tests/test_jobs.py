@@ -24,7 +24,9 @@ def configured(tmp_path, harness="codex", *, plan=True):
     write_config(
         f'[[usage_account]]\nid = "main"\nname = "Main"\n'
         f'harness = "{harness}"\nhome = {json.dumps(str(home))}{plan_text}\n')
-    suffix = {"codex": ("sessions",), "muse": ("muse", "sessions")}[harness]
+    # Codex's sessions follow CODEX_HOME; Muse's follow no home variable, so its home
+    # is its root.
+    suffix = {"codex": ("sessions",), "muse": ()}[harness]
     return home.joinpath(*suffix)
 
 

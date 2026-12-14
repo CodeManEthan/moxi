@@ -2,6 +2,81 @@
 
 ## Unreleased
 
+- The OpenCode host offers `stop-handler`: at each main-loop idle it asks the stop
+  handler and posts a non-empty answer into the idle session as one prompt of the
+  same turn. It asks the `prompt` listeners before each delivery and puts their
+  context before the delivery's text in the same post, and with a window it follows
+  the window's new session, rooted there from then on. `opencode_host_available()`
+  now decides by the `opencode` binary alone, so the host starts on Windows, and
+  `turns.opencode.launch_config` is public.
+
+- A Claude launch now uses turns' placed plugin copy when this environment owns it. If
+  the copy is behind, the owner's launch tries the core lock once, places it again and
+  refreshes `endpoint.json` before loading it. A held lock, failed refresh or copy owned
+  by another environment produces one warning and a fallback to this install's package
+  folder without changing the shared copy. This keeps a package reinstall from
+  rewriting the plugin folder of an already running session.
+- A reporting child's stamp takes `stream_findings`; `moxi turns report --finding`
+  posts one unchecked finding without changing its candidate, tries or invocation
+  state. `late_report = "wake"` keeps findings and final reports hidden: they ride the
+  next main-loop tool result once, or one visible `Message from <child>` turn whose
+  added context is built as it enters and which is withdrawn when nothing still waits.
+  While items wait, the floor map a runner gates on includes `WAKE_FLOOR_ROW` at 0, so
+  the main-loop trip is made even when every listener row is below its floor; the row
+  leaves the map once the items are taken. An after-tool or prompt answer past the
+  harness's wait leaves those items queued, and a context ask the runner abandons
+  puts back any it had taken.
+  A firing may carry `life_s`, counted from `launched`; it caps only an open invocation,
+  while an accepted report keeps the flight bound.
+- `moxi_turns.adapter_capabilities(harness)` reads the capabilities declared by turns'
+  adapter for a harness, or an empty set when turns has no adapter for it. Adapters that
+  can put the main loop's visible assistant text on listener events now declare the
+  `reply-text` capability.
+- A turn open while Claude's runner is loaded again is carried to the new endpoint, so a
+  reload no longer reads the session idle mid-turn. The runner keeps the open turn's id in
+  its session record (`turn_id`, written at `turn.start` alongside its report and cleared
+  first at `turn.complete`) and names it on the `session` report; the endpoint opens it
+  with no delivery before the session id is known. The new `turn.uncarried` report drops
+  it when the record no longer holds it 2 s on. The endpoint also ends a carried turn as
+  `error` when the transcript's last record ends the turn and nothing has moved for 5 s,
+  or after 600 s with no report or ask from the runner and no transcript write. A turn
+  end with no turn open now goes out as `turn.ended` with no deliveries, on every
+  harness, in place of being dropped. The runner is 0.3.17.
+- A reporting child's stamp takes a `checklist` (built-in items `assumptions` and
+  `claims`, or `Heading: what to check`, each item marked true, false, no record or not
+  applicable), `await_by` (the stop waits for a steer from that sender) and `at_limit`
+  (`as-is`: past the run limit's seconds turns asks for the report once and accepts it
+  as it is). The endpoint decides a reporting child's stop under the lock it admits
+  steers under: a steer the child has not seen refuses the stop once, quoted; a stop let
+  through marks the turn ending on every harness; steers from other sessions are refused
+  once the turn has run past its run limit's seconds.
+- The tool-list guard takes parent refusals: a launch stamps `MOXI_TURNS_REFUSE`
+  (`refuse_stamp`, entries `command:<words>` and `tool:<name>`, checked by
+  `refuse_entry_problem`) with the calls it reserves for its children, and the guard
+  refuses a matching call of that session, its agents included, naming the child and the
+  `moxi launcher child` command that asks it. Command names compare by basename without
+  `.exe`; known command launchers and intervening option words are normalized. Every
+  fork agent turns starts is exempt from its parent's refusals, whether or not it has a
+  tool list. A refusal stamp that does not read refuses every call. The variable is a
+  session stamp, so a launch's scrub drops it. A Claude Code fork's start note now reads
+  only the tool list's own stamp.
+- Main-loop `after-tool` and `turn` listener events carry `own` (true when the person's
+  own prompt opened or joined the turn, false otherwise; None for a subagent's `after-tool`;
+  never for a turn that Claude Code's runner or Pi's extension says no asked prompt opened,
+  through the new `prompted` on `turn.start`)
+  and, for a row whose `reply_text` option asks for it, `reply_text` (the main loop's
+  visible assistant text in the current turn so far, read live from the harness). Claude
+  Code's runner (0.3.16, on leg 6 with the new `reply` line and `/reply` path) and headless
+  host give both; Codex and Pi give `reply_text` on `turn`; OpenCode gives none.
+- Claude's endpoint keeps a record of the session commands it takes, in the new
+  `commands` store (`commands/<session id>.jsonl` under turns' state directory): a
+  `taken` line when it takes a `clear`, `exit` or `compact`, and a `settled` line with
+  the result when the command settles, however it settles. A `taken` line with no
+  `settled` line is a command received and never settled; a command that settled before
+  it was handed to Claude Code has a `settled` line alone, marked `"taken": false`. Each file keeps its newest 500
+  lines; files not written for 14 days are removed at the next write. The core endpoint
+  tells its adapter of every command's settle (`Harness.on_command_settled`).
+
 - The tool-list guard reads a Pi `write` or `edit` path through the core's reader,
   `moxi.paths.pi_path`, in place of its own copy: the same paths are admitted, and a path
   the reader can't place is refused as before, now also where Pi's home can't be found

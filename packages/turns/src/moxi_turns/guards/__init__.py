@@ -104,7 +104,8 @@ ON_KEY = "guards.run"
 MAX_WAIT_KEY = "guards.max_wait_ms"
 #: The harnesses a guard may name in `calls`, in the order the docs and the doctor's rows
 #: follow.
-HARNESSES = ("claude", "codex", "opencode", "pi")
+HARNESSES = ("acp", "antigravity", "claude", "codex", "copilot", "grok", "muse",
+             "opencode", "pi")
 #: Whose calls a guard covers.
 WHO = ("any", "main", "agents")
 #: The facts a judge may ask for beyond the call.
@@ -117,7 +118,7 @@ MATCH_FLAGS = ("", "i")
 #: to the person for approval.
 STEPS = ("call", "ask")
 #: The harnesses with an ask step.
-ASK_HARNESSES = ("claude",)
+ASK_HARNESSES = ("acp", "antigravity", "claude", "copilot", "grok", "muse")
 #: A judge's bound when its guard names none, in milliseconds.
 DEADLINE_MS = 500
 #: `guards.max_wait_ms`'s default.
@@ -246,6 +247,14 @@ class Guard:
         """The patterns it covers on `harness`; none when it names no such harness."""
         calls = self.calls if isinstance(self.calls, Mapping) else {}
         return tuple(calls.get(harness, ()))
+
+    def patterns_for(self, harness: str, *, reads_name: bool = False) -> tuple[str, ...]:
+        """The patterns for one ACP call: `calls.<harness>` where the guard has that
+        entry and the profile reads the harness's tool name, else `calls.acp`."""
+        calls = self.calls if isinstance(self.calls, Mapping) else {}
+        if reads_name and tuple(calls.get(harness, ())):
+            return tuple(calls.get(harness, ()))
+        return tuple(calls.get("acp", ()))
 
     def deadline(self, max_wait_ms: int = MAX_WAIT_MS) -> int:
         """The judge's bound in milliseconds, clamped to `max_wait_ms`."""
@@ -950,7 +959,8 @@ NO_NESTED_AGENTS_DENY = (
 )
 
 #: turns' shipped guards, each off until its switch or `guards.run` turns it on, except
-#: `tool-list` and `run-limit`, which their `sessions` functions turn on in stamped
+#: `tool-list` (admit and parent-refusal stamps) and `run-limit`, which their `sessions`
+#: functions turn on in stamped
 #: sessions. The group entry `turns = "moxi_turns.guards"` names this module. Codex
 #: 0.153.0's hook names a subagent spawn `collaborationspawn_agent` (its namespace and
 #: name joined), and its own alias table names the spawn tool `spawn_agent`;
@@ -985,8 +995,8 @@ GUARDS = (
     Guard(name="tool-list", calls={"claude": ("*",), "pi": ("*",)},
           judge="moxi_turns.tool_list:judge", on_error="deny", deadline_ms=1000,
           sessions="moxi_turns.tool_list:stamped",
-          doc="Refuse every call a session's tool list does not admit, in a session whose "
-              "launch stamped one."),
+          doc="Refuse calls a launch reserves for its children, then every call its tool "
+              "list does not admit, in a session whose launch stamped either list."),
     Guard(name="run-limit", calls={"claude": ("*",), "pi": ("*",)},
           judge="moxi_turns.run_limit:judge", on_error="deny", deadline_ms=1000,
           sessions="moxi_turns.run_limit:stamped",

@@ -20,13 +20,15 @@ What turns itself adds, per harness:
 - Claude: `--plugin-dir` for the runner and for the gate, and `MOXI_TURNS_ENDPOINT`, the
   absolute endpoint command the runner spawns, so a launch loads both plugins and gets
   an endpoint with no user-scope install. The folders are the copy turns' setup placed
-  in its data dir when that copy is current and this version of turns placed it, else
-  the package's own. The command is the one turns' config and this Python environment
-  give, read from this process's own environment as turns' setup reads it, not from
-  `env`. `MOXI_TURNS_GUARDS_SEEN` names the record of the last guard table
+  in its data dir when this environment owns that copy and it is current, else the
+  package's own. The command is the one turns' config and this Python environment give,
+  read from this process's own environment as turns' setup reads it, not from `env`.
+  `MOXI_TURNS_GUARDS_SEEN` names the record of the last guard table
   (`moxi_turns.guards.seen`), under turns' state directory as this process's environment
-  gives it. A launch writes nothing: launches in parallel share no write, and a read-only
-  install with no setup run launches.
+  gives it. An owner's launch tries the core lock once when the copy is behind, places
+  it again and writes its endpoint file atomically. If the lock is held, or another
+  environment owns the copy, it warns once and uses the package's folders without
+  changing the copy. A read-only install with no setup run still launches from there.
 - Pi: `-e` and the package's own extension file (`pi_endpoint.extension_path`), so the
   launch loads turns' extension whether or not setup placed a copy in Pi's extensions
   folder (a second copy in one process does nothing), and with `--no-extensions` too.

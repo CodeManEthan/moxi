@@ -4,9 +4,10 @@ lead is told beside it, and what `next` says changed for a build since its block
 from __future__ import annotations
 
 import pytest
+from test_system_check import fake  # noqa: F401 -- a fixture
 
 from moxi_rounds import (asking, commission_block, freezing, log, next_step, opening,
-                         ruling, state, tracing)
+                         ruling, settings, state, tracing)
 from moxi_rounds.cli import main
 from moxi_rounds.errors import NoLog
 
@@ -101,10 +102,14 @@ def test_the_block_says_the_build_its_dirs_commands_and_who_finishes_after_what(
     assert said[:2] == [f"round {ROUND}   stage B1   flow full",
                         f"repo proj-a   branch work   base {base}   target main"]
     assert said[4] == "         (logs and probes only: removed when the build ends)"
-    assert said[5:] [:6] == [
+    assert said[5:] [:7] == [
         "you run three commands, from the worktree: moxi rounds claim (first), moxi rounds "
         "next, moxi rounds finish",
         "a question for the operator: tell your lead",
+        "a setting you add that is off by default, or a step the work needs after landing "
+        "before it runs as built, is a switch: record it when you add it, moxi rounds "
+        f"switch {ROUND} (--key MODULE:KEY | --what TEXT) --how TEXT --needs "
+        "lead|operator --stage B1",
         "finish: merge into main, by builder, after its verification is recorded "
         "publishable by the checker.",
         "        You do not record a verdict or mark a finding.",
@@ -131,9 +136,13 @@ CI = """\
     """
 
 
+SYSTEMS = (', full_ref = "full/{branch}", systems_reference = "main", '
+           'systems = { windows = ["test (windows-latest)"] }')
+
+
 def test_a_stage_with_target_systems_gets_their_line_after_who_finishes(
-        round_dir, machines_record, write_config, capsys):
-    write_config(CI.format(more=', full_ref = "full/{branch}"'))
+        round_dir, machines_record, write_config, fake, capsys):  # noqa: F811 -- a fixture
+    write_config(CI.format(more=SYSTEMS))
     machines_record.add("win-box", os="windows", roles=["test"], shell="powershell")
     with_systems(round_dir)
 
@@ -141,20 +150,23 @@ def test_a_stage_with_target_systems_gets_their_line_after_who_finishes(
 
     at = said.index("        You do not record a verdict or mark a finding.")
     assert said[at + 1] == ("target systems: windows: prove the fix on win-box with moxi "
-                            "remote run; before finish your lead pushes full/work at "
-                            "your tip")
+                            "remote run; before finish your lead pushes your checked tip "
+                            "to full/<B12>-work, <B12> its merge-base's first 12 hex "
+                            "digits; moxi rounds check prints the commands")
     assert said[at + 2] == "reads: nothing named"
 
 
 def test_the_target_systems_line_has_no_push_where_the_repo_names_no_full_ref(
-        round_dir, machines_record, write_config, capsys):
-    write_config(CI.format(more=""))
+        round_dir, machines_record, write_config, fake, capsys):  # noqa: F811 -- a fixture
+    write_config(CI.format(more=SYSTEMS))
     machines_record.add("win-box", os="windows", roles=["test"], shell="powershell")
     with_systems(round_dir)
+    commission(capsys)
+    write_config(CI.format(more=""))
+    [stage] = [one for one in state.fold(log.read(log.round_log(round_dir))).stages
+               if one.id == "B1"]
 
-    said = commission(capsys).splitlines()
-
-    assert [line for line in said if line.startswith("target systems:")] == [
+    assert commission_block._systems_line(stage, settings.load(), "proj-a", "work") == [
         "target systems: windows: prove the fix on win-box with moxi remote run"]
 
 
@@ -398,6 +410,68 @@ def test_a_ruling_no_row_cites_is_told_once_a_version_cites_it(round_dir, capsys
     assert [one.ruling.id for one in changed] == [new]
     assert [one.ruling.id for one in tracing.given(
         folded(round_dir), register(round_dir), "B1")] == [first, new]
+
+
+# -- a ruling of another round -----------------------------------------------------------
+
+OTHER = "proj-a/other"
+EARLIER = "2026-01-02T03:04:05Z"
+
+
+@pytest.fixture
+def other(round_dir, capsys):
+    """`other`, a second round of the project, with a ruling of its own, C1, recorded
+    a second before any block: a ruling of another log in the block's own second is
+    told in case it came after."""
+    opening.open_round(OTHER, description="another round", by="planner", flow="full",
+                       at=EARLIER)
+    capsys.readouterr()
+    return rule(target=OTHER, text="Alerts wait out quiet hours.", at=EARLIER)
+
+
+def test_the_block_gives_another_rounds_ruling_under_its_full_id(
+        round_dir, other, capsys):
+    ready(round_dir, row(f"{OTHER}:{other}"))
+
+    said = commission(capsys)
+
+    assert (f"rulings this build follows:\n  {OTHER}:{other}  Alerts wait out quiet "
+            f"hours. ({PTR})\n      said: the operator's words\n") in said
+
+
+def test_next_tells_a_build_when_another_rounds_cited_ruling_is_corrected(
+        round_dir, other, capsys):
+    unrelated = rule(target=OTHER, text="Rows are sorted by name.", at=EARLIER)
+    ready(round_dir, row(f"{OTHER}:{other}"), row(f"{OTHER}:{unrelated}", stages=["B2"]))
+    commission(capsys)
+    later = rule(target=OTHER, text="Alerts wait an hour.", supersedes=other)
+    taken = ruling.rule(OTHER, item=f"revoke:{unrelated}", record=PTR, by="planner").id
+
+    found = next_step.read(ROUND)
+    said = next_step.as_text(found)
+
+    assert (f"changed since your block: {OTHER}:{later} replaces {OTHER}:{other}: "
+            "Alerts wait an hour.\n") in said
+    # The ruling taken back is cited for B2 alone, whose build is not open.
+    assert f"takes back {OTHER}:{unrelated}" not in said
+    [group] = [one for one in found["groups"] if one["stage"] == "B1"]
+    assert [one["id"] for one in group["changed"]] == [f"{OTHER}:{later}"]
+    assert taken not in [one["id"] for one in group["changed"]]
+
+
+def test_a_cited_ruling_of_another_round_taken_back_is_told_and_no_longer_given(
+        round_dir, other, capsys):
+    ready(round_dir, row(f"{OTHER}:{other}"))
+    commission(capsys)
+    taken = ruling.rule(OTHER, item=f"revoke:{other}", record=PTR, by="planner").id
+
+    said = next_step.as_text(next_step.read(ROUND))
+
+    assert (f"changed since your block: {OTHER}:{taken} takes back {OTHER}:{other}: "
+            "Alerts wait out quiet hours.\n") in said
+    reader = tracing.rounds_of("proj-a", round_dir.parent)
+    assert tracing.given(folded(round_dir), register(round_dir), "B1",
+                         others=reader) == ()
 
 
 # -- a round with no design --------------------------------------------------------------

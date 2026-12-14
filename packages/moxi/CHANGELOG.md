@@ -2,6 +2,120 @@
 
 ## Unreleased
 
+- New `files.open_onward`, with `Onward`, `Mark` and `HEAD_BYTES`: a forward read of one
+  file from a kept position, yielding raw complete lines with their starts and resuming
+  only after checks of the file's identity, size, head and optional tail.
+
+- New `moxi.units.definition(ref, *, runner=None)` and its record `moxi.units.Definition`:
+  what runs and when for one unit, as its supervisor holds it, read only. On systemd it is
+  the loaded timer's schedule and its services' commands, working directory and
+  environment, with `NeedDaemonReload` and without a wrap's gate; on launchd the label's
+  plist; on Task Scheduler the task's XML. What changes at each run is left out, so
+  `Definition.digest` changes only when the definition does. A unit it can't read gives
+  `problem`, never an error.
+
+- New public module `moxi.words`: text cut into words, each folded by case and accents,
+  so searches agree on what a word is. A character separates words when its category is
+  a separator, punctuation or a symbol, or a control, format or surrogate character; any
+  other is folded by its canonical decomposition without combining marks, then case
+  folded. `fold(text)` gives the text with each word folded and each separator a space,
+  `cut(text)` its words, folded, each once, in order, and `separates(ch)` whether one
+  character separates words. rounds' ruling search uses it.
+- The config reader now leaves out, with a warning, an unknown key or group that
+  another copy of the same module installed on this machine declares, and still
+  refuses every other unknown key, so typos are caught at start. Each copy records
+  the keys it declares in `STATE/moxi/keys.json` when its module settles, on a
+  `moxi config` verb, and in the doctor's settings check; an entry counts only
+  while that copy is still installed as it was, and an editable copy records
+  nothing. `moxi config <module> check` and the doctor's settings row show a key
+  left out this way; `moxi config set` still refuses a key this copy does not know.
+
+- New `moxi.owned`: the reads and removal steps for a folder a program made and owns.
+  `Processes(skip=, reads=).using(paths)` names each process of the user's whose working
+  folder, open files, mapped files, argument words or environment values reach a path
+  (on Windows the open files are read in a child process, bounded by
+  `OPEN_FILES_TIMEOUT_S`); `changed_since(place, since_s)` names the first entry that
+  changed after a moment; `move_to_trash(place, trash_dir, name)` renames a folder into a
+  trash folder and deletes it there, or gives `NotMoved`; `TrashLog(trash_dir, log_file)`
+  writes the lines around that move and `retry` deletes again an entry its log names with
+  no delete line; `delete` deletes a tree following no link and leaving an entry on
+  another device. Rounds' sweep and removal now call these.
+- New core setting `accounts`: one row per account of a harness (`id`, `harness`, `name`,
+  `home` and `default`), for several sign-ins of Claude Code or Codex, each in its own
+  folder. A row is refused for a bad or repeated id, a harness whose home variable does
+  not move both its transcripts and its sign-in, a second default of a harness, several
+  rows of a harness with no default, or a home that is another's or inside it. No row
+  ships: with none, each harness has one account at the folder its variable gives the
+  reading program, as before.
+- New `moxi.accounts`: `listed`, `default`, `by_id`, `account_for_path` (the account whose
+  folder holds a path), `env_for` (the home variable a child process needs), `configured`
+  and `path_key`, the one rule account paths are compared by (`~` expanded, absolute,
+  links followed, case folded on Windows and macOS).
+- The harness table's shipped rows gain `accounts` (true for `claude` and `codex`) and
+  `signin_status` (`claude auth status` for `claude`), on `moxi.harnesses.Facts`, with
+  `moxi.harnesses.SigninStatus`. A setting row gives neither.
+- New `moxi.harnesses.binary(name)` and `install_place(name)`: a harness's program on
+  PATH, else where its own installer puts it under the home (`~/.local/bin/claude`).
+- The placer places built-in skills and agents into every listed account's folder of
+  Claude Code and Codex, one step each after the items' own (`plan`), and writes a folder
+  reached through a link once. `Harness` gains `more_skills`, `more_agents` and
+  `account_dirs(kind)`.
+- The write guard's harness places cover every listed account's folder.
+- `moxi doctor moxi` warns of a refused `accounts` setting and of a listed account whose
+  folder is gone, not a folder, or can't be read.
+
+- New `moxi.source`: an environment installed from a source tree records which trees and
+  commits it came from in `moxi-source.json` in its root, written by `python -m
+  moxi.source write --root PATH [--repo PATH] [--branch NAME] [--paths P ...] [--update
+  TEXT] [--state updating|done|failed]` run with the environment's own Python (a temp
+  file renamed into place, with the old record's mode or else the umask's). `--root`
+  repeats, and `--repo`, `--branch` and `--paths` belong to the `--root` before them, so
+  each tree an environment was built from is recorded with its own repo, branch and
+  paths (relative to the top of its checkout: a subfolder install is the checkout's top
+  with the subfolder as a path). `build()` takes, per root, a path or a mapping with its
+  own `repo`, `branch` and `paths`. `read()` reads it (None with no file, `SourceError` naming
+  the file and the fault otherwise); `carries(repo, commit)` says whether a finished
+  record's source of `repo` holds `commit`; `behind()` gives, per source, the commits on
+  its branch since its commit that touch its paths and the oldest one's time. Git runs
+  from an argv list with a 10 s timeout.
+- `moxi doctor` has an `install source` row on module `moxi`, after the setup versions
+  row, when the environment holds a source record: `ok` when level with its branch; a
+  warning when behind it (the record's update line as the fix), built from uncommitted
+  changes, unreadable by git, or updating now; a failure for a record that can't be read
+  or an update that didn't finish (failed, or running for 10 minutes or more).
+- `moxi version` adds `source <branch> <commit> (level)` or `(behind by N)` for each
+  source of the record.
+- On Windows, `moxi.writes` no longer judges a write by NTFS's name for a deleted item.
+  When a path is resolved while its file or a folder on it is being removed, Windows can
+  give `\$Extend\$Deleted\<id>` as its real name, so the test fence and the core's
+  write guard refused a write inside an allowed folder as outside it. Such a resolution is
+  now read back from the path the call passed, its deleted part's parent resolved again.
+  Where the deleted part or any name after it is a symlink or junction, the deleted name
+  stands, so a link can't carry a write out of an allowed folder.
+
+- On Windows, `files.append_record` retries each log open for up to the same second as
+  `files.replace`, so an append that overlaps another writer's rollover rename waits and
+  writes instead of failing. A real access denial now raises after that retry rather than
+  at once.
+- `files.lock` with `nested=True` and `edit_toml` with a timeout no longer give up a few
+  milliseconds before the timeout on Windows under Python 3.13 and later.
+- `moxi.units.register_task` takes `enabled` (default true), written as the task's
+  `Settings/Enabled`, so a tool can register its task off until a person turns it on.
+  The read-back check reads `Enabled` too: a task that reads back otherwise is put back
+  and raises, as for its mark, times, priority and limit.
+- `moxi.units.remove_task` can call `on_owned` after the task's mark matches and before
+  it ends the task, so a tool can remove its registry row without touching a row for a
+  task another source owns.
+- New `proc.children(proc)`: the live direct children of the process a `ProcId` names,
+  as `ProcId`s ordered by start time, then pid, on Linux, macOS and Windows. A process
+  whose parent pid names an earlier holder of the pid, a zombie and a child that ends
+  during the read are left out, and grandchildren are not listed. It answers `[]` for
+  none, and None when the process is not alive before or after the walk, or a child's
+  start time or the process table can't be read.
+- `proc.process_env` answers on Windows too, through psutil, which reads the process's
+  current environment there: a variable it set or removed since it started is seen.
+  Linux and macOS still read the environment it started with. Before, it gave None on
+  Windows.
 - `proc.identity`'s docstring now says that on Windows an ended process can still be
   named while a handle on it is open, and `alive` says whether it runs.
 
@@ -653,6 +767,11 @@
   Linux sandbox, or Claude Code's tool mark. Unlike the walk it climbs past a Moxi
   program, a unit and the start mark, so a session a Moxi launcher started is still an
   agent's. Where the walk can't go on, it names none. A module needs `moxi>=0.1.11`.
+- New `moxi.terminal.person(stdin=None, stdout=None, view=None, run=None)`: whether a run
+  is at a person's own terminal, with terminals on both standard streams, no agent
+  harness above it, and a process walk that can place it and finds nothing Moxi or an
+  agent started above it. On Windows, Git Bash's mintty pty pipes count as the terminal
+  sides of standard input and output.
 - `moxi config` reaches a table a module keeps in a file of its own. A module names it in
   its announcement's new `CONFIG_TABLES` (`{name: "package.module:NAME"}`; `moxi modules
   --json` lists it as `config_tables`), and the hook it names lists the table's rows and

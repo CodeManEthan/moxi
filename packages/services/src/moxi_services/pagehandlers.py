@@ -395,9 +395,10 @@ def _checked_at(view: verdict.View, at: str | None = None) -> str | None:
 # -- the reads -------------------------------------------------------------------------
 
 def every_row() -> tuple[list, list[tuple[str, str]]]:
-    """The user's rows, then every installed module's daemons and timers; and the
-    modules whose run-time declarations failed."""
-    user = store.read_rows()
+    """The user's rows (but one hidden by a services unit's name), then every installed
+    module's daemons and timers; and the modules whose run-time declarations failed."""
+    own = rows.own_units()
+    user = [r for r in store.read_rows() if r.name not in own]
     found, problems = rows.module_rows()
     return [*user, *found], problems
 
@@ -519,7 +520,9 @@ def unit(call: Any) -> dict[str, Any]:
     try:
         # On systemd the suffix decides; a kind that disagrees gets the page's sentence
         # below, never the command line's words about `--timer`.
-        kind = rows.check_ref(ref, backend, is_timer=asked == "timer" and backend != "systemd")
+        kind = rows.check_ref(ref, backend,
+                              is_timer=asked == "timer" and backend != "systemd",
+                              triggered=asked == "triggered")
     except ServicesError as exc:
         answer["refused"] = _text(exc)
         return answer
@@ -537,7 +540,7 @@ def unit(call: Any) -> dict[str, Any]:
     return answer
 
 
-_KIND_WORDS = {"daemon": "service", "timer": "timer"}
+_KIND_WORDS = {"daemon": "service", "timer": "timer", "triggered": "triggered service"}
 
 
 # -- what a stop of slots' server ends -------------------------------------------------
@@ -813,18 +816,30 @@ def add(call: Any) -> Any:
     `command` adds a written row, `unit` adopts one; the fields are checked here, and
     the name, the project and the unit by the act."""
     body = call.body
-    name, timer = body["name"], body["kind"] == "timer"
+    name, kind = body["name"], body["kind"]
+    timer, triggered = kind == "timer", kind == "triggered"
     command, unit = body.get("command"), body.get("unit")
-    if (command is None) == (unit is None):
+    if triggered:
+        if command is not None or unit is None:
+            raise lb.Refused("a triggered row adopts a unit; give the unit, not a command")
+        if body.get("enable") is not None:
+            raise lb.Refused("a triggered row stays on and takes no on or off")
+        if any(body.get(key) is not None for key in ("every", "at", "days")):
+            raise lb.Refused("a triggered row stays on and takes no schedule")
+        if body.get("health") is not None:
+            raise lb.Refused("a triggered row takes no health check: a health check runs only on a running daemon")
+        if body.get("launches_session"):
+            raise lb.Refused("a triggered row takes no spends-usage mark: only a timer's run asks before it spends usage")
+    elif (command is None) == (unit is None):
         raise lb.Refused("give a command line to run, or the unit to adopt, not both")
     health = None if body.get("health") is None else _split(body["health"],
                                                             "health command")
     common = dict(health=health, project=body.get("project"),
                   launches_session=bool(body.get("launches_session", False)),
                   doc=body.get("doc", ""))
-    fields = dict(name=name, kind="timer" if timer else "daemon", platform=sys.platform,
-                  every=body.get("every"), at=body.get("at"), days=body.get("days"),
-                  cwd=body.get("cwd"), **common)
+    fields = dict(name=name, kind=kind if triggered else "timer" if timer else "daemon",
+                  platform=sys.platform, every=body.get("every"), at=body.get("at"),
+                  days=body.get("days"), cwd=body.get("cwd"), **common)
     try:
         fields["at"] = rows.schedule_at(fields["at"])
     except ServicesError as exc:
@@ -844,6 +859,9 @@ def add(call: Any) -> Any:
         fields.update(form="adopted", unit=unit)
 
         def work() -> acts.Outcome:
+            if triggered:
+                return acts.add_adopted(name, unit, enable=None, triggered=True, by=BY,
+                                        **common)
             return acts.add_adopted(name, unit, enable=body.get("enable"), is_timer=timer,
                                     every=fields["every"], at=fields["at"],
                                     days=fields["days"], by=BY, **common)

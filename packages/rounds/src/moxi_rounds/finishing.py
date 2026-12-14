@@ -25,19 +25,24 @@ tip as read (its head, once the branch is gone), in this order:
 5. Under the round's lock, read the log again and append `finish.done` when the log
    holds none for the build and the gates read on the log (`AFTER`: verification,
    findings, the check, questions, steps of the user's own) still hold at `T`; else
-   refuse with what is owed. The build is read at `T` here, not at its branch's tip
-   now: `T` is what the merge took, and a commit made on the branch while the actions
-   ran is not part of this finish. The record holds when the build's first commit
+   refuse with what is owed. Before that write, the install step is decided from the
+   finishing environment's source record and `git diff --name-only` of the landing. It
+   is appended in the same write when one is owed, and a record or a diff that fails
+   records the step with the fault instead of refusing `finish.done`. The build is
+   read at `T` here, not at its branch's tip now: `T` is what the merge took, and a
+   commit made on the branch while the actions ran is not part of this finish. The
+   record holds when the build's first commit
    past its base was committed (`first_commit_at`), where git gives it.
    With the finish lock released, when a merge action is `ok` or `found`, the Landed
    line goes to every name the project's `landed_to` lists (`landed`), once per
-   finish.
+   finish, saying what of the stage's switches is still off.
 6. Clean up (`_clean_up`), with the finish lock released. After a merge action that is
    `ok` or `found`, and only while the branch's tip is still `T`: remove the build's
    worktree, then its scratch folder, then delete the branch with `git branch -d`,
    unless the repo's `keep_branch` is set or its worktree was kept. With no such merge
    the work is not on the target: the worktree and the branch stay, and only the scratch
-   folder is removed. Each removal obeys the removal rule (`removal`), and a scratch
+   folder is removed. On every path, the build's shots, its folder in the `shots`
+   store, are removed (`render_step.remove_sets`). Each removal obeys the removal rule (`removal`), and a scratch
    folder a process came to use after step 1 is not moved
    (`sweeping.remove_build_dirs`). A folder kept, or a branch git won't delete, is named
    with why in `Finished`, and the finish stands: a later sweep takes the folder once
@@ -118,7 +123,7 @@ from moxi import proc
 
 from . import (builds, checking, ci_refs, finish_actions, finish_gates, finish_lock,
                folders, gitreads, landed, open_builds, places, questions, rebuilding,
-               removal, sweeping, write)
+               removal, render_step, sweeping, write)
 from . import settings as own
 from . import state as states
 from .errors import RoundsError, Refused, UnfencedTest, Unmet
@@ -216,7 +221,8 @@ class Finished:
     `landed_unsent`, why a Landed line owed was not sent, None when it was or none was
     owed; and `started`, what the self-start did after this finish's `finish.done`
     (`starting.after_finish`), one `starting.Start` per stage, empty where it is off or
-    did nothing."""
+    did nothing; and `install`, the line naming the install step or why there is none,
+    None when this call wrote no `finish.done`."""
 
     name: str
     stage: str
@@ -235,6 +241,7 @@ class Finished:
     landed: tuple[str, ...] = ()
     landed_unsent: str | None = None
     started: tuple = ()
+    install: str | None = None
 
 
 def _start_next(name: str, stage: str, written: write.Written, *, by: str, settings,
@@ -258,13 +265,14 @@ def _start_next(name: str, stage: str, written: write.Written, *, by: str, setti
 def finish(name: str, stage: str, *, by: str, settings=None,
            wait_s: float = write.WAIT_S, at: str | None = None, env=None,
            on_action: Callable[[Action], None] | None = None,
-           again: str | None = None) -> Finished:
+           again: str | None = None, source_prefix: str | None = None) -> Finished:
     """Finish the open build of `stage` in the round `name`. `settings` is what
     `settings.load()` gives, read now when left out. `on_action` is called with each
     action this finish records, a command's `started` included, as soon as its record
     is on the log, so a caller can say what was done even when the finish is refused
     later. `again` is the id of a command that started at the tip and has no result,
-    to be run once more; any other id is refused.
+    to be run once more; any other id is refused. `source_prefix` is the environment
+    whose source record is read for the install step, this process's when left out.
 
     Raises what `folders.home` raises for a round that can't be found; `Refused` with
     every unmet gate, a held finish lock, a branch that moved, a checkout of the target
@@ -378,8 +386,10 @@ def finish(name: str, stage: str, *, by: str, settings=None,
                 raise ActionFailed(name, stage, result.id, result.output,
                                    done=_acts(recorded[:-1], done, build, stage))
 
-        written = _record_done(where, name, stage, tip, at_tip, settings=settings,
-                               by=by, wait_s=wait_s, at=at, env=env)
+        written, install = _record_done(
+            where, name, stage, tip, at_tip, settings=settings, by=by, wait_s=wait_s,
+            at=at, env=env, build=build, root=root, landed=_landed(done),
+            source_prefix=source_prefix)
     except Refused as exc:
         said = _acts(recorded, done, build, stage)
         if not said or exc.done:
@@ -387,36 +397,41 @@ def finish(name: str, stage: str, *, by: str, settings=None,
         raise Refused(exc.unmet, done=said) from None
     finally:
         released = finish_lock.release(taken)
-    told, unsent = _tell_landed(name, build, tip, done, settings)
+    told, unsent = _tell_landed(name, build, tip, done, settings,
+                                states.fold(written.round_events))
     cleaned = _clean_up(view.state, name, build, tip, done, root, settings=settings,
                         env=env)
     left = _record_kept(where, build, tip, cleaned, by=by, wait_s=wait_s, at=at, env=env)
     refs = ci_refs.remove(written.view.state, build, settings)
     return Finished(name=name, stage=stage, tip=tip, actions=tuple(done),
                     cleared=None if taken.cleared is None else taken.cleared.shown,
-                    event=written.events[-1] if written.events else None,
+                    event=_done_event(written),
                     released=released, failed=written.failed + left.failed,
                     removed=cleaned.removed, kept=cleaned.kept, branch=cleaned.branch,
                     refs=refs,
                     unscanned=tuple(dict.fromkeys(unscanned + cleaned.unscanned)),
                     unrecorded=left.unrecorded, landed=told, landed_unsent=unsent,
                     started=_start_next(name, stage, written, by=by, settings=settings,
-                                        env=env))
+                                        env=env), install=install)
 
 
 def _tell_landed(name: str, build: builds.Build, tip: str, done: list[Action],
-                 settings) -> tuple[tuple[str, ...], str | None]:
+                 settings, state: states.State) -> tuple[tuple[str, ...], str | None]:
     """Send the Landed line of a finish whose merge action put the build on its
-    target to every `landed_to` name. The names comms' record says it reached, and why
-    it was not sent when it was owed and not sent."""
+    target to every `landed_to` name, saying what of its switches is still off as the
+    log `state` stands after `finish.done`. The names comms' record says it reached,
+    and why it was not sent when it was owed and not sent."""
     merged = next((one for one in done if one.kind == own.MERGE
                    and one.state in (OK, FOUND) and one.landing), None)
     if merged is None:
         return (), None
+    to = landed.names(settings, build.repo)
+    if not to:
+        return (), None
     unsent: list[str] = []
     told = landed.tell(name, build.stage, tip, target=build.target,
-                       commit=str(merged.landing),
-                       to=landed.names(settings, build.repo), say=unsent.append)
+                       commit=str(merged.landing), to=to,
+                       off=landed.off_of(state, build.stage), say=unsent.append)
     return tuple(getattr(told, "reached", ()) or ()), (unsent[0] if unsent else None)
 
 
@@ -476,13 +491,38 @@ def _record_kept(where: write.Where, build: builds.Build, tip: str, cleaned: _Cl
     return _Left(failed=written.failed)
 
 
+def _landed(done: list[Action]) -> tuple[str, str] | None:
+    """The target before the merge and the landing, from the first merge action that
+    put the build on its target. None when this finish recorded no such merge."""
+    found = next((one for one in done if one.kind == own.MERGE and one.state in (OK, FOUND)
+                  and one.landing and one.target_before), None)
+    if found is None:
+        return None
+    return str(found.target_before), str(found.landing)
+
+
+def _done_event(written: write.Written) -> dict | None:
+    """The `finish.done` this write appended, not a switch appended after it."""
+    return next((event for event in written.events if event.get("type") == DONE), None)
+
+
 def _record_done(where: write.Where, name: str, stage: str, tip: str,
                  at_tip: Mapping[str, str] | None, *, settings, by: str, wait_s: float,
-                 at: str | None, env) -> write.Written:
+                 at: str | None, env, build: builds.Build, root: Path,
+                 landed: tuple[str, str] | None,
+                 source_prefix: str | None) -> tuple[write.Written, str | None]:
     """Step 5: under the round's lock, append `finish.done` at `tip` when the log holds
     none for the build and the gates read on the log (`AFTER`) still hold there; else
     refuse with what is owed. `at_tip` is the tip to read the build at, by stage (None
-    to read it at its branch's tip)."""
+    to read it at its branch's tip). The install step, decided before the lock from
+    `landed` (`target_before`, `landing`) and the record at `source_prefix`, is appended
+    in that same write when one is owed. The check never refuses the write. Returns the
+    write and the line naming the step or why there is none."""
+    from . import install_steps, switches
+
+    before, landing = (None, None) if landed is None else landed
+    outcome = install_steps.check(build.repo, build.target, landing, before, root,
+                                  prefix=source_prefix)
 
     def after(view) -> list[Unmet]:
         if _ended(view.state, stage):
@@ -496,22 +536,32 @@ def _record_done(where: write.Where, name: str, stage: str, tip: str,
     def event(view, _result):
         if _ended(view.state, stage):
             return None
-        return write.Entry(DONE, {"stage": stage, "tip": tip,
+        done = write.Entry(DONE, {"stage": stage, "tip": tip,
                                   **_first_at(view.state, stage, tip)})
+        if not outcome.record:
+            return done
+        extra = switches.install_entry(
+            view.state, stage=stage, landing=outcome.landing, repo=build.repo,
+            prefix=outcome.prefix, host=outcome.host, what=outcome.what, how=outcome.how)
+        if extra is None:
+            return done
+        return [done, extra]
 
-    return write.record(where, by=by, gates=[after], event=event, wait_s=wait_s, at=at,
-                        env=env)
+    written = write.record(where, by=by, gates=[after], event=event, wait_s=wait_s,
+                           at=at, env=env)
+    return written, install_steps.finish_line(written.events, outcome, done=DONE)
 
 
 # -- a queue member's finish -------------------------------------------------------------
 
 def finish_member(name: str, stage: str, *, tip: str, by: str, settings,
                   wait_s: float = write.WAIT_S, at: str | None = None,
-                  env=None) -> Finished | None:
+                  env=None, source_prefix: str | None = None) -> Finished | None:
     """Finish a queue member whose merge the lander put on its target, reading the build
     at its joined tip `tip` and not at its branch's tip now. It runs under the finish
     lock the lander already holds, so it takes none: a take here would be refused by
-    the lander, the live holder.
+    the lander, the live holder. `source_prefix` is the environment whose source record
+    is read for the install step, this process's when left out.
 
     The merge is not made but found (`_found`): the member's own `--no-ff` merge in the
     candidate is its landing, with the target before it as `target_before`, and is
@@ -560,19 +610,21 @@ def finish_member(name: str, stage: str, *, tip: str, by: str, settings,
                 f"moxi rounds queue --repo {build.repo}")])
         _record_action(where, stage, tip, result, by=by, wait_s=wait_s, at=at, env=env)
         done.append(result)
-    written = _record_done(where, name, stage, tip, at_tip, settings=settings, by=by,
-                           wait_s=wait_s, at=at, env=env)
+    written, install = _record_done(
+        where, name, stage, tip, at_tip, settings=settings, by=by, wait_s=wait_s, at=at,
+        env=env, build=build, root=root, landed=_landed(done),
+        source_prefix=source_prefix)
     cleaned = _clean_up(view.state, name, build, tip, done, root, settings=settings,
                         env=env)
     left = _record_kept(where, build, tip, cleaned, by=by, wait_s=wait_s, at=at, env=env)
     refs = ci_refs.remove(written.view.state, build, settings)
     return Finished(name=name, stage=stage, tip=tip, actions=tuple(done),
-                    event=written.events[-1] if written.events else None,
+                    event=_done_event(written),
                     failed=written.failed + left.failed, removed=cleaned.removed,
                     kept=cleaned.kept, branch=cleaned.branch, refs=refs,
                     unscanned=cleaned.unscanned, unrecorded=left.unrecorded,
                     started=_start_next(name, stage, written, by=by, settings=settings,
-                                        env=env))
+                                        env=env), install=install)
 
 
 def _acts(recorded: list[str], done: list[Action], build: builds.Build,
@@ -600,7 +652,18 @@ def _clean_up(state: states.State, name: str, build: builds.Build, tip: str,
               done: list[Action], root: Path, *, settings, env) -> _Cleaned:
     """Step 6: remove what the finish of `build` at `tip` leaves, under the removal
     rule, and give what was done; `branch` is said on the result, and `branch_kept`
-    says why the branch stays whenever it does. Nothing here undoes the finish."""
+    says why the branch stays whenever it does. The build's shots go whatever became
+    of the merge, since the build has ended either way. Nothing here undoes the
+    finish."""
+    cleaned = _clean_dirs(state, name, build, tip, done, root, settings=settings, env=env)
+    project, slug = folders.split(name)
+    removed, kept = render_step.remove_sets(project, slug, build.stage, env=env)
+    return replace(cleaned, removed=cleaned.removed + removed, kept=cleaned.kept + kept)
+
+
+def _clean_dirs(state: states.State, name: str, build: builds.Build, tip: str,
+                done: list[Action], root: Path, *, settings, env) -> _Cleaned:
+    """`_clean_up`'s worktree, scratch folder and branch."""
     commissioned = checking.commission_of(state, build)
     merged = any(one.kind == own.MERGE and one.state in (OK, FOUND) for one in done)
     recorded = {kind: Path(places.expand_home(commissioned[kind]))

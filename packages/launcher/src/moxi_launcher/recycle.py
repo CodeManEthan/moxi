@@ -125,7 +125,7 @@ from typing import Any
 from moxi import exit as codes
 from moxi import harnesses as harness_table, modules
 
-from . import catalog, listeners, quiet, selfrecycle, slots, store, target
+from . import catalog, listeners, quiet, selfrecycle, slots, store, stuck, target
 
 log = logging.getLogger("moxi.launcher.recycle")
 
@@ -336,9 +336,10 @@ def _expiry(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: An
     current = store.open_run(conn, row.request_id)
     if current is not None and not store.run_stale(current, gone):
         return Verdict(None, "run-open", f"run {current.run_id} is open on the launch")
+    stuck_cache = stuck.LOOK if cache is LOOK else cache
     if command == "compact":
-        return _compact(conn, row, session_id, turns, api, gone, cache, comms, settings,
-                        env, dry_run=dry_run)
+        return _compact(conn, row, session_id, turns, api, gone, cache, stuck_cache,
+                        comms, settings, env, dry_run=dry_run)
     try:
         found = target.find(session_id, conn=conn, turns=turns, slots_api=api)
     except catalog.Refused as refused_exc:
@@ -352,6 +353,18 @@ def _expiry(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: An
         if kind != "cold":
             return Verdict(None, kind, f"the session's cache is {kind}")
         current_settings = settings if settings is not None else _settings()
+        counted = stuck.read(conn, row, sid, cache=stuck_cache)
+        if counted.stuck:
+            if not dry_run:
+                from . import outside
+
+                outside.restart(
+                    conn, row, sid, reading=counted,
+                    cache=job.LOOK if stuck_cache is stuck.LOOK else stuck_cache,
+                    slots_api=api, comms=job.LOOK if comms is LOOK else comms,
+                    current=current_settings, env=env)
+            return Verdict(None, "stuck", f"session {sid} has {counted.count} unanswered "
+                           "inputs and no newer model request")
         reading = _quiet_read(found.session, row, api, current_settings)
         verdict = _held(conn, row, command, reading)
         if verdict is not None and verdict.outcome is None:
@@ -370,13 +383,17 @@ def _expiry(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: An
         if verdict is not None:
             return _blocked(conn, run, verdict)
         age = getattr(clock, "age_s", None)
-        return _act(conn, run, found.session, command, reading.turn_number, age)
+        acted = _act(conn, run, found.session, command, reading.turn_number, age)
+        if acted.outcome == "unconfirmed":
+            stuck.after(conn, row, sid, run.run_id, cache=stuck_cache, slots_api=api,
+                        current=current_settings)
+        return acted
     finally:
         found.close()
 
 
 def _compact(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, turns: Any,
-             api: Any, gone: Any, cache: Any, comms: Any,
+             api: Any, gone: Any, cache: Any, stuck_cache: Any, comms: Any,
              settings: Mapping[str, Any] | None, env: Mapping[str, str], *,
              dry_run: bool) -> Verdict:
     """The compact's ask past the launch's open run, in its order: the window read, the
@@ -397,6 +414,10 @@ def _compact(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, tu
             return Verdict(None, "not-live", f"session {session_id} is not live")
         sid = found.session_id or session_id
         current_settings = settings if settings is not None else _settings()
+        counted = stuck.read(conn, row, sid, cache=stuck_cache)
+        if counted.stuck:
+            return Verdict(None, "stuck", f"session {sid} has {counted.count} unanswered "
+                           "inputs and no newer model request")
         reading = _quiet_read(found.session, row, api, current_settings)
         verdict = _held(conn, row, "compact", reading)
         if verdict is None:

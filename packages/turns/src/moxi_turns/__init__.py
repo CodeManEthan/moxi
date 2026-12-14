@@ -13,6 +13,8 @@ out of the harness. This package is turns' whole public API, the announcement's
     s.harness                        # "claude" | "codex" | "opencode"
     s.pid, s.endpoint_pid            # the harness process; the process serving the endpoint
     s.capabilities                   # frozenset of CAPABILITIES' names the session offers
+    turns.adapter_capabilities("claude")  # capabilities declared by an adapter; empty
+                                      # for a harness turns has no adapter for
     s.info; s.refresh()              # the endpoint's last `session` answer; ask again
     f = s.facts()    # Facts(session_id, turn_number, turn_open, turn, agents, draft, at,
                      #       stale, ready); turn: OpenTurn | None
@@ -101,7 +103,11 @@ out of the harness. This package is turns' whole public API, the announcement's
                                             # host as a process of its own:
                                             # wait_ready(harness_pid=its pid)
     turns.opencode_host_available()      # True when the OpenCode host can start (an
-                                         # opencode binary, and Unix sockets here)
+                                         # opencode binary resolves)
+    turns.opencode.launch_config(options, instructions_path)
+                                         # the config object the host lays into its
+                                         # server: options, with turns' instructions
+                                         # named when there is an instructions file
     lookup = turns.opencode_command_lookup(binary, version, env)   # OpenCode's agent
                                          # shell and its bare-moxi application path
     turns.Guard(name, calls, *, who="any", match=None, match_flags="", judge=None,
@@ -135,6 +141,10 @@ out of the harness. This package is turns' whole public API, the announcement's
     col.allowed_tools(entries)   # the tool names the list admits a call of there
     col.stamp(entries, start_dir)   # the TOOLS_ENV value; col.read_only is read-only's
                               # list
+    turns.refuse_entry_problem(entry)   # None for command:<words> or tool:<name>, else
+                              # why it is outside the parent-refusal form
+    turns.refuse_stamp(children)  # the REFUSE_ENV value; children is an iterable of
+                              # (child preset name, refusal entries) pairs
     turns.run_limit_stamp(seconds, calls, handoff_to=None)  # the RUN_LIMIT_ENV value;
                               # zero means no limit of that kind; handoff_to, the launch's
                               # hand-off file, which the run limit's warning names
@@ -171,6 +181,7 @@ from __future__ import annotations
 
 #: Each public name and the submodule that holds it.
 _WHERE = {
+    "adapter_capabilities": "adapters",
     "codex": "codex",
     **dict.fromkeys(("find", "sessions", "wait_ready", "wait_ref", "ack", "kept_report",
                      "Session",
@@ -200,7 +211,8 @@ _WHERE = {
                      "shell_scripts", "command_word_index", "ShellText", "ShellCommand",
                      "ShellWord", "ShellRedirect", "ShellScript", "ShellMark"),
                     "guards.shell"),
-    **dict.fromkeys(("tool_map", "Column", "TOOLS_ENV"), "tool_list"),
+    **dict.fromkeys(("tool_map", "Column", "TOOLS_ENV", "REFUSE_ENV",
+                     "refuse_entry_problem", "refuse_stamp"), "tool_list"),
     **dict.fromkeys(("RUN_LIMIT_ENV", "run_limit_stamp", "run_limit_reached",
                      "run_limit_covers"), "run_limit"),
     **dict.fromkeys(("REPORT_ENV", "Duty"), "report"),
@@ -211,6 +223,7 @@ _WHERE = {
 }
 
 __all__ = [
+    "adapter_capabilities",
     "find", "sessions", "wait_ready", "wait_ref", "ack", "kept_report", "codex",
     "codex_host_available", "claude_host_refusal",
     "codex_command_lookup",
@@ -230,7 +243,8 @@ __all__ = [
     "Deny", "TouchedFile", "touched_files", "DIALECTS", "MARK_KINDS", "SCRIPT_SOURCES",
     "read_shell", "shell_scripts", "command_word_index", "ShellText", "ShellCommand",
     "ShellWord", "ShellRedirect", "ShellScript", "ShellMark", "tool_map", "Column",
-    "TOOLS_ENV", "RUN_LIMIT_ENV", "run_limit_stamp", "run_limit_reached",
+    "TOOLS_ENV", "REFUSE_ENV", "refuse_entry_problem", "refuse_stamp",
+    "RUN_LIMIT_ENV", "run_limit_stamp", "run_limit_reached",
     "run_limit_covers", "report_flight_s",
     "CODEX_HOOK_LIMIT_S",
 ]

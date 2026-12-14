@@ -35,6 +35,25 @@ fork asked with `keep` has its end kept in turns' state folder until the caller 
 turns removes none by age. Each kept delivery needs a `ref` of its own: turns refuses a
 `keep` under a `ref` whose kept end is not acked yet.
 
+On Claude Code, the endpoint keeps a record of the session commands it takes:
+`commands/<session id>.jsonl` under turns' state folder, one file per session (the
+session the command was taken in). It writes one JSON line when it takes a command
+(`clear`, `exit`, `compact`) and one when the command settles, with the result:
+
+    {"at": 1765250000.123, "line": "taken", "request": "<request id>",
+     "command": "clear", "stop_shells": false, "session": "<session id>"}
+    {"at": 1765250001.456, "line": "settled", "request": "<request id>",
+     "command": "clear", "stop_shells": false, "session": "<session id>",
+     "result": {"kind": "ran", "new_session_id": "<new id>", "shells": null}}
+
+`at` is epoch seconds and `result` the result's wire form (`ran`, `passed`, `failed` or
+`refused`, with its `reason`). A command with a `taken` line and no `settled` line was
+received and never settled. A command that settled before the endpoint handed it to
+Claude Code (it expired in turns' queue, or the endpoint ended first) has a `settled`
+line alone, marked `"taken": false`, in the file of the session current then. Each file keeps its newest 500 lines, and each write first
+removes the files not written for 14 days. A record that can't be written costs a log
+line, never the command. turns reads nothing from it.
+
 For a Codex session, `Session.shells()` reads the live endpoint's running terminal tails.
 Each entry is a process id, its newest output (at most 4096 bytes, beginning at a line),
 whether older output was cut, and the time of its newest output. The host keeps at most
@@ -58,8 +77,25 @@ one (`--resume SESSION`) or forks one (`--fork SESSION`), and shows it in
 `opencode attach` in its terminal unless it runs with `--no-window`. With no window it
 answers every permission ask of its session and its subagents' at once, `reject`
 (`once` with `--auto-approve`), as `opencode run` does, so a run nobody watches never
-waits on one; with a window the person answers them. It needs Unix sockets, which some
-Windows Pythons lack; `moxi_turns.opencode_host_available()` says whether it can start.
+waits on one; with a window the person answers them. `moxi_turns.opencode_host_available()`
+says whether it can start: an `opencode` binary resolves. At each main-loop idle it
+asks the stop handler and posts a non-empty answer into the idle session as one
+prompt of the same turn, it puts the `prompt` listeners' context before each
+delivery it posts, and with a window it follows the window's new session.
+`moxi_turns.opencode.launch_config(options, instructions_path)` gives the config
+object the host lays into its server.
+
+ACP sessions run under `moxi-turns-acp-host`. The host starts one agent process per
+session, speaks newline-framed JSON-RPC over its standard input and output, and serves the
+same turns endpoint as the other adapters. This path runs on Linux, macOS and Windows and
+does not need a terminal or Unix socket. The Claude Code plugins and Pi extension still
+have the platform limits described below. Every ACP harness starts on protocol v1.
+`acp.v2_harnesses` requests v2 once turns ships that layer; naming one before then refuses
+its launch. `acp.commands` replaces a profile's command with exact command words, and
+`acp.bundled_cli` names adapters that should use their bundled vendor CLI instead of your
+installed one. `moxi doctor turns` checks each registered ACP profile's command and tested
+version, shows the selected protocol of a live host, and warns when an agent is still
+running after its host has gone. The doctor never stops that process.
 
 Pi sessions are reached through a Pi extension. It runs inside the Pi process and spawns the session's endpoint,
 `moxi-turns-endpoint --harness pi`, which speaks the Claude runner's own leg: the
@@ -108,6 +144,8 @@ session, `pid` walks up from a process to the nearest harness, and `harness_pid`
 only the endpoint whose harness process has that pid. `descendant_of_pid` walks down to
 the nearest harness strictly below a launcher process. `wait_ready` then waits for that
 session's ready event up to `timeout_s`.
+`moxi_turns.adapter_capabilities(harness)` reads the capability set declared by turns'
+adapter for that harness, or an empty set when turns has no adapter for it.
 
 ## Install
 
@@ -132,8 +170,12 @@ Only a user-scope install reads `endpoint.json`. A launcher can instead load the
 for one launch with `--plugin-dir`: the argv `moxi_turns.launch_additions("claude", ...)`
 returns carries both, and its environment names the endpoint command in
 `MOXI_TURNS_ENDPOINT`. It names the copy's folders when the copy is current, and the
-package's own otherwise. Such a launch writes nothing, so it works from a read-only
-install with no setup run, and many can start at once.
+package's own when no copy was placed. The copy belongs to the environment that placed
+it. When it is behind, a launch from that environment tries the core lock once, places
+the copy again and writes its endpoint file before using it. If the lock is held or a
+different environment owns the shared copy, the launch warns once and uses its package
+folders without changing the copy. A read-only install with no setup run still works,
+and endpoint writes are atomic.
 
 A Pi launch loads turns' extension the same way: the argv
 `moxi_turns.launch_additions("pi", ...)` returns starts with `-e` and the absolute path
@@ -242,6 +284,26 @@ example `moxi config set turns guards.removal true`:
   judge refuses, and a stamped session whose guard table lacks it refuses every call.
   Codex's column is written but not yet live, so a tool list on Codex is refused at
   launch.
+
+- **Parent refusals**, part of the tool-list guard: a launch may stamp
+  `MOXI_TURNS_REFUSE` with the calls it reserves for its children
+  (`moxi_turns.refuse_stamp`), as the launcher does for a child preset's `parent_refuse`.
+  Each entry is `command:<words>`, which refuses a shell call when any command in it,
+  chained, piped or nested as turns' shell reader splits it, starts with those words (a
+  command name may be a path or end in `.exe`; turns unwraps `uv run`, `uvx`, `python
+  -m` and `xargs`, and skips option words between the named words), or
+  `tool:<name>`, which refuses a harness tool of exactly that name. The refusal reads
+  ``<entry> is refused while child <name> is on: ask it with `moxi launcher child <name>
+  "<what>"` ``. The refusals are checked first, with or without a tool list, on the
+  session's main loop and its agents alike; every fork agent turns starts is a child and
+  keeps the calls its parent reserves for it, whether or not the fork has its own tool
+  list. `eval` and arbitrary command wrappers are only matched when the shell reader can
+  see the wrapped command, so refusal against those is best-effort. A refusal stamp that
+  does not read refuses every call. The stamp is a session stamp, so a launch scrubs it
+  from what it inherits and a child launched from the parent never carries it. Parent
+  refusals run on Claude Code and Pi only, the harnesses with a live `tool_map` column;
+  Codex and the plain harnesses (Grok Build, Muse Code, Antigravity, OpenCode) are not
+  judged, and the launcher refuses `parent_refuse` on them `not-yet`.
 
 - **The run-limit guard** (`turns.run-limit`, no switch): on only in a Claude Code or Pi
   session whose launch stamped `MOXI_TURNS_RUN_LIMIT`, such as a child preset with
@@ -476,11 +538,15 @@ and sends the report itself:
 
     moxi turns report "Found: ..."
     moxi turns report --file report.md
+    moxi turns report --finding "Found so far: ..."
 
 The command hands the text to the session's own endpoint, which holds it for the check
 and answers `report held: the check runs when you stop. Stop now.`; nothing is sent yet.
 A Claude Code fork is told `End with one word.` in place of `Stop now.`, so its closing
 reply is as short as it can be.
+With `stream_findings` in the stamp, `--finding` posts one unchecked finding at once
+without changing the held final report, its tries or the invocation's state. A report
+route without a finding post refuses it.
 At each Stop the endpoint checks it: the fields it must hold (lines starting `<field>:`)
 and the references that must point to something real (`path`: a backticked path, relative
 to the child's folder; a module can register more kinds in `moxi.turns.reference_kinds`).
@@ -490,6 +556,29 @@ parent's endpoint and, once it answers, posted through the report route a module
 registers in `moxi.turns.report_routes` (comms, for a session child), all before the stop
 goes through. A report that is exactly the nothing-found text is accepted and only
 logged.
+
+The stamp may also add these report controls. A `checklist`, a list of headings, each a built-in item
+by its name (`assumptions`: each assumption the main agent's replies and asks make;
+`claims`: each claim the person's own prompts make about work, state or records) or your
+own `Heading: what to check`: the report needs each `Heading:` line with one item line
+under it per item, `- <item>: true`, `false`, `no record` or `not applicable` (case
+ignored), or the single line `- none`, and the check names the first heading or line it
+lacks. `await_by`, a steer sender: while a report is held, the stop is refused, not
+counting against `tries`, until a steer from that sender has reached the turn, and the
+endpoint waits for one within `stop_handler.wait_ms` first; a stop with no report gets the
+not-sent refusal first, as without `await_by`. `at_limit = "as-is"`: refusals before the run
+limit's seconds don't count; once the turn passes them, turns steers in one line asking
+for the final report now, and the next stop accepts the report as it is, headed by a line
+naming what it left unmarked; a stop with no report is refused once and the next ends it
+`failed`. With no seconds limit stamped, those refusals count as any other. The await
+ends at the run limit under either value.
+
+While a child owes its report, the endpoint decides its stop and admits steers from other
+sessions under one lock. A steer the child has not seen (taken after its report was
+kept, or not yet confirmed by the harness then) refuses the stop once, quoting it, not
+counting. A stop let through marks the turn ending before the parent is told, and every
+later steer is refused `idle`, as is every steer from another session once the turn has
+run past its run limit's seconds.
 
 A child that lives with its parent owes one report per firing. A later firing is handed
 in as a turn of its own carrying its invocation id (`Session.deliver(text,
@@ -517,9 +606,19 @@ placed by its timing; and `until-report`, it waits for the report. Where a repor
 reads is its `delivery`: `with-prompt` rides the prompt it held for, and a report that
 arrives after that prompt has gone is a late report, which its `late_report` sends
 `at-once` into the running turn (or as a turn of its own), keeps for the session's
-next prompt, or logs only; `while-running` slips it into the running turn as it
-arrives. A nothing-found answer a child delivers (`deliver_nothing_found`) travels
-like any report; with it off, it is only logged.
+next prompt, logs only, or sends by `wake`. A wake adds waiting findings and reports
+once to the next main-loop tool result while a turn runs. While those items wait, the
+floor map the runner gates on names `WAKE_FLOOR_ROW` at 0, so the trip is made even
+when every listener row is below the context; the row leaves the map once the items
+are taken. An answer past the harness's wait leaves them queued, and a context ask
+the runner abandons puts back any it had taken. When the session is idle or
+the turn ends with items waiting, it opens one turn whose visible prompt is only
+`Message from <child>` and whose added context carries the items; the delivery is
+withdrawn if a tool result drained them first. `while-running` slips a report into the
+running turn as it arrives. `Fired.life_s`, and `Session.register_invocation(life_s=)`,
+bound only the invocation's open state from its `launched` word; an accepted report
+keeps its existing flight bound. A nothing-found answer a child delivers
+(`deliver_nothing_found`) travels like any report; with it off, it is only logged.
 
 A child may run as a subagent in its parent's session: the fork request takes a
 `name` for the agent list and may start fresh, with no context; a fresh fork may
@@ -561,6 +660,19 @@ neither, and `tool_io_dropped` true. turns logs that once per row, and
 row. Codex and OpenCode forward neither for any call, so there a row naming tools hears
 their calls as any other row does. On a row that does not name `after-tool`, `tools` is
 ignored and the doctor names it.
+
+Main-loop `after-tool` events and `turn` events carry `own`, true when the person's own
+prompt opened or joined the turn and false otherwise (a subagent's `after-tool` event
+leaves it None). On Claude Code and Pi the prompt comes before its turn starts, and the
+runner and the extension say at the turn's start whether a prompt that asked the prompt
+listeners opened it: a turn none opened (a background task's notice after a prompt another
+hook blocked) is never own. An `after-tool` or `turn` listener row may also ask for
+`reply_text` through its `reply_text` option (a function called with the session's
+environment): turns reads the main loop's visible assistant text in the current turn so
+far live from the harness and puts it on the event as `reply_text` for the rows that
+asked. On Claude Code (interactive runner and headless host) both events carry it; Codex
+and Pi give it on `turn` from the turn's answer; OpenCode gives none. On a row naming
+neither `after-tool` nor `turn`, `reply_text` is ignored and the doctor names it.
 
 ## Settings
 

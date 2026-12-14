@@ -111,7 +111,7 @@ STEPS = ("""
 
 #: Counts the changes to what a row is made from. A row made under another count is
 #: stale, so it is not trusted after an upgrade that derives more from a log.
-DERIVED = 34
+DERIVED = 37
 
 #: What a log holds open, by kind: each function is given the log's `State` and lists
 #: `(id, body)` pairs, the body a JSON-ready mapping. A question is here while it is
@@ -139,8 +139,14 @@ BUILD = "build"
 WAIT = "wait"
 DECISION = "decision"
 #: And each ruling that stands, one replaced or taken back aside: the rulings an open
-#: question shows as made since it was asked (`since`).
+#: question shows as made since it was asked (`since`), and the rulings the ruling
+#: search reads (`searching`).
 STANDING = "standing"
+#: And each open switch, due or not: what it is, how it is turned on, who it needs,
+#: its stage, the operator's answer that stands, the log fields that determine its
+#: open state, which way its step turns it and whether it is due, read from the log
+#: alone (`switches.of_round`).
+SWITCH = "switch"
 
 
 def _step(folded: state.State):
@@ -164,6 +170,19 @@ def _stages(folded: state.State):
                          "decisions": [one.key for one in own]}
 
 
+def _switches(folded: state.State):
+    # The switches' module writes through the write path, which updates the index: it
+    # too is loaded when a log is first read. Its reads of the core are not made here.
+    from . import switches
+    for one in switches.open_of(folded):
+        yield one.id, {"key": one.key, "what": one.what, "how": one.how,
+                       "needs": one.needs, "stage": one.stage, "answer": one.answer,
+                       "answered_by": one.answered_by, "install": one.install,
+                       "turned": one.turned,
+                       "step": one.step, "due": switches.is_due(folded, one),
+                       "by": one.by, "at": one.at}
+
+
 def _waits(folded: state.State):
     # The waiting items' module marks one done or misfiled through the write path,
     # which updates the index: it too is loaded when a log is first read.
@@ -175,7 +194,7 @@ ITEMS: dict[str, Callable[[state.State], Iterable[tuple[str, Mapping]]]] = {
     QUESTION: questions.waiting, STAGE: _stages, VERSION: versions.newest,
     PENDING: versions.waiting, VERDICT: versions.verdicts,
     THREAD: versions.threads, STEP: _step, BUILD: builds.opened, WAIT: _waits,
-    DECISION: decisions.items, STANDING: since.standing}
+    DECISION: decisions.items, STANDING: since.standing, SWITCH: _switches}
 
 #: The slug the tables give a project's own log.
 _PROJECT = ""
@@ -625,7 +644,7 @@ def _drop(conn, project: str, slug: str) -> None:
 
 
 __all__ = ["STEPS", "DERIVED", "QUESTION", "STAGE", "VERSION", "VERDICT", "THREAD", "STEP",
-           "BUILD", "WAIT", "DECISION", "STANDING",
+           "BUILD", "WAIT", "DECISION", "STANDING", "SWITCH",
            "PENDING", "ITEMS", "Item", "Summary", "Landed", "Disagreement", "on_append",
            "refresh", "rebuild", "read", "rounds", "landings", "usable",
            "disagreements"]

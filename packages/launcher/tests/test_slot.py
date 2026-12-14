@@ -1209,7 +1209,7 @@ def test_slots_exit_dialog_is_never_on_the_startup_list():
     names = [name for _, name in startup.SCREENS["claude"]]
     assert "CLAUDE_EXIT_DIALOG" not in names
     all_names = {name for entries in startup.SCREENS.values() for _, name in entries}
-    assert set(startup.HINTS) == all_names
+    assert set(startup.HINTS) == all_names | {"AGY_FILE_ACCESS"}
 
 
 def test_an_older_slots_skips_only_an_undeclared_screen_with_no_setting():
@@ -1387,7 +1387,7 @@ def test_a_slot_one_process_started_in_reads_taken_in_another(rig, tmp_path):
 #: Every name the launcher reads from slots' API module.
 USED = ("supported", "list_slots", "show", "create", "start", "read_screen", "answer_screen",
         "SlotsError", "Refused", "TryAgain", "TmuxError", "RegistryError", "UsageError",
-        "AGY_TRUST_DIR", "CLAUDE_TRUST_DIR", "CLAUDE_DEV_CHANNELS", "CLAUDE_BYPASS_WARNING",
+        "AGY_CARD", "AGY_FILE_ACCESS", "AGY_TRUST_DIR", "CLAUDE_TRUST_DIR", "CLAUDE_DEV_CHANNELS", "CLAUDE_BYPASS_WARNING",
         "CLAUDE_THEME_PICKER", "CLAUDE_WELCOME", "CLAUDE_CHROME_DIALOG")
 #: The shapes the launcher reads, as the fake gives them.
 SHAPES = ("Support", "Hold", "RunEnd", "Last", "Slot", "Listing", "Placed", "Screen", "Seen",
@@ -1468,7 +1468,8 @@ def test_the_fakes_screens_are_slots_own(real_slots):
         assert mine.name == theirs.name == name
         assert (mine.phrases, mine.option, mine.move, mine.then, mine.marker) == (
             theirs.phrases, theirs.option, theirs.move, theirs.then, theirs.marker)
-        assert (mine.ruled, mine.answerable) == (theirs.ruled, theirs.answerable)
+        assert (mine.ruled, mine.answerable, mine.card) == \
+            (theirs.ruled, theirs.answerable, theirs.card)
         assert (mine.items is None) == (theirs.items is None)
         if mine.items is not None:
             assert (mine.items.after, mine.items.kinds) == (theirs.items.after,

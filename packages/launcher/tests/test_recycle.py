@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 from moxi import modules, paths, proc
 
-from moxi_launcher import cachetimers, catalog, job, recycle, store
+from moxi_launcher import cachetimers, catalog, job, outside, recycle, store, stuck
 
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
 NEW = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
@@ -134,6 +134,29 @@ class FakeCache:
     def read(self, harness, session_id, **options):
         self.reads.append((harness, session_id, options))
         return SimpleNamespace(kind=self.kind, age_s=self.age, ttl_s=3600)
+
+
+class RequestsCache(FakeCache):
+    """Cache's installed API, with the request-history read stuck detection needs."""
+
+    def __init__(self, kind="cold", age=4000.0):
+        super().__init__(kind, age)
+        self.request_reads = []
+
+    def last_requests(self, harness, session_id, **options):
+        self.request_reads.append((harness, session_id, options))
+        return SimpleNamespace(kind="read", newest_at=None)
+
+
+def install_cache(monkeypatch, cache):
+    """Make ``cache`` the installed cache module without changing other modules."""
+    available, load = modules.available, modules.load
+    monkeypatch.setattr(modules, "available",
+                        lambda name: name == "cache" or available(name))
+    monkeypatch.setattr(
+        modules, "load",
+        lambda name, *, interface=None: SimpleNamespace(ok=True, api=cache)
+        if name == "cache" else load(name, interface=interface))
 
 
 #: An age inside the compact window of a one-hour cache.
@@ -568,6 +591,95 @@ def test_turns_failures_end_failed_with_their_word(conn, result, word):
 def test_an_answer_that_did_not_come_is_unconfirmed(conn, reason):
     got = ask(conn, session=FakeSession([Result("failed", reason)]))
     assert (got.runs[0].outcome, got.runs[0].word) == ("unconfirmed", reason)
+
+
+def test_an_unconfirmed_clear_checks_stuck_only_after_its_run_ended(conn, monkeypatch):
+    seen = []
+
+    def after(opened, row, session_id, run_id, **options):
+        seen.append((store.get_run(opened, run_id), options["cache"]))
+        return stuck.Reading("read")
+
+    install_cache(monkeypatch, RequestsCache())
+    monkeypatch.setattr(recycle.stuck, "after", after)
+    session = FakeSession([Result("failed", "timeout")])
+    verdict = recycle.ask_expiry(SID, conn=conn, turns=FakeTurns(session),
+                                 slots_api=FakeSlots(), settings=SETTINGS)
+    assert verdict.outcome == "unconfirmed"
+    assert len(seen) == 1 and not seen[0][0].open
+    assert seen[0][1] is stuck.LOOK
+
+
+def test_the_default_cache_seam_stops_a_counted_expiry_ask(conn, monkeypatch):
+    for _ in range(2):
+        got = ask(conn, session=FakeSession([Result("failed", "timeout")]))
+        assert got.verdict.outcome == "unconfirmed"
+
+    cache = RequestsCache()
+    install_cache(monkeypatch, cache)
+    session = FakeSession()
+    verdict = recycle.ask_expiry(SID, conn=conn, turns=FakeTurns(session),
+                                 slots_api=FakeSlots(), settings=SETTINGS)
+
+    assert (verdict.outcome, verdict.word) == (None, "stuck")
+    assert session.commands == []
+    assert cache.request_reads == [("claude", SID, {})]
+
+
+def test_a_stuck_expiry_ask_sends_no_more_clear_even_at_off(conn, monkeypatch):
+    monkeypatch.setattr(
+        recycle.stuck, "read",
+        lambda *args, **kwargs: stuck.Reading(
+            "read", inputs=(stuck.Input("clear", "a", "2026-12-12T12:00:00Z", "timeout"),
+                            stuck.Input("clear", "b", "2026-12-12T12:05:00Z", "timeout"))))
+    got = ask(conn, session=FakeSession())
+    assert (got.verdict.outcome, got.verdict.word) == (None, "stuck")
+    assert got.session.commands == [] and got.runs == []
+
+
+def test_a_stuck_expiry_ask_at_restart_evaluates_the_outside_run(conn, monkeypatch):
+    reading = stuck.Reading(
+        "read", inputs=(stuck.Input("clear", "a", "2026-12-12T12:00:00Z", "timeout"),
+                        stuck.Input("clear", "b", "2026-12-12T12:05:00Z", "timeout")))
+    monkeypatch.setattr(recycle.stuck, "read", lambda *args, **kwargs: reading)
+    seen = []
+    monkeypatch.setattr(outside, "restart",
+                        lambda opened, row, session_id, **options:
+                        seen.append((row.request_id, session_id, options["reading"])) or None)
+    session = FakeSession()
+    verdict = recycle.ask_expiry(
+        SID, conn=conn, turns=FakeTurns(session), slots_api=FakeSlots(), cache=FakeCache(),
+        settings={**SETTINGS, "relaunch.stuck": "restart", "relaunch.fallback": ""})
+    assert (verdict.outcome, verdict.word) == (None, "stuck")
+    assert seen == [("r1", SID, reading)] and session.commands == []
+
+
+def test_a_stuck_compact_ask_at_restart_starts_no_outside_run(conn, monkeypatch):
+    monkeypatch.setattr(
+        recycle.stuck, "read",
+        lambda *args, **kwargs: stuck.Reading(
+            "read", inputs=(stuck.Input("clear", "a", "2026-12-12T12:00:00Z", "timeout"),
+                            stuck.Input("clear", "b", "2026-12-12T12:05:00Z", "timeout"))))
+    seen = []
+    monkeypatch.setattr(outside, "restart",
+                        lambda *args, **kwargs: seen.append((args, kwargs)) or None)
+    monkeypatch.setattr(
+        f"{__name__}.SETTINGS",
+        {**SETTINGS, "relaunch.stuck": "restart", "relaunch.fallback": ""})
+    got = ask_compact(conn)
+    assert (got.verdict.outcome, got.verdict.word) == (None, "stuck")
+    assert seen == [] and got.session.commands == [] and got.runs == []
+
+
+def test_a_stuck_compact_ask_sends_no_compaction(conn, monkeypatch):
+    monkeypatch.setattr(
+        recycle.stuck, "read",
+        lambda *args, **kwargs: stuck.Reading(
+            "read", inputs=(stuck.Input("clear", "a", "2026-12-12T12:00:00Z", "timeout"),
+                            stuck.Input("clear", "b", "2026-12-12T12:05:00Z", "timeout"))))
+    got = ask_compact(conn)
+    assert (got.verdict.outcome, got.verdict.word) == (None, "stuck")
+    assert got.session.commands == [] and got.runs == []
 
 
 def test_a_run_ended_under_the_ask_does_not_act(conn):

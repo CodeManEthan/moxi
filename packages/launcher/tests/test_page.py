@@ -336,6 +336,17 @@ def test_the_catalog_sends_the_keys_a_child_takes_whatever_harness_runs_no_child
     assert keys["definition_fields"] == claude["definition_fields"]
     assert keys["report_fields"] == claude["report_fields"]
 
+    definitions = {field["name"]: field for field in keys["definition_fields"]}
+    reports = {field["name"]: field for field in keys["report_fields"]}
+    assert definitions["report_grace_s"]["default"] == "60"
+    assert definitions["late_report"]["values"] == [
+        "at-once", "next-prompt", "log", "wake"]
+    assert reports["checklist"]["type"] == "list"
+    assert "assumptions and claims" in reports["checklist"]["doc"]
+    assert "parent replies are fed" in reports["checklist"]["doc"]
+    assert reports["stream_findings"]["default"] == "false"
+    assert reports["at_limit"]["values"] == ["checked", "as-is"]
+
 
 def test_a_catalog_row_is_spelled_as_the_command_line_spells_it():
     claude = catalog_answer()["claude"]
@@ -450,9 +461,6 @@ def test_no_presets_file_reads_empty():
     status, said, _ = get("/api/presets")
     assert status == 200 and said["state"] == "up" and said["presets"] == []
     assert said["default_children"] == [] and said["problems"] == []
-    subconscious = next(child for child in said["children"]
-                        if child["name"] == "subconscious")
-    assert subconscious["origin"] == "memory" and subconscious["user"] is False
 
 
 # --- /api/form ----------------------------------------------------------------------------

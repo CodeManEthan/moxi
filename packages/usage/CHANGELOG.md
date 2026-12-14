@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Usage takes accounts from the core accounts list. Once that list has a row for a
+  harness, an optional `[[usage_account]]` row adds only its `id` and `plan`; usage
+  ignores the account fields the core owns and the doctor names them as removable.
+  Launcher account selection follows the core default and its home-variable rule, and
+  usage asks sessions for each account's transcript root instead of keeping a suffix
+  table of its own. A legacy `opencode` or `muse` row with a folder home now uses that
+  folder itself as its source root, rather than `<home>/opencode/opencode.db` or
+  `<home>/muse/sessions`; `antigravity` already used the folder itself.
 - The index pass's child writes a flushed step line to its standard error as it reaches
   each step (started, imports done, the pass begun, the pass ended), each with its seconds
   since the child's `main` started and its wall-clock time, and `refresh_usage`'s warning

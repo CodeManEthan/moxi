@@ -120,6 +120,10 @@ session's transcript when it wrote none.
 Each run ends with its outcome and tells whom `notices` says. As it starts, each job
 deletes ended runs older than `records.keep_days`.
 
+An outside relaunch (mode `outside`) uses `outside.OutsideJob`: it skips the wait and
+turns exit, makes the last safety reads, and closes the launch's checked process tree
+before returning to this job's name, respawn and first-turn steps.
+
 **A launch through the page server** is no run: its record is its launch row. The
 launcher's page server writes what it was asked for as a request file,
 `STATE/runs/<request id>.request.json` (0600, made only if it is not there, so a ticket
@@ -160,7 +164,7 @@ from typing import Any
 from moxi import files
 from moxi import times
 
-from . import catalog, notices, parks, quiet, slots, store, targets
+from . import catalog, notices, parks, quiet, slots, store, stuck, targets
 
 log = logging.getLogger("moxi.launcher.job")
 
@@ -209,8 +213,9 @@ BIND_WAIT_S, BIND_POLL_S = 60.0, 2.0
 FIRST_READS, FIRST_READ_S = 5, 0.2
 #: The outcomes after which a run's session is down and its record can launch it again.
 REPAIRABLE = ("relaunch-failed", "gone", "exit-pending", "error")
-#: The events that mark a run as having acted on its session (the exit, or later).
-ACTED = ("exit", "respawn")
+#: The events that mark a run as having acted on its session (the outside close, exit,
+#: or later).
+ACTED = ("close", "exit", "respawn")
 #: The most times a run follows its session to a new endpoint (`follow_move`).
 MOVES = 3
 #: How often a run looks a moved session up again, in seconds; a new endpoint takes the
@@ -560,6 +565,14 @@ class RelaunchJob:
         try:
             if self.ended_here:
                 self._tell()
+                run = store.get_run(self.conn, self.run_id)
+                if (run is not None and self.row is not None
+                        and stuck.run_has_input(run, store.run_events(self.conn,
+                                                                     self.run_id))):
+                    cache = stuck.LOOK if self._cache is LOOK else self._cache
+                    stuck.after(self.conn, self.row, run.session_id, run.run_id,
+                                cache=cache, slots_api=self.slots_api,
+                                comms=self.comms, current=self.settings, now=self.wall())
         finally:
             if self.target is not None:
                 self.target.close()
@@ -1668,7 +1681,14 @@ def run(kind: str, run_id: str, *, signals: bool = False, **seams: Any) -> str:
     signal (SIGTERM, SIGINT, SIGHUP) is noted for the job to act on at its next step."""
     conn = store.connect(create=False)
     try:
-        job = JOBS[kind](conn, run_id, **seams)
+        job_class = JOBS[kind]
+        if kind == "relaunch":
+            recorded = store.get_run(conn, run_id)
+            if recorded is not None and recorded.mode == "outside":
+                from .outside import OutsideJob
+
+                job_class = OutsideJob
+        job = job_class(conn, run_id, **seams)
         if signals:
             for name in ("SIGTERM", "SIGINT", "SIGHUP"):
                 if hasattr(signal, name):

@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 from moxi_slots import api, cli, screens
-from moxi_slots.screens import (AGY_TRUST_DIR, CLAUDE_BYPASS_WARNING, CLAUDE_CHROME_DIALOG,
+from moxi_slots.screens import (AGY_CARD, AGY_FILE_ACCESS, AGY_TRUST_DIR, CLAUDE_BYPASS_WARNING, CLAUDE_CHROME_DIALOG,
                                 CLAUDE_DEV_CHANNELS, CLAUDE_EXIT_DIALOG, CLAUDE_THEME_PICKER,
                                 CLAUDE_TRUST_DIR, CLAUDE_WELCOME, SCREENS, Items, Screen,
                                 bare, find, match, plain, region)
@@ -29,6 +29,7 @@ pytestmark = pytest.mark.touches("packages/slots/src/moxi_slots/screens*")
 
 FIXTURES = Path(__file__).parent / "fixtures" / "screens"
 AGY_CAPTURES = Path(__file__).parent / "fixtures" / "agy-1.5.28-captures.txt"
+AGY_CARD_CAPTURES = Path(__file__).parent / "fixtures" / "agy-1.5.30-card-captures.txt"
 
 
 def fixture(name: str) -> str:
@@ -37,6 +38,13 @@ def fixture(name: str) -> str:
 
 def agy_capture(name: str) -> str:
     captures = AGY_CAPTURES.read_text(encoding="utf-8")
+    marker = f"=== {name} ===\n"
+    body = captures.split(marker, 1)[1]
+    return body.split("=== ", 1)[0].rstrip("\n") + "\n"
+
+
+def agy_card_capture(name: str) -> str:
+    captures = AGY_CARD_CAPTURES.read_text(encoding="utf-8")
     marker = f"=== {name} ===\n"
     body = captures.split(marker, 1)[1]
     return body.split("=== ", 1)[0].rstrip("\n") + "\n"
@@ -160,10 +168,10 @@ def test_a_ruled_screen_reads_only_below_the_rule_of_a_rule_less_capture():
     assert not held.present and held.why == "no full-width rule on screen"
 
 
-def test_the_four_read_only_screens_are_never_answerable():
+def test_the_six_read_only_screens_are_never_answerable():
     assert {s.name for s in SCREENS if not s.answerable} == \
-        {"AGY_TRUST_DIR", "CLAUDE_THEME_PICKER", "CLAUDE_WELCOME",
-         "CLAUDE_CHROME_DIALOG"}
+        {"AGY_CARD", "AGY_FILE_ACCESS", "AGY_TRUST_DIR", "CLAUDE_THEME_PICKER",
+         "CLAUDE_WELCOME", "CLAUDE_CHROME_DIALOG"}
     assert CLAUDE_CHROME_DIALOG.option == "No, keep browser tools off"
     assert all(s.to_json()["answerable"] is False for s in FIRST_RUN)
 
@@ -177,6 +185,116 @@ def test_agy_trust_matches_each_capture_at_the_captured_widths(name, width):
     held = match(AGY_TRUST_DIR, agy_capture(name), width)
     assert held.present and held.full, held.why
     assert held.rows[held.option].startswith("> Yes, I trust this folder")
+
+
+def agy_file_access_capture(width: int) -> str:
+    rule = "─" * width
+    footer = "esc to cancel"
+    tail = "auto · Gemini 4 Neon · high"
+    footer += " " * max(1, width - len(footer) - len(tail)) + tail
+    return ("● Explored 1 file (.git) (ctrl+o to expand)\n"
+            "File access\n" + rule + "\nRead: /home/you/work/.git\n"
+            "Allow access to this file?\n> 1. Yes, allow access\n"
+            "  2. No, deny access\n"
+            "  ↑/↓ Navigate\n" + footer + "\n")
+
+
+@pytest.mark.parametrize("width", [160, 80, 200])
+def test_agy_file_access_matches_at_captured_widths(width):
+    held = match(AGY_FILE_ACCESS, agy_file_access_capture(width), width)
+    assert held.present and held.full, held.why
+    assert bare(held.rows[held.option], ">") == "Yes, allow access"
+
+
+def synthetic_wrapped_card(width: int) -> str:
+    rule = "─" * width
+    footer = "esc to cancel"
+    tail = "auto · Gemini 4 Neon · high"
+    footer += " " * max(1, width - len(footer) - len(tail)) + tail
+    body = [
+        "Allow creation of this file?",
+        "> 1. Yes, allow creation",
+        "  2. Yes, and always allow non-workspace",
+        "     access",
+        "  3. No, deny creation",
+    ]
+    return "\n".join(["Card", rule, *body, "  ↑/↓ Navigate", footer, ""])
+
+
+@pytest.mark.parametrize("name", ["command-200", "create-200"])
+def test_agy_card_matches_each_real_capture(name):
+    held = match(AGY_CARD, agy_card_capture(name), 200)
+    assert held.present and held.full, held.why
+    assert held.rows[held.option].lstrip().startswith("> 1.")
+
+
+def test_agy_card_matches_a_synthetic_wrapped_option():
+    held = match(AGY_CARD, synthetic_wrapped_card(80), 80)
+    assert held.present and held.full, held.why
+
+
+def test_agy_file_access_wins_before_the_general_card():
+    held = find(SCREENS, agy_file_access_capture(200), 200)
+    assert held.screen is AGY_FILE_ACCESS
+
+
+def test_agy_card_counts_markers_only_on_numbered_option_rows():
+    held = match(AGY_CARD, agy_card_capture("command-200"), 200)
+    assert held.full, held.why
+    assert held.rows[held.marked].strip() == "> 1. Yes, run command"
+
+
+def test_agy_card_refuses_two_marked_option_rows():
+    text = agy_card_capture("create-200").replace(
+        "  2. Yes, and always", "> 2. Yes, and always")
+    held = match(AGY_CARD, text, 200)
+    assert held.present and not held.full
+    assert "2 option rows are marked" in held.why
+
+
+def test_agy_card_does_not_match_ready_working_survey_trust_or_model_output():
+    # B9's live working pane has a full-width rule directly above its input box and
+    # another directly above this `esc to cancel` footer; it has no navigation row.
+    working = "\n".join([
+        "Generating...", "─" * 80,
+        "> Auto mode: edits & safe commands auto-approved", "─" * 80,
+        "esc to cancel" + " " * 39 + "auto · Gemini 4 Neon · high", ""])
+    survey = ("How's the CLI experience so far? Help us improve:\n"
+              "[1] Good  [2] Fine  [3] Bad  [0] Skip\n")
+    model = "\n".join([
+        "Could this be a card?", "1. Yes", "2. No", "↑/↓ Navigate", "esc to cancel",
+        "─" * 80, "> Auto mode: edits & safe commands auto-approved", "─" * 80,
+        "? for shortcuts", ""])
+    agy_panes = [(agy_capture(name), width) for name, width in (
+        ("ready-200", 200),
+        ("trust-200-root", 200),
+        ("trust-200-subdir", 200),
+        ("trust-80", 80),
+    )]
+    panes = [*agy_panes, (working, 80), (survey, 80), (model, 80)]
+    for text, width in panes:
+        assert not match(AGY_CARD, text, width).present
+
+
+def test_agy_card_matches_no_claude_capture():
+    for name in EXPECTED:
+        assert not match(AGY_CARD, fixture(name), width_of(name)).present, name
+
+
+@pytest.mark.parametrize("name", ["command-200", "create-200"])
+def test_no_claude_screen_matches_an_agy_card(name):
+    text = agy_card_capture(name)
+    for screen in SCREENS:
+        if screen.name.startswith("CLAUDE_"):
+            assert not match(screen, text, 200).present, screen.name
+
+
+def test_agy_file_access_does_not_match_other_panes():
+    assert not match(AGY_FILE_ACCESS, agy_capture("ready-200"), 200).present
+    assert not match(AGY_FILE_ACCESS, agy_capture("trust-200-root"), 200).present
+    survey = "How's the CLI experience so far? Help us improve:\n[1] Good  [2] Fine  [3] Bad  [0] Skip\n"
+    assert not match(AGY_FILE_ACCESS, survey, 80).present
+    assert not match(CLAUDE_TRUST_DIR, agy_file_access_capture(160), 160).present
 
 
 def test_agy_trust_does_not_match_agys_ready_screen_or_a_quoted_first_turn():
@@ -463,10 +581,18 @@ def test_the_screen_shapes():
     assert CLAUDE_BYPASS_WARNING.option == "Yes, I accept"
     assert AGY_TRUST_DIR.move and AGY_TRUST_DIR.then == "gone"
     assert AGY_TRUST_DIR.marker == ">" and not AGY_TRUST_DIR.ruled
+    assert AGY_FILE_ACCESS.move and AGY_FILE_ACCESS.then == "gone"
+    assert AGY_FILE_ACCESS.marker == ">" and AGY_FILE_ACCESS.ruled
+    assert not AGY_FILE_ACCESS.answerable
+    assert AGY_CARD.move and AGY_CARD.then == "gone"
+    assert AGY_CARD.marker == ">" and AGY_CARD.ruled and AGY_CARD.card
+    assert not AGY_CARD.answerable
     assert {s.marker for s in SCREENS} == {">", "❯"}
 
 
 def test_the_api_re_exports_the_screens():
+    assert api.AGY_CARD is AGY_CARD
+    assert api.AGY_FILE_ACCESS is AGY_FILE_ACCESS
     assert api.AGY_TRUST_DIR is AGY_TRUST_DIR
     assert api.CLAUDE_TRUST_DIR is CLAUDE_TRUST_DIR
     assert api.CLAUDE_DEV_CHANNELS is CLAUDE_DEV_CHANNELS
@@ -483,6 +609,8 @@ def test_a_screen_checks_its_then():
         Screen("X", ("a",), "b", move=False, then="maybe")
     with pytest.raises(ValueError):
         Screen("X", (), "b", move=False, then="gone")
+    with pytest.raises(ValueError, match="card screen is read, never answered"):
+        Screen("X", ("a",), "b", move=False, then="gone", card=True)
 
 
 def test_the_first_present_screen_is_returned():

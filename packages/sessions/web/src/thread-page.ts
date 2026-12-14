@@ -103,7 +103,7 @@ import type { Asked, SwitchRow } from "./switcher.ts";
 import { CLOSE } from "./pane.ts";
 import {
   LAST_4_KB, paneTail, parseLiveTails, parseShells, runningKeys, SHELL_HARNESSES, shellEndWords, shellKey, shellMiniWords,
-  shellsPath, shellStartWords, shellStateWords, shellWhat, shownTail,
+  shellsPath, shellStartWords, shellStateWords, shellWhat, shownTail, tailsLive,
 } from "./shells.ts";
 import type { LiveTail, Shell, Shells } from "./shells.ts";
 import { SessionView } from "./view.ts";
@@ -588,8 +588,8 @@ export class SessionThread extends SessionView {
     void this.#readKept();
   }
 
-  /** Reads sessions' shells for a Claude Code or Codex session, then, for a Codex session
-   * with a shell that reads running, turns' live tails. A read that fails drops what it
+  /** Reads sessions' shells for a Claude Code or Codex session, then, for a session that
+   * offers `shells` with a shell that reads running, turns' live tails. A read that fails drops what it
    * gave; a slow read still lands unless a newer read has already landed. */
   async #readShells(): Promise<void> {
     const target = this.target;
@@ -607,8 +607,8 @@ export class SessionThread extends SessionView {
       this.#shellsLanded = read;
       this.#shells = answer.status === 200 ? parseShells(answer.data) : null;
       this.requestUpdate();
-      const running = runningKeys(this.#shells?.entries ?? [], this.#live, target.harness);
-      if (target.harness !== "codex" || !readsTurns() || running.size === 0) {
+      const running = runningKeys(this.#shells?.entries ?? [], this.#live);
+      if (!tailsLive(this.#live) || !readsTurns() || running.size === 0) {
         if (read > this.#tailsLanded) {
           this.#tailsLanded = read;
           this.#tails = null;
@@ -960,7 +960,7 @@ export class SessionThread extends SessionView {
   /** The shells that read running now: open, with turns listing the session (`shells.ts`). */
   #runningNow(): Set<string> {
     const target = this.target;
-    return target !== null ? runningKeys(this.#shells?.entries ?? [], this.#live, target.harness) : new Set();
+    return target !== null ? runningKeys(this.#shells?.entries ?? [], this.#live) : new Set();
   }
 
   /** The shell sessions lists under `key`; null where it lists none such now. */

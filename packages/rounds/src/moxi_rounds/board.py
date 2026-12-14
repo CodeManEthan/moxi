@@ -19,16 +19,18 @@ the order the flows list them, `verify-build`, `finish`), then `ratify`, `retro`
 **Cells** take the first state of `STATES` that fits:
 
 - `yours`: the docket with open questions; `ratify`
-  with decisions not ruled that are put to the operator; `close` with open jobs for
-  the operator. `count` says how many.
+  with decisions not ruled that are put to the operator; `close` with open jobs or
+  switches for the operator. `count` says how many.
 - `none`: the step is skipped, or it is the docket of a round that never had a
   question.
-- `done`: the step is done.
+- `done`: the step is done. A finish's word is `landed`, or `still off` while a switch
+  of its stage is open; its record lists the open ids.
 - `failed`: not settled, and the design's newest verdict for its current version sent
   it back; the check's newest run at the build's tip failed, or CI's newest read
   there is red; the build's newest verdict sent it back; a command step's newest run
   at the tip failed.
-- `owed`: the step is ready, or `close` while a rejected decision's fix is owed.
+- `owed`: the step is ready; `close` while a due switch step the lead owes is open
+  (word `switch`), else while a rejected decision's fix is owed (word `fix`).
 - `waiting`: the step is waiting.
 - `child`: the step is not built and its stage stands for a child round.
 - `todo`: the rest, `close` with nothing above among them.
@@ -47,6 +49,10 @@ and the end cells; then a line for each other stage with an open build; then the
 other stages, folded. Each line carries its stage's current build's workers and
 where that build was started (`staffed`), and each round where its newest build was;
 the records of the workers end as every round's logs read together say (`workers`).
+Each line carries its stage's facts too (`stage_facts`): its repo, child round, `after`,
+`needs` each as that round's log reads it, and its commission's waits, each with its
+`kind` and `subject` as `steps` gives them. Each round carries when it opened and its
+frozen versions.
 **Groups**, first that fits: `yours`, `stuck` (a failed cell; a
 stage whose first step not settled is `finish` and waiting; a design changed since
 its version was frozen while it still holds a commission to come), `wrapping` (`retro` ready, or every stage of the plan
@@ -75,9 +81,9 @@ from pathlib import Path
 from typing import Any
 
 from . import (answering, builds, checking, ci, closing, corrections, decisions, drift,
-               findings, finish_actions, flows, holds, leads, next_step, pointers, questions,
-               report_block, showing, skips, stages, step_workers, steps, timing, versions,
-               waits, workers)
+               findings, finish_actions, flows, holds, leads, needs, next_step, pointers,
+               questions, report_block, showing, skips, stages, step_workers, steps, switches,
+               timing, versions, waits, workers)
 from . import state as states
 
 # -- the columns -------------------------------------------------------------------------
@@ -215,16 +221,21 @@ def part(found: showing.Shown, seen: Mapping, *, models: Mapping | None = None) 
 @dataclass(frozen=True)
 class Items:
     """What of the operator's a round holds, as what waits on the operator gives it:
-    open `questions`, `decisions` not ruled that are put to the operator, and open
-    `jobs`, each a tuple of ids."""
+    open `questions`, `decisions` not ruled that are put to the operator, open `jobs`,
+    and the `switches` that are the operator's (waiting on an on or off, a due step
+    only the operator does, or a mark), each a tuple of ids. `switch_marks` is the
+    subset whose answered-off install question only needs its mark."""
 
     questions: tuple[str, ...] = ()
     decisions: tuple[str, ...] = ()
     jobs: tuple[str, ...] = ()
+    switches: tuple[str, ...] = ()
+    switch_marks: tuple[str, ...] = ()
 
     @property
     def count(self) -> int:
-        return len(self.questions) + len(self.decisions) + len(self.jobs)
+        return (len(self.questions) + len(self.decisions) + len(self.jobs)
+                + len(self.switches))
 
 
 def items_of(waiting: Mapping, name: str) -> Items:
@@ -237,7 +248,32 @@ def items_of(waiting: Mapping, name: str) -> Items:
         decisions=tuple(one["id"] for one in waiting.get("decisions", ())
                         if one.get("holder") == name and one.get("not_put") is None),
         jobs=tuple(one["id"] for one in waiting.get("waits", ())
-                   if one.get("round") == name and waits.is_job(one["id"])))
+                   if one.get("round") == name and waits.is_job(one["id"])),
+        switches=tuple(one["id"] for one in waiting.get("switches", ())
+                       if one.get(ROUND_PART) == name),
+        switch_marks=tuple(one["id"] for one in waiting.get("switches", ())
+                           if one.get(ROUND_PART) == name and one.get("asks") == "mark"))
+
+
+def still_off(state: states.State, stage: str) -> tuple[str, ...]:
+    """The ids of the open switches of `stage`: while any is, its finish reads `still
+    off`."""
+    return tuple(one.id for one in switches.open_of(state) if one.stage == stage)
+
+
+def switch_steps_owed(state: states.State, items: Items) -> tuple[str, ...]:
+    """The ids of the due switch steps that are open and not the operator's (`items`),
+    the lead's."""
+    return tuple(one.id for one in switches.steps_of(state)
+                 if one.id not in items.switches)
+
+
+def _lead_owes_only_marks(state: states.State, items: Items) -> bool:
+    with switches.one_show_per_module():
+        owed = [switches.obligation(one) for one in switches.steps_of(state)
+                if one.id not in items.switches]
+    return bool(owed) and all(one is not None and one.what == switches.MARK_OWED
+                              for one in owed)
 
 
 def fixes_owed(state: states.State) -> tuple[waits.Wait, ...]:
@@ -350,6 +386,8 @@ def _done_word(part_: Part, step: steps.Step) -> str | None:
         newest = None if build is None else ci.newest(part_.state, step.stage)
         return "green" if newest is not None and newest.get("reading") == ci.GREEN else None
     if step.step == steps.FINISH:
+        if step.stage is not None and still_off(part_.state, step.stage):
+            return "still off"
         return "landed"
     return None
 
@@ -425,8 +463,13 @@ def cell(part_: Part, step: steps.Step, items: Items) -> dict:
 
 def close_cell(part_: Part, items: Items) -> dict:
     """The close's cell: what holds the round's close."""
-    if items.jobs:
-        return _cell(YOURS, count=len(items.jobs), by=OPERATOR)
+    if items.jobs or items.switches:
+        marks_only = (not items.jobs and len(items.switch_marks) == len(items.switches))
+        return _cell(YOURS, word="mark" if marks_only else None,
+                     count=len(items.jobs) + len(items.switches), by=OPERATOR)
+    if switch_steps_owed(part_.state, items):
+        return _cell(OWED, word="mark" if _lead_owes_only_marks(part_.state, items)
+                     else "switch", by=LEAD)
     if fixes_owed(part_.state):
         return _cell(OWED, word="fix", by=LEAD)
     return _cell(TODO)
@@ -470,6 +513,29 @@ def lead_stage(part_: Part) -> str | None:
     return plan[-1].id
 
 
+def wait_of(one) -> dict:
+    """A commission wait as the board serves it: its kind, subject, reason and fix."""
+    return {"kind": one.kind, "subject": one.subject, "reason": one.reason,
+            "fix": one.fix}
+
+
+def stage_facts(part_: Part, stage: str | None,
+                reader: needs.Reader | None = None) -> dict:
+    """What a line says of its stage beside its cells: its `repo`, the child round it
+    stands for, its `after`, its `needs` each with how it reads (`reader`, else
+    `needs.read`, from that round's log), and its commission's `waits` as `next` gives
+    them. A line with no stage, or a stage the plan no longer holds, has none."""
+    planned = None if stage is None else stages.find(part_.state, stage)
+    if planned is None:
+        return {"repo": None, "round": None, "after": [], "needs": [], "waits": []}
+    reader = needs.read if reader is None else reader
+    commission = part_.step(steps.COMMISSION, stage)
+    return {"repo": planned.repo, "round": planned.round, "after": list(planned.after),
+            "needs": [{"need": one, "state": reader(one)} for one in planned.needs],
+            "waits": [] if commission is None else [wait_of(one)
+                                                   for one in commission.waits]}
+
+
 def _row(columns_: Sequence[Mapping], found: Mapping, *, parts: Sequence[str],
          stage: str | None, here: Iterable[tuple[str, str | None]]) -> list[dict | None]:
     here = set(here)
@@ -492,9 +558,11 @@ def _key(step: steps.Step | None) -> tuple[str, str | None] | None:
 
 def lines(part_: Part, columns_: Sequence[Mapping], items: Items,
           found: Mapping | None = None,
-          known: workers.Workers | None = None) -> tuple[list[dict], dict]:
+          known: workers.Workers | None = None,
+          reader: needs.Reader | None = None) -> tuple[list[dict], dict]:
     """The round's lines, each `{kind, stage, branch, fold, phrase, cells, workers,
-    started_in}`, and its `folds`: the round line, a line for each other stage with an
+    started_in}` and its stage's facts (`stage_facts`, reading needs with `reader`),
+    and its `folds`: the round line, a line for each other stage with an
     open build, then the rest of the stages folded (`more` with `FOLD_MORE` or fewer of
     them, else the finished ones `landed` and the others `not-started`). A line's
     `workers` and `started_in` are its stage's current build's (`staffed`), with
@@ -504,7 +572,8 @@ def lines(part_: Part, columns_: Sequence[Mapping], items: Items,
 
     def staff(stage: str | None) -> dict:
         listed, started = staffed(part_, stage, known)
-        return {"workers": listed, "started_in": started}
+        return {"workers": listed, "started_in": started,
+                **stage_facts(part_, stage, reader)}
 
     state = part_.state
     plan = stages.in_plan(state)
@@ -649,7 +718,8 @@ def phrase(part_: Part, found: Mapping, items: Items, *,
         for count, word, many, suffix in (
                 (len(items.questions), "question", None, "Q"),
                 (len(items.decisions), "decision", None, "D"),
-                (len(items.jobs), "job for you", "jobs for you", "J")):
+                (len(items.jobs), "job for you", "jobs for you", "J"),
+                (len(items.switches), "switch for you", "switches for you", "N")):
             if count:
                 made.append(_part(_plural(count, word, many), f"{count}{suffix}", YOURS))
     stage_ids = ([stage] if stage is not None
@@ -740,16 +810,24 @@ def rev(value: Mapping) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
 
 
+def opened_at(state: states.State) -> str | None:
+    """When the round opened: the time of its `round.opened` event, in every flow."""
+    return next((event.get("at") for event in state.history
+                 if event.get("type") == "round.opened"), None)
+
+
 def round_value(part_: Part, columns_: Sequence[Mapping], items: Items, *,
                 step: Mapping | None, counts: Mapping, stalls: Sequence[Mapping] = (),
-                known: workers.Workers | None = None) -> dict:
+                known: workers.Workers | None = None,
+                reader: needs.Reader | None = None) -> dict:
     """The round as the board shows it: what its show says of it, its lead, `step` and
-    `counts` as the rounds listing gives them, its group, phrase, lines and folds, and
-    where its newest build was started (`started_in`). `known` is as `staffed` takes
-    it."""
+    `counts` as the rounds listing gives them, its group, phrase, lines and folds,
+    where its newest build was started (`started_in`), when it opened (`opened_at`)
+    and its frozen versions, each `{n, at}`, oldest first. `known` is as `staffed`
+    takes it, and `reader` as `stage_facts` does."""
     state = part_.state
     found = cells(part_, items)
-    made_lines, folds = lines(part_, columns_, items, found, known)
+    made_lines, folds = lines(part_, columns_, items, found, known, reader)
     version = versions.current(state)
     value = {"name": part_.name, "project": part_.found.project, "slug": part_.found.slug,
              "description": state.description, "flow": state.flow,
@@ -760,7 +838,9 @@ def round_value(part_: Part, columns_: Sequence[Mapping], items: Items, *,
              "lead": part_.lead, "group": group(part_, found, items),
              "phrase": phrase(part_, found, items), "mine": items.count,
              "last_at": last_at(part_), "lines": made_lines, "folds": folds,
-             "started_in": workers.round_started_in(state.history)}
+             "started_in": workers.round_started_in(state.history),
+             "opened_at": opened_at(state),
+             "versions": [{"n": one.n, "at": one.at} for one in state.versions]}
     value["rev"] = rev(value)
     return value
 
@@ -821,6 +901,7 @@ ACT_WORDS: dict[str, str] = {
     "stage.declared": "stage declared", "stage.changed": "stage changed",
     "stage.start_set": "self-start set",
     "ruling.recorded": "ruling recorded", "ruling.shown": "rulings shown",
+    "ruling.tagged": "ruling tagged",
     "build.commissioned": "commissioned", "build.claimed": "claimed",
     "step.claimed": "step claimed", "step.worker": "step worker set",
     "act.agent": "worker's agent settled", "check.ran": "check ran",
@@ -828,6 +909,7 @@ ACT_WORDS: dict[str, str] = {
     "precheck.ran": "pre-check part recorded",
     "precheck.started": "pre-check part started",
     "render.ran": "render command ran",
+    "systems.read": "target systems read",
     "finding.marked": "finding marked", "wait.marked": "job marked",
     "wait.misfiled": "job marked misfiled",
     "brief.sized": "brief sized", "finish.action": "finish step run",
@@ -957,12 +1039,14 @@ EVENT_STEPS: dict[str, str | None] = {
     "check.requested": steps.CHECK,
     "precheck.ran": steps.CHECK,
     "precheck.started": steps.CHECK,
+    "systems.read": steps.CHECK,
     "render.ran": steps.RENDER,
     "wait.marked": CLOSE, "wait.misfiled": CLOSE, "finish.action": steps.FINISH,
     "finish.done": steps.FINISH, "finish.kept": steps.FINISH,
     "lock.cleared": steps.FINISH, "repair": None, "round.closed": CLOSE,
     "round.dropped": CLOSE, "verdict.recorded": None, "ruling.recorded": None,
     "check.ran": None, "brief.sized": None, "lead.changed": None,
+    "ruling.tagged": None,
     "queue.join": steps.FINISH, "queue.urgent": steps.FINISH,
     "queue.left": steps.FINISH, "queue.batch": steps.FINISH,
     "queue.landed": steps.FINISH, "queue.ejected": steps.FINISH,
@@ -1030,10 +1114,10 @@ def events_of(part_: Part, column: str | None, stage: str | None) -> list[dict]:
 
 # -- records -----------------------------------------------------------------------------
 
-STEP, CARD, QUESTION, DECISION, WAIT, RULING = (
-    "step", "card", "question", "decision", "wait", "ruling")
+STEP, CARD, QUESTION, DECISION, WAIT, RULING, SWITCH = (
+    "step", "card", "question", "decision", "wait", "ruling", "switch")
 #: What a record can be of.
-WHATS = (STEP, CARD, QUESTION, DECISION, WAIT, RULING)
+WHATS = (STEP, CARD, QUESTION, DECISION, WAIT, RULING, SWITCH)
 
 
 def _by_severity(listed: Iterable[Mapping]) -> dict:
@@ -1080,6 +1164,8 @@ def _facts(part_: Part, column: str, stage: str | None,
                   ["shares", ", ".join(f"{one['round']} {one['stage']}"
                                        for one in data.get("shares", ())) or None],
                   ["problem", (data.get("problem") or {}).get("reason")]]
+    elif column == steps.FINISH and stage is not None:
+        facts += [["still off", ", ".join(still_off(state, stage)) or None]]
     return [{"key": key, "value": _fact_word(value)} for key, value in facts
             if value is not None]
 
@@ -1247,7 +1333,7 @@ def record(part_: Part, column: str, stage: str | None, items: Items, *,
     elif column == steps.RATIFY:
         made["items"] = list(items.decisions)
     elif column == CLOSE:
-        made["items"] = list(items.jobs)
+        made["items"] = [*items.jobs, *items.switches]
         ratify = (closing.RATIFY_DEFAULT if settings is None
                   else closing.ratify_of(settings, part_.name))
         # The part's steps were read with this `seen`, which holds the ratify setting
@@ -1270,6 +1356,10 @@ def answer_line(what: str, name: str, entry: Mapping) -> str:
         return decisions.rule_line(name, entry["id"])
     if what == WAIT:
         return waits.mark_line(name, entry["id"])
+    if what == SWITCH:
+        if entry.get("asks") in ("mark", "step"):
+            return switches.mark_line(name, entry["id"])
+        return switches.rule_line(name, entry["id"])
     raise ValueError(what)
 
 

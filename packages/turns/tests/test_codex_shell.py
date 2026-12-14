@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import psutil
 import pytest
 
 from moxi_dev.testing import PROC_WAIT_S
@@ -57,25 +58,84 @@ def run_env() -> dict[str, str]:
     return env
 
 
-def ping_when_ready(shell: codex_shell.HookShell, root: Path) -> codex_shell.Ran:
+def ping_when_ready(shell: codex_shell.HookShell, root: Path,
+                    *, ready_wait_s: float = PROC_WAIT_S) -> codex_shell.Ran:
     """Run the stand-in ping through ``shell`` once the shell answers a trivial command.
 
     The shell's first start (Windows PowerShell 5.1 on a loaded machine is slow) is waited
     for under the kit's process wait, so only the ping itself runs under the doctor's
-    budget. A shell that never answers fails the row here, named.
+    budget. A shell that never answers fails the row here, named. ``ready_wait_s`` is a
+    test input the stand-in row passes short for that row only; it is not a new bound
+    on a real wait.
     """
+    recorded: dict[str, object] = {}
+    descendants: list[psutil.Process] = []
+
+    class ReadyPopen(subprocess.Popen):
+        """A process that records its state just before it is killed."""
+
+        def kill(self):  # noqa: A003 -- the Popen method it overrides
+            recorded["killed"] = True
+            try:
+                polled = self.poll()
+                recorded["poll"] = polled
+                recorded["machine_cpu_percent"] = psutil.cpu_percent()
+                if polled is None:
+                    try:
+                        proc = psutil.Process(self.pid)
+                        times = proc.cpu_times()
+                        recorded["status"] = proc.status()
+                        recorded["cpu_s"] = times.user + times.system
+                        recorded["threads"] = proc.num_threads()
+                        recorded["children"] = [child.pid for child in proc.children()]
+                        descendants.extend(proc.children(recursive=True))
+                    except psutil.Error as exc:
+                        recorded["psutil_error"] = f"{type(exc).__name__}: {exc}"
+            except Exception as exc:  # noqa: BLE001 -- recorded, not raised
+                recorded["psutil_error"] = f"{type(exc).__name__}: {exc}"
+            super().kill()
+            for child in descendants:
+                try:
+                    child.kill()
+                except psutil.Error:
+                    pass
+
+        def communicate(self, input=None, timeout=None):  # noqa: A002 -- Popen's name
+            out, err = super().communicate(input, timeout=timeout)
+            if recorded.get("killed"):
+                recorded["drain_stdout"] = (out or b"").decode("utf-8", "replace")
+                recorded["drain_stderr"] = (err or b"").decode("utf-8", "replace")
+            return out, err
+
+    psutil.cpu_percent()
     started = time.monotonic()
-    ready = codex_shell.run_command("exit 0", shell, stdin="", timeout_s=PROC_WAIT_S,
-                                    env=run_env())
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(codex_shell.subprocess, "Popen", ReadyPopen)
+        ready = codex_shell.run_command("exit 0", shell, stdin="", timeout_s=ready_wait_s,
+                                        env=run_env())
     ready_s = time.monotonic() - started
-    assert ready.error is None and ready.returncode == 0, \
-        f"{shell.program} never answered 'exit 0' within {PROC_WAIT_S:g} s: {ready}"
+    print(f"{shell.program}: ready in {ready_s:.2f} s")
+    readings = (
+        f"poll={recorded.get('poll')} status={recorded.get('status')} "
+        f"cpu_s={recorded.get('cpu_s')} threads={recorded.get('threads')} "
+        f"children={recorded.get('children')} "
+        f"machine_cpu_percent={recorded.get('machine_cpu_percent')} "
+        f"drain_stdout={recorded.get('drain_stdout')!r} "
+        f"drain_stderr={recorded.get('drain_stderr')!r} "
+        f"psutil_error={recorded.get('psutil_error')}"
+    )
+    if ready.error is not None:
+        raise AssertionError(
+            f"{shell.program} never answered 'exit 0' within {ready_wait_s:g} s "
+            f"after {ready_s:.2f} s: {ready}; {readings}")
+    assert ready.returncode == 0, \
+        f"{shell.program} answered 'exit 0' with returncode {ready.returncode} " \
+        f"after {ready_s:.2f} s: {ready}; {readings}"
     command = codex_shell.command_line(stand_in_ping(root), shell)
     started = time.monotonic()
     ran = codex_shell.run_command(command, shell, stdin="{}",
                                   timeout_s=codex_shell.RUN_CHECK_S, env=run_env())
-    print(f"{shell.program}: ready in {ready_s:.2f} s, "
-          f"ping in {time.monotonic() - started:.2f} s")
+    print(f"{shell.program}: ping in {time.monotonic() - started:.2f} s")
     return ran
 
 
@@ -381,6 +441,39 @@ def test_a_ping_at_a_spaced_path_runs_under_the_shell_codex_picks_here(tmp_path)
     shell = codex_shell.hook_shell()
     ran = ping_when_ready(shell, tmp_path)
     assert answered(ran), ran
+
+
+def test_ping_when_ready_leaves_the_tests_patches_in_place(tmp_path):
+    names = ("MOXI_TURNS_STATE_HOME", "MOXI_TURNS_DATA_HOME",
+             "MOXI_TURNS_CONFIG_HOME", "FAKE_CLAUDE_DIR")
+    before = {name: os.environ.get(name) for name in names}
+    ran = ping_when_ready(codex_shell.hook_shell(), tmp_path)
+    assert answered(ran), ran
+    assert {name: os.environ.get(name) for name in names} == before
+
+
+def test_a_shell_that_never_answers_names_its_state_at_the_cut(tmp_path):
+    # ready_wait_s here is a test input for this stand-in row only, not a bound on a real wait.
+    stand_in_ready_wait_s = 2.0
+    sleep = "import time; time.sleep(60)"
+    if os.name == "nt":
+        shell = codex_shell.HookShell(
+            codex_shell.CMD, "cmd.exe",
+            ("/c", sys.executable, "-c", sleep))
+    else:
+        shell = codex_shell.HookShell(
+            codex_shell.POSIX, sys.executable, ("-c", sleep))
+    with pytest.raises(AssertionError) as caught:
+        ping_when_ready(shell, tmp_path, ready_wait_s=stand_in_ready_wait_s)
+    message = str(caught.value)
+    assert "never answered 'exit 0'" in message
+    for field in ("poll=", "status=", "cpu_s=", "threads=", "children=",
+                  "machine_cpu_percent=", "drain_stdout=", "drain_stderr=",
+                  "psutil_error="):
+        assert field in message, message
+    # The drain is read, not left timed out by a child the kill left running.
+    assert "drain_stdout=None" not in message, message
+    assert "drain_stderr=None" not in message, message
 
 
 def test_a_command_naming_a_missing_program_fails_the_check(tmp_path):

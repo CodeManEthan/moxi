@@ -170,6 +170,7 @@ def test_every_verb_has_a_handler():
         "end-child",
         "exit-session",
         "exits",
+        "feed-child",
         "fire",
         "fork",
         "handoff",
@@ -478,6 +479,25 @@ def test_preview_names_the_first_turn_owed_and_the_rows_not_applied(work, monkey
                                      "  Brief from launcher", "", "  Go."]
 
 
+def test_preview_puts_linked_worktree_reads_on_the_trust_line(
+        work, monkeypatch, capsys):
+    monkeypatch.setattr(api, "preview", lambda request, **kw: common.Composition(
+        harness="antigravity", mode="interactive", target="slot", argv=("agy",),
+        env={}, values={"trust": {
+            "line": "the folder is trusted for this launch",
+            "git": {"line": "git: reads .git and the common directory"},
+        }, "reach": {"dirs": ["/state/queue/j"],
+                     "line": "adds /state/queue/j to add_dir for this launch"}}))
+    code, out, err = run(["preview"], capsys)
+    assert code == codes.OK and err == ""
+    lines = out.splitlines()
+    trust = ("folder trust: the folder is trusted for this launch; git: reads .git and "
+             "the common directory")
+    assert trust in lines
+    assert lines[lines.index(trust) + 1] == (
+        "reach: adds /state/queue/j to add_dir for this launch")
+
+
 def test_a_go_preview_starts_on_a_typed_handoff_or_on_words_after_the_dashes(
         work, tmp_path, capsys):
     # A go launch needs a first turn. A typed --handoff is one, sent as the session's
@@ -692,7 +712,7 @@ def none_shipped(monkeypatch):
     """No installed module ships a child preset, whatever is installed here."""
     from moxi_launcher import children
 
-    monkeypatch.setattr(children, "shipped", lambda entries=None: ({}, {}))
+    monkeypatch.setattr(children, "_read_shipped", lambda entries=None: ({}, {}, {}))
 
 
 def test_presets_list_with_no_file(capsys, none_shipped):

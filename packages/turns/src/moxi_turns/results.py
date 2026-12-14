@@ -23,13 +23,16 @@ from typing import Any, ClassVar
 #: the guard list at its tool calls. `after-tool`: an `after-tool` row's text reaches the
 #: model after the tool. `usage`: the session reports usage (Claude's readings, Codex's
 #: limits). `mcp-token`: the Codex host's `mcp.reload`. `environ`: the `environ` method.
+#: `reply-text`: listener events can carry the main loop's visible assistant text.
 #: `fork`: the `fork` method, a fork of the session's main loop. `keep`: the `keep` option
 #: of `deliver`, `fork` and `fork.continue`, and the `ack` method. `stale-agents`: the
 #: endpoint judges which `waiting` subagents are stale, and every reader of its agent list
 #: (`agents`, `facts.agents`, the busy checks) reads them `idle`.
 CAPABILITIES = ("deliver", "only-if-idle", "steer", "stop-handler", "clear", "exit",
                 "compact", "agents", "shells", "stop-shells", "guards", "after-tool", "usage",
-                "mcp-token", "environ", "fork", "keep", "stale-agents")
+                "reply-text",
+                "mcp-token", "environ", "fork", "keep", "stale-agents", "interactions",
+                "chat", "options", "cancel", "turn-end", "interaction-guards")
 
 #: The most names one `environ` call may ask.
 ENV_MAX_NAMES = 64
@@ -361,7 +364,8 @@ class TurnEnded(_Notification):
 
     `deliveries` holds every delivery the turn took: the opening one first (`opened`),
     then each steered one in the order taken (`steered`). `command` is as on
-    `TurnStarted`. `error` is the harness's one-line error when it supplied one.
+    `TurnStarted`. `error` is the harness's one-line error when it supplied one;
+    `stop_reason` is the ACP reason, or None on another transport.
     """
 
     METHOD = "turn.ended"
@@ -373,6 +377,7 @@ class TurnEnded(_Notification):
     deliveries: tuple[DeliveryRef, ...] = ()
     command: str | None = None
     error: str | None = None
+    stop_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -382,6 +387,22 @@ class Gone(_Notification):
 
     METHOD = "session.gone"
     reason: str
+
+
+@dataclass(frozen=True)
+class InteractionOpened(_Notification):
+    """An interaction opened: `interaction` is its record as the host minted it."""
+
+    METHOD = "interaction.opened"
+    interaction: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class InteractionClosed(_Notification):
+    """An interaction closed: `interaction` is its record with `how` and `by` set."""
+
+    METHOD = "interaction.closed"
+    interaction: dict[str, Any] = field(default_factory=dict)
 
 
 # -- values -----------------------------------------------------------------------------
@@ -425,6 +446,8 @@ class Facts(_Value):
     ended_at: float | None = None
     box: str | None = None
     live_error: str | None = None
+    #: The count of open interactions; None where the session has none to count.
+    interactions: int | None = None
 
 
 @dataclass(frozen=True)
@@ -537,12 +560,13 @@ class Ended(_Value):
 class Ran(_Value):
     """A session command ran. After `clear`, `new_session_id` is the new session's id;
     after `compact`, None. `shells` reports the stop of a command given `stop_shells`, and
-    is None without it."""
+    is None without it. `warning` is the warning an `exit` carried, or None."""
 
     KIND = "ran"
     _NESTED = {"shells": Shells}
     new_session_id: str | None = None
     shells: Shells | None = None
+    warning: str | None = None
 
 
 @dataclass(frozen=True)
@@ -560,9 +584,11 @@ class Failed(_Value):
 class Passed(_Value):
     """The wire's answer to an `exit` the harness's gate let through. It is not a result a
     caller sees: the library turns it into `Ran` once the harness process is gone, or
-    `Failed("not-exited")` when it still runs after the bound."""
+    `Failed("not-exited")` when it still runs after the bound. `warning` is the warning
+    the exit carried, which that `Ran` keeps, or None."""
 
     KIND = "passed"
+    warning: str | None = None
 
 
 @dataclass(frozen=True)
@@ -602,12 +628,22 @@ class SessionEvent:
       and `record_path`, the file the harness writes this session's records to (None
       where it has none); `deadline`, the `time.monotonic()` time by which the rows'
       answers must be back in turns' hands (the ask's arrival plus
-      `after_tool.wait_ms`), past which an answer is dropped whole. For a row that names
+      `after_tool.wait_ms`), past which an answer is dropped whole. On the main loop
+      (`agent_id` None), also `own`, true when the person's own prompt opened or joined
+      the open turn and false otherwise, and, for a row whose `reply_text` option asks
+      for it, `reply_text`, the main loop's visible assistant text in the current turn so
+      far, read live from the harness (None when no row asked, the turn has no visible
+      text yet, or the harness cannot read mid-turn text); a subagent's call leaves both
+      None. For a row that names
       the call's tool (its `tools` option) on Claude Code, also `tool_input`, the
       tool's input object, and `tool_response`, the tool's result as the harness held it
       before the model's preview was made of it; when the two would not fit a 4 MiB
       message they are None and `tool_io_dropped` is true. Every other row, every other
       harness and every call of a tool no row names leaves all three None.
+    - On `turn`: `own`, true when the person's own prompt opened or joined the turn and
+      false otherwise; and, for a row whose `reply_text` option asks for it, `reply_text`,
+      the main loop's visible assistant text in the turn (None when no row asked, the
+      turn had no visible text, or the harness gives none).
     - On `ready`: `record_path`, the file the harness writes this session's records to
       as the adapter knows it at the event (None where it knows none).
     - On `prompt`: `text`, the prompt as the harness gave it, except on the turn a
@@ -671,6 +707,12 @@ class SessionEvent:
     tool_io_dropped: bool | None = None
     #: On `prompt`: the request API of the session's model, where the harness names it.
     api: str | None = None
+    #: On main-loop `after-tool` and `turn`, for a row that asks for it: the main loop's
+    #: visible assistant text in the current turn so far, read live from the harness;
+    #: None when no row asked, there is no visible text yet, or the harness gives none.
+    reply_text: str | None = None
+    #: On `interaction`: the interaction's record as it opened.
+    interaction: dict[str, Any] | None = None
 
 
 #: How a prompt waits for a child it fired: not at all, up to `wait_s`, or until the
@@ -687,8 +729,8 @@ class Fired:
     else `wait_s`; `lifetime`, `until-report` (a newer firing of the same child supersedes
     an open one) or `with-parent`; `delivery`, `with-prompt` or `while-running`, and
     `late_report`, where a `with-prompt` report that arrives after its prompt has gone
-    goes. turns registers the invocation whatever the hold, and keeps the prompt until
-    each hold has ended."""
+    goes; and `life_s`, the open invocation's bound from `launched`. turns registers the
+    invocation whatever the hold, and keeps the prompt until each hold has ended."""
 
     invocation: str
     child: str
@@ -698,6 +740,8 @@ class Fired:
     lifetime: str = "until-report"
     delivery: str = "while-running"
     late_report: str = "at-once"
+    #: Once `launched` arrives, how long the invocation may stay open; None for no bound.
+    life_s: float | None = None
 
 
 _KINDS: dict[str, type[_Value]] = {
@@ -705,7 +749,8 @@ _KINDS: dict[str, type[_Value]] = {
                               Passed, StopFacts)}
 
 _METHODS: dict[str, type[_Notification]] = {
-    cls.METHOD: cls for cls in (Ready, TurnStarted, TurnSteered, TurnEnded, Gone)}
+    cls.METHOD: cls for cls in (Ready, TurnStarted, TurnSteered, TurnEnded, Gone,
+                                InteractionOpened, InteractionClosed)}
 
 #: The notifications a `watch` connection carries, in no particular order.
 NOTIFICATIONS = tuple(_METHODS)
@@ -744,6 +789,7 @@ __all__ = ["CAPABILITIES", "ENV_MAX_NAMES", "MCP_SETTLE_S", "OUTCOMES",
            "FAILED_UNANSWERED",
            "FAILED_TIMEOUT", "SHELL_UNLISTED", "NOTIFICATIONS", "check_ref",
            "DeliveryRef", "OpenTurn", "Agent", "LeftShell", "Shells", "Ready",
+           "InteractionClosed", "InteractionOpened",
            "TurnStarted", "TurnSteered", "TurnEnded", "Gone", "Facts", "Agents", "Started",
            "Refused", "Lost", "Ended", "Ran", "Failed", "Passed", "StopFacts",
            "SessionEvent", "HOLDS", "Fired", "from_wire", "from_notification"]

@@ -59,13 +59,15 @@ happened comes back through the endpoint's adapter-side calls:
                                           children's holds stay open for
                                           `endpoint.hold_wait(id)` or
                                           `endpoint.hold_release(id, reason)`
-    endpoint.turn_started(turn_id, delivery_id=None)
+    endpoint.turn_started(turn_id, delivery_id=None, prompted=None)
                                           a main-loop turn started; the adapter's tie
-                                          names the delivery that took it
+                                          names the delivery that took it; `prompted`
+                                          says whether an asked prompt opened it
+                                          (False: never own; None: can't tell)
     endpoint.turn_started(turn_id, command="compact")
                                           a main-loop turn the harness ran for a turns
                                           compaction (Codex runs one as a turn)
-    endpoint.turn_started(turn_id, held=True)
+    endpoint.turn_started(turn_id, held=True, prompted=None)
                                           a main-loop turn started whose delivery, if
                                           any, is decided later (Claude Code's tie):
                                           the ledger opens it now, its events wait
@@ -76,7 +78,9 @@ happened comes back through the endpoint's adapter-side calls:
     endpoint.lost(delivery_id, reason)    the adapter cannot say which turn, if any,
                                           took a delivery (reason `untied: …`)
     endpoint.learn_session(session_id)    the adapter learned the session's id
-    endpoint.turn_ended(turn_id, outcome) the open main-loop turn ended
+    endpoint.turn_ended(turn_id, outcome, stop_reason=None)
+                                          the open main-loop turn ended; an ACP adapter
+                                          gives its protocol stop reason
     endpoint.entering(delivery_id) -> str | None
                                           a delivery is about to take effect: an
                                           only-if-idle one is re-checked against the
@@ -222,6 +226,10 @@ class Live:
     #: read (it could not be, or the harness has no box to read). Last, so a positional
     #: `Live(agents, draft, shells)` keeps its meaning.
     box: str | None = None
+    #: Work the profile declares unreported: it never keeps the session busy.
+    unreported: int = 0
+    #: Of `unreported`, the background shells: left out once, not twice.
+    unreported_shells: int = 0
 
     @classmethod
     def of(cls, agents: Agents, *, draft: bool = False) -> Live:
@@ -240,7 +248,10 @@ class Live:
         command with `stop_shells` reads it."""
         if self.agents is None:
             return include_shells or self.without_shells is None or self.without_shells > 0
-        return self.agents - (0 if include_shells else max(0, self.shells)) > 0
+        counted = self.agents - max(0, self.unreported)
+        if not include_shells:
+            counted -= max(0, self.shells - max(0, self.unreported_shells))
+        return counted > 0
 
 
 @dataclass(frozen=True)
@@ -357,6 +368,12 @@ class Harness:
         oldest first, read live from the harness. The base gives none."""
         return ()
 
+    def reply_text(self) -> str | None:
+        """The main loop's visible assistant text in the current turn so far, read live
+        from the harness; None when there is none or the harness cannot read it mid-turn.
+        The base gives none."""
+        return None
+
     def steering(self, delivery_id: str) -> None:
         """A steer is being recorded, under the endpoint's lock: no harness call here."""
 
@@ -378,6 +395,12 @@ class Harness:
 
     def on_expired(self, delivery_id: str) -> None:
         pass
+
+    def on_command_settled(self, request: CommandRequest, result) -> None:
+        """A command the core accepted settled with `result`, however it settled (the
+        adapter's word, a Ready, the core's bound, the endpoint's end). Called under the
+        core's lock, once per command: it may write a short record, and must not wait on
+        anything else."""
 
     def close(self) -> None:
         pass

@@ -57,6 +57,16 @@ describe('the after-tool ask', () => {
     expect(r.text).toBe('ok')
   })
 
+  test('a finding rides the tool result as context and never becomes a prompt', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    w.answers['/ask/after-tool'] = { context: 'Finding from sub:\nthe hidden fact' }
+    const r = await $.tool.call({ tool: 'Read', tool_use_id: 'u1', file_path: '/x' })
+    expect(r.context).toEqual(['Finding from sub:\nthe hidden fact'])
+    expect(contextAsks(w)).toEqual([])
+    expect(w.submits).toEqual([])
+  })
+
   test('the ask is made only once the tool has run', async ($: E, on) => {
     const w = world(on)
     await attached($, w)
@@ -248,6 +258,21 @@ describe('the floors', () => {
     expect(afterAsks(w)).toEqual([])
   })
 
+  test('a waiting finding rides the tool result when every listener floor skips', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w, { floors: { 'usage.rows:after': 50_000, 'turns.wake': 0 } })
+    await measure($, 1200, ['context'])
+    w.answers['/ask/after-tool'] = { context: 'Finding from sub:\nthe hidden fact' }
+    const r = await $.tool.call({ tool: 'Read', tool_use_id: 'u1', file_path: '/x' })
+    expect(afterAsks(w)).toEqual([{
+      call: { tool: 'Read', tool_use_id: 'u1', agentId: null, is_error: false },
+      rows: ['turns.wake'],
+    }])
+    expect(r.context).toEqual(['Finding from sub:\nthe hidden fact'])
+    expect(contextAsks(w)).toEqual([])
+    expect(w.submits).toEqual([])
+  })
+
   test('an agent\'s call is never gated', async ($: E, on) => {
     const w = world(on)
     await attached($, w, { floors: { 'usage.rows:after': 50_000 } })
@@ -410,6 +435,27 @@ describe('what the context asks carry', () => {
     expect(originOf('raw, rewritten')).toBeNull() // nothing in flight any more
   })
 
+  test('a turn.start says whether the prompt it took asked the endpoint: not after a blocked one', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    // A typed prompt whose turn starts inside its submit: the prompt it took was asked.
+    w.classicInSubmit = async text => {
+      await $.classic.UserPromptSubmit({ prompt: text })
+      await $.turn.start({ text, turnId: 't1' })
+    }
+    await $.prompt.submit({ text: 'first', origin: { kind: 'composer' } })
+    await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
+    // A typed prompt asked, then dropped by another plugin's hook: no turn starts.
+    w.classicInSubmit = async text => { await $.classic.UserPromptSubmit({ prompt: text }) }
+    w.settle = async () => ({ drop: 'another plugin' })
+    await $.prompt.submit({ text: 'blocked', origin: { kind: 'composer' } })
+    // A background task's notice then opens a turn with no prompt asked for it.
+    await $.turn.start({ text: '<task-notification>done</task-notification>', turnId: 't2' })
+    const starts = w.reports().filter(r => r.kind === 'turn.start')
+    expect(starts.map(r => [r.turn_id, r.prompted])).toEqual([['t1', true], ['t2', false]])
+    expect(contextAsks(w).map(a => [a.text, a.origin])).toEqual([['first', 'composer'], ['blocked', 'composer']])
+  })
+
   test('a UserPromptSubmit with no prompt in flight carries origin null', async ($: E, on) => {
     const w = world(on)
     await attached($, w)
@@ -424,5 +470,19 @@ describe('what the context asks carry', () => {
     await w.line({ op: 'submit', delivery: 'd1', kind: 'deliver', text: 'from comms', nonce: 'n1' })
     expect(contextAsks(w)).toHaveLength(1)
     expect(contextAsks(w)[0]!.origin).toBeNull()
+  })
+
+  test('a wake exposes only its short line and keeps the finding in added context', async ($: E, on) => {
+    const w = world(on)
+    w.classicInSubmit = text => $.classic.UserPromptSubmit({ prompt: text })
+    w.answers['/ask/context'] = { context: 'Finding from sub:\nthe hidden fact' }
+    await attached($, w)
+    await w.line({ op: 'submit', delivery: 'wake-1', kind: 'deliver', text: 'Message from sub', nonce: 'n1' })
+    expect(w.submits).toEqual(['moxi-turns-window: n1\nMessage from sub'])
+    expect(contextAsks(w)).toEqual([{
+      event: 'prompt', source: null, session_id: expect.any(String),
+      text: 'moxi-turns-window: n1\nMessage from sub', origin: null, opens: true,
+    }])
+    expect(JSON.stringify(contextAsks(w))).not.toContain('the hidden fact')
   })
 })

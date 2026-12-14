@@ -41,8 +41,8 @@ def test_every_shipped_catalog_loads_with_a_words_line_per_mode(harness):
 def test_claude_and_codex_keep_their_own_composer_and_every_default(harness):
     cat = catalog.load(harness)
     assert not catalog.plain(harness)
-    assert (cat.composer, cat.command, cat.links, cat.passthrough,
-            cat.env_remove) == (None, None, None, True, ())
+    assert (cat.composer, cat.command, cat.links, cat.passthrough, cat.reach,
+            cat.env_remove) == (None, None, None, True, None, ())
     assert catalog.linked(harness) is None and catalog.passes_on(harness)
 
 
@@ -77,6 +77,49 @@ def test_a_plain_catalog_parses_with_its_fields():
     assert cat.modes["interactive"].prompt == "argv"
 
 
+REACH_ROW = """
+[add_dir]
+type = "list"
+default = []
+items = "path"
+repeatable = true
+doc = "Another workspace folder."
+fork = "copy"
+flag = "--add-dir"
+modes = ["interactive"]
+"""
+
+
+def test_a_plain_catalog_takes_a_path_list_row_as_reach():
+    cat = kit.parse(meta='reach = "add_dir"', rows=REACH_ROW)
+    assert cat.reach == "add_dir"
+
+
+@pytest.mark.parametrize(("reach", "rows", "said"), [
+    ("missing", REACH_ROW, "names no harness row"),
+    ("model", REACH_ROW, "is not a list of paths"),
+    ("names", """
+[names]
+type = "list"
+default = []
+doc = "Some names."
+fork = "copy"
+flag = "--name"
+modes = ["interactive"]
+""", "is not a list of paths"),
+])
+def test_reach_must_name_a_path_list_row(reach, rows, said):
+    with pytest.raises(CatalogError, match=said):
+        kit.parse(meta=f'reach = "{reach}"', rows=rows)
+
+
+def test_reach_is_only_for_a_plain_harness():
+    rows = kit.parse().rows
+    with pytest.raises(CatalogError, match="reach is only for a plain harness"):
+        catalog._meta({"harness": "toy", "reach": "model"}, "toy", "toy.toml",
+                      ("interactive",), rows)
+
+
 TRUST_ROW = """
 [settings]
 type = "string"
@@ -96,6 +139,52 @@ def test_a_plain_catalog_takes_exact_workspace_trust_metadata():
         rows=TRUST_ROW)
     assert cat.trust == catalog.Trust("--settings", "trustedWorkspaces",
                                       "~/.toy/settings.json")
+
+
+def test_a_plain_catalog_takes_only_linked_worktree_reads_and_quiet_values():
+    cat = kit.parse(
+        meta='[catalog.trust]\nflag = "--settings"\nkey = "trustedWorkspaces"\n'
+             'saved = "~/.toy/settings.json"\n'
+             '[catalog.trust.git]\nkey = "permissions"\n'
+             'allow = ["read_file({dotgit})", "read_file({common})"]\n'
+             '[catalog.trust.quiet]\nshowFeedbackSurvey = false',
+        rows=TRUST_ROW)
+    assert cat.trust is not None
+    assert cat.trust.git == catalog.TrustGit(
+        "permissions", ("read_file({dotgit})", "read_file({common})"))
+    assert dict(cat.trust.quiet) == {"showFeedbackSurvey": False}
+
+
+@pytest.mark.parametrize(("extra", "said"), [
+    ('deny = ["read_file({common})"]', "unknown field.*deny"),
+    ('allow = ["write_file({common})"]', "not one read_file"),
+    ('allow = ["read_file({dotgit}) read_file({common})"]', "not one read_file"),
+    ('allow = ["read_file({dotgit})tail"]', "not one read_file"),
+    ('allow = ["read_file({other})"]', "not one read_file"),
+    ('allow = ["read_file({dotgit})\\n"]', "not one read_file"),
+])
+def test_linked_worktree_catalog_rules_cannot_name_another_act_or_target(extra, said):
+    allow = "" if extra.startswith("allow") else 'allow = ["read_file({dotgit})"]\n'
+    with pytest.raises(CatalogError, match=said):
+        kit.parse(
+            meta='[catalog.trust]\nflag = "--settings"\nkey = "trustedWorkspaces"\n'
+                 'saved = "~/.toy/settings.json"\n'
+                 f'[catalog.trust.git]\nkey = "permissions"\n{allow}{extra}',
+            rows=TRUST_ROW)
+
+
+@pytest.mark.parametrize(("quiet", "said"), [
+    ("", "lacks field.*showFeedbackSurvey"),
+    ("other = false", "unknown field.*other"),
+    ('showFeedbackSurvey = "no"', "not a bool"),
+])
+def test_quiet_catalog_values_are_exact(quiet, said):
+    with pytest.raises(CatalogError, match=said):
+        kit.parse(
+            meta='[catalog.trust]\nflag = "--settings"\nkey = "trustedWorkspaces"\n'
+                 'saved = "~/.toy/settings.json"\n'
+                 f"[catalog.trust.quiet]\n{quiet}",
+            rows=TRUST_ROW)
 
 
 @pytest.mark.parametrize(("trust", "said"), [

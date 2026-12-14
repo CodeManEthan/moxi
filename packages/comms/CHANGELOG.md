@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- Wrappers that run a turns host now share one adapter body and one launch path. Codex
+  keeps its thread record, cache path, layer one and Windows host lookup in its own
+  adapter, while the Claude and Codex wrappers keep their existing commands and
+  behaviour.
+- An unhandled hand is retried after 5 seconds, then with a doubling wait capped at 10
+  minutes. An answered turn or new session clears the wait, while a same-session
+  reconnect does not. With launcher installed, queued rows are held while launcher
+  marks the session stuck; without a readable launcher, only the retry wait applies.
+  Neither hold applies to the connector's own reads: `check_messages` returns every
+  unread message and clears its wait.
+- A Claude session whose replacement adapter is refused after a prompt's wait is told
+  why at its next prompt, before any new binding line.
+- `retry_told` reads its record once for the heads-ups its keys owe, instead of once for
+  every kept key with a subject.
+- The opencode model-refresh timing row sets its short limit only for the slow case,
+  so a fetch-fail or an exit keeps its own reason.
+- A teller call folds its told log once per hold, not once per write, and checks a key's
+  characters without a per-character lookup. A tell on a long log is about twice as fast.
+- Claude and Codex adapters mark a `turn_ended` that only settles a refused or lost
+  hand-in with `hand_in_failed: true`. The daemon settles that report without treating
+  it as a turn or releasing waiting mail, so two failed hand-ins cannot keep handing
+  each other back without a real release point.
+- A granted sender may post a streamed finding beside its final report. Store schema
+  step 9 records each granted post as `report` or `finding` (older rows become reports),
+  the daemon payload marks findings, and the Claude and Codex adapters hand that mark
+  to turns while leaving final-report calls backward compatible. The `session` report
+  route now has `finding(claim, invocation, text)`. A finding is posted only when the
+  daemon's hello lists `grant-findings`; a daemon started earlier refuses it instead
+  of storing the send as a final report.
 - A claim holder's file is removed once: the first close that asks for removal does
   it, a close that comes while it runs waits for it to finish and removes nothing,
   and a later close removes nothing. Two closes of one holder no longer race to
@@ -14,6 +43,15 @@
   waited reply's state, and counts held unread rows once without changing delivery
   state. `open_digest` now removes an id from overflow too, so a message already taken
   into a digest cannot be pushed later during a window top-up.
+- The connector's `send`, `send_and_wait` and `check_messages` answers now put up to five
+  unread late replies or urgent messages first and mark mail read only after the answer
+  is written. `agents` reports how many wait without taking them. `check_messages` reads
+  the remaining backlog newest first by default, reports exact unread counts and ages,
+  and can clear ordinary mail through the exact id bound from its last written answer.
+  A clear keeps urgent mail, replies to the connector name's asks and every history row.
+  Rings choose front mail before the pushed buffer and skip replies awaited by a live
+  `send_and_wait`. Send tools also record completed sends for restart answers when the
+  connector offers that interface.
 - `moxi comms opencode` (`moxi-comms-opencode`) runs on Windows. The OpenCode window is
   a plain child in the wrapper's console, in a job that ends it and all it started if
   the wrapper is killed. Ctrl-C goes to the window, not the wrapper; the console's

@@ -82,6 +82,7 @@ FACTS = lb.Out("table", nullable=True, items={
     "at": _WHEN,
     "ended_at": _MAYBE_WHEN,
     "live_error": _MAYBE,
+    "interactions": lb.Out("int", nullable=True),
 })
 
 #: One subagent, teammate or background shell, as `agents()` gives it.
@@ -117,7 +118,7 @@ SHELLS = {
 }
 
 SHELLS_QUERY = {
-    "harness": lb.Field("enum", values=("claude", "codex", "opencode", "pi")),
+    "harness": lb.Field("string"),
     "session": lb.Field("string"),
 }
 
@@ -145,6 +146,7 @@ SESSION = lb.Out("table", items={
     "capabilities": lb.Out("list", items=_TEXT),
     "endpoint_version": _MAYBE,
     "mod_version": _MAYBE,
+    "transport": _MAYBE,
     "trouble": lb.Out("string", mark="redact", nullable=True),
     "facts": FACTS,
     "agents": AGENTS,

@@ -14,13 +14,19 @@ The checks:
 - `loadout_repo`: empty, or `owner/name`;
 - `env`: each name an environment variable name (letters, digits and `_`, not starting
   with a digit);
-- `cli_wait_s`: a positive whole number.
+- `cli_wait_s`: a positive whole number;
+- `tasks`: each key a task name (letters, digits, `.`, `_` and `-`, starting with a letter
+  or digit), each value an `https://` URL whose path ends in `/fire`, with no blank, query
+  or fragment;
+- `triggers_check.tell`: each a comms name (no blank, no comma);
+- `triggers_check.fresh_s`: a positive whole number.
 """
 
 from __future__ import annotations
 
 import os
 import re
+import urllib.parse
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -36,9 +42,13 @@ LOADOUT = "loadout"
 #: The trigger gate's two switches: its round half and its setup half.
 ROUND_SWITCH = "triggers_guard.round"
 SETUP_SWITCH = "triggers_guard.setup"
+#: The trigger check's keys: who it tells, and how long the ledger stays fresh.
+CHECK_TELL = "triggers_check.tell"
+CHECK_FRESH = "triggers_check.fresh_s"
 
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _EXTRA = re.compile(r"[a-z0-9][a-z0-9_-]*")
+_TASK = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _GIT_SCHEMES = ("https", "http", "ssh", "file")
 
 _schema: list = []
@@ -54,7 +64,10 @@ def schema() -> config.Schema:
 @dataclass(frozen=True)
 class Cloud:
     """cloud's module keys at one reading, checked. `triggers_round` and `triggers_setup`
-    are the trigger gate's switches, `triggers_guard.round` and `triggers_guard.setup`."""
+    are the trigger gate's switches, `triggers_guard.round` and `triggers_guard.setup`;
+    `check_tell` and `check_fresh_s` are `triggers_check.tell` and
+    `triggers_check.fresh_s`; `tasks` the scheduled tasks `moxi_cloud.fire` may start,
+    name to Fire URL."""
 
     modules: tuple[str, ...]
     extras: Mapping[str, tuple[str, ...]]
@@ -65,6 +78,9 @@ class Cloud:
     cli_wait_s: int
     triggers_round: bool = False
     triggers_setup: bool = False
+    check_tell: tuple[str, ...] = ()
+    check_fresh_s: int = 3600
+    tasks: Mapping[str, str] = field(default_factory=dict)
     file: str | None = None
     sources: Mapping[str, str] = field(default_factory=dict)
 
@@ -87,6 +103,20 @@ def git_url_problem(value: str) -> str | None:
         return "is not git+https://, git+ssh://, git+http:// or git+file:// with a path"
     if any(ch.isspace() for ch in value):
         return "holds a space"
+    return None
+
+
+def fire_url_problem(value: object) -> str | None:
+    """Why `value` is no Fire URL of a task's API trigger, or None."""
+    if not isinstance(value, str):
+        return "is no text"
+    if any(ch.isspace() for ch in value):
+        return "holds a space"
+    parts = urllib.parse.urlsplit(value)
+    if parts.scheme != "https" or not parts.netloc:
+        return "is no https:// URL"
+    if parts.query or parts.fragment or not parts.path.endswith("/fire"):
+        return "does not end in /fire"
     return None
 
 
@@ -126,6 +156,23 @@ def problem(settings: config.Settings) -> config.ConfigError | None:
     if settings["cli_wait_s"] <= 0:
         return refused("cli_wait_s", f"is {settings['cli_wait_s']}",
                        "set it to a positive number of seconds, such as 120")
+    for name, url in settings["tasks"].items():
+        if not _TASK.fullmatch(name):
+            return refused("tasks", f"names {name!r}, which is no task name",
+                           "name each task with letters, digits, ., _ and -, starting "
+                           "with a letter or digit")
+        why = fire_url_problem(url)
+        if why:
+            return refused("tasks", f"gives {name} = {url!r}, which {why}",
+                           "copy the Fire URL of the task's API trigger on "
+                           "claude.ai/code/routines: https://.../fire")
+    for name in settings[CHECK_TELL]:
+        if not name or any(ch.isspace() or ch == "," for ch in name):
+            return refused(CHECK_TELL, f"holds {name!r}, which is no comms name",
+                           "list comms names: [\"claude-app\"]")
+    if settings[CHECK_FRESH] <= 0:
+        return refused(CHECK_FRESH, f"is {settings[CHECK_FRESH]}",
+                       "set it to a positive number of seconds, such as 3600")
     return None
 
 
@@ -153,10 +200,13 @@ def read(env: Mapping[str, str] | None = None) -> Cloud:
         cli_wait_s=int(settings["cli_wait_s"]),
         triggers_round=bool(settings[ROUND_SWITCH]),
         triggers_setup=bool(settings[SETUP_SWITCH]),
+        check_tell=tuple(settings[CHECK_TELL]),
+        check_fresh_s=int(settings[CHECK_FRESH]),
+        tasks=MappingProxyType(dict(settings["tasks"])),
         file=settings.file,
         sources=MappingProxyType({key: settings.source(key) for key in settings}),
     )
 
 
-__all__ = ["LOADOUT", "MODULE", "ROUND_SWITCH", "SETUP_SWITCH", "Cloud", "check",
-           "git_url_problem", "problem", "read", "schema"]
+__all__ = ["CHECK_FRESH", "CHECK_TELL", "LOADOUT", "MODULE", "ROUND_SWITCH", "SETUP_SWITCH",
+           "Cloud", "check", "fire_url_problem", "git_url_problem", "problem", "read", "schema"]

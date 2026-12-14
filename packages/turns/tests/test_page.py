@@ -49,7 +49,7 @@ PORT = 4321
 LIVE_S = 30.0
 
 SESSION_KEYS = ["key", "harness", "pid", "session_id", "cwd", "started", "capabilities",
-                "endpoint_version", "mod_version", "trouble", "facts", "agents",
+                "endpoint_version", "mod_version", "transport", "trouble", "facts", "agents",
                 "read_error", "ended_at", "has_box", "unread_since", "typed_name"]
 
 
@@ -376,7 +376,7 @@ def test_the_page_has_two_reads_and_one_stream_and_no_act():
     assert list(routes["/api/sessions"]["returns"]) == ["now", "listed", "harness_names",
                                                         "detail", "home", "reach", "sessions"]
     assert list(routes["/api/shells"]["query"]) == ["harness", "session"]
-    assert page.SHELLS_QUERY["harness"].values == ("claude", "codex", "opencode", "pi")
+    assert page.SHELLS_QUERY["harness"].type == "string"
     assert list(routes["/api/shells"]["returns"]) == ["entries", "complete"]
     assert list(routes["/api/hooks"]["returns"]) == ["records"]
     hook_record = routes["/api/hooks"]["returns"]["records"]["items"]["items"]
@@ -444,7 +444,8 @@ def test_each_session_carries_the_declared_fields_and_cwd_is_a_path():
     assert page.LIST["home"].mark == "path"
     assert list(page.FACTS.items) == ["session_id", "turn_number", "turn_open",
                                       "turn_started_at", "agents", "draft", "stale",
-                                      "ready", "at", "ended_at", "live_error"]
+                                      "ready", "at", "ended_at", "live_error",
+                                      "interactions"]
     assert page.FACTS.items["draft"].nullable
     assert list(page.READY.items) == ["source", "session_id", "at"]
     assert list(page.AGENTS.items) == ["entries", "complete"]
@@ -539,6 +540,7 @@ def test_the_first_read_lists_the_session_with_its_facts_and_agents(make_endpoin
     assert row["capabilities"] == sorted(row["capabilities"])
     assert {"deliver", "agents", "steer"} <= set(row["capabilities"])
     assert row["endpoint_version"] == ep.version and row["mod_version"] is None
+    assert row["transport"] is None
     assert row["trouble"] is None and row["read_error"] is None
     assert row["ended_at"] is None and row["has_box"] is False
     assert row["unread_since"] is None
