@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -14,11 +13,11 @@ from types import SimpleNamespace
 import pytest
 from moxi import modules
 from moxi.paths import Layout
-from moxi_dev.testing import wait_for
+from moxi_dev.testing import toml_string, wait_for
 
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness, run_child
-from moxi_launcher import api, compose, first, handoffs, names, presets
+from moxi_launcher import api, cli, compose, first, handoffs, names, presets
 from moxi_launcher.compose import Additions, common
 
 SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
@@ -419,9 +418,10 @@ LAUNCHES = [
 ]
 
 
-@pytest.mark.skipif(sys.platform == "win32",
-                    reason="the fake harness is a script run by its #! line")
-@pytest.mark.parametrize("name, typed, with_turns", LAUNCHES, ids=[c[0] for c in LAUNCHES])
+@pytest.mark.parametrize("name, typed, with_turns", [
+    pytest.param(*case, id=case[0],
+                 marks=pytest.mark.slot_target if case[1].get("target") == "slot" else ())
+    for case in LAUNCHES])
 def test_preview_argv_is_the_argv_launch_hands_the_target(tmp_path, monkeypatch, no_turns,
                                                           name, typed, with_turns):
     """For each target, with a fake harness on PATH, turns and slots faked on their seams
@@ -453,7 +453,7 @@ def test_preview_argv_is_the_argv_launch_hands_the_target(tmp_path, monkeypatch,
     code, seen = run_child(tmp_path, req, moxi="moxi-comms-fake", free_identity=True)
     assert code == 0, seen["stderr"]
     run = rig.one()
-    handed = [Path(run["argv"][0]).name, *run["argv"][1:]]
+    handed = [Path(run["argv"][0]).stem, *run["argv"][1:]]
     assert handed == seen["preview"]
     assert run["env"]["MOXI_LAUNCHER_REQUEST"] == "r1"
     if with_turns and typed.get("target") not in ("headless", "slot"):
@@ -502,9 +502,9 @@ permission_mode = "acceptEdits"
 
 [seat.lead]
 harness = "claude"
-cwd = "{tmp_path}"
+cwd = {toml_string(tmp_path)}
 model = "opus"
-add_dir = ["{tmp_path}"]
+add_dir = [{toml_string(tmp_path)}]
 """)
     request = presets.Request(seat="lead", typed={"effort": "high"})
     request = SimpleNamespace(**vars(request), request_id="r1", session_id=SID, actor="ann")
@@ -656,3 +656,26 @@ def test_settable_rows_name_every_row_a_request_may_leave_out():
                             left_out=[r for r in rows
                                       if r not in ("harness", "target", "brief")])
     presets.layered(req)
+
+
+def test_a_preview_shows_the_hash_of_the_skills_a_launch_keeps(tmp_path, monkeypatch,
+                                                                 capsys):
+    Harness.on_path(tmp_path, monkeypatch)
+    claude_home = tmp_path / "claude-home"
+    for name in ("kept", "dropped"):
+        (claude_home / "skills" / name).mkdir(parents=True)
+        (claude_home / "skills" / name / "SKILL.md").write_text("---\n---\n",
+                                                                encoding="utf-8")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude_home))
+    work = tmp_path / "work"
+    work.mkdir()
+    req = api.LaunchRequest(typed={"skills": ["kept"]}, cwd=str(work), request_id="r1",
+                            session_id=SID, actor="ann")
+    got = api.preview(req)
+    assert got.skills_hash is not None
+    assert Path(got.settings_file.path).name == f"{got.skills_hash}.json"
+    assert got.values["skills_hash"] == got.skills_hash
+    assert cli.preview_json(got)["skills_hash"] == got.skills_hash
+    monkeypatch.setattr(api, "preview", lambda request, **kw: got)
+    assert cli.main(["preview"]) == 0
+    assert f"skills kept: {got.skills_hash}" in capsys.readouterr().out.splitlines()

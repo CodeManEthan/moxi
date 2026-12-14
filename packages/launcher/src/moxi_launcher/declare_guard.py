@@ -1,21 +1,21 @@
-"""The declare check: an agent's `moxi launcher run`, or `moxi launcher queue add` of an
-agent job, with no `--declaration` is refused, and the refusal names the step that gives
-one, `moxi launcher declare`. It is made in two places, each on only where the launcher's
-setting `declare_guard.enabled` is true, and each lets every launch through where comms is
-not installed (`identity.asks` reads it absent): there a launch takes no name but a seat's.
+"""The declare check: an agent's `moxi launcher run` with no `--declaration` is refused,
+and the refusal names the step that gives one, `moxi launcher declare`. It is made in two
+places, each on only where the launcher's setting `declare_guard.enabled` is true, and
+each lets every launch through where comms is not installed (`identity.asks` reads it
+absent): there a launch takes no name but a seat's. `queue add` takes no declaration:
+the queue declares each queued run itself, for the name the entry that takes it gives
+(`declare.declare_queued`).
 
-**In the verbs** (`refuse_undeclared`). `run` (in the CLI, before it builds its request)
-and `queue add` of an agent job (in `queue.add`, once it knows the job is no command job,
-`--again` of a command job included) refuse, writing nothing, when they carry no
+**In the verb** (`refuse_undeclared`). `run` (in the CLI, before it builds its request,
+and before `--machine` hands it on) refuses, writing nothing, when it carries no
 `--declaration` and the process was started by an agent: its start environment holds one
 of the harness table's tool marks (`CLAUDECODE`, `CODEX_THREAD_ID` and the rest), read by
 the core's reader of them (`moxi.terminal.Run`). That covers a launch however the agent
 runs it: typed, through a variable or a substitution, or from a script file. A process
 with no mark (your own terminal, the queue's timer) is never refused. The check is made by
-those two verbs alone: a launch the launcher makes itself (the queue's tick, a relaunch,
+that verb alone: a launch the launcher makes itself (the queue's tick, a relaunch,
 keep-warm, a recycle, a resume, a fork, a fired child, the page) calls `api.launch` and
-never meets it, and `--help` stops in the parser first. A command job (`queue add
---command`) launches no agent and needs no declaration.
+never meets it, and `--help` stops in the parser first.
 
 **The turns guard** (`launcher.declare`) refuses the same launch earlier, before an
 agent's shell call runs, so the call that would be refused never starts.
@@ -30,13 +30,11 @@ command, as PowerShell for Claude's `PowerShell` tool and Codex's `Bash` on Wind
 (`command_word_index`), and so is the text of each substitution in it and each script it
 hands a shell (`shell_scripts`), three shells deep at most, as the wake guard reads them.
 A command is a launch when its words from the command word are `moxi launcher run` or
-`moxi launcher queue add` (a queued launch), or the launcher's shortcut `launcher run` or
-`launcher queue add`, the program's last path part read case-blind and
+the launcher's shortcut `launcher run`, the program's last path part read case-blind and
 without `.exe` or `.cmd`. A launch passes when a word before `--` is `--help` or `-h`,
-`--declaration` followed by a word, or `--declaration=` with a value; a queued one passes
-too when a word before `--` is `--command` (a command job). What the reader doesn't read
-(a value, `eval`, a script file, a program its tables don't name) goes through to the
-verbs, which check it themselves.
+`--declaration` followed by a word, or `--declaration=` with a value. What the reader
+doesn't read (a value, `eval`, a script file, a program its tables don't name) goes
+through to the verb, which checks it itself.
 
 turns reads the setting through the guard's `switch` at the endpoint's start and at each
 session's start. A judge that breaks or runs late lets the call through
@@ -75,8 +73,6 @@ REFUSAL = (
 
 _POWERSHELL_TOOLS = frozenset({"PowerShell"})
 _HELP = frozenset({"--help", "-h"})
-#: The `queue add` flag that makes a command job, which launches no agent.
-_COMMAND = "--command"
 _SUFFIXES = (".exe", ".cmd")
 #: Tells `decide` to read comms' API itself.
 _LOOK: Any = object()
@@ -142,21 +138,16 @@ def _read(text: str, dialect: str, depth: int) -> bool:
 
 
 def _bare_launch(words: Sequence[Any]) -> bool:
-    """Whether `words`, a command's words from its command word on, run a launch or queue
-    one with no declaration and no ask for help."""
+    """Whether `words`, from a command's command word on, run a launch with no
+    declaration and no ask for help."""
     if not words or any(word.is_sub for word in words[:3]):
         return False
     program = _program(words[0].text)
     texts = [word.text for word in words]
-    queued = False
     if program == "moxi" and texts[1:3] == ["launcher", "run"]:
         rest = words[3:]
-    elif program == "moxi" and texts[1:4] == ["launcher", "queue", "add"]:
-        rest, queued = words[4:], True
     elif program == "launcher" and texts[1:2] == ["run"]:
         rest = words[2:]
-    elif program == "launcher" and texts[1:3] == ["queue", "add"]:
-        rest, queued = words[3:], True
     else:
         return False
     for i, word in enumerate(rest):
@@ -165,7 +156,7 @@ def _bare_launch(words: Sequence[Any]) -> bool:
             continue
         if text == "--":
             break
-        if text in _HELP or (queued and text == _COMMAND):
+        if text in _HELP:
             return False
         if text == FLAG and i + 1 < len(rest):
             return False

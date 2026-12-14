@@ -17,6 +17,8 @@ import shlex
 import subprocess
 import sys
 
+from moxi_rounds import gitreads
+
 BUILD = r'''
 import hashlib, pathlib, sys, time
 mode = sys.argv[1] if len(sys.argv) > 1 else "build"
@@ -42,7 +44,7 @@ for src in sorted(pathlib.Path("src").glob("*.txt")):
     text = src.read_text(encoding="utf-8")
     digest.update(src.name.encode() + b"\0" + text.encode())
     (out / (src.stem + ".gen")).write_text(text.upper(), encoding="utf-8")
-(out / "stämp").write_text(digest.hexdigest() + "\n", encoding="utf-8")
+(out / "stämp").write_bytes((digest.hexdigest() + "\n").encode("utf-8"))
 if mode == "source":
     pathlib.Path("src/extra.txt").write_text("written by the build\n", encoding="utf-8")
 '''
@@ -105,12 +107,30 @@ def merge(repo, ref: str, message: str = MESSAGE) -> int:
     exit code."""
     done = subprocess.run(["git", "-C", str(repo.root), "merge", "--no-ff", "--no-edit",
                            "-m", message, ref], env=repo.env(), capture_output=True,
-                          text=True, check=False)
+                          text=True, encoding="utf-8", check=False)
     return done.returncode
 
 
 def status(repo) -> str:
     return repo.git("status", "--porcelain", "--untracked-files=all")
+
+
+def product_git(*args: str) -> str:
+    """Run git as rounds runs it, in `gitreads.git_env`, and give what it printed,
+    stripped: it reads the machine's and the account's git config, whose
+    `core.autocrlf` (true in Git for Windows' own config) decides what rounds' checkout
+    writes."""
+    done = subprocess.run(["git", *args], env=gitreads.git_env(), capture_output=True,
+                          text=True, encoding="utf-8", check=False)
+    assert done.returncode == 0, f"git {' '.join(args)}: {done.stderr}"
+    return done.stdout.strip()
+
+
+def place_status(place) -> str:
+    """`status` of a folder only rounds' git writes (the lander's place), read with the
+    git config that git reads, so a line-ending conversion its checkout made reads as
+    no change."""
+    return product_git("-C", str(place), "status", "--porcelain", "--untracked-files=all")
 
 
 def hook(repo, event: str, body: str) -> None:

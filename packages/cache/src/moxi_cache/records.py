@@ -6,7 +6,8 @@ replaced whole at every tick that finds the session live:
     {"v": 1, "session": ..., "harness": "claude", "pid": ..., "kind": ...,
      "last_request": <epoch seconds or null>, "ttl": <seconds or null>,
      "read_at": <epoch seconds>, "seen_at": <epoch seconds>, "code": <code or null>,
-     "warn_before": <seconds>, "stale_after": <seconds>, "asks": [<name>, ...] or null}
+     "warn_before": <seconds>, "stale_after": <seconds>, "asks": [<name>, ...] or null,
+     "process_started": <epoch seconds or null>}
 
 `kind`, `ttl` and `code` are the clock's read (`api.read`) at `read_at`, and
 `last_request` is when the session's last request ended by that read. `seen_at` is the
@@ -32,6 +33,13 @@ record, the first tick's included, so a record without the key was written by an
 watcher. It is optional, as the two thresholds are: `valid` does not ask for it. It is
 unrelated to the per-session `asks` of `moxi cache timers --json`, which is that
 command's list of when each subscription next asks.
+
+`process_started` is the start time of the session's process (`pid`) by
+`moxi.proc.identity`, or null when the watcher could not read it. The timer asks about a
+session only while `moxi.proc.alive` confirms that `pid` and start time, so a process that
+has ended, or a pid another process has since, starts no ask. A record without the key,
+which an older watcher wrote, is still a record for display, and the timer asks nothing
+from it; the next tick of a current watcher rewrites it with the key.
 
 The format is a contract: a shell status line reads it with one `jq` and no config. A
 record is for display and for the timer; it can lag the transcript by a tick, so nothing
@@ -80,8 +88,10 @@ REQUIRED = ("v", "session", "harness", "pid", "kind", "last_request", "ttl", "re
 THRESHOLDS = ("warn_before", "stale_after")
 #: The field naming the subscriptions the watcher's timer will ask about the session.
 ASKS = "asks"
+#: The field holding the start time of the session's process.
+PROCESS_STARTED = "process_started"
 #: Every field a record holds, in the order the watcher writes them.
-FIELDS = REQUIRED + THRESHOLDS + (ASKS,)
+FIELDS = REQUIRED + THRESHOLDS + (ASKS, PROCESS_STARTED)
 #: `stale_after` is this many of the watcher's ticks.
 STALE_TICKS = 3
 #: The directory under cache's runtime directory that holds the records.

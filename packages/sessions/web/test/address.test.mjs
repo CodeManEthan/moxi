@@ -24,6 +24,7 @@ test("each state written and read back is the same state, and the same state wri
     state({ folder: "/home/jp/code/atlas" }),
     state({ harness: "claude" }),
     state({ harness: "opencode" }),
+    state({ harness: "pi" }),
     state({ when: { kind: "today" } }),
     state({ when: { kind: "last", days: 7 } }),
     state({ when: { kind: "last", days: 30 } }),
@@ -58,6 +59,7 @@ test("nothing set writes no query, and each key is written only off its default"
   assert.equal(addressText(state({ when: { kind: "any" } })), "");
   assert.equal(addressText(state({}, [["recent", 0]])), "");
   assert.equal(addressText(state({ harness: "claude" })), "?harness=claude");
+  assert.equal(addressText(state({ harness: "pi" })), "?harness=pi");
   assert.equal(addressText(state({ when: { kind: "today" } })), "?when=today");
   assert.equal(addressText(state({ when: { kind: "last", days: 7 } })), "?when=7d");
 });

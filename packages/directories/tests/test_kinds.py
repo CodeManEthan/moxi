@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 
 import moxi.doctor
 import pytest
@@ -169,6 +170,9 @@ def test_setting_backed_up_elsewhere_clears_the_kinds_backup_record():
 
 @pytest.mark.parametrize("root", ["~", "/"])
 def test_a_root_that_is_or_holds_home_is_refused(root):
+    if root == "/" and sys.platform == "win32":
+        # There `/` is the current drive's root, which need not hold the home.
+        root = home().anchor
     with pytest.raises(ConfigError, match="is the home folder or holds it"):
         set_row("media.root", root)
 

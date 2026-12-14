@@ -6,12 +6,13 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import types
 from pathlib import Path
 
 import pytest
 from moxi import proc
 
-from moxi_launcher import api, caller, children, first, presets, store
+from moxi_launcher import api, caller, children, firing, first, presets, store
 
 turns = first.turns_api(quiet=True)
 if turns is None:
@@ -93,6 +94,19 @@ def test_a_fresh_caller_child_launches_headless_with_its_duty_and_context():
     assert (duty["tries"], duty["nothing_found"]) == (2, "NOTHING")
 
 
+def test_a_callers_report_duty_takes_the_new_report_fields():
+    write(RECALL.replace(
+        'nothing_found = "NOTHING"',
+        'nothing_found = "NOTHING"\nchecklist = ["claims"]\n'
+        'stream_findings = true\nat_limit = "as-is"'))
+    got, launched = launch()
+    [request] = launched.requests
+    duty = json.loads(request.child.stamps[REPORT_ENV])
+    assert got.end is None
+    assert duty["checklist"] == ["claims"]
+    assert duty["stream_findings"] is True and duty["at_limit"] == "as-is"
+
+
 def test_defaults_change_a_callers_child_and_turn_it_on_for_no_launch():
     write(RECALL + '\n[defaults.child.recall]\nmodel = "haiku"\nhold_cap_s = 30\n')
     got, launched = launch()
@@ -126,6 +140,36 @@ def test_a_child_that_needs_a_parent_is_refused_with_none(start, to, lifetime):
     with pytest.raises(children.ChildRefused) as caught:
         launch(launch=launched)
     assert caught.value.code == code and launched.requests == [], caught.value.problem
+
+
+FORK_RECALL = RECALL.replace('start = "fresh"\ncontext = "prompt"\n', 'start = "fork"\n')
+
+
+@pytest.mark.parametrize("values, rows", [
+    ({"tool_limit": "listed", "tool_limit_list": ["read", "command:git status"]},
+     {"tool_limit": "listed",
+      "tool_limit_list": ["read", "command:git status", "command:moxi turns report"]}),
+    ({}, {})])
+def test_a_fork_caller_child_takes_its_parent_s_limit_with_the_report_command(values,
+                                                                               rows):
+    write(FORK_RECALL)
+    with contextlib.closing(store.connect()) as conn:
+        store.insert(conn, request_id="p1", by="someone", harness="claude", target="slot",
+                     cwd="/work", values=values, argv=["claude"], env={},
+                     posture="operator", session_id=PARENT_SID, identity="lead")
+    started = []
+
+    def start(session_id, **kw):
+        started.append(kw)
+        return api.LaunchResult(request_id=kw["request_id"], harness="claude",
+                                target=kw["target"], state="started", exit_code=0,
+                                session_id=CHILD_SID), session_id
+
+    got, _ = launch(parent=PARENT_SID, start=start)
+    assert got.end is None
+    mark = started[0]["child"]
+    assert {k: mark.rows[k] for k in ("tool_limit", "tool_limit_list")
+            if k in mark.rows} == rows
 
 
 def test_a_child_reporting_to_its_parent_is_refused_with_a_parent_too():
@@ -174,6 +218,67 @@ def test_a_refused_or_failed_launch_ends_launch_failed(launched):
     write(RECALL)
     got, _ = launch(launch=launched)
     assert got.end == "launch-failed" and got.exit_code == 1 and got.invocation
+
+
+# -- a slot list ---------------------------------------------------------------------------
+
+class SlotsApi:
+    """slots' `show`, each slot number to what it shows (None: no such slot)."""
+
+    def __init__(self, shown):
+        self.shown, self.asked = shown, []
+
+    def show(self, number):
+        self.asked.append(number)
+        return self.shown.get(number)
+
+
+def slot_shown(*, launchable=False, state="running", hold=None):
+    return types.SimpleNamespace(launchable=launchable, state=state, hold=hold,
+                                 created="2026-12-01")
+
+
+SLOT_RECALL = FORK_RECALL.replace('target = ["headless"]',
+                                  'target = ["slot", "headless"]\nslot = [18, 19]')
+
+
+def slot_launch(monkeypatch, place, slots_api):
+    write(SLOT_RECALL)
+    monkeypatch.setattr(firing, "place", lambda settings, harness: place)
+    with contextlib.closing(store.connect()) as conn:
+        store.insert(conn, request_id="p1", by="someone", harness="claude", target="slot",
+                     cwd="/work", values={}, argv=["claude"], env={},
+                     posture="operator", session_id=PARENT_SID, identity="lead")
+    started = []
+
+    def start(session_id, **kw):
+        started.append(kw)
+        return api.LaunchResult(request_id=kw["request_id"], harness="claude",
+                                target=kw["target"], state="started", exit_code=0,
+                                session_id=CHILD_SID), session_id
+
+    got, _ = launch(parent=PARENT_SID, start=start, slots_api=slots_api)
+    return got, started
+
+
+def test_a_caller_childs_slot_list_takes_its_first_free_slot(monkeypatch):
+    slots_api = SlotsApi({18: slot_shown(), 19: slot_shown(launchable=True)})
+    got, started = slot_launch(monkeypatch, "slot", slots_api)
+    assert got.end is None and started[0]["child"].rows["slot"] == "19"
+    assert slots_api.asked == [18, 19]
+
+
+def test_a_caller_childs_slot_list_with_none_free_ends_launch_failed_naming_them(
+        monkeypatch):
+    got, started = slot_launch(monkeypatch, "slot", SlotsApi({18: slot_shown()}))
+    assert got.end == "launch-failed" and started == []
+    assert "none of slots 18, 19 is free" in (got.reason or "")
+
+
+def test_a_caller_childs_slot_list_is_dropped_headless(monkeypatch):
+    got, started = slot_launch(monkeypatch, None, SlotsApi({}))
+    assert got.end is None and started[0]["target"] == "headless"
+    assert "slot" not in started[0]["child"].rows
 
 
 # -- wait_report ----------------------------------------------------------------------------

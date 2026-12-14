@@ -23,13 +23,16 @@ from typing import Any, ClassVar
 #: the guard list at its tool calls. `after-tool`: an `after-tool` row's text reaches the
 #: model after the tool. `usage`: the session reports usage (Claude's readings, Codex's
 #: limits). `mcp-token`: the Codex host's `mcp.reload`. `environ`: the `environ` method.
+#: `reply-text`: listener events can carry the main loop's visible assistant text.
 #: `fork`: the `fork` method, a fork of the session's main loop. `keep`: the `keep` option
 #: of `deliver`, `fork` and `fork.continue`, and the `ack` method. `stale-agents`: the
 #: endpoint judges which `waiting` subagents are stale, and every reader of its agent list
 #: (`agents`, `facts.agents`, the busy checks) reads them `idle`.
 CAPABILITIES = ("deliver", "only-if-idle", "steer", "stop-handler", "clear", "exit",
                 "compact", "agents", "shells", "stop-shells", "guards", "after-tool", "usage",
-                "mcp-token", "environ", "fork", "keep", "stale-agents")
+                "reply-text",
+                "mcp-token", "environ", "fork", "keep", "stale-agents", "interactions",
+                "chat", "options", "cancel", "turn-end", "interaction-guards")
 
 #: The most names one `environ` call may ask.
 ENV_MAX_NAMES = 64
@@ -361,7 +364,8 @@ class TurnEnded(_Notification):
 
     `deliveries` holds every delivery the turn took: the opening one first (`opened`),
     then each steered one in the order taken (`steered`). `command` is as on
-    `TurnStarted`. `error` is the harness's one-line error when it supplied one.
+    `TurnStarted`. `error` is the harness's one-line error when it supplied one;
+    `stop_reason` is the ACP reason, or None on another transport.
     """
 
     METHOD = "turn.ended"
@@ -373,6 +377,7 @@ class TurnEnded(_Notification):
     deliveries: tuple[DeliveryRef, ...] = ()
     command: str | None = None
     error: str | None = None
+    stop_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -602,7 +607,24 @@ class SessionEvent:
       and `record_path`, the file the harness writes this session's records to (None
       where it has none); `deadline`, the `time.monotonic()` time by which the rows'
       answers must be back in turns' hands (the ask's arrival plus
-      `after_tool.wait_ms`), past which an answer is dropped whole.
+      `after_tool.wait_ms`), past which an answer is dropped whole. On the main loop
+      (`agent_id` None), also `own`, true when the person's own prompt opened or joined
+      the open turn and false otherwise, and, for a row whose `reply_text` option asks
+      for it, `reply_text`, the main loop's visible assistant text in the current turn so
+      far, read live from the harness (None when no row asked, the turn has no visible
+      text yet, or the harness cannot read mid-turn text); a subagent's call leaves both
+      None. For a row that names
+      the call's tool (its `tools` option) on Claude Code, also `tool_input`, the
+      tool's input object, and `tool_response`, the tool's result as the harness held it
+      before the model's preview was made of it; when the two would not fit a 4 MiB
+      message they are None and `tool_io_dropped` is true. Every other row, every other
+      harness and every call of a tool no row names leaves all three None.
+    - On `turn`: `own`, true when the person's own prompt opened or joined the turn and
+      false otherwise; and, for a row whose `reply_text` option asks for it, `reply_text`,
+      the main loop's visible assistant text in the turn (None when no row asked, the
+      turn had no visible text, or the harness gives none).
+    - On `ready`: `record_path`, the file the harness writes this session's records to
+      as the adapter knows it at the event (None where it knows none).
     - On `prompt`: `text`, the prompt as the harness gave it, except on the turn a
       steer the harness held opens, where it is the steer's text (the harness's prompt
       there only points at the text it holds); `origin`, its origin kind (`composer`,
@@ -611,7 +633,9 @@ class SessionEvent:
       `delivery_by` and `delivery_senders`, the `by` and `senders` of the turns delivery
       that is this prompt, both None for a prompt turns did not hand in (`senders` an
       empty tuple when the delivery named none); and `opens`, true when the prompt opens
-      a turn, false when it joins a main-loop turn already running.
+      a turn, false when it joins a main-loop turn already running; and `api`, the
+      request API of the session's model (Pi's `ctx.model.api`, such as
+      `anthropic-messages`), None where the harness names none.
     - On `usage`: `usage`, the harness's usage reading as given, unparsed, and
       `received_at`, when it arrived (Unix seconds).
     - On `codex_limits`: `payload`, the limits reading as given, unparsed, `received_at`,
@@ -653,6 +677,19 @@ class SessionEvent:
     #: On `prompt`, when a listener row asks for them: the session's recent turns, each
     #: a `(prompt, answer)` pair of text, oldest first; None when no row asked.
     recent_turns: tuple | None = None
+    #: On `after-tool`, for a row that names the call's tool: the tool's input object.
+    tool_input: dict[str, Any] | None = None
+    #: On `after-tool`, for a row that names the call's tool: the tool's result.
+    tool_response: Any = None
+    #: On `after-tool`, for a row that names the call's tool: true when the input and
+    #: result were left out because they would not fit a message.
+    tool_io_dropped: bool | None = None
+    #: On `prompt`: the request API of the session's model, where the harness names it.
+    api: str | None = None
+    #: On main-loop `after-tool` and `turn`, for a row that asks for it: the main loop's
+    #: visible assistant text in the current turn so far, read live from the harness;
+    #: None when no row asked, there is no visible text yet, or the harness gives none.
+    reply_text: str | None = None
 
 
 #: How a prompt waits for a child it fired: not at all, up to `wait_s`, or until the
@@ -669,8 +706,8 @@ class Fired:
     else `wait_s`; `lifetime`, `until-report` (a newer firing of the same child supersedes
     an open one) or `with-parent`; `delivery`, `with-prompt` or `while-running`, and
     `late_report`, where a `with-prompt` report that arrives after its prompt has gone
-    goes. turns registers the invocation whatever the hold, and keeps the prompt until
-    each hold has ended."""
+    goes; and `life_s`, the open invocation's bound from `launched`. turns registers the
+    invocation whatever the hold, and keeps the prompt until each hold has ended."""
 
     invocation: str
     child: str
@@ -680,6 +717,8 @@ class Fired:
     lifetime: str = "until-report"
     delivery: str = "while-running"
     late_report: str = "at-once"
+    #: Once `launched` arrives, how long the invocation may stay open; None for no bound.
+    life_s: float | None = None
 
 
 _KINDS: dict[str, type[_Value]] = {

@@ -2,6 +2,8 @@
 
     moxi memory search "WORDS" [--project P] [--since TIME] [--harness H] [--results]
                                [--subagents] [--scratch] [--forks] [--limit N] [--json]
+    moxi memory weigh [TEXT] [--project P] [--session ID] [--scratch] [--forks]
+                             [--subagents] [--json]
     moxi memory ingest [--all]
     moxi memory reindex [--relabel]
     moxi memory status [--json]
@@ -17,6 +19,11 @@ answer incomplete: the first full read still filling, a rebuild running, or arch
 folders no walk has listed whole yet. A folder a walk read before that doesn't answer now
 isn't named on every search; `status` and the doctor name it. A missing or unreadable
 index exits 1 with what to run; so does a state store that can't be read, naming the store.
+
+`weigh` prints the short note for TEXT or UTF-8 standard input, counting how many past
+sessions mention its parts. It uses search's project, scratch, fork and subagent scope;
+`--session` leaves the prompting session out. A missing or unreadable index or state
+store exits as search does, and an unreadable replacement glue file exits 1 naming it.
 
 `ingest` and `reindex` only start the detached ingest child and exit 0 at once, with the
 `moxi memory status` line to watch it by; no rebuild ever runs inside this command.
@@ -140,7 +147,7 @@ def incomplete(result) -> list[str]:
     if result.rebuilding is not None:
         since = (show(result.rebuilding) if result.rebuilding
                  else "a moment ago")
-        lines.append(f"rebuild running since {since}; sessions since then are not in "
+        lines.append(f"rebuild running since {since}; sessions since then are not in "  # noqa: MX7 -- since is clock.show
                      "these results")
     if result.unread:
         n = len(result.unread)
@@ -158,7 +165,7 @@ def _missing_message(exc, rebuilding: float | None) -> str:
             else f"the index can't be read ({exc})")
     if rebuilding is not None:
         since = show(rebuilding) if rebuilding else "a moment ago"
-        return (f"{what}; a rebuild is running since {since}. "
+        return (f"{what}; a rebuild is running since {since}. "  # noqa: MX7 -- since is clock.show
                 f"See `{WATCH}` for how far it is.")
     return (f"{what}. See `{WATCH}`. `moxi memory reindex` starts a detached rebuild; "
             "this search can't wait for it.")
@@ -226,6 +233,65 @@ def _search(args, out, prog: str) -> int:
     return codes.OK
 
 
+def _weigh(args, out, prog: str) -> int:
+    from . import weigh as weighing
+    from .listener import REMINDER
+
+    if args.text is None or args.text == "-":
+        text = sys.stdin.buffer.read().decode("utf-8", errors="replace")
+    else:
+        text = args.text
+    if text == "":
+        print(f"{prog} weigh: give the prompt text as an argument or on standard input",
+              file=sys.stderr)
+        return codes.USAGE
+    try:
+        result = weighing.weigh(text, project=args.project, session_id=args.session,
+                                scratch=args.scratch, forks=args.forks,
+                                subagents=args.subagents)
+    except (searching.IndexMissing, searching.IndexUnreadable) as exc:
+        message = _missing_message(exc, searching.rebuilding())
+        state = "missing" if isinstance(exc, searching.IndexMissing) else "unreadable"
+        if args.json:
+            print(json.dumps({"error": state, "message": message}), file=out)
+        print(f"{prog} weigh: {message}", file=sys.stderr)
+        return codes.ERROR
+    except OSError as exc:
+        message = str(exc)
+        if args.json:
+            print(json.dumps({"error": "unreadable", "message": message}), file=out)
+        print(f"{prog} weigh: {message}", file=sys.stderr)
+        return codes.ERROR
+    shown_note = weighing.note(result) or REMINDER
+    if args.json:
+        print(json.dumps({
+            "note": shown_note,
+            "parts": [{"text": part.text, "sessions": part.sessions,
+                       "last_at": (None if part.last_at is None
+                                   else searching.stamp(part.last_at))}
+                      for part in result.parts],
+            "new": [{"text": unit.text, "sessions": unit.sessions}
+                    for unit in result.new],
+            "common": result.common,
+            "common_at_least": result.common_at_least,
+            "uncounted": result.uncounted,
+            "partial": result.partial,
+            "closest": [{"session_id": item.session_id, "harness": item.harness,
+                         "around": (None if item.around is None
+                                    else searching.stamp(item.around)),
+                         "read_command": item.read_command}
+                        for item in result.closest],
+            "weighed_tokens": result.weighed_tokens,
+            "elapsed_ms": result.elapsed_ms,
+            "notes": list(result.notes),
+        }), file=out)
+        return codes.OK
+    print(shown_note, file=out)
+    for line in result.notes:
+        print(line, file=out)
+    return codes.OK
+
+
 def _asked(what: str, go, out) -> None:
     """Start the child that asks for `what` (`go()`, which returns its process id), and
     say what can be known without touching the writer lock: a running rebuild it is
@@ -237,7 +303,7 @@ def _asked(what: str, go, out) -> None:
     print(f"asked for {what} in the background (process {pid})", file=out)
     if running is not None:
         at = f"at {show(running)}" if running else "a moment ago"
-        print(f"it is queued behind the rebuild that started {at}, and runs when that "
+        print(f"it is queued behind the rebuild that started {at}, and runs when that "  # noqa: MX7 -- at is clock.show
               "rebuild ends", file=out)
     else:
         print("it runs now, or, if an ingest holds memory's writer lock, as soon as that "
@@ -336,6 +402,30 @@ def _counts(by: dict) -> str:
     return ", ".join(f"{k} {v}" for k, v in sorted(by.items())) or "none"
 
 
+def _prompt_note_line(summary: dict[str, object]) -> str:
+    """The prompt-note scope and its seven-day health as one status line."""
+    scope = summary.get("scope")
+    if scope == "all":
+        setting = "on for every session"
+    elif scope == "identities":
+        setting = f"on for {summary.get('identities', 0)} identities"
+    elif scope == "off":
+        setting = "off"
+    else:
+        setting = "unknown (memory's config can't be read)"
+    notes = int(summary.get("notes", 0))
+    partial = int(summary.get("partial", 0))
+    reminders = summary.get("reminders", {})
+    reminder_count = sum(reminders.values()) if isinstance(reminders, dict) else 0
+    reasons = (f" ({_counts(reminders)})" if isinstance(reminders, dict) and reminders
+               else "")
+    median = summary.get("median_elapsed_ms")
+    median_text = "none" if median is None else f"{median:g} ms"
+    reminder_word = "reminder" if reminder_count == 1 else "reminders"
+    return (f"prompt note: {setting}; last 7 days: {notes} notes ({partial} partial), "
+            f"{reminder_count} {reminder_word}{reasons}, median {median_text}")
+
+
 def _status(args, out, prog: str) -> int:
     from . import status as stat
 
@@ -385,12 +475,13 @@ def _status(args, out, prog: str) -> int:
     else:
         since = show(s.rebuilding) if s.rebuilding else "a moment ago"
         pid = f" (process {s.rebuild_pid})" if s.rebuild_pid else ""
-        print(f"rebuild: running since {since}{pid}", file=out)
+        print(f"rebuild: running since {since}{pid}", file=out)  # noqa: MX7 -- since is clock.show
     if s.waiting is None:
         print("request waiting: none", file=out)
     else:
         print(f"request waiting: {s.waiting['kind']}, asked {show(s.waiting['asked_at'])}",
               file=out)
+    print(_prompt_note_line(s.prompt_note), file=out)
     if s.index == stat.OK:
         if s.rebuilt is None:
             print("last rebuild: none yet", file=out)
@@ -445,8 +536,15 @@ def _import(args, out, prog: str) -> int:
     return done.code
 
 
-_VERBS = {"search": _search, "ingest": _ingest, "reindex": _reindex, "status": _status,
-          "export": _export, "import": _import}
+_VERBS = {
+    "export": _export,
+    "import": _import,
+    "ingest": _ingest,
+    "reindex": _reindex,
+    "search": _search,
+    "status": _status,
+    "weigh": _weigh,
+}
 
 
 def _parser(prog: str) -> argparse.ArgumentParser:
@@ -481,6 +579,23 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                    help="search sessions launched as forks or as child presets too")
     p.add_argument("--limit", type=_positive, default=10, metavar="N",
                    help="how many hits (default 10)")
+    p.add_argument("--json", action="store_true", help="print one JSON object")
+
+    p = verbs.add_parser(
+        "weigh", help="weigh a prompt against past sessions",
+        description="Print the short memory note for TEXT, or for standard input when "
+                    "TEXT is left out or is -. The counts say how many past sessions "
+                    "mention parts of the prompt; they are not decisions.")
+    p.add_argument("text", nargs="?", metavar="TEXT", help="the prompt text")
+    p.add_argument("--project", metavar="P", help="only sessions of project label P")
+    p.add_argument("--session", metavar="ID", help="leave this session out")
+    p.add_argument("--scratch", action="store_true",
+                   help="count sessions launched as scratch too")
+    p.add_argument("--forks", action="store_true",
+                   help="count sessions launched as forks or as child presets too")
+    p.add_argument("--subagents", action="store_true",
+                   help="count subagent sessions too (indexed only when config "
+                        "index.include_subagents is on)")
     p.add_argument("--json", action="store_true", help="print one JSON object")
 
     p = verbs.add_parser("ingest", help="ask for new transcript lines to be read, and "

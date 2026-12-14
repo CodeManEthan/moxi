@@ -6,6 +6,7 @@ every system in `test_timed_gate.py`, `test_timed.py` and `test_timed_tick.py`.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -14,10 +15,11 @@ import sys
 import time
 from pathlib import Path
 
+import psutil
 import pytest
 
 from moxi import _win
-from moxi_dev import testing, tick, timed
+from moxi_dev import schedule, testing, tick, timed
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows jobs and locks")
 
@@ -191,6 +193,21 @@ def test_the_run_lock_is_free_once_its_holder_exits(tmp_path):
     assert hand_off(lock, token).returncode == 2
 
 
+@contextlib.contextmanager
+def normal_priority():
+    """This process at the normal priority class for the block, as a scheduled tick starts.
+    A CI runner may start the tests below normal, which the tick refuses to run under."""
+    me = psutil.Process()
+    before = me.nice()
+    if _win.is_below_normal():
+        me.nice(psutil.NORMAL_PRIORITY_CLASS)
+    try:
+        assert not _win.is_below_normal(), "Windows kept this process below normal priority"
+        yield
+    finally:
+        me.nice(before)
+
+
 #: The run a cut tick starts: it starts a grandchild that sleeps, writes both pids, and
 #: sleeps itself past the bound.
 SLEEPER = (
@@ -210,7 +227,7 @@ def test_a_real_tick_ends_its_run_and_the_runs_grandchild_at_the_bound(tmp_path,
     settings = tick.Settings(run_dir, {
         "format": tick.SCHEDULE_FORMAT, "machine": "host-a", "source": str(tmp_path),
         "has_git": False, "record_dir": str(tmp_path / "rec"), "uv": sys.executable,
-        "git": None})
+        "git": None, "python": sys.executable})
     pids = tmp_path / "pids.json"
     monkeypatch.setattr(tick, "RUN_BOUND_S", 5.0)
     monkeypatch.setattr(tick.Tick, "run_cmd",
@@ -218,7 +235,8 @@ def test_a_real_tick_ends_its_run_and_the_runs_grandchild_at_the_bound(tmp_path,
     run = tick.Tick(settings, by_hand=True, slack=1)
     run.token = "0" * 32
     began = time.monotonic()
-    run.run()
+    with normal_priority():
+        run.run()
     assert time.monotonic() - began < 30
     assert run.cut and run.run_exit == 1
     started = json.loads(pids.read_text())
@@ -233,3 +251,70 @@ def test_the_session_job_name_is_one_windows_takes():
     with timed.session_job(name) as job:
         child = job.start([sys.executable, "-c", "pass"])
         assert child.wait(timeout=60) == 0
+
+
+def load_image(path):
+    """Load `path` into this process as an import loads a `.pyd`; its module handle."""
+    import ctypes
+    return ctypes.WinDLL(str(path))._handle
+
+
+def free_image(handle):
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.FreeLibrary.argtypes = [wintypes.HMODULE]
+    assert kernel32.FreeLibrary(handle)
+
+
+@pytest.mark.parametrize("held", ["a loaded copy", "a link to a loaded image"])
+def test_a_run_tree_holding_a_loaded_image_is_removed_and_a_later_call_empties_the_trash(
+        tmp_path, monkeypatch, held):
+    import _ctypes
+    monkeypatch.setattr(schedule, "_local_app_data", lambda: tmp_path / "local")
+    run_dir = schedule.timed_root({}) / "0123456789ab"
+    site = run_dir / "tree" / ".venv" / "Lib" / "site-packages" / "psutil"
+    site.mkdir(parents=True)
+    (site / "__init__.py").write_text("")
+    image = site / "_psutil_windows.pyd"
+    if held == "a loaded copy":
+        shutil.copyfile(_ctypes.__file__, image)
+        loaded = image
+    else:
+        # As uv installs it: a hard link to one file in its cache, which another
+        # environment has loaded.
+        loaded = tmp_path / "cache" / "held.pyd"
+        loaded.parent.mkdir()
+        shutil.copyfile(_ctypes.__file__, loaded)
+        os.link(loaded, image)
+    handle = load_image(loaded)
+    trash = run_dir.parent / schedule.TRASH
+    try:
+        if held == "a loaded copy":
+            with pytest.raises(PermissionError):
+                os.unlink(image)
+            refused = True
+        else:
+            # Whether this system refuses to unlink a link to a loaded image (Windows
+            # Server 2025 allows it), read on a second link so the run tree is untouched.
+            probe = loaded.with_name("probe.pyd")
+            os.link(loaded, probe)
+            try:
+                os.unlink(probe)
+                refused = False
+            except PermissionError:
+                refused = True
+        assert schedule.remove_run_dir(tmp_path, run_dir, has_git=False, git=None,
+                                       env={}) is None
+        assert not run_dir.exists()
+        # What Windows refuses to unlink goes to the trash; what it allows is removed
+        # in place.
+        moved = list(trash.iterdir()) if trash.exists() else []
+        assert len(moved) == (1 if refused else 0)
+        schedule.empty_trash({})                # still loaded: it stays, and nothing fails
+        assert all(path.exists() for path in moved)
+    finally:
+        free_image(handle)
+    schedule.empty_trash({})
+    assert not trash.exists()

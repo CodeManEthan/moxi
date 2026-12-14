@@ -212,6 +212,12 @@ def emit(line: str,
     own `sys.stdout` before the interpreter does.
     """
     stream = sys.stdout if out is None else out
+    if out is None:
+        # A text stream on Windows writes "\n" as "\r\n"; the line ends in "\n" alone.
+        try:
+            stream.reconfigure(newline="\n")
+        except (AttributeError, ValueError, OSError):
+            pass
     stream.write(line + "\n")
     stream.flush()
 
@@ -300,7 +306,15 @@ def run(event: str, body, *,
     The deadline, when `seconds` is passed, covers the whole pass (the read, the body,
     the cap, the render and the write), because the thing worth bounding is how long a
     session waits on its hooks, not how long one step of one hook takes.
+
+    On a platform without `SIGALRM` (Windows) `run` arms no wall and reports nothing:
+    the caller bounds its own blocking calls there (the ping's read has its own
+    timeout), and the harness's own hook timeout ends the process. A bound of zero or
+    less is still a caller error, reported as `guard` reports it.
     """
+    if (isinstance(seconds, (int, float)) and not isinstance(seconds, bool)
+            and seconds > 0 and not hasattr(signal, "SIGALRM")):
+        seconds = None
     guard(
         _once, event, body, stream, out, cap, marker, render, on_error, on_emitted,
         on_error=on_error, seconds=seconds, where=_BODY,

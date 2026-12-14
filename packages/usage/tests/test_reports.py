@@ -286,6 +286,8 @@ def test_a_day_after_a_daylight_saving_change_is_the_zones_own_day(conn):
     assert [r["day"] for r in report.rows] == ["2026-02-28", "2026-03-09"]
 
 
+@pytest.mark.skipif(not hasattr(time, "tzset"),
+                    reason="Windows has no time.tzset to move the local zone")
 def test_no_tz_is_local_time(conn):
     before = os.environ.get("TZ")
     os.environ["TZ"] = "Asia/Tokyo"
@@ -1534,6 +1536,15 @@ def test_a_context_read_goes_by_the_sessions_files(conn):
     context_index(conn)
     plan = " | ".join(row[-1] for row in conn.execute(
         "EXPLAIN QUERY PLAN " + reports._NEWEST_SQL, ("s1", "claude")))
+    assert "files_session" in plan, plan
+    assert "SEARCH r USING PRIMARY KEY (file_id=?)" in plan, plan
+    assert "requests_won_ts" not in plan and "SCAN" not in plan, plan
+
+
+def test_a_resumes_cache_writes_go_by_the_sessions_files(conn):
+    context_index(conn)
+    plan = " | ".join(row[-1] for row in conn.execute(
+        "EXPLAIN QUERY PLAN " + reports._WRITES_SQL, ("s1", "claude")))
     assert "files_session" in plan, plan
     assert "SEARCH r USING PRIMARY KEY (file_id=?)" in plan, plan
     assert "requests_won_ts" not in plan and "SCAN" not in plan, plan

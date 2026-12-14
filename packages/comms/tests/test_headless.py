@@ -5,16 +5,16 @@ of the ending rule."""
 from __future__ import annotations
 
 import os
+import re
 import signal
 import subprocess
 import sys
 
 import pytest
 
-from conftest import cache_absent
+from conftest import LAUNCHES, cache_absent
 from moxi_comms.adapters import headless
 from moxi_comms.adapters.headless import ExitRule, ExitWatch, parse_exit
-from moxi_comms.adapters.terminal import pidfd_open
 
 
 # --------------------------------------------------------------------------- the parser
@@ -54,14 +54,45 @@ def test_parse_exit_refuses_with_one_line_naming_the_fix(values, words):
     assert words in str(caught.value) and "\n" not in str(caught.value)
 
 
-@pytest.mark.parametrize("harness", ["claude", "opencode"])
+@pytest.mark.parametrize("harness", ["opencode", "gemini"])
 def test_parse_exit_refuses_a_harness_with_no_headless_launch(harness):
     """Only a harness whose wrapper takes the headless flags, the ones comms' API names
     in `HEADLESS`, has a rule to parse."""
     with pytest.raises(ValueError, match=f"{harness} has no headless launch; one of "
-                                         "codex has"):
+                                         "claude, codex has"):
         parse_exit(["done"], harness=harness)
-    assert headless.HEADLESS == frozenset({"codex"})
+    assert headless.HEADLESS == frozenset({"claude", "codex"})
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_parse_exit_reads_a_rule_for_each_headless_harness(harness):
+    assert parse_exit(["done"], harness=harness).done
+
+
+@pytest.mark.parametrize("kwargs, words", [
+    ({"headless": False, "exit_values": ["done"]}, "--exit goes with --headless"),
+    ({"headless": False, "brief": "x"}, "--brief goes with --headless"),
+    ({"headless": True}, "needs its brief"),
+    ({"headless": True, "brief": "x", "brief_file": "f"}, "needs its brief"),
+    ({"headless": True, "brief": "  "}, "the brief is empty"),
+    ({"headless": True, "brief": "x", "exit_values": ["soon"]}, "--exit soon"),
+    ({"headless": True, "brief_file": "/nonexistent/brief"}, "can't read it"),
+])
+def test_launch_plan_refuses_with_the_wrappers_words(kwargs, words):
+    """Every wrapper reads its headless flags with the one `launch_plan`."""
+    args = {"exit_values": [], "brief": None, "brief_file": None, **kwargs}
+    with pytest.raises(ValueError, match=re.escape(words)):
+        headless.launch_plan(harness="claude", **args)
+
+
+def test_launch_plan_reads_a_brief_file_and_a_launch_with_a_person(tmp_path):
+    brief = tmp_path / "brief.md"
+    brief.write_text("do the thing", encoding="utf-8")
+    rule, text = headless.launch_plan(headless=True, exit_values=["done", "idle=2h"],
+                                      brief=None, brief_file=str(brief), harness="claude")
+    assert (rule.values, text) == (("done", "idle=2h"), "do the thing")
+    assert headless.launch_plan(headless=False, exit_values=[], brief=None,
+                                brief_file=None, harness="claude") == (None, None)
 
 
 def test_parse_exit_takes_a_list_not_one_string():
@@ -496,44 +527,41 @@ def test_the_first_cause_to_fire_wins():
 
 # --------------------------------------------------------------------------- the end
 
-def test_end_logs_the_cause_and_signals_the_host_through_its_pidfd():
+def _ends_the_host(say) -> None:
+    from moxi import proc as moxi_proc
+
     host = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-    said: list = []
     try:
-        handle = pidfd_open(host.pid)
-        try:
-            assert headless.end(handle, "idle", waiting=2, say=said.append)
-            assert host.wait(timeout=30) == -signal.SIGTERM
-            assert not headless.end(handle, "after", say=said.append)
-        finally:
-            os.close(handle)
+        opened = moxi_proc.Handle.open(host.pid, moxi_proc.identity(host.pid))
+        with opened as handle:
+            assert headless.end(handle, "idle", waiting=2, say=say)
+            code = host.wait(timeout=30)
+            if sys.platform != "win32":
+                assert code == -signal.SIGTERM
+            assert handle.wait(30)
+            assert not headless.end(handle, "after", say=say)
     finally:
         if host.poll() is None:
             host.kill()
             host.wait()
+
+
+def test_end_logs_the_cause_and_ends_the_host_through_its_handle():
+    said: list = []
+    _ends_the_host(said.append)
     assert said == ["headless session ended: idle; 2 row(s) left waiting for the name",
                     "headless session ended: after"]
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="pidfds are Linux's")
-def test_end_signals_the_host_when_python_lacks_the_pidfd_wrappers(monkeypatch):
+@pytest.mark.skipif(not sys.platform.startswith("linux"),
+                    reason="the handle that polls is Linux's fallback where Python has no "
+                           "pidfds")
+def test_end_ends_the_host_when_python_lacks_the_pidfd_wrappers(monkeypatch):
     """A Python built without `os.pidfd_open` and `signal.pidfd_send_signal` still ends
-    the host: both helpers fall back to the system calls."""
+    the host: the core's handle polls the pid and its start time instead."""
     monkeypatch.delattr(os, "pidfd_open", raising=False)
     monkeypatch.delattr(signal, "pidfd_send_signal", raising=False)
-    host = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-    try:
-        handle = pidfd_open(host.pid)
-        try:
-            assert headless.end(handle, "idle", say=lambda line: None)
-            assert host.wait(timeout=30) == -signal.SIGTERM
-            assert not headless.end(handle, "after", say=lambda line: None)
-        finally:
-            os.close(handle)
-    finally:
-        if host.poll() is None:
-            host.kill()
-            host.wait()
+    _ends_the_host(lambda line: None)
 
 
 def test_the_end_line_names_why_the_brief_failed():

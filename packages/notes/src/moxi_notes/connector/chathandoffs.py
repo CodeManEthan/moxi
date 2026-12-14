@@ -128,7 +128,8 @@ def check(rel: str, text: str, *, identifier: str | None = None) -> Handoff | No
 @dataclass(frozen=True)
 class Place:
     """The chat-handoffs folder: `root_dir`, the resolved notes root; `rel`, the folder
-    relative to it with `/` between parts; `path`, where it resolves."""
+    relative to it with `/` between parts; `path`, where it resolves, spelled from
+    `root_dir`."""
 
     root_dir: str
     rel: str
@@ -136,19 +137,41 @@ class Place:
     identifier: str | None = None
 
 
+class Misplaced(Refused):
+    """`place`'s refusal (`outside-root` or `blocked`), with the two spellings its check
+    compared (`compared`): the folder as read, and the root or the spelling below it.
+    The handoff's call log carries them; the chat never sees them."""
+
+    def __init__(self, code: str, compared: tuple[str, str]):
+        super().__init__(code)
+        self.compared = compared
+
+
+def _below(rules, path: str) -> tuple[str, ...]:
+    """`path`'s spelling below the root `rules` names, every link followed, decided by
+    identity as the read tools decide it (`filekit` rule 3): the root is the folder, or a
+    folder above it, with the root's device and inode; `Misplaced` (`outside-root`) when
+    none is. A `\\\\?\\` prefix, case or a short name in how `os.path.realpath` spells a
+    folder that exists, one not yet made, or one another call is making never moves it
+    outside."""
+    resolved = os.path.realpath(path)
+    found = next((below for r, below in rules.holders(resolved) if r is rules.root), None)
+    if found is None:
+        raise Misplaced("outside-root", (resolved, rules.root.path))
+    return found
+
+
 def place(root_dir: str, identifier: str | None = None, *, api=None) -> Place:
     """The legacy folder, or `identifier`'s active folder, under `root_dir`, whether or not it
-    exists. `Refused` (`write-failed`'s cases: `outside-root` or `blocked`) when it
-    resolves outside the root or a part of it is one the read tools keep out of the chat.
-    Raises `RedactionOff`."""
-    handoffs_dir = os.path.realpath(_settings.read().chat_handoffs)
-    if not handoffs_dir.startswith(root_dir.rstrip(os.sep) + os.sep):
-        raise Refused("outside-root")
-    parts = tuple(p for p in os.path.relpath(handoffs_dir, root_dir).split(os.sep)
-                  if p and p != ".")
+    exists. `Refused` (`write-failed`'s cases: `outside-root` or `blocked`, as `Misplaced`)
+    when it resolves outside the root or a part of it is one the read tools keep out of the
+    chat. Raises `RedactionOff`."""
+    rules = pathrules.rules(root_dir)
+    parts = _below(rules, _settings.read().chat_handoffs)
     if pathrules.blocked(parts):
-        raise Refused("blocked")
+        raise Misplaced("blocked", ("/".join(parts), rules.root.path))
     rel = "/".join(parts)
+    handoffs_dir = os.path.join(root_dir, *parts)
     if identifier is None:
         return Place(root_dir, rel, handoffs_dir)
     if api is None or api.check_identifier(identifier) is None:
@@ -156,12 +179,9 @@ def place(root_dir: str, identifier: str | None = None, *, api=None) -> Place:
     component = api.identifier_component(identifier)
     if component is None:
         raise ValueError("identifier is invalid")
-    path = os.path.join(handoffs_dir, "by-identifier", component)
-    resolved = os.path.realpath(path)
-    if not resolved.startswith(root_dir.rstrip(os.sep) + os.sep):
-        raise Refused("outside-root")
+    keyed = _below(rules, os.path.join(handoffs_dir, "by-identifier", component))
     keyed_rel = "/".join(part for part in (rel, "by-identifier", component) if part)
-    return Place(root_dir, keyed_rel, resolved, identifier)
+    return Place(root_dir, keyed_rel, os.path.join(root_dir, *keyed), identifier)
 
 
 def candidates(chat_handoffs_path: str, *, since: datetime, until: datetime) -> list[str]:
@@ -249,6 +269,6 @@ def title(body: str) -> str:
 
 
 __all__ = ["DIGEST_CHARS", "FILED_AT_FORMAT", "HANDOFF_CAP_BYTES", "HANDOFF_PATH_CHARS",
-           "Handoff", "NAME", "PATH_LINE", "Place", "candidates", "check", "digest",
-           "filed_at", "heading_items", "heading_lists", "name_time", "newest",
+           "Handoff", "Misplaced", "NAME", "PATH_LINE", "Place", "candidates", "check",
+           "digest", "filed_at", "heading_items", "heading_lists", "name_time", "newest",
            "open_checked", "path_line", "place", "recent", "title"]

@@ -320,6 +320,27 @@ def _pattern(name: str, names: Sequence[str], seat_names: Collection[str],
     return pattern, lane
 
 
+def declare_queued(name: str, *, owner: str, by: str,
+                   env: Mapping[str, str] | None = None,
+                   seats: Callable[[], Mapping[str, Any]] | None = None
+                   ) -> store.Declaration:
+    """Record the unused one-off declaration for a queued run taking ``name``.
+
+    The queue already chose the lane and therefore the name. This reads only the two
+    stored facts a declaration keeps: whether the name is a seat and whether a launch
+    has used it. It does not ask comms, apply the interactive declaration policy or
+    refuse the name.
+    """
+    seat_names = seats() if seats is not None else presets.read(env=env).seats
+    conn = store.connect(env=env)
+    try:
+        return store.add_declaration(
+            conn, name=name, by=by, owner=owner, kind="one-off",
+            seat=name in seat_names, new=not store.launched(conn, name))
+    finally:
+        conn.close()
+
+
 def _name_state(name: str, api: Any) -> str:
     """comms' state of the name, or the refusal a launch claiming it would meet."""
     bare, scope = split(name)
@@ -350,5 +371,5 @@ def _owner_state(owner: str, api: Any) -> str | None:
 
 __all__ = ["ABSENT", "APPROVAL", "NOTE", "NO_OWNER", "OWNER_STATES", "POINTER",
            "POINTER_SHAPE", "BadKind", "BadPointer", "Declared", "NeedsApproval", "NewLane",
-           "NoNamePattern", "Undeclared", "UnknownOwner", "declare", "facts", "note",
-           "owner_line", "pattern_line", "split"]
+           "NoNamePattern", "Undeclared", "UnknownOwner", "declare", "declare_queued", "facts",
+           "note", "owner_line", "pattern_line", "split"]

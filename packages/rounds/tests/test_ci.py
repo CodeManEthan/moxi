@@ -4,19 +4,22 @@ check gate, and the doctor's row."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import shlex
 import stat
 import sys
 import textwrap
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 from moxi.config import ConfigError
+from moxi_dev.testing import console_script
 
 from moxi_rounds import (checking, ci, commissioning, doctor, log, opening, paths,
-                         queue_ci, settings, showing, steps)
+                         places, queue_ci, settings, showing, steps)
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
 from moxi_rounds.errors import Refused
@@ -38,6 +41,91 @@ print((here / f"{kind}.json").read_text())
 """
 
 
+def test_run_packages_generalises_reach_without_changing_its_result(tmp_path):
+    command = shlex.join([PY, "-c", 'import json; print(json.dumps({"packages": '
+                            '["a", "b"]}))', "{base}"])
+    words, timeout_s = ci.packages_command({"command": command})
+    assert timeout_s == 300
+    assert ci.run_packages(words, timeout_s, cwd=tmp_path, base="base-sha") == (
+        ["a", "b"], None)
+
+    declared = ci.Declared(workflows=(), local=None, local_timeout_s=None, remote=None,
+                           status=(), ids=(), status_timeout_s=1, reach=words,
+                           reach_timeout_s=timeout_s)
+    assert ci.run_reach(declared, cwd=tmp_path, base="base-sha") == ci.Reach(
+        ["a", "b"], None, ())
+
+
+#: A reach command that prints its own words as its packages; with `refuse` first, it
+#: exits 2 when handed `--ignore`, as a command from before `--ignore` does.
+ARGV_REACH = ("import json, sys; args = sys.argv[1:]\n"
+              "if args[:1] == ['refuse'] and '--ignore' in args: sys.exit(2)\n"
+              "print(json.dumps({'packages': args}))")
+
+
+def reach_declared(*words: str) -> ci.Declared:
+    return ci.Declared(workflows=(), local=None, local_timeout_s=None, remote=None,
+                       status=(), ids=(), status_timeout_s=1,
+                       reach=(PY, "-c", ARGV_REACH, *words), reach_timeout_s=30)
+
+
+def test_the_ignore_word_becomes_one_option_per_path_or_nothing():
+    words = ("pick", "--base", "{base}", "{ignore}", "--json")
+    assert ci.ignore_words(words, ["b.md", "a.md"]) == (
+        "pick", "--base", "{base}", "--ignore", "b.md", "--ignore", "a.md", "--json")
+    assert ci.ignore_words(words, []) == ("pick", "--base", "{base}", "--json")
+
+
+def test_a_reach_is_handed_its_ignored_paths_sorted_and_records_them(tmp_path):
+    declared = reach_declared("--base", "{base}", "{ignore}")
+    reached = ci.run_reach(declared, cwd=tmp_path, base="m",
+                           ignore=["uv.lock", "README.md", "uv.lock"])
+    assert reached == ci.Reach(["--base", "m", "--ignore", "README.md", "--ignore",
+                                "uv.lock"], None, ("README.md", "uv.lock"))
+    assert ci.run_reach(declared, cwd=tmp_path, base="m") == ci.Reach(
+        ["--base", "m"], None, ())
+
+
+def test_a_reach_with_no_ignore_word_is_handed_no_paths(tmp_path):
+    declared = reach_declared("--base", "{base}")
+    assert ci.reach_ignores(declared, ["uv.lock"]) == ()
+    assert ci.run_reach(declared, cwd=tmp_path, base="m", ignore=["uv.lock"]) == ci.Reach(
+        ["--base", "m"], None, ())
+
+
+def test_a_reach_that_exits_non_zero_with_paths_runs_once_more_without_them(tmp_path):
+    declared = reach_declared("refuse", "{ignore}")
+    assert ci.run_reach(declared, cwd=tmp_path, base="m", ignore=["uv.lock"]) == ci.Reach(
+        ["refuse"], None, ())
+
+
+def test_a_reach_that_fails_with_no_paths_passed_is_not_run_again(tmp_path):
+    marks = tmp_path / "runs"
+    script = ("import sys; open(sys.argv[1], 'a').write('x'); sys.exit(3)")
+    declared = ci.Declared(workflows=(), local=None, local_timeout_s=None, remote=None,
+                           status=(), ids=(), status_timeout_s=1,
+                           reach=(PY, "-c", script, str(marks), "{ignore}"),
+                           reach_timeout_s=30)
+    assert ci.run_reach(declared, cwd=tmp_path, base="m") == ci.Reach(None, "exited 3", ())
+    assert marks.read_text() == "x"
+    assert ci.run_reach(declared, cwd=tmp_path, base="m", ignore=["a"]) == ci.Reach(
+        None, "exited 3", ())
+    assert marks.read_text() == "xxx"
+
+
+@pytest.mark.parametrize(("workers", "local", "local_workers"), [
+    (", workers = 4", ("run-local", "-n", "4", "{memory_mib}"), 4),
+    ("", ("run-local", "-n", "{workers}", "{memory_mib}"), None),
+], ids=["declared", "undeclared"])
+def test_ci_local_s_workers_fills_its_command_through_declared(
+        workers, local, local_workers, write_config):
+    write_config('[projects.proj-a]\ncheck = { command = "make -n {workers}" }\n'
+                 'ci = { workflows = ["a.yml"], local = { command = '
+                 f'"run-local -n {{workers}} {{memory_mib}}"{workers} }} }}\n')
+    found = ci.declared(settings.load(), "proj-a")
+    assert (found.local, found.local_workers) == (local, local_workers)
+
+
 def run(**fields) -> dict:
     found = {"databaseId": 1, "workflowDatabaseId": 11, "headSha": "a" * 40,
              "status": "completed", "conclusion": "success",
@@ -56,7 +144,7 @@ IDS = {FLOW: 11, OTHER: 12}
     ({}, ci.GREEN),
     ({"status": "in_progress", "conclusion": ""}, ci.PENDING),
     ({"conclusion": "failure"}, ci.RED),
-    ({"conclusion": "cancelled"}, ci.RED),
+    ({"conclusion": "cancelled"}, ci.CANCELLED),
     ({"conclusion": "skipped"}, ci.RED),
     ({"headSha": "b" * 40}, ci.ABSENT),
 ])
@@ -78,13 +166,15 @@ def test_the_newest_run_at_the_tip_decides_and_the_first_listed_wins_a_tie():
 
 @pytest.mark.parametrize("words, whole", [
     ((ci.GREEN, ci.GREEN), ci.GREEN),
+    ((ci.CANCELLED, ci.RED), ci.CANCELLED),
     ((ci.PENDING, ci.RED), ci.RED),
     ((ci.PENDING, ci.ABSENT), ci.ABSENT),
     ((ci.GREEN, ci.PENDING), ci.PENDING),
 ])
 def test_the_whole_is_green_only_when_every_workflow_is(words, whole):
     shapes = {ci.GREEN: {}, ci.PENDING: {"status": "queued"},
-              ci.RED: {"conclusion": "failure"}}
+              ci.RED: {"conclusion": "failure"},
+              ci.CANCELLED: {"conclusion": "cancelled"}}
     runs = [run(workflowDatabaseId=wid, **shapes[word])
             for wid, word in zip((11, 12), words) if word != ci.ABSENT]
 
@@ -139,7 +229,7 @@ def test_a_workflow_read_by_its_jobs_reads_only_the_jobs_it_names():
 
 @pytest.mark.parametrize("fields, run_fields, word", [
     ({"status": "in_progress", "conclusion": ""}, {}, ci.PENDING),
-    ({"conclusion": "cancelled"}, {}, ci.RED),
+    ({"conclusion": "cancelled"}, {}, ci.CANCELLED),
     ({"conclusion": "skipped"}, {}, ci.RED),
     (None, {"status": "in_progress", "conclusion": ""}, ci.PENDING),
     (None, {}, ci.ABSENT),
@@ -277,11 +367,11 @@ def test_with_no_pick_a_skipped_job_reads_red_and_an_unmatched_pattern_absent():
     assert (whole, asked) == (ci.RED, [])
 
 
-def test_while_the_run_goes_an_unmatched_pattern_is_pending_and_the_log_unread():
-    flow, whole, asked = scoped(FIXED, status="in_progress", conclusion="")
+def test_while_the_run_goes_a_completed_pick_can_mark_an_unmatched_pattern_skipped():
+    flow, whole, asked = scoped(FIXED, picked=(), status="in_progress", conclusion="")
 
-    assert (readings(flow)[3], whole, asked) == (("browser (*)", ci.PENDING),
-                                                 ci.PENDING, [])
+    assert (readings(flow)[3], whole, asked) == (("browser (*)", ci.SKIPPED),
+                                                 ci.GREEN, ["pick"])
 
 
 @pytest.mark.parametrize("pattern, name, matched", [
@@ -429,6 +519,40 @@ def test_a_candidate_is_read_by_its_workflows_and_a_full_run_by_the_rest(monkeyp
     # With no workflow marked, a candidate is read as a full run is.
     plain = ci.Declared(**{**found.__dict__, "workflows": (full,)})
     assert plain.candidate_workflows == plain.full_workflows == (full,)
+
+
+def test_a_completed_pick_log_is_read_by_job_while_its_run_goes(
+        tmp_path, monkeypatch):
+    stub = Stub(tmp_path / "stub")
+    stub.runs([run(status="in_progress", conclusion="")])
+    stub.jobs([{**job("pick"), "databaseId": 5}, job("scoped"),
+               job("web (ubuntu-latest)")])
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    expected = ["api", "--allow-escape-sequences",
+                "repos/owner/name/actions/jobs/5/logs"]
+    source = ("import sys\n"
+              f"assert sys.argv[1:] == {expected!r}\n"
+              "print('pick\\tstep\\tpicked: []')\n")
+    console_script(bin_dir, "gh", source)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    found = ci.Declared(
+        workflows=(QUEUE,), local=None, local_timeout_s=None, remote=None,
+        status=(*stub.argv("status"), "--repo", "owner/name"),
+        ids=tuple(stub.argv("ids")), jobs=tuple(stub.argv("jobs")),
+        status_timeout_s=30)
+
+    reading, _runs = ci.read_runs(found, values={"tip": TIP}, cwd=tmp_path,
+                                  is_candidate=True)
+
+    assert reading.whole == ci.GREEN
+    assert readings(reading.workflows[0])[-1] == ("browser (*)", ci.SKIPPED)
+
+    monkeypatch.setattr(ci, "PICK_LOG",
+                        ("gh", "api", "repos/{slug}/actions/jobs/{job}/logs"))
+    with pytest.raises(ci.ReadFailed) as caught:
+        ci.read_runs(found, values={"tip": TIP}, cwd=tmp_path, is_candidate=True)
+    assert "exited 1" in str(caught.value)
 
 
 def whole_runs(*runs: dict) -> ci.Declared:
@@ -682,9 +806,11 @@ def test_a_setting_that_reads_named_jobs_and_pushes_to_a_ci_ref_is_taken():
         f'\n  "{OTHER}"] }}\n')
 
 
-def test_a_ci_with_the_defaults_is_read_with_gh():
-    settings.check_text(f'[projects.proj-a]\n{CHECK}ci = {{ workflows = ["{FLOW}"], '
-                        'local = "none" }\n')
+def test_a_ci_with_the_defaults_uses_the_builtin_jobs_read(write_config):
+    write_config(f'[projects.proj-a]\n{CHECK}ci = {{ workflows = ['
+                 f'{{ path = "{FLOW}", jobs = ["linux"] }}], local = "none" }}\n')
+
+    assert ci.declared(settings.load(), "proj-a").jobs is None
 
 
 # -- the build ---------------------------------------------------------------------------
@@ -731,6 +857,287 @@ class Stub:
         (self.stub_dir / f"{kind}.exit").write_text(str(code))
 
 
+def api_job(name: str, number: int) -> dict:
+    """One job as GitHub's REST API prints it."""
+    return {"id": number, "name": name, "status": "completed",
+            "conclusion": "success", "html_url": f"https://ci.example/jobs/{number}",
+            "created_at": "2026-12-11T00:59:00Z", "labels": ["hosted"],
+            "runner_name": "runner-1", "started_at": "2026-12-11T01:00:00Z"}
+
+
+def default_jobs_read(tmp_path, monkeypatch, pages: str, *, code: int = 0,
+                      said: str = "", slug: str | None = "owner/name"):
+    """Run the built-in jobs read against a stand-in for gh."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    repo = slug or ci.OWN_SLUG
+    hostname = []
+    if slug is not None and slug.count("/") == 2:
+        host, owner, name = slug.split("/")
+        hostname = ["--hostname", host]
+        repo = f"{owner}/{name}"
+    endpoint = (f"repos/{repo}/actions/runs/77/jobs?"
+                "filter=latest&per_page=50")
+    source = ("import sys\n"
+              f"assert sys.argv[1:] == {['api', *hostname, '--paginate', endpoint]!r}\n"
+              f"sys.stdout.write({pages!r})\n"
+              f"sys.stderr.write({said!r})\n"
+              f"raise SystemExit({code})\n")
+    console_script(bin_dir, "gh", source)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    status = ("status",) if slug is None else ("status", "--repo", slug)
+    found = ci.Declared(workflows=(), local=None, local_timeout_s=None, remote=None,
+                        status=status, ids=(), status_timeout_s=30)
+    return ci.run_jobs(found, "77", values={"tip": "a" * 40}, cwd=tmp_path)
+
+
+@pytest.mark.parametrize(("pages", "names"), [
+    (json.dumps({"total_count": 83,
+                 "jobs": [api_job(f"job {number}", number) for number in range(1, 51)]})
+     + json.dumps({"total_count": 83,
+                   "jobs": [api_job(f"job {number}", number)
+                            for number in range(51, 84)]}),
+     [f"job {number}" for number in range(1, 84)]),
+    (json.dumps({"total_count": 1, "jobs": [api_job("one", 1)]}), ["one"]),
+    (json.dumps({"total_count": 0, "jobs": []}), []),
+])
+def test_the_builtin_jobs_read_joins_every_page_and_maps_the_fields(
+        tmp_path, monkeypatch, pages, names):
+    argv, jobs = default_jobs_read(tmp_path, monkeypatch, pages)
+
+    assert argv[-1] == (
+        "repos/owner/name/actions/runs/77/jobs?filter=latest&per_page=50")
+    assert [one["name"] for one in jobs] == names
+    assert all(set(one) == {"name", "status", "conclusion", "createdAt", "databaseId",
+                            "labels", "runner", "startedAt", "url"}
+               for one in jobs)
+    if jobs:
+        assert jobs[0]["createdAt"] == "2026-12-11T00:59:00Z"
+        assert jobs[0]["databaseId"] == 1
+        assert jobs[0]["labels"] == ["hosted"]
+        assert jobs[0]["runner"] == "runner-1"
+        assert jobs[0]["startedAt"] == "2026-12-11T01:00:00Z"
+        assert jobs[0]["url"] == "https://ci.example/jobs/1"
+
+
+def test_the_builtin_jobs_read_lets_gh_get_the_repo_from_the_remote(tmp_path,
+                                                                    monkeypatch):
+    pages = json.dumps({"total_count": 0, "jobs": []})
+    argv, jobs = default_jobs_read(tmp_path, monkeypatch, pages, slug=None)
+
+    assert argv[-1] == (
+        "repos/{owner}/{repo}/actions/runs/77/jobs?filter=latest&per_page=50")
+    assert jobs == []
+
+
+def test_the_builtin_jobs_read_passes_an_enterprise_hostname_to_gh(tmp_path,
+                                                                   monkeypatch):
+    pages = json.dumps({"total_count": 0, "jobs": []})
+
+    argv, jobs = default_jobs_read(tmp_path, monkeypatch, pages,
+                                  slug="ghe.example.com/owner/name")
+
+    assert argv == (
+        "gh", "api", "--hostname", "ghe.example.com", "--paginate",
+        "repos/owner/name/actions/runs/77/jobs?filter=latest&per_page=50")
+    assert jobs == []
+
+
+def test_a_failed_later_page_fails_the_whole_builtin_jobs_read(tmp_path, monkeypatch):
+    first = json.dumps({"total_count": 83, "jobs": [api_job("one", 1)]})
+
+    with pytest.raises(ci.ReadFailed) as caught:
+        default_jobs_read(tmp_path, monkeypatch, first, code=1,
+                          said="gh: HTTP 502 while reading the next page\n")
+
+    assert caught.value.is_server_error
+    assert caught.value.why == "exited 1: gh: HTTP 502 while reading the next page"
+
+
+def move_declared() -> ci.Declared:
+    """A CI declaration whose old mac jobs may move to another runner label."""
+    return ci.Declared(
+        workflows=(), local=None, local_timeout_s=None, remote=None,
+        status=("status",), ids=("ids",), status_timeout_s=30,
+        move=ci.Move(("mac *",), "hosted", 5, 1200, "other",
+                     ("route",), ("unroute",)))
+
+
+def move_job(number: int, name: str = "mac tests", *, status: str = "queued",
+             conclusion=None, label: str = "hosted", runner=None,
+             created_at: str = "2026-12-11T00:00:00Z") -> dict:
+    """One raw jobs-command row with every field a configured move needs."""
+    return {
+        "name": name, "status": status, "conclusion": conclusion,
+        "createdAt": created_at, "databaseId": number, "labels": [label],
+        "runner": runner, "startedAt": None, "url": f"https://ci.example/{number}",
+    }
+
+
+def move_host(monkeypatch, candidate: list[dict], active: list[dict], *,
+              runners: list[dict] | None = None, refuse_runners: bool = False):
+    """Give `QueueCi.move_check` stand-ins for jobs, active runs and runners."""
+    calls: list[tuple[str, str]] = []
+
+    def run_jobs(_found, run, *, values, cwd):
+        del cwd
+        calls.append((str(run), str(values["tip"])))
+        jobs = candidate if str(run) == "101" else active
+        return ("jobs", str(run)), [dict(one) for one in jobs]
+
+    def output(argv, *, cwd, timeout_s):
+        del cwd, timeout_s
+        command = " ".join(argv)
+        if "actions/runs?status=queued" in command:
+            return json.dumps({"workflow_runs": []}).encode()
+        if "actions/runs?status=in_progress" in command:
+            return json.dumps({"workflow_runs": [
+                {"id": 201, "head_sha": "b" * 40},
+            ]}).encode()
+        if refuse_runners:
+            raise ci.ReadFailed(argv, "exited 1: runners refused")
+        return json.dumps({"runners": runners or []}).encode()
+
+    monkeypatch.setattr(ci, "run_jobs", run_jobs)
+    monkeypatch.setattr(ci, "_output", output)
+    return calls
+
+
+def test_a_move_waits_for_the_whole_age_then_counts_only_its_label_and_free_runner(
+        tmp_path, monkeypatch):
+    active = [move_job(number, name=f"hosted {number}", status="in_progress")
+              for number in range(1, 6)]
+    active += [move_job(number, name=f"linux {number}", status="in_progress",
+                        label="linux") for number in range(6, 21)]
+    calls = move_host(
+        monkeypatch, [move_job(101)], active,
+        runners=[{"status": "online", "busy": False,
+                  "labels": [{"name": "other"}]}])
+    queue = queue_ci.QueueCi(move_declared(), local_log=tmp_path / "local.log")
+    read = queue_ci.Read(ci.PENDING, ("101",), ())
+    created_s = datetime(2026, 12, 11, tzinfo=timezone.utc).timestamp()
+
+    assert queue.move_check(tmp_path, "a" * 40, read, created_s + 1199) == \
+        queue_ci.MoveCheck()
+    assert calls == [("101", "a" * 40)]
+
+    checked = queue.move_check(tmp_path, "a" * 40, read, created_s + 1200)
+    assert checked == queue_ci.MoveCheck(
+        (queue_ci.MoveJob("101", "mac tests", 1200),), 5, to_free=True)
+    assert ("201", "b" * 40) in calls
+
+
+def test_twenty_active_jobs_with_the_source_label_one_under_full_are_owed(
+        tmp_path, monkeypatch):
+    active = [move_job(number, status="in_progress") for number in range(1, 5)]
+    active += [move_job(number, status="in_progress", label="windows")
+               for number in range(5, 21)]
+    move_host(monkeypatch, [move_job(101)], active)
+    queue = queue_ci.QueueCi(move_declared(), local_log=tmp_path / "local.log")
+    now_s = datetime(2026, 12, 11, 0, 21, tzinfo=timezone.utc).timestamp()
+
+    assert queue.move_check(tmp_path, "a" * 40,
+                            queue_ci.Read(ci.PENDING, ("101",), ()), now_s) == \
+        queue_ci.MoveCheck(
+            label_count=4,
+            missed=(queue_ci.MoveJob("101", "mac tests", 1260),))
+
+
+@pytest.mark.parametrize("candidate", [
+    [move_job(101), move_job(102, name="linux", status="in_progress")],
+    [move_job(101), move_job(102, name="linux", status="completed",
+                            conclusion="failure")],
+], ids=["another-job-in-progress", "a-job-failed"])
+def test_a_run_with_work_in_progress_or_failed_is_not_moved(
+        tmp_path, monkeypatch, candidate):
+    move_host(monkeypatch, candidate, [move_job(number, status="in_progress")
+                                      for number in range(1, 6)])
+    queue = queue_ci.QueueCi(move_declared(), local_log=tmp_path / "local.log")
+    now_s = datetime(2026, 12, 11, 0, 21, tzinfo=timezone.utc).timestamp()
+
+    assert queue.move_check(tmp_path, "a" * 40,
+                            queue_ci.Read(ci.PENDING, ("101",), ()), now_s) == \
+        queue_ci.MoveCheck(blocked=True)
+
+
+@pytest.mark.parametrize("candidate", [
+    [move_job(101, status="waiting")],
+    [move_job(101, runner="hosted runner 1")],
+], ids=["waiting-on-needs", "already-has-runner"])
+def test_a_job_not_queued_for_a_runner_is_not_counted(
+        tmp_path, monkeypatch, candidate):
+    calls = move_host(monkeypatch, candidate, [])
+    queue = queue_ci.QueueCi(move_declared(), local_log=tmp_path / "local.log")
+    now_s = datetime(2026, 12, 11, 0, 21, tzinfo=timezone.utc).timestamp()
+
+    assert queue.move_check(tmp_path, "a" * 40,
+                            queue_ci.Read(ci.PENDING, ("101",), ()), now_s) == \
+        queue_ci.MoveCheck()
+    assert calls == [("101", "a" * 40)]
+
+
+@pytest.mark.parametrize("missing", ["createdAt", "labels", "runner"])
+def test_a_jobs_row_without_a_move_field_is_refused_only_by_the_move_read(
+        tmp_path, monkeypatch, missing):
+    job = move_job(101)
+    del job[missing]
+    move_host(monkeypatch, [job], [])
+    queue = queue_ci.QueueCi(move_declared(), local_log=tmp_path / "local.log")
+
+    assert len(queue.latest_jobs(tmp_path, "a" * 40, ("101",))) == 1
+    with pytest.raises(ci.ReadFailed, match="createdAt, labels and runner"):
+        queue.move_check(tmp_path, "a" * 40,
+                         queue_ci.Read(ci.PENDING, ("101",), ()), 1.0)
+
+
+def test_a_move_source_job_carries_only_the_source_label(tmp_path, monkeypatch):
+    candidate = move_job(101)
+    candidate["labels"] = ["hosted", "self-hosted"]
+    calls = move_host(monkeypatch, [candidate], [])
+    queue = queue_ci.QueueCi(move_declared(), local_log=tmp_path / "local.log")
+    now_s = datetime(2026, 12, 11, 0, 21, tzinfo=timezone.utc).timestamp()
+
+    assert queue.move_check(tmp_path, "a" * 40,
+                            queue_ci.Read(ci.PENDING, ("101",), ()), now_s) == \
+        queue_ci.MoveCheck()
+    assert calls == [("101", "a" * 40)]
+
+
+def test_a_multi_label_active_job_does_not_fill_the_source_label(
+        tmp_path, monkeypatch):
+    active = [move_job(number, status="in_progress") for number in range(1, 6)]
+    active[-1]["labels"] = ["hosted", "self-hosted"]
+    move_host(monkeypatch, [move_job(101)], active)
+    queue = queue_ci.QueueCi(move_declared(), local_log=tmp_path / "local.log")
+    now_s = datetime(2026, 12, 11, 0, 21, tzinfo=timezone.utc).timestamp()
+
+    assert queue.move_check(tmp_path, "a" * 40,
+                            queue_ci.Read(ci.PENDING, ("101",), ()), now_s) == \
+        queue_ci.MoveCheck(
+            label_count=4,
+            missed=(queue_ci.MoveJob("101", "mac tests", 1260),))
+
+
+def test_an_invalid_creation_time_is_a_failed_move_read(tmp_path, monkeypatch):
+    move_host(monkeypatch, [move_job(101, created_at="not a time")], [])
+    queue = queue_ci.QueueCi(move_declared(), local_log=tmp_path / "local.log")
+
+    with pytest.raises(ci.ReadFailed, match="invalid createdAt"):
+        queue.move_check(tmp_path, "a" * 40,
+                         queue_ci.Read(ci.PENDING, ("101",), ()), 1.0)
+
+
+def test_a_ci_declaration_without_a_move_makes_no_move_host_call(tmp_path, monkeypatch):
+    declared = dataclasses.replace(move_declared(), move=None)
+    monkeypatch.setattr(ci, "run_jobs", lambda *_args, **_kwargs: pytest.fail(
+        "the jobs host was called"))
+    queue = queue_ci.QueueCi(declared, local_log=tmp_path / "local.log")
+
+    assert queue.move_check(tmp_path, "a" * 40,
+                            queue_ci.Read(ci.PENDING, ("101",), ()), 1.0) == \
+        queue_ci.MoveCheck()
+
+
 @pytest.fixture
 def stub(tmp_path):
     return Stub(tmp_path / "stub")
@@ -746,12 +1153,14 @@ def setup(repo, stub, write_config, tmp_path, capsys):
 
     def configure(local: str = "print('local ran')", *, remote: str | None = None,
                   workflows=(FLOW,), status=None, ref: str | None = None,
-                  full_ref: str | None = None, extra: str = ""):
+                  full_ref: str | None = None, extra: str = "",
+                  pick: str | None = None, local_fields: str = ""):
         full = shlex.join([PY, "-c", "print('full ran')"])
         if local == ci.NONE:
             local_toml = '"none"'
         else:
-            local_toml = f"{{ command = {json.dumps(shlex.join([PY, '-c', local]))} }}"
+            local_toml = (f"{{ command = {json.dumps(shlex.join([PY, '-c', local]))}"
+                          f"{local_fields} }}")
         status = stub.argv("status", "{tip}") if status is None else status
         flows = ", ".join(
             json.dumps(one) if isinstance(one, str)
@@ -766,7 +1175,9 @@ def setup(repo, stub, write_config, tmp_path, capsys):
             table += f", ref = {json.dumps(ref)}"
         if full_ref is not None:
             table += f", full_ref = {json.dumps(full_ref)}"
-        write_config(f"[projects.proj-a]\ncheck = {{ command = {json.dumps(full)} }}\n"
+        pick_text = "" if pick is None else f", pick = {pick}"
+        write_config(f"[projects.proj-a]\ncheck = {{ command = {json.dumps(full)}"
+                     f"{pick_text} }}\n"
                      f"{extra}ci = {{ {table} }}\n")
         if done:
             return done[0]
@@ -788,6 +1199,12 @@ def setup(repo, stub, write_config, tmp_path, capsys):
 
 def events(path: Path, kind: str) -> list[dict]:
     return [one for one in log.read(path) if one["type"] == kind]
+
+
+def placed(event: dict, key: str) -> Path:
+    """The place `event` records under `key`, read as rounds reads it: a record holds a
+    place under the home folder from `~` (on Windows rounds' own folders are under it)."""
+    return Path(places.expand_home(event[key]))
 
 
 def green_at(stub: Stub, tip: str, **fields) -> None:
@@ -812,7 +1229,7 @@ def test_a_check_by_ci_runs_the_local_part_and_records_the_read(setup, stub, rep
     [read] = events(path, ci.READ)
     assert (local["step"], local["commit"], local["exit_code"]) == (
         ci.LOCAL, tree.rev(), 0)
-    assert Path(local["output"]).read_text().strip() == "local ran"
+    assert placed(local, "output").read_text().strip() == "local ran"
     assert (read["commit"], read["merge_base"], read["reading"]) == (
         tree.rev(), repo.rev("main"), ci.GREEN)
     assert read["status_argv"] == stub.argv("status", tree.rev())
@@ -820,6 +1237,49 @@ def test_a_check_by_ci_runs_the_local_part_and_records_the_read(setup, stub, rep
                                   "url": "https://example.test/run/1"}]
     assert done.passed
     assert check_step(path).state == steps.DONE
+
+
+def test_ci_local_s_workers_is_recorded_with_its_run(setup, stub):
+    path, tree, _made = setup(local_fields=", workers = 3")
+    green_at(stub, tree.rev())
+
+    checking.check(ROUND, "B1", by="coder")
+
+    [event] = events(path, "check.ran")
+    assert (event["step"], event["workers"]) == (ci.LOCAL, 3)
+
+
+@pytest.mark.parametrize("alone", [True, False])
+def test_ci_local_s_alone_and_the_worktree_go_into_its_ticket_and_holder_record(
+        setup, stub, monkeypatch, alone):
+    from test_queue_local import recorded
+
+    path, tree, made = setup(local_fields=f", alone = {json.dumps(alone)}")
+    green_at(stub, tree.rev())
+    tickets, holders = recorded(monkeypatch)
+
+    checking.check(ROUND, "B1", by="coder")
+
+    [event] = events(path, "check.ran")
+    assert event["step"] == ci.LOCAL and event["exit_code"] == 0
+    for one in [*tickets, *holders]:
+        assert one.get("alone", False) is alone
+        assert Path(one["cwd"]) == Path(made.worktree)
+    assert holders
+
+
+def test_ci_local_does_not_run_a_configured_check_pick(setup, stub, tmp_path):
+    marker = tmp_path / "picked"
+    command = shlex.join([PY, "-c", f"from pathlib import Path; "
+                            f"Path({str(marker)!r}).write_text('ran')"])
+    path, tree, _made = setup(pick=f"{{ command = {json.dumps(command)} }}")
+    green_at(stub, tree.rev())
+
+    checking.check(ROUND, "B1", by="coder")
+
+    assert not marker.exists()
+    [event] = events(path, "check.ran")
+    assert event["step"] == ci.LOCAL and "pick" not in event
 
 
 def test_a_rerun_after_pending_reads_again_and_does_not_run_the_local_part_again(
@@ -952,7 +1412,7 @@ def test_the_check_pushes_to_the_remote_first_and_the_pre_push_hook_runs(
     hook = Path(repo.git("rev-parse", "--git-common-dir"))
     hook = (hook if hook.is_absolute() else repo.root / hook) / "hooks" / "pre-push"
     hook.parent.mkdir(exist_ok=True)
-    hook.write_text(f"#!/bin/sh\necho pushed >> {tmp_path / 'hook-ran'}\n")
+    hook.write_text(f"#!/bin/sh\necho pushed >> {sh_path(tmp_path / 'hook-ran')}\n")
     hook.chmod(hook.stat().st_mode | stat.S_IXUSR)
     _path, tree, _made = setup(remote="origin")
     green_at(stub, tree.rev())
@@ -1013,6 +1473,12 @@ def test_a_failed_job_read_records_nothing(setup, stub):
     assert path.read_bytes() == before
 
 
+def sh_path(path: Path) -> str:
+    """`path` as a hook's shell reads it, quoted: git runs a hook with its own sh on every
+    system, which on Windows takes a backslash as an escape and `/` as a separator."""
+    return shlex.quote(path.as_posix())
+
+
 def bare_remote(repo, tmp_path, hook: str = "") -> Path:
     bare = tmp_path / "remote.git"
     repo.git("init", "-q", "--bare", str(bare))
@@ -1029,7 +1495,7 @@ def bare_remote(repo, tmp_path, hook: str = "") -> Path:
 def test_with_a_ref_the_tip_is_forced_to_ci_s_own_branch_and_recorded(
         setup, stub, repo, tmp_path, capsys):
     bare = bare_remote(repo, tmp_path,
-                       f"#!/bin/sh\ncat >> {tmp_path / 'hook-read'}\n")
+                       f"#!/bin/sh\ncat >> {sh_path(tmp_path / 'hook-read')}\n")
     path, tree, _made = setup(remote="origin", ref="ci/{branch}")
     green_at(stub, tree.rev())
 
@@ -1052,7 +1518,7 @@ def test_with_a_ref_the_tip_is_forced_to_ci_s_own_branch_and_recorded(
 def test_the_check_never_pushes_the_name_full_ref_gives(setup, stub, repo, tmp_path,
                                                         capsys):
     bare = bare_remote(repo, tmp_path,
-                       f"#!/bin/sh\ncat >> {tmp_path / 'hook-read'}\n")
+                       f"#!/bin/sh\ncat >> {sh_path(tmp_path / 'hook-read')}\n")
     path, tree, _made = setup(remote="origin", ref="ci/{branch}",
                               full_ref="ci-full/{branch}")
     green_at(stub, tree.rev())
@@ -1077,7 +1543,7 @@ NEEDS_A_LINE = ("#!/bin/sh\nread line || {{ echo 'no ref lines' >&2; exit 1; }}\
 def test_a_check_again_at_a_tip_the_ref_already_holds_pushes_nothing_and_reads_ci(
         setup, stub, repo, tmp_path, capsys):
     read = tmp_path / "hook-read"
-    bare = bare_remote(repo, tmp_path, NEEDS_A_LINE.format(read))
+    bare = bare_remote(repo, tmp_path, NEEDS_A_LINE.format(sh_path(read)))
     path, tree, _made = setup(remote="origin", ref="ci/{branch}")
     green_at(stub, tree.rev())
     assert main(["check", ROUND, "B1"]) == 0
@@ -1096,7 +1562,7 @@ def test_a_check_again_at_a_tip_the_ref_already_holds_pushes_nothing_and_reads_c
 
 def test_a_ref_at_another_commit_is_pushed_again(setup, stub, repo, tmp_path):
     read = tmp_path / "hook-read"
-    bare = bare_remote(repo, tmp_path, NEEDS_A_LINE.format(read))
+    bare = bare_remote(repo, tmp_path, NEEDS_A_LINE.format(sh_path(read)))
     _path, tree, _made = setup(remote="origin", ref="ci/{branch}")
     repo.git("push", "-q", "--no-verify", "origin", "main:refs/heads/ci/work")
     green_at(stub, tree.rev())
@@ -1122,7 +1588,7 @@ def test_a_branch_ls_remote_lists_by_its_tail_alone_is_not_taken_for_the_ref(
 def test_without_a_ref_a_branch_already_at_the_tip_is_not_pushed_again(
         setup, stub, repo, tmp_path):
     read = tmp_path / "hook-read"
-    bare_remote(repo, tmp_path, NEEDS_A_LINE.format(read))
+    bare_remote(repo, tmp_path, NEEDS_A_LINE.format(sh_path(read)))
     _path, tree, _made = setup(remote="origin")
     green_at(stub, tree.rev())
     assert checking.check(ROUND, "B1", by="coder").already is False
@@ -1150,7 +1616,7 @@ def test_a_push_url_apart_from_the_fetch_url_is_pushed_though_the_fetch_url_is_a
 def test_a_push_is_skipped_only_when_every_push_url_is_at_the_tip(
         setup, stub, repo, tmp_path):
     read = tmp_path / "hook-read"
-    bare = bare_remote(repo, tmp_path, f"#!/bin/sh\ncat >> {read}\n")
+    bare = bare_remote(repo, tmp_path, f"#!/bin/sh\ncat >> {sh_path(read)}\n")
     _path, tree, _made = setup(remote="origin", ref="ci/{branch}")
     second = tmp_path / "second.git"
     repo.git("init", "-q", "--bare", str(second))
@@ -1269,9 +1735,7 @@ def ci_rows() -> list:
 def gh_on_path(tmp_path, monkeypatch, auth_exit: int) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    gh = bin_dir / "gh"
-    gh.write_text(f"#!/bin/sh\nexit {auth_exit}\n")
-    gh.chmod(0o755)
+    console_script(bin_dir, "gh", f"raise SystemExit({auth_exit})\n")
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
 
 
@@ -1292,6 +1756,19 @@ def test_the_doctor_warns_when_gh_is_not_on_path(repo, write_config, monkeypatch
 
     assert (row.name, row.state) == ("ci proj-a", "warn")
     assert "gh is not on PATH" in row.detail and "--full" in row.fix
+
+
+def test_the_doctor_requires_gh_for_the_builtin_jobs_read_with_other_commands(
+        repo, write_config, monkeypatch, tmp_path):
+    command = json.dumps([PY, "-c", "print('[]')"])
+    write_config(f'[projects.proj-a]\ncheck = {{ command = "make check" }}\n'
+                 f'ci = {{ workflows = [{{ path = "{FLOW}", jobs = ["linux"] }}], '
+                 f'local = "none", status = {command}, ids = {command} }}\n')
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+
+    [row] = ci_rows()
+
+    assert row.state == "warn" and "gh is not on PATH" in row.detail
 
 
 def test_the_doctor_warns_when_gh_is_not_logged_in(repo, write_config, monkeypatch,
@@ -1339,12 +1816,32 @@ def test_the_doctor_asks_gh_with_no_git_variable_of_the_caller(repo, write_confi
     default_ci(write_config)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    gh = bin_dir / "gh"
-    gh.write_text('#!/bin/sh\n[ -z "$GIT_DIR" ] || exit 1\nexit 0\n')
-    gh.chmod(0o755)
+    console_script(bin_dir, "gh",
+                   "import os\nraise SystemExit(1 if os.environ.get('GIT_DIR') else 0)\n")
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere"))
 
     [row] = ci_rows()
 
     assert row.state == "ok"
+
+
+@pytest.mark.parametrize(("said", "is_server"), [
+    ("HTTP 502: Server Error (https://ci.example/runs/7/jobs)", True),
+    ("gh: HTTP 503 Service Unavailable", True),
+    ("error: 504 Gateway Timeout", True),
+    ("Bad Gateway", True),
+    ("HTTP 404: Not Found (https://ci.example/runs/7)", False),
+    ("check your internet connection or the host's status page", False),
+    ("exit code 502 from a script", False),
+])
+def test_a_failed_read_is_a_server_error_where_its_command_said_one(said, is_server):
+    argv = [PY, "-c", f"import sys; sys.stderr.write({said!r} + '\\nmore after it\\n'); "
+            "sys.exit(1)"]
+    with pytest.raises(ci.ReadFailed) as caught:
+        ci.read_runs(ci.Declared(workflows=(ci.Workflow(FLOW),), local=None,
+                                 local_timeout_s=None, remote=None, status=tuple(argv),
+                                 ids=tuple(argv), jobs=tuple(argv), status_timeout_s=30),
+                     values={"tip": TIP}, cwd=None, is_candidate=False)
+    assert caught.value.is_server_error is is_server
+    assert caught.value.why == "exited 1: more after it"

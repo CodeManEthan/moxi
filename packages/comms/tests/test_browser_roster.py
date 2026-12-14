@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import itertools
 import re
-import sys
 import time
 import uuid
 
@@ -31,9 +30,7 @@ from test_reply_enforcement import PLANNER, REVIEWER, P, R, indexed, send
 WAIT_S = pytest.importorskip("moxi_ui.testing", reason="ui is not installed").WAIT_S
 settled = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed").settled
 
-pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
-              pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                 reason="comms runs on Linux only")]
+pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
 
 HELP = "An identity is a name only one session can hold at a time."
 OFFLINE = "The comms daemon isn't answering. moxi doctor comms says why."
@@ -114,6 +111,11 @@ def chip(roster, qualified, session_id):
 
 
 def place_roster(page) -> object:
+    """The roster placed in the panel, once the shell has drawn the panel, which would put
+    the host out of it."""
+    settled = pytest.importorskip("moxi_ui.testing.browser").settled
+
+    settled(page)
     assert page.evaluate(_PLACE), "the shell placed no roster"
     return page.locator("#placed moxi-comms-roster div.roster")
 

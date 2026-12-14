@@ -330,8 +330,8 @@ def decide(name: str, thread: str, decision: str, *, record: str | None, by: str
                  if versions.lead_decided(view.state) else "")
         have = ("no verdict of the design is recorded"
                 if not versions.design_verdicts(view.state) else
-                f"none has{since}" if not run else
-                f"one has{since}, for v{run[0].design}")
+                f"none has{since}" if not run else  # noqa: MX7 -- since is words
+                f"one has{since}, for v{run[0].design}")  # noqa: MX7 -- since is words
         return Unmet(f"a thread is decided only after {SENT_BACK_IN_A_ROW} verdicts in "
                      "a row each sent the design back, counted from the lead's last "
                      "decision and only where the verdict gave the design its "

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { BACKOFF_MS, HIDDEN_MS, Hub, Leader, REOPEN_MS } from "../src/push.ts";
+import { BACKOFF_MS, fetchOpener, HIDDEN_MS, Hub, isOldKey, Leader, REOPEN_MS } from "../src/push.ts";
 
 class Clock {
   now = 0;
@@ -164,6 +164,64 @@ test("busy waits its Retry-After; a 400 waits for the union to change; a 403 sig
   assert.equal(t.live().length, 0);
   t.leader.reset();
   assert.equal(t.live().length, 1);
+});
+
+test("a 403 for a key replaced since reopens the stream at once and doesn't sign out", () => {
+  const t = setup();
+  t.leader.setTab("a", ["fixture.one"], true);
+  t.clock.advance(REOPEN_MS);
+  t.live()[0].handlers.end({ kind: "status", status: 403, error: null, retryAfter: null, oldKey: true });
+  assert.equal(t.out(), 0);
+  assert.equal(t.streams.length, 2);
+  assert.equal(t.live().length, 1);
+  // The new stream's 403 for the key stored now signs out, as any 403 does.
+  t.live()[0].handlers.end({ kind: "status", status: 403, error: null, retryAfter: null, oldKey: false });
+  assert.equal(t.out(), 1);
+  t.clock.advance(120_000);
+  assert.equal(t.live().length, 0);
+});
+
+test("reset closes a stream sent with the key before and opens one at once", () => {
+  const t = setup();
+  t.leader.setTab("a", ["fixture.one"], true);
+  t.clock.advance(REOPEN_MS);
+  const old = t.live()[0];
+  t.leader.reset();
+  assert.ok(old.closed);
+  assert.equal(t.live().length, 1);
+  assert.notEqual(t.live()[0], old);
+  // The old stream's refusal, landing after the reset, is dropped.
+  old.handlers.end({ kind: "status", status: 403, error: null, retryAfter: null });
+  assert.equal(t.out(), 0);
+  assert.equal(t.live().length, 1);
+});
+
+test("a request was sent with an old key only when a different key is stored now", () => {
+  assert.equal(isOldKey("bad", "good"), true);
+  assert.equal(isOldKey("good", "good"), false);
+  // A key removed since counts as current: its refusal still signs out.
+  assert.equal(isOldKey("good", null), false);
+  assert.equal(isOldKey("good", ""), false);
+});
+
+test("the stream's 403 says whether the key it sent was replaced while it was out", async () => {
+  const fetchBefore = globalThis.fetch;
+  try {
+    for (const [replaced, oldKey] of [[true, true], [false, false]]) {
+      let stored = "bad";
+      globalThis.fetch = async (_url, init) => {
+        assert.equal(init.headers["X-Moxi-Key"], "bad");
+        if (replaced) stored = "good";
+        return new Response("", { status: 403 });
+      };
+      const ending = await new Promise((resolve) => {
+        fetchOpener(() => stored)(["fixture.one"], { event: () => {}, end: resolve });
+      });
+      assert.deepEqual(ending, { kind: "status", status: 403, error: null, retryAfter: null, oldKey });
+    }
+  } finally {
+    globalThis.fetch = fetchBefore;
+  }
 });
 
 test("a tab that leaves takes its topics with it; no topics, no stream", () => {

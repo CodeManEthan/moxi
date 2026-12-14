@@ -66,7 +66,7 @@ from moxi.paths import Layout
 
 # keep-sorted start
 from . import catalog
-from . import fence
+from . import children
 from . import slots
 from .catalog import BadValue
 from .catalog import NeedsModule
@@ -491,7 +491,9 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
     harness. Those contexts also reach a definition named by one level of `from`; an
     unattached definition is checked for the defaults harness. Each effective attachment
     is then resolved with defaults below the preset, exactly as a launch resolves it.
-    An attachment may not contain `from`, including one written by hand. A definition
+    An attachment may not contain `from`, including one written by hand. A child's own
+    children (`[child.A.child.B]`) are checked with it, as the launch that turns it on
+    checks them. A definition
     that reports to its caller, and its `[defaults]` attachment, are checked as
     `launch_child` checks them; that attachment turns it on for no preset. In per-where
     form a refusal is kept once per where, child, code and problem, however many
@@ -520,18 +522,38 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
             out.append(Problem(where, None, exc.problem, exc.hint, code=exc.code,
                                child=exc.child))
 
+    def warn(where: str, child: children.Child) -> None:
+        for problem in children.warnings(child):
+            mark = (where, child.preset, "child-warning", problem) if per_where else (
+                child.preset, "child-warning", problem)
+            if mark in seen:
+                continue
+            seen.add(mark)
+            out.append(Problem(where, None, problem, children.warning_hint(problem),
+                               code="child-warning", level=WARNING, child=child.preset))
+
     def collect(where: str, name: str, values, harness: str, origin: str, *,
                 caller: bool = False):
         """Every problem of one resolved child in one context, added under `where`;
         the `Child` when it has none. `check_child` runs first, so a refusal it
-        raises is kept beside the rest `check_child_problems` finds. `caller` checks
-        it as `launch_child` does."""
+        raises is kept beside the rest `check_child_problems` finds. The children its
+        own preset turns on are then checked as a launch checks them
+        (`with_own_children`). `caller` checks it as `launch_child` does."""
         conditions = lambda condition, h=harness: (  # noqa: E731 -- bound harness
             catalog.CONDITIONS[condition](h) is None)
         try:
-            return children.check_child(name, values, harness, available=avail,
-                                        conditions=conditions, origin=origin,
-                                        caller=caller)
+            child = children.check_child(name, values, harness, available=avail,
+                                         conditions=conditions, origin=origin,
+                                         caller=caller)
+            own = children.nested(values)
+            if not own:
+                warn(where, child)
+                return child
+            resolved = children.with_own_children(
+                cat, child, own, harness=harness, available=avail,
+                conditions=conditions, has_parent_name=None, briefs=None)
+            warn(where, resolved)
+            return resolved
         except children.ChildRefused as exc:
             add(where, exc)
             skipped_first = False
@@ -662,17 +684,15 @@ def _preset_problems(preset: Preset, defaults: Mapping[str, object], base_harnes
     """One preset's problems over `defaults` as checked: its keys, then, when none of
     them is an error, the rules between rows and the checks that read more than the
     file, each run whatever the other finds. `left_out` names the retired rows of
-    `[defaults]` (`_value_rules`)."""
-    if fence.person_only(preset.harness):
-        try:
-            fence.refuse_person_only(preset.harness)
-        except fence.PersonOnly as exc:
-            return [Problem.of(preset.where, "harness", exc)]
+    `[defaults]` (`_value_rules`). A `REFUSED_UNCARRIED` row the preset leaves unset and
+    takes from `[defaults]`, which its plain harness can't carry, is warned of here
+    (`_inherited_uncarried`)."""
     values, problems = _check_preset(preset, base_harness, avail)
     if any(p.level == ERROR for p in problems):
         return problems
-    return (problems + _value_rules(preset, values, defaults, base_harness, avail,
-                                    left_out=left_out)
+    return (problems + _inherited_uncarried(preset, values, defaults, base_harness)
+            + _value_rules(preset, values, defaults, base_harness, avail,
+                           left_out=left_out)
             + _check_deep(preset, values, defaults, base_harness, avail, env))
 
 
@@ -773,13 +793,16 @@ def _article(word: str) -> str:
 def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
     """Warnings at `defaults` of what a launch of each harness with no preset and nothing
     typed meets from `defaults` (checked values): a Muse-only config fence that leaves
-    the default out, the rules between rows as `_value_rules` lays them, each keyed by
+    the default out, a `REFUSED_UNCARRIED` row a plain harness can't carry, which every
+    launch of it is refused for, the rules between rows as `_value_rules` lays them, each keyed by
     the row its rule names; and, for a relaunch those rules let through, the first item
     of the self-relaunch test that needs no launch folder (`selfrecycle.missing`), keyed
     `recycle_at_limit`. The handoff folder's item needs the launch's folder, so the launch
     tells it. A harness that is not offered the key (its catalog's `links` leave the row
     out) meets nothing. One met on every harness offered the key says "a launch with no
-    preset"; one met on some names the harness."""
+    preset"; one met on some names the harness. A `REFUSED_UNCARRIED` row's line names
+    every launch of the harness whose seat or project preset doesn't set the row, since
+    those are refused too (each such preset is also warned of at its own table)."""
     from . import selfrecycle
 
     met: dict[tuple, list[str]] = {}
@@ -791,6 +814,14 @@ def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
                             left_out.code), []).append(harness)
             launch_defaults = {key: value for key, value in defaults.items()
                                if key != left_out.key}
+        uncarried = [problem for key in REFUSED_UNCARRIED
+                     if (problem := _not_carried_problem(
+                         "defaults", key, launch_defaults.get(key), harness)) is not None]
+        if uncarried:
+            found = uncarried[0]
+            met.setdefault((found.key, "uncarried", found.problem, found.hint, found.code),
+                           []).append(harness)
+            continue
         bare = Preset("project", "", MappingProxyType({"harness": harness}))
         refused = _value_rules(bare, {}, launch_defaults, harness, avail)
         if refused:
@@ -815,7 +846,14 @@ def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
         name = harness_table.display_name(harnesses[0])
         who = ("a launch with no preset" if len(harnesses) == len(takers)
                else f"{_article(name)} {name} launch with no preset")
-        if outcome == "refused":
+        if outcome == "uncarried":
+            words = (f"every {name} launch is refused unless its seat or project preset "
+                     f"sets {key} = []: {problem}")
+            hint = (f"take {key} out of [defaults], or set {key} = [] on each "
+                    f"{harnesses[0]} seat or project preset with moxi launcher presets "
+                    f"set KIND NAME {key}='[]' or in the file (the page can't set an "
+                    f"empty list)")
+        elif outcome == "refused":
             words = f"{who} is refused: {problem}"
         elif outcome == "left-out":
             words = f"{who} leaves {key} out: {problem}"
@@ -835,12 +873,6 @@ def _check_defaults(table: Mapping[str, object], avail) -> tuple[dict, list[Prob
     problems: list[Problem] = []
     where = "defaults"
     for key, value in table.items():
-        if key == "harness" and fence.person_only(value):
-            try:
-                fence.refuse_person_only(value)
-            except fence.PersonOnly as exc:
-                problems.append(Problem.of(where, key, exc))
-            continue
         if key in PER_SEAT:
             problems.append(Problem(where, key, f"{key} can't be set in [defaults]: "
                                     f"{PER_SEAT[key]}", f"set {key} on each seat or "
@@ -893,9 +925,56 @@ def _passed_on_problem(where: str, key: str, value: object,
             elif key == CONFIG:
                 catalog.refuse_held_keys(harness, value)
                 catalog.refuse_posture_keys(harness, value)
+            elif key == "settings":
+                catalog.refuse_posture_settings(harness, str(value))
         except (Owned, catalog.NoPassthrough) as exc:
             return Problem.of(where, key, exc)
     return None
+
+
+#: The launcher rows a plain harness can't carry that a preset of it is refused for at
+#: check; the others it can't carry are refused when the launch composes.
+REFUSED_UNCARRIED = ("skills",)
+
+
+def _not_carried_problem(where: str, key: str, value: object,
+                         harness: str) -> Problem | None:
+    """The refusal every launch of a plain `harness` would meet at compose for a preset's
+    `value` of a `REFUSED_UNCARRIED` row it can't carry (`compose.plain.NOT_CARRIED`)."""
+    if (key not in REFUSED_UNCARRIED or not catalog.plain(harness)
+            or not catalog.is_set(value)):
+        return None
+    from .compose import plain
+
+    try:
+        plain.refuse_not_carried(harness, {key: value})
+    except plain.NotCarried as exc:
+        return Problem.of(where, key, exc)
+    return None
+
+
+def _inherited_uncarried(preset: Preset, values: Mapping[str, object],
+                         defaults: Mapping[str, object], base_harness: str) -> list[Problem]:
+    """Warnings at the preset for each `REFUSED_UNCARRIED` row it leaves unset whose
+    `[defaults]` value its plain harness can't carry, so every launch of it that sets no
+    value of its own is refused at compose. A preset that sets the row, `[]` included,
+    meets nothing."""
+    harness = preset.harness if preset.harness in catalog.HARNESSES else base_harness
+    out = []
+    for key in REFUSED_UNCARRIED:
+        if key in values:
+            continue
+        found = _not_carried_problem(preset.where, key, defaults.get(key), harness)
+        if found is not None:
+            out.append(replace(
+                found, level=WARNING,
+                problem=f"a launch of this {preset.kind} preset that sets no {key} of its "
+                        f"own is refused, as it takes {key} from [defaults]: "
+                        f"{found.problem}",
+                hint=f"set {key} = [] here with moxi launcher presets set "
+                     f"{preset.kind} {preset.name} {key}='[]' or in the file (the page "
+                     f"can't set an empty list), or take {key} out of [defaults]"))
+    return out
 
 
 def _contextual_default_problem(defaults: Mapping[str, object],
@@ -948,7 +1027,8 @@ def _check_preset(preset: Preset, base_harness: str, avail,
             problems.append(problem)
             continue
         values[key] = _checked(row, value)
-        problem = _passed_on_problem(where, key, values[key], (harness,))
+        problem = (_not_carried_problem(where, key, values[key], harness)
+                   or _passed_on_problem(where, key, values[key], (harness,)))
         if problem is not None:
             problems.append(problem)
     for inline, from_file in TWO_SPELLINGS:
@@ -2418,6 +2498,9 @@ class Resolved:
     warnings: tuple[str, ...] = ()
     #: The children on for the launch (`moxi_launcher.children.Child`), in name order.
     children: tuple = ()
+    #: The key of the name sequence a filled `identity` was drawn from
+    #: (`agent_names.sequence_key`), None when the launch drew no name.
+    name_sequence: str | None = None
 
     def values_json(self) -> dict:
         """The values the launch row records: every resolved value, with `mode` and
@@ -2437,9 +2520,6 @@ def harness_of(request, *, presets: Presets | None = None,
     leaves `harness` out is refused when it is laid (`layered`)."""
     found = presets if presets is not None else read(env=env)
     preset = _named(request, found)
-    fence.refuse_person_only(found.defaults.get("harness"))
-    if preset is not None:
-        fence.refuse_person_only(preset.harness)
     if preset is not None and preset.harness in catalog.HARNESSES:
         return str(preset.harness)
     if found.defaults.get("harness") in catalog.HARNESSES:
@@ -2494,9 +2574,6 @@ def layered(request, *, harness: str | None = None, presets: Presets | None = No
     avail = _avail(available)
     found = presets if presets is not None else read(env=env)
     preset = _named(request, found)
-    fence.refuse_person_only(found.defaults.get("harness"))
-    if preset is not None:
-        fence.refuse_person_only(preset.harness)
     typed = dict(getattr(request, "typed", None) or {})
     extra = list(getattr(request, "extra", None) or ())
     if extra:
@@ -2633,9 +2710,12 @@ def resolve(request, *, presets: Presets | None = None,
     `warn_at` holds none (`_no_default_mark`). A scratch launch holds
     `recycle_at_limit = off`, with the `SCRATCH_RECYCLE_OFF` warning, when `relaunch` came
     from `[defaults]`; typed or set by the preset, the pair is refused
-    (`catalog.ScratchRecycle`). Then `_settle_recycle`: a relaunch set for a launch that
+    (`catalog.ScratchRecycle`). A queued request's `sequence_identity` is the name it
+    already drew from its project preset's sequence; resolution uses that name without
+    drawing another. Then `_settle_recycle`: a relaunch set for a launch that
     can't act on it is warned of; and `_settle_stop`: a `stop_at` on a launch that can't
-    relaunch itself is refused, or left out when it came from `[defaults]`. Reads
+    relaunch itself is refused, or left out when it came from `[defaults]`, unless it is
+    a queued run's own stop (the request's `queue_stop`). Reads
     projects when a place needs it. Raises a
     `catalog.Refused`: `UnknownPreset`, `BadPreset`, `OffPosture`, `PostureBrief`,
     `NotYet`, `NeedsProjects`, `UnknownProject`, `ProjectsUnreadable`, `ProjectsBusy`, or the
@@ -2644,8 +2724,6 @@ def resolve(request, *, presets: Presets | None = None,
     avail = _avail(available)
     laid = layered(request, presets=presets, env=env, available=avail)
     preset, harness, place = laid.preset, laid.harness, laid.place
-    if preset is not None or laid.sources.get("harness") != TYPED:
-        fence.refuse_person_only(harness)
     values, sources, chosen = dict(laid.values), dict(laid.sources), laid.chosen
     off_posture = bool(getattr(request, "off_posture", False))
     warnings = list(laid.warnings) + _settings_left_out()
@@ -2668,7 +2746,8 @@ def resolve(request, *, presets: Presets | None = None,
     if _no_default_mark(harness, preset, scratch=scratch, source=sources.get(WARN_AT)):
         values[WARN_AT] = ""
     warnings += _settle_recycle(harness, values, sources, cwd=cwd, available=avail)
-    warnings += _settle_stop(harness, values, sources, cwd=cwd, available=avail)
+    warnings += _settle_stop(harness, values, sources, cwd=cwd, available=avail,
+                             queue_stop=bool(getattr(request, "queue_stop", None)))
 
     _check_posture_rows(harness, values, sources, laid.defaults, off_posture)
     catalog.refuse_values(harness, values, chosen=chosen, available=avail)
@@ -2687,9 +2766,10 @@ def resolve(request, *, presets: Presets | None = None,
         identity = scope = None
         values["identity"], values["scope"] = "", ""
 
-    mode, turns, more = _settle_identity_and_mode(
+    mode, turns, more, name_sequence = _settle_identity_and_mode(
         harness, target, identity, preset=preset, project=project, values=values,
-        sources=sources, warnings=warnings, env=env, available=avail)
+        sources=sources, warnings=warnings, env=env, available=avail,
+        sequence_identity=getattr(request, "sequence_identity", None))
     warnings += more
     identity = values.get("identity") or None
 
@@ -2714,6 +2794,8 @@ def resolve(request, *, presets: Presets | None = None,
                       typed=frozenset(n for n, s in sources.items() if s == TYPED), env=env)
     kids = _children_on(request, found=presets, preset=preset, harness=harness,
                         identity=identity, available=avail, env=env)
+    warnings += [f"child.{kid.preset}: {warning}" for kid in kids
+                 for warning in children.warnings(kid)]
     links = {name for name, on in (
         ("turns", turns), ("comms", identity is not None or posture.startswith(WITH)),
         ("projects", project is not None), ("slots", target == "slot"),
@@ -2728,7 +2810,7 @@ def resolve(request, *, presets: Presets | None = None,
         agents=tuple(project.agents) if project is not None else (),
         identity=identity, scope=scope, posture=str(posture), target=target,
         off_posture=off_posture, links=frozenset(links), warnings=tuple(warnings),
-        children=tuple(kids))
+        children=tuple(kids), name_sequence=name_sequence)
 
 
 def _children_on(request, *, found: Presets | None, preset: Preset | None, harness: str,
@@ -2755,9 +2837,12 @@ def _settle_identity_and_mode(
         harness: str, target: str, identity: str | None, *, preset: Preset | None,
         project: object | None, values: dict, sources: dict, warnings: list[str],
         env: Mapping[str, str] | None, available: Callable[[str], bool],
-) -> tuple[str, bool, list[str]]:
-    """Fill the next free comms name for a fresh project preset launch that sets none,
-    checked in the scope the launch binds it in, then compute `mode_of`.
+        sequence_identity: str | None = None,
+) -> tuple[str, bool, list[str], str | None]:
+    """Fill a comms name for a fresh project preset launch that sets none: the request's
+    already-drawn `sequence_identity`, else the next free name, checked in the scope the
+    launch binds it in; then compute `mode_of`. With it, return the key of the sequence
+    the name was drawn from (`agent_names.sequence_key`), or None when no name was filled.
     A plain harness (`catalog.plain`) takes no name: its launches carry no comms name.
     When `mode_of` refuses a launch under that sequence name
     (Codex without comms' Codex wrapper or turns' host; headless for a harness comms'
@@ -2775,9 +2860,9 @@ def _settle_identity_and_mode(
         own = (project if project is not None
                and str(getattr(project, "key", "")).casefold() == key.casefold() else None)
         if key and own is None:
-            candidate, _ = agent_names.next_name(preset, env=env, available=available,
-                                                 scope=scope)
-        else:
+            own = agent_names.named_project(preset, available)
+        candidate = sequence_identity
+        if candidate is None:
             candidate, _ = agent_names.next_name(preset, project=own, env=env,
                                                  available=available, scope=scope)
         if candidate is not None:
@@ -2786,11 +2871,11 @@ def _settle_identity_and_mode(
                                             available=available)
             except NotYet as exc:
                 warnings.append(f"agent name {candidate} is not filled: {exc.problem}")
-                return mode_of(harness, target, identity=None, available=available)
+                return (*mode_of(harness, target, identity=None, available=available), None)
             values["identity"] = candidate
             sources["identity"] = FILLED
-            return mode, turns, more
-    return mode_of(harness, target, identity=identity, available=available)
+            return mode, turns, more, agent_names.sequence_key(preset, own)
+    return (*mode_of(harness, target, identity=identity, available=available), None)
 
 
 def _settings_left_out() -> list[str]:
@@ -2855,21 +2940,25 @@ STOP_NO_WAY_OUT = ("stop_at needs a launch that can relaunch itself, its one way
 
 
 def _settle_stop(harness: str, values: dict, sources: dict, *, cwd: str | None,
-                 available: Callable[[str], bool]) -> list[str]:
+                 available: Callable[[str], bool], queue_stop: bool = False) -> list[str]:
     """Settle `stop_at` before the values are checked, and return the warnings. A stop
     leaves a session only wrap-up, the self relaunch last, so it is taken only where the
     session can relaunch itself (`selfrecycle.missing`, armed). Chosen for the launch (a
     flag, the page or its preset), a `stop_at` is checked by `catalog.refuse_stop_mark`
     first, then refused (`catalog.StopMark`) where the launch can't relaunch itself. One
     from `[defaults]`, which serves every launch, is left out of such a launch, with a
-    warning; `catalog.refuse_values` checks the rest."""
+    warning; `catalog.refuse_values` checks the rest. A queued run's stop (`queue_stop`,
+    the request's `queue_stop` set) leaves by the queue's next run, so only
+    `catalog.refuse_stop_mark` checks it."""
     from . import selfrecycle
 
     if not catalog.is_set(values.get(STOP_AT)):
         return []
     from_defaults = sources.get(STOP_AT) == DEFAULTS
-    if not from_defaults:
+    if not from_defaults or queue_stop:
         catalog.refuse_stop_mark(values)
+    if queue_stop:
+        return []
     target = values.get("target")
     found = selfrecycle.missing(
         harness=harness, target=str(target or ""), in_slot=target == "slot", cwd=cwd,

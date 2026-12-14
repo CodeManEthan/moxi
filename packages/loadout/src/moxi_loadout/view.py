@@ -9,7 +9,8 @@ Each fact is read from what the row came from (`install.Status.sources`), on the
   (loadout's ignore file);
 - `edited`: a `blocked` row whose placement of loadout's was edited where it stands, as
   the placer reads it (`modified`): its own copy edited, or a file or folder saved over
-  its link. A link that points elsewhere, or anything else in the way, is not;
+  its link. A link that points elsewhere (over its link or its copy), or anything else
+  in the way, is not;
 - `covers`: the permission items the Codex rules file holds, on its row;
 - `prior`: an entry the user had before loadout, which loadout keeps as the user's;
 - `applies`: the sections under which `install` applies the row, by the verb's own
@@ -172,6 +173,23 @@ def item_facts(plan, kind: str, name: str) -> dict:
                                                  loadout_dir=plan.loadout_dir)}
 
 
+def agents_off_notes(plan) -> list[dict]:
+    """The `agents-off` note for each agent Codex should get while its switch is off."""
+    from moxi_loadout.itemfacts import codex_agents_off
+
+    if "codex" not in plan.harnesses or not codex_agents_off():
+        return []
+    out = []
+    for section in plan.manifest.sections():
+        for name in section.names("agent"):
+            harnesses = plan.manifest.harnesses("agent", name)
+            if (harnesses is None or "codex" in harnesses) \
+                    and not section.is_disabled("agent", name, "codex"):
+                out.append({"kind": "agent", "name": name, "harness": "codex",
+                            "code": "agents-off"})
+    return out
+
+
 #: The keys of `item_what`'s answer, each None where the kind has none.
 WHAT_KEYS = ("event", "matcher", "command", "url", "allow", "ask", "deny")
 
@@ -203,4 +221,4 @@ def item_what(found, kind: str, name: str, *, loadout_dir=None) -> dict | None:
 
 
 __all__ = ["FORMS", "APPLIES", "WHAT_KEYS", "row_facts", "sections", "last_root",
-           "item_facts", "item_what"]
+           "item_facts", "item_what", "agents_off_notes"]

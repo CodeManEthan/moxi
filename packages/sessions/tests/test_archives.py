@@ -5,6 +5,7 @@ folders by their written path, setup, the doctor's `archives` row and `retention
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 import sys
@@ -23,7 +24,9 @@ ONE = "0190b000-0000-7000-8000-0000000000a1"
 TWO = "0190b000-0000-7000-8000-0000000000a2"
 THREE = "0190b000-0000-7000-8000-0000000000a3"
 GONE = "0190b000-0000-7000-8000-0000000000ff"
-#: A short answer wait, so a folder that never answers costs a test little.
+#: A short answer wait for the rows whose folders never answer, so they cost a test
+#: little. A row whose folders answer keeps the product's wait: a slow machine can take
+#: longer than this to start the child that tests a folder.
 WAIT_S = 0.6
 #: What a call may take past one wait: starting the children and reading the folders.
 SLACK_S = 1.5
@@ -75,12 +78,15 @@ def home(tmp_path, monkeypatch, own_config) -> Path:
 
 
 def configure(own_config: Path, home: Path, *, claude=None, codex=None,
-              wait_s: float = WAIT_S) -> None:
+              wait_s: float | None = None) -> None:
+    """Write sessions' config with each harness's archive folders and, when `wait_s` is
+    given, the answer wait; otherwise the product's default wait holds."""
     claude = [str(home / "arch/claude-1"), str(home / "arch/claude-2")] if claude is None else claude
     codex = [str(home / "arch/codex-1"), str(home / "arch/codex-2")] if codex is None else codex
+    wait = "" if wait_s is None else f"[archives]\nanswer_wait_s = {wait_s}\n"
     write_config(own_config, (
         f"[claude]\narchives = {claude!r}\n[codex]\narchives = {codex!r}\n"
-        f"[archives]\nanswer_wait_s = {wait_s}\n").replace("'", '"'))
+        f"{wait}").replace("'", '"'))
     archives.forget()
 
 
@@ -151,7 +157,7 @@ def test_find_with_archives_asks_the_live_root_then_each_archive_in_order(home, 
     assert [p.root for p in found.probes] == [str(live(home, harness)),
                                              str(arch(home, harness, 1))]
     assert [p.outcome for p in found.probes] == ["miss", "hit"]
-    assert found.hits[0].source.path.startswith(str(arch(home, harness, 1)) + "/")
+    assert found.hits[0].source.path.startswith(str(arch(home, harness, 1)) + os.sep)
 
 
 def test_find_without_archives_and_sources_ask_the_live_root_only_and_test_nothing(
@@ -221,7 +227,8 @@ def test_a_kept_answer_tests_each_dir_once(home, spawned):
 # --- offline ------------------------------------------------------------------------------
 
 def test_a_dir_that_never_answers_is_offline_within_the_wait_never_a_miss(
-        home, never_answers):
+        home, own_config, never_answers):
+    configure(own_config, home, wait_s=WAIT_S)
     session(live(home, "claude"), "claude", ONE)
     began = time.monotonic()
     found = find.find("claude", TWO, include_archives=True)
@@ -284,7 +291,9 @@ def test_an_absent_live_root_lists_as_absent_and_its_archives_are_listed(home):
     assert listings[1].ok and ids(listings[1]) == [TWO]
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root lists a folder whatever its mode")
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0,
+                    reason="Windows has no POSIX modes to take a read away with, "
+                           "and root lists a folder whatever its mode")
 def test_a_live_root_that_cant_be_listed_lists_no_archive(home, spawned):
     session(arch(home, "claude", 1), "claude", TWO)
     root = live(home, "claude")
@@ -301,7 +310,9 @@ def test_a_live_root_that_cant_be_listed_lists_no_archive(home, spawned):
 
 # --- what a listing records ---------------------------------------------------------------
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root lists a folder whatever its mode")
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0,
+                    reason="Windows has no POSIX modes to take a read away with, "
+                           "and root lists a folder whatever its mode")
 def test_corpus_records_a_subdir_below_the_top_it_cant_list(home):
     session(arch(home, "claude", 1), "claude", TWO)
     project = next(arch(home, "claude", 1).iterdir())
@@ -406,7 +417,7 @@ def test_root_verb_names_each_archive_and_tests_none(home, capsys, spawned):
         for n in (1, 2):
             assert f"  archive: {arch(home, harness, n)}" in out
     code, out, _ = run(capsys, "root", "--json")
-    assert str(arch(home, "codex", 2)) in out
+    assert json.dumps(str(arch(home, "codex", 2))) in out
 
 
 # --- nothing changes in an archive folder -------------------------------------------------
@@ -461,7 +472,7 @@ def test_the_guard_refuses_a_path_under_an_archive_without_resolving_it(home, mo
     assert not any(path.startswith(archive_dir) for path in resolved)
     shell = readguard.judge(turns.ToolCall(
         harness="codex", session_id=ONE, agent_id=None, tool="Bash", tool_use_id="toolu_2",
-        input={"command": f"cat {arch(home, 'codex', 1)}/2026/x.jsonl"}, cwd="/",
+        input={"command": f"cat {arch(home, 'codex', 1).as_posix()}/2026/x.jsonl"}, cwd="/",
         env={"HOME": str(home)}))
     assert isinstance(shell, turns.Deny)
 
@@ -486,7 +497,7 @@ def test_the_doctor_archives_row(home, own_config):
     assert row.state == "warn" and missing in row.detail and row.fix == doctor.ARCHIVES_FIX
     configure(own_config, home, claude=[], codex=[])
     assert doctor.archives_row().state == "off"
-    assert [row.name for row in doctor.rows()][4] == "archives"
+    assert [row.name for row in doctor.rows()][8] == "archives"
 
 
 def test_retention_names_each_archive_and_touches_none(home, spawned, monkeypatch):

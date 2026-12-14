@@ -1,0 +1,43 @@
+packages/sessions/src/moxi_sessions/catalog.py: return self._single(f"name {stamp[0]} {stamp[1]} {path}", read, kept)[0]
+packages/sessions/src/moxi_sessions/cli.py: moment = moment.astimezone()
+packages/sessions/src/moxi_sessions/cli.py: where = f"up to {turns} around {view.stamp(shown.around)}"
+packages/sessions/src/moxi_sessions/connector/reading.py: return f"{stamp} {SHOWN[row['writer']]}: {shown}{said}"
+packages/sessions/src/moxi_sessions/connector/reading.py: return f"{stamp} Model's thoughts: {shown}{said}"
+packages/sessions/src/moxi_sessions/connector/reading.py: return f"{stamp} Call: {row['call']}"
+packages/sessions/src/moxi_sessions/connector/reading.py: return (f"{stamp} Result: {row['chars']:,} characters"
+packages/sessions/src/moxi_sessions/connector/reading.py: return f"{stamp} ({kind}, {row['chars']:,} characters)"
+packages/sessions/src/moxi_sessions/connector/tools.py: return (at.astimezone() if shown_zone is None else at.astimezone(shown_zone)) \
+packages/sessions/src/moxi_sessions/lists.py: at = time.localtime(seconds)
+packages/sessions/src/moxi_sessions/view.py: out = [f"{when}  {did}" + (f" ({label})" if isinstance(label, str) else "")]
+packages/sessions/src/moxi_sessions/view.py: return [f"{when}  -- Synthetic: {_first_line_cut(text, SYNTHETIC_CUT)} --"]
+packages/sessions/src/moxi_sessions/view.py: out = [f"{when}  {label}" + (f" ({', '.join(tags)})" if tags else "")]
+packages/sessions/src/moxi_sessions/view.py: return [f"{when}  {row.get('summary', '')}"]
+packages/sessions/src/moxi_sessions/view.py: return [f"{when}  Result: error, {size}" if row.get("is_error") is True
+packages/sessions/src/moxi_sessions/view.py: else f"{when}  Result: {size}"] + _output_lines(row)
+packages/sessions/src/moxi_sessions/view.py: return [f"{when}  -- {marker_line(row)} --"]
+packages/sessions/src/moxi_sessions/view.py: return [f"{when}  {request_line(row)}"]
+packages/sessions/src/moxi_sessions/view.py: return [f"{when}  {_limits_line(row)}"]
+packages/sessions/src/moxi_sessions/view.py: return [f"{when}  A line that can't be read ({how})"]
+packages/sessions/src/moxi_sessions/view.py: return [f"{when}  {said} {row.get('raw_kind', '')}"]
+packages/sessions/web/src/activity.ts: const isoOf = (at: number): string => new Date(at * 1000).toISOString();
+packages/sessions/web/src/activity.ts: for (const event of events) keyed.set(`round:${event.round}:${event.stage ?? ""}:${event.at}:${event.words}`, event);
+packages/sessions/web/src/clocks.ts: return isCold(row, now) ? "cold" : `warm until ${when(cold)}`;
+packages/sessions/web/src/clocks.ts: value: `${isCold(row, now) ? "cold since" : "warm until"} ${when(cold)}`,
+packages/sessions/web/src/clocks.ts: tail: isOld(row, now) ? `read ${when(row.seen_at)}, ${READ_TAIL}` : null,
+packages/sessions/web/src/clocks.ts: const at = until !== null ? ` ${when(until)}` : "";
+packages/sessions/web/src/list-view.ts: ${row.open ? this.opened(row) : nothing}
+packages/sessions/web/src/list.ts: clock: (epoch) => new Date(epoch * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+packages/sessions/web/src/list.ts: return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+packages/sessions/web/src/list.ts: const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+packages/sessions/web/src/list.ts: const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+packages/sessions/web/src/list.ts: return `${d.getUTCFullYear()}-${two(d.getUTCMonth() + 1)}-${two(d.getUTCDate())}`;
+packages/sessions/web/src/list.ts: const weekday = WEEKDAYS[new Date(Date.UTC(parts[0], parts[1] - 1, parts[2])).getUTCDay()];
+packages/sessions/web/src/live.ts: const sinceWords = since === null ? "" : ` since ${when(since)}`;
+packages/sessions/web/src/opened.ts: if (charCount(text) > OPENED_MAX) return `${cutAt(text, OPENED_MAX).trimEnd()}…`;
+packages/sessions/web/src/switcher.ts: busy = since !== null ? `idle since ${when(since)}` : "idle";
+packages/sessions/web/src/switcher.ts: key: `${id}|${one.qualified}|${one.since}`,
+packages/sessions/web/src/thread-page.ts: const iso = (at: number): string => new Date(at * 1000).toISOString();
+packages/sessions/web/src/thread-page.ts: const iso = (at: number): string => new Date(at * 1000).toISOString();
+packages/sessions/web/src/thread-page.ts: <div class="ab" ?hidden=${!unfolded}>${repeat(asked, ({ span }) => `${span.qualified}|${span.from}|${span.until}`,
+packages/sessions/web/src/views.ts: return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} `
+packages/sessions/web/src/views.ts: + `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;

@@ -41,8 +41,8 @@ def test_every_shipped_catalog_loads_with_a_words_line_per_mode(harness):
 def test_claude_and_codex_keep_their_own_composer_and_every_default(harness):
     cat = catalog.load(harness)
     assert not catalog.plain(harness)
-    assert (cat.composer, cat.command, cat.launched_by, cat.links, cat.passthrough,
-            cat.env_remove, cat.reads) == (None, None, "anyone", None, True, (), ())
+    assert (cat.composer, cat.command, cat.links, cat.passthrough, cat.reach,
+            cat.env_remove) == (None, None, None, True, None, ())
     assert catalog.linked(harness) is None and catalog.passes_on(harness)
 
 
@@ -66,18 +66,158 @@ def test_claude_and_codex_modes_name_no_prompt_flag_target_or_args(harness):
 # -- a plain harness's table ------------------------------------------------------------
 
 def test_a_plain_catalog_parses_with_its_fields():
-    cat = kit.parse(meta='passthrough = false\nenv_remove = ["TOY_KEY"]\n'
-                         'launched_by = "person"\nreads = ["~/.toy/skills", ".toy/rules"]')
+    cat = kit.parse(meta='passthrough = false\nenv_remove = ["TOY_KEY"]')
     assert cat.composer == catalog.PLAIN and cat.command == "toy"
     assert cat.links == ("slots", "projects")
-    assert (cat.passthrough, cat.env_remove, cat.launched_by) == (False, ("TOY_KEY",),
-                                                                  "person")
-    assert cat.reads == ("~/.toy/skills", ".toy/rules")
+    assert (cat.passthrough, cat.env_remove) == (False, ("TOY_KEY",))
     single = cat.modes["single"]
     assert (single.words, single.args, single.targets, single.prompt,
             single.prompt_flag) == ("toy --prompt-file", ("--quiet",), ("headless",),
                                     "file", "--prompt-file")
     assert cat.modes["interactive"].prompt == "argv"
+
+
+REACH_ROW = """
+[add_dir]
+type = "list"
+default = []
+items = "path"
+repeatable = true
+doc = "Another workspace folder."
+fork = "copy"
+flag = "--add-dir"
+modes = ["interactive"]
+"""
+
+
+def test_a_plain_catalog_takes_a_path_list_row_as_reach():
+    cat = kit.parse(meta='reach = "add_dir"', rows=REACH_ROW)
+    assert cat.reach == "add_dir"
+
+
+@pytest.mark.parametrize(("reach", "rows", "said"), [
+    ("missing", REACH_ROW, "names no harness row"),
+    ("model", REACH_ROW, "is not a list of paths"),
+    ("names", """
+[names]
+type = "list"
+default = []
+doc = "Some names."
+fork = "copy"
+flag = "--name"
+modes = ["interactive"]
+""", "is not a list of paths"),
+])
+def test_reach_must_name_a_path_list_row(reach, rows, said):
+    with pytest.raises(CatalogError, match=said):
+        kit.parse(meta=f'reach = "{reach}"', rows=rows)
+
+
+def test_reach_is_only_for_a_plain_harness():
+    rows = kit.parse().rows
+    with pytest.raises(CatalogError, match="reach is only for a plain harness"):
+        catalog._meta({"harness": "toy", "reach": "model"}, "toy", "toy.toml",
+                      ("interactive",), rows)
+
+
+TRUST_ROW = """
+[settings]
+type = "string"
+default = ""
+posture = true
+doc = "Session settings."
+fork = "copy"
+flag = "--settings"
+modes = ["interactive"]
+"""
+
+
+def test_a_plain_catalog_takes_exact_workspace_trust_metadata():
+    cat = kit.parse(
+        meta='[catalog.trust]\nflag = "--settings"\nkey = "trustedWorkspaces"\n'
+             'saved = "~/.toy/settings.json"',
+        rows=TRUST_ROW)
+    assert cat.trust == catalog.Trust("--settings", "trustedWorkspaces",
+                                      "~/.toy/settings.json")
+
+
+def test_a_plain_catalog_takes_only_linked_worktree_reads_and_quiet_values():
+    cat = kit.parse(
+        meta='[catalog.trust]\nflag = "--settings"\nkey = "trustedWorkspaces"\n'
+             'saved = "~/.toy/settings.json"\n'
+             '[catalog.trust.git]\nkey = "permissions"\n'
+             'allow = ["read_file({dotgit})", "read_file({common})"]\n'
+             '[catalog.trust.quiet]\nshowFeedbackSurvey = false',
+        rows=TRUST_ROW)
+    assert cat.trust is not None
+    assert cat.trust.git == catalog.TrustGit(
+        "permissions", ("read_file({dotgit})", "read_file({common})"))
+    assert dict(cat.trust.quiet) == {"showFeedbackSurvey": False}
+
+
+@pytest.mark.parametrize(("extra", "said"), [
+    ('deny = ["read_file({common})"]', "unknown field.*deny"),
+    ('allow = ["write_file({common})"]', "not one read_file"),
+    ('allow = ["read_file({dotgit}) read_file({common})"]', "not one read_file"),
+    ('allow = ["read_file({dotgit})tail"]', "not one read_file"),
+    ('allow = ["read_file({other})"]', "not one read_file"),
+    ('allow = ["read_file({dotgit})\\n"]', "not one read_file"),
+])
+def test_linked_worktree_catalog_rules_cannot_name_another_act_or_target(extra, said):
+    allow = "" if extra.startswith("allow") else 'allow = ["read_file({dotgit})"]\n'
+    with pytest.raises(CatalogError, match=said):
+        kit.parse(
+            meta='[catalog.trust]\nflag = "--settings"\nkey = "trustedWorkspaces"\n'
+                 'saved = "~/.toy/settings.json"\n'
+                 f'[catalog.trust.git]\nkey = "permissions"\n{allow}{extra}',
+            rows=TRUST_ROW)
+
+
+@pytest.mark.parametrize(("quiet", "said"), [
+    ("", "lacks field.*showFeedbackSurvey"),
+    ("other = false", "unknown field.*other"),
+    ('showFeedbackSurvey = "no"', "not a bool"),
+])
+def test_quiet_catalog_values_are_exact(quiet, said):
+    with pytest.raises(CatalogError, match=said):
+        kit.parse(
+            meta='[catalog.trust]\nflag = "--settings"\nkey = "trustedWorkspaces"\n'
+                 'saved = "~/.toy/settings.json"\n'
+                 f"[catalog.trust.quiet]\n{quiet}",
+            rows=TRUST_ROW)
+
+
+@pytest.mark.parametrize(("trust", "said"), [
+    ('flag = "--settings"\nkey = "trustedWorkspaces"', "lacks field.*saved"),
+    ('flag = "--settings"\nkey = "trustedWorkspaces"\n'
+     'saved = "~/.toy/settings.json"\nother = "x"', "unknown field.*other"),
+    ('flag = "--settings"\nkey = "trustedWorkspaces"\n'
+     'saved = ".toy/settings.json"', "saved.*absolute path.*starting with ~"),
+    ('flag = "--other"\nkey = "trustedWorkspaces"\n'
+     'saved = "~/.toy/settings.json"', "not expected by its help tables"),
+])
+def test_bad_workspace_trust_metadata_is_refused(trust, said):
+    with pytest.raises(CatalogError, match=said):
+        kit.parse(meta=f"[catalog.trust]\n{trust}", rows=TRUST_ROW)
+
+
+def test_workspace_trust_requires_its_flag_row_in_the_slot_mode():
+    trust_row = TRUST_ROW.replace('modes = ["interactive"]', 'modes = ["single"]')
+    with pytest.raises(CatalogError, match="flag.*has no row in slot mode.*interactive"):
+        kit.parse(
+            meta='[catalog.trust]\nflag = "--settings"\nkey = "trustedWorkspaces"\n'
+                 'saved = "~/.toy/settings.json"',
+            rows=trust_row)
+
+
+def test_a_plain_mode_may_take_its_first_turn_after_a_flag():
+    text = kit.text().replace(
+        'targets = ["terminal", "slot"]\nprompt = "argv"',
+        'targets = ["terminal", "slot"]\nprompt = "flag"\n'
+        'prompt_flag = "--prompt-interactive"')
+    mode = catalog.parse_text(text, harness="toy", source="toy.toml").modes[
+        "interactive"]
+    assert (mode.prompt, mode.prompt_flag) == ("flag", "--prompt-interactive")
 
 
 def test_a_plain_mode_may_fix_a_row_for_one_target():
@@ -109,10 +249,10 @@ def test_a_bad_target_value_is_refused(replacement, said):
 
 
 @pytest.mark.parametrize(("meta", "said"), [
-    ('launched_by = "agents"', "launched_by is 'agents'"),
+    ('launched_by = "agents"', "unknown field"),
     ('passthrough = "yes"', "passthrough is 'yes', not a bool"),
     ('env_remove = ["NOT-A-NAME"]', "env_remove is not a list of environment names"),
-    ('reads = ["/etc/toy"]', "reads is not a list of folders"),
+    ('reads = ["~/.toy/skills"]', "unknown field"),
     ('colour = "red"', "unknown field"),
 ])
 def test_a_malformed_catalog_field_is_refused(meta, said):
@@ -143,17 +283,56 @@ def plain_text(mode_tables: str, command: str = 'command = "toy"') -> str:
     ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\nprompt = "stdin"\n',
      "prompt is 'stdin'"),
     ('[catalog.modes.one]\nwords = "toy"\ntargets = ["headless"]\nprompt = "file"\n',
-     "prompt_flag exactly when its prompt is file"),
+     "prompt_flag exactly when its prompt is file or flag"),
+    ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\nprompt = "flag"\n',
+     "prompt_flag exactly when its prompt is file or flag"),
     ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\nprompt = "argv"\n'
-     'prompt_flag = "--prompt-file"\n', "prompt_flag exactly when its prompt is file"),
+     'prompt_flag = "--prompt-file"\n',
+     "prompt_flag exactly when its prompt is file or flag"),
     ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal", "slot"]\n'
      '[catalog.modes.two]\nwords = "toy x"\ntargets = ["slot"]\n', "names target slot"),
     ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\nhow = "x"\n',
-     "takes only words, args, targets, target_values, prompt, prompt_flag"),
+     "takes only args, compaction_off, prompt, prompt_flag, target_values, targets, "
+     "words"),
+    ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\ncompaction_off = 1\n',
+     "compaction_off is not a table of args and env"),
+    ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\n'
+     'compaction_off = { flags = ["-x"] }\n', "compaction_off is not a table"),
+    ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\n'
+     'compaction_off = { args = "-x" }\n', "compaction_off.args is not a list of words"),
+    ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\n'
+     'compaction_off = { args = ["-x", " "] }\n', "compaction_off.args is not a list"),
+    ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\n'
+     'compaction_off = { env = { "BAD NAME" = "1" } }\n',
+     "compaction_off.env is not a table of environment names"),
+    ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\n'
+     'compaction_off = { env = { TOY_COMPACT = 100 } }\n',
+     "compaction_off.env is not a table of environment names to strings"),
+    ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\n'
+     'compaction_off = { args = [], env = {} }\n', "sets neither args nor env"),
 ])
 def test_a_malformed_plain_mode_table_is_refused(tables, said):
     with pytest.raises(CatalogError, match=said):
         catalog.parse_text(plain_text(tables), harness="toy", source="toy.toml")
+
+
+def test_a_plain_modes_compaction_control_is_read_from_its_table():
+    cat = catalog.parse_text(plain_text(
+        '[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\n'
+        'compaction_off = { args = ["--compact", "never"], env = { TOY_COMPACT = "100" } }\n'
+        '[catalog.modes.two]\nwords = "toy x"\ntargets = ["headless"]\nprompt = "argv"\n'
+    ).replace('modes = ["one"]', 'modes = ["one", "two"]'), harness="toy")
+    control = cat.modes["one"].compaction_off
+    assert control == catalog.CompactionControl(args=("--compact", "never"),
+                                                env={"TOY_COMPACT": "100"})
+    assert cat.modes["two"].compaction_off is None
+
+
+def test_a_harness_with_its_own_composer_takes_no_compaction_control():
+    with pytest.raises(CatalogError, match="takes only words"):
+        catalog.parse_text(codex_text('[catalog.modes.interactive]\nwords = "codex"\n'
+                                      'compaction_off = { args = ["-x"] }\n'),
+                           harness="codex")
 
 
 def test_a_plain_harness_needs_its_command_and_its_modes():

@@ -2539,7 +2539,8 @@ def _cure_flags(args, *, tool: bool = False) -> str:
     if tool:
         params = ["interrupt: true"] if getattr(args, "interrupt", False) else []
         if getattr(args, "expires", None) is not None:
-            params.append(f"expires: {args.expires}")
+            params.append(
+                f"expires: {args.expires}")  # noqa: MX7 -- a typed --expires echoed
         typed = getattr(args, "posture", None)
         if typed in (machine_line.POSTURE_NONE, machine_line.POSTURE_OPTIONAL,
                      machine_line.POSTURE_ONCE):
@@ -2549,7 +2550,7 @@ def _cure_flags(args, *, tool: bool = False) -> str:
     if getattr(args, "interrupt", False):
         flags.append("--interrupt")
     if getattr(args, "expires", None) is not None:
-        flags.append(f"--expires {args.expires}")
+        flags.append(f"--expires {args.expires}")  # noqa: MX7 -- a typed --expires echoed
     if getattr(args, "standing", False):
         flags.append("--standing")
     typed = getattr(args, "posture", None)

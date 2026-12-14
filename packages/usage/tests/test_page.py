@@ -374,20 +374,30 @@ def test_the_announcement_offers_the_page_its_blocks_its_row_and_the_ui_extra():
     assert set(found.components) == {"page", "limits", "cost", "row", "project-facts"}
 
 
-def test_usage_offers_interfaces_1_to_10_and_no_other():
+def test_usage_offers_interfaces_1_to_13_and_no_other():
     from moxi_usage import api, module
 
-    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
-    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10):
+    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}
+    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13):
         found = modules.load("usage", interface=interface)
         assert found.ok, found.reason
         assert found.api is api
-    assert not modules.load("usage", interface=11).ok
+    assert not modules.load("usage", interface=14).ok
+    # what interface 13 adds is the commit switch's stamp
+    assert api.STOP_AT_COMMIT_ENV == "MOXI_USAGE_STOP_AT_COMMIT"
+    # what interface 11 adds is the stop's hand-in: the round folder's stamp and two reads
+    assert api.STOP_ROOT_ENV == "MOXI_USAGE_STOP_ROOT"
+    assert callable(api.hand_in) and callable(api.stop_state)
+    # what interface 12 adds: the passive job protocol and account helpers
+    assert callable(api.begin_job) and callable(api.finish_job)
+    assert callable(api.account_home) and callable(api.state_home)
+    assert api.ACCOUNT_ENV == "MOXI_USAGE_ACCOUNT"
     # what interface 10 adds is the skills report and its one-object answer
     assert "skills" in api.KINDS and callable(api.skills_answer)
     # what interface 9 adds is the queue stop's stamps and fired-purpose reading
     assert callable(api.fired_purposes)
-    assert api.session_readers() == ("claude", "codex", "opencode")
+    assert api.session_readers() == (
+        "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi")
     assert (api.STOP_HANDOFF_ENV, api.STOP_WAY_OUT_ENV) == (
         "MOXI_USAGE_STOP_HANDOFF", "MOXI_USAGE_STOP_WAY_OUT")
     assert api.QUEUE_STOP_WAY_OUT == "queue"
@@ -396,7 +406,7 @@ def test_usage_offers_interfaces_1_to_10_and_no_other():
     # what interface 6 adds is there to call: the room answer
     assert callable(api.room) and callable(api.rule) and callable(api.check_rule)
     assert api.windows("claude") == ("5h", "7d")
-    assert api.windows("grok") == ()
+    assert api.windows("grok") == ("7d",)
     # what interface 5 adds is there to call: the page's reads of a window and a session
     assert callable(api.readings) and callable(api.per_percent) and callable(api.periods)
     assert callable(api.session_resume) and "dollars" in api.Resume.__dataclass_fields__
@@ -917,6 +927,8 @@ def test_status_cuts_the_lane_facts_and_held_reasons_to_declared_lists(seeded):
         conn.close()
     body = get("/api/status")
     assert body["harness_names"]["grok"] == "Grok Build"
+    assert body["harness_names"]["pi"] == "Pi"
+    assert set(body["harness_names"]) == set(page.HARNESSES)
     by_lane = {lane["lane"]: lane for lane in body["lanes"]}
     assert set(by_lane) == {"claude", "codex", "opencode"}
     claude, codex = by_lane["claude"], by_lane["codex"]
@@ -1454,10 +1466,30 @@ def test_limits_sends_each_window_with_its_dollars_as_a_list():
     assert five["dollars"] == [{"name": "usedDollars", "value": 3.5},
                                {"name": "credits limit_usd", "value": 20.0}]
     assert five["observed_at"].endswith("Z") and five["unknown"] == []
+    assert (five["usage_account_id"], five["usage_account_name"]) == ("codex", "Codex")
     seven = windows[("codex", "7d")]
     assert seven["state"] == "unavailable" and seven["used_percent"] is None
     assert "used_percent" in seven["unknown"] and "age_s" not in seven["unknown"]
     assert windows[("claude", "5h")]["state"] == "unavailable"
+
+
+def test_limits_name_the_account_of_each_row(tmp_path):
+    homes = {ident: tmp_path / ident for ident in ("one", "two")}
+    write_config(
+        f'[[usage_account]]\nid = "one"\nname = "One"\nharness = "codex"\n'
+        f'home = {json.dumps(str(homes["one"]))}\ndefault = true\n'
+        f'[[usage_account]]\nid = "two"\nname = "Two"\nharness = "codex"\n'
+        f'home = {json.dumps(str(homes["two"]))}\n')
+    now = time.time()
+    put_readings(*(Reading("codex", "codex", 300, "primary", used, now + 3600, now - 60,
+                           "rollout", source_root=str(homes[ident] / "sessions"),
+                           usage_account_id=ident)
+                   for ident, used in (("one", 10.0), ("two", 80.0))))
+    body = get("/api/limits")
+    five = {(r["usage_account_id"], r["usage_account_name"]): r["used_percent"]
+            for r in body["rows"] if (r["harness"], r["label"]) == ("codex", "5h")}
+    assert five == {("one", "One"): 10.0, ("two", "Two"): 80.0}
+    assert all(set(row) == set(page.WINDOW.items) for row in body["rows"])
 
 
 def test_limits_carry_when_each_window_opened():
@@ -2261,11 +2293,16 @@ def test_the_poller_publishes_limits_only_when_they_change(monkeypatch):
 def test_the_poller_starts_with_the_first_stream_and_runs_for_the_servers_life(monkeypatch):
     monkeypatch.setattr(pagehandlers, "PERIOD", 0.1)
     gathered = []
+    gathering = threading.Event()
     real = pagehandlers.gather_limits
 
     def counted():
+        gathering.set()
         gathered.append(1)
-        return real()
+        try:
+            return real()
+        finally:
+            gathering.clear()
 
     monkeypatch.setattr(pagehandlers, "gather_limits", counted)
 
@@ -2283,9 +2320,15 @@ def test_the_poller_starts_with_the_first_stream_and_runs_for_the_servers_life(m
         await one.close()
         await two.close()
         count = len(gathered)
-        await asyncio.sleep(0.4)
+        try:
+            await until(lambda: len(gathered) > count)
+        except TimeoutError as exc:
+            exc.add_note(
+                f"gather count did not grow: before={count}, after={len(gathered)}, "
+                f"gather running={gathering.is_set()}"
+            )
+            raise
         assert feed.poller is poller and not poller.done()
-        assert len(gathered) > count
         again = Stream(app, "limits")
         assert (await again.next(PROC_WAIT_S))[0] == "limits"
         assert feed.poller is poller

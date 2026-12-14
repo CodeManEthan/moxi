@@ -54,7 +54,8 @@ def test_a_bare_string_is_a_key_of_one_segment():
     assert teller.as_key(("a", "b:c/d")) == ("a", "b:c/d")
 
 
-@pytest.mark.parametrize("bad", [(), ["a", "b"], ("a", ""), ("a\nb",), ("a", 3), None,
+@pytest.mark.parametrize("bad", [(), ["a", "b"], ("a", ""), ("a\nb",), ("a\x7fb",),
+                                 ("a\x85b",), ("a", 3), None,
                                  ("x" * 300, "y" * 213)])
 def test_the_key_rule_refuses(bad):
     with pytest.raises(ValueError):
@@ -328,3 +329,130 @@ def test_threads_of_one_process_queue_for_the_record():
         each.join(30)
     assert errors == [] and sorted(done) == [0, 1, 2, 3]
     assert len(teller.told_records(MODULE)) == 80
+
+
+# ------------------------------------------------------------------------------- one fold a hold
+
+def test_the_control_characters_are_unicodes_cc():
+    import sys
+    import unicodedata
+
+    cc = [c for c in range(sys.maxunicode + 1) if unicodedata.category(chr(c)) == "Cc"]
+    matched = [c for c in range(sys.maxunicode + 1) if teller._CONTROL.match(chr(c))]
+    assert matched == cc
+
+
+def _many(count):
+    """`count` keys of three lines each, written straight to the file."""
+    path = teller.record_path(MODULE)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for n in range(count):
+        key = ("queue", str(n), "2026-12-12T13:04:00.000000Z")
+        rows += [key_line(key), teller._new_line("resolved", key, sends=[["lead"]]),
+                 teller._new_line("try", key, send=0, n=1, pid=1)]
+    path.write_text("".join(json.dumps(each) + "\n" for each in rows), encoding="utf-8")
+    return len(rows)
+
+
+def test_a_hold_folds_its_record_once_however_many_lines_it_writes(clock, monkeypatch):
+    lines = _many(700)
+    checks = []
+    real = teller.as_key
+    monkeypatch.setattr(teller, "as_key", lambda key: checks.append(1) or real(key))
+    writes = 20
+    with teller._held(MODULE) as rec:
+        for n in range(writes):
+            key = ("new", str(n))
+            assert rec.write(key, teller._mark(rec.generation(key, clock())),
+                             key_line(key))
+    # Each line read is checked once, and each line written once more. The bound leaves
+    # one spare check a write.
+    assert len(checks) <= lines + 2 * writes, len(checks)
+
+
+def _same_fold(rec, module):
+    """The hold's fold equals a fresh fold of its records and of the file."""
+    assert rec.gens == teller._generations(rec.records)
+    assert rec.gens == teller._generations(teller._read(module))
+
+
+def test_a_holds_fold_is_what_a_fresh_read_folds(clock, monkeypatch):
+    old = ("old",)
+    write(key_line(old, keep_days=1), {"v": 2, "kind": "try", "key": ["old"], "at": "x"})
+    clock.advance(2 * 86400)
+    with teller._held(MODULE) as rec:
+        rec.append(key_line())                                    # prunes `old` first
+        rec.append({"v": 1, "kind": "mystery", "key": list(KEY),
+                    "at": teller._stamp(clock())})
+        rec.append(teller._new_line("resolved", KEY, sends=[["lead"]]))
+        rec.append(key_line(text="again"))                        # starts KEY again
+        rec.append(teller._new_line("try", KEY, send=None, n=1, pid=1))
+        _same_fold(rec, MODULE)
+        assert [each["kind"] for each in rec.gens[KEY]] == ["key", "try"]
+        assert old not in rec.gens
+
+    real_atomic = teller.files.atomic_write
+    real_append = teller.files.append_record
+    gone, stay = ("gone",), ("stay",)
+    write(key_line(gone, keep_days=1), key_line(stay), module="notes")
+    clock.advance(2 * 86400)
+
+    def refuse(*_args, **_kwargs):
+        raise OSError("replace refused")
+
+    # The rewrite raises before it replaces the file: the records stay, and the fold
+    # is still a fresh fold of them.
+    monkeypatch.setattr(teller.files, "atomic_write", refuse)
+    with teller._held("notes") as rec:
+        rec.append(key_line(("added",)))
+        _same_fold(rec, "notes")
+        assert gone in rec.gens and ("added",) in rec.gens
+    monkeypatch.setattr(teller.files, "atomic_write", real_atomic)
+
+    kept, dropped = ("kept",), ("dropped",)
+    write(key_line(dropped, keep_days=1), key_line(kept), module="memory")
+    clock.advance(2 * 86400)
+
+    def replace_then_fail(path, data, **kwargs):
+        real_atomic(path, data, **kwargs)
+        raise OSError("directory flush failed")
+
+    # The replace landed and the flush then raised: the file holds the pruned lines,
+    # and the hold's records and fold match it.
+    monkeypatch.setattr(teller.files, "atomic_write", replace_then_fail)
+    with teller._held("memory") as rec:
+        rec.append(key_line(("landed",)))
+        _same_fold(rec, "memory")
+        assert dropped not in rec.gens and ("landed",) in rec.gens
+    path = teller.record_path("memory")
+    file_keys = [json.loads(raw)["key"] for raw in path.read_text(encoding="utf-8").splitlines()]
+    assert file_keys == [["kept"], ["landed"]]
+    monkeypatch.setattr(teller.files, "atomic_write", real_atomic)
+
+    write(key_line(("present",)), module="launcher")
+
+    def fail_append(*_args, **_kwargs):
+        raise OSError("the disk said no")
+
+    monkeypatch.setattr(teller.files, "append_record", fail_append)
+    with teller._held("launcher") as rec:
+        before = {key: list(lines) for key, lines in rec.gens.items()}
+        with pytest.raises(OSError):
+            rec.append(key_line(("nope",)))
+        _same_fold(rec, "launcher")
+        assert rec.gens == before and ("nope",) not in rec.gens
+    monkeypatch.setattr(teller.files, "append_record", real_append)
+
+    torn = teller.record_path("sessions")
+    torn.parent.mkdir(parents=True, exist_ok=True)
+    whole = json.dumps(key_line(("whole",))) + "\n"
+    body = whole.encode() + b'{"v": 1, "kind": "try"'
+    torn.write_bytes(body)
+    monkeypatch.setattr(teller.files, "atomic_write", refuse)
+    with teller._held("sessions") as rec:
+        with pytest.raises(OSError):
+            rec.append(key_line(("after",)))
+        _same_fold(rec, "sessions")
+        assert ("after",) not in rec.gens and ("whole",) in rec.gens
+    assert torn.read_bytes() == body

@@ -214,7 +214,7 @@ def test_a_credited_build_meets_the_work_gate_and_finishes_only_once_verified(
     assert finish_gates.VERIFIED in gates() and finish_gates.WORK not in gates()
     report = tmp_path / "build-report.md"
     report.write_text("# report\n\n```toml rounds\n" + "\n".join([
-        'kind = "build"', 'verdict = "publishable"', 'pass = "full"', 'by = "critic"',
+        'kind = "build"', 'switches = "none"', 'verdict = "publishable"', 'pass = "full"', 'by = "critic"',
         'model = "a-model"', 'stage = "B1"', f'head = "{tip}"']) + "\n```\n",
         encoding="utf-8")
     verdicts.record(ROUND, report, by="critic")

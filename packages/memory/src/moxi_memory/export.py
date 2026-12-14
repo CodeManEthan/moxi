@@ -13,10 +13,22 @@ sessions. Left out, and counted:
 - a session in a nested project: one whose folder is inside another root of
   `export.dirs` that is itself inside this root (the nearest root takes it), or inside a
   git work tree nested in this root;
-- a session launched as `scratch`, `fork` or `child`, which default search leaves out
-  too;
+- a session launched as `scratch` or `child`, which default search leaves out too;
+- a fork whose fork point can't be read (below);
 - a session whose id can't be a file name as it stands (`SAFE_ID`), or that the
   redaction would change.
+
+**A fork's own turns.** A session launched as a `fork` holds a copy of the turns of the
+session it forked, and those keep the parent's earlier times. So a fork contributes only
+the rows and tails whose `time` is at or after its own first launch: the launcher's
+`fork_points` (interface 6) gives when it wrote the fork's first launch row, a resumed
+fork's included, and the export compares that time, in epoch seconds, with each stored
+`time`, keeping one equal to it. A row with no time is left out of a fork. The cutoff is
+when the launcher wrote the row, not when the harness copied the turns, so parent turns
+written between those two moments go out with the fork. With no launcher, one without
+interface 6, a launch log it can't read, or a fork it no longer knows, that fork is left
+out whole and counted; the export goes on. A fork made by hand inside a harness has no
+launch row, records no kind, and is exported whole.
 
 **What is written.** `sessions/<session id>.jsonl`, one JSON line per stored row: tier 1
 rows (`tier`, `kind`, `text`, `time`, `harness`, `session_id`, `agent_id`, `turn_id`,
@@ -53,8 +65,9 @@ import json
 import os
 import re
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import index, labels, links, rows, settings, table
@@ -71,8 +84,9 @@ SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 EXPORT_LOCK = "export.lock"
 #: How long an export waits for another to finish, in seconds.
 LOCK_WAIT_S = 60.0
-#: The launch kinds an export leaves out, as default search does.
-LEFT_KINDS = (table.SCRATCH, table.FORK, table.CHILD)
+#: The launch kinds an export leaves out, as default search does. A fork is kept from its
+#: fork point on, and left out only when that can't be read.
+LEFT_KINDS = (table.SCRATCH, table.CHILD)
 #: How many characters of a digest a written key keeps.
 KEY_CHARS = 32
 #: The committer spec's name, and the paths it commits.
@@ -101,8 +115,8 @@ class Exported:
     commit or push failed. `root_name` is the root folder's name as written; `to` is the
     export folder. `sessions` counts the sessions in the export, `written` and `removed`
     the session files written and removed, `redactions` the hits redacted. Left out:
-    `no_cwd` (no folder recorded), `nested` (a nested project's), `scratch` (scratch,
-    fork or child launches), `unnamed` (an id that can't be a file name). `commit` is
+    `no_cwd` (no folder recorded), `nested` (a nested project's), `scratch` (scratch or
+    child launches, and forks whose fork point can't be read), `unnamed` (an id that can't be a file name). `commit` is
     repo's line for the commit and push, or None when none ran. `lines` holds every line
     to show, in order.
     """
@@ -351,6 +365,7 @@ def _write(root: str, out_dir: str, sets: tuple[str, ...], dirs: dict[str, str],
                 found[(row.harness, row.session_id)] = row
         no_cwd = nested = scratch = unnamed = 0
         chosen: dict[str, list[tuple[str, str]]] = {}
+        forks: list[tuple[str, str]] = []
         for key in sorted(keys):
             row = found.get(key)
             place = _place(row)
@@ -365,22 +380,29 @@ def _write(root: str, out_dir: str, sets: tuple[str, ...], dirs: dict[str, str],
             if row.kind in LEFT_KINDS:
                 scratch += 1
                 continue
-            session_id = key[1]
-            try:
-                same = clean(session_id) == session_id
-            except moxi_secrets.SetUnavailable as exc:
-                raise Refused(f"a secrets set can't run: {exc}") from None
-            if not SAFE_ID.fullmatch(session_id) or not same:
+            if row.kind == table.FORK:
+                forks.append(key)
+                continue
+            if not _nameable(key[1], clean):
                 unnamed += 1
                 continue
-            chosen.setdefault(session_id, []).append(key)
+            chosen.setdefault(key[1], []).append(key)
+        cutoffs = fork_cutoffs(sid for _, sid in forks)
+        for key in forks:
+            if key[1] not in cutoffs:
+                scratch += 1
+            elif not _nameable(key[1], clean):
+                unnamed += 1
+            else:
+                chosen.setdefault(key[1], []).append(key)
         bodies: dict[str, str] = {}
         try:
-            for session_id, harness_keys in chosen.items():
+            for session_id, harness_keys in sorted(chosen.items()):
                 lines = []
                 for harness, sid in harness_keys:
                     lines += _session_lines(conn, harness, sid, clean,
-                                            with_writer=with_writer)
+                                            with_writer=with_writer,
+                                            since=cutoffs.get(sid))
                 bodies[f"{session_id}.jsonl"] = "".join(lines)
             root_name = clean(os.path.basename(root) or root)
         except moxi_secrets.SetUnavailable as exc:
@@ -407,6 +429,53 @@ def _write(root: str, out_dir: str, sets: tuple[str, ...], dirs: dict[str, str],
                     redactions=clean.hits, no_cwd=no_cwd, nested=nested, scratch=scratch,
                     unnamed=unnamed)
     return _with_lines(done)
+
+
+def _nameable(session_id: str, clean: _Filter) -> bool:
+    """Whether a session id can be a file name as it stands: `SAFE_ID`, and unchanged by
+    the redaction."""
+    import moxi_secrets
+
+    try:
+        same = clean(session_id) == session_id
+    except moxi_secrets.SetUnavailable as exc:
+        raise Refused(f"a secrets set can't run: {exc}") from None
+    return bool(SAFE_ID.fullmatch(session_id)) and same
+
+
+def epoch(created_at: str) -> float:
+    """A launch row's `created_at` (ISO 8601 text; one with no zone is UTC) as epoch
+    seconds, the unit of memory's stored `time`. Raises `ValueError` for text that is no
+    such time."""
+    moment = datetime.fromisoformat(created_at)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.timestamp()
+
+
+def fork_cutoffs(session_ids: Iterable[str]) -> dict[str, float]:
+    """Each fork's cutoff, in epoch seconds, for the forks among `session_ids` whose fork
+    point the launcher gives (interface 6); a fork it can't give is not in the result. An
+    empty result, never an error, when the launcher is absent, offers no interface 6, or
+    can't read its launch log."""
+    ids = list(dict.fromkeys(session_ids))
+    if not ids:
+        return {}
+    link = links.launcher_forks()
+    if not link.ready:
+        return {}
+    try:
+        points = link.api.fork_points(ids)
+    except Exception:  # noqa: BLE001 - an unreadable launch log leaves the forks out
+        return {}
+    cutoffs = {}
+    for sid in ids:
+        point = points.get(sid) if isinstance(points, Mapping) else None
+        try:
+            cutoffs[sid] = epoch(point.created_at)
+        except (AttributeError, TypeError, ValueError):
+            continue
+    return cutoffs
 
 
 def _commit(done: Exported, repo: links.Link) -> Exported:
@@ -437,21 +506,26 @@ def _has_cwd(conn) -> bool:
 
 
 def _session_lines(conn, harness: str, session_id: str, clean: _Filter, *,
-                   with_writer: bool) -> list[str]:
+                   with_writer: bool, since: float | None = None) -> list[str]:
+    """The session's stored rows and tails as export lines; with `since`, a fork's
+    cutoff, only those whose `time` is at or after it."""
     writer = "writer" if with_writer else "NULL"
+    where = "harness = ? AND session_id = ?"
+    params: tuple = (harness, session_id)
+    if since is not None:
+        where += " AND time >= ?"
+        params += (since,)
     out = []
     for key, agent, label, when, turn, kind, text, wrote in conn.execute(
             f"SELECT key, agent_id, label, time, turn_id, kind, text, {writer} FROM rows "
-            "WHERE harness = ? AND session_id = ? ORDER BY time, key",
-            (harness, session_id)):
+            f"WHERE {where} ORDER BY time, key", params):
         out.append(_dump({"tier": 1, "key": _key(key), "harness": harness,
                           "session_id": session_id, "agent_id": clean(agent),
                           "label": clean(label), "time": when, "turn_id": clean(turn),
                           "kind": kind, "text": clean(text), "writer": wrote}))
     for key, label, when, turn, failed, text in conn.execute(
             "SELECT key, label, time, turn_id, failed, text FROM tails "
-            "WHERE harness = ? AND session_id = ? ORDER BY time, key",
-            (harness, session_id)):
+            f"WHERE {where} ORDER BY time, key", params):
         out.append(_dump({"tier": 2, "key": _key(key), "harness": harness,
                           "session_id": session_id, "label": clean(label), "time": when,
                           "turn_id": clean(turn), "failed": bool(failed),
@@ -489,4 +563,5 @@ def _with_lines(done: Exported) -> Exported:
 
 __all__ = ["FORMAT", "MANIFEST", "SESSIONS_DIR", "SAFE_ID", "EXPORT_LOCK", "LEFT_KINDS",
            "SPEC_NAME", "SPEC_PATHS", "REMOTE", "REPO_INSTALL",
-           "Refused", "Exported", "git_top", "project_root", "export_dir", "export"]
+           "Refused", "Exported", "git_top", "project_root", "export_dir", "epoch",
+           "fork_cutoffs", "export"]

@@ -14,6 +14,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -198,9 +199,9 @@ def test_served_serves_and_stops_within_its_poll(kind):
         where = None
         if kind is _Unix:
             where = Path(server.server_address).parent
-            # The test's short dir sits in its process's short process dir:
-            # /var/tmp/mx-<6>/<1>, 20 characters, and a short_dir inside it.
-            assert len(server.server_address) < 44
+            # macOS resolves /tmp to /private/tmp: 26 bytes for
+            # /private/tmp/mx-<6>/<1>/<1>, plus 18 for /mxs-<8>/sock.
+            assert len(server.server_address) <= 44
             assert where.is_dir()
         began = time.monotonic()
     stopped = time.monotonic() - began
@@ -210,22 +211,25 @@ def test_served_serves_and_stops_within_its_poll(kind):
 
 
 def test_the_served_ids_are_the_class_names(request):
-    ids = sorted(item.name for item in request.session.items
-                 if item.originalname == "test_served_serves_and_stops_within_its_poll")
+    """A split run may hold one served row and not the other, so each id the run holds
+    is checked, not the pair."""
+    ids = [item.name for item in request.session.items
+           if item.originalname == "test_served_serves_and_stops_within_its_poll"]
     if not ids:
         pytest.skip("the served test is not in this run")
-    assert ids == ["test_served_serves_and_stops_within_its_poll[_Tcp]",
-                   "test_served_serves_and_stops_within_its_poll[_Unix]"]
+    assert set(ids) <= {"test_served_serves_and_stops_within_its_poll[_Tcp]",
+                        "test_served_serves_and_stops_within_its_poll[_Unix]"}, ids
 
 
 def test_short_dir_is_short_and_goes():
     with short_dir() as where:
         assert where.is_dir()
         if hasattr(socket, "AF_UNIX"):
-            # <root>/mx-<6>/<1>/mx-<8>: 24 bytes past the temp root, however the system
+            # <root>/mx-<6>/<1>/<1>/mx-<8>: the process dir, the run's short directory,
+            # the test's, then this one: 26 bytes past the temp root, however the system
             # spells the root (macOS's /tmp is /private/tmp).
-            root = where.parents[2]
-            assert len(str(where)) - len(str(root)) == 24, where
+            root = where.parents[3]
+            assert len(str(where)) - len(str(root)) == 26, where
         else:
             # The bound is for a Unix socket's path, and Python has no Unix sockets here
             # (Windows): the directory is a short name right in the short root.
@@ -621,12 +625,22 @@ def test_the_core_no_longer_holds_the_check():
 
 # --- stacks ----------------------------------------------------------------------------
 
-#: Imports the kit, says so, reads the stacks time from stdin, arms, prints the file it
-#: armed, and sleeps.
+#: Imports the kit, says so with its own pid (on Windows a venv's python is a launcher
+#: whose pid is not the interpreter's), reads the stacks time from stdin, arms, prints
+#: the file it armed, and sleeps.
 ARMED = """\
 import os, sys, time
 from moxi_dev import testing
-print("ready", flush=True)
+original_write_stacks = testing._write_stacks
+def write_stacks_slowly(fh, at):
+    while (left_s := at - time.time()) > 0:
+        time.sleep(min(left_s, 1.0))
+    fh.write("Thread 0x0 (most recent call first):\\n")
+    fh.flush()
+    time.sleep(0.2)
+    original_write_stacks(fh, time.time())
+testing._write_stacks = write_stacks_slowly
+print("ready", os.getpid(), flush=True)
 at = sys.stdin.readline().strip()
 print(testing.arm_stacks({**os.environ, testing.STACKS_AT_ENV: at}), flush=True)
 time.sleep(60)
@@ -641,15 +655,19 @@ def test_a_process_still_running_at_the_stacks_time_writes_every_threads_stack(t
     child = subprocess.Popen([sys.executable, "-c", ARMED], env=env, text=True,
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     try:
-        assert child.stdout.readline().strip() == "ready"
+        said, own_pid = child.stdout.readline().split()
+        assert said == "ready"
         child.stdin.write(f"{time.time() + 0.5}\n")
         child.stdin.flush()
         path = Path(child.stdout.readline().strip())
-        assert path == stacks_dir / f"gw3-{child.pid}.txt"
-        wait_for(lambda: "most recent call first" in path.read_text(), testing.PROC_WAIT_S,
+        assert path == stacks_dir / f"gw3-{own_pid}.txt"
+        sleep_line = next(number for number, line in enumerate(ARMED.splitlines(), 1)
+                          if line == "time.sleep(60)")
+        frame = f'File "<string>", line {sleep_line} in <module>'
+        wait_for(lambda: frame in path.read_text(), testing.PROC_WAIT_S,
                  what="the armed process to write its stacks")
         text = path.read_text()
-        assert 'File "<string>", line 6 in <module>' in text
+        assert frame in text
         # Written by a Python thread holding the GIL, not faulthandler's own timer thread,
         # whose read of running frames crashes CPython 3.12: that one has no current thread.
         assert "Current thread" in text and "in _write_stacks" in text
@@ -657,6 +675,41 @@ def test_a_process_still_running_at_the_stacks_time_writes_every_threads_stack(t
     finally:
         child.kill()
         child.communicate()
+
+
+def test_the_stacks_thread_waits_on_its_own_clock_whatever_a_test_patches(
+        monkeypatch, tmp_path):
+    """A test's patch of `time.sleep` or `time.time` holds for every thread of its process;
+    the stacks thread waits on the kit's own (module doc, Stacks), so it never calls the
+    test's stand-in."""
+    real_sleep, real_time = time.sleep, time.time
+    path = tmp_path / "stacks.txt"
+    fh = open(path, "w", encoding="utf-8")
+    thread = threading.Thread(target=testing._write_stacks, args=(fh, real_time() + 0.05),
+                              daemon=True)
+    called: list[str] = []
+
+    # Only the stacks thread's calls are kept: other threads of this process (xdist's own)
+    # may sleep or read the clock meanwhile.
+    def sleep(seconds: float) -> None:
+        if threading.current_thread() is thread:
+            called.append("time.sleep")
+        real_sleep(seconds)
+
+    def clock() -> float:
+        if threading.current_thread() is thread:
+            called.append("time.time")
+        return real_time()
+
+    monkeypatch.setattr(time, "sleep", sleep)
+    monkeypatch.setattr(time, "time", clock)
+    try:
+        thread.start()
+        thread.join()
+    finally:
+        fh.close()
+    assert called == []
+    assert "most recent call first" in path.read_text(encoding="utf-8")
 
 
 #: A run whose first test fails and second errors in setup, so pytest's faulthandler
@@ -804,3 +857,24 @@ def test_without_a_stacks_dir_and_a_time_to_come_nothing_is_armed(tmp_path, give
            for key, value in given.items()}
     assert testing.arm_stacks(env) is None
     assert not stacks_dir.exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="platform asks WMI on Windows only")
+def test_a_test_process_makes_no_wmi_query_through_platform(monkeypatch):
+    """xdist's workers read `platform.platform()` as they start; on Windows that and
+    `win32_ver()` ask WMI on every call unless the kit refuses the query."""
+    import platform
+
+    import _wmi
+
+    asked = []
+
+    def query(text):
+        asked.append(text)
+        raise OSError("timed out")
+
+    monkeypatch.setattr(_wmi, "exec_query", query)
+    monkeypatch.setattr(platform, "_uname_cache", None)
+    monkeypatch.setattr(platform, "_platform_cache", {})
+    assert platform.platform() and platform.win32_ver()
+    assert asked == []

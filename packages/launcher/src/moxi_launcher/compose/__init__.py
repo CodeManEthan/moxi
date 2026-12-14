@@ -11,8 +11,10 @@ holds everything else a composer reads.
 `context(...)` gathers that `ctx` for one launch: the installed modules, the texts the
 launch names (its brief, handoff and instructions files are read here, and the settings
 its own `--settings` gives when the launcher merges per-run settings), a Codex
-launch's folder trust (`codex_trust`, which reads Codex's config) and full model window
-from its models cache, the handoff
+launch's folder trust (`codex_trust`, which reads Codex's config, or `folder_trust`,
+which reads a plain harness's saved JSON) and full model window
+from its models cache, the skills a launch with a `skills` row would see
+(`skills.installed`), the handoff
 folder, turns' Codex host, and, for a Claude launch without comms, turns' launch
 additions, which write nothing.
 
@@ -36,7 +38,8 @@ from moxi import modules as moxi_modules
 from moxi import paths
 from moxi.paths import Layout
 
-from .. import catalog, codex_trust, first, handoffs, presets, settings, slots
+from .. import (catalog, codex_trust, first, folder_trust, handoffs, identity, presets,
+                settings, skills, slots)
 from . import claude, codex, common, plain
 from .common import (Additions, Composition, Context, NoBrief, NotYet, PromptFile,
                      SettingsFile, TooLong, TurnsAdditions, Unreadable, child_env, first_turn,
@@ -128,18 +131,47 @@ def context(values: Mapping[str, object], *, request_id: str,
         "instructions_file", values.get("instructions_file"))
 
     compaction_enabled = bool(settings.current()["compaction.enabled"])
+    keeps = harness in skills.HARNESSES and bool(skills.kept_names(values))
+    listing = (skills.installed(harness, str(values.get("cwd") or ""), launch_env,
+                                skills.added_dirs(values) if harness == "claude" else ())
+               if keeps else None)
+    defaults = common.with_defaults(harness, values)
+    cat = catalog.load(str(harness))
+    plain_trust = None
+    trusted_workspaces: tuple[str, ...] = ()
+    saved_settings: Mapping[str, object] = {}
+    git_dirs = None
+    git_line = None
+    trust_slot = (catalog.plain(harness) and cat.trust is not None
+                  and defaults.get("target") == "slot" and bool(values.get("cwd")))
+    if trust_slot:
+        assert cat.trust is not None
+        plain_trust, trusted_workspaces, saved_settings = folder_trust.settle(
+            str(values["cwd"]), launch_env, cat.trust)
+        if cat.trust.git is not None:
+            git_dirs, git_line = folder_trust.git_dirs(str(values["cwd"]))
+
     user_settings = None
-    if (not compaction_enabled and harness == "claude") or common.skip_key_owed(
-            harness, common.with_defaults(harness, values)):
-        given = common.settings_value(values.get(catalog.EXTRA) or ())
+    if ((not compaction_enabled and harness == "claude")
+            or common.skip_key_owed(harness, defaults)
+            or (keeps and harness == "claude") or trust_slot):
+        given = common.given_settings(values)
         if given is not None:
-            user_settings = common.read_settings(given, str(values.get("cwd") or "."))
+            try:
+                user_settings = common.read_settings(given, str(values.get("cwd") or "."))
+            except Unreadable as exc:
+                if not trust_slot:
+                    raise
+                raise folder_trust.TrustUnsettled(
+                    "settings", f"your settings value can't be read as a JSON object "
+                    f"({exc.problem}), so the launcher can't add this folder's trust to "
+                    "it", "fix the value, or launch agy in a terminal") from exc
 
     trust = None
     if harness == "codex" and values.get("cwd"):
         trust = codex_trust.settle(
             str(values["cwd"]), launch_env,
-            trust_cwd=bool(common.with_defaults(harness, values).get("trust_cwd")))
+            trust_cwd=bool(defaults.get("trust_cwd")))
     codex_context_window = None
     if harness == "codex" and not compaction_enabled:
         codex_context_window = codex.context_window(values.get("model"), launch_env)
@@ -180,7 +212,12 @@ def context(values: Mapping[str, object], *, request_id: str,
                    handoff_dir=handoff_dir, role_found=role_found, additions=additions,
                    user_settings=user_settings, compaction_enabled=compaction_enabled,
                    codex_context_window=codex_context_window, codex_trust=trust,
+                   plain_trust=plain_trust, trusted_workspaces=trusted_workspaces,
+                   saved_settings=saved_settings, git_dirs=git_dirs,
+                   git_line=git_line,
                    runs_dir=str(Layout(MODULE).state_dir(launch_env) / "runs"),
+                   skills=listing,
+                   skills_dir=str(Layout(MODULE).state_dir(launch_env) / skills.SETTINGS_DIR),
                    moxi=moxi_command(), host=host,
                    comms_codex=codex_comms and presets.comms_codex(),
                    comms_codex_resume=(codex_comms and bool((replay or {}).get("resume"))
@@ -220,9 +257,12 @@ def launch_additions(*, cwd: str, env: Mapping[str, str], session_id: str | None
 
 def build(request, resolved, *, env: Mapping[str, str] | None = None,
           child_env: Mapping[str, str] | None = None,
-          modules: frozenset[str] | None = None, create: bool = False) -> Composition:
+          modules: frozenset[str] | None = None, create: bool = False,
+          fork_of_name: str | None = None) -> Composition:
     """Compose the launch `request` asks for, from its `resolved` values
-    (`presets.resolve`'s `Resolved`).
+    (`presets.resolve`'s `Resolved`). `fork_of_name` is the comms name the session a
+    fresh fork forks ran as (`identity.shown`'s form), read from that session's
+    launch row; a replay fork reads it from its own row.
 
     `request` gives `request_id`, `session_id` and `actor`, each read as None when it is
     missing (an id is then minted, the actor read from the environment). A scratch launch
@@ -270,8 +310,17 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
                   preset_kind=getattr(resolved, "preset_kind", None),
                   preset_name=getattr(resolved, "preset_name", None),
                   env=env, child_env=child_env, modules=modules,
-                  create=create, replay=replay if replay is not None else _stamped(request))
+                  create=create, replay=_with_fork_name(
+                      replay if replay is not None else _stamped(request), fork_of_name))
     return compose(values, ctx)
+
+
+def _with_fork_name(fields: dict[str, object] | None, name: str | None
+                    ) -> dict[str, object] | None:
+    """`fields` with `fork_of_name` set to `name` when they make a fork that names none."""
+    if fields is None or not fields.get("fork_of") or not name or fields.get("fork_of_name"):
+        return fields
+    return {**fields, "fork_of_name": name}
 
 
 def _replay(request) -> dict[str, object] | None:
@@ -289,21 +338,29 @@ def _replay(request) -> dict[str, object] | None:
     return {"posture": getattr(request, "posture", None),
             "resume": bool(getattr(request, "resume_of", None)),
             "fork_of": getattr(request, "fork_of", None) or None,
+            "fork_of_name": (identity.shown(request.row.identity,
+                                            request.row.scope or None)
+                             if getattr(request, "fork_of", None) and request.row.identity
+                             else None),
             "relaunched": relaunched, "extra_stamps": stamped,
             "stable_prefix": request.row.values.get("stable_prefix") is True}
 
 
 def _stamped(request) -> dict[str, object] | None:
     """The `Context` fields a fresh request sets: its `stamps`, a fresh child launch's
-    mark's stamps (`api.ChildMark`), and its reuse and prompt-layout fields, or None
-    when it gives none of them."""
+    mark's stamps (`api.ChildMark`), its reuse and prompt-layout fields, and a queued
+    run's hand-off words, stop file and job id, or None when it gives none of them."""
     stamped = {str(k): str(v) for k, v in dict(getattr(request, "stamps", None) or {}).items()}
     child = getattr(request, "child", None)
     if child is not None:
         stamped.update({str(k): str(v) for k, v in dict(child.stamps).items()})
     reuse = getattr(request, "reuse", None)
     if (not stamped and reuse is None and not getattr(request, "stable_prefix", False)
-            and not getattr(request, "context_handoff", None)):
+            and not getattr(request, "context_handoff", None)
+            and not getattr(request, "queue_stop", None)
+            and not getattr(request, "queue_job", None)
+            and not getattr(request, "queue_dirs", None)
+            and not getattr(request, "queue_dirs_line", None)):
         return None
     out: dict[str, object] = {"extra_stamps": stamped}
     if reuse is not None:
@@ -311,6 +368,10 @@ def _stamped(request) -> dict[str, object] | None:
         out["fork_of"] = reuse.session_id if reuse.kind == "fork" else None
     out["stable_prefix"] = bool(getattr(request, "stable_prefix", False))
     out["context_handoff"] = getattr(request, "context_handoff", None)
+    out["queue_stop"] = getattr(request, "queue_stop", None)
+    out["queue_job"] = getattr(request, "queue_job", None)
+    out["queue_dirs"] = tuple(getattr(request, "queue_dirs", None) or ())
+    out["queue_dirs_line"] = getattr(request, "queue_dirs_line", None)
     return out
 
 

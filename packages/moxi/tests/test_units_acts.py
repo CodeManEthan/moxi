@@ -175,7 +175,8 @@ def test_a_name_with_no_marked_unit_is_refused(w):
     w.sup.reload()
     acted = units.start("demo", ["other", "relay"])
     assert [(a.name, a.ok) for a in acted] == [("other", False), ("relay", True)]
-    assert "demo/other has no unit written by moxi" in acted[0].lines[0]
+    assert acted[0].lines[0] == ("demo/other has no unit written by moxi; `moxi install demo "
+                                 "--units-only` writes the units the module declares")
     assert ("start", "moxi-demo-other.service") not in w.sup.calls
 
 
@@ -581,22 +582,26 @@ def test_status_without_unit_files(w, monkeypatch):
     w.script("moxi-demo-relay")
     w.module(DAEMONS="{'relay': {'command': 'moxi-demo-relay'}, "
                      "'gated': {'command': 'moxi-demo-relay', 'switch': 'relay.enabled'}, "
-                     "'mac': {'command': 'moxi-demo-relay', 'platforms': ['darwin']}}")
+                     f"'elsewhere': {{'command': 'moxi-demo-relay', "
+                     f"'platforms': ['{OTHER_PLATFORM}']}}}}")
     (w.root / "moxi-demo-gone.service").write_text("# moxi unit: demo/gone\n")
     w.sup.reload()
     states = {s.name: s for s in units.status(["demo"])}
     assert states["relay"].state == "missing" and states["relay"].enabled is None
-    assert "not installed" in states["relay"].detail
+    assert states["relay"].detail == (
+        "demo/relay is not installed; `moxi install demo --units-only` writes it")
     assert states["gated"].state == "off"
     assert states["gated"].detail.endswith("moxi config set demo relay.enabled true")
-    assert states["mac"].state == "off" and "not on this system" in states["mac"].detail
+    assert (states["elsewhere"].state == "off"
+            and "not on this system" in states["elsewhere"].detail)
     assert states["gone"].state == "inactive"
-    assert list(states) == ["relay", "gated", "mac", "gone"]
+    assert list(states) == ["relay", "gated", "elsewhere", "gone"]
     monkeypatch.setattr(_backend, "implementation", lambda: None)
     nothing = units.status("demo", foreign=["backup.timer"])
     assert {(s.name, s.state, s.enabled, s.backend) for s in nothing} == {
         ("relay", "nobackend", None, None), ("gated", "nobackend", None, None),
-        ("mac", "nobackend", None, None), ("backup.timer", "nobackend", None, None)}
+        ("elsewhere", "nobackend", None, None),
+        ("backup.timer", "nobackend", None, None)}
 
 
 def test_status_of_every_module_by_default(w):
@@ -916,7 +921,7 @@ def test_config_show_json_lists_every_key(w, capsys):
                             "line": None, "common": False, "group": None, "unit": None,
                             "choices": None, "pick": False, "hurts": None,
                             "terminal": None, "elsewhere": None, "value": 9000,
-                            "source": "file"}
+                            "source": "file", "install": None}
     assert keys["loud"]["value"] is True and keys["loud"]["source"] == "default"
     assert "switch_table" not in keys["plain"] and "entries" not in keys["plain"]
     assert keys["rows"]["switch_table"] is True and keys["rows"]["entries"] == []
@@ -942,14 +947,18 @@ def test_config_show_json_lists_switch_table_entries_in_the_file_and_named(w, ca
     [rows] = [k for k in show_json("demo", capsys) if k["name"] == "rows"]
     assert rows["switch_table"] is True and "declarations" not in rows
     assert rows["entries"] == [
-        {"name": "asked", "value": False, "source": "default", "named_by": ["question"]},
+        {"name": "asked", "value": False, "source": "default", "named_by": ["question"],
+         "install": {"question": "Ask?", "answered": False, "suggested": False}},
         {"name": "backup", "value": False, "source": "default",
-         "named_by": ["wrap:backup.timer"]},
-        {"name": "late", "value": False, "source": "default", "named_by": ["timer:late"]},
-        {"name": "relay", "value": True, "source": "file", "named_by": ["daemon:relay"]},
+         "named_by": ["wrap:backup.timer"], "install": None},
+        {"name": "late", "value": False, "source": "default", "named_by": ["timer:late"],
+         "install": None},
+        {"name": "relay", "value": True, "source": "file", "named_by": ["daemon:relay"],
+         "install": None},
         {"name": "snap", "value": False, "source": "default",
-         "named_by": ["timer:snap", "question"]},
-        {"name": "stray", "value": False, "source": "file", "named_by": []},
+         "named_by": ["timer:snap", "question"],
+         "install": {"question": "Snapshots?", "answered": False, "suggested": False}},
+        {"name": "stray", "value": False, "source": "file", "named_by": [], "install": None},
     ]
 
 
@@ -961,7 +970,7 @@ def test_config_show_json_with_units_from_failing_lists_the_file_entries(w, caps
     config.set_value("demo", "rows.kept", value=True, by="test")
     [rows] = [k for k in show_json("demo", capsys) if k["name"] == "rows"]
     assert rows["entries"] == [{"name": "kept", "value": True, "source": "file",
-                                "named_by": []}]
+                                "named_by": [], "install": None}]
     assert rows["declarations"] == "unavailable"
     assert rows["reason"] == "UNITS_FROM failed: OSError: rows gone"
 

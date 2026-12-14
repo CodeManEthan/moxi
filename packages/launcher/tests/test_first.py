@@ -307,6 +307,21 @@ def test_a_repair_of_a_directors_relaunch_names_the_old_session_too(turns, conn,
                                              "boss relaunched it.")
 
 
+@pytest.mark.parametrize("installed", [True, False])
+def test_an_outside_relaunch_says_the_launcher_closed_the_old_session(
+        turns, conn, tmp_path, monkeypatch, installed):
+    sessions_installed(monkeypatch, installed=installed)
+    path = relaunched_by(conn, tmp_path, mode="outside")
+    assert send(conn).outcome == "sent"
+    [given] = turns.calls("deliver")
+    line = (f"Your last session, {OLD_ID}, stopped taking input, and the launcher closed "
+            "it and relaunched it.")
+    if installed:
+        line += f" `moxi sessions read {OLD_ID}` shows how it ended."
+    assert given["text"] == (f"Handoff from launcher, relaunched by ada: {path}\n"
+                             f"{line}\n\nDone: the store.")
+
+
 @pytest.mark.parametrize("mode, stamped", [("self", True), ("director", False)])
 def test_a_self_relaunch_or_an_unstamped_one_adds_no_line(turns, conn, tmp_path, mode,
                                                           stamped):
@@ -730,11 +745,14 @@ def test_the_detached_deliverer_sends_writes_the_row_and_logs(turns, conn, monke
     assert isinstance(child, int) and child != os.getpid()
     wait_for(lambda: row(conn).state == "first-sent", timeout=30)
     [given] = turns.calls("deliver")
-    assert given["pid"] == child
+    # The deliverer itself, or on Windows the interpreter a venv's python.exe starts as its
+    # child.
+    assert child in (given["pid"], given["ppid"]) and given["pid"] != os.getpid()
     assert given["ref"] == "launcher:r-1"
     log_path = first.run_log("r-1")
     wait_for(lambda: log_path.exists() and "delivered" in log_path.read_text(), timeout=30)
-    assert oct(log_path.stat().st_mode & 0o777) == oct(0o600)
+    if os.name == "posix":
+        assert oct(log_path.stat().st_mode & 0o777) == oct(0o600)
 
 
 def test_the_detached_deliverer_takes_the_launcher_s_own_pid(monkeypatch):

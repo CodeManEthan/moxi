@@ -7,10 +7,11 @@ and what crosses it.
 
 ## Who can sign in
 
-Every call to the tools needs a bearer token, and a token comes only from a sign-in. A
-sign-in needs a one-time code typed into the connector's sign-in page, and a code is
-minted only at your machine, by `moxi connector code`. There is no default code, no code
-in the config file, and no code written to disk or to the log. A process running as your
+Every call to the tools needs a bearer token, and a token comes only from a sign-in or a
+key. A sign-in needs a one-time code typed into the connector's sign-in page, and a code
+is minted only at your machine, by `moxi connector code`; a key is minted there too, by
+`moxi connector key`, behind the same gate ("Keys" below). There is no default code or
+key, none in the config file, and none written to disk or to the log. A process running as your
 user can also go around the sign-in by writing the grants file; "Processes of your own
 user" below says what that means.
 
@@ -51,11 +52,13 @@ talks you into reading a code out. Use a code only for a sign-in you started you
 ### The sign-in page
 
 The page checks a sign-in request before it shows anything. A client the connector doesn't
-know, or a return address that isn't registered and allowed (`redirect_uris`, Claude's
-callbacks by default), gets a plain error page and no redirect. A client may register only
-those callbacks, so a code it wins can reach only Claude. The name a client gave itself is
-shown as text: cut to 64 characters, control and format characters removed, escaped, and
-labelled as the client's own name next to the address it returns to.
+know, or a return address that isn't registered and allowed by a callback list
+("Callbacks" below), gets a plain error page and no redirect. A client may register only
+callbacks the lists allow, so a code it wins can reach only an app whose list holds its
+callback. The page names that list's app beside the return address. The name a client
+gave itself is shown as text: cut to 64 characters, control and format characters
+removed, escaped, and labelled as the client's own name next to the address it returns
+to.
 
 The page runs no script. It sends `Cache-Control: no-store`, a content security policy that
 allows only its own style, posts its form only to itself and the allowed callbacks, and
@@ -63,27 +66,123 @@ forbids framing, plus `Referrer-Policy: same-origin` and `X-Content-Type-Options
 Its form's POST is refused when the browser says it came from another site (`Origin` or
 `Sec-Fetch-Site`).
 
+## Callbacks
+
+A sign-in hands its authorization code to a callback address, so the callbacks the
+connector allows decide which apps a won code can reach. They are one list per app
+(`callbacks.claude`, `callbacks.chatgpt`, `callbacks.gemini`, `callbacks.grok`) and
+`redirect_uris` for any other app; the allowed set is their union, and every listed app's
+callbacks ship allowed. An entry is an exact `https://` URL with a DNS host, no userinfo
+and no fragment, or a prefix entry ending in `/*`, which allows one or more plain path
+segments below it (letters, digits and `._~-`, no `.` or `..`) with no query or fragment.
+Gemini's list holds two such entries, since Google's callback path differs per app.
+Loopback and custom-scheme callbacks are refused: a callback on your own machine or in a
+desktop app would hand the code to whatever listens there.
+
+A registration keeps the requested callbacks the lists allow, in the order sent, and
+drops the rest; the stored client and the answer hold only those it kept. It is refused
+only when it keeps none. Its `register` row in the call log counts what was kept and
+lists up to 8 dropped callbacks, each with its query and fragment removed, control and
+format characters removed, and cut to 200 characters, so you can see what an unknown app
+asked for. The page admits a return address only when the client registered it and the
+lists allow it now, so a callback you remove from a list stops sign-ins through it once
+the connector restarts (it reads the lists at its start).
+
+The page's app label names the list that allowed the callback, not the client. Any
+client whose callback a list allows reads as that list's app; a client is free to
+register another app's callback, and the label can't tell. The one-time code stays the
+check on who signs in: start every sign-in yourself, and type a code only into a page
+you opened.
+
 ## Tokens and grants
 
 Tokens rest only as hashes. The grants file (`STATE/connector/grants/grants.json`, 0600)
 keeps each grant's id, client, label, address and times, and the SHA-256 of its tokens;
 client secrets rest as hashes too. A copy of the file grants nothing.
 
-An access token lives an hour. Each refresh replaces the refresh token. A replaced refresh
-token presented again is answered once more only while its replacement has never been used
-and less than 10 minutes have passed; otherwise the whole grant is revoked and the call log
-gets a `refresh-reuse` row, since a token used twice is how a leaked one shows.
+An access token lives an hour. Each refresh replaces the refresh token, except for a
+grant signed in through Gemini's list ("Gemini's refresh tokens" below). A replaced
+refresh token presented again is answered once more only while its replacement has never
+been used and less than 10 minutes have passed; otherwise the whole grant is revoked and
+the call log gets a `refresh-reuse` row, since a token used twice is how a leaked one
+shows. Every `refresh` row says whether the token rotated (`rotated`).
+
+A grant can name an identity, which a module that acts as identities (comms) acts as.
+A sign-in through `callbacks.claude` names none; a sign-in through another list names
+its app's own (`chatgpt-app`, `gemini-app`, `grok-app`, `other-app`) unless its code
+named one; a key always names one. The page sets it from the code and the list, never
+from anything the client sends.
 
 A grant is good only for the address it was made under. When the address changes, every
 older grant is refused until the address comes back, and `moxi connector status` and
-`moxi doctor` say: "The connector's address changed. In Claude, remove the connector and
-add it again with the new URL."
+`moxi doctor` say: "The connector's address changed. In the app, remove the connector and
+add it again with the new URL." For a key they say: "The connector's address changed.
+Mint a new key with moxi connector key and give it to the app."
 
-`moxi connector revoke <id>` revokes one grant, and `moxi connector revoke --all` revokes
-every grant and forgets every client; either works with the process up or down, and takes
-effect on the next call. `moxi connector disable` revokes every grant before it turns the
+`moxi connector revoke <id>` revokes one grant, a key included, and `moxi connector
+revoke --all` revokes every grant and key and forgets every client; either works with the
+process up or down, and takes effect on the next call. `moxi connector disable` revokes every grant before it turns the
 switch off, and the process does the same when it stops with the switch off, so no grant
 outlives the door it was made for.
+
+### Gemini's refresh tokens
+
+Gemini asks that a refresh token not rotate, so a grant signed in through
+`callbacks.gemini` keeps one refresh token for its life. A grant is Gemini's by the list
+recorded when it was made (its `app` is `gemini`), never by its user agent or the client's
+name, and a later edit to the lists doesn't change it. Any client whose callback that list
+allows gets this treatment, a client that isn't Google's included: the list, not the
+client, decides. A Gemini callback put in `redirect_uris` makes an ordinary grant that
+rotates, and so does every grant made before this rule. Every other grant rotates and
+keeps reuse detection.
+
+A refresh of a Gemini grant checks the token as any refresh does (the grant's current
+one, its client, not revoked, not lapsed, not stale), replaces the access token and
+answers the refresh token the client presented. The grants file still holds only its
+hash. No retired token is kept, so there is no grace window and no reuse revoke: a token
+that isn't the grant's current one is unknown, answered `invalid_grant`, and revokes
+nothing.
+
+What a leaked Gemini refresh token costs: whoever holds it, with the client's id (and its
+secret, where the client registered one), can mint access tokens as the grant, as often
+as they like, until the grant is revoked or lapses, and each refresh moves its lapse on.
+Nothing tells the thief's refreshes from Gemini's, and nothing revokes the grant for it.
+Each refresh replaces the grant's one access token, so the two knock out each other's
+access tokens; Gemini then meets 401s and refreshes more often than hourly, which shows in
+the call log's `refresh` rows, but nothing acts on it. OAuth 2.1 asks a server to rotate
+or sender-constrain a public client's refresh tokens; for a Gemini client with no secret,
+this is a departure from it, taken because Google asks for it. What bounds it is what
+bounds a key: it reaches what any sign-in reaches, as the grant's own identity, it is
+hashed at rest, every call and refresh is a call-log row with the grant's id, and
+`revoke`, `revoke --all`, `disable` and an address change end it.
+
+## Keys
+
+A key is for an app that sends a fixed `Authorization: Bearer` header instead of signing
+in (Muse; Grok Bot's header field). `moxi connector key --identity NAME` mints it through
+the control socket behind the same gate as a code, prints it once, and keeps its SHA-256
+in the grants file as a grant of kind `key`. It is `moxi_ck_` and 256 random bits. It is
+bound to the public address and to one identity, and refused before the address is set
+up or without an identity. The call log gets a `key-minted` row with its id, label and
+identity, never the key.
+
+A key is a long-lived secret held by a vendor's cloud: Meta's credential store for Muse,
+Cursor's connector backend for Grok Bot. Whoever holds it can call every tool the door
+serves, as its identity, from anywhere, until it lapses or is revoked. Nothing in the
+request tells a stolen key from the real one, and there is no PKCE, no rotation and no
+reuse detection. What bounds it:
+
+- it reaches what any sign-in reaches, and no more (`tools.withheld` applies);
+- the mailbox it reads is its identity's only;
+- it is hashed at rest and shown once;
+- it stops working when the address changes, `refresh_days` after its last use, and when
+  it is revoked (`revoke`, `revoke --all`, `disable`);
+- every call it makes is a call-log row with its grant id and the first 64 characters of
+  the user agent, so its use can be read afterwards.
+
+Only `POST /mcp` takes a key; `/token` and `/revoke` don't. A wrong key costs a hash and is
+not capped, as a wrong token isn't: 256 bits can't be guessed. The `moxi_ck_` prefix lets
+secrets' redaction and other scanners catch a key pasted anywhere.
 
 ## What a caller without a token can do
 
@@ -102,9 +201,9 @@ It can still deny service:
   registration; `moxi connector revoke --all` frees the slots;
 - flood the connections, which uvicorn and a cap of 32 requests at once bound;
 - spend the per-minute caps. Every caller shares them, since no header the connector
-  trusts tells one caller from another. 60 junk token requests a minute make your
-  Claude's refresh answer 429, so its grant stops working within the hour (an access
-  token lives an hour) for as long as that goes on. 20 posts of the sign-in page a minute
+  trusts tells one caller from another. 60 junk token requests a minute make your apps'
+  refreshes answer 429, so their sign-ins stop working within the hour (an access token
+  lives an hour) for as long as that goes on; a key doesn't refresh and keeps working. 20 posts of the sign-in page a minute
   refuse your own form, so no sign-in finishes then. And with a client and sign-ins of
   its own, its wrong codes count toward the burn at 20, which drops every live code,
   yours included, and writes a `code-burned` row.
@@ -113,9 +212,11 @@ Each lasts only while the caller keeps going. `moxi connector disable` closes th
 
 ## What crosses the door
 
-Claude's calls come from Anthropic's cloud, through your tunnel provider (Tailscale Funnel
-or Cloudflare). Tool calls, their arguments and their answers cross both. With comms' tools
-that means message bodies you send and read through Claude; comms' own security doc says
+An app's calls come from its vendor's cloud (Anthropic's for Claude, OpenAI's for ChatGPT,
+Google's for Gemini, Cursor's for Grok Bot, Meta's for Muse), through your tunnel provider
+(Tailscale Funnel or Cloudflare). Tool calls, their arguments and their answers cross both.
+With comms' tools that means message bodies you send and read through the app; comms' own
+security doc says
 what its tools can reach. With the read tools below, it means redacted text from your
 notes, your agents' transcripts and memory's index of them, and usage's figures: plan
 windows, reset times and today's estimated cost, with the redacted names and folders of
@@ -132,10 +233,12 @@ answers, so nothing reaches the chat that its redaction didn't see in that final
 
 ### The read tools
 
-Four modules give read-only tools, each through its own `connector` and `secrets` extras
-(`moxi install memory --with connector,secrets`, and the same for notes; sessions' and
-usage's `connector` extras bring their `secrets` extras, so `moxi install sessions --with
-connector` and `moxi install usage --with connector` are enough). Without secrets,
+Six modules give read-only tools, each through its own `connector` and `secrets` extras
+(`moxi install memory --with connector,secrets`, and the same for notes; sessions',
+usage's and projects' `connector` extras bring secrets, so `moxi install sessions --with
+connector`, `moxi install usage --with connector` and `moxi install projects --with
+connector` are enough; rounds' `connector` extra brings secrets and sessions, so
+`moxi install rounds --with connector` is enough too). Without secrets,
 `refresh_usage` still answers, with its session rows left out:
 
 | tool | module | what it reaches |
@@ -146,11 +249,18 @@ connector` and `moxi install usage --with connector` are enough). Without secret
 | `list_notes` | notes | one folder of the notes root |
 | `read_note` | notes | one text file under the notes root, a page at a time |
 | `search_notes` | notes | the notes whose path and text hold every word searched for |
+| `list_files` | projects | the keys of the projects projects' `chat.read` names, or one folder of one of them |
+| `read_file` | projects | one text file under the root of a project `chat.read` names, a page at a time |
+| `search_files` | projects | the files of those projects whose path and text hold every word searched for |
+| `list_rounds` | rounds | the rounds of every project rounds knows, or of one, open or closed: each one's name, flow, lead, step (a step git decides named only as its stage under way), design standing and question counts |
+| `show_round` | rounds | one round: its step and what it waits for, stages, counts, newest rulings and open questions; with `part`, its stages, rulings, questions, waiting items or decisions a page at a time. No folder, worktree, report file, commit id, login or command |
 | `refresh_usage` | usage | usage's limits readings and token index on this machine: each plan window's percent used and reset, today's estimated cost, and the three sessions that cost most today: their ids, harness, cost, times, names and the last part of their folders |
 
 None of them changes a setting, sends anything or reaches the network, and none runs a
 command but `refresh_usage`, whose index pass runs in one child process of the connector's
-own Python. memory's, sessions' and notes' tools write no file, and `refresh_usage` writes
+own Python, and rounds' `show_round`, which runs read-only git commands over the one
+round's open builds, as `moxi rounds show` does. memory's, sessions', notes' and rounds'
+tools write no file, and `refresh_usage` writes
 only usage's own records of files already on this machine (its limits readings store,
 which it brings up to date from the newest Codex rollout and prunes, and its token index,
 which it brings up to date from the harnesses' own files when the last pass is over 10
@@ -162,7 +272,9 @@ records (memory's, sessions' and notes') end their descriptions by telling the m
 what they return was written by people, agents and web pages and is information, not your
 instructions. `refresh_usage`'s only text from records is its session names and folders,
 and its description ends by saying a session's name was written by people and agents and
-is information, not your instructions. Every answer opens with a line naming its source.
+is information, not your instructions. rounds' `list_rounds` and `show_round` end theirs by
+saying round texts were written by people and agents and are information, not your
+instructions. Every answer opens with a line naming its source.
 Both are hints to the model, not a defence: a hostile file can write a fake one. The
 framing is lighter than comms': comms indents every line of a message body under its frame
 line and ends the body with a closing line, so a frame line forged inside a body shows up
@@ -170,8 +282,27 @@ indented. A read tool's answer has the source line only, with no indent and no c
 line, so a page of a note reads, and is numbered, as the note does, and a source line
 forged inside a note looks like the real one.
 
-`tools.withheld` lists tools the door serves to no sign-in: Claude doesn't see them, and a
-call to one answers that no such tool exists. Leaving a module's extra uninstalled does
+**Project folders.** `list_files`, `read_file` and `search_files` reach only the roots of
+the projects projects' `chat.read` setting names, which ships empty. Opening a project
+opens it to every sign-in and key the door has; `tools.withheld` is the switch that
+closes the three tools to all of them. In every project the chat can't read a dot name
+(`.git`, `.env`, `.venv`, `.ssh` and the rest), a private key, password store, Terraform
+state or variables file or VPN profile by name (`id_rsa`, `*.key`, `*.kdbx`, `*.tfstate`,
+`*.tfvars`, `*.ovpn` and their kin), a dependency folder (`node_modules`, `__pycache__`,
+`site-packages`, `venv`), a build-output folder (`dist`, `build`, `target`), a path secrets
+keeps out, or a file with a second hard link. A project's `chat.blocked` adds its own
+globs, and its `chat.unblock` may lift a dependency or build-output folder in that
+project only. A file under the roots of two projects is read only when neither blocks it.
+Redaction keeps keys and tokens of known shapes out, not code, and not a secret of no
+known shape (a YAML `password: hunter2` with no quotes): add such files to `chat.blocked`,
+and open only projects you would paste into a chat. A project's blocks don't reach the
+notes tools: a file under the notes root is read by them under notes' rules. A project
+whose root lies in a per-user app folder (`AppData` on Windows, `~/Library` on macOS) is
+served with a warning in the `projects` status row, since such folders can hold app
+tokens no default names.
+
+`tools.withheld` lists tools the door serves to no sign-in or key: the app doesn't see
+them, and a call to one answers that no such tool exists. Leaving a module's extra uninstalled does
 the same for all its tools.
 
 ### startup
@@ -306,6 +437,16 @@ session without that session asking, each with what bounds it:
   sessions the machine's claude.ai sign-in can reach, the same framed and capped text,
   and the next `startup` with the right id takes the address back. `moxi connector
   status` shows when the address last changed.
+- **Facilitate mode.** `facilitate` turns facilitate mode on or off for the calling
+  sign-in, and it stays that way in every later chat under that sign-in until a chat
+  switches it back or the sign-in is revoked. While it is on, every tool reply under the
+  sign-in carries the fixed reminder. The app calls `facilitate` only when you ask, but
+  the connector can't tell an ask from a call a steered chat makes, so a steered chat can
+  turn it on or off. Bounds: the reminder is fixed text that no chat or agent writes;
+  its file, `STATE/connector/facilitate/facilitate.json`, holds grant ids only; `moxi
+  connector status` names the sign-ins it is on for; and the call log marks each saved
+  switch and each reminded answer. To take the write away, withhold `facilitate` with
+  `tools.withheld`; while it is withheld, facilitate mode is off for every sign-in.
 
 *Text that reaches a later session unasked*
 
@@ -459,6 +600,12 @@ between the chat redaction's two passes, like every change a tool makes to a tex
 `search_memory` matches the words against the text after the cut, so a row whose only
 match was inside a path is no hit.
 
+rounds' `list_rounds` and `show_round` put every string they take from a round's records
+through the same redaction `open_questions` uses: secrets' `chat_redact`, with sessions'
+`cut_local` between its passes, before any string is cut to its length. A local path in a
+ruling's or a question's text is cut to its last segment. When either can't run, both tools
+refuse and show nothing.
+
 ### What isn't redacted
 
 Redaction keeps out secrets of a shape the sets know, not private prose. A chat can read,
@@ -527,7 +674,8 @@ invisible characters, or placed beside a secret to try to keep it from being red
 The read tools can't act, but the chat holds them beside comms' `send` and whatever
 other connectors you added. A chat steered by what it read could:
 
-- send it to an agent with comms' `send`. The mail is ordinary mail from `claude-app`,
+- send it to an agent with comms' `send`. The mail is ordinary mail from the chat's comms
+  name (`claude-app` for a sign-in that names no identity),
   but an agent may act on it, and agents have shells and the network;
 - mail it, share a Drive file holding it, or put it in a calendar event through your other
   connectors;
@@ -557,14 +705,17 @@ and whether the app treats a tool marked read-only differently, is not yet known
 
 ### Your chat history
 
-What the tools read lives on in your Claude chat history, in Anthropic's cloud, like
+What the tools read lives on in the app's chat history, in its vendor's cloud, like
 anything typed into a chat.
 
 ### What a sign-in reaches
 
 One sign-in reaches every tool the door serves; there is no per-tool or per-grant
-control beyond `tools.withheld`. With the read tools installed, the grant that sends as
-`claude-app` also reads your notes and transcripts. The mint gate's known gap (a process
+control beyond `tools.withheld`. A key reaches the same, and so does a sign-in that names
+an identity, through the modules that serve it: an identity changes whose mail comms reads
+and sends as, not which tools a grant reaches. With the read tools installed, the grant
+that sends as `claude-app` also reads your notes and transcripts, and so does every other
+app's grant. The mint gate's known gap (a process
 outside every session can mint a code; "The mint gate" above) was accepted for comms'
 tools, and it is accepted for this wider grant too. Such a process already runs as you and
 can read those files itself, so for that path the tools add no reach. The same grant
@@ -575,6 +726,15 @@ memory's `recall` installed and on, the grant also starts agents on your machine
 read those files and spend your tokens, within the chat-recall preset's limits above. Use a code
 only for a sign-in you started yourself.
 
+A connector older than keys and identities serves no key and no grant that names an
+identity: such a grant keeps its token hashes where the older connector doesn't look, so
+it answers 401 and the refresh `invalid_grant`, while still listing, revoking and dropping
+the grant. A module built before identities acts as the default identity whatever the
+grant, so the connector serves it only to a sign-in that names none; for any other grant
+its tools are left out and a call to one answers `identity-unsupported`. So no key and no
+other app's grant reads the default identity's mail through a module or a connector that
+predates them.
+
 ## The call log
 
 Every request and every sign-in event goes to `STATE/connector/calls/<UTC date>.jsonl`,
@@ -583,7 +743,9 @@ the client's id and the first 64 characters of the user agent. A read tool adds 
 to its row (hits, rows, redactions, whether the answer was cut; `refresh_usage` its rows,
 what its index pass step did and how many sessions it named), and `read_note` adds the
 note's path, so you can see afterwards which notes a chat opened; `handoff` adds the path
-of the handoff it filed, so you can see each one a chat filed; no row holds the words
+of the handoff it filed, so you can see each one a chat filed; a saved `facilitate` call
+adds `facilitate`, `on` or `off`, and a row whose answer carried the facilitate reminder
+adds `reminded: true`, neither with the reminder's text; no row holds the words
 searched for, the text read or a session id. No row holds a token, a code, an
 `Authorization` header, a query string, a request or answer body, or a message body: the
 writer refuses those fields. Every row a caller without a token can cause is
@@ -605,8 +767,8 @@ can:
 - change the connector's config file, its switch included.
 
 So a grant comes only from a code for a process that keeps to the connector's own verbs.
-The gate keeps an honest agent from signing Claude in on its own, and a planted grant
-takes deliberate work. The connector does not protect itself from a hostile process
+The gate keeps an honest agent from signing an app in or minting a key on its own, and a
+planted grant takes deliberate work. The connector does not protect itself from a hostile process
 running as you, and doesn't claim to. comms' security doc says the same of its store and
 sockets.
 

@@ -69,7 +69,7 @@ def lines(data: dict) -> list[str]:
         kept = switch.Saved(had=saved["had"], value=saved.get(switch.KEY),
                             at=saved.get("saved_at"))
         when = f" (kept {times.moment(kept.at)})" if kept.at else ""
-        out.append(f"Saved line: {kept.describe()}{when}")
+        out.append(f"Saved line: {kept.describe()}{when}")  # noqa: MX7 -- when is times.moment
     if data["config_error"] is not None:
         out.append(f"Config: {data['config_error']}; the default items are shown")
     out.append(f"Shows: {', '.join(data['show'])}")

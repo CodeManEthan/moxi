@@ -35,6 +35,37 @@ read = "use"
 label = "OpenCode database"
 common = true
 
+[muse.sessions]
+type = "path"
+default = ""
+doc = "Where Muse Code sessions are read when no root is handed in; unset, it is ${XDG_DATA_HOME:-~/.local/share}/muse/sessions in the reading process's environment."
+read = "use"
+label = "Muse Code sessions"
+common = true
+
+[grok.sessions]
+type = "path"
+default = ""
+doc = "Where Grok Build sessions are read when no root is handed in; unset, it is ${GROK_HOME:-~/.grok}/sessions on Linux and macOS, or ${GROK_HOME:-%USERPROFILE%/.grok}/sessions on Windows, in the reading process's environment."
+read = "use"
+label = "Grok Build sessions"
+common = true
+
+[antigravity.sessions]
+type = "path"
+default = ""
+doc = "Where Antigravity sessions are read when no root is handed in; unset, it is ~/.gemini/antigravity-cli in the reading process's environment."
+read = "use"
+label = "Antigravity sessions"
+common = true
+
+[pi.root]
+type = "path"
+default = ""
+doc = "Where Pi session files are read when no root is handed in; unset, it is PI_CODING_AGENT_SESSION_DIR, else the sessionDir key of the settings.json in Pi's agent folder, else ${PI_CODING_AGENT_DIR:-~/.pi/agent}/sessions, in the reading process's environment. A session folder set in a project's .pi/settings.json, or for one run of Pi only, is not read: set this key to it."
+read = "use"
+label = "Pi sessions"
+
 [claude.archives]
 type = "list"
 items = "str"
@@ -97,7 +128,6 @@ doc = "Read Claude Desktop's local Cowork sessions where Desktop keeps them."
 read = "use"
 label = "Claude Desktop Cowork sessions"
 line = "Read Claude Desktop's local Cowork sessions; off by default."
-common = true
 
 [cowork.desktop_dirs]
 type = "list"

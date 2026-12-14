@@ -1,7 +1,184 @@
 # Changelog
 
-## 0.2.9 (unreleased)
+## Unreleased
 
+- A shell opened on a phone whose page another worker of the gateway controls
+  now waits for the gateway's `/sw.js` to take the page before it loads anything, so the
+  takeover's load of the page no longer cuts what the shell had started. While the
+  browser's fetch of `/sw.js` goes unanswered, the page stays blank: it shows the header
+  and an empty panel until the gateway answers.
+- A panel whose script and the shell's check of that script were both dropped, as an
+  update of the page's worker can do, is now tried once more in place of showing "No
+  answer from the shell". Only if the second try fails too is the script checked again,
+  and what that check finds is shown.
+- For module authors: when the test kit replaces a browser that has died between tests,
+  it now stops that browser's Playwright before starting the replacement. A failed
+  browser call could leave Playwright's event loop marked as running, so stopping it
+  tried to run the loop inside itself and left the dead connection in place for the
+  next test.
+- A page opened while the machine was busy no longer stays on "No module named ui". When
+  the shell's first read of the modules ran past its 10 s limit, the page drew an empty
+  list, and the shell read the modules again only when a later request asked for them,
+  which a page showing that message never sends. A failed read now runs again when its
+  wait is over, after 2 s and then twice as long each time, with no request needed; at
+  the longest wait, 60 s, it still waits for a request as before.
+- A tab no longer says this browser is signed out after another tab has signed it in
+  again. A refusal that answered a key another sign-in had replaced since was sent, from
+  the push stream or from a page's read, showed the signed-out notice, and it stayed. The
+  shell's tab that holds the push stream now closes a stream sent with the old key when
+  the new key is stored and opens it again with the new one. A refusal of the key stored
+  now signs out as before.
+- For module authors: on Windows, the test kit loads a page once more when its first
+  load failed after Windows refused one of its requests for want of buffer space
+  (`net::ERR_NO_BUFFER_SPACE`). That covers a signed-in context's first page, a sign-in
+  and a phone's arrival on the shell's document; the kit runs that load's waits again
+  from their start, once, and a `LoadAgainWarning` in the run's warnings summary names
+  the test and the URL refused. Any other failure, any other system, and a second refusal
+  fail as before. The product doesn't change.
+- For module authors: a test that runs past a pytest-timeout bound of `method="thread"`
+  in a pytest-xdist worker has its threads' stacks written to the worker's standard
+  error, under a line naming the test and its bound, before pytest-timeout ends the
+  worker. pytest-timeout's own copy goes to the worker's terminal, which a run under
+  pytest-xdist never shows, so such a run printed only that the worker crashed. Under a
+  debugger nothing is written and the worker isn't ended, as with pytest-timeout alone.
+  With a pytest-timeout that lacks the internals this hands over to, pytest-timeout's own
+  timer keeps the bound, and one warning per worker says so.
+- The tab strip no longer fades its end edge in Safari when the last tab is in view.
+  Safari gives the strip's scroll position and widths in whole pixels, so their rounding
+  alone read as a pixel of tabs past the end. An edge now fades only with more than two
+  pixels of tabs out of sight past it, at either end.
+- In Safari, a tab the strip scrolls into view, by End or an arrow key or by being
+  selected, now shows whole. Safari keeps a scroll position in whole pixels and dropped
+  the fraction the strip asked for, which could leave under a pixel of the tab out of
+  sight. The strip now scrolls to a whole pixel, rounded up to show a tab's end and down
+  to show its start.
+- The shell's line of install choices to review costs a page open a quarter of what it
+  did, so the page waiting on it draws sooner on a busy machine. Opening a page read the
+  review twice, because the push stream's first modules value, the same as the one just
+  read, started a second read; a value the same as the one held no longer does. The
+  review also reads every module with install questions in one `moxi config` process, not
+  one each, side by side, and starts no other: a module whose read hangs or fails costs
+  only its own choices, the others' still show, and the review ends at the one read's
+  limit, even with every module hanging.
+- Settings reads the listed modules' sections four at a time, not two, so the full list
+  is read about a fifth sooner on Windows, where each read's `moxi config` process is
+  slow to start, and about a quarter sooner on Linux. The install review reads them the
+  same way.
+- For module authors: a `ui_browser` whose browser has gone (it crashed, or something
+  outside the run ended it) is launched again, with Playwright, before the next test that
+  takes it. Before, Playwright's driver could close its whole connection when WebKit went
+  during a call, and every later browser test of that pytest worker failed. A browser
+  counts as gone once every process Playwright's driver started for it has exited, even
+  while Playwright still reads it connected; one the fixtures ended at their 60 s bound
+  stays.
+- On macOS the shell takes the sockets launchd holds for it, which it refused before as
+  not listening: it reads a passed socket through the core's `moxi.units.is_listener`.
+- The gateway's worker loads each tab it takes again, when it first takes the tab and
+  after an update. Safari answers a tab's first navigation after its worker changes from
+  the browser's cache, without asking the worker, so a page another program on the port
+  had cached for a year, at an address the tab opened before, could run once in the
+  gateway's origin. A phone page open at that moment reloads once.
+- For module authors: `moxi_ui.testing.phone.pair_page` returns once the gateway's worker
+  has taken the page and loaded it again; pass `worker=False` for a context that blocks
+  workers. `watch_loads(context)` and `loaded_by(page, script="/sw.js")` wait for a
+  worker's load of a tab in a test of your own.
+- For module authors: `moxi_ui.testing.phone.loaded_by` now waits through a worker's
+  takeover one step at a time: installed and activated, then controlling the tab, then a
+  load of the tab by it. The steps share the one 30 s bound it had, and a step already
+  passed ends at once. A wait that runs out, or finds the worker gone from the
+  registration before it loaded the tab, fails naming the step. The message also shows
+  what the tab showed: the worker that loaded its document, its controller, the
+  registration's workers, each takeover, and each load that began during the wait. Reading
+  the tab for that message waits at most 3 s more (`LOAD_READ_MS`): a tab that doesn't
+  answer, as Chromium's doesn't while a load of it is under way, fails saying so. Before,
+  it failed with only Playwright's timeout.
+- On a phone-width page, the shell's band now takes Option-Tab as it takes Tab. Safari on
+  macOS walks links and buttons with Option-Tab, so a keyboard user there got the
+  browser's page order in the band, not the band's own. Alt+Tab on Windows and Linux is
+  the system's window switch and never reaches the page.
+- For module authors: `moxi_ui.testing.browser.tab(page, back=False)` moves the focus by
+  the key a keyboard user of the page's engine and system presses: Option-Tab in WebKit
+  on macOS, whose plain Tab skips links and buttons, Tab elsewhere.
+- For module authors: a `moxi-home-row` report may carry `items`, one per thing that
+  needs the user (`key`, `title`, `words`, and optionally `needs`, `harness`,
+  `harness_label`, `model`, `detail`, `href`), read only while the report's `needs` is
+  above 0, and `figures`, up to six counts or meters (`label`, `value`, and optionally
+  `unit`, `max`, `tick`, `harness`, `harness_label`). Home leaves out one that breaks its
+  type and still draws every row from its `parts`. A row that draws its items declares the
+  `needs-drawn` attribute. `docs/home.md` has the fields.
+- For module authors: `home_as` takes `facts`, a component that draws nothing and reports
+  facts about sessions or harnesses with a `moxi-home-facts` event, and a new field,
+  `about` (`session` or `harness`), says what a facts component reports about and what a
+  row component takes facts about. Home places each facts component hidden, merges their
+  facts by key, the lower `order` winning, and sets them as the `facts` property of each
+  row with the same `about`; a harness's facts also carry the figures that name it. The
+  component check refuses another `about`, one on any other component, and a facts
+  component without one, and the modules route and `ComponentInfo` carry `about`.
+- Home's Health row sends two count figures, `failing` and `warnings`, once a run that
+  worked is read.
+- `/m/ui/client.js` defines `<moxi-ui-harness name label model size>`, the harness mark:
+  two letters on a rounded square, in the harness's kind colour on a 10% tint for the
+  five shipped harnesses, a monogram from the name alone in the dim colour for any other,
+  `>_` for `command` and an outlined `*` for `any`. Its accessible name and tooltip are
+  `<label> · <model>`. A shipped harness's colour reads `--moxi-harness-<name>` first, so
+  a theme changes it in one line. `HarnessElement` is in `client.d.ts`, and the contrast
+  test holds each kind colour at 4.5:1 on its tint in every colour set.
+- The band of pages takes room under the top line while it is open, and the page moves
+  down under it. It was a layer over the page, and its lower edge cut through whatever
+  the page showed first, such as the Rounds page's `Go through in order`.
+- For module authors: `shoot_page` and `read_clipped` in `moxi_ui.testing.browser` read
+  the band of pages only once the page has drawn a frame. Called just after the viewport
+  narrowed to a phone's width, they read the band still open from the wider width, so
+  under load the band closed after the kit had read it and a shot named `shown` showed
+  it hidden.
+- For module authors: when one of `moxi_ui.testing`'s own calls to Playwright runs past its
+  bound, the fixture now waits (up to `WAIT_S`) for the browser's processes it killed to
+  end before the call fails or goes on. On Windows a killed process ends a moment after
+  the kill, so a test that read the browser's processes as soon as the call failed could
+  find them still running.
+- The Settings page shows, beside a row it saved, the lines `moxi config set` gave about
+  the module's units: a daemon's units applied, or a timer turned on whose unit is not
+  written yet, with the `moxi install <module> --units-only` that writes it. A saved row
+  had shown none of them.
+
+- A page server's idle time now counts from when uvicorn has started serving, not from
+  before it imports uvicorn. A start that took longer than the page's `idle_s`, as one
+  that compiles uvicorn on a loaded machine can with a short test `--idle-s`, stopped
+  the server as idle before it read the request that started it.
+- The loopback server fills `platform` before uvicorn starts through the core's
+  `moxi.paths.uname`, the same WMI-free read, in place of its own copy of it.
+- For module authors: `moxi_ui.testing`'s phone bridge ends a connection on `cut` and
+  `stop` on Windows too. A shutdown there doesn't end a read another thread is waiting
+  in, so a connection whose browser side stayed open was never ended; its pumps now
+  also look every 50 ms whether their sockets were ended.
+- On Windows, a loopback connection whose own deadline ran out while the server was
+  still to prove itself could raise "no answer to /api/prove within 1.0 s" rather than
+  `TimeoutError`, since a timer there can fire a clock step before its time. The bound
+  that applied is now read from the bounds themselves, on every system.
+- On Windows, two sign-ins at the same moment could both spend one sign-in ticket or one
+  phone pairing code, since Windows lets two holders of a file each delete it. A ticket's
+  spend now takes turns with every other spend in the shell, on every system.
+- For module authors: a test shell that a module- or session-scoped fixture starts through
+  `ui_shells` (the `ui_shell` fixture among them) keeps the core's record of the
+  terminal's environment under its own home, as it did before moxi-dev's test kit gave
+  wider fixtures the run's environment; one a test starts still reads the test's.
+  `TestShell` and `shell_env` take `anchor_at_home` for the same choice.
+- For module authors, `ui_render(page, module=..., route=...)` is a render test's look at
+  a page, in a test marked `render`: the clipped-text check in every run, and with
+  `--ui-shots DIR` the page's shots for an agent to judge, at the widths of
+  `--ui-shot-widths` and, in the dark colour scheme, `--ui-shot-dark-widths`, with the
+  band shown, hidden and shown again, in up to three tiles, and a record per page,
+  `<stem>.json`, holding its shots and what the clipped-text check found at each.
+  `--ui-shot-pages` picks the pages. `read_clipped` returns what the clipped-text check
+  finds without raising; `check_clipped` raises on it as before, and untoggled it names
+  its read by the band's state as the page has it.
+- The contract check (`ui_component_check`) no longer counts against a component a fetch
+  another module's script in the page started while it was placed, such as comms' Home
+  row reading `/m/comms/api/mail` every 30 s, which failed cache's check now and then.
+  A fetch the component's own scripts or the shell's kit start still counts, and so does
+  one from another module's element the component placed without `allow`.
+- The modules view test reads its first boxes only once every block is placed and has its
+  answer.
 - For module authors, a page may declare an upload route, `Route(path, "upload", handler,
   upload_cap_bytes=..., upload_dir=...)`, whose body is a file. The base streams the body
   to a new owner-only file in a folder of that one name under the module's state
@@ -12,6 +189,26 @@
   application/octet-stream`, and an upload route is never reached through the gateway.
   The shell's proxy sends it as an act, its body streamed. The export carries
   `upload_cap_bytes`, and `gate_matrix` sends upload routes their refusals.
+- The Settings page opens each module's pane with its install choices, the questions
+  `moxi install` asks once per machine (`install` on a key of `moxi config <module> show
+  --json`), under `Install choices`: each with its question; an answered one is the key's
+  own row, saved like any key; an unanswered one shows On and Off with the module's
+  suggested answer selected and `Confirm`, which runs `moxi config answer --by ui` through
+  the new `POST /api/settings/answer`. Nothing is written for a choice until Confirm, and
+  an answer that can hurt asks first with the confirm Save shows for the same change. The
+  choices leave the pane's other rows. A key set in the config file by hand counts as
+  answered.
+- The shell shows one line before the page at the desk while any module has an unanswered
+  install choice: `N install choices to review`, linking to the Settings page's first
+  module holding one. The line follows the pages band when it is shown. The new
+  `GET /api/settings/review` counts again after an answer or a save on the Settings page,
+  when the modules change and when the
+  browser signs in again, and goes when none is left. A page opened or drawn anew while
+  a count is out, from a link, Back or Forward too, waits for that count, so the line's
+  arrival never moves it.
+- `check_component` and `check_width` place a component only once the page has settled
+  (`settled`): the shell draws a page opened anew only once the install choices' count is
+  in, and that draw would take a host placed before it out of the panel.
 - The band of pages is shown by default wider than a phone (above 720 px), and stays
   shown across a pick, Escape, a click on the page and a focus moving away. The page's
   name in the top line hides it and shows it again, and the browser keeps that choice

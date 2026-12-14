@@ -101,8 +101,7 @@ def test_config_check_refuses_each_notice_rule(text, said):
 
 def test_notice_uses_the_window_rules_for_the_harness():
     text = GOOD.replace('harness = "claude"', 'harness = "grok"')
-    with pytest.raises(ConfigError, match="no reader"):
-        settings.check(text)
+    assert parsed(text)[0].harness == "grok"
 
 
 def test_notice_defaults_are_in_the_schema():

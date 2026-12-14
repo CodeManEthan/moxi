@@ -56,7 +56,7 @@ def _commits(top, range_: str) -> list[str]:
             why = (result.stderr.strip().splitlines() or [f"bad revision {range_}"])[-1]
             raise ValueError(f"{range_}: {why}")
         return [result.stdout.strip()]
-    result = git(top, "rev-list", "--reverse", "--topo-order", "--end-of-options", range_)
+    result = git(top, "rev-list", "--reverse", "--topo-order", "--end-of-options", range_, "--")
     if result.returncode != 0:
         why = (result.stderr.strip().splitlines() or [f"bad revision range {range_}"])[-1]
         raise ValueError(f"{range_}: {why}")

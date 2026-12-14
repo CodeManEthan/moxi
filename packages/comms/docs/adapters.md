@@ -74,8 +74,10 @@ agents. Four things make it one:
   stamp, sends under no identity.
 
 A CLI that can't take mail into a live session, or can't be sat in, isn't a harness.
-Running it once per message with no session anyone sits in is headless automation, not
-a harness.
+A CLI run once per message is a harness when each run continues one session by its id, a
+person can open that session later, and a host of turns' holds the name across runs and
+takes mail into it. Claude Code's headless host is that
+([A headless Claude Code session](#a-headless-claude-code-session)).
 
 ## The rules every adapter keeps
 
@@ -108,13 +110,14 @@ a harness.
    none. Layer one, the block a session is shown at start, is `context.layer_one_block`
    for every harness: the context block, with the director sentence after it only for
    an agent whose launch declared a director (`--director` for Claude, the roster's
-   `directors` for Codex and OpenCode); a policy director alone adds no sentence. After the block comes one line, the same on every harness,
-   naming which comms to run by absolute path: the launching install's own `moxi`
-   script, since the agent's shell may find another install's `moxi` first. The Codex
-   and OpenCode wrappers write it into layer one themselves; the Claude wrapper stamps
-   it into the session's environment as `MOXI_COMMS_COMMAND`, and comms' listener writes
-   the line from it (from its own install for a session an older wrapper started).
-   With no `moxi` script to name, every harness's line names the bare `moxi comms`.
+   `directors` for Codex and OpenCode); a policy director alone adds no sentence. A
+   positive identity match between the agent shell's bare `moxi` and this install uses
+   bare `moxi comms` and adds no path line. A different or unavailable lookup adds one
+   line with this install's absolute command in that shell's syntax. The Codex and
+   OpenCode wrappers write it into layer one themselves; the Claude wrapper stamps its
+   command and classification for comms' listener. A session from an older Claude
+   wrapper keeps the generic path line. With no own `moxi` script, Codex keeps its bare
+   fallback, Claude keeps the listener fallback, and OpenCode refuses before launch.
    Codex's thread record hashes the director sentence and that line with the rest, so a
    thread whose director changes is handed the new layer one.
 6. **One flush path.** Nothing is delivered while catch-up is still arriving. A backlog
@@ -220,8 +223,9 @@ Each port maps its own outcomes to `REQUEUE`:
 - **Codex** never returns `REQUEUE`. Its receipt is the digest's id, which is also the
   `ref` it hands turns, and the digest settles from turns' own outcome: at the end of
   the turn that names the ref, or at once as `unhandled` when turns refuses it or says it
-  is lost, so the daemon hands it again. A hand-in whose answer never came is waited
-  on, not put back: the text may already be in a turn.
+  is lost. A refusal or loss carries `hand_in_failed: true`, so that report settles the
+  digest but releases no mail; its rows wait for the next release point. A hand-in whose
+  answer never came is waited on, not put back: the text may already be in a turn.
 - **OpenCode** returns `REQUEUE` when nothing was admitted: the status read before the
   post doesn't say idle, the post can't connect, or the server answers it with a 5xx, a
   429 or any refusal. Its receipt is the message id comms chose, also when a post got no
@@ -260,7 +264,7 @@ a loop while supervision brings it back.
 
 | harness | kind | how a person sits in the session | what ends a turn | status |
 |---|---|---|---|---|
-| Claude Code | `claude-shim` | `moxi comms claude --name <name>`: the session is the terminal it runs in; the wrapper forks the session's adapter process | the turn's end as Moxi turns reports it: a digest is handled when its turn ends with an answer, and handed again when it was interrupted (Esc), ended in an error or refusal, refused, or lost | supported through Moxi turns; the session must load turns' Claude plugin |
+| Claude Code | `claude-shim` | `moxi comms claude --name <name>`: the session is the terminal it runs in; the wrapper forks the session's adapter process. With `--headless`, nobody sits in it: turns' Claude host runs each turn as a `claude -p` run on the session, and a person can open the session later | the turn's end as Moxi turns reports it: a digest is handled when its turn ends with an answer, and handed again when it was interrupted (Esc), ended in an error or refusal, refused, or lost | supported through Moxi turns; the session must load turns' Claude plugin |
 | Codex | `codex` | `moxi comms codex --name <name>` runs Moxi turns' Codex host in the terminal, with its window, on a new thread for each launch, or on the thread `--resume THREAD_ID` names | the turn's end as the host reports it: handled on an answer, handed again otherwise | experimental; through Moxi turns |
 | OpenCode | `opencode` | `moxi comms opencode <identity>` opens `opencode attach` on a new session for each launch | the first idle after the model saw the digest, when the turn ended with `finish=stop` | experimental |
 
@@ -329,9 +333,11 @@ alive: `comms: this session's comms adapter had stopped at <HH:MM>. A new one ha
 runtime directory and the line is printed once. When no adapter serves the session at a
 start or prompt (the daemon's cap was reached, or its new adapter couldn't bind), comms'
 listener starts one itself, waits for its word within its 1.5-second bound and says the
-same line without the time. A daemon that is not running is no failure: the new adapter
-binds when it returns. Mail sent while the session was unbound waits at the daemon and is
-delivered once the name is bound again.
+same line without the time. A refusal that arrives after that wait stays in its own note
+until the next start or prompt, when it is printed before that event's line. No later
+ordinary note or binding line replaces an unshown refusal. A daemon that is not running
+is no failure: the new adapter binds when it returns. Mail sent while the session was
+unbound waits at the daemon and is delivered once the name is bound again.
 
 When no new adapter can be started (the claim file's `claude` can't be found, or the
 system has no process handle to watch it with) or the new one's bind is refused (another
@@ -341,6 +347,56 @@ session and a send from it is refused. The next start or prompt tries again; a r
 gets the mail back for good.
 Until an adapter binds it, `moxi comms doctor` prints an `adapter` line for the session
 and `moxi doctor` a fail row `adapter: <name>`.
+
+A headless session's adapter is not replaced, by the daemon or the listener: its host
+holds a lifeline only that adapter held, so the session ends with it and its name is
+free. The daemon logs why, and the listener's line is `comms: this headless session's
+comms adapter is gone, so the session ends with it and <name> is released; no new adapter
+is started for it.`
+
+## A headless Claude Code session
+
+```text
+moxi comms claude --name NAME [--scope SCOPE | --global] [--director NAME]...
+                  [--session-id UUID] --headless [--exit WHEN]...
+                  (--brief TEXT | --brief-file F) [--dry-run] [-- CLAUDE FLAGS]
+```
+
+`--headless` runs the session with nobody in it, through Moxi turns' Claude host,
+`moxi-turns-claude-host` (from the environment's own scripts, never PATH). The wrapper
+binds the name as for any launch, then execs the host:
+`moxi-turns-claude-host --cwd <cwd> --session-id <id> -- <turns' plugins> <claude flags> -n <label>`.
+The host runs each turn as one `claude -p` run that continues the session by its id, so a
+person can open it later with `claude --resume <id>`, and keeps the session's turns
+endpoint, which the adapter finds and drives as it drives any Claude Code session.
+
+The session id is the host's flag, never a flag after `--`: a new session's is the
+wrapper's `--session-id` or a new one; `-- --resume <id>` continues that session, and
+`-- --resume <id> --fork-session` forks it into the wrapper's id. The resume goes to the
+host whole, and its first run resumes or forks; every later run resumes the session.
+
+The brief, the exit rule, `moxi comms exit-session` and the end line are the Codex
+wrapper's (**A headless session**, under [Codex](#codex)): `brief.md` (0600) in the session's
+runtime directory, handed in first with ref `brief`, mail after its turn, and the same
+`WHEN` values, causes and waits. A turn Claude Code starts itself counts as a turn: a
+background subagent or monitor that a turn started runs on after the turn's answer, and
+its report comes as a turn of its own. While a run holds such work the host lists it
+(`agents`), and `done`, `cold`, `idle=` and a failed brief wait for it as for a Codex
+session's background terminals. Mail that arrives meanwhile goes into the same run as its
+next turn, and `--interrupt` mail into the running turn, by `steer`.
+
+Refused with exit 2 before anything starts: what the Codex wrapper refuses of `--exit`,
+`--brief` and `--brief-file`; a resume that names no id (`--continue`, `-c`, `--resume`
+with no id, `--from-pr`, `--teleport`); and every line the host would refuse: the
+words it owns (`-p`, `--print`, `--input-format`, `--output-format`, `--session-id`,
+`--bg`, `--background`), words a later run would fail under (`--no-session-persistence`,
+`-w`, `--worktree`, `--tmux`), words or settings that turn hooks or plugins off
+(`--bare`, `--safe-mode`, a `--settings` that turns hooks off), and `--fork-session`
+with no resume. A host that isn't installed ends
+the launch with exit 1, naming the turns to install. The host itself exits 1 when
+`claude --version` is older than 2.1.332 or unreadable, and when turns' Claude runner
+does not guard a run nobody attends. `--dry-run` prints the host's
+line, the rule and the brief's file, and writes no brief.
 
 ## Codex
 

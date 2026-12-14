@@ -291,7 +291,7 @@ def offset_sql(zone: Zone, lo: float | None, hi: float | None) -> str:
     arms = []
     current = first
     for when, after in changes:
-        arms.append(f"WHEN r.ts < {when} THEN {current}")
+        arms.append(f"WHEN r.ts < {when} THEN {current}")  # noqa: MX7 -- a day key for the SQL group
         current = after
     return f"(CASE {' '.join(arms)} ELSE {current} END)"
 
@@ -506,7 +506,7 @@ def explain(conn: sqlite3.Connection, *, since: Any = None, until: Any = None,
     line per step: the way to see which index its range read uses."""
     query = _query(since, until, None, None, None, tz)
     offset = offset_sql(query.zone, *_span(conn, query))
-    keys = {"day": f"strftime('%Y-%m-%d', r.ts + {offset}, 'unixepoch')"}
+    keys = {"day": f"strftime('%Y-%m-%d', r.ts + {offset}, 'unixepoch')"}  # noqa: MX7 -- a day key for the SQL group
     sql, args = _grouped_sql(query, keys, [200_000], [])
     return [row[-1] for row in conn.execute("EXPLAIN QUERY PLAN " + sql, args)]
 
@@ -814,19 +814,20 @@ def _window(reported: Any, facts: Any) -> Any:
     return UNKNOWN
 
 
-#: The newest claimed request of a session's main file. It goes by the session's files
-#: and their requests' primary key; the `+` keeps SQLite off the won-and-time index.
+#: The newest claimed request of a session's main file. It goes by the session's files,
+#: named so that no SQLite version's planner walks a harness's files instead, and their
+#: requests' primary key; the `+` keeps SQLite off the won-and-time index.
 _NEWEST_SQL = (
     f"SELECT r.input, {MODEL_SQL}, r.provider, r.ts, r.context_window, r.speed,"
     " r.service_tier"
-    " FROM files f JOIN requests r ON r.file_id = f.id"
+    " FROM files f INDEXED BY files_session JOIN requests r ON r.file_id = f.id"
     " WHERE f.session_id = ? AND f.harness = ? AND f.kind = 'main'"
     " AND f.parent_session IS NULL AND +r.won = 1"
     " ORDER BY r.ts IS NULL, r.ts DESC, f.id DESC, r.seq DESC LIMIT 1")
 #: The cache writes of a session's main file, and their 1-hour part, by the same files.
 _WRITES_SQL = (
     "SELECT SUM(r.cache_write), SUM(r.cache_write_1h)"
-    " FROM files f JOIN requests r ON r.file_id = f.id"
+    " FROM files f INDEXED BY files_session JOIN requests r ON r.file_id = f.id"
     " WHERE f.session_id = ? AND f.harness = ? AND f.kind = 'main'"
     " AND f.parent_session IS NULL AND +r.won = 1")
 #: The words for a resume's write: `1h` is the 1-hour write, `5m` the 5-minute one.
@@ -1787,7 +1788,7 @@ def status(conn: sqlite3.Connection, *, since: Any = None, until: Any = None,
 
 def _status_args(since: Any, until: Any, harness: str | None, project: Keys,
                  model: str | None, work_dir: Keys = None) -> None:
-    given = [name for name, value in (("since", since), ("until", until),
+    given = [name for name, value in (("since", since), ("until", until),  # noqa: MX7 -- option names
                                       ("project", project), ("folder", work_dir),
                                       ("model", model))
              if value is not None]
@@ -1842,7 +1843,7 @@ def skills_report(conn: sqlite3.Connection, *, since: Any = None, until: Any = N
 
 def _skills_args(since: Any, until: Any, harness: str | None, project: Keys,
                  model: str | None, work_dir: Keys) -> None:
-    given = [name for name, value in (("since", since), ("until", until),
+    given = [name for name, value in (("since", since), ("until", until),  # noqa: MX7 -- option names
                                       ("harness", harness),
                                       ("project", project), ("folder", work_dir),
                                       ("model", model))

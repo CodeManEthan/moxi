@@ -1,4 +1,4 @@
-"""The rounds read API, interfaces 1 and 2: what the rounds on this machine say, read in
+"""The rounds read API, interfaces 1 to 7: what the rounds on this machine say, read in
 process.
 
 A module that takes rounds as optional reaches this through the core, `available()`
@@ -26,7 +26,8 @@ and the last two of interface 1 have no command of their own:
 - `builds(repo=None)`: the open builds of every project, or of one repo, each with its
   state read from git now.
 - `operator_items()`: what waits on the operator's answer, short, with no git read: the
-  open questions and the decisions put to the operator as items, the rest as counts.
+  open questions, the decisions put to the operator, the jobs and the switches that are
+  the operator's as items, the rest as counts.
 
 Interface 2 adds two calls for launching round steps and pulling queued round work:
 
@@ -35,6 +36,34 @@ Interface 2 adds two calls for launching round steps and pulling queued round wo
 - `step_launch(name, step, stage=None)`: what a launch for one step of a round needs
   (`cwd`, `branch`, `tier`, `models`, `default_model`, `role`, `lead` and `work`),
   reusing `next`'s reads and tier.
+
+Interface 3 adds one call for the core memory gate's count of running checks:
+
+- `check_runs()`: each run that holds a place of this machine's check lock, by its run
+  tag, with the peak the check line expects of it.
+
+Interface 4 adds one call for the launcher's queue, which queues a stage's check after a
+job that builds it ends:
+
+- `check_due(name, stage)`: whether the stage's check is due to be run now, or the first
+  reason it isn't, with the build's worktree, the round's lead and the branch's tip.
+
+Interface 5 adds one call for a guard that admits work on a commissioned stage, read
+inside a tool call's time bound:
+
+- `stage_build(name, stage)`: one stage's build state (`building` and `empty` are an open
+  build), the repo it builds in, that repo's `origin` URL and the round's lead, reading
+  git for that one stage only.
+
+Interface 6 adds one call for whoever runs a project's cloud-check lanes:
+
+- `check_requests(project=None)`: each open request for a check in a cloud session
+  (`check_by = "cloud"`) across every open round, or those of one project.
+
+Interface 7 widens interface 5's call, with no new call of its own:
+
+- `stage_build(name, stage)` also gives an open build's `worktree` and `scratch`
+  folders, each None where the stage has no open build.
 
 A read never writes: no log, no generated file, and not the index either. Where the
 index is behind a log, or there is none, the read works the answer out from the log
@@ -108,7 +137,7 @@ def round_data(name: str) -> dict:
 def waiting() -> dict:
     """What waits on the operator, across every project: `{"computed", "project",
     "open", "answered", "parked", "waits", "misfiled", "decisions", "builds",
-    "unreadable", "no_folder"}`.
+    "switches", "unreadable", "no_folder"}`.
     `open`, `answered` and `parked` hold the questions, each as the entry a questions
     export gives it: `open` those put to the operator, each with `since`, the rulings
     made since it was asked (`{"count", "newest"}`), and `replied` where a reply of the
@@ -116,8 +145,16 @@ def waiting() -> dict:
     word, each with its `answered` mark. `waits` each open waiting item of an open
     round, with its round, and `misfiled` those the lead marked agents' work;
     `decisions` each major decision of an open round not yet ruled, as its entry;
-    `builds` each open build to look at. `unreadable` names each log that can't
-    be read, whose rows are not here."""
+    `builds` each open build to look at. `switches` each open switch of an open round
+    that is the operator's, as `{"round", "id", "key", "what", "how", "needs", "stage",
+    "answer", "step", "due", "by", "at", "asks", "once_done"}`: `asks` is `answer` for
+    one that waits on the operator's on or off, due or not, `step` for a due step only
+    the operator does, and `mark` when an answered-off install question only needs its
+    mark; `once_done` is the command that answers it. It is read from
+    the log and the core, one `moxi config <module> show --json` per module in the
+    listing; a key whose install question the core reads answered is listed only when
+    the operator still owes its mark.
+    `unreadable` names each log that can't be read, whose rows are not here."""
     return listing.waiting(refresh=False).data()
 
 
@@ -177,8 +214,8 @@ def builds(repo: str | None = None) -> dict:
 
 def operator_items() -> dict:
     """What waits on the operator's answer across every project, read with git off: no
-    git, no other process, and no build listed. `{"open", "decisions", "waits",
-    "unreadable", "jobs", "answered", "owed"}`.
+    git and no build listed. `{"open", "decisions", "waits",
+    "unreadable", "jobs", "answered", "owed", "switches"}`.
 
     `open` holds every open question and `decisions` every decision put to the operator,
     major or minor, as `waiting()` lists them. A decision not put to the operator is
@@ -189,7 +226,13 @@ def operator_items() -> dict:
     put it to the operator, `since`
     rulings and newest unpaired `replied` mark. `jobs` holds each open waiting item only
     the operator can do (`B<n>.W<k>`), not a fix a rejected decision owes, as
-    `{"holder", "id", "text", "at"}`. `answered` holds the open questions the operator
+    `{"holder", "id", "text", "at"}`. `switches` holds each open switch that is the
+    operator's, as `waiting()` lists them, as `{"project", "round", "id", "text", "at"}`
+    with the switch's fields (`key`, `what`, `how`, `needs`, `stage`, `answer`, `step`,
+    `due`, `by`, `asks`, `once_done`); its `text` is its key or what it is, then its
+    `how`. A switch is read from the log and the core, one `moxi config <module> show
+    --json` per module in the listing; a key whose install question the core reads
+    answered is listed only when the operator still owes its mark. `answered` holds the open questions the operator
     answered and an agent owes. `owed` counts the other work agents owe: those fixes and
     the waits marked as agents' work. `waits` counts the jobs and those marked waits, so
     subtracting the jobs leaves the marked count. `unreadable` is how many logs can't be
@@ -211,6 +254,7 @@ def operator_items() -> dict:
         "answered": [_item(entry) for entry in found["answered"]],
         "owed": (sum(not waits.is_job(entry["id"]) for entry in found["waits"])
                  + len(found["misfiled"])),
+        "switches": [_switch_item(entry) for entry in found["switches"]],
     }
 
 
@@ -249,6 +293,20 @@ def _wait_item(entry: dict) -> dict:
             "at": entry.get("at")}
 
 
+#: The fields of a switch `operator_items()` keeps beside an item's own.
+_SWITCH_FIELDS = ("key", "what", "how", "needs", "stage", "answer", "step", "due", "by",
+                 "asks", "once_done")
+
+
+def _switch_item(entry: dict) -> dict:
+    """A switch of the operator's: an item, with the switch's fields."""
+    said = entry.get("key") or entry.get("what")
+    how = entry.get("how")
+    return {"project": entry["round"].partition("/")[0], "round": entry["round"],
+            "id": entry["id"], "text": f"{said}: {how}" if how else said,
+            "at": entry.get("at"), **{key: entry.get(key) for key in _SWITCH_FIELDS}}
+
+
 def queue_work() -> list[dict]:
     """Every step across every open round whose active worker record has `queued` set
     and that `moxi rounds next` reports as ready with no waits (interface 2).
@@ -280,5 +338,120 @@ def step_launch(name: str, step: str, stage: str | None = None) -> dict:
     return launch_reads.step_launch(name, step, stage)
 
 
-__all__ = ["rounds", "round_data", "waiting", "questions", "builds", "operator_items",
-           "queue_work", "step_launch"]
+def check_due(name: str, stage: str) -> dict:
+    """Whether the check of `stage` in the round `name` is due to be run now (interface
+    4), as `moxi rounds next` and the check's own records read it.
+
+    Returns `{"round", "stage", "due", "reason", "detail", "cwd", "lead", "tip",
+    "run"}`. With `due` false, `reason` is the first that applies of, in this order,
+    `build-ended` (no open build), `check-passed-at-tip`, `check-failed-at-tip` (a run
+    at the tip failed and none passed there), `check-not-ready` (`next` reads the check
+    step as other than ready), `check-in-line` (a check of the stage waits in the
+    machine's check line or holds a place of its lock) and `check-step-owned` (the
+    check step has a worker record, a name or `queued`), and `detail` says it in a
+    line; both are None when due. `cwd` is the build's worktree, `lead` the round's
+    lead's name and `tip` the branch's tip, each None where it can't be read. `run` is
+    `{"n", "exit", "log"}` for the run a `-at-tip` reason names (its event number, exit
+    code, None when it was ended at its time limit, and output file), else None. Takes
+    no lock and writes nothing.
+
+    Raises `BadArgument` or `BadName` for invalid arguments, and `UnknownProject`,
+    `NoFolder`, `NoRound` or `Unreadable` for a round that can't be read.
+    """
+    return launch_reads.check_due(name, stage)
+
+
+def stage_build(name: str, stage: str) -> dict:
+    """One stage of the round `name`, read for that stage alone (interface 5).
+
+    Returns `{"round", "stage", "state", "why", "repo", "branch", "origin", "origin_why",
+    "lead", "worktree", "scratch"}`. `state` is `building` or `empty` for an open build
+    git reads so; `gone`,
+    `merged` or `unclear` for an open build git reads otherwise; `finished` or `dropped`
+    for an ended one; `round closed`, `not commissioned` or `no such stage` where there
+    is no open build; and `unreadable` where git or the projects list could not read it.
+    `why` says what gave it. `repo` is the project key the stage builds in and `branch`
+    its branch, None where neither its build nor the round's plan names them. `origin`
+    is the URL `git remote get-url origin` gives in that project's root, or None with
+    `origin_why`; no SSH host alias is resolved. `lead` is the round's lead's name, the
+    round's own else its project's, or None. `worktree` and `scratch` are the open
+    build's folders with `~` expanded (interface 7), each None where the stage has no
+    open build. Takes no lock and writes nothing.
+
+    Raises `BadArgument` or `BadName` for invalid arguments, and `UnknownProject`,
+    `NoFolder`, `NoRound` or `Unreadable` for a round that can't be read.
+    """
+    return launch_reads.stage_build(name, stage)
+
+
+def check_requests(project: str | None = None) -> dict:
+    """Each open request for a check in a cloud session (interface 6), across every
+    open round or those of `project`: `{"requests", "unreadable"}`. Each request is
+    `{"round", "stage", "repo", "tip", "merge_base", "branch", "n", "at", "worktree"}`:
+    the newest request of an open build with no result recorded for its branch yet, `n`
+    its line in the round's log and `worktree` the build's. A request stays here until
+    `moxi rounds check` reads its result. `unreadable` names each round whose log can't
+    be read. Takes no lock, reads no git and writes nothing.
+
+    Raises `UnknownProject` or `NoFolder` for a `project` with no rounds folder.
+    """
+    from . import cloud_check
+
+    return cloud_check.every_open_request(project)
+
+
+def check_runs() -> list[dict]:
+    """Each run that holds a place of this machine's check lock and still lives (interface
+    3): a place whose holder record names a live rounds process (`check_line.holder`), or
+    whose rounds process is gone while its run still runs (`check_line.orphan`), as the
+    doctor's check lock row reads them. A record that names no run tag is left out.
+
+    Each row is `{"check_lock", "run_tag", "expect_mib", "orphan"}`: the place's number,
+    the run's `MOXI_RUN_TAG`, and the peak the check line expects of the run in MiB, by
+    the rule it keeps room for a held run to grow by (`check_line.growth_mib`): the
+    record's `expect_mib`, else `check_lock.need_mib` when above 0, else None. Settings
+    that can't be read count as none set. Reads files only, takes no lock and writes
+    nothing.
+    """
+    from moxi import config
+
+    from . import check_line, checking
+    from . import settings as own
+
+    try:
+        settings = own.load()
+    except config.ConfigError:
+        settings = {}
+    limits = checking.lock_limits(settings)
+    need = limits.need_mib if limits.need_mib > 0 else None
+    path = checking.lock_file()
+    found = []
+    for k in check_line.places(path, limits.at_once):
+        place = check_line.slot_path(path, k)
+        record, orphan = check_line.holder(place), False
+        if record is None:
+            record = check_line.orphan(place)
+            orphan = record is not None
+        tag = None if record is None else record.get("run_tag")
+        if not isinstance(tag, str) or not tag:
+            continue
+        expect = check_line.Held(k, record, orphan=orphan).expect_mib
+        found.append({"check_lock": k, "run_tag": tag,
+                      "expect_mib": need if expect is None else expect, "orphan": orphan})
+    return found
+
+
+__all__ = [
+    "builds",
+    "check_due",
+    "check_requests",
+    "check_runs",
+    "operator_items",
+    "questions",
+    "queue_work",
+    "round_data",
+    "rounds",
+    "stage_build",
+    "step_launch",
+    "waiting",
+]

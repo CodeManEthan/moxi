@@ -2,13 +2,16 @@
 config file writes.
 
 A flow is a named list of step entries. An entry is a table: `step` names one of rounds'
-ten steps or a step of the user's own, and the other keys say who does it, at which model
-tier and what they read first. A step of the user's own has one of two shapes: a report
-someone writes (`does = "report"`) or a command rounds runs (`does = "command"`, with its
-`argv`). Both are done before `finish`.
+eleven steps or a step of the user's own, and the other keys say who does it, at which
+model tier and what they read first. A step of the user's own has one of two shapes: a
+report someone writes (`does = "report"`) or a command rounds runs (`does = "command"`,
+with its `argv`). Both are done before `finish`.
 
 `names(steps)` gives the steps a flow lists and `has(steps, step)` says whether the flow
-has a step, listed or not: three steps come with `build` and one with `verify-design`.
+has a step, listed or not: four steps come with `build` and one with `verify-design`.
+`entry_of(steps, step)` gives the entry a flow has for a step: its own, else the default
+entry of a step it has without listing it (`DEFAULT_ENTRIES`, which holds `render`'s:
+the judge, at the second tier, its re-check at the third).
 
 `read(settings)` gives every flow by name as plain lists of tables, the built-in ones
 first; a flow the config names like a built-in one stands in its place. `check(settings)`
@@ -32,7 +35,7 @@ ROUND = "round"
 #: A step done once for each build.
 STAGE = "stage"
 
-#: The ten steps rounds defines, each with what it is done for.
+#: The eleven steps rounds defines, each with what it is done for.
 STEPS = {
     "design": ROUND,
     "verify-design": ROUND,
@@ -40,6 +43,7 @@ STEPS = {
     "commission": STAGE,
     "build": STAGE,
     "check": STAGE,
+    "render": STAGE,
     "verify-build": STAGE,
     "finish": STAGE,
     "ratify": ROUND,
@@ -47,11 +51,18 @@ STEPS = {
 }
 #: The two steps a checker does, which also take `recheck_model`.
 VERIFY_STEPS = ("verify-design", "verify-build")
+#: The steps whose entry takes `recheck_model`: the checker's two and `render`.
+RECHECK_STEPS = VERIFY_STEPS + ("render",)
 #: The two steps that are the operator's, which take no `by`.
 OPERATOR_STEPS = ("docket", "ratify")
-#: The steps a flow has without listing them: the first three whenever it has `build`,
+#: The steps a flow has without listing them: all but `docket` whenever it has `build`,
 #: `docket` whenever it has `verify-design`.
-UNLISTED_STEPS = ("commission", "check", "ratify", "docket")
+UNLISTED_STEPS = ("commission", "check", "render", "ratify", "docket")
+#: The entry of a step a flow has without listing it, for the steps that have one.
+DEFAULT_ENTRIES = {
+    "render": {"step": "render", "by": "judge", "model": "second",
+               "recheck_model": "third"},
+}
 
 #: The two things a step of the user's own may be.
 REPORT = "report"
@@ -92,7 +103,8 @@ BUILT_IN = {
 
 
 def is_user_step(entry) -> bool:
-    """True when step entry `entry` names a step of the user's own, not one of the ten."""
+    """True when step entry `entry` names a step of the user's own, not one of the
+    eleven."""
     return entry["step"] not in STEPS
 
 
@@ -103,14 +115,26 @@ def names(steps) -> tuple[str, ...]:
 
 def has(steps, step: str) -> bool:
     """Whether a flow whose entries are `steps` has the step `step`: it lists it, or
-    the step is one a flow has without listing it. `commission`, `check` and `ratify`
-    come with `build`, and `docket` with `verify-design`."""
+    the step is one a flow has without listing it. `commission`, `check`, `render` and
+    `ratify` come with `build`, and `docket` with `verify-design`."""
     listed = names(steps)
     if step in listed:
         return True
     if step == "docket":
         return "verify-design" in listed
     return step in UNLISTED_STEPS and "build" in listed
+
+
+def entry_of(steps, step: str) -> dict | None:
+    """The entry a flow whose entries are `steps` has for the step `step`: the one it
+    lists, else the default entry of a step it has without listing it, else None. The
+    entry is the caller's to read, not to change."""
+    for entry in steps:
+        if entry.get("step") == step:
+            return entry
+    if step in DEFAULT_ENTRIES and has(steps, step):
+        return DEFAULT_ENTRIES[step]
+    return None
 
 
 def read(settings) -> dict[str, list[dict]]:
@@ -178,7 +202,7 @@ def _check_flow(file, key, flow) -> None:
     if "verify-design" in names and "design" not in names:
         raise ConfigError(file, key, "has `verify-design` and no `design`",
                           "add a `design` step, or remove `verify-design`")
-    for name in ("verify-build", "finish", *user):
+    for name in ("render", "verify-build", "finish", *user):
         if name in names and "build" not in names:
             raise ConfigError(file, key, f"has {name!r} and no `build`",
                               f"add a `build` step, or remove {name!r}")
@@ -200,7 +224,7 @@ def _check_entry(file, key, entry) -> str:
                           f"name one of {', '.join(STEPS)}, or a step of your own")
     if name in STEPS:
         allowed = ["step", "by", "model", "reads"]
-        if name in VERIFY_STEPS:
+        if name in RECHECK_STEPS:
             allowed.append("recheck_model")
         if name in OPERATOR_STEPS:
             allowed.remove("by")
@@ -226,7 +250,7 @@ def _check_entry(file, key, entry) -> str:
 
 
 def _check_user_step(file, key, name, entry) -> None:
-    """Check the entry of a step that is none of the ten: its name and its shape."""
+    """Check the entry of a step that is none of the eleven: its name and its shape."""
     if not _USER_STEP_NAME.match(name):
         raise ConfigError(
             file, f"{key}.step",
@@ -294,7 +318,30 @@ def kind_of(value) -> str:
     return next((text for kind, text in kinds if isinstance(value, kind)), "a value")
 
 
-__all__ = ["ROUND", "STAGE", "STEPS", "VERIFY_STEPS", "OPERATOR_STEPS", "UNLISTED_STEPS",
-           "REPORT", "COMMAND", "DOES", "BEFORE", "BUILT_IN", "is_user_step", "names",
-           "has", "read", "recorded",
-           "check", "check_argv", "check_timeout", "kind_of"]
+__all__ = [
+    # keep-sorted start
+    "BEFORE",
+    "BUILT_IN",
+    "COMMAND",
+    "DEFAULT_ENTRIES",
+    "DOES",
+    "OPERATOR_STEPS",
+    "RECHECK_STEPS",
+    "REPORT",
+    "ROUND",
+    "STAGE",
+    "STEPS",
+    "UNLISTED_STEPS",
+    "VERIFY_STEPS",
+    "check",
+    "check_argv",
+    "check_timeout",
+    "entry_of",
+    "has",
+    "is_user_step",
+    "kind_of",
+    "names",
+    "read",
+    "recorded",
+    # keep-sorted end
+]

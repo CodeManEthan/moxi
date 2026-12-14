@@ -28,6 +28,7 @@ What is held here:
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -39,12 +40,12 @@ from turns_endpoint import (CLAUDE, FakeEndpoint, drop, gone, hold, late, lose, 
 
 import moxi_turns
 from moxi_comms import api, owed, paths
+from moxi_comms.adapters import claude_adapter
 from moxi_comms.adapters.claude_adapter import ClaudeAdapter
+from moxi_comms.client import DaemonOffline
+from moxi_dev.testing import PROC_WAIT_S
 from fake_turns import FakeSession
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="the test endpoint serves on moxi.ipc, whose named "
-                                       "pipe server comes later")
 
 PLANNER = dict(name="planner", scope="proj-a")
 REVIEWER = "reviewer@proj-a"
@@ -330,12 +331,21 @@ def test_a_refused_delivery_is_unhandled_at_once_and_the_endpoint_stays(
     ep = endpoints()
     a = adapter()
     assert found(a, ep)
-    ep.script.append(step)
+    ep.script.append(late(0.2, step))
     send(rig, "refused")
     assert wait_until(lambda: len(ep.texts) == 1)
+    send(rig, "waits for a real turn")
     assert wait_until(lambda: any(f.get("unhandled") for f in frame_kinds(frames, "turn")))
+    assert frame_kinds(frames, "turn")[-1]["hand_in_failed"] is True
     assert a.session is not None, "a refusal the endpoint made keeps the endpoint"
     assert a.looks == 1 and len(ep.texts) == 1, "nothing replays it at once"
+    before = len(frame_kinds(frames, "turn"))
+    ep.start_turn()
+    ep.end_turn("answer")
+    assert wait_until(lambda: len(frame_kinds(frames, "turn")) > before)
+    assert "hand_in_failed" not in frame_kinds(frames, "turn")[before]
+    assert wait_until(lambda: len(ep.texts) == 2)
+    assert "waits for a real turn" in ep.texts[1]
 
 
 def test_an_untied_loss_settles_one_digest_and_keeps_the_endpoint(
@@ -347,6 +357,7 @@ def test_an_untied_loss_settles_one_digest_and_keeps_the_endpoint(
     send(rig, "untied")
     assert wait_until(lambda: len(ep.texts) == 1)
     assert wait_until(lambda: any(f.get("unhandled") for f in frame_kinds(frames, "turn")))
+    assert frame_kinds(frames, "turn")[-1]["hand_in_failed"] is True
     assert a.session is not None and binding(rig).endpoint is True
     assert a.looks == 1
 
@@ -376,6 +387,7 @@ def test_the_endpoint_going_away_settles_a_digest_not_started_and_the_adapter_lo
     assert wait_until(lambda: a.session is None)
     assert wait_until(lambda: binding(rig).endpoint is False)
     assert wait_until(lambda: mid in turn_frames(frames, "unhandled_ids"))
+    assert frame_kinds(frames, "turn")[-1]["hand_in_failed"] is True
     again = endpoints()
     assert wait_until(lambda: a.session is not None and a.looks == 2)
     assert wait_until(lambda: again.stop_handler is not None), \
@@ -508,9 +520,11 @@ def test_a_carried_digest_settles_unhandled_at_a_look_that_reads_its_turn_gone(
     assert wait_until(lambda: a.session is None)
     time.sleep(0.3)
     assert mid not in turn_frames(frames, "unhandled_ids")
+    rig.clock.advance(5)
     again = endpoints(open_turn=next_turn)
     assert wait_until(lambda: a.session is not None and a.looks == 2)
     assert wait_until(lambda: mid in turn_frames(frames, "unhandled_ids"))
+    assert frame_kinds(frames, "turn")[-1]["hand_in_failed"] is True
     assert not a.hands
     if next_turn is None:
         assert wait_until(lambda: frame_kinds(frames, "relook"))
@@ -548,6 +562,96 @@ def test_a_relook_follows_a_loss_with_nothing_started_and_only_an_idle_look(
     time.sleep(0.3)
     assert len(frame_kinds(frames, "relook")) == 1, "no relook while a turn runs"
     assert len(frame_kinds(frames, "look")) == 1
+
+
+def test_two_failed_hand_ins_wait_for_a_real_boundary_instead_of_releasing_each_other(
+        rig, adapter, endpoints, frames):
+    reason = "untied: the submit resolved with no turn started in its window"
+    ep = endpoints()
+    a = adapter()
+    assert found(a, ep)
+    ep.script.extend([late(0.5, lose(reason)), lose(reason), *([lose(reason)] * 20)])
+    send(rig, "first")
+    assert wait_until(lambda: len(ep.texts) == 1)
+    send(rig, "second")
+    assert wait_until(lambda: len(frame_kinds(frames, "turn")) == 1
+                      and bool(a.shim.queue))
+    a.shim.on_turn_boundary(idle=True)
+    assert wait_until(lambda: len(ep.texts) == 2)
+    assert wait_until(lambda: len(frame_kinds(frames, "turn")) >= 2)
+    time.sleep(1.5)
+    assert len(ep.texts) == 2, "the failed hand-ins release no waiting row"
+    assert all(f.get("hand_in_failed") is True
+               for f in frame_kinds(frames, "turn")[-2:])
+    assert wait_until(lambda: len(rig.daemon.queue.get(REVIEWER, {})) == 2)
+    before = len(frame_kinds(frames, "turn"))
+    ep.start_turn()
+    ep.end_turn("answer")
+    assert wait_until(lambda: len(frame_kinds(frames, "turn")) > before)
+    assert "hand_in_failed" not in frame_kinds(frames, "turn")[before]
+    assert wait_until(lambda: "first" in "\n".join(ep.texts[2:])
+                      and "second" in "\n".join(ep.texts[2:]))
+
+
+def test_an_owed_real_boundary_keeps_the_next_failed_hand_in_unmarked_and_releases(
+        rig, adapter, endpoints, frames, monkeypatch):
+    ep = endpoints()
+    a = adapter()
+    assert found(a, ep)
+    client = a._headless_daemon()
+    assert client is not None
+    real_call = client.call
+    failed = [False]
+
+    def call(method, params=None, **kw):
+        if method == "turn_ended" and not failed[0]:
+            failed[0] = True
+            raise DaemonOffline("the test dropped the real boundary")
+        return real_call(method, params, **kw)
+
+    monkeypatch.setattr(client, "call", call)
+    ep.start_turn()
+    ep.end_turn("answer")
+    assert wait_until(lambda: a.shim.boundary_owed)
+    reason = "untied: the submit resolved with no turn started in its window"
+    ep.script.append(late(0.2, lose(reason)))
+    send(rig, "fails after the boundary")
+    send(rig, "released by the owed boundary", "--held")
+    assert wait_until(lambda: len(frame_kinds(frames, "turn")) == 1)
+    assert "hand_in_failed" not in frame_kinds(frames, "turn")[0]
+    assert wait_until(lambda: len(ep.texts) == 2)
+    assert "released by the owed boundary" in ep.texts[-1]
+    assert a.shim.boundary_owed is False
+
+
+def test_a_waits_ended_frame_never_reports_a_failed_hand_in(
+        rig, adapter, endpoints, frames, monkeypatch):
+    ep = endpoints()
+    a = adapter()
+    assert found(a, ep)
+    send(rig, "settled by the wait")
+    (mid,) = awaiting(a)
+    real_emit = ep._emit
+
+    def emit(method, params):
+        if method != "turn.ended":
+            real_emit(method, params)
+
+    monkeypatch.setattr(ep, "_emit", emit)
+    ep.end_turn("answer")
+    assert wait_until(lambda: mid in turn_frames(frames, "handled_ids"))
+    assert "hand_in_failed" not in frame_kinds(frames, "turn")[-1]
+
+
+def test_stop_boundaries_never_report_a_failed_hand_in(
+        rig, adapter, endpoints, frames):
+    ep = endpoints()
+    a = adapter()
+    assert found(a, ep)
+    a.shim.on_turn_boundary()
+    a.shim.on_turn_failed()
+    assert wait_until(lambda: len(frame_kinds(frames, "turn")) == 2)
+    assert all("hand_in_failed" not in frame for frame in frame_kinds(frames, "turn"))
 
 
 def test_a_look_after_a_reload_releases_no_held_mail(rig, adapter, endpoints, frames):
@@ -850,6 +954,26 @@ def test_interrupt_mail_to_an_idle_session_is_delivered_unmarked(
     assert "[interrupt]" not in ep.calls[0][3], "nothing came mid-turn"
 
 
+def test_a_steer_refused_during_a_turn_waits_for_that_turns_end(
+        rig, adapter, endpoints, frames):
+    ep = endpoints()
+    a = adapter()
+    assert found(a, ep)
+    ep.start_turn()
+    assert wait_until(lambda: a.turn_open)
+    ep.script.append(refuse("unsupported"))
+    interrupt(rig, "refused while running")
+    assert wait_until(lambda: turn_frames(frames, "unhandled_ids"))
+    assert frame_kinds(frames, "turn")[-1]["hand_in_failed"] is True
+    assert len(ep.texts) == 1, "the refused steer releases nothing"
+    before = len(frame_kinds(frames, "turn"))
+    ep.end_turn("answer")
+    assert wait_until(lambda: len(frame_kinds(frames, "turn")) > before)
+    assert "hand_in_failed" not in frame_kinds(frames, "turn")[before]
+    assert wait_until(lambda: len(ep.texts) == 2)
+    assert "refused while running" in ep.texts[1]
+
+
 def test_a_session_without_steer_takes_interrupt_mail_at_the_boundary(
         rig, adapter, endpoints, frames):
     ep = endpoints(capabilities=CLAUDE - {"steer"})
@@ -1024,3 +1148,96 @@ def test_a_steer_the_harness_takes_past_the_read_bound_is_acked_once(
     assert len(turn_frames(frames, "handled_ids")) == 1
     assert not turn_frames(frames, "unhandled_ids")
     assert not paths.cursors_dir().exists(), "the adapter writes no cursor file"
+
+
+# --------------------------------------------------------------------------- whose endpoint
+
+class _Endpoint:
+    """An endpoint as the look reads it: its harness pid, its answer, its close."""
+
+    def __init__(self, pid, session_id, earlier=()):
+        self.pid = pid
+        self.info = {"session_id": session_id, "earlier": list(earlier)}
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
+class _Turns:
+    TurnsError = moxi_turns.TurnsError
+
+    def __init__(self, live=(), kept=None, below=None):
+        self.live, self.kept, self.below = list(live), kept, below
+        self.calls = []
+
+    def find(self, **kwargs):
+        self.calls.append(kwargs)
+        return self.kept if "harness_pid" in kwargs else self.below
+
+    def sessions(self):
+        self.calls.append("sessions")
+        return list(self.live)
+
+
+@pytest.fixture
+def unstarted(rig):
+    def make(turns, *, stated=SESSION, root=None, launched=None, unplaced=None):
+        shim = rig.shim(name="reviewer", scope="proj-a", session_id=None, start=False)
+        shim.session_id = stated
+        return ClaudeAdapter(shim, root if root is not None else os.getpid(), turns=turns,
+                             launched=launched, unplaced=unplaced)
+    return make
+
+
+@pytest.fixture
+def harness():
+    """A real process under this one, standing in for a harness the launch started."""
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    yield proc.pid
+    proc.kill()
+    proc.wait(PROC_WAIT_S)
+
+
+def test_the_launched_process_found_by_its_kept_pid_is_the_launchs(unstarted):
+    own = _Endpoint(os.getpid(), SESSION)
+    turns = _Turns(kept=own)
+    assert unstarted(turns)._find() is own
+    assert turns.calls == [{"harness_pid": os.getpid()}]
+
+
+def test_the_named_id_takes_only_the_endpoint_under_the_launched_process(
+        unstarted, harness):
+    """Another terminal's session of the same id, and one of another id under the
+    launch, are read and closed; the launch's own is taken, by its id or an earlier
+    one."""
+    elsewhere = _Endpoint(os.getppid(), SESSION)
+    other_id = _Endpoint(harness, "another-session")
+    own = _Endpoint(harness, "after-a-clear", earlier=[SESSION])
+    turns = _Turns(live=[elsewhere, other_id, own])
+    launched = os.getpid()
+    a = unstarted(turns, root=launched + 100000, launched=lambda: launched)
+    assert a._find() is own
+    assert elsewhere.closed and other_id.closed and not own.closed
+    assert turns.calls == ["sessions"], "the root isn't the launched process: no proof 1"
+
+
+def test_no_look_runs_before_the_wrapper_names_the_launched_process(unstarted):
+    turns = _Turns(kept=_Endpoint(os.getpid(), SESSION))
+    assert unstarted(turns, launched=lambda: None)._find() is None
+    assert turns.calls == []
+
+
+def test_an_unnamed_resume_whose_claude_runs_under_the_root_is_never_taken(
+        unstarted, harness):
+    """No id and nothing whose harness is the root: an endpoint below the root is a
+    program that runs Claude as its child, which the launch can't tell from another
+    session's. It is closed, and the line goes to the note once."""
+    below = _Endpoint(harness, SESSION)
+    notes = []
+    a = unstarted(_Turns(below=below), stated=None, unplaced=notes.append)
+    assert a._find() is None
+    assert a._find() is None
+    assert below.closed
+    assert notes == [claude_adapter.UNPLACED]
+    assert "resume it by id" in claude_adapter.UNPLACED

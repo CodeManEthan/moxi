@@ -15,6 +15,7 @@ OpenCode 2 alike."""
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -148,7 +149,7 @@ def run_plugin(tmp_path, cases, *, ping, record=None, hook_results=None, setting
     if mode is not None:
         argv.append(mode)
     done = subprocess.run(argv,
-                          capture_output=True, text=True, timeout=timeout,
+                          capture_output=True, encoding="utf-8", timeout=timeout,
                           env=dict(os.environ), cwd=tmp_path)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout.strip().splitlines()[-1])
@@ -242,7 +243,9 @@ def test_each_kind_of_refusal_is_recorded_before_it_is_thrown(turns_env, tmp_pat
          "outcome": "refused", "text": seen.STAND_IN_REASONS["no_nested_agents"],
          "text_bytes": len(seen.STAND_IN_REASONS["no_nested_agents"].encode())},
     ]
-    assert all(isinstance(record["at"], float) for record in records)
+    # A refusal stamped on a whole second is written with no fraction and reads as an int.
+    assert all(isinstance(record["at"], (int, float)) and not isinstance(record["at"], bool)
+               and math.isfinite(record["at"]) for record in records)
 
 
 @needs_node
@@ -523,6 +526,8 @@ needs_opencode = pytest.mark.skipif(REAL_OPENCODE is None, reason="no OpenCode o
 # A fresh fenced home makes OpenCode install its matching plugin runtime before it can
 # report the resolved config. On a loaded CI runner that bootstrap can take over 90 s.
 RESOLVE_CONFIG_TIMEOUT_S = 240
+#: The environment the run started with, read before any test's fence moves the homes:
+#: it names the real OpenCode's own config folder, where a matching install may wait.
 REAL_OPENCODE_ENV = dict(os.environ)
 
 
@@ -534,24 +539,17 @@ def opencode_install_seed(tmp_path_factory):
     npm_cache.mkdir()
     if REAL_OPENCODE is None:
         return None, npm_cache
+    # The child runs in the fenced environment: the fence refuses one whose homes are
+    # the real ones. The real config folder is found here by OpenCode's own rule instead.
     version_done = subprocess.run(
         [REAL_OPENCODE, "--version"], capture_output=True, text=True, timeout=60,
-        env=REAL_OPENCODE_ENV, stdin=subprocess.DEVNULL,
+        env=dict(os.environ), stdin=subprocess.DEVNULL,
     )
     found = re.search(r"(\d+\.\d+\.\d+)", version_done.stdout)
     if version_done.returncode != 0 or found is None:
         return None, npm_cache
     version = found.group(1)
-    paths_done = subprocess.run(
-        [REAL_OPENCODE, "debug", "paths"], capture_output=True, text=True, timeout=60,
-        env=REAL_OPENCODE_ENV, stdin=subprocess.DEVNULL,
-    )
-    candidates = []
-    if paths_done.returncode == 0:
-        for line in paths_done.stdout.splitlines():
-            key, _, value = line.partition(" ")
-            if key == "config" and value.strip():
-                candidates.append(Path(value.strip()))
+    candidates = [opencode_plugin.plugin_dir(REAL_OPENCODE_ENV).parent]
     executable = Path(REAL_OPENCODE).resolve()
     candidates.extend(executable.parents)
     for candidate in dict.fromkeys(candidates):

@@ -855,6 +855,7 @@ def _lane(row: Mapping[str, Any]) -> dict[str, Any]:
            "state": _str(row.get("state")), "reason": _str(row.get("reason")),
            "root": _str(row.get("root")), "listed": _int(row.get("listed")),
            "compressed": _int(row.get("compressed")),
+           "other_root": _int(row.get("other_root")),
            "checked_at": _num(row.get("checked_at")), "unreadable": unreadable,
            "imports_path": _str(row.get("imports_path")),
            "imports_reason": _str(row.get("imports_reason")),
@@ -898,9 +899,8 @@ def status(call: Any) -> dict[str, Any]:
     """`GET /api/status`: the index's lanes, held rows, last pass and note."""
     from moxi.harnesses import display_name
 
-    names = ("claude", "codex", "opencode", "grok", "muse", "antigravity")
     return {**_status(_status_now()),
-            "harness_names": {name: display_name(name) for name in names}}
+            "harness_names": {name: display_name(name) for name in HARNESSES}}
 
 
 # --- skill loads ---------------------------------------------------------------------------
@@ -954,8 +954,10 @@ _WINDOW_KEYS = frozenset(WINDOW.items)
 def _window(row: Mapping[str, Any]) -> dict[str, Any]:
     extra = row.get("extra")
     return {
-        "harness": str(row.get("harness")), "limit_id": str(row.get("limit_id")),
-        "window_minutes": _int(row.get("window_minutes")), "label": str(row.get("label")),
+        "harness": str(row.get("harness")),
+        "usage_account_id": _str(row.get("usage_account_id")),
+        "usage_account_name": _str(row.get("usage_account_name")),
+        "limit_id": str(row.get("limit_id")), "window_minutes": _int(row.get("window_minutes")), "label": str(row.get("label")),
         "state": str(row.get("state")), "reason": _str(row.get("reason")),
         "slot": _str(row.get("slot")), "used_percent": _num(row.get("used_percent")),
         "resets_at": _str(row.get("resets_at")), "observed_at": _str(row.get("observed_at")),

@@ -1,7 +1,217 @@
 # Changelog
 
-## 0.3.2 (unreleased)
+## Unreleased
 
+- Wrappers that run a turns host now share one adapter body and one launch path. Codex
+  keeps its thread record, cache path, layer one and Windows host lookup in its own
+  adapter, while the Claude and Codex wrappers keep their existing commands and
+  behaviour.
+- An unhandled hand is retried after 5 seconds, then with a doubling wait capped at 10
+  minutes. An answered turn or new session clears the wait, while a same-session
+  reconnect does not. With launcher installed, queued rows are held while launcher
+  marks the session stuck; without a readable launcher, only the retry wait applies.
+  Neither hold applies to the connector's own reads: `check_messages` returns every
+  unread message and clears its wait.
+- A Claude session whose replacement adapter is refused after a prompt's wait is told
+  why at its next prompt, before any new binding line.
+- `retry_told` reads its record once for the heads-ups its keys owe, instead of once for
+  every kept key with a subject.
+- The opencode model-refresh timing row sets its short limit only for the slow case,
+  so a fetch-fail or an exit keeps its own reason.
+- A teller call folds its told log once per hold, not once per write, and checks a key's
+  characters without a per-character lookup. A tell on a long log is about twice as fast.
+- Claude and Codex adapters mark a `turn_ended` that only settles a refused or lost
+  hand-in with `hand_in_failed: true`. The daemon settles that report without treating
+  it as a turn or releasing waiting mail, so two failed hand-ins cannot keep handing
+  each other back without a real release point.
+- A granted sender may post a streamed finding beside its final report. Store schema
+  step 9 records each granted post as `report` or `finding` (older rows become reports),
+  the daemon payload marks findings, and the Claude and Codex adapters hand that mark
+  to turns while leaving final-report calls backward compatible. The `session` report
+  route now has `finding(claim, invocation, text)`. A finding is posted only when the
+  daemon's hello lists `grant-findings`; a daemon started earlier refuses it instead
+  of storing the send as a final report.
+- A claim holder's file is removed once: the first close that asks for removal does
+  it, a close that comes while it runs waits for it to finish and removes nothing,
+  and a later close removes nothing. Two closes of one holder no longer race to
+  delete the same file.
+- The clean-home test now names an audit line that does not split into four fields,
+  with its line number and the lines on each side, before it reads the fields.
+- The daemon offers a binding-owned `unread` read for connector calls. It lists that
+  name's handed mail from both the pushed window and overflow, classifies recent late
+  replies and urgent messages, preserves the durable possible-repeat mark, reports one
+  waited reply's state, and counts held unread rows once without changing delivery
+  state. `open_digest` now removes an id from overflow too, so a message already taken
+  into a digest cannot be pushed later during a window top-up.
+- The connector's `send`, `send_and_wait` and `check_messages` answers now put up to five
+  unread late replies or urgent messages first and mark mail read only after the answer
+  is written. `agents` reports how many wait without taking them. `check_messages` reads
+  the remaining backlog newest first by default, reports exact unread counts and ages,
+  and can clear ordinary mail through the exact id bound from its last written answer.
+  A clear keeps urgent mail, replies to the connector name's asks and every history row.
+  Rings choose front mail before the pushed buffer and skip replies awaited by a live
+  `send_and_wait`. Send tools also record completed sends for restart answers when the
+  connector offers that interface.
+- `moxi comms opencode` (`moxi-comms-opencode`) runs on Windows. The OpenCode window is
+  a plain child in the wrapper's console, in a job that ends it and all it started if
+  the wrapper is killed. Ctrl-C goes to the window, not the wrapper; the console's
+  modes are put back after every window; closing the console ends the window, the
+  server and the wrapper, and is recorded as the window's cause even when the window
+  exits before the wrapper's close handler runs.
+- A Claude session's adapter that dies while the session runs is replaced on macOS
+  and Windows too. On macOS the daemon starts the new one as on Linux, reading the
+  session's environment through the core's `moxi.proc.process_env`. On Windows the
+  session's wrapper replaces it, at most three times in ten minutes, writing what it
+  did to the session's log; past that the session's note says mail has stopped and to
+  relaunch. The daemon and the listener start none there.
+- `moxi comms codex` (`moxi-comms-codex`) runs on Windows, with a person and headless.
+  The wrapper stays for the session: it starts the adapter, waits for its bind, starts
+  turns' Codex host through its console-script launcher as a plain child in the same
+  console, in a job that ends it if the wrapper is killed, and exits with the host's
+  code. The adapter finds the host's session by its place just under that launcher. A
+  headless host ends when its adapter does. `moxi comms doctor` says, under its `codex`
+  row on Windows, that Codex's sandbox reaching comms' pipe is not proved yet.
+- `moxi comms claude` runs on Windows. The wrapper stays for the session: it starts the
+  adapter, waits for its bind, starts `claude` (a `claude.cmd` shim included) as a plain
+  child in the same console, in a job that ends it if the wrapper is killed, and exits
+  with its code. Ctrl-C goes to `claude`. A resume that names no session id
+  (`--continue`, `-c`, `--resume` with no id, `--from-pr`, `--teleport`) is refused on
+  Windows: use `--resume <session id>`.
+- The Claude adapter takes an endpoint as its session's only when the launch proves it:
+  the endpoint's harness is the wrapper's own process, kept across the exec, or it
+  answers the session id the launch named and its harness runs under the process the
+  wrapper started. On Linux and macOS an unnamed resume through a program that runs
+  Claude as its child gets no endpoint: the adapter says so once in its log and the
+  session's note, and mail waits.
+- A wrapper reads its adapter's first word on a thread with the same deadline on every
+  system, so the wait works on Windows, whose `select` takes no pipes.
+- The OpenCode adapter's `opencode serve` and its window end with the wrapper that
+  started them, with everything they started, however the wrapper ends, on Linux,
+  macOS and Windows: they are started through the core's `moxi.proc.tie`. They used to
+  outlive a killed wrapper on macOS and Windows, and on Linux anything they started
+  outlived it. The model-list refresh runs through the core's `moxi.proc.run`, which
+  kills what it started on timeout on every system.
+- A wrapper's adapter watches its session's process through the core's process handle
+  (`moxi.proc.Handle`), taken in the adapter after it forks and checked against the
+  start time the wrapper read before it, on Linux (a pidfd, or a poll of the pid and its
+  start time where Python has no pidfds) and on macOS (a kqueue), where the adapter
+  used to fail at its start for want of a pidfd. A headless session's end sends its host
+  SIGTERM and, if it is still running 10 seconds later, SIGKILL.
+- When the keychain step fails because the keychain is locked, the error says how to
+  unlock it: on macOS (a login keychain is locked over SSH until you unlock it) run
+  `security unlock-keychain`; on Linux unlock the desktop keyring that holds the Secret
+  Service collection. Windows' Credential Manager has no lock and gets no such line.
+- On Windows a Claude launch whose program is a `.cmd` or `.bat` (npm's `claude.cmd`) is
+  refused before anything starts, exit 2, when one of your pass-through arguments or the
+  `--native-name` holds a character `cmd.exe` reads differently from how it is written
+  (`"`, `%`, `!`, `^`, `&`, `|`, `<`, `>`, a carriage return or a newline); the line names
+  the argument's position and the character. An `.exe` takes any argument. The wrapper,
+  the doctor's program rows and the ring find programs through the core's `which`, which
+  honours `PATHEXT`.
+- On Windows the daemon's start-up warning about custody left open says the last daemon
+  was ended by its supervisor or crashed, since Windows gives it no clean stop, instead
+  of guessing. A Codex session that ends on its harness's side now stops its wrapper
+  through the wrapper's stop event on every system, where it used to send its own
+  process SIGTERM, which on Windows ends it without running any cleanup.
+- The token store's privacy rule is the same on every system: comms reads a stored
+  credential only when the file and the store's folder are owned by you and grant
+  access to no one else. On Windows this replaces the rule that the store sits under
+  your profile, which refused a store on another drive and trusted a profile folder
+  whose access list had been widened; on Linux and macOS a store another account owns is
+  now refused even at 0600. Every folder comms makes for private data (the token store,
+  session and claim folders, OpenCode's records and logs) is made by the core's
+  `private_dir`, so on Windows it gets an access list of you alone instead of whatever
+  its parent passes down.
+- Tests: the locations row builds its paths under a short temp folder, so its daemon
+  socket stays under the socket limit however many temp folders pytest has made.
+- `api.tell_operator(module, name, key, text, ring_line, *, ring=True)` (interface 7)
+  tells the operator directly, the two calls in one order: `text` told once per `key`
+  through the teller under `module`'s send-only `name` to the connector identity
+  (`[connector] identity`), with no heads-up, then, only when that copy is new and `ring` is true, one
+  `ring_chat(by=module, what=ring_line)`. A `too-soon` with a wait of 65 s or less is
+  waited out and rung once more; `off` and `failed` are returned and not repeated. It
+  returns an `OperatorTell`: the copy's state, the ring's answer, the record, the
+  `Ringing` and why. Two callers that tell one key ring once. With no connector identity
+  (comms' config can't be read) nothing is sent, the ring reads `off`, and `why` says so.
+- On Windows a `ProcView` read through `/proc` no longer sends Ctrl-C. Where it found
+  no `/proc/<pid>` it asked whether the process runs with `os.kill(pid, 0)`, and on
+  Windows signal 0 is `CTRL_C_EVENT`, which interrupts every process sharing the
+  console. It asks the system's process table there instead. The default view on
+  Windows is psutil's and never reached this read.
+- On Windows a claim file's write is no longer lost while something reads the file. It
+  went in by a plain replace, which Windows refuses while another reader holds the file
+  open, so an adapter whose daemon connection closed while a sender or a doctor read its
+  file never marked it offline. It goes in through the core's `moxi.files.replace`, which
+  tries again for up to a second.
+- On Windows the session hook finds comms' daemon. Given the session's environment, it
+  looked for the daemon at a socket path in the runtime folder, where Windows has none,
+  so every Claude session there read comms as offline at its start and got no roster
+  updates. It now asks the core for the daemon's address under that environment (the
+  pipe on Windows; on POSIX also the short path a long runtime folder gets).
+- On Windows `ClaimServer.spawn` starts its child. It started a gate process that took
+  the pipe by `pass_fds` and exec'd the program, which Windows lacks; there the program
+  now starts suspended, is written to the claim file as a `tree` root and is then
+  resumed, so the root is still in place before the program runs and the process
+  returned is the program itself.
+- On Windows `moxi comms opencode` says it doesn't run there yet and exits 2. Its window
+  takes a POSIX terminal and stops on SIGHUP and SIGQUIT, so it died with a traceback
+  before the adapter started. The adapter's own stop of its server, and of a model-list
+  refresh that runs past its bound, no longer raises there (it signalled a process group
+  with `os.killpg`, which Windows lacks); it ends that process alone, not a child it
+  started.
+- On Windows the daemon stops cleanly on Ctrl+Break, as it does on SIGTERM elsewhere: it
+  closes its custody intervals and its pipe and exits 0. Windows has no SIGHUP, and a
+  SIGTERM sent there ends the process with no handler run. A daemon that had finished
+  starting waited to be stopped with no timeout, and Windows runs a signal's handler only
+  when the main thread runs Python code, so it took the break and went on; it now wakes
+  twice a second to let the handler run.
+- On Windows comms reads cards again. The read opened a card with `O_NOFOLLOW`, which
+  Windows lacks; there it now refuses a card that is a link or another reparse point by
+  its own `lstat`, and reads only the file that `lstat` saw.
+- On Windows the send-only verbs (`send-only add --take`, `renew`, `remove`), a send
+  under a send-only name and the connector's sign-in code mint work from your own
+  terminal. Windows never gives an orphan a new parent, so comms' strict walk up a
+  process's ancestors met an exited parent for nearly every process and refused it; it
+  now ends there, and at a pid a later process took, as at a process with no parent. A
+  process comms can't read is still refused. Linux and macOS are unchanged.
+- On Windows a claim socket is a `moxi.ipc` pipe throughout: comms tells whether a
+  holder serves one by its lock, takes one stamped in `MOXI_COMMS_CLAIM_SOCKET` when it
+  is named for this comms' runtime folder, refuses any other pipe stamped there by its
+  name without opening it, and removes its lock file from that folder.
+- A headless Claude session's adapter writes the launcher's turn record, as the Codex
+  adapter does: the brief's turn and each later turn that ends `answer` or `error`, with
+  the harness's error, keeping the first error. The launcher no longer has to read a
+  Claude launch's turn from its run log. The writer is `HeadlessEnding`'s, shared by
+  both adapters.
+- Layer one uses bare `moxi comms` only when the agent shell positively resolves this
+  install. A different or unavailable lookup gets this install's absolute command in
+  POSIX, PowerShell or cmd syntax and a line saying which case it is. Older Claude
+  wrappers keep their generic line, and tools-only sessions keep no shell line.
+- A teller alert can name a heads-up: `api.tell(..., heads_up="<subject>")` (comms API
+  interface 6) sends one line to the new `[policy] heads_up_to`, else the queue owner,
+  for each named recipient whose delivery reads `held-cold`, `unbound` or `waiting`,
+  naming the recipient, the module and the subject and never the alert's text. It goes
+  once per alert and recipient, under the alert's key plus `heads-up`, is tried again
+  as any teller key, and is not sent to the recipient itself or to a name the alert
+  reached. `retry_told` sends the heads-up of a send it posts.
+- `moxi comms claude --headless` runs a Claude Code session nobody sits in, which holds
+  its name until its exit rule ends it, as `moxi comms codex --headless` does: the same
+  `--exit WHEN`, `--brief TEXT` or `--brief-file F`, `moxi comms exit-session` and end
+  line. The wrapper binds the name and execs Moxi turns' Claude host
+  (`moxi-turns-claude-host`), which runs each turn as one `claude -p` run on the
+  session, holding a lifeline only the session's adapter holds. The session id is the
+  host's flag; `-- --resume <id>` continues a session and `-- --resume <id>
+  --fork-session` forks one. A resume that names no id, and every line the host would
+  refuse (`-p`, `--bare`, `--worktree`, a `--session-id` after `--`, a `--settings` that
+  turns hooks off, among others), exit 2 before anything starts; a host that isn't
+  installed exits 1. The adapter hands the brief in first and mail after its turn, feeds
+  every turn to the exit watch (one Claude Code starts itself for a background subagent's
+  or monitor's report included), and waits for the work the host lists. A headless
+  session's adapter that dies is not replaced, by the daemon or the listener: the session
+  ends with it, and the listener says so. `HEADLESS` names `claude` and `codex`.
+  It needs the moxi-turns release that ships `moxi-turns-claude-host`.
+- A headless adapter's exit watch, Codex's and Claude's alike, is one shared piece
+  (`headless.HeadlessEnding`); the Codex wrapper's behaviour is unchanged.
 - `store.schema`'s `__all__` is kept one per line in sorted order, between
   `keep-sorted` marks; `tests/test_keep_sorted.py` checks it. Nothing it does changes.
 - `send` and `reply` take `--see PTR`, repeatable (`see` on the agent tools, `api.send`
@@ -304,6 +514,9 @@
 - The notes, refusals, docstrings and docs name the operator neutrally, never "he" or
   "him": the `--held` and `--interrupt` notes for the operator end "so it went as an
   ordinary message".
+- comms calls the core's per-home pipe address, `moxi.files.is_private`, `moxi.proc.tie`,
+  `moxi.proc.Handle` and `moxi.units.is_listener`, so it needs a core release that has
+  them.
 
 ## 0.3.1 (2026-11-21)
 

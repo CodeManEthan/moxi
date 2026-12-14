@@ -35,6 +35,7 @@ class Route:
         self.refuse = refuse
         self.claims = []
         self.posts = []
+        self.findings = []
 
     def claim(self, grant):
         self.claims.append(grant)
@@ -42,6 +43,10 @@ class Route:
 
     def deliver(self, claim, invocation, text):
         self.posts.append((claim, invocation, text))
+        return self.refuse
+
+    def finding(self, claim, invocation, text):
+        self.findings.append((claim, invocation, text))
         return self.refuse
 
 
@@ -76,7 +81,8 @@ def reporter(tmp_path, d=None, *, parent=None, route=None):
 
 
 def test_the_stamp_reads_back():
-    d = duty(fields=("Found",), references=("path",), tries=2, nothing_found="nothing")
+    d = duty(fields=("Found",), references=("path",), tries=2, nothing_found="nothing",
+             stream_findings=True)
     assert rp.read_duty({rp.REPORT_ENV: d.stamp()}) == d
     assert rp.read_duty({}) is None
 
@@ -118,6 +124,18 @@ def test_the_start_line_and_the_held_answer_say_the_check_runs_at_the_stop():
     assert "stop without sending it again" in line
     assert "refused until a report passes" not in line
     assert rp.HELD == "report held: the check runs when you stop. Stop now."
+
+
+def test_the_start_line_is_the_one_duty_text_in_brackets():
+    d = duty(fields=("Found",), references=("path",), nothing_found="none")
+    assert rp.duty_line(d) == f"[turns: {rp.duty_text(d)}]"
+    assert rp.duty_text(d).startswith("you are the child 'sub'. Before you stop")
+    assert "[" not in rp.duty_text(d) and "]" not in rp.duty_text(d)
+
+
+def test_the_start_line_says_streamed_findings_are_unchecked():
+    text = rp.duty_text(duty(stream_findings=True))
+    assert "--finding" in text and "sent at once" in text and "not checked" in text
 
 
 # -- the check --------------------------------------------------------------------------
@@ -177,6 +195,14 @@ def test_the_route_is_read_from_its_group():
 # -- the steps at the child's stop ------------------------------------------------------
 
 
+def test_a_launch_marked_for_a_one_word_close_holds_with_that_answer(tmp_path):
+    r, _, _ = reporter(tmp_path)
+    r.end_in_one_word()
+    assert r.hold("Found: it") == rp.HELD_ONE_WORD
+    assert rp.HELD_ONE_WORD == ("report held: the check runs when you stop. End with one "
+                                "word.")
+
+
 def test_a_passing_report_is_announced_then_posted_then_let_through(tmp_path):
     r, parent, route = reporter(tmp_path)
     assert r.hold("Found: it") == rp.HELD
@@ -187,6 +213,35 @@ def test_a_passing_report_is_announced_then_posted_then_let_through(tmp_path):
     with pytest.raises(rp.NoReportOwed):
         r.hold("again")
     assert r.at_stop() is None and len(parent.calls) == 1
+
+
+def test_a_finding_is_refused_when_the_duty_does_not_stream_them(tmp_path):
+    r, _, route = reporter(tmp_path)
+    with pytest.raises(ValueError, match="this report duty does not stream findings"):
+        r.finding("Found: one")
+    assert route.findings == [] and route.posts == [] and r.owes
+
+
+def test_a_finding_posts_without_a_candidate_try_or_invocation_end(tmp_path):
+    r, parent, route = reporter(tmp_path, duty(stream_findings=True))
+    assert r.finding("Found: one") == rp.FINDING_SENT
+    assert route.findings == [("cred-g1", "i1", "Found: one")]
+    assert route.posts == [] and parent.calls == [] and r.owes
+    assert r.at_stop() == rp.NOT_SENT
+
+
+def test_a_route_without_finding_support_refuses_one_clearly(tmp_path):
+    class ReportsOnly:
+        def claim(self, grant):
+            return f"cred-{grant}"
+
+        def deliver(self, claim, invocation, text):
+            return None
+
+    r, _, _ = reporter(tmp_path, duty(stream_findings=True), route=ReportsOnly())
+    with pytest.raises(ValueError, match="route 'session' takes no findings"):
+        r.finding("Found: one")
+    assert r.owes
 
 
 def test_a_failing_report_refuses_tries_stops_then_fails_loudly(tmp_path, caplog):
@@ -552,8 +607,8 @@ class OwnSession:
         self.answer = answer
         self.sent = []
 
-    def report(self, text):
-        self.sent.append(text)
+    def report(self, text, *, finding=False):
+        self.sent.append((text, finding))
         return self.answer
 
     def close(self):
@@ -568,9 +623,22 @@ def test_report_hands_the_text_to_its_own_session(monkeypatch, capsys, tmp_path)
     note = tmp_path / "r.md"
     note.write_text("from a file")
     assert turns_cli.main(["report", "--file", str(note)]) == 0
-    assert own.sent == ["Found: it", "from a file"]
+    assert own.sent == [("Found: it", False), ("from a file", False)]
+    assert turns_cli.main(["report", "--finding", "Found: now"]) == 0
+    assert own.sent[-1] == ("Found: now", True)
     assert turns_cli.main(["report"]) == 2
     assert turns_cli.main(["report", "x", "--file", str(note)]) == 2
+
+
+@_POSIX
+def test_report_finding_exits_refused_when_the_duty_does_not_stream(pair, monkeypatch,
+                                                                   capsys):
+    _, child, route = pair
+    session = Session(child.address, child.session(), endpoint_dir=child.dir)
+    monkeypatch.setattr(turns_cli, "_own_session", lambda: session)
+    assert turns_cli.main(["report", "--finding", "Found: one"]) == 3
+    assert "this report duty does not stream findings" in capsys.readouterr().err
+    assert route.findings == []
 
 
 def test_report_refused_or_with_no_session(monkeypatch, capsys):

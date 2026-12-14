@@ -115,6 +115,7 @@ def test_serve_uses_a_closed_dir_of_the_users_as_it_is(serving, sock_dir):
     assert raw.json()["result"] == {"method": "go", "params": None}
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_serve_refuses_a_linked_dir_and_leaves_it(serving, sock_dir):
     (sock_dir / "real").mkdir(mode=0o700)
     os.symlink(sock_dir / "real", sock_dir / "s")

@@ -24,10 +24,12 @@
 5. Its placements (`_placements`).
 6. The package: in a uv tool environment, `uv tool install` run again from the receipt
    without `moxi-<module>` and without any extra named `<module>` on another
-   requirement; in a plain one, `uv pip uninstall` (or `pip uninstall`). Modules it
+   requirement; in a plain one, `uv pip uninstall` (or `pip uninstall`), each with the
+   running `moxi`'s executables moved aside on Windows, as install does. Modules it
    pulled in stay installed (in a uv tool environment they are written into the receipt
    for that), and the report names each that nothing else requires, with its own
-   uninstall line.
+   uninstall line. The re-run ignores a checkout's uv sources for Moxi's distributions
+   as install's does (`moxi._sources`).
 
 7. With `--purge`, its stores: each store its announcement declares (`STORES`, read at
    step 1, before the package went), with its path and size. A store marked rebuildable
@@ -329,13 +331,16 @@ class Uninstaller:
                 try:
                     argv, extra_env, _ = install.tool_command(
                         env.receipt, env.prefix, keep, uv, Path(scratch), without=module)
+                    install._check_uv(argv)
                 except InstallError as exc:
                     say(f"moxi uninstall: {exc}", err=True)
                     self.failed.append("package")
                     return
-                code = install.run(argv, extra_env)
+                with install._moxi_moved_aside(env):
+                    code = install.run(argv, extra_env)
         else:
-            code = install.run(uninstall_command(dist))
+            with install._moxi_moved_aside(env):
+                code = install.run(uninstall_command(dist))
         if code != 0:
             say(f"moxi uninstall: removing {dist} failed (exit {code})", err=True)
             self.failed.append("package")
@@ -404,9 +409,9 @@ def _remove_store(module: str, label: str, path: Path, kind: str, what: str) -> 
 
     try:
         if os.path.islink(path) or _is_junction(path):
-            pointed = os.readlink(path)
-            if pointed.startswith("\\\\?\\"):   # a junction's target, as Windows keeps it
-                pointed = pointed[4:]
+            from .paths import link_target
+
+            pointed = link_target(path)
             try:
                 os.unlink(path)
             except (IsADirectoryError, PermissionError):

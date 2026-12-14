@@ -70,10 +70,10 @@ def of(round_dir, kind: str) -> list[dict]:
 # -- the roles a flow gives --------------------------------------------------------------
 
 @pytest.mark.parametrize("flow", ["fix", "small", "full"])
-def test_the_shipped_flows_give_a_builder_and_a_checker(flow):
+def test_the_shipped_flows_give_a_builder_a_judge_and_a_checker(flow):
     from moxi_rounds import flows
 
-    assert claiming.roles(flows.BUILT_IN[flow]) == ("builder", "checker")
+    assert claiming.roles(flows.BUILT_IN[flow]) == ("builder", "judge", "checker")
 
 
 def test_a_flow_of_the_user_s_own_gives_each_role_its_own_steps_name():
@@ -84,8 +84,9 @@ def test_a_flow_of_the_user_s_own_gives_each_role_its_own_steps_name():
                {"step": "finish", "by": "maker"},
                {"step": "retro", "by": "worker"}]
 
-    # The check is rounds' own builder's; the round's own steps give no role.
-    assert claiming.roles(entries) == ("maker", "builder", "auditor", "checker")
+    # The check is rounds' own builder's and the render step its judge's; the round's
+    # own steps give no role.
+    assert claiming.roles(entries) == ("maker", "builder", "judge", "auditor", "checker")
 
 
 def test_a_claim_s_roles_use_the_same_override_as_the_board():
@@ -93,7 +94,7 @@ def test_a_claim_s_roles_use_the_same_override_as_the_board():
                {"step": "check", "by": "tester"},
                {"step": "finish", "by": "maker"}]
 
-    assert claiming.roles(entries) == ("maker", "builder")
+    assert claiming.roles(entries) == ("maker", "builder", "judge")
 
 
 # -- the claim ---------------------------------------------------------------------------
@@ -151,8 +152,9 @@ def test_a_role_the_flow_gives_no_step_from_build_on_is_refused_naming_its_roles
         claiming.claim(ROUND, "B1", by="coder", role="lead", caller_=IN_SESSION)
 
     [unmet] = caught.value.unmet
-    assert "its roles are builder, checker" in unmet.reason
-    assert unmet.fix == f"moxi rounds claim {ROUND} B1 --role ROLE, ROLE one of builder, checker"
+    assert "its roles are builder, judge, checker" in unmet.reason
+    assert unmet.fix == (f"moxi rounds claim {ROUND} B1 --role ROLE, ROLE one of builder, "
+                         "judge, checker")
 
 
 def test_a_role_of_the_user_s_own_flow_is_taken(project, capsys):

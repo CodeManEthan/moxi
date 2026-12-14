@@ -61,6 +61,7 @@ _RESERVED_WHY = {
     "moxi": "it is the core's own state directory",
     "set": "it is the first word of `moxi config set`",
     "unset": "it is the first word of `moxi config unset`",
+    "answer": "it is the first word of `moxi config answer`",
     "runtime": "it holds every module's runtime directory where the system gives none",
     "installs": "it is the core's entry-point group moxi.installs",
     "test": "its variables would start MOXI_TEST_, which moxi-dev's test tiers use",

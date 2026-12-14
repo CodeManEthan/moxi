@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import io
 import json
@@ -14,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from moxi import proc
-from moxi_dev import cap, check, durations, precheck, scope, testing
+from moxi_dev import cap, check, durations, passes, precheck, scope, testing
 from test_check import Runs, commit_file, git, repo  # noqa: F401 -- the repo fixture
 
 
@@ -573,3 +574,199 @@ def test_a_hung_single_test_ends_as_a_recorded_failure_and_never_splits(repo, mo
     assert all(one.shard is None or one.shard.endswith("/4") for one in again)
     assert not precheck.passes.tests_passed(
         precheck.passes.at(given, tip, base), "sessions", base)
+
+
+# --- the list of line passes -----------------------------------------------------------
+
+LISTS = "from moxi import modules\n\n\ndef test_it():\n    modules.scan()\n"
+
+
+@pytest.fixture
+def listed(repo, monkeypatch):
+    """`repo` with a commit that touches sessions (one of whose test files lists the
+    installed modules), turns (whose src lists them) and comms: the commit a line pass
+    was recorded at."""
+    monkeypatch.delenv(check.PASSED_ENV, raising=False)
+    # The check's own files are ignored, as the repository's .gitignore has them.
+    (repo / ".git" / "info" / "exclude").write_text(".moxi-dev/\n")
+    commit_file(repo, "packages/sessions/tests/test_scan.py", LISTS)
+    commit_file(repo, "packages/turns/src/moxi_turns/scan.py",
+                "from moxi import modules\n\nmodules.scan()\n")
+    commit_file(repo, "packages/comms/src/moxi_comms/one.py")
+    return repo
+
+
+def line_pass(root: Path) -> passes.Passed:
+    tip, base = identity(root)
+    return passes.Passed(tip, base, "clean")
+
+
+def owed_tests(one: precheck.Plan) -> dict[str, object]:
+    """Each package the plan owes tests of: `whole`, or the listing files it runs."""
+    found: dict[str, object] = {}
+    for owed in one.owed:
+        if owed.kind == "tests":
+            found[owed.package] = (one.listing[owed.package]
+                                   if owed.files == passes.LISTING else "whole")
+    return found
+
+
+def check_runs(root: Path, given: list[passes.Passed]) -> tuple[dict[str, object], list]:
+    """What `moxi-dev check` with the same list runs: each suite, `whole` or the files
+    named, and the packages it lints."""
+    runs, linted = Runs(), []
+
+    def plan(package, work, members):
+        linted.append(package.name)
+        return []
+
+    env = {"PATH": "/usr/bin", check.PASSED_ENV: passes.list_text(given)}
+    result = check.check(root, run=runs, env=env, plan=plan, with_dependents=False)
+    assert result.code == 0, result.line()
+    suites = {}
+    for name, cmd in runs.suites():
+        files = [arg for arg in cmd if arg.startswith("tests/")]
+        suites[name] = tuple(files) if files else "whole"
+    return suites, linted
+
+
+def test_show_and_check_owe_the_same_on_a_pass_at_an_earlier_commit(listed, capsys):
+    earlier = line_pass(listed)
+    commit_file(listed, "packages/comms/src/moxi_comms/two.py")
+    one = precheck.plan(listed, "main", handed(listed), given=[earlier])
+    assert {name: found.how for name, found in one.standing.items()} == {"sessions": "paths"}
+    assert owed_tests(one) == {"sessions": ("tests/test_scan.py",), "turns": "whole",
+                               "comms": "whole"}
+    assert [part.id for part in one.owed if part.package == "sessions"] == [
+        "tests:sessions:listing:1/1"]
+    assert one.linted == ("turns", "comms")
+    suites, linted = check_runs(listed, [earlier])
+    assert suites == owed_tests(one) and linted == list(one.linted)
+    # The listing part's passing entry is what sessions owes; then it owes nothing.
+    given = handed(listed, one.linted)
+    given.append(part(listed, "tests:sessions:listing:1/1",
+                      {"browser": "none", "files": "listing", "kind": "tests", "ok": True,
+                       "package": "sessions", "selected": 1, "shard": "1/1"}))
+    assert "sessions" not in owed_tests(precheck.plan(listed, "main", given,
+                                                      given=[earlier]))
+    # A pass of the whole suite at the tip covers it too.
+    given = handed(listed, one.linted)
+    given.append(part(listed, "tests:sessions:1/1",
+                      {"browser": "none", "kind": "tests", "ok": True,
+                       "package": "sessions", "selected": 2, "shard": "1/1"}))
+    assert "sessions" not in owed_tests(precheck.plan(listed, "main", given,
+                                                      given=[earlier]))
+
+
+def test_show_and_check_owe_nothing_of_what_stands_at_the_tip(listed):
+    here = line_pass(listed)
+    one = precheck.plan(listed, "main", handed(listed, ()), given=[here])
+    assert {found.how for found in one.standing.values()} == {"tip"}
+    assert set(one.standing) == {"sessions", "turns", "comms"}
+    assert one.owed == () and one.linted == () and one.listing == {}
+    assert check_runs(listed, [here]) == ({}, [])
+
+
+def test_show_owes_whole_what_doesnt_stand_and_nothing_with_no_listing_files(listed):
+    earlier = line_pass(listed)
+    commit_file(listed, "packages/sessions/tests/test_scan.py", "def test_it():\n    pass\n")
+    commit_file(listed, "packages/cache/src/moxi_cache/one.py")
+    one = precheck.plan(listed, "main", handed(listed), given=[earlier])
+    # sessions changed; cache wasn't in the pass's pick; comms' set holds cache.
+    assert one.standing == {}
+    assert owed_tests(one) == check_runs(listed, [earlier])[0]
+    git(listed, "reset", "-q", "--hard", "HEAD~2")
+    commit_file(listed, "packages/sessions/tests/test_scan.py", "def test_it():\n    pass\n")
+    later = line_pass(listed)
+    commit_file(listed, "packages/turns/README.txt")
+    one = precheck.plan(listed, "main", handed(listed), given=[later])
+    # sessions now has no listing file: it stands and owes nothing.
+    assert one.standing["sessions"].how == "paths" and "sessions" not in one.listing
+    assert owed_tests(one) == {"turns": "whole", "comms": "whole"}
+    assert owed_tests(one) == check_runs(listed, [later])[0]
+
+
+def test_listing_shards_join_by_the_shard_rule(listed, monkeypatch):
+    earlier = line_pass(listed)
+    commit_file(listed, "packages/comms/src/moxi_comms/two.py")
+    run = durations.PackageRun(tiers="plain", tests={
+        "tests/test_scan.py::test_it": {"call": 200.0}, "tests/test_it.py::test_it": {
+            "call": 9000.0}})
+    monkeypatch.setattr(precheck, "_latest_duration", lambda root, package: run)
+    monkeypatch.setenv(scope.WORKERS_ENV, "1")
+    one = precheck.plan(listed, "main", handed(listed, ("turns", "comms")), 100,
+                        given=[earlier])
+    # The listing file alone is planned, not the whole suite's 9200 s.
+    assert [part.id for part in one.owed if part.package == "sessions"] == [
+        f"tests:sessions:listing:{k}/8" for k in range(1, 9)]
+    given = handed(listed, ("turns", "comms"))
+    for shard in ("1/2", "2/4", "4/4"):
+        given.append(part(listed, f"tests:sessions:listing:{shard}",
+                          {"browser": "none", "files": "listing", "kind": "tests",
+                           "ok": True, "package": "sessions", "selected": 1,
+                           "shard": shard}))
+    assert passes.tests_passed(passes.at(given, *identity(listed)), "sessions",
+                               identity(listed)[1], files=passes.LISTING)
+    assert not passes.tests_passed(passes.at(given, *identity(listed)), "sessions",
+                                   identity(listed)[1])
+
+
+def test_show_reads_the_list_from_rounds_and_prints_it_in_every_command(listed, monkeypatch,
+                                                                       capsys):
+    earlier = line_pass(listed)
+    commit_file(listed, "packages/comms/src/moxi_comms/two.py")
+    monkeypatch.chdir(listed)
+    monkeypatch.setenv(check.PASSED_ENV, passes.list_text([earlier]))
+    assert precheck.main(["show", "--json"]) == 1
+    body = json.loads(capsys.readouterr().out)
+    words = f"--base {identity(listed)[1]} --passed {earlier.text()}"
+    assert all(words in one["command"] for one in body["owed"])
+    assert f"precheck show {words} exits 0" in body["fix"]
+    row = next(one for one in body["packages"] if one["package"] == "sessions")
+    assert row == {"at": earlier.commit, "how": "paths", "listing": 1, "owed": [
+        "tests:sessions:listing:1/1"], "package": "sessions", "state": "stands"}
+    assert precheck.main(["show"]) == 1
+    out = capsys.readouterr().out
+    assert (f"  sessions stands: the check rounds recorded at {earlier.commit[:12]} covered "
+            f"it, and neither sessions, its declared moxi dependencies (2 packages) nor any "
+            f"root file changed since; owes its 1 test file that lists installed modules\n"
+            in out)
+    assert f"next: uv run --locked moxi-dev precheck run next {words}" in out
+    # --passed beside the variable is refused.
+    assert precheck.main(["show", "--json", "--passed", earlier.text()]) == 2
+    body = json.loads(capsys.readouterr().out)
+    assert body["why"] == ("rounds handed the list in MOXI_ROUNDS_PASSED; leave out "
+                           "--passed") and body["fix"] == "leave out --passed"
+    # Without the variable, --passed gives the same list; with neither, nothing stands.
+    monkeypatch.delenv(check.PASSED_ENV)
+    assert precheck.main(["show", "--json", "--passed", earlier.text()]) == 1
+    assert "--passed" in json.loads(capsys.readouterr().out)["fix"]
+    assert precheck.main(["show", "--json"]) == 1
+    body = json.loads(capsys.readouterr().out)
+    assert "--passed" not in body["fix"]
+    assert all(one["state"] == "owed" for one in body["packages"])
+    assert precheck.main(["show", "--json", "--passed", "nonsense"]) == 2
+    assert "is not <commit>:<merge-base>" in json.loads(capsys.readouterr().out)["why"]
+
+
+def test_a_listing_part_runs_only_the_listing_files(listed, monkeypatch):
+    earlier = line_pass(listed)
+    commit_file(listed, "packages/comms/src/moxi_comms/two.py")
+    one = precheck.plan(listed, "main", handed(listed), given=[earlier])
+    selected = next(owed for owed in one.owed if owed.files)
+    venv = listed / check.ENV_DIR
+    monkeypatch.setattr(check, "sync_suite_env",
+                        lambda root, env, run: (venv, {"PATH": "/usr/bin"}))
+    seen = []
+    monkeypatch.setattr(precheck._LoggedRun, "__call__",
+                        lambda self, cmd, cwd, env, timeout_s=None: seen.append(
+                            (list(cmd), Path(cwd))) or 0)
+    context = {"base": one.base, "bound_s": None, "lint": list(one.linted),
+               "packages": list(one.packages), "part": dataclasses.asdict(selected),
+               "result": str(listed / "result.json"), "root": str(listed), "run": None,
+               "tip": one.tip}
+    entry = precheck._execute(context)
+    cmd, cwd = seen[-1]
+    assert cwd == listed / "packages" / "sessions"
+    assert cmd[-1] == "tests/test_scan.py" and "pytest" in cmd
+    assert entry["files"] == "listing" and entry["shard"] == "1/1"

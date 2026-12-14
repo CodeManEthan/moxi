@@ -5,6 +5,7 @@ batch-file refusal."""
 from __future__ import annotations
 
 import dataclasses
+import json
 import stat
 import sys
 from pathlib import Path
@@ -13,12 +14,13 @@ from types import SimpleNamespace
 import launcher_plain_kit as kit
 import pytest
 from moxi import exit as exits
-from moxi_dev.testing import wait_for
+from moxi_dev.testing import console_script, wait_for
 
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import FAKE_HARNESS, Harness
 from moxi_launcher import api, catalog, cli, compose, presets, store, targets
 from moxi_launcher.api import LaunchRequest
+from moxi_launcher.codex_trust import NO_ENTRY, TRUSTED, Trust
 from moxi_launcher.compose import Composition, Context, common, plain
 
 from test_presets import NONE, write
@@ -49,6 +51,23 @@ def values(work: Path, **more) -> dict:
     return {"harness": "toy", "cwd": str(work), **more}
 
 
+REACH_ROW = """
+[add_dir]
+type = "list"
+default = []
+items = "path"
+repeatable = true
+doc = "Another workspace folder."
+fork = "copy"
+flag = "--add-dir"
+modes = ["interactive"]
+"""
+
+
+def install_reach(monkeypatch):
+    return kit.install(monkeypatch, meta='reach = "add_dir"', rows=REACH_ROW)
+
+
 # -- the composer ---------------------------------------------------------------------
 
 
@@ -68,6 +87,139 @@ def test_an_argv_first_turn_follows_the_command_and_its_args(work):
     assert list(got.argv[:2]) == ["toy", text] and got.prompt == text
     assert got.argv[2:] == ("-m", "m1", "--permission-mode", "default", "--cwd", str(work))
     assert got.argv[1].startswith("Brief from launcher")
+
+
+def test_a_flag_first_turn_follows_its_flag_and_sets_the_composition_prompt(
+        monkeypatch, work, toy):
+    modes = dict(toy.modes)
+    modes["interactive"] = dataclasses.replace(
+        modes["interactive"], prompt="flag", prompt_flag="--prompt-interactive")
+    patched = dataclasses.replace(toy, modes=modes)
+    real = catalog.load
+    monkeypatch.setattr(catalog, "load", lambda h: patched if h == "toy" else real(h))
+    got = plain.compose(values(work, target="terminal"), ctx(brief="do it"))
+    text = common.first_turn("ann", brief="do it")
+    assert list(got.argv[:3]) == ["toy", "--prompt-interactive", text]
+    assert got.prompt == text and got.brief_file is None
+
+
+def test_workspace_trust_precedes_rows_and_merges_one_inline_settings_object(
+        monkeypatch, work):
+    trust_row = """
+[settings]
+type = "string"
+default = ""
+posture = true
+doc = "Session settings."
+fork = "copy"
+flag = "--settings"
+modes = ["interactive"]
+"""
+    kit.install(
+        monkeypatch,
+        meta='[catalog.trust]\nflag = "--settings"\nkey = "trustedWorkspaces"\n'
+             'saved = "~/.toy/settings.json"',
+        rows=trust_row)
+    record = Trust(NO_ENTRY, TRUSTED, "trusted for this launch")
+    got = compose.compose(
+        values(work, target="slot", settings='{"theme":"dark"}'),
+        ctx(plain_trust=record, trusted_workspaces=(str(work),),
+            user_settings={"theme": "dark"}))
+    assert list(got.argv[:2]) == ["toy", "--settings"]
+    assert list(got.argv[3:]) == ["--permission-mode", "default", "--cwd", str(work)]
+    assert json.loads(got.argv[2]) == {
+        "theme": "dark", "trustedWorkspaces": [str(work)]}
+    assert got.settings_file is None
+    assert got.values["settings"] == '{"theme":"dark"}'
+    assert got.values["trust"] == record.recorded()
+
+
+def test_a_handoff_destination_adds_its_parent_dir_to_the_reach_row_once(
+        monkeypatch, work):
+    install_reach(monkeypatch)
+    own = work / "own"
+    handoff_dir = work.parent / "queue" / "job"
+    got = compose.compose(
+        values(work, target="terminal", add_dir=[str(own), str(handoff_dir)],
+               handoff_to=str(handoff_dir / "1.md")),
+        ctx())
+    assert list(got.argv[-4:]) == [
+        "--add-dir", str(own), "--add-dir", str(handoff_dir)]
+    assert got.argv.count(str(handoff_dir)) == 1
+    assert got.values["reach"] == {
+        "dirs": [str(handoff_dir)],
+        "line": f"adds {handoff_dir} to add_dir for this launch",
+    }
+
+
+def test_reach_adds_nothing_without_a_handoff_destination(monkeypatch, work):
+    install_reach(monkeypatch)
+    own = work / "own"
+    got = compose.compose(values(work, target="terminal", add_dir=[str(own)]), ctx())
+    assert got.argv[-2:] == ("--add-dir", str(own))
+    assert "reach" not in got.values
+
+
+def test_a_harness_without_reach_composes_a_handoff_as_before(work):
+    handoff = work.parent / "queue" / "job" / "1.md"
+    got = compose.compose(
+        values(work, target="terminal", handoff_to=str(handoff)), ctx())
+    assert "--add-dir" not in got.argv and "reach" not in got.values
+
+
+def test_queue_dirs_are_added_after_the_handoff_parent_dir_once(monkeypatch, work):
+    install_reach(monkeypatch)
+    handoff_dir = work.parent / "queue" / "job"
+    scratch_dir = work.parent / "scratch"
+    got = compose.compose(
+        values(work, target="terminal", handoff_to=str(handoff_dir / "1.md")),
+        ctx(queue_dirs=(str(scratch_dir), str(handoff_dir))))
+    assert got.values["reach"] == {
+        "dirs": [str(handoff_dir), str(scratch_dir)],
+        "line": f"adds {handoff_dir}, {scratch_dir} to add_dir for this launch",
+    }
+    assert got.argv.count(str(scratch_dir)) == 1
+    assert got.argv.count(str(handoff_dir)) == 1
+
+
+def test_queue_dirs_without_a_handoff_are_added_to_the_reach_row(monkeypatch, work):
+    install_reach(monkeypatch)
+    scratch_dir = work.parent / "scratch"
+    got = compose.compose(values(work, target="terminal"),
+                          ctx(queue_dirs=(str(scratch_dir),)))
+    assert got.values["reach"]["dirs"] == [str(scratch_dir)]
+    assert got.argv.count(str(scratch_dir)) == 1
+
+
+def test_a_queue_dirs_line_with_no_queue_dir_is_the_reach_line(monkeypatch, work):
+    install_reach(monkeypatch)
+    line = "no scratch folder for p/r B3: its build is finished"
+    got = compose.compose(values(work, target="terminal"), ctx(queue_dirs_line=line))
+    assert got.values["reach"] == {"dirs": [], "line": line}
+    assert "--add-dir" not in got.argv
+
+
+def test_a_queue_dirs_line_follows_a_handoff_only_reach_line(monkeypatch, work):
+    install_reach(monkeypatch)
+    handoff_dir = work.parent / "queue" / "job"
+    line = "no scratch folder for p/r B3: its build is finished"
+    got = compose.compose(
+        values(work, target="terminal", handoff_to=str(handoff_dir / "1.md")),
+        ctx(queue_dirs_line=line))
+    assert got.values["reach"] == {
+        "dirs": [str(handoff_dir)],
+        "line": f"adds {handoff_dir} to add_dir for this launch; {line}",
+    }
+
+
+def test_a_mode_that_does_not_take_the_reach_row_records_why(monkeypatch, work):
+    install_reach(monkeypatch)
+    handoff = work.parent / "queue" / "job" / "1.md"
+    got = compose.compose(
+        values(work, target="headless", handoff_to=str(handoff)), ctx(brief="do it"))
+    assert "--add-dir" not in got.argv
+    assert got.values["reach"] == {
+        "dirs": [], "line": "add_dir is not taken by toy --prompt-file"}
 
 
 def test_a_file_first_turn_goes_in_the_brief_run_file(work):
@@ -148,6 +300,24 @@ def test_the_context_cuts_modules_to_the_harness_links(work):
     assert got.additions is None and got.host is None
 
 
+def test_with_ids_carries_queue_dirs_and_its_line():
+    request = LaunchRequest(typed={"harness": "toy"}, queue_dirs=("/s",),
+                            queue_dirs_line="no scratch folder for p/r B3: x")
+    got = api._with_ids(request, "toy")
+    assert got.queue_dirs == ("/s",)
+    assert got.queue_dirs_line == "no scratch folder for p/r B3: x"
+
+
+def test_build_carries_queue_dirs_to_the_reach_row(monkeypatch, work):
+    install_reach(monkeypatch)
+    scratch_dir = work.parent / "scratch"
+    resolved = SimpleNamespace(values=values(work, target="terminal"), mode=None)
+    request = SimpleNamespace(request_id="r1", queue_dirs=(str(scratch_dir),),
+                              queue_dirs_line=None)
+    got = compose.build(request, resolved, modules=frozenset())
+    assert got.values["reach"]["dirs"] == [str(scratch_dir)]
+
+
 def test_build_mints_no_session_id_for_a_plain_launch(work):
     resolved = SimpleNamespace(values=values(work, target="terminal"), mode=None)
     got = compose.build(SimpleNamespace(request_id="r1"), resolved,
@@ -212,9 +382,7 @@ def test_make_files_writes_the_brief_file_private(tmp_path):
 @POSIX
 def test_a_headless_plain_launch_end_to_end(tmp_path, work, monkeypatch):
     rig = Harness.on_path(tmp_path, monkeypatch)
-    fake = rig.bin / "toy"
-    fake.write_text(FAKE_HARNESS.format(python=sys.executable))
-    fake.chmod(0o755)
+    console_script(rig.bin, "toy", FAKE_HARNESS)
     monkeypatch.setenv("TOY_KEY", "secret")
     req = LaunchRequest(typed={"harness": "toy", "target": "headless", "brief": "do it"},
                         cwd=str(work), request_id="r1", actor="ann")
@@ -257,6 +425,19 @@ def test_a_batch_file_without_an_argv_first_turn_is_taken(monkeypatch):
     monkeypatch.setattr(targets.shutil, "which", lambda command, path=None: "C:\\t\\toy.cmd")
     comp = Composition("toy", "single", "headless", ("toy", "--prompt-file", "f"), {}, {})
     assert targets.get("headless").prepare(comp, {"PATH": ""}) == "C:\\t\\toy.cmd"
+
+
+def test_a_flag_first_turn_to_a_batch_file_names_the_non_batch_remedy(monkeypatch):
+    monkeypatch.setattr(targets.shutil, "which",
+                        lambda command, path=None: "C:\\tools\\agy.cmd")
+    comp = Composition(
+        "antigravity", "interactive", "terminal",
+        ("agy", "--prompt-interactive", "hi"), {}, {}, prompt="hi")
+    with pytest.raises(targets.BatchPrompt) as caught:
+        targets.command_of(comp, {"PATH": ""})
+    assert caught.value.hint == (
+        "install a non-batch agy command to pass the first turn safely")
+    assert "without a brief" not in caught.value.hint
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex"])
@@ -323,14 +504,17 @@ modes = ["interactive", "single"]
 
 
 def resolved_launch(work: Path, harness: str, *, off_posture: bool = False,
-                    brief: str | None = None, **typed) -> Composition:
+                    brief: str | None = None, compaction: bool = True,
+                    extra: tuple[str, ...] = (), **typed) -> Composition:
     found = presets.read(write(""))
     resolved = presets.resolve(
         presets.Request(typed={"harness": harness, **typed}, cwd=str(work),
                         off_posture=off_posture),
         presets=found, available=NONE)
-    return compose.compose(resolved.values, ctx(mode=resolved.mode, brief=brief,
-                                                chosen=frozenset(resolved.chosen)))
+    launch = {**resolved.values, catalog.EXTRA: extra} if extra else resolved.values
+    return compose.compose(launch, ctx(mode=resolved.mode, brief=brief,
+                                       chosen=frozenset(resolved.chosen),
+                                       compaction_enabled=compaction))
 
 
 def test_a_config_rows_items_compose_and_its_held_and_posture_keys_are_refused(
@@ -418,3 +602,122 @@ def test_an_antigravity_settings_row_is_posture_and_composes_with_off_posture(wo
     assert got.argv[-2:] == ("--settings", settings)
     unset = resolved_launch(work, "antigravity", target="terminal")
     assert "--settings" not in unset.argv
+
+
+# -- the compaction control -------------------------------------------------------------
+
+#: The words every Muse launch adds while compaction is off.
+MUSE_CONTROL = ("-c", "context_compaction.soft_threshold=0.99",
+                "-c", "context_compaction.hard_threshold=1.0")
+TOY_CONTROL = catalog.CompactionControl(args=("--compact", "never"),
+                                        env={"TOY_COMPACT": "100"})
+
+
+def with_control(monkeypatch, cat: catalog.Catalog, **controls) -> None:
+    """The toy catalog `cat` with a compaction control on the modes named in
+    `controls`."""
+    modes = {name: dataclasses.replace(mode, compaction_off=controls.get(name))
+             for name, mode in cat.modes.items()}
+    patched = dataclasses.replace(cat, modes=modes)
+    real = catalog.load
+    monkeypatch.setattr(catalog, "load",
+                        lambda harness: patched if harness == "toy" else real(harness))
+
+
+def test_compaction_off_composes_a_modes_control_and_drops_the_warning(
+        monkeypatch, work, toy):
+    with_control(monkeypatch, toy, interactive=TOY_CONTROL)
+    got = compose.compose(values(work, target="terminal",
+                                 **{catalog.EXTRA: ["--verbose"]}),
+                          ctx(compaction_enabled=False))
+    # The control's words follow the rows and come before the flags passed on.
+    assert list(got.argv) == ["toy", "--permission-mode", "default", "--cwd", str(work),
+                              "--compact", "never", "--verbose"]
+    assert got.env == {"MOXI_LAUNCHER_REQUEST": "r1", "TOY_COMPACT": "100"}
+    assert got.compaction_controlled and got.warnings == ()
+
+
+def test_a_mode_without_a_control_keeps_the_warning(monkeypatch, work, toy):
+    with_control(monkeypatch, toy, interactive=TOY_CONTROL)
+    got = compose.compose(values(work, target="headless"),
+                          ctx(brief="go", compaction_enabled=False))
+    assert got.mode == "single" and not got.compaction_controlled
+    assert "--compact" not in got.argv and "TOY_COMPACT" not in got.env
+    assert got.warnings == ("compaction stays on: toy has no per-run control Moxi knows",)
+
+
+def test_compaction_on_composes_a_controlled_mode_as_before(monkeypatch, work, toy):
+    before = compose.compose(values(work, target="slot"), ctx(brief="go"))
+    with_control(monkeypatch, toy, interactive=TOY_CONTROL)
+    after = compose.compose(values(work, target="slot"), ctx(brief="go"))
+    assert after == before and not after.compaction_controlled
+
+
+@pytest.mark.parametrize(("target", "mode_name", "brief"), [
+    ("terminal", "interactive", None), ("headless", "exec", "go")])
+def test_compaction_off_moves_muses_thresholds_to_the_windows_edge(
+        work, target, mode_name, brief):
+    got = resolved_launch(work, "muse", target=target, brief=brief, compaction=False)
+    assert got.mode == mode_name and got.compaction_controlled
+    assert got.argv[-4:] == MUSE_CONTROL
+    assert not [warning for warning in got.warnings if "compaction" in warning]
+    on = resolved_launch(work, "muse", target=target, brief=brief)
+    assert not on.compaction_controlled
+    assert not [word for word in on.argv if "context_compaction" in word]
+    assert got.argv[:-4] == on.argv
+
+
+@pytest.mark.parametrize("harness", ["antigravity", "grok"])
+def test_a_harness_with_no_proven_control_keeps_the_warning(work, harness):
+    got = resolved_launch(work, harness, target="terminal", compaction=False)
+    assert not got.compaction_controlled
+    assert got.warnings[-1] == (
+        f"compaction stays on: {harness} has no per-run control Moxi knows")
+    assert got.argv == resolved_launch(work, harness, target="terminal").argv
+
+
+@pytest.mark.parametrize(("config", "extra"), [
+    (["context_compaction.hard_threshold=0.5"], ()),
+    (["a=1", " context_compaction.soft_threshold =0.5"], ()),
+    ([], ("-c", "context_compaction.soft_threshold=0.5")),
+    ([], ("--config=context_compaction.hard_threshold=0.5",)),
+])
+def test_a_key_the_control_sets_is_refused_while_compaction_is_off(work, config, extra):
+    with pytest.raises(plain.CompactionKey) as caught:
+        resolved_launch(work, "muse", target="terminal", config=config, extra=extra,
+                        compaction=False)
+    assert caught.value.code == "compaction-off" and caught.value.row == "config"
+    assert "compaction.enabled true" in caught.value.hint
+    # With compaction on, the setting is the user's to make.
+    got = resolved_launch(work, "muse", target="terminal", config=config, extra=extra)
+    assert not got.compaction_controlled
+
+
+@pytest.mark.parametrize("extra", [
+    ("--context-compaction-hard-threshold", "0.5"),
+    ("--context-compaction-hard-threshold=0.5",),
+    ("--context-compaction-soft-threshold", "0.5"),
+    ("--context-compaction-soft-threshold=0.5",),
+])
+def test_a_dedicated_flag_for_a_controlled_key_is_refused(work, extra):
+    with pytest.raises(plain.CompactionKey) as caught:
+        resolved_launch(work, "muse", target="headless", brief="go", extra=extra,
+                        compaction=False)
+    assert caught.value.code == "compaction-off" and caught.value.row == "config"
+    assert "compaction.enabled true" in caught.value.hint
+    # With compaction on, the setting is the user's to make.
+    got = resolved_launch(work, "muse", target="headless", brief="go", extra=extra)
+    assert not got.compaction_controlled
+
+
+def test_other_muse_settings_pass_beside_the_control(work):
+    strategy = 'context_compaction.strategy="summary-preserved-suffix/v1"'
+    got = resolved_launch(work, "muse", target="terminal", compaction=False,
+                          config=[strategy])
+    assert got.compaction_controlled and got.argv[-4:] == MUSE_CONTROL
+    assert ("-c", strategy) == got.argv[-6:-4]
+
+
+def test_config_items_reads_both_spellings():
+    words = ["-c", "a=1", "--config=b=2", "--config", "c=3", "-x", "d=4", "-c"]
+    assert plain.config_items(("-c", "--config"), words) == ["a=1", "b=2", "c=3"]

@@ -93,6 +93,9 @@ RELAUNCH_HEADER = "Handoff from launcher, relaunched by {actor}: {path}"
 WENT_COLD = "Your last session, {old}, went cold and {by} relaunched it."
 #: The same line for any other read (`unknown`, `no-cache`, or none).
 NO_MESSAGE = "Your last session, {old}, could not take a message and {by} relaunched it."
+#: The line for an outside relaunch of a session that stopped taking input.
+OUTSIDE_MESSAGE = ("Your last session, {old}, stopped taking input, and the launcher "
+                   "closed it and relaunched it.")
 #: Added to that line when sessions is installed.
 SESSIONS_READ = "`moxi sessions read {old}` shows how it ended."
 #: The run event a director's call records the cache kind it read under (`kind`).
@@ -192,11 +195,14 @@ def text(*, by: str, brief: str | None = None, handoff: str | os.PathLike | None
 
 
 def relaunch_note(conn: sqlite3.Connection, row: store.LaunchRow) -> str | None:
-    """The line after the header of the first turn of a launch a director's relaunch
-    made, naming the old session, worded from the cache kind the call read
-    (`CACHE_EVENT`): `WENT_COLD` for `cold`, else `NO_MESSAGE`, then `SESSIONS_READ` when
-    sessions is installed. The run is the one the launch's `RELAUNCH_ENV` stamp names (a
-    repair's, the run it repairs). None for any other launch."""
+    """The line after the header of a director or outside relaunch's first turn.
+
+    A director's line names the old session, worded from the cache kind the call read
+    (`CACHE_EVENT`): `WENT_COLD` for `cold`, else `NO_MESSAGE`. An outside run uses
+    `OUTSIDE_MESSAGE`. Both add `SESSIONS_READ` when sessions is installed. The run is
+    the one the launch's `RELAUNCH_ENV` stamp names (a repair's, the run it repairs).
+    None for any other launch.
+    """
     from .listeners import RELAUNCH_ENV
 
     if not row.relaunch_of or not row.handoff_path:
@@ -207,12 +213,15 @@ def relaunch_note(conn: sqlite3.Connection, row: store.LaunchRow) -> str | None:
            and run.run_id not in seen):
         seen.add(run.run_id)
         run = store.get_run(conn, run.repair_of)
-    if run is None or run.mode != "director":
+    if run is None or run.mode not in ("director", "outside"):
         return None
-    kinds = [event.detail.get("kind") for event in store.run_events(conn, run.run_id)
-             if event.kind == CACHE_EVENT]
-    words = WENT_COLD if kinds and kinds[-1] == "cold" else NO_MESSAGE
-    line = words.format(old=run.session_id, by=run.actor)
+    if run.mode == "outside":
+        line = OUTSIDE_MESSAGE.format(old=run.session_id)
+    else:
+        kinds = [event.detail.get("kind") for event in store.run_events(conn, run.run_id)
+                 if event.kind == CACHE_EVENT]
+        words = WENT_COLD if kinds and kinds[-1] == "cold" else NO_MESSAGE
+        line = words.format(old=run.session_id, by=run.actor)
     if modules.available("sessions"):
         line += " " + SESSIONS_READ.format(old=run.session_id)
     return line
@@ -238,6 +247,12 @@ def ref(request_id: str) -> str:
 
 
 # -- turns --------------------------------------------------------------------------------
+
+
+def turns_installed() -> bool:
+    """Whether turns is there to ask: installed, or stood in for through the seam
+    `turns_api` reads. True says nothing of whether its API loads."""
+    return bool(os.environ.get(TURNS_ENV)) or modules.available("turns")
 
 
 def turns_api(*, quiet: bool = False) -> Any | None:
@@ -640,9 +655,9 @@ def deliver(request_id: str, *, pid: int | None = None, out: TextIO | None = Non
 
 
 __all__ = ["BRIEF_HEADER", "CACHE_EVENT", "EVENT", "HANDOFF_HEADER", "HANDOFF_UNREADABLE",
-           "NO_MESSAGE", "NO_READY", "NO_TURNS", "RELAUNCH_HEADER", "SESSIONS_READ",
-           "TURNS_INTERFACE", "TURNS_ENV", "TURN_END_RETRY_S", "UNCONFIRMED", "WENT_COLD",
-           "HandoffUnreadable", "Outcome", "actor", "deliver", "deliverer_argv",
-           "ends_with_its_turn", "finish_turn", "host_where", "on_argv", "read_handoff",
-           "ref", "relaunch_note", "run_log", "send", "start_deliverer", "text",
-           "turns_api"]
+           "NO_MESSAGE", "NO_READY", "NO_TURNS", "OUTSIDE_MESSAGE", "RELAUNCH_HEADER",
+           "SESSIONS_READ", "TURNS_INTERFACE", "TURNS_ENV", "TURN_END_RETRY_S",
+           "UNCONFIRMED", "WENT_COLD", "HandoffUnreadable", "Outcome", "actor", "deliver",
+           "deliverer_argv", "ends_with_its_turn", "finish_turn", "host_where", "on_argv",
+           "read_handoff", "ref", "relaunch_note", "run_log", "send", "start_deliverer",
+           "text", "turns_api", "turns_installed"]

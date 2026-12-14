@@ -17,6 +17,8 @@ import moxi.store
 from moxi_sessions import api as sessions
 from moxi_usage import api, cli, index, reports, skills, store
 
+from conftest import stored
+
 ClaudeTranscript = sessions.testing.ClaudeTranscript
 
 SESSION_A = "0190b000-0000-7000-8000-0000000000aa"
@@ -69,7 +71,7 @@ def loads(path=None):
     sql = ("SELECT f.path, l.id, l.name, l.dir, l.via, l.copy, l.final, l.ok, l.turn,"
            " l.agent, l.won FROM loads l JOIN files f ON f.id = l.file_id")
     if path is not None:
-        return rows(sql + " WHERE f.path = ? ORDER BY l.at, l.id", str(path))
+        return rows(sql + " WHERE f.path = ? ORDER BY l.at, l.id", stored(path))
     return rows(sql + " ORDER BY f.path, l.at, l.id")
 
 
@@ -210,10 +212,10 @@ def test_a_branch_copied_from_line_1_is_counted_once_in_its_source(roots):
     b.write()
     run()
     held = {row["path"]: row for row in loads()}
-    assert held[str(b.path)]["copy"] == 1 and held[str(t.path)]["copy"] == 0
-    assert held[str(t.path)]["id"] == held[str(b.path)]["id"]
+    assert held[stored(b.path)]["copy"] == 1 and held[stored(t.path)]["copy"] == 0
+    assert held[stored(t.path)]["id"] == held[stored(b.path)]["id"]
     # the copy is larger and ties on its first request, yet the source holds the claim
-    assert (held[str(t.path)]["won"], held[str(b.path)]["won"]) == (1, 0)
+    assert (held[stored(t.path)]["won"], held[stored(b.path)]["won"]) == (1, 0)
     [row] = report().rows
     assert row["loads"] == 1
     assert report().total["sessions"] == [{"harness": "claude", "session": SESSION_A}]
@@ -232,9 +234,9 @@ def test_an_unmarked_copy_with_no_outcome_is_listed_after_the_finished_row(roots
     c.write()
     run()
     held = {row["path"]: row for row in loads()}
-    assert held[str(c.path)]["id"] == call_id == held[str(t.path)]["id"]
-    assert held[str(c.path)]["final"] == 0 and held[str(c.path)]["copy"] == 0
-    assert (held[str(t.path)]["won"], held[str(c.path)]["won"]) == (1, 0)
+    assert held[stored(c.path)]["id"] == call_id == held[stored(t.path)]["id"]
+    assert held[stored(c.path)]["final"] == 0 and held[stored(c.path)]["copy"] == 0
+    assert (held[stored(t.path)]["won"], held[stored(c.path)]["won"]) == (1, 0)
     [row] = report().rows
     assert row["dir"] == SKILL_DIR and row["loads"] == 1
 

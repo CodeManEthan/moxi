@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -18,7 +19,7 @@ from moxi_launcher import store
 from moxi_launcher.compose import Additions, Context, claude, codex, common
 
 SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
-PF = "/state/runs/r1.prompt.md"
+PF = str(Path("/state/runs") / "r1.prompt.md")
 HOST = "/env/bin/moxi-turns-codex-host"
 CLAUDE_HEAD = ["--session-id", SID, "--append-system-prompt-file", PF]
 CLAUDE_TAIL = ["--permission-mode", "default"]
@@ -57,6 +58,9 @@ CLAUDE_ROWS = [
     ({"disallowed_tools": ["WebFetch"]}, ["--disallowedTools", "WebFetch"]),
     ({"mcp_config": ["/m/a.json", "/m/b.json"]},
      ["--mcp-config", "/m/a.json", "--mcp-config", "/m/b.json"]),
+    # A settings file's name is given as the system spells the path.
+    ({"settings": "/s/role.json"}, ["--settings", str(Path("/s/role.json"))]),
+    ({"strict_mcp_config": True}, ["--strict-mcp-config"]),
     ({"add_dir": ["/a", "/b"]}, ["--add-dir", "/a", "--add-dir", "/b"]),
     ({"native_name": "planner"}, ["-n", "planner"]),
 ]
@@ -100,7 +104,8 @@ def test_every_claude_row_composed_at_once_in_its_order():
     values = claude_values(
         agent="reviewer", model="opus", effort="high", tools=["Bash"],
         allowed_tools=["Read"], disallowed_tools=["WebFetch"], mcp_config=["/m.json"],
-        add_dir=["/a"], native_name="lead", remote_control=True,
+        settings="/s/role.json", strict_mcp_config=True, add_dir=["/a"],
+        native_name="lead", remote_control=True,
         permission_mode="acceptEdits", extra_flags=["--verbose", "--debug", "api"])
     additions = Additions(argv=("--plugin-dir", "/p/runner", "--plugin-dir", "/p/gate"),
                           env={"MOXI_TURNS_COMMANDS": "exit"})
@@ -111,7 +116,8 @@ def test_every_claude_row_composed_at_once_in_its_order():
         "--agent", "reviewer", "--model", "opus", "--effort", "high", "--tools", "Bash",
         "--allowedTools", "Read", "--disallowedTools", "WebFetch",
         "--plugin-dir", "/p/runner", "--plugin-dir", "/p/gate", "--mcp-config", "/m.json",
-        "--add-dir", "/a", "-n", "lead", "--remote-control",
+        "--settings", str(Path("/s/role.json")), "--strict-mcp-config", "--add-dir", "/a",
+        "-n", "lead", "--remote-control",
         "--permission-mode", "acceptEdits", "--verbose", "--debug", "api"]
     # With turns the brief is the first turn, not the opening prompt.
     assert got.prompt is None and got.first == "Brief from launcher, launched by ann\n\nb"
@@ -210,6 +216,29 @@ def test_a_headless_claude_launch_with_an_identity_runs_the_wrapper_where_comms_
     assert "-p" not in got.argv and first_mod.on_argv(got.argv)
 
 
+FORKED = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+
+
+@pytest.mark.parametrize("fields, passthrough", [
+    ({"resume": True}, ["--resume", SID]),
+    ({"fork_of": FORKED}, ["--resume", FORKED, "--fork-session"]),
+], ids=["continued", "forked"])
+def test_a_continued_or_forked_headless_claude_launch_passes_its_resume_to_the_wrapper(
+        fields, passthrough):
+    values = claude_values(identity="planner", target="headless")
+    got = claude.compose(values, ctx(modules=frozenset({"comms"}), comms_headless=True,
+                                     brief="b", **fields))
+    assert got.mode == "print"
+    at = got.argv.index("--")
+    wrapper, tail = list(got.argv[:at]), list(got.argv[at + 1:])
+    assert wrapper[wrapper.index("--session-id") + 1] == SID, \
+        "the wrapper names the session; comms puts the id on turns' host"
+    assert tail[:len(passthrough)] == passthrough
+    assert "--session-id" not in tail
+    assert not {"-p", "--print", "--output-format", "--input-format"} & set(got.argv), \
+        "nothing turns' Claude host owns"
+
+
 @pytest.mark.parametrize("target", ["terminal", "slot"])
 def test_claude_is_interactive_in_this_terminal_and_a_slot(target):
     assert claude.compose(claude_values(target=target), ctx()).mode == "interactive"
@@ -278,7 +307,7 @@ def test_the_codex_window_reader_prefers_the_maximum_and_falls_back(tmp_path):
     assert codex.context_window(None, env) is None
 
 
-@pytest.mark.parametrize("harness", ["antigravity", "grok", "muse"])
+@pytest.mark.parametrize("harness", ["antigravity", "grok"])
 def test_compaction_off_warns_when_a_harness_has_no_known_per_run_control(harness):
     got = compose.compose({"harness": harness, "cwd": "/work"},
                           ctx(session_id=None, compaction_enabled=False))
@@ -320,7 +349,7 @@ def test_compaction_on_keeps_each_harness_existing_composition(harness, tmp_path
     assert got.settings_file is None
     assert claude.DISABLE_AUTO_COMPACT_ENV not in got.env
     assert not [word for word in got.argv if "compact_token_limit" in word
-                or "model_context_window" in word]
+                or "model_context_window" in word or "context_compaction" in word]
     assert not [warning for warning in got.warnings if "compaction" in warning]
 
 
@@ -419,6 +448,20 @@ def test_the_codex_orders_cover_every_row():
     assert set(codex.ORDER) == names
     assert set(codex.HOST_ORDER) == {row.name for row in catalog.load("codex")
                                      if "host" in row.modes}
+
+
+@pytest.mark.parametrize("mode", ["interactive", "exec", "host"])
+def test_a_codex_mcp_server_switch_composes_in_every_mode(mode):
+    links = frozenset({"turns"}) if mode == "host" else frozenset()
+    target = "headless" if mode == "exec" else "terminal"
+    got = codex.compose(
+        codex_values(target=target, config=["mcp_servers.memory.enabled=false"]),
+        ctx(session_id=None, modules=links, host=HOST, brief="b"))
+    flag = "--option" if mode == "host" else "-c"
+    at = got.argv.index(flag)
+    while got.argv[at + 1] != "mcp_servers.memory.enabled=false":
+        at = got.argv.index(flag, at + 1)
+    assert got.argv[at:at + 2] == (flag, "mcp_servers.memory.enabled=false")
 
 
 def test_every_codex_row_composed_at_once_in_each_mode():
@@ -671,6 +714,9 @@ def test_a_headless_codex_launch_with_an_identity_needs_turns_host():
                       ctx(**{**HEADLESS_CODEX, "host": None}, brief="b"))
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=(
+    "Windows: Python has no Unix sockets, so a headless Codex launch is exec there "
+    "(the no-Unix-sockets row covers it)"))
 def test_a_headless_codex_launch_without_an_identity_runs_the_host_with_no_window():
     got = codex.compose(codex_values(target="headless"),
                         ctx(**HEADLESS_CODEX, brief="b"))
@@ -878,6 +924,131 @@ def test_a_stable_prefix_moves_launch_facts_into_the_first_turn():
     assert "project cwd:   /work" in got.prompt
     assert f"session id:    {SID}" in got.prompt
     assert "start posture: go" in got.prompt
+
+
+def _pool(identity: str, **fields):
+    """A headless Claude launch under the comms name `identity`, composed as the queue
+    composes one."""
+    return claude.compose(
+        claude_values(identity=identity, target="headless", posture="go"),
+        ctx(modules=frozenset({"comms"}), comms_headless=True, brief="Check it.",
+            **fields))
+
+
+def _brief_of(got) -> str:
+    return got.argv[got.argv.index("--brief") + 1]
+
+
+def test_a_stable_prefix_keeps_the_pool_name_out_of_the_system_prompt():
+    one = _pool("pool-helper", stable_prefix=True)
+    two = _pool("pool-worker-2", stable_prefix=True)
+    assert one.prompt_file.text == two.prompt_file.text
+    for got, name in ((one, "pool-helper"), (two, "pool-worker-2")):
+        assert name not in got.prompt_file.text
+        assert "identity:" not in got.prompt_file.text
+        assert f"identity:      {name}" in _brief_of(got)
+        assert "forked from:" not in _brief_of(got)
+
+
+def test_without_a_stable_prefix_the_system_prompt_keeps_the_name():
+    got = _pool("pool-helper")
+    assert "identity:      pool-helper" in got.prompt_file.text
+    assert "identity:" not in _brief_of(got)
+
+
+def test_a_scoped_name_shows_with_its_scope_in_the_first_turn():
+    got = claude.compose(
+        claude_values(identity="planner", scope="moxi", target="headless"),
+        ctx(modules=frozenset({"comms"}), comms_headless=True, brief="b",
+            stable_prefix=True))
+    assert "identity:      planner@moxi" in _brief_of(got)
+    assert "moxi" not in got.prompt_file.text.replace("project key", "")
+
+
+def test_a_shown_comms_name_comes_from_identity_shown(monkeypatch):
+    # Brackets are what identity.shown returns here. A second spelling of
+    # name@scope cannot satisfy this, and a missing name stays absent.
+    from moxi_launcher import api, identity
+
+    real = identity.shown
+
+    def marked(name, scope):
+        return f"[{real(name, scope)}]"
+
+    monkeypatch.setattr(identity, "shown", marked)
+    assert not hasattr(common, "shown_identity")
+    assert "shown_identity" not in common.__all__
+
+    block = common.identity_block(cwd="/work", identity="planner", scope="moxi")
+    assert "identity:      [planner@moxi]" in block
+    bare = common.identity_block(cwd="/work", identity="planner")
+    assert "identity:      [planner]" in bare
+    carried = common.identity_block(cwd="/work", identity="planner@moxi", scope="other")
+    assert "identity:      [planner@moxi]" in carried
+    assert "identity:" not in common.identity_block(cwd="/work")
+
+    got = claude.compose(
+        claude_values(identity="planner", scope="moxi", target="headless"),
+        ctx(modules=frozenset({"comms"}), comms_headless=True, brief="b",
+            stable_prefix=True))
+    assert "identity:      [planner@moxi]" in _brief_of(got)
+
+    assert api._parent_name(SimpleNamespace(identity="planner", scope="moxi")) == (
+        "[planner@moxi]")
+    assert api._parent_name(None) is None
+    assert api._parent_name(SimpleNamespace(identity=None, scope="moxi")) is None
+    assert api._parent_name(SimpleNamespace(identity="", scope="moxi")) is None
+
+    row = SimpleNamespace(identity="planner", scope="moxi", values={})
+    replayed = compose._replay(SimpleNamespace(replay=True, fork_of="base-session", row=row))
+    assert replayed["fork_of_name"] == "[planner@moxi]"
+    nameless = SimpleNamespace(identity=None, scope=None, values={})
+    missed = compose._replay(
+        SimpleNamespace(replay=True, fork_of="base-session", row=nameless))
+    assert missed["fork_of_name"] is None
+    blank = compose._replay(SimpleNamespace(
+        replay=True, fork_of="base-session",
+        row=SimpleNamespace(identity="", scope="moxi", values={})))
+    assert blank["fork_of_name"] is None
+
+
+BASE_SID = "0d9e8f7a-6b5c-4d3e-9f2a-1b0c9d8e7f6a"
+
+
+def test_a_fork_under_another_name_disowns_the_bases_session_and_name():
+    got = _pool("pool-worker-2", stable_prefix=True, fork_of=BASE_SID,
+                fork_of_name="pool-helper")
+    brief = _brief_of(got)
+    assert "identity:      pool-worker-2\nforked from:   " in brief
+    assert (f"forked from:   session {BASE_SID}, which ran as pool-helper; any THIS LAUNCH "
+            f"block, comms name, roster or recent-sessions list written for {BASE_SID} or "
+            "pool-helper is that session's, not yours") in brief
+    at = got.argv.index("--")
+    assert got.argv[got.argv.index("--name") + 1] == "pool-worker-2"
+    # The base's name is in the argv only inside the first turn's forked-from line.
+    assert [w for w in got.argv if "pool-helper" in w] == [brief]
+    assert brief.count("pool-helper") == 2
+    assert "pool-helper" not in " ".join(got.argv[at + 1:])
+    assert "pool-helper" not in got.prompt_file.text
+    assert not any("pool-helper" in f"{k}={v}" for k, v in got.env.items())
+
+
+@pytest.mark.parametrize("base_name", ["pool-helper", None])
+def test_a_fork_under_the_bases_name_or_of_a_nameless_base_disowns_the_session_only(
+        base_name):
+    got = _pool("pool-helper", stable_prefix=True, fork_of=BASE_SID,
+                fork_of_name=base_name)
+    assert (f"forked from:   session {BASE_SID}; any THIS LAUNCH block or recent-sessions "
+            f"list written for {BASE_SID} is that session's, not yours") in _brief_of(got)
+    assert "which ran as" not in _brief_of(got)
+
+
+def test_a_fork_without_a_stable_prefix_composes_as_before():
+    got = _pool("pool-worker-2", fork_of=BASE_SID, fork_of_name="pool-helper")
+    plain = _pool("pool-worker-2", fork_of=BASE_SID)
+    assert got.argv == plain.argv and got.prompt_file.text == plain.prompt_file.text
+    assert "forked from:" not in _brief_of(got) + got.prompt_file.text
+    assert "identity:      pool-worker-2" in got.prompt_file.text
 
 
 def test_the_codex_listener_loads_no_composer_until_it_holds_a_launch():

@@ -1,5 +1,5 @@
 """turns' SETUP and TEARDOWN, the placed copy of the marketplace, the plugin folders for
-one launch (which writes nothing), and the Claude doctor rows.
+one launch, and the Claude doctor rows.
 `claude` is a stand-in on PATH; no test runs the real one, and none reads or writes the
 package's own folder (conftest's `claude_root`). The placed copy goes to turns' data dir
 in the test's own home."""
@@ -7,8 +7,11 @@ in the test's own home."""
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -16,7 +19,7 @@ import pytest
 import moxi_turns as turns
 from conftest import write_config
 from moxi import paths
-from moxi_dev.testing import PROC_WAIT_S
+from moxi_dev.testing import PROC_WAIT_S, toml_string
 from moxi_turns import claude_setup
 
 @pytest.fixture
@@ -32,6 +35,14 @@ def _log(state: Path) -> list[str]:
     except OSError:
         return []
 
+
+#: The mark of a reach that asks `claude`: it runs the plugin list only where it can kill
+#: the command's whole process group at the bound, so on Windows the reach reads None.
+ASKS_CLAUDE = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows: no POSIX process groups (os.killpg), so the reach never runs claude "
+           "there and reads None, which test_the_reach_is_none_without_posix_process_groups "
+           "covers")
 
 @pytest.fixture
 def placed(turns_env, claude_root):
@@ -92,9 +103,10 @@ def test_endpoint_json_names_this_env_script(placed):
 
 
 def test_the_config_key_wins_and_must_be_absolute(turns_env, placed):
-    write_config(turns_env, '[claude]\nendpoint = "/opt/elsewhere/moxi-turns-endpoint"\n')
+    elsewhere = os.path.abspath("/opt/elsewhere/moxi-turns-endpoint")
+    write_config(turns_env, f'[claude]\nendpoint = {toml_string(elsewhere)}\n')
     claude_setup.write_endpoint_file()
-    assert claude_setup.read_endpoint_file()["command"] == "/opt/elsewhere/moxi-turns-endpoint"
+    assert claude_setup.read_endpoint_file()["command"] == elsewhere
     write_config(turns_env, '[claude]\nendpoint = "relative/endpoint"\n')
     with pytest.raises(claude_setup.SetupError):
         claude_setup.write_endpoint_file()
@@ -122,7 +134,8 @@ def test_two_setups_at_once_both_write_and_leave_no_temp_file(placed):
     assert set(written) == {runner / "endpoint.json"}
     assert claude_setup.read_endpoint_file()["command"] == str(paths.script("moxi-turns-endpoint"))
     assert [p.name for p in runner.iterdir() if "endpoint" in p.name] == ["endpoint.json"]
-    assert (runner / "endpoint.json").stat().st_mode & 0o777 == 0o644
+    if os.name != "nt":                 # mode bits are POSIX's
+        assert (runner / "endpoint.json").stat().st_mode & 0o777 == 0o644
     assert _temps(placed) == []
     assert _status() == [(placed, "ok")]
 
@@ -138,6 +151,25 @@ def test_a_failed_write_leaves_no_temp_file(placed, monkeypatch):
     assert _temps(placed) == []
 
 
+def test_the_write_goes_through_the_cores_retrying_replace(placed, monkeypatch):
+    """The core's replace is the one that waits out a replace Windows refuses for a
+    moment (another write of the same file at once)."""
+    from moxi import files
+
+    moves = []
+    real = files.replace
+
+    def spy(src, dst):
+        moves.append(Path(dst).name)
+        real(src, dst)
+
+    monkeypatch.setattr(files, "replace", spy)
+    claude_setup.write_endpoint_file()
+    assert moves == ["endpoint.json"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a read-only folder is made by mode bits, "
+                    "which Windows doesn't read")
 def test_a_read_only_runner_dir_is_a_setup_error(placed):
     runner = placed / "moxi-turns"
     runner.chmod(0o555)
@@ -199,6 +231,34 @@ def test_setup_adds_the_marketplace_and_both_plugins_then_skips(turns_env, claud
     assert (placed / "moxi-turns" / "endpoint.json").is_file()
     assert "placed the Claude plugin" not in capsys.readouterr().out
     assert _status() == [(placed, "ok")]
+
+
+def test_setup_again_keeps_every_placed_file_but_rewrites_endpoint_json(
+        turns_env, claude_root, fake_claude, monkeypatch, capsys):
+    assert claude_setup.setup() == 0
+    placed = claude_setup.placed_root()
+    endpoint = placed / "moxi-turns" / "endpoint.json"
+    ledger = paths.core().state_dir() / "placed.json"
+    before = _tree(placed, ledger)
+    real = claude_setup.place_copy
+    placed_results = []
+
+    def place():
+        result = real()
+        placed_results.append(result)
+        return result
+
+    monkeypatch.setattr(claude_setup, "place_copy", place)
+    capsys.readouterr()
+    assert claude_setup.setup() == 0
+    assert placed_results == [(placed, [])]
+    after = _tree(placed, ledger)
+    assert {path: value for path, value in after.items()
+            if path != endpoint and path.is_file()} == \
+        {path: value for path, value in before.items()
+         if path != endpoint and path.is_file()}
+    assert after[endpoint] != before[endpoint]
+    assert "placed the Claude plugin" not in capsys.readouterr().out
 
 
 def test_setup_refuses_a_marketplace_of_the_same_name_elsewhere(turns_env, claude_root,
@@ -350,27 +410,154 @@ def test_the_volatile_paths_never_count_as_a_change(placed, claude_root, capsys)
     assert claude_setup.claude_plugin_dirs()[0] == (placed / "moxi-turns").resolve()
 
 
-def test_launch_uses_the_current_copy_and_falls_back_to_the_package(placed, claude_root):
-    package = ((claude_root / "moxi-turns").resolve(),
-               (claude_root / "moxi-turns-gate").resolve())
-    # Placed, but no endpoint.json says which turns placed it.
-    assert claude_setup.claude_plugin_dirs() == package
+def test_launch_uses_the_current_copy_and_writes_nothing(placed, claude_root):
     claude_setup.write_endpoint_file()
+    roots = (placed, paths.core().state_dir(), claude_root)
+    before = _tree(*roots)
     assert claude_setup.claude_plugin_dirs() == ((placed / "moxi-turns").resolve(),
                                                  (placed / "moxi-turns-gate").resolve())
-    # The package changed under the copy: stale.
-    (claude_root / "moxi-turns" / "hooks.json").write_text("{}")
-    assert _status() == [(placed, "stale")]
-    assert claude_setup.claude_plugin_dirs() == package
-    (claude_root / "moxi-turns" / "hooks.json").unlink()
+    assert _tree(*roots) == before
+
+
+def test_two_installs_launch_alternately_without_replacing_each_others_copy(
+        placed, claude_root, tmp_path, monkeypatch, caplog):
+    owner_env = tmp_path / "owner-env"
+    other_env = tmp_path / "other-env"
+    claude_setup.write_endpoint_file()
+    endpoint = placed / "moxi-turns" / "endpoint.json"
+    endpoint.write_text(json.dumps({**json.loads(endpoint.read_text()),
+                                    "environment": str(owner_env)}))
+    ledger = paths.core().state_dir() / "placed.json"
+    other_source = tmp_path / "other-source"
+    shutil.copytree(claude_root, other_source)
+    (other_source / "moxi-turns" / "other-install.txt").write_text("other")
+
+    def use(source, prefix):
+        monkeypatch.setattr(claude_setup, "claude_root", lambda: source)
+        monkeypatch.setattr(claude_setup.sys, "prefix", str(prefix))
+
+    original = _tree(placed, ledger)
+    endpoint_bytes = endpoint.read_bytes()
+    use(other_source, other_env)
+    state, detail = claude_setup.placed_copy()
+    assert state == "foreign" and str(owner_env) in detail
+    other_dirs = ((other_source / "moxi-turns").resolve(),
+                  (other_source / "moxi-turns-gate").resolve())
+    with caplog.at_level(logging.WARNING, logger="moxi.turns.claude"):
+        assert claude_setup.claude_plugin_dirs() == other_dirs
+    assert _tree(placed, ledger) == original
+    assert endpoint.read_bytes() == endpoint_bytes
+    with pytest.raises(claude_setup.SetupError, match=str(owner_env)):
+        claude_setup.place_copy(lock_timeout_s=0)
+    assert _tree(placed, ledger) == original
+
+    use(claude_root, owner_env)
+    assert claude_setup.claude_plugin_dirs() == (
+        (placed / "moxi-turns").resolve(), (placed / "moxi-turns-gate").resolve())
+    assert _tree(placed, ledger) == original
+    assert endpoint.read_bytes() == endpoint_bytes
+
+    use(other_source, other_env)
+    with caplog.at_level(logging.WARNING, logger="moxi.turns.claude"):
+        assert claude_setup.claude_plugin_dirs() == other_dirs
+    assert _tree(placed, ledger) == original
+    assert endpoint.read_bytes() == endpoint_bytes
+    messages = [record.getMessage() for record in caplog.records
+                if record.name == "moxi.turns.claude"]
+    assert len(messages) == 2
+    assert all(str(owner_env) in message and "without changing" in message
+               for message in messages)
+
+
+@pytest.mark.parametrize("kind", ["source", "endpoint"])
+def test_launch_refreshes_a_behind_copy_and_uses_it(placed, claude_root, kind):
+    package = ((claude_root / "moxi-turns").resolve(),
+               (claude_root / "moxi-turns-gate").resolve())
+    claude_setup.write_endpoint_file()
+    if kind == "source":
+        (claude_root / "moxi-turns" / "hooks.json").write_text("{}")
+        assert _status() == [(placed, "stale")]
+    else:
+        endpoint = placed / "moxi-turns" / "endpoint.json"
+        data = json.loads(endpoint.read_text())
+        endpoint.write_text(json.dumps({**data, "version": "0.0.1"}))
+    state, why = claude_setup.placed_copy()
+    assert state == "behind", why
+    assert claude_setup.claude_plugin_dirs() == ((placed / "moxi-turns").resolve(),
+                                                 (placed / "moxi-turns-gate").resolve())
     assert claude_setup.placed_copy()[0] == "current"
-    # Placed by another version of turns.
+    if kind == "source":
+        assert (placed / "moxi-turns" / "hooks.json").is_file()
+    from moxi_turns.endpoint import package_version
+
+    assert claude_setup.read_endpoint_file()["version"] == package_version()
+    assert claude_setup.claude_plugin_dirs() != package
+
+
+def test_launch_does_not_wait_for_the_core_lock(placed, claude_root, caplog):
+    from concurrent.futures import ThreadPoolExecutor
+
+    claude_setup.write_endpoint_file()
+    (claude_root / "moxi-turns" / "hooks.json").write_text("{}")
+    package = ((claude_root / "moxi-turns").resolve(),
+               (claude_root / "moxi-turns-gate").resolve())
+    holder = subprocess.Popen(
+        [sys.executable, "-c",
+         "import sys\nfrom moxi import files\n"
+         "with files.lock(sys.argv[1], timeout_s=5):\n"
+         "    print('held', flush=True)\n    sys.stdin.read()\n",
+         str(paths.core_lock())],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    pool = ThreadPoolExecutor(max_workers=1)
+    timed_out = False
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        with caplog.at_level(logging.WARNING, logger="moxi.turns.claude"):
+            launched = pool.submit(claude_setup.claude_plugin_dirs)
+            try:
+                result = launched.result(timeout=2)
+            except TimeoutError:
+                timed_out = True
+                result = None
+    finally:
+        holder.stdin.close()
+        holder.wait(PROC_WAIT_S)
+    if timed_out:
+        launched.result(timeout=PROC_WAIT_S)
+    pool.shutdown(wait=True)
+    assert not timed_out, "the launch waited for the held core lock"
+    assert result == package
+    messages = [record.getMessage() for record in caplog.records
+                if record.name == "moxi.turns.claude"]
+    assert len(messages) == 1 and "could not be placed again" in messages[0]
+
+
+@pytest.mark.parametrize("failure", ["raises", "stays-behind"])
+def test_launch_warns_once_and_uses_the_package_when_refresh_fails(
+        placed, claude_root, monkeypatch, caplog, failure):
+    claude_setup.write_endpoint_file()
     endpoint = placed / "moxi-turns" / "endpoint.json"
     data = json.loads(endpoint.read_text())
     endpoint.write_text(json.dumps({**data, "version": "0.0.1"}))
-    state, why = claude_setup.placed_copy()
-    assert state == "behind" and "0.0.1" in why
-    assert claude_setup.claude_plugin_dirs() == package
+    package = ((claude_root / "moxi-turns").resolve(),
+               (claude_root / "moxi-turns-gate").resolve())
+    if failure == "raises":
+        def fail():
+            raise claude_setup.SetupError("no room")
+
+        monkeypatch.setattr(claude_setup, "refresh_copy", fail)
+    else:
+        monkeypatch.setattr(claude_setup, "refresh_copy", lambda: placed)
+    with caplog.at_level(logging.WARNING, logger="moxi.turns.claude"):
+        assert claude_setup.claude_plugin_dirs() == package
+    messages = [record.getMessage() for record in caplog.records
+                if record.name == "moxi.turns.claude"]
+    assert len(messages) == 1
+    assert messages[0].startswith(
+        f"turns: the placed Claude plugin at {placed} is behind and could not be placed "
+        "again (")
+    assert messages[0].endswith(
+        "); this launch loads the package's folder, which a reinstall rewrites")
 
 
 def test_a_launch_through_launch_additions_names_the_placed_dirs(placed):
@@ -486,7 +673,8 @@ def test_rows_name_the_plugins_endpoint_json_and_the_version(turns_env, placed,
     assert rows["claude code"].state == "ok"
     claude_setup.write_endpoint_file()
     assert _rows()["claude endpoint.json"].state == "ok"
-    write_config(turns_env, '[claude]\nendpoint = "/opt/moved/moxi-turns-endpoint"\n')
+    moved = os.path.abspath("/opt/moved/moxi-turns-endpoint")
+    write_config(turns_env, f'[claude]\nendpoint = {toml_string(moved)}\n')
     assert _rows()["claude endpoint.json"].state == "warn"      # names a command no longer given
     os.environ["FAKE_CLAUDE_VERSION"] = "9.9.9"
     row = _rows()["claude code"]
@@ -645,6 +833,7 @@ def _name_in_endpoint_file(placed: Path, command: str) -> None:
     (placed / "moxi-turns" / "endpoint.json").write_text(json.dumps({"command": command}))
 
 
+@ASKS_CLAUDE
 def test_the_reach_is_start_with_the_runner_and_a_current_endpoint_json(placed, fake_claude):
     _runner_listed(fake_claude, enabled=True)
     claude_setup.write_endpoint_file()
@@ -655,6 +844,7 @@ def test_the_reach_is_start_with_the_runner_and_a_current_endpoint_json(placed, 
     assert claude_setup.reach() == "start"
 
 
+@ASKS_CLAUDE
 def test_the_reach_is_setup_when_the_install_would_fix_it(placed, fake_claude):
     claude_setup.write_endpoint_file()
     _runner_listed(fake_claude, scope="project")
@@ -692,6 +882,7 @@ exit 0
 """
 
 
+@ASKS_CLAUDE
 def test_the_reach_is_none_past_its_bound_and_kills_a_child_holding_the_pipes(
         placed, fake_claude):
     import time
@@ -741,7 +932,7 @@ def test_the_reach_is_none_when_endpoint_json_names_another_executable(placed, f
 def test_the_reach_is_none_without_posix_process_groups(placed, fake_claude, monkeypatch):
     _runner_listed(fake_claude)
     claude_setup.write_endpoint_file()
-    monkeypatch.delattr(os, "killpg")
+    monkeypatch.delattr(os, "killpg", raising=False)            # none on Windows
     assert claude_setup.reach() is None
     assert "plugin list --json" not in _log(fake_claude)
 
@@ -755,6 +946,7 @@ def _tree(*roots: Path) -> dict:
     return out
 
 
+@ASKS_CLAUDE
 def test_the_reach_writes_nothing(turns_env, placed, fake_claude, claude_root):
     from moxi.paths import Layout
 

@@ -79,6 +79,7 @@ from typing import Any
 
 from moxi import exit as codes
 from moxi import proc
+from moxi import times
 
 from . import (catalog, first, fork, job, quiet, recycle, relaunch, slots,
                store, target)
@@ -350,23 +351,20 @@ class Shells:
 def background_shells(pid: int) -> list[int]:
     """The pids of `pid`'s children that are Claude Code tool shells: each background
     shell and Monitor of the session `claude` process `pid` runs. Read between turns,
-    when no tool call runs, every one is background work. Raises `OSError` when the
-    children can't be read."""
-    import psutil
-
-    try:
-        children = psutil.Process(pid).children()
-    except psutil.Error as exc:
-        raise OSError(f"process {pid}'s children: {exc}") from exc
-    found = []
+    when no tool call runs, every one is background work. The children are
+    `proc.children`'s, in start order; a child whose command line can't be read (one that
+    ended while it was read) is not counted. Raises `OSError` when the children can't be
+    read: `pid` names no live process, or `proc.children` gives no answer."""
+    found = proc.identity(pid)
+    children = proc.children(found) if found is not None else None
+    if children is None:
+        raise OSError(f"process {pid}'s children can't be read")
+    shells = []
     for child in children:
-        try:
-            argv = child.cmdline()
-        except psutil.Error:
-            continue  # a child that ended while it was read
-        if is_tool_shell(argv):
-            found.append(child.pid)
-    return found
+        argv = proc.cmdline(child.pid)
+        if argv is not None and is_tool_shell(argv):
+            shells.append(child.pid)
+    return shells
 
 
 def is_tool_shell(argv: list[str]) -> bool:
@@ -621,7 +619,7 @@ def exits(*, limit: int | None = None, before: str | datetime | None = None,
 
 def exit_line(row: store.ExitRow) -> str:
     """One line for an exit-log row."""
-    said = f"{row.at} {row.verdict}"
+    said = f"{times.moment(row.at, show_seconds=True)} {row.verdict}"
     if row.word:
         said += f" ({row.word})"
     said += (f" session {row.session_id}, launch {row.request_id}"

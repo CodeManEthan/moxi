@@ -2,6 +2,7 @@
 24-hour clock, a named zone and the machine's own, checked by exact text in a zone far
 from the process's own."""
 
+import sys
 import time
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
@@ -13,6 +14,9 @@ from moxi_sessions import api as sessions
 
 from moxi_memory import clock, cli, doctor, ingest, links, state
 from moxi_memory import search as searching
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32",
+                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
 
 T = sessions.testing
 #: 2023-11-14T22:13:20Z.

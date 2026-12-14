@@ -1,8 +1,8 @@
 # moxi-sessions
 
-Moxi's sessions module reads the records Claude Code, Codex and OpenCode keep of their
-own sessions, and turns each into one set of record kinds with one set of field names. It
-never changes a harness record. It keeps one bounded state file: an ended Claude Code
+Moxi's sessions module reads the records Claude Code, Codex, OpenCode, Grok Build and Pi
+keep of their own sessions, and turns each into one set of record kinds with one set of field
+names. It never changes a harness record. It keeps one bounded state file: an ended Claude Code
 shell's output tail, copied because Claude Code can clean that temporary output file before
 its transcript. It leaves what a record or a miss means to the caller.
 
@@ -13,7 +13,15 @@ It starts from one root per harness:
 - Codex's sessions root, `${CODEX_HOME:-~/.codex}/sessions`, where each thread is one or
   more rollout files (a compressed `.jsonl.zst` one is found and marked, but not read);
 - OpenCode's database, `${XDG_DATA_HOME:-~/.local/share}/opencode/opencode.db`, which it
-  opens read only and reads only the session, message and part tables of.
+  opens read only and reads only the session, message and part tables of;
+- Grok Build's sessions root, `${GROK_HOME:-~/.grok}/sessions` (under `%USERPROFILE%`
+  on Windows), where each session folder has `updates.jsonl` and may have
+  `summary.json`. The default was observed on Linux; the macOS and Windows locations
+  follow Grok Build's own documentation. Grok's per-profile daemon stores under
+  `<grok home>/daemon/run/<profile>` are not read;
+- Pi's sessions root, by default `~/.pi/agent/sessions`, where each session is one JSONL
+  file (see Pi under [The records](#the-records) for how the root is chosen and the two
+  layouts under it).
 
 For Claude Code and Codex it reads an ordered list of roots per harness (`roots()`), each
 with its kind (`held_in`). Claude starts with the reading process's account, then the
@@ -32,7 +40,8 @@ found by its thread id), and OpenCode's child sessions. Claude Code's listing of
 holds every agent of the session, nested ones included. A Codex listing, like OpenCode's,
 holds the direct children only: a nested spawn is listed by calling `subagents()` on the
 child's entry. A spawned Codex thread's header names its parent thread, its depth and its
-task.
+task. Grok Build subagents are reported as unsupported until a stored child has been read
+and its mapping tested.
 
 ## The records
 
@@ -56,7 +65,8 @@ Every harness's lines and rows map into the same ten kinds of record:
   too. Each carries the hook `event`, the harness's `label` for the run where it writes
   one, its `outcome` (`added` or `refused`) and its `text`. OpenCode's record marks no
   hook result, so its sessions give none here; with turns installed, the session's page
-  draws the refusals turns' OpenCode plugin keeps instead (under The page);
+  draws the refusals turns' OpenCode plugin keeps instead (under The page). Grok Build
+  sessions give none either;
 - `malformed`, a line or row that could not be read;
 - `other`, a line or row no other kind maps, with whether the harness's kind is one the
   mapping knows.
@@ -94,8 +104,71 @@ harness wrote the message itself: a Claude Code assistant message whose model is
 `<synthetic>`, a Codex `developer` or `system` message, and an OpenCode `summary`
 message. A message's text never makes it false.
 So a prompt sent through Claude Code's SDK, a command line typed at the prompt, and most
-user messages in Codex and OpenCode read as unknown: the harness does not say who wrote
-them.
+user messages in Codex, OpenCode and Grok Build read as unknown: the harness does not say
+who wrote them.
+
+Grok Build's `updates.jsonl` is an append-only stream of session updates. Sessions maps
+each message or thought chunk to one `message`, a tool start to `tool_call`, a completed
+or failed tool update to `tool_result`, compaction updates to `marker`, and each
+`turn_completed` to a turn-end `marker` carrying the input, cache-read, cache-write,
+output and reasoning token counts Grok wrote. It holds a prompt and any lines after it
+until the next update names the prompt's turn. `summary.json` supplies the session's
+title, folder, start and whether Grok says it was headless.
+
+Pi keeps one JSONL file per session, `<time>_<session id>.jsonl`, in one of two layouts:
+with no session folder set, in its agent dir's `sessions` folder under a folder named for
+the session's working directory (`--<cwd>--/<time>_<session id>.jsonl`); with one set
+(Pi's session-dir flag, `PI_CODING_AGENT_SESSION_DIR` or the `sessionDir` key of Pi's
+settings), flat in that folder. Line 1 is the header (the format
+version, the session id, the working directory, the start and, for a fork, the file it
+came from); every entry after it has an `id` and a `parentId`, so the file holds a tree,
+and the conversation is the branch from the root to the last entry. A user message maps
+to a `user` message; an assistant message to its reasoning, text and tool calls and then
+one `request`; a tool result to `tool_result`; a system message to a `system` message; a
+custom message, which an extension adds, to a `user` message with `injected` true and the
+extension's type as its `origin`. A `usage` entry is a `request`, a compaction its marker
+and summary (and a `request` when it names usage), `model_change` a `settings` marker,
+`session_info` a `title` marker, and any other entry `other`. A request is keyed by the
+provider's response id, else `<entry id>@<entry time>`, and carries its provider, model,
+usage and Pi's cost, with the API in its `extra` under `api`. A fork's file starts with a
+copy of its parent's entries: each record of a copied entry is marked carried
+(`is_carried`), so a count of what the fork spent leaves them out, and a `fork` marker
+stands where the fork's own entries begin, none on a read resumed past the copy. Versions
+1 and 2 are read as Pi migrates them; a newer version is unreadable. This is the reader
+module `moxi_sessions.pi`, which reads a file it is handed in either layout, with the test
+kit's `PiSession`, `fork`, `pi_usage` and `research_pair`. It is on the api as
+`moxi_sessions.api.pi`, which reads a file it is handed. The listing reads both layouts
+alike under the one root: a session file in a `--<cwd>--` folder and one kept flat in the
+root; a file whose name isn't a Pi session file's is not listed. `find`, `list`, `read`
+and `root` take Pi, and so do the doctor, the page and the connector. A read of a fork
+shows where it began, `Forked from <parent session id>`, and the row's `parent` names the
+parent session. A Pi file's header (`source.pi_header`) holds the session id, the
+working directory, the start and, for a fork, the parent session's id from line 1; its
+`version` is unknown, since line 1 writes the format's version, not Pi's.
+
+Pi's root (`source.pi_root`) is, in this order: sessions' `pi.root` setting;
+`PI_CODING_AGENT_SESSION_DIR` when it is set and not empty; the `sessionDir` key of the
+`settings.json` in Pi's agent folder (`PI_CODING_AGENT_DIR`, else `~/.pi/agent`) when it
+is a non-empty string; else `<agent dir>/sessions`. The agent folder, the variable and
+`sessionDir` are read by the core's Pi path reader (`moxi.paths.pi_path`) as Pi reads
+them: a leading `~` under Pi's home (on Windows `USERPROFILE`), a `file://` URL as its
+path and, on Windows, a Git Bash or WSL drive path (`/c/...`, `/mnt/c/...`) as `C:\...`.
+A folder that reader can't place, such as a `file://` URL Pi can't open, is taken as
+given, so the listing finds nothing there, and `moxi sessions root` says it can't be
+placed and what named it. A settings file that is missing, can't be
+read or isn't a JSON object gives no folder, and the rule goes on; one that starts with a
+byte-order mark is read past it, as Pi reads it.
+
+- A session folder set in a project's `<cwd>/.pi/settings.json` (Pi merges it over the
+  agent folder's, the project's winning) is out of sessions' reach, as one set with Pi's
+  session-dir flag is: sessions reads only the agent folder's settings. Such files are
+  read by path, or by setting `pi.root` to that folder. A relative `sessionDir` is the
+  same: Pi places it under each run's working directory, while sessions places it under
+  the working directory of the process reading.
+- The root is one folder. After a session folder is set, the files Pi wrote before in the
+  other layout (under `<agent dir>/sessions/--<cwd>--/`) stay where they were, and are
+  found only through `pi.root` or by path. Pi itself lists only the one folder too.
+- `pi.root`, when set, is the root the listing reads.
 
 Nothing is dropped without its fact represented: a line sessions cannot map still comes
 back as `malformed` or `other`. A paginated Codex history's completed `HookPrompt` item
@@ -120,8 +193,9 @@ it does not know as `other` and skips fields it does not know.
 
 ## Reading a session
 
-Five reads take a source (a file, or a session in OpenCode's database) and return its
-records with the session's header, all from one snapshot of the source:
+Five reads take a source (a file, a Grok Build session folder's `updates.jsonl`, or a
+session in OpenCode's database) and return its records with the session's header, all
+from one snapshot of the source:
 
 - `records` reads every record, oldest first, holding one line at a time.
 - `records_back` reads from the end, newest first, for a question about how a session
@@ -145,7 +219,7 @@ setting that names it was written before the turn the read reached.
 Other Moxi modules use it through `moxi_sessions.api` (cache reads its transcripts this
 way), and it adds four commands:
 
-- `moxi sessions find SESSION [--harness claude|codex|opencode] [--root PATH] [--json]`
+- `moxi sessions find SESSION [--harness claude|codex|opencode|muse|grok|antigravity] [--root PATH] [--json]`
   prints where a session's records are, or every root it looked in and why each held none,
   and exits 1 then. It looks in every non-archive root, then the harness's archive folders, then
   each `--root` (for OpenCode, a database). When no folder holds the session and an
@@ -155,7 +229,7 @@ way), and it adds four commands:
   root came from: a config key, an environment variable, or the harness's default; and
   each archive folder, without testing it.
 - `moxi sessions list [--harness H] [--since TIME] [--folder PATH] [--limit N] [--text]
-  [--json]` prints the main sessions of the three harnesses, newest change first, 30
+  [--json]` prints the main sessions of the six harnesses, newest change first, 30
   unless `--limit` asks for another number. Each line is a session: when it started, when
   it last changed (both in UTC), its harness, the name typed for it in the harness or
   else its folder, and its id. `-` stands for a fact the record did not give. A subagent
@@ -210,7 +284,7 @@ shell command that reads a secret file shows its first 160 characters, redacted.
 
 ## Listing sessions
 
-`sessions_list` (interface 4) answers the main sessions of all three roots as plain data,
+`sessions_list` (interface 4) answers the main sessions of all four roots as plain data,
 for a page or a caller that wants the same list: how many there are before and after its
 filters, how many each harness holds, and the sessions in groups. The main list is the
 sessions started in a terminal. The first group is those that changed in the last hour
@@ -269,13 +343,13 @@ of them.
 submitted as a person's text (the `user.text` item kind), but sessions does not read
 that kind as a typed mark, so it cannot say a Codex message was typed. To give Codex
 rows a `prompt`, sessions would need to read `user.text` as the mark and leave out the
-rollouts of `exec` runs, where a program passes the text. OpenCode rows have no `prompt`
-because OpenCode's record does not say who submitted a message.
+rollouts of `exec` runs, where a program passes the text. OpenCode and Grok Build rows
+have no `prompt` because their records do not say who submitted a message.
 
 A harness that is not on the machine is not a failure. When a harness's root is its
 default one and does not exist, the list holds nothing for that harness: no count and no
 reason. When a root you set (`claude.projects`, `claude.account_dirs`, `codex.sessions`,
-`opencode.database`)
+`opencode.database`, `grok.sessions`)
 does not exist, or any root exists and cannot be read, the answer names it under `roots`
 with the reason, gives no count for that harness, and still lists the others. When a
 root was listed but a folder or a file under it could not be, its sessions are missing
@@ -290,9 +364,9 @@ said in the session). `sessions_more` answers the next rows of a group from the 
 `sessions_newest` the same sessions as one run with no groups (what `moxi sessions list`
 prints), `session_dirs` the folders with how many sessions each holds, and
 `session_opened` one session's row with its last reply, the eight subagents that changed last and the
-harness's command for picking it up again. Claude Code's and OpenCode's commands work
-only in the session's folder, so they come with that folder, and no command is given when
-the folder was not read; Codex's runs anywhere and comes with no folder.
+harness's command for picking it up again. Claude Code's, OpenCode's and Grok Build's
+commands work only in the session's folder, so they come with that folder, and no command
+is given when the folder was not read; Codex's runs anywhere and comes with no folder.
 
 A list opens no transcript to find the sessions: it lists each root. To tell the sessions
 a program started from the others, it then reads the first lines of every session that
@@ -371,6 +445,9 @@ shell's kept output tail, nothing outlives a harness's own cleanup. `retention()
   compresses rollouts to `.jsonl.zst`, which sessions finds but can't read, and an
   archived thread's rollout moves under `archived_sessions/`, which sessions doesn't read.
 - OpenCode: sessions reads no retention setting for it.
+- Grok Build: `storage.cleanup_ttl_days` in `${GROK_HOME:-~/.grok}/config.toml`;
+  unset or zero keeps idle sessions, and a positive value deletes sessions idle for that
+  many days.
 
 sessions' setup prints these lines at install, and `moxi doctor sessions` shows them in its
 `retention` row, which warns when Codex compresses rollouts, a settings file can't be
@@ -385,15 +462,17 @@ shells, no output tail remains to copy. Codex needs no copy because its rollout 
 ended command's output. `moxi doctor sessions` reports the kept-tail store's size in its
 `shell tails` row.
 
-Three settings name the first root when it is not the usual one: `claude.projects`,
-`codex.sessions` and `opencode.database`. `claude.account_dirs` names the Claude Code
-account folders on the machine; each contains a `projects` folder. The reading process's
-own account always comes first, so it wins when two accounts hold the same session. Empty
-keeps the one-account default. For example:
+Four settings name the first root when it is not the usual one: `claude.projects`,
+`codex.sessions`, `opencode.database` and `grok.sessions`. `claude.account_dirs` names
+the Claude Code account folders on the machine; each contains a `projects` folder. The
+reading process's own account always comes first, so it wins when two accounts hold the
+same session. Empty keeps the one-account default. For example:
 
     moxi config set sessions claude.account_dirs '["~/.claude", "~/.claude-work"]'
 
-`moxi config sessions` shows all four settings.
+`pi.root` names Pi's sessions root (see Pi under "The records").
+
+`moxi config sessions` shows all five settings.
 
 ## Cowork
 
@@ -509,7 +588,17 @@ you turn it on, with `guard.transcript_read` (the install asks) or by adding
 
 When it is on, turns refuses, before it runs, an agent's call that names a path under a
 transcript root: Claude Code's Read, Grep and Glob, and a shell command on Claude Code or
-Codex. turns' shell reader splits a shell command into simple commands, each judged on its
+Codex. Pi's tools are judged too, once turns runs Pi's calls through its guards: `read`,
+`grep`, `find` and `ls` by their `path` (`grep`, `find` and `ls` by the working directory
+when they name none), each path read as Pi reads it by the core's Pi path reader (a
+leading `@` dropped, a `file://` URL taken as its path and, on Windows, `/c/...` or
+`/mnt/c/...` as `C:\...`), a path that reader can't place refused, and the commands of
+`bash` (read as sh) and `powershell` (read as
+PowerShell). Each harness's tools are told apart by the call's harness, so Claude Code's
+capitalised names on Pi, or Pi's lower-case ones on Claude Code, are not judged. A call a
+script of Pi's codemode tool makes is judged as a call of its own. sessions declares Pi's
+tools to turns only while turns' guard table lists Pi, since turns refuses a guard that
+names a harness it doesn't know; until then no Pi call is judged. turns' shell reader splits a shell command into simple commands, each judged on its
 own, and so are the commands of each substitution in it, a `$(...)` in double quotes or
 in an unquoted heredoc's body included; one is refused when one of its words, or the file
 one of its redirects names, is such a path. Where bash splits an unquoted `${...}`
@@ -549,8 +638,9 @@ The guard is a nudge, not a boundary. Its known gaps:
   substitutions of an unquoted one are.
 - A path counts only when it is a transcript root or lies under one, so a search that
   starts above a root passes: `grep -r x ~/.claude`, Grep with the path `~/.claude` and
-  the glob `projects/**`, or Glob with the path `~/.claude` and the pattern
-  `**/projects/*.jsonl`.
+  the glob `projects/**`, Glob with the path `~/.claude` and the pattern
+  `**/projects/*.jsonl`, or Pi's `find` or `grep` whose path is above a root (a `find`
+  is judged by its path alone; its pattern is not joined).
 - A script is read only where turns' shell reader finds one: a script file, text handed
   to a program other than a shell (`python -c`, `ssh`), a file or another program's
   output piped into a shell, and a shell option the reader doesn't know get past it. A
@@ -565,6 +655,10 @@ The guard is a nudge, not a boundary. Its known gaps:
 - A word that starts with `/` is read as a path even when it is text, quotes or not:
   `echo '<transcript path>'` is refused. A quoted
   sentence that holds such a path is one word that doesn't start with `/`, and passes.
+- On Windows the guard reads paths by Windows' rules (a drive or a share, either
+  separator, any case), but a command's words by sh's, as Git Bash reads them: an
+  unquoted `C:\Users\...` there is `C:Users...` to bash and to the guard, and passes.
+  Quoted, or with forward slashes, it is read.
 
 ## The page
 
@@ -674,7 +768,9 @@ each with its time and cut at 600 characters; up to eight of its subagents, the 
 changed last, each with what it was asked, its type, when it ran and the newest thing it
 said; the `Session` line (the harness, the model, from the start to the last change); the
 `Cache` line, with cache's or launcher's fact (above); and `Resume`, the harness's own command for picking the session up again, with the folder to
-run it in where the harness needs one, and `Copy`, which puts the command on the
+run it in where the harness needs one (Pi's is `pi --session <id>`, run in the session's
+folder; a Pi session filed outside the folder Pi looks in for an id, such as one found only
+under `pi.root`, is given by its file, `pi --session <file>`), and `Copy`, which puts the command on the
 clipboard. A folder under your home folder is written with `~`, here and in the Folder
 menu; any other folder is written whole. A piece the record does not give is not drawn. Under them,
 where launcher can resume the session, `Resume` opens Home's box on it (`/m/ui/box/resume/<session
@@ -821,16 +917,26 @@ Around them, by time:
   newest per round open with rounds' own `round` block; and each open question asked in the
   span, rounds' `answers` block, at every level.
 - Background (sessions): each subagent's start and, where the harness records it, its
-  end, opening its transcript.
+  end, opening its transcript. And each background shell of a Claude Code or Codex session
+  or its subagents, from `/api/shells`: its start, `Shell started · Run tests` (its
+  description, else its command's first line), and its end where one is recorded, `Shell
+  finished · exit 0 · ran 3m 12s`, `Shell failed · exit 1`, `Shell stopped` or `Shell
+  ended`. At minimal a shell is one line, `Shell · Run tests · exit 0`, on its end where it
+  has one, else on its start. A card shows the command and opens the shell in the pane.
 
 While a turn is open (turns), the thread ends with `builder-1@atlas is working…`. A new
 item is tinted for a moment, except under reduced motion.
 
 At the desk, the dock follows the thread and stays at the foot of the screen: `Answer its
 questions` with rounds' `answers` block for the name's open questions in each span (folded
-at first at 720 px and narrower), the agents turns says are busy, and, only while the name
-is still bound to this session, comms' `send` block written to it. Each piece is drawn only
-where its module offers it.
+at first at 720 px and narrower), the agents turns says are busy and the shells that are
+running, and, only while the name is still bound to this session, comms' `send` block
+written to it. Each piece is drawn only where its module offers it.
+
+A shell with no end recorded is not taken to be running: it may have died with its
+session. It reads running only while turns lists the session, and on Codex only while
+turns' agent list for the session was read whole and names the shell. Otherwise its start
+stands alone. Without turns (today every Windows and macOS system) no shell reads running.
 
 The page has a reading pane, ui's, 540 px wide at the right at the desk, with the thread
 beside it, and the whole screen at 720 px and under, with a back link named for the session.
@@ -842,6 +948,16 @@ doesn't close it, since opening replaces the address. A Codex or OpenCode subage
 its own page from its card and the subagents list; from the dock it opens in the pane with
 `Open its page`. While the pane is open the `Running` column gives way to the `Session`
 picker.
+
+A background shell opens in the pane too, from its chip in the dock or `Show its output`
+on its card: the command whole as sessions keeps it, its description, folder, start and
+end, exit and state, and the last of its output in a fixed-width block, with the
+terminal's escapes and control characters (but line breaks and tabs) taken out and each
+line shown as it reads after its last carriage return; `last 4 KB` beside it when that is
+not the whole output. For a running Codex shell, turns' live tail (`/m/turns/api/shells`)
+stands in for sessions' when it was written later. While the pane is open on a running
+shell and the tab is shown, the shell's reads are made every 2 seconds. The pane stops
+nothing.
 
 At the desk, with launcher, comms and rounds installed and rounds offering its `answers`
 block, `Questions 3` at the right of the first line counts the questions open in every
@@ -856,9 +972,9 @@ raises none, and neither does a session whose last read failed.
 Everything is read when the page opens, on `Refresh`, when its tab is shown again and
 every 30 seconds while it is shown. Between those, launcher's and cache's topics bring
 their facts; a turn starting or ending on turns' topic reads the turns, the header, and
-comms' mail and senders again; a change on comms' roster to the name's row reads the names
-again, and to the mail waiting for it, the mail and senders; and rounds' topic reads rounds
-again. A module not installed is not read, and its pieces are not drawn, with no gap; a read
+comms' mail and senders again, and the shells, as does a change to the shells turns lists
+for the session; a change on comms' roster to the name's row reads the names again, and to
+the mail waiting for it, the mail and senders; and rounds' topic reads rounds again. A module not installed is not read, and its pieces are not drawn, with no gap; a read
 that fails leaves out only its own pieces.
 
 Where the turns reach a Claude Code session's start, the line there reads `Started today
@@ -1024,7 +1140,8 @@ or one of its chat sets can't run, every tool refuses `redaction-off` and the
 `sessions redaction` row of `moxi doctor connector` says why.
 
 **`list_sessions`** lists recent sessions, newest change first. Inputs: `harness`
-(`claude`, `codex` or `opencode`), `since` (an age such as `7d` or `12h`, or an ISO 8601
+(`claude`, `codex`, `opencode`, `muse`, `grok`, `antigravity` or `pi`), `since` (an age
+such as `7d` or `12h`, or an ISO 8601
 time) and `limit` (1 to 30, default 10). Each row gives `session`, `harness`, `kind`
 (`main`, or `program` for one a program started), `started` and `changed` in UTC, `name`
 and `folder`. `folder` is the last part of the session's folder only, never its full
@@ -1052,6 +1169,12 @@ records, since only a record says who wrote a message (`writer`, under Interface
 - A tool call is its one-line summary, redacted before its cut. A call whose input names
   a secret path shows as its tool and that path only: `cat ~/.env` shows `Bash(.env)`.
 - A tool result is its size and whether it failed. No tool output shows.
+- A Pi bash execution (a command run with Pi's `!`, with its output) is one line of kind
+  `command output` and its size: neither the command nor its output shows.
+- A file's body that `pi @file` puts in the person's message is one line of kind `file`
+  and its size for each file, and a skill's body that `/skill:` puts there is one line
+  of kind `skill` and its size. Only what the person typed after them shows, as their
+  text.
 
 The header gives `session`, `harness`, `kind`, `title` and `folder` (its last part), and
 `earlier` and `later` say whether turns were left out on either side. A whole answer,
@@ -1133,7 +1256,7 @@ needs the `secrets` extra beside it.
 
 ## Interfaces
 
-`moxi_sessions.api` offers interfaces 2 to 8. Interface 3 is interface 2 plus
+`moxi_sessions.api` offers interfaces 2 to 9. Interface 3 is interface 2 plus
 `retention()` and `Retention`; a module that calls them loads sessions with
 `interface=3`. Interface 4 is interface 3 plus the list's reads: `sessions_list`,
 `sessions_more`, `sessions_newest`, `session_dirs` and `session_opened`; a module
@@ -1149,9 +1272,13 @@ cut `cut_local`; a module that calls them loads sessions with `interface=7`. Int
 interface 7 plus ordered harness roots (`roots()`, `HarnessRoot`, `LIVE`, `COWORK`,
 `CLOUD`, `UPLOADED`, `ARCHIVE`, `HELD_IN`), `cowork_dirs()`, `session_of(harness, root,
 path)`, `held_in` on listings and rows, `find` and `sources` reading a root handed in
-by its kind, and `SkillLoad` and `SKILL_LOAD_VERSION`; a module that stores loads uses
-the version to decide when it must read every source again. A module that calls them
-loads sessions with `interface=8`. Every call of interface 7 behaves as it did.
+by its kind, Grok Build's `grok` mapper module and `testing.GrokSession`, and
+`SkillLoad` and `SKILL_LOAD_VERSION`; a module that stores loads uses the version to
+decide when it must read every source again. A module that calls them loads sessions
+with `interface=8`. Interface 9 is interface 8 plus `turn_end(harness, *, opening,
+since, root=None)` and `TurnEnd`, which say whether an Antigravity session's last turn
+has ended from its own transcript; a module that calls it loads sessions with
+`interface=9`. Every call of interface 7 behaves as it did.
 
 `writer(record)` names who a message or tool call's harness says wrote it, from the
 record's role, `injected`, `origin_kind` and flags, never its text: `person` (typed at

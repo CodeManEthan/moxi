@@ -9,11 +9,14 @@ launch's session name is made from, `names`). Seats and project presets are a fi
 `presets.toml`, not keys here.
 
 `check(text)` is the announcement's `CONFIG_CHECK`: the schema's reader over the text,
-then the one rule the schema can't say, that each `declare.names` pattern is one
-`name_patterns` reads. `moxi config set` runs it before it writes.
+then the rules the schema can't say: that neither relaunch environment list holds
+`MOXI_USAGE_STATE_HOME`, and that each `declare.names` pattern is one `name_patterns`
+reads. `moxi config set` runs it before it writes.
 """
 
 from __future__ import annotations
+
+from collections.abc import Mapping
 
 from moxi.config import ConfigError, Schema, Settings, check_text, load
 
@@ -31,14 +34,32 @@ def schema() -> Schema:
     return _schema
 
 
-def current() -> Settings:
-    """The settings now. Raises `moxi.config.ConfigError` on a file that cannot be read."""
-    return load(MODULE, schema())
+FORBIDDEN_RELAUNCH_ENV = "MOXI_USAGE_STATE_HOME"  # noqa: MX2 -- usage is optional here
+
+
+def _check_relaunch_env(found: Mapping[str, object], where: object) -> None:
+    for key in ("relaunch.pass_env", "relaunch.director_pass_env"):
+        if FORBIDDEN_RELAUNCH_ENV in found[key]:
+            raise ConfigError(where, key,
+                              f"contains {FORBIDDEN_RELAUNCH_ENV}, which would split "
+                              "usage's canonical store",
+                              f"remove {FORBIDDEN_RELAUNCH_ENV} from {key}")
 
 
 def check(text: str) -> None:
-    """The whole check of a config file's text. Raises `moxi.config.ConfigError`."""
-    names_problem(check_text(MODULE, schema(), text))
+    """The whole check of a config file's text: the schema, the relaunch environment's
+    canonical-store fence and the `declare.names` patterns. Raises
+    `moxi.config.ConfigError`."""
+    found = check_text(MODULE, schema(), text)
+    _check_relaunch_env(found, found.file)
+    names_problem(found)
+
+
+def current() -> Settings:
+    """The settings now. Raises `moxi.config.ConfigError` on a file that cannot be read."""
+    found = load(MODULE, schema())
+    _check_relaunch_env(found, found.file)
+    return found
 
 
 def names_problem(settings: Settings) -> None:

@@ -27,6 +27,8 @@ What a hand-in's outcome will be is scripted ahead of it, one entry per hand-in,
     hold()                a steer only: recorded, and the harness neither takes nor
                           refuses it until the test calls `take` or `settle`
 
+`agents` answers `agent_entries` and `agents_complete` as the session's list.
+
 A steer with no script entry is taken at once (`steer_auto`), and a steer while no turn
 runs is refused `idle` in its answer, as the contract says.
 
@@ -51,6 +53,25 @@ from moxi import ipc
 from moxi_dev.testing import PROC_WAIT_S
 
 VERSION = 2
+
+#: How long a removal of the endpoint's files waits out a reader that has one open.
+UNLINK_RETRY_S = 5.0
+
+
+def _unlink(path: Path) -> None:
+    """Remove `path` if it is there. On Windows a file another handle has open without
+    delete sharing can't be removed (WinError 32): the adapter's look reading
+    `hello.json` at that moment, or the system's scanner opening a file just written. The
+    removal is tried again until that reader lets go, within `UNLINK_RETRY_S`."""
+    give_up = time.monotonic() + UNLINK_RETRY_S
+    while True:
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            if os.name != "nt" or time.monotonic() >= give_up:
+                raise
+            time.sleep(0.05)
 
 #: The capabilities each harness offers, as the contract's table lists them.
 CLAUDE = frozenset({"deliver", "only-if-idle", "steer", "stop-handler", "clear", "exit",
@@ -133,6 +154,11 @@ class FakeEndpoint:
         self.stop_handler = None               # the Connection handling stops
         self.handlers = 0                      # stops.handle requests answered ok
         self.stop_answers: dict[int, object] = {}
+        #: What `agents` answers: its entries, as the wire writes them, and whether the
+        #: list is whole; `agents_calls` counts the reads.
+        self.agent_entries: list[dict] = []
+        self.agents_complete = True
+        self.agents_calls = 0
         #: A stalled endpoint that still listens: while this is an unset Event, once a
         #: hand-in is recorded, each new connection's `session` waits until it is set.
         self.session_gate: threading.Event | None = None
@@ -210,7 +236,7 @@ class FakeEndpoint:
         if self._thread is not None:
             self._thread.join(5)
         for name in ("hello.json", ".hello.json.tmp"):
-            (self.dir / name).unlink(missing_ok=True)
+            _unlink(self.dir / name)
         with contextlib.suppress(OSError):
             self.dir.rmdir()
 
@@ -221,7 +247,7 @@ class FakeEndpoint:
         here, as it finds nothing at turns' own endpoint once its `stop` begins. Every
         connection and request keeps working (a delivery's wait reads its value as
         before), and `go_away` finishes the end."""
-        (self.dir / "hello.json").unlink(missing_ok=True)
+        _unlink(self.dir / "hello.json")
 
     # ------------------------------------------------------------------ the harness
     def start_turn(self, delivery: str | None = None) -> str:
@@ -257,7 +283,7 @@ class FakeEndpoint:
                                         "session_id": self.session_id,
                                         "delivery": {"id": delivery, "ref": d["ref"]}})
 
-    def end_turn(self, outcome: str = "answer") -> str:
+    def end_turn(self, outcome: str = "answer", *, error: str | None = None) -> str:
         with self._lock:
             turn, self.turn = self.turn, None
             assert turn is not None, "no turn is open"
@@ -276,7 +302,8 @@ class FakeEndpoint:
             self._emit("turn.ended", {"turn_id": turn["id"], "session_id": self.session_id,
                                       "turn_number": self.turn_number,
                                       "outcome": outcome, "deliveries": named,
-                                      "command": None})
+                                      "command": None,
+                                      **({"error": error} if error else {})})
             if self.waiting and self.auto:
                 self.start_turn(self.waiting.pop(0))
             return turn["id"]
@@ -352,6 +379,12 @@ class FakeEndpoint:
         if method == "facts":
             with self._lock:
                 return self._facts()
+        if method == "agents":
+            self._needs("agents")
+            with self._lock:
+                self.agents_calls += 1
+                return {"kind": "agents", "entries": list(self.agent_entries),
+                        "complete": self.agents_complete, "at": time.time()}
         if method in ("deliver", "steer"):
             return await self._hand(conn, method, params)
         if method == "wait":

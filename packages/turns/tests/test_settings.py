@@ -12,8 +12,9 @@ from moxi.config import COMMON_MAX, Schema
 COMMON = ["guards.removal", "guards.no_nested_agents", "guards.question_mode", "guards.run",
           "start.order", "commands.allow"]
 #: The sub-heads and the keys under each, in schema order: Guards and Sessions hold the
-#: keys shown first, in that order; Waits and Codex are behind More.
+#: keys shown first, in that order; ACP, Waits and Codex are behind More.
 GROUPS = {
+    "ACP": ["acp.v2_harnesses", "acp.commands", "acp.bundled_cli"],
     "Guards": ["guards.removal", "guards.no_nested_agents", "guards.question_mode",
                "guards.run"],
     "Sessions": ["start.order", "commands.allow"],
@@ -22,8 +23,8 @@ GROUPS = {
     "Codex": ["codex.program", "codex.ready_wait_s"],
 }
 #: The keys with no sub-head, in the order More names them.
-LOOSE = ["start.limit_chars", "claude.endpoint", "prompt.own_origins",
-         "question_mode.prose_words"]
+LOOSE = ["start.limit_chars", "claude.endpoint", "run_limit.warn_percent",
+         "run_limit.warning_text", "prompt.own_origins", "question_mode.prose_words"]
 
 
 def show_json(capsys) -> dict:
@@ -54,7 +55,7 @@ def test_show_json_shows_the_guards_and_sessions_first_and_groups_the_waits(caps
     first = [key["group"] for key in keys.values() if key["common"]]
     assert list(dict.fromkeys(first)) == ["Guards", "Sessions"]
     assert {key["group"] for key in keys.values() if not key["common"] and key["group"]} == {
-        "Waits", "Codex"}
+        "ACP", "Waits", "Codex"}
     for group, names in GROUPS.items():
         assert [name for name, key in keys.items() if key["group"] == group] == names
     assert [name for name, key in keys.items() if not key["group"]] == LOOSE
@@ -64,7 +65,8 @@ def test_show_json_gives_each_wait_and_the_limit_a_unit(capsys):
     keys = show_json(capsys)
     assert {name: key["unit"] for name, key in keys.items() if key["unit"]} == {
         **dict.fromkeys(GROUPS["Waits"], "ms"), "start.limit_chars": "characters",
-        "codex.ready_wait_s": "seconds", "report.flight_s": "seconds"}
+        "codex.ready_wait_s": "seconds", "report.flight_s": "seconds",
+        "run_limit.warn_percent": "percent"}
 
 
 def test_show_json_marks_turning_a_guard_off_and_removing_one_as_able_to_hurt(capsys):

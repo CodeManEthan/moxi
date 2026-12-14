@@ -1,6 +1,381 @@
 # Changelog
 
-## 0.1.5 (unreleased)
+## Unreleased
+
+- A queued round job on Antigravity adds its round stage's scratch folder to agy's
+  workspace through `--add-dir`, after its hand-off folder, when the job runs in the
+  open build's worktree. When no folder is passed, the launch's reach line says why.
+- `moxi_launcher.api.stuck(session_id)` reads whether a launched session's current
+  request-free stretch carries a stuck mark, so another module can hold work for it.
+- A queued Antigravity run adds its own hand-off folder to agy's workspace through
+  `--add-dir`. The plain-harness catalog's `reach` field names that path-list row; the
+  launch records and previews the folder, while harnesses without `reach` are unchanged.
+- A join pass's deadline starts once it has loaded the modules it reads through, so a
+  cold first pass on a slow or loaded machine reads its launches instead of running
+  out of time while importing.
+- A tick no longer parses every queue event for each entry it walks or every ended job
+  for each notice. The watch names the queue lock's holder as running, hung, or gone.
+- Any Antigravity question card that holds a queued slot run is marked held and told to
+  the run's notify name once per showing, with its question quoted in the notice. The
+  existing file-access card keeps its screen-name notice. The waiter presses nothing and
+  ends nothing.
+- The run queue now declares every agent run after it chooses the rotation entry, for
+  the name that entry's launch takes. Each continuation gets its own declaration, while
+  a launch made again with the same request id reuses its still-unused declaration.
+- `moxi launcher queue add --declaration ID` remains accepted for older callers, but
+  warns that the value is not used and stores no declaration on the job.
+- The declaration guard now requires `--declaration` only on `moxi launcher run`; queued
+  jobs pass because the queue declares them when they launch.
+- `moxi launcher queue add --preset` refuses a rotation entry's own preset
+  (`entry-preset`), because a job-level preset applies on whichever entry takes it.
+- A queued fix job, read from the rounds fixed line in its brief, spends
+  `queue.context_handoffs` only for a context end whose run made no known commit. A run
+  that committed records `spent: false` on its `context_handoff` and continues. Every
+  other job spends on each context end, and a record with no `spent` key still counts.
+- Child presets take `refire = "feed"` to queue later prompts and named asks for an
+  `until-report` child instead of replacing it, and `parent_replies = "feed"` or
+  `"feed-and-wait"` to add the parent's visible reply to that queue. The wait form also
+  holds a prompt-fired child's report for its first reply. `parent_instructions` adds
+  start context to the parent while the child is on. Preset checks warn when `refire`
+  is set on a `with-parent` child or parent replies lack a feed queue, and refuse feed
+  refiring where turns cannot steer or parent replies where it can read no reply text.
+- Child reports take `checklist`, `stream_findings` and `at_limit`. A child that receives
+  parent replies defaults to the built-in assumptions and prompt-claims checklist, and
+  an explicit empty list turns it off. `late_report = "wake"` keeps findings and the
+  final report hidden until the parent's turn ends, and is refused where turns cannot
+  add context to a tool result. Preset checks refuse a checklist entry that is not a
+  built-in item or `Heading: what to check`, with turns' own rule. `report_grace_s`
+  adds 60 seconds by default to the positive seconds run limit a reporting child
+  runs under, its own or, for a fork, its parent's, and registers that sum as its
+  life bound.
+- A child preset takes `parent_refuse`, a list of `command:<words>` and `tool:<name>`
+  entries (default `[]`). The launch that turns the child on stamps the list on the
+  parent session through turns' tool-list guard, which refuses those calls there and
+  names `moxi launcher child NAME` instead; the child's own launch never carries the
+  stamp. An entry outside the form is refused `child-key`, and the key needs turns
+  (`child-needs`). A parent harness turns' tool-list guard does not judge (every plain
+  harness, a launch without turns, and Codex) is refused `not-yet`, so the key is never
+  stamped where nothing enforces it.
+- A module can retire a shipped child preset with a marker that is hidden from preset
+  lists and the page. Turning it on refuses the whole launch as `retired-child`; a user
+  preset that starts from it is reported by `presets check` with the module's migration
+  text and a copy-keys remedy. A user's own table of that name still works normally.
+- The retired `subconscious` and `subconscious_route` options now point to a child preset
+  of your own instead of memory's former shipped preset.
+- exit-session reads a session's background shells through the core's
+  `moxi.proc.children` and `moxi.proc.cmdline`. A child that has ended but is not yet
+  reaped is no longer listed, and a child whose start time the system refuses makes the
+  child list unreadable, so the exit holds `unreadable` rather than missing a shell.
+- The preset sheet keeps the caret in Name when its names line arrives.
+- A queued Antigravity slot run held at agy's file-access card is told to its notify
+  name and the chains behind it once per showing, and `queue list` marks it held. The
+  waiter presses nothing and ends nothing.
+- The waiter's bound and record tests now name the harness's pid, its start time, how
+  long the run took and whether the harness still lives (and whether its child or its
+  `ran` line was written) when an end is wrong, so a later failure shows which process
+  the end came from.
+- A queued Antigravity slot run is exited by its waiter once its own transcript shows
+  its last turn has ended and no background command it started is still to come back,
+  read twice 30 seconds apart with the same last record. A run whose record can't be
+  read that way, or whose row has no start time, runs to its wall clock as before.
+- Antigravity slot launches in linked worktrees add session-only read rules for the
+  worktree's `.git` file and common git directory when git's files tie all paths together
+  in both directions. Saved and per-launch permission rules are preserved, no write rule
+  is added, unsafe path forms get no rule, and agy's feedback survey is off unless the
+  settings row set it. The common-directory read exposes every branch and the repository
+  config; nothing is written to Antigravity's saved settings.
+- Antigravity slot launches trust their own folder for that session through one inline
+  `--settings` object. A person's `settings` row and `trustedWorkspaces` entries are
+  preserved, and neither that file nor agy's saved settings is changed. A settings value
+  that cannot be merged is refused `trust-unsettled`. Slot launches no longer show agy's
+  folder-trust question; terminal launches still do.
+- A marked queued run that belongs to a round now carries the round's confirmed,
+  existing folder as a usage stop root. An explicit round decides over the fixed line in
+  a rounds-written brief; an older usage, an unavailable rounds read, or an unconfirmed folder
+  leaves the stamp off.
+- A marked queue run's hand-off stamp is absolute even when the launcher's state home is
+  relative. Its first turn now says that one commit means one in this run: a continuation
+  makes a new commit on top of an earlier run's commit instead of amending or rebasing it,
+  because rewriting the job's history fails it.
+- Antigravity slot launches watch for agy's folder-trust screen. If it appears, the
+  launch fails `screen-not-answered` with the session left in its slot and nothing
+  pressed. Every Antigravity slot launch waits up to `startup.wait_s` (20 s by default)
+  when the screen does not appear. This watch needs a slots release that declares
+  `AGY_TRUST_DIR`; with an older slots release, it watches no screen, as before.
+
+- The page's catalog listing no longer carries `person_only`, and its launch form no
+  longer has a person-only shape.
+- The launcher no longer carries the unused person-only fence or the catalog's
+  `launched_by` and `reads` metadata. Its rotation checks, queue holds, doctor helpers
+  and `loadout` optional link are gone. `store.launched_by`, which checks who started a
+  stored launch, is unchanged.
+- Agents, leads, the queue, presets and replays may start Antigravity, on any sign-in, as
+  any other harness: its catalog no longer marks it `launched_by = "person"`, so no launch
+  path refuses it `person-only`. A launch with a first turn passes it as the value of
+  `--prompt-interactive`; a queued job therefore starts in its slot with its brief as the
+  first turn. A launch without one remains bare `agy`, and no headless mode is added. The
+  person guard (`launcher.person`) is gone, so an agent's tool call that starts `agy` is
+  no longer refused. The command-starter reader the scope-leave guard uses moved,
+  unchanged, into `moxi_launcher.starters`. `moxi doctor` no longer warns about Moxi
+  placements in the folders Antigravity reads.
+- `moxi launcher relaunch --stop` reads a job as ended through `moxi.proc.alive`: on
+  Windows a job that has exited while a handle on it is still open is refused `job-gone`
+  instead of failing with an access error. A running job this user may not signal is
+  refused `stop-denied`, and nothing is sent.
+- Every fired child's first turn holds the text that fired it: a `brief` or `brief_file`
+  brief gets it below, under `The text that fired you:`, even when the brief happens to
+  contain it, and a builder's brief gets it there unless the builder quoted it on lines
+  of its own. A fresh child whose context copies the prompt gets
+  nothing more, and an empty text adds nothing.
+- A child preset may turn on children of its own (`[child.A.child.B]`), resolved with the
+  launch that turns A on and recorded on A's launch row, so `moxi launcher child B` works
+  inside A and B reports to A. A child fork one of its own children reports to takes a
+  comms name, its parent's with `-fork-` and a tag. A child's fork still drops its
+  parent's children. Two levels at most: deeper is refused `child-key`.
+- A child preset's `slot` may be a list of slot numbers (`slot = [18, 19]`): the child
+  runs in the first registered, free one, and its firing fails naming them when none is.
+  A caller's child (`caller.launch_child`) takes its slot the same way.
+- `moxi launcher child --wait [--wait-s SECONDS]` waits until each child the session
+  fired by name has reported or ended, or the bound passes (300 s by default), and prints
+  each child's state; it exits 1 when the bound passed first.
+- A child preset's `status = "parent-tools"` puts a status line for the child, and for
+  each of its own children, on its parent's tool results while its firing is open:
+  `<label> <tags>: <state>`, the label from `status_label`, the tags the `status_tags`
+  words the fire text's head holds, the state `fired`, `running`, `reported`, `ended` or
+  `fired again`. No text a model wrote reaches it. A firing at a prompt that a status
+  line reads is now noted beside the firings by name; `moxi launcher child --wait` still
+  leaves it out. A session none of whose children sets `status` is never asked for the
+  line.
+- A run limit is enforced or refused: a limited launch whose calls turns would not judge
+  is refused `run-limit-unreachable` (was `not-yet` for any harness but Claude Code),
+  naming why, at the launch, `preview`, `presets check`, `queue add` and `presets set
+  rotation`. Codex is refused until turns' run-limit guard covers it; headless Claude
+  Code passes (`run_limit.headless_claude_full_endpoint`). The stamp names the launch's
+  `handoff_to`, so turns' warning points at it.
+- A queued run's unasked `state: left` hand-off counts toward `hand-off-loop` only when
+  the run made no commit on the job's folder's first-parent line: a run that committed
+  breaks the row, so a sliced build that commits a slice and hands off each run no longer
+  fails as a loop. A run whose commits can't be read still counts. The failure reads
+  `hand-off-loop: 3 runs in a row handed off without being asked, none with a known
+  commit`.
+- `queue remove --end` no longer refuses a running job as busy when the job's run,
+  ended by that remove, is settled `removed` by its waiter before the remove writes;
+  it reports the job removed.
+- `/api/running` entries, `/api/queue` jobs and `/api/launches` rows (and the stream's
+  `running`, `queue` and `launches` topics) carry `harness_name` beside `harness`: the
+  name a person knows the harness by, from `moxi.harnesses.display_name`, and the
+  harness itself for a name no harness has (`command`, `any`). Each route's declared
+  shape names the field, so the phone's gateway passes it on `/api/running`.
+- Home's Sessions list leads each session with its harness mark and shows its model before
+  where it runs, at the desk and on the phone. A session is named by its comms identity,
+  else its launch name without its leading date and time, else its folder and start time;
+  the row's tooltip holds the launch's full name and request id. The closed row names an
+  uncovered session the same way.
+- Home's Launches rows are led by their harness mark between the time and the name, name
+  the harness by `harness_name`, and name each launch as the Sessions list names a session.
+  The launch box's harness and model chip, and each harness in its menu, show the mark.
+- A job of a stage's build step (`round_step`) that ends `done` is read once at the next
+  tick: when rounds' `check_due` (interface 4) says the stage's check is due and no job
+  not ended is `--after` the build or carries the stage's check step, the tick queues one
+  command job, `moxi rounds check ROUND B<n> --if-due`, in the stage's worktree, telling
+  the round's lead of a failure, in a chain of its own. The ended job gets a
+  `check-queued` event naming it, or `check-not-queued` with the first reason. A build
+  that ends `done` with a failed run at its tip tells the lead once per tip
+  (`check-failed-at-tip`).
+- `queue add --notify-on failed`: the notify name is told of the job's failure or cut-off
+  only; while comms names a queue owner, a `done` end goes to the owner alone.
+- A stall notice passes its subject as `heads_up` where comms offers interface 6, so a
+  cold notify name's alert gets the heads-up name a line.
+- `run`, `preview` and `queue add` take `--round R --step S [--stage B<n>]`
+  to launch a round's step. rounds' read API (interface 2, `step_launch`) gives its
+  folder, the build's worktree or the round's folder, and its tier's model for the
+  harness under a typed `--model`; a typed place is refused `round-cwd`, and a tier with
+  no model for the harness `no-tier-model`. The launch row records `round_step`. A queued
+  step's job takes the step's work and tells the round's lead unless typed, a round's
+  own step holds its folder alone, an `--again` copy reads its step again, and a command
+  job takes none of the flags. Without rounds the flags are refused `needs-rounds`.
+- Each queue tick pulls round work: a job for each step rounds marks queued and ready
+  (`queue_work()`), matched by its round, stage, step and brief digest; an unlaunched
+  job whose step left the list is removed; a step add refuses is written as a
+  `pull-refused` event and told once to the round's lead.
+- The queue's memory gate takes none of its room for a short moxi command: a command job
+  whose argv runs the `moxi` program (`moxi` or `moxi.exe`) with `rounds check`,
+  `rounds finish` or `rounds merge-target` is held only by the gate's pressure line.
+  Before, only `rounds check` was; a finish or merge-target needed the job figure. A
+  `moxi` wrapped in `env` or a shell still needs it. While such commands run, the tick
+  names their job scopes to the gate with their verbs, so a finish's or merge-target's
+  scope keeps no room from later launches, and a check's keeps none once its run has a
+  scope the gate counts. With rounds installed at interface 3, the tick hands the gate
+  one reader a pass of the running checks' expected peaks (rounds' `check_runs()`),
+  loaded only when the gate counts a run's or check's scope, and the gate counts a
+  check's scopes up to that peak where it is lower. Without rounds, or with an older
+  one, each check's scopes count up to their own bounds. This needs the core with the
+  gate's `commands` and `expect_tags` arguments.
+- Every headless queue run, marked or not, is stamped with its job id,
+  `MOXI_LAUNCHER_QUEUE_JOB`, through the launch request's new `queue_job` field; a slot
+  run is not. The stamp is a session stamp, so a launch from inside a queue session
+  drops it.
+- The queue-foreground guard, `launcher.queue-foreground`: in a stamped session it
+  refuses Claude Code's `Bash` or `PowerShell` with `run_in_background` true, every
+  `Monitor`, and `Agent` or `Task` unless `run_in_background` is false, each refusal
+  saying what to do instead, since the session ends with its turn and background work
+  dies with it. The new setting `foreground_guard.enabled` (on by default) turns it off
+  from each session's next start.
+- A job's first run records how many paths its git folder held uncommitted, before any
+  `--pre-merge`; when its folder was clean then, each run's end records the paths
+  uncommitted, and a job that ends `done` with any tells its notify name once, naming
+  the count, the folder and the first five paths. It changes no state.
+- The launcher no longer refuses slot targets on native Windows up front; it delegates
+  platform availability to `slots.supported()` and uses backend-neutral wording for slot
+  targets.
+- A queued run's waiter counts the queue as switched off only when the launcher's config
+  reads cleanly with `queue.enabled` not true. A read that fails (a config holding a key
+  the waiter's code doesn't know, as after an update the waiter began before, or a file
+  that doesn't parse) leaves the switch as it was: the run is not asked to wrap up, and
+  the run log gets one line naming the error, once for each distinct error.
+- A `skills` launcher row keeps a set of skills on a Claude or Codex launch and switches
+  every other skill the session would see off for that launch only (for Claude, the
+  skills of the folders it adds with `add_dir` or `--add-dir` too). Claude gets one
+  settings file named by the SHA-256 of its bytes under the launcher's state folder,
+  holding `skillOverrides` (merged with a `settings` row and the launch's own) and, unless
+  `bundled` is kept, `disableBundledSkills`, with `CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1`
+  stamped; plugin skills stay listed, with a warning. Codex gets a `skills.config`
+  override that switches skills off by path. `preview` shows the hash and the launch
+  records it as `skills_hash`; the run-file sweep removes a file no launch has passed in
+  `runs.keep_days`, and `uninstall --purge` removes the folder. Every plain harness
+  refuses the row, and `presets check` refuses it in a seat or project preset of a plain
+  harness and warns of a `[defaults]` `skills`, which every launch of one is refused for,
+  at `[defaults]` and at each of its seat or project presets that doesn't set `skills = []`
+  (written with `presets set` or in the file; a page save of another row keeps it).
+- The prompt piece's import lists with more than one name (`web/src/prompt.ts`) hold one
+  name per line in sorted order, between `keep-sorted` marks, with the import statements
+  in the order they were; `tests/test_keep_sorted.py` checks them. The built `prompt.js`
+  is the same byte for byte.
+- Job scopes and the memory gate. With `memory.job_swap_mib` above 0, each queued run's
+  harness starts in a job scope of its own (`moxi-job-*.scope` in `moxi-jobs.slice`),
+  bound to its waiter, at `memory.job_max_mib` and `memory.job_swap_mib`; with
+  `memory.session_swap_mib` above 0, each other headless or terminal launch does the same
+  at `memory.session_*` in `moxi-sessions.slice`. Past its MemoryMax the kernel ends the
+  scope's largest process, usually a test the agent runs (`OOMPolicy=continue`). A cap
+  that is on and can't be made, a machine with no job-scope backend (macOS, Linux
+  without a user manager, WSL2), and, with the core's `memory_cap.required` on, a launch
+  with no cap or a job scope with no MemoryMax, end the row `failed`, `spawn-failed`,
+  saying why. The row keeps the cap and the queue's tick keeps the scope's highest use
+  (`peak_mib`); `moxi launcher show` prints both as `memory:`. An `ended` event counts the
+  kernel's kills in the scope (`oom_kills`) and names an end by the cap
+  (`cause = "memory"`; on Windows, when the job's memory limit ended the job); a lost
+  run whose scope ended with its waiter reads `cause = "waiter-gone"`. Each queue launch,
+  a launch made again included, asks the core's memory gate first and waits `memory-gate`
+  while it holds; each tick ends the Moxi scopes whose waiter is gone, and a lost run is
+  launched again only once its job scope is gone (`scope-lives`). A capped start waits
+  for its scope outside the launch log's write lock. Every new setting ships 0, and the
+  gate ships off, so nothing changes until a config turns them on; a core cap or gate
+  figure no job scope reads, below 0 or of the wrong type, stops no launch while the gate
+  is off.
+
+- On Windows, every launch records the profile-folder overrides in its base environment,
+  as POSIX launches record their `XDG_` folders. Replaying a launch recorded before base
+  environments keeps the overrides in its short environment, so its run files stay under
+  that profile.
+- A headless wrapper launch with no adapter record reads its run log's last Claude Code
+  `result`: a `success` that is not `is_error` is a completed brief. A tool call's
+  result in the log (an `is_error` tool_result) is no longer read as the harness's
+  error, so a session whose tool call a guard refused no longer fails
+  `brief-failed: tool_result`, and a `rate_limit_event` is a rate limit only when its
+  status is neither `allowed` nor `allowed_warning`, so Claude Code's informational
+  notice no longer reads as `rate-limited`.
+- The page server's route table and its docstring's route list are in path order, one
+  route per entry, and the `__all__` of `page`, `pagehandlers` and `queue_store` and the
+  own-package imports of `page` and `pagehandlers` are kept one per line in sorted order,
+  between `keep-sorted` marks; `tests/test_keep_sorted.py` checks them, and a test holds
+  the docstring's list to the table's order. Every route answers as before.
+- `cli.VERBS`, the own-package imports of `api`, `cli` and `doctor`, and in the tests
+  the verb set of `test_cli.py`, the own-package imports of `test_doctor.py` and
+  `test_presets.py` and `LABELS` of `test_catalog_panel.py` are kept one per line in
+  sorted order, between `keep-sorted` marks. `LABELS` loses its second, identical
+  `settings` entry. Nothing they do changes: verbs keep their `--help` order.
+- The scope-leave guard, `launcher.scope-leave`: a turns guard on Claude Code's `Bash`
+  and `PowerShell` and Codex's `Bash` that refuses an agent's `systemd-run --user`
+  outside a `moxi-*.slice`, `systemctl --user start` of a unit not Moxi's, and `ssh` to
+  this machine, saying why and how to keep the work under its memory cap. It reads the
+  call's text, the scripts it hands a shell and the script files it runs, three levels
+  deep; what it can't read runs. It ships off: the new setting `scope_guard.enabled`
+  turns it on.
+- The three cache-timer subscriptions (`launcher.recycle-on-expiry`,
+  `launcher.compact-before-expiry`, `launcher.keep-warm`) no longer set `requires_env`:
+  cache's timer asks about every session it times, and `moxi-launcher-job` decides from
+  the launch log whether the session is a launch's and whether that launch wants the
+  act. No session's environment is read, so the asks run the same on Linux, macOS and
+  Windows, and the `cache-timer` catalog condition no longer needs cache to read session
+  environments: keep-warm and recycle on expiry are offered on Windows too. The launcher
+  still stamps `MOXI_LAUNCHER_REQUEST`, `MOXI_LAUNCHER_KEEP_WARM` and
+  `MOXI_LAUNCHER_RECYCLE_ON_EXPIRY`. The `keep-warm.timer` doctor row loses its `off`
+  case; a null from cache's `asking` now means a cache older than this one.
+- Each expiry and keep-warm ask falls in one class: an act, a block, a fault or a quiet
+  end (`job.ask_class`). It writes its verdict line for an act and a fault at every ask
+  and for a block once when it starts (a lasting block folds into one run and writes
+  nothing more); a quiet end writes nothing. The new setting `asks.quiet_lines` (default
+  off) writes every verdict, for a proof or a diagnosis. An ask logs only warnings and
+  errors.
+- Asks no longer read a failed read as nothing to do: a launch log that exists and will
+  not open ends `unreadable` (only a missing log, or one holding no launch log yet, is
+  `not-launched`); cache installed and not loading, or not installed, at a launch that
+  wants its act ends `cache-unloadable`; an installed turns that cannot answer for a
+  session the log does not hold ends `turns-failed`. An ask exits 1 for a fault, where
+  before a fault with no outcome exited 0.
+
+- `moxi launcher queue add --urgent` marks a job urgent: the pick takes it ahead of
+  every job in its group that is not urgent, while `queue first` ranks still order the
+  jobs inside each group. `--again` copies the mark, and `queue list` and `queue show`
+  say `urgent`.
+- Rotation entries may select a usage account. Queued launches apply only that harness's
+  account home, stamp the account id, use it for room checks, and bracket each run with
+  usage's passive job observation. Launcher config refuses the usage state-home locator
+  in either relaunch environment list, and the doctor reports usage-store agreement.
+  A fork base compares its entry's usage account with its rows, so a base built under one
+  account is not forked under another.
+- Shown times follow the core time settings: the log, the exit log, the past-sessions
+  list, a session's state, holds, the run queue (its page and the fork base's budget
+  notice included), `log --machine` and `log --all-machines`, and a launch's name are in
+  the shown zone and clock, and `--before` reads back what the formatter prints, in either clock.
+- A headless Claude launch with an identity is taken where comms' `HEADLESS` names
+  Claude: it runs `moxi comms claude --headless` in turns' Claude host, with no `-p`, and
+  a continued or forked one passes `--resume <id>` or `--resume <id> --fork-session` to
+  it. With a comms that doesn't name Claude it is refused as before. No code changed:
+  the launcher follows comms' list.
+- The three startup-screen settings, `startup.trust_dialog`, `startup.dev_channels_dialog`
+  and `startup.bypass_warning`, are now the launcher's install questions (`QUESTIONS`),
+  asked by `moxi install` under the core's rules, suggesting no, in place of the
+  launcher's own setup, which is gone. Each needs slots, so install asks them only with
+  slots installed. With no one at the keyboard, an agent's terminal included, install
+  now records nothing for them and they wait as install choices on the Settings page,
+  counted by the shell's review line; `moxi config answer launcher <key> on|off` answers
+  one. A key an earlier install wrote into the config file counts as answered and is not
+  asked again. The launcher needs moxi 0.1.12, whose install leaves a question whose
+  setting needs an absent module alone.
+- The Launcher page is gone: the launcher declares no `page` component, so the band has no
+  Launcher entry. Its parts live on Home: launching in the box, its Options and preset
+  sheet; the launch log in Home's Launches list; past sessions through `Resume` there (and
+  on the Sessions page with sessions); running sessions on Home's Sessions row and the
+  modules view's `sessions` block. The page server, every route, and every other
+  component stay.
+- Without sessions installed, Home's Sessions row's `Open` and the Seat palette's `Open`
+  go to the launch's row in Home's Launches list, opened (`#launch-<request id>`), read by
+  its id when it is older than the list's first page. `All sessions` goes to turns' Live
+  sessions, or with turns not installed either to Home's Launches list, at the new address
+  `#launches`; on the phone it is then left out.
+- The `sessions` block's heading is plain text, and with nothing running it says to start
+  a session from Home's box or with `moxi launcher run`.
+- The person-only refusal for Antigravity names Home's box where it named the page.
+- Claude launches can set `settings` and `strict_mcp_config` in defaults, presets or
+  flags. A launch that writes its own run settings file merges the settings row into it:
+  every Claude launch while compaction is off (the default), and a bypass slot launch
+  always. A `~` in the row's file name is expanded, and a launch with both the row and a
+  passed-on `--settings` is refused. The row shares its name with Antigravity's
+  `settings` posture row, so a `[defaults]` `settings` value reaches Antigravity
+  launches too, passed as written with no `~` expansion. Codex presets can switch MCP servers off through
+  their existing `config` row in interactive, exec and turns-host launches; a Codex
+  profile remains refused in host mode because turns' host has no profile flag.
 
 - `declare.names`, a new setting, holds the name patterns `moxi launcher declare`
   admits, with the placeholders `<lane>`, `<lane:new>` and `<n>`. While it holds any, a
@@ -9,22 +384,17 @@
   `declare.new_name` says. It ships empty, which checks no name. `moxi config set`
   refuses a pattern of another shape. Library: `name_patterns`, `declare.NoNamePattern`,
   `declare.NewLane`.
-- `queue add --declaration` keeps the declared name on the job and `queue show` prints
-  it. A job with no preset of its own no longer fails its first run on
-  `declaration-other-name` when its run takes no name: the run uses the declaration, and
-  a run that takes a name still takes only the declared one. A mark another job not yet
-  ended holds is refused at add and by `run --declaration`, on this machine or with
-  `--machine` (`declaration-queued`).
-  Library: `queue.refuse_queued_declaration`,
-  `api.LaunchRequest.declaration_nameless_ok`.
+- `run --declaration`, on this machine or with `--machine`, refuses a mark a job not
+  yet ended holds in its settings (`declaration-queued`). A launch that sets
+  `declaration_nameless_ok` and takes no name uses its declaration. Library:
+  `queue.refuse_queued_declaration`, `api.LaunchRequest.declaration_nameless_ok`.
 
-- While `declare_guard.enabled` is on, `moxi launcher run` (with `--machine` too) and
-  `moxi launcher queue add` of an agent job check the declaration themselves: a process started with a harness's
+- While `declare_guard.enabled` is on, `moxi launcher run` (with `--machine` too)
+  checks the declaration itself: a process started with a harness's
   tool mark (`CLAUDECODE`, `CODEX_THREAD_ID` and the rest) that gives no
   `--declaration` is refused (`no-declaration`), writing nothing, however the call was
-  run. Your own terminal, command jobs and the launcher's own launches (the queue's
-  tick, relaunch, keep-warm, recycle) are never refused, and the setting no longer
-  needs turns. The turns guard lets `queue add --command` through. Library:
+  run. Your own terminal and the launcher's own launches (the queue's tick, relaunch,
+  keep-warm, recycle) are never refused, and the setting no longer needs turns. Library:
   `declare_guard.refuse_undeclared`, `declare.Undeclared`.
 - `moxi launcher queue add` refuses an agent job no rotation entry, in rotation or out of
   it, takes on one of its harnesses (`no-entry-accepts`), naming the entries that take its
@@ -46,6 +416,24 @@
   the object's `cold_failed` says why the cold-lead half failed. A tick that takes the queue's lock writes
   `queue-tick.json`. `queue.enabled`'s doc and the doctor's new `queue` row name
   `watch.enabled`.
+- Two unanswered inputs after the newest model request of a session or its subagents now
+  mark the session stuck, keep only a secrets-redacted pane capture, and stop later expiry
+  clears. `relaunch.stuck` ships `off`; `tell` also tells awake directors and the operator.
+  Relaunch notices exclude the old live session they describe, try `relaunch.fallback`,
+  and use the operator copy when no agent remains. Cold-lead alerts follow the same route
+  and tell whoever can relaunch the lead. Doctor warns about a live launch with no awake
+  agent route, and `moxi launcher show` lists each operator copy and ring result.
+- The launcher now has an outside relaunch job for a stuck Claude slot session. On Linux
+  and macOS it checks the recorded process, turns, subagents, recent model requests and
+  person use of the pane first. The close gives the root process 10 seconds to end,
+  watches for new descendants during that grace, and ends each remaining descendant by
+  pid and start time before it replays the launch. Windows holds the run without closing
+  anything.
+- An outside relaunch carries `relaunch.pass_env` names from the old process, or from the
+  launch's recorded base environment when that process cannot be read. It chooses the
+  newest valid self-relaunch handoff, then the seat's waiting handoff, and otherwise
+  writes a private pointer handoff. The replacement's first turn says why the launcher
+  closed it and points to `moxi sessions read` when sessions is installed.
 - Automatic context compaction is off by default for launches. Claude gets
   `DISABLE_AUTO_COMPACT=1` plus per-run `autoCompactEnabled: false` and
   `idleCompaction: false` settings. Codex has no true off switch, so each launch uses
@@ -53,6 +441,14 @@
   window edge. A harness with no known per-run control still launches and warns.
 - `compaction.enabled = true` restores every harness's own compaction defaults.
   `recycle_on_expiry = compact` is refused while compaction is off.
+- Muse launches now take the compaction setting. Muse has no true off, so with
+  compaction off each launch sets `context_compaction.soft_threshold=0.99` and
+  `context_compaction.hard_threshold=1.0` with `-c`, in both modes, and Muse compacts
+  only at the window's edge. A `config` item, a passed-on `-c` or a passed-on
+  `--context-compaction-soft-threshold` or `--context-compaction-hard-threshold` flag
+  that sets either key is refused while compaction is off (`compaction-off`). A plain catalog's mode table takes
+  `compaction_off` (`args` and `env`) for a harness's per-run control. Grok and
+  Antigravity still launch with the "compaction stays on" warning.
 - Muse, Grok and Antigravity take more per-launch rows, in presets as in flags. Muse's
   `config` (`--config KEY=VALUE`, repeatable) sets one Muse setting for the run; a key
   held or fenced as a posture row when passed on is refused in the row too, in a preset
@@ -128,6 +524,11 @@
   so its trust screen does not hold the session or write a saved trust choice; an
   explicit no-trust choice is refused for that target. Grok's startup probe found only
   its nonblocking, off-by-default data-sharing card, which Moxi leaves unanswered.
+- Interface 6 adds `fork_points(session_ids)`: each fork's parent session id and when the
+  launcher wrote its first launch row (`ForkPoint`), read in one opening of the launch
+  log. A resumed fork is followed back to the launch that made it, so it keeps its first
+  time; an id that is no fork, no launch holds, or whose first launch the log no longer
+  holds answers None.
 - Interface 5 adds `launch_child(name, parent=None, text=None)`: a caller with no
   session of its own launches a child preset, its invocation minted and turns' report
   duty stamped with the target `caller`, and reads its checked report with
@@ -170,8 +571,17 @@
   `MOXI_MEMORY_SUBCONSCIOUS` or `MOXI_MEMORY_SUBCONSCIOUS_ROUTE`, and the `memory` extra
   is gone, since nothing of the launcher needs memory now.
 
-## 0.1.4 (unreleased)
 
+- The trust seed sees a write to `.claude.json` made between its read and its rename by
+  the file's bytes as well as its time and size. On Windows two writes in one step of the
+  clock (about 15 ms) share a time, so a session's write of the same size was missed and
+  the rename overwrote it.
+- Every queue terminal, failure, hold, stall and chain notice now goes to comms'
+  configured queue owner while retaining a de-duplicated named copy. Queue add accepts
+  no named recipient when an owner is configured, and otherwise still refuses it.
+- A manual hold writes and attempts an immediate notice and one reminder after the
+  existing stall interval. Queue events and Home's queue block expose owner/copy results;
+  terminal jobs remain retained while their owner notice is unresolved.
 - On Claude Code, a child preset may start `fresh`: a launch of its own into a slot (its
   row's kind reads `child`), on the harness its preset names or its parent's, whose context
   (`none`, the firing `prompt`, or the parent's `recent-turns`) goes ahead of its brief

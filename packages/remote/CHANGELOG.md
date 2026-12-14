@@ -2,4 +2,41 @@
 
 ## 0.1.0 (unreleased)
 
-- Run commands on recorded machines, with work directories that clean up even when the sender stops
+- Add `moxi remote run`: ship a git worktree or an empty tree to a recorded machine,
+  stream one command's output, and return its exit status.
+- Keep each run's temporary files in its marked work directory and remove the directory
+  when the command ends, times out, loses its sender or is interrupted here.
+- Sweep stale marked run directories at the start of each run. Guard the configured
+  `work_dir` here and on the far machine, and never follow links or reparse points.
+- Add `moxi remote sweep [NAME]... [--dry-run]`: sweep the named machines, or every
+  machine holding a role of the new `sweep.roles` setting, and print one line per
+  machine naming what was removed, left live, left young or left as not marked.
+- Drop a first-seen line that is cut short when the sweep reads it, so a half-written
+  `moxi-sweep.seen` never ages a folder early.
+- Add a turns start row naming `moxi remote run` for a live check on a test machine,
+  with turns as an optional link.
+- Load the far Windows PowerShell's Management and Utility modules from its own folder,
+  so a far session never searches every module on `PSModulePath` for a cmdlet. On a
+  host with many modules and no module cache that search spun for over 30 s before the
+  session did anything.
+- Extract a shipped tree on Windows with Windows' own `tar.exe`, not the first one on
+  `PATH`: Git's GNU tar, first under its `sh`, read the drive letter as a remote host.
+- Retry the removal of a Windows run's directory at the run's end for up to 15 s, so a
+  process the run's job is still ending no longer leaves the directory behind.
+- Ship each tree path part that is not ASCII to a Windows host under an ASCII stand-in
+  name, and give it its real name once the far `tar.exe` is done. The `tar.exe` in
+  Windows build 26100 skips a file whose name falls outside the host's ANSI code page.
+  Linux and macOS hosts get the same tree as before.
+- Ship a tree of any size to a Windows host. The far Windows PowerShell's own read of
+  the session's stdin stopped receiving bytes now and then, most often past about 0.5 MB,
+  and the run failed as a stalled tree; the far `tar.exe` now reads the tree from stdin
+  itself, and the far side fails only after `SILENCE_S` with no byte read or written.
+- Give up on the prepare step only after 120 s with no byte sent and no progress line
+  received, not 120 s after the tree is sent; read the far output while the tree is
+  sent, so it can never block the transfer. The far side writes a progress line at
+  least every 5 s while its `tar` works, one large entry included.
+- Keep a far command on Windows running past a minute while the near side stays
+  connected. The far Windows PowerShell's read of the session's stdin was never woken by
+  a heartbeat that arrived after it started, so every run lasting over `SILENCE_S` ended
+  as lost with exit 255; Windows' own `findstr.exe` now reads the heartbeat, and a
+  session whose heartbeat stops still ends after `SILENCE_S`.

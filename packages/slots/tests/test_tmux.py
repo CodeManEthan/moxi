@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 
 import pytest
 
@@ -11,6 +12,8 @@ from moxi_slots.errors import TmuxError, TryAgain
 from moxi_slots.settings import NotSetUp
 
 from slots_kit import record
+
+POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX tmux/socket test")
 
 pytestmark = pytest.mark.touches("packages/slots/src/moxi_slots/tmux.py",
                                  "packages/slots/src/moxi_slots/settings*")
@@ -35,6 +38,7 @@ def test_the_client_env_drops_the_tmux_variables():
     assert env == {"PATH": "/bin", "A": "1"}
 
 
+@POSIX
 def test_every_call_names_the_socket_and_the_recorded_path(fake_tmux, monkeypatch):
     path = str(fake_tmux())
     record("tmux", path)
@@ -64,6 +68,7 @@ def test_a_path_that_is_no_longer_there_names_the_install(fence):
         tmux.call("list-sessions")
 
 
+@POSIX
 @pytest.mark.parametrize("err", [
     b"no server running on /x/tmux.sock\n",
     b"error connecting to /x/tmux.sock (Connection refused)\n",
@@ -76,6 +81,7 @@ def test_no_server_is_try_again(fake_tmux, monkeypatch, err):
         tmux.call("list-sessions")
 
 
+@POSIX
 def test_another_failure_is_a_tmux_error(fake_tmux, monkeypatch):
     record("tmux", str(fake_tmux()))
     monkeypatch.setattr(tmux, "_run", lambda argv, timeout, env:
@@ -86,6 +92,7 @@ def test_another_failure_is_a_tmux_error(fake_tmux, monkeypatch):
     assert result.code == 1 and not result.ok
 
 
+@POSIX
 def test_a_timeout_is_try_again(fake_tmux, monkeypatch):
     record("tmux", str(fake_tmux()))
 
@@ -98,6 +105,7 @@ def test_a_timeout_is_try_again(fake_tmux, monkeypatch):
     assert tmux.ping(timeout=1) is None
 
 
+@POSIX
 def test_ping_reads_the_pid(fake_tmux, monkeypatch):
     record("tmux", str(fake_tmux()))
     monkeypatch.setattr(tmux, "_run", lambda argv, timeout, env:

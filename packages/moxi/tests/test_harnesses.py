@@ -12,7 +12,7 @@ import moxi.config
 from moxi import harnesses, paths
 
 HOME = "/users/someone"
-NAMES = ["claude", "codex", "opencode", "grok", "muse", "antigravity"]
+NAMES = ["claude", "codex", "opencode", "grok", "muse", "antigravity", "pi"]
 #: The tool marks the codex row ships, which a setting row's marks join.
 CODEX_MARKS = ("CODEX_CI", "CODEX_SESSION_ID", "CODEX_THREAD_ID")
 
@@ -37,8 +37,11 @@ def test_the_shipped_rows_in_order_with_their_facts():
             claude.tool_marks) == ("Claude Code", ("claude",), "CLAUDE_CONFIG_DIR",
                                    "~/.claude", ("CLAUDECODE",))
     assert [rows[n].display_name for n in NAMES] == [
-        "Claude Code", "Codex", "OpenCode", "Grok Build", "Muse Code", "Antigravity"]
+        "Claude Code", "Codex", "OpenCode", "Grok Build", "Muse Code", "Antigravity", "Pi"]
     assert rows["antigravity"].programs == ("agy",)
+    pi = rows["pi"]
+    assert (pi.programs, pi.own_dir_env, pi.own_dir) == (
+        ("pi",), "PI_CODING_AGENT_DIR", "~/.pi/agent")
     assert rows["grok"].own_dir_env == "GROK_HOME"
     assert rows["opencode"].own_dir == ""
     assert {n: rows[n].tool_marks for n in NAMES} == {
@@ -47,7 +50,8 @@ def test_the_shipped_rows_in_order_with_their_facts():
         "opencode": ("OPENCODE", "OPENCODE_PID"),
         "grok": ("GROK_AGENT", "GROK_SESSION_ID"),
         "muse": ("MUSE_SESSION_ID", "MUSE_THREAD_ID", "MUSE_TOOL_USE_ID"),
-        "antigravity": ()}
+        "antigravity": (),
+        "pi": ("PI_CODING_AGENT", "PI_SESSION_ID", "PI_SESSION_FILE")}
 
 
 def test_the_default_setting_changes_no_shipped_row():
@@ -237,6 +241,14 @@ def test_own_dir_unset_or_empty_is_the_default_under_the_env_s_home(value, monke
 def test_own_dir_takes_the_variable_s_value():
     assert harnesses.own_dir("codex", linux(CODEX_HOME="/x/cx")) == Path("/x/cx")
     assert harnesses.own_dir("opencode", linux(OPENCODE_CONFIG_DIR="/x/oc")) == Path("/x/oc")
+    assert harnesses.own_dir("pi", linux(PI_CODING_AGENT_DIR="/x/pi")) == Path("/x/pi")
+
+
+@pytest.mark.parametrize("value", [None, ""])
+def test_pi_s_own_dir_unset_or_empty_is_its_agent_dir_under_the_home(value, monkeypatch):
+    monkeypatch.setattr(paths, "_WINDOWS", False)
+    given = linux() if value is None else linux(PI_CODING_AGENT_DIR=value)
+    assert harnesses.own_dir("pi", given) == Path(HOME, ".pi", "agent")
 
 
 @pytest.mark.parametrize("value, under", [("~", ""), ("~/cx", "cx")])
@@ -266,6 +278,7 @@ def test_own_dir_on_windows_reads_the_profile_without_home(monkeypatch):
     assert harnesses.own_dir("codex", {**win, "CODEX_HOME": "~\\cx"}) == Path(profile + "\\cx")
     assert harnesses.own_dir("codex", {**win, "CODEX_HOME": ""}) == Path(profile + "/.codex")
     assert paths.claude_home(win) == Path(profile + "/.claude")
+    assert harnesses.own_dir("pi", win) == Path(profile + "/.pi/agent")
 
 
 def test_own_dir_raises_when_nothing_places_the_home(monkeypatch):
