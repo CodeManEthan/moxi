@@ -723,15 +723,17 @@ def test_the_windows_adapter_looks_only_once_the_launched_process_is_named(
         looked.append(len(asked))
         return [_Endpoint(pid=12, harness="codex")]
 
+    session = _Endpoint(pid=12, harness="codex")
+
     def find(pid, timeout):
         found.append(pid)
-        return "the session"
+        return session
 
     adapter = CodexAdapter(agent, harness_pid=5, find=find, find_step=0.01,
                            launched=launched, sessions=sessions)
     monkeypatch.setattr(membership, "DEFAULT_PROC", SimpleNamespace(
         ancestry=lambda pid: [(p, None) for p in CHAIN[pid]]))
-    assert adapter.find_session() == "the session"
+    assert adapter.find_session() is session
     assert looked == [3], "no look before the launched process is named"
     assert found == [12] and adapter.host_pid == 12 and adapter.harness_pid == 5
 
