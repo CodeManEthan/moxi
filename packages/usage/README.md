@@ -275,12 +275,21 @@ retry sends it recorded as offline or cache-unread, for up to an hour. Without t
 
 ### Accounts and queued jobs
 
-`[[usage_account]]` rows give a stable `id`, display `name`, `harness`, and `home`.
+Accounts come from the core `accounts` list. Once that list has a row for a harness, a
+`[[usage_account]]` row is optional and adds only `id` and `plan`. The harness defaults
+to Claude when the row omits it. Usage ignores `name`, `home`, `default`, and `harness`
+in that row because the core list decides them; `moxi doctor usage` names those keys as
+removable. Add and name an account in the core list, then add a usage row only when you
+want to configure its tier or window shape.
+
+Before the core list has a row for a harness, usage keeps reading its old account rows
+in full. Such a row gives a stable `id`, display `name`, `harness`, and `home`.
 `home = "default"` means the harness's normal home; another absolute or home-relative
 path selects that harness home. One row per harness may set `default = true`; a sole row
-is the default automatically. Optional `plan` facts carry the account's tier and window
-shape. Source roots are derived from the core harness table, normalized, and must not
-overlap.
+is the default automatically. Source roots for these rows may not overlap. Usage asks
+sessions for an account's transcript root when the harness's home variable selects it.
+For a legacy OpenCode, Muse, or Antigravity row with a folder home, that folder itself is
+the source root.
 
 The launcher selects an account before a queued run, stamps its id, and brackets the run
 with `begin_job` and `finish_job`. usage records the account and plan epoch at the start,

@@ -128,8 +128,9 @@ Passive job observations (under interface 12; `moxi_usage.jobs`):
 Launcher account selection (under interface 12; `moxi_usage.client`):
 
 * `account_home(harness, usage_account=None)`: the selected account id, source root and
-  non-secret harness-home variable/value. A harness with two configured accounts needs
-  an explicit id. A default account removes the harness-home override.
+  non-secret harness-home variable/value. Once the core accounts list has a row of the
+  harness, an omitted id selects its default. Before then, a harness with two configured
+  usage accounts needs an explicit id. A default account removes the harness-home override.
 * `state_home()`: the canonical usage state directory resolved by this process.
 * `ACCOUNT_ENV`: the launch stamp that records the selected account id.
 * `STATE_HOME_ENV`: the locator for the installation's canonical store, never an account
