@@ -441,6 +441,13 @@ jobs:
       - name: the package tests
         working-directory: packages/${{ matrix.part }}
         run: uv run --locked --package ${{ matrix.part == 'moxi' && 'moxi' || format('moxi-{0}', matrix.part) }} pytest -n auto
+      # comms' end-to-end run with fake harnesses: a real daemon, two shims, send,
+      # inject, reply and the doctor, on this system.
+      - name: the comms smoke
+        if: matrix.part == 'comms'
+        working-directory: packages/comms
+        timeout-minutes: 10
+        run: uv run --locked --package moxi-comms python scripts/smoke.py
 
   browser-other:
     # ui's and cache's tests in Chromium on Windows and macOS, and in WebKit on macOS, in
