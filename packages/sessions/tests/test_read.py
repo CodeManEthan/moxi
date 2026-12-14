@@ -5,6 +5,7 @@ the test kit."""
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 from dataclasses import replace
@@ -12,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from moxi import files
 from moxi_sessions import claude, codex
 from moxi_sessions.errors import Unreadable
 from moxi_sessions.opencode import MissingSession
@@ -924,6 +926,132 @@ def test_a_cursor_from_a_newer_sessions_raises_whatever_else_it_holds(projects, 
         assert raised.value.reason == "cursor from a newer sessions"
         with pytest.raises(Unreadable):
             records_since(Source("opencode", str(path), None), cursor_of(newer))
+
+
+# A file cursor as sessions has always written one: its object, compact and with sorted
+# keys, in unpadded URL-safe base64.
+
+def cursor_as_written(obj: dict) -> str:
+    text = json.dumps(obj, separators=(",", ":"), sort_keys=True)
+    return base64.urlsafe_b64encode(text.encode("utf-8")).rstrip(b"=").decode("ascii")
+
+
+def file_cursor(path: Path, *, size: int, offset: int, line: int, **more) -> dict:
+    """The file fields of a cursor read to `offset` of a file `size` bytes long, built
+    from the file's own stat and bytes."""
+    st = path.stat()
+    head = path.read_bytes()[:min(4096, size)]
+    return {"v": 1, "harness": "claude", "dev": st.st_dev, "ino": st.st_ino,
+            "size": size, "offset": offset, "line": line, "complete": True,
+            "fp_len": len(head), "fp": hashlib.sha256(head).hexdigest(), **more}
+
+
+def asked_and_answered(t: ClaudeTranscript, count: int) -> None:
+    """`count` questions, each with its own prompt, and their answers."""
+    for n in range(count):
+        t.user(f"question {n} " + "x" * 200, prompt_id=f"prompt-{n:02d}")
+        t.assistant(f"answer {n}")
+
+
+def test_a_stored_cursor_resumes_and_the_new_cursor_is_written_as_before(projects):
+    t = ClaudeTranscript(projects)
+    asked_and_answered(t, 10)
+    t.user("question 10 " + "x" * 200, prompt_id="prompt-10")
+    cut = t.offset(22)
+    t.assistant("answer 10")
+    for n in range(11, 20):
+        t.user(f"question {n} " + "x" * 200, prompt_id=f"prompt-{n:02d}")
+        t.assistant(f"answer {n}")
+    t.user("the last question", prompt_id="prompt-last")
+    t.write()
+    src = claude_source(t)
+    size = t.path.stat().st_size
+    assert cut > 4096 and size > cut
+    stored = cursor_as_written(file_cursor(t.path, size=cut, offset=cut, line=21,
+                                           prompt_id="prompt-10", open_key="req_0029"))
+    batch = records_since(src, stored)
+    assert not batch.reset and batch.complete
+    lines = {x.at["line"] for x in batch.records}
+    assert min(lines) == 22 and max(lines) == len(t.lines)
+    whole = records_since(src)
+    assert plains(batch.records) == plains(x for x in whole.records if x.at["line"] >= 22)
+    want = cursor_as_written(file_cursor(t.path, size=size, offset=size,
+                                         line=len(t.lines), prompt_id="prompt-last",
+                                         open_key="req_0059"))
+    assert batch.cursor == want
+    assert whole.cursor == want
+
+
+def test_a_file_whose_identity_reads_zero_is_checked_by_its_size_and_head(projects,
+                                                                          monkeypatch):
+    t = ClaudeTranscript(projects)
+    asked_and_answered(t, 12)
+    t.write()
+    src = claude_source(t)
+    read_to = len(t.lines)
+    first = records_since(src)
+    t.user("one more", prompt_id="prompt-more")
+    t.flush()
+
+    def later_only(batch) -> bool:
+        return (not batch.reset and batch.records != ()
+                and min(x.at["line"] for x in batch.records) == read_to + 1)
+
+    unknown = open_cursor(first.cursor)
+    unknown["ino"] = 0
+    assert later_only(records_since(src, cursor_of(unknown)))
+
+    real_fstat = os.fstat
+
+    def without_ino(fd):
+        fields = list(real_fstat(fd))
+        fields[1] = 0
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(files.os, "fstat", without_ino)
+    assert later_only(records_since(src, first.cursor))
+    assert later_only(records_since(src, cursor_of(unknown)))
+    data = t.path.read_bytes()
+    t.path.write_bytes(data.replace(b"question 0 ", b"QUESTION 0 ", 1))
+    for cursor in (first.cursor, cursor_of(unknown)):
+        batch = records_since(src, cursor)
+        assert batch.reset and min(x.at["line"] for x in batch.records) == 1
+
+
+#: The `json.loads` calls of a request read of `every_long_claude_line`, as sessions made
+#: them before its file reads moved onto the core's forward reader.
+LOADS_OF_A_REQUEST_READ = 16
+
+
+def test_a_filtered_read_skips_as_before_and_a_listing_bound_holds(projects,
+                                                                  monkeypatch):
+    t = every_long_claude_line(ClaudeTranscript(projects))
+    t.write()
+    src = claude_source(t)
+    real_loads = json.loads
+    calls = []
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return real_loads(*args, **kwargs)
+
+    monkeypatch.setattr(json, "loads", counted)
+    records_since(src, kinds={"request"})
+    monkeypatch.setattr(json, "loads", real_loads)
+    assert len(calls) == LOADS_OF_A_REQUEST_READ < len(t.lines)
+
+    class Entry:
+        def __init__(self, source, size):
+            self.source, self.size = source, size
+
+    bound = t.offset(3) + 5
+    batch = records_since(Entry(src, bound))
+    assert {x.at["line"] for x in batch.records} <= {1, 2}
+    assert all(x.at["offset"] < t.offset(3) for x in batch.records)
+    stored = open_cursor(batch.cursor)
+    assert (stored["size"], stored["offset"], stored["line"]) == (bound, t.offset(3), 2)
+    rest = records_since(src, batch.cursor)
+    assert not rest.reset and min(x.at["line"] for x in rest.records) == 3
 
 
 # Every builder line, read in two batches split at each line, with and without the
