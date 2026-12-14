@@ -6,6 +6,7 @@ import {
   caseOf, factOf, joinRunning, KEEP_ALIVE_DUE, keepAliveWords, NEXT_KEEP_ALIVE, parseRunning, RUNNING_PATH, runningLine,
   stampOf, waitsWords, whereText,
 } from "../src/launched-model.ts";
+import { timesFor } from "../../../ui/web/src/times.ts";
 
 // Times in UTC as `HH:MM`, so the words are the same in any zone.
 const when = (at) => new Date(at * 1000).toISOString().slice(11, 16);
@@ -149,7 +150,8 @@ test("the words are launcher's own", async () => {
   if (!existsSync(theirs)) return;
   const launcher = await import(theirs.href);
   // The cases, the facts (worded by launcher's clock) and the leads, over the same entries.
-  const clock = (at) => launcher.clock(new Date(at * 1000).toISOString());
+  const launcherTimes = timesFor({ zone: "UTC", clock: "24-hour" });
+  const clock = (at) => launcher.clock(new Date(at * 1000).toISOString(), launcherTimes);
   const entries = [entry("a"), uncovered("b"), uncovered("c", { covered: true }),
                    entry("e", { cache: { state: "cold", until: null, estimated: false } }), entry("f", { cache: null }),
                    uncovered("g", { waits: { kind: "subagents", count: 1 }, cache: { state: "warm", until: null, estimated: true } }),
@@ -160,7 +162,7 @@ test("the words are launcher's own", async () => {
     const parsed = parseRunning(running([one])).sessions[0];
     const their = launcher.parseRunning(running([one])).sessions[0];
     assert.equal(caseOf(parsed), launcher.caseOf(their), one.request_id);
-    assert.deepEqual(factOf(parsed, clock), launcher.factOf(their), one.request_id);
+    assert.deepEqual(factOf(parsed, clock), launcher.factOf(their, launcherTimes), one.request_id);
     assert.equal(waitsWords(parsed), launcher.leadOf(their), one.request_id);
     assert.equal(whereText(parsed.where), launcher.whereText(their.where), one.request_id);
   }

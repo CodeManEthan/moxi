@@ -26,9 +26,7 @@ from moxi_launcher import presets
 WAIT_S = pytest.importorskip("moxi_ui.testing", reason="ui is not installed").WAIT_S
 _copying = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
 
-pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
-              pytest.mark.skipif(sys.platform == "win32",
-                                 reason="the fake harness is a script run by its #! line")]
+pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
 
 BRIEF = "say the word options"
 PREVIEW = "/m/launcher/api/preview"
@@ -213,7 +211,7 @@ def test_a_plain_harness_picked_leaves_the_rows_it_cant_carry_out_of_the_panel(f
     chip = piece.locator(".chip")
     chip.click()
     piece.locator('[data-menu="chip"] [data-list="harness"] .row', has_text="Grok").click()
-    expect(chip).to_have_text(re.compile(r"^grok · "))
+    kit.expect_chip(chip, re.compile(r"^grok · "))
     ui_page.keyboard.press("Escape")
     drawn = drawn_rows(open_options(piece))
     assert "permission_mode" in drawn, drawn
@@ -222,7 +220,7 @@ def test_a_plain_harness_picked_leaves_the_rows_it_cant_carry_out_of_the_panel(f
     # Claude's panel has its standing instructions.
     chip.click()
     piece.locator('[data-menu="chip"] [data-list="harness"] .row', has_text="Claude Code").click()
-    expect(chip).to_have_text(re.compile(r"^claude · "))
+    kit.expect_chip(chip, re.compile(r"^claude · "))
     ui_page.keyboard.press("Escape")
     assert {"instructions", "instructions_file"} <= set(drawn_rows(piece.get_by_role(
         "complementary", name="Options")))
@@ -688,7 +686,7 @@ def test_a_muse_slot_launch_shows_trust_cwd_fixed_in_the_options_panel(fake, ui_
     chip = piece.locator(".chip")
     chip.click()
     piece.locator('[data-menu="chip"] [data-list="harness"] .row', has_text="muse").click()
-    expect(chip).to_have_text(re.compile(r"^muse · "))
+    kit.expect_chip(chip, re.compile(r"^muse · "))
     ui_page.keyboard.press("Escape")
     panel = open_options(piece)
     # In a slot, the closed Access group summarizes the target-fixed trust flag as on.

@@ -34,9 +34,13 @@ from types import MappingProxyType
 from moxi import files, harnesses, modules, names, paths
 
 from .. import catalog, store
+from .. import identity as identity_mod
 from ..catalog import TAKES_POLICY
 from ..codex_trust import Trust
+from ..folder_trust import GitDirs
 from ..listeners import RELAUNCH_ENV, REQUEST_ENV
+from ..queue_foreground import QUEUE_JOB_ENV
+from ..skills import Skill
 
 #: The first line of the identity block.
 HEADER = "--- LAUNCH IDENTITY (stamped at launch) ---"
@@ -48,7 +52,8 @@ _WIDTH = len("start posture: ")
 #: The commands every launch with turns grants; `commands(values)` adds those its
 #: recycle rows need.
 COMMANDS = ("exit",)
-#: The launch's keep-warm and recycle-on-expiry options, read by cache's timer.
+#: The launch's keep-warm and recycle-on-expiry options, stamped for a user's own cache
+#: subscription to filter by; the launcher's own asks decide by the launch log instead.
 KEEP_WARM_ENV = "MOXI_LAUNCHER_KEEP_WARM"
 RECYCLE_ON_EXPIRY_ENV = "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY"
 #: The identity block's line on a keep-warm launch.
@@ -108,6 +113,9 @@ CODEX_KEEP = frozenset({
 
 #: The two classes of the keep-lists' names and the provider names, for a replay.
 RECORDED, CREDENTIAL = "recorded", "credential"
+
+#: The turns interface that exports its fork-parent session stamp.
+_TURNS_FORK_INTERFACE = 3
 
 
 def _stamp(env: dict[str, str], module: str, interface: int, name: str, value: str) -> None:
@@ -257,11 +265,24 @@ class Context:
     the seat's instructions (inline or from their file). `handoff_dir` is the folder the
     identity block names, None without a handoff key; `role_found` is False when the
     `agent` role was asked for and did not resolve. `user_settings` are the settings the
-    launch's own `--settings` gives, read only for a launch that carries the bypass
-    warning's skip key (`skip_key_owed`). `codex_trust` is how a Codex launch settles its
+    launch's own `--settings` gives, read when the launcher needs to merge its own
+    per-run settings into that layer. `plain_trust` records how a plain harness slot
+    launch settled its folder trust, `trusted_workspaces` are the directory forms its
+    inline settings object carries, and `saved_settings` is the saved object read without
+    writing it. `git_dirs` holds a linked worktree's mutually tied paths, and
+    `git_line` records those paths or why none were used. `queue_dirs` holds a queued
+    round job's scratch folders and `queue_dirs_line` why none was passed, for a plain
+    composer's `reach` row. `compaction_enabled` is the
+    launcher's setting;
+    false makes a composer apply its harness's per-run control. `codex_context_window`
+    is the launch model's full window read from Codex's models cache, or None when it
+    could not be read. `codex_trust` is how a Codex launch settles its
     folder's trust (`codex_trust.Trust`), None to pass only what the `trust_cwd` row
     gives. `runs_dir` holds the system prompt file and the
-    settings run file. `moxi` is the command comms' wrappers run under; `host` turns' Codex host, None
+    settings run file. `skills` lists every skill the session would see, read when the
+    launch has a `skills` row (`skills.installed`), else None; `skills_dir` is the folder
+    the hash-named settings file of such a Claude launch goes in. `moxi` is the command
+    comms' wrappers run under; `host` turns' Codex host, None
     when it is not installed. `comms_codex` and `comms_headless` say whether comms takes
     its Codex wrapper's per-launch settings and its headless flags, and
     `comms_codex_resume` whether that wrapper resumes a thread it is told to (read only
@@ -274,7 +295,9 @@ class Context:
     and so the new row's `values_json`, never carry; None keeps the values' posture.
     `resume` says the session id is one the launch resumes, not one minted for it.
     `fork_of` is the session id a fork launch forks: the harness starts the launch's
-    session from a copy of that session's conversation.
+    session from a copy of that session's conversation; `fork_of_name` is the comms name
+    that session's launch ran as (`identity.shown`'s form), None when its row names
+    none.
     `relaunched` marks a relaunch, whose handoff header says so. `extra_stamps` are
     stamps the replay adds to the option rows' own (`RELAUNCH_ENV`).
     """
@@ -295,8 +318,20 @@ class Context:
     role_found: bool | None = None
     additions: Additions | None = None
     user_settings: Mapping[str, object] | None = None
+    plain_trust: Trust | None = None
+    trusted_workspaces: tuple[str, ...] = ()
+    saved_settings: Mapping[str, object] = field(
+        default_factory=lambda: MappingProxyType({}))
+    git_dirs: GitDirs | None = None
+    git_line: str | None = None
+    queue_dirs: tuple[str, ...] = ()
+    queue_dirs_line: str | None = None
+    compaction_enabled: bool = True
+    codex_context_window: int | None = None
     codex_trust: Trust | None = None
     runs_dir: str = ""
+    skills: tuple[Skill, ...] | None = None
+    skills_dir: str = ""
     moxi: str = "moxi"
     host: str | None = None
     comms_codex: bool = False
@@ -307,10 +342,14 @@ class Context:
     posture: str | None = None
     resume: bool = False
     fork_of: str | None = None
+    fork_of_name: str | None = None
     relaunched: bool = False
     extra_stamps: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
     stable_prefix: bool = False
     context_handoff: str | None = None
+    queue_stop: str | None = None
+    #: A headless queued run's job id, stamped under `QUEUE_JOB_ENV` whatever its rows.
+    queue_job: str | None = None
 
     def posture_of(self, values: Mapping[str, object]) -> str:
         """The start posture the launch shows: the replay's, else the values' own."""
@@ -319,8 +358,11 @@ class Context:
         return str(values.get("posture") or "")
 
     def options(self, values: Mapping[str, object]) -> dict[str, str]:
-        """The stamps beyond the request's own: the option rows', then the replay's."""
-        return {**option_stamps(values), **self.extra_stamps}
+        """The stamps beyond the request's own: the option rows', then the replay's, then
+        a queued run's job id."""
+        job = {QUEUE_JOB_ENV: self.queue_job} if self.queue_job else {}
+        return {**option_stamps(values, queue_stop=self.queue_stop), **self.extra_stamps,
+                **job}
 
 
 @dataclass(frozen=True)
@@ -334,8 +376,7 @@ class PromptFile:
 
 @dataclass(frozen=True)
 class SettingsFile:
-    """The settings file a Claude launch passes with `--settings`: where it goes and what it
-    holds."""
+    """A per-run settings file a launch passes: where it goes and what it holds."""
 
     path: str
     text: str
@@ -353,11 +394,14 @@ class Composition:
     launch log keeps for the sender. `values` are the launch's values as the launch
     records them (`values_json`): the resolved values with the `mode` and the rows
     `not_applied`. `prompt_file` is Claude's system prompt file, and `settings_file` the
-    settings file a bypass slot launch passes, each written before the start;
+    per-run settings file a launch passes, each written before the start;
     `brief_file` the run file a plain launch's first turn goes in, when its mode takes it
     in a file, also written before the start. `unset_env` names the variables taken out of
     the child's environment after the scrub (the catalog's `env_remove`). `warnings` are
-    one line each.
+    one line each. `compaction_controlled` is true when the composer applied its
+    harness's per-run control for a launch with automatic compaction off. `skills_hash`
+    is the SHA-256 of what switches off the skills a launch's `skills` row leaves out
+    (Claude's settings file, Codex's override), None without the row.
     """
 
     harness: str
@@ -375,6 +419,8 @@ class Composition:
     not_applied: tuple[str, ...] = ()
     unset_env: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
+    compaction_controlled: bool = False
+    skills_hash: str | None = None
 
 
 # -- values -----------------------------------------------------------------------------
@@ -416,17 +462,35 @@ def identity_block(*, cwd: str, project_key: str | None = None,
     launch of one seat. A line appears only when it carries a value; `keep warm:` only on
     a keep-warm launch. The values new at each launch are the launch lines
     (`launch_lines`), which `seat_text` puts last."""
+    named = identity_mod.shown(identity, scope) if identity else None
     lines = [("project cwd:", cwd), ("project key:", project_key),
-             ("identity:", f"{identity}@{scope}"
-              if identity and scope and "@" not in identity else identity),
+             ("identity:", named),
              ("handoff dir:", handoff_dir), ("agent role:", agent_role),
              ("keep warm:", KEEP_WARM_LINE if keep_warm else None)]
     return "\n".join([HEADER, *_labelled(lines)])
 
 
-def launch_lines(*, cwd: str | None = None, session_id: str | None, posture: str) -> str:
-    """The first-turn lines that vary for each launch."""
+def forked_from(fork_of: str, base_name: str | None, identity: str | None) -> str:
+    """The `forked from:` line's text for a fork of session `fork_of`, which ran as
+    `base_name` (None when its row names none), the fork running as `identity` (both as
+    `identity.shown` gives them). It disowns what the fork inherits that was written for
+    that session: always its session id, and its name only when it differs from the
+    fork's own."""
+    if base_name and base_name != identity:
+        return (f"session {fork_of}, which ran as {base_name}; any THIS LAUNCH block, comms "
+                f"name, roster or recent-sessions list written for {fork_of} or "
+                f"{base_name} is that session's, not yours")
+    return (f"session {fork_of}; any THIS LAUNCH block or recent-sessions list written for "
+            f"{fork_of} is that session's, not yours")
+
+
+def launch_lines(*, cwd: str | None = None, session_id: str | None, posture: str,
+                 identity: str | None = None, fork: str | None = None) -> str:
+    """The first-turn lines that vary for each launch: the directory, the session id, the
+    comms name (`identity.shown`'s form), the `forked from:` line's text (`forked_from`)
+    and the start posture, each when given."""
     lines = _labelled([("project cwd:", cwd), ("session id:", session_id),
+                       ("identity:", identity), ("forked from:", fork),
                        ("start posture:", posture)])
     return "\n".join([LAUNCH_HEADER, *lines]) if lines else ""
 
@@ -521,6 +585,29 @@ def without_settings(extra: Sequence[str]) -> list[str]:
     return kept
 
 
+def given_settings(values: Mapping[str, object]) -> str | None:
+    """The `--settings` value a launch gives: its `settings` row, or the `--settings` its
+    passed-on flags carry; None when it gives neither. `Refused` when it gives both, since
+    Claude reads only one of them."""
+    row = str(values.get("settings") or "") or None
+    passed = settings_value(values.get(catalog.EXTRA) or ())
+    if row is not None and passed is not None:
+        raise catalog.Refused("settings", f"the settings row {row} and the passed-on "
+                              f"--settings {passed} both give this launch's settings, "
+                              "and Claude reads only one",
+                              "give the settings once: in the settings row, or as a "
+                              "passed-on --settings")
+    return row if row is not None else passed
+
+
+def settings_arg(value: str) -> str:
+    """A `--settings` value as Claude is given it: a JSON object (a value starting with
+    `{`) as it is, a settings file's name with `~` expanded, which Claude does not do."""
+    if value.lstrip().startswith("{"):
+        return value
+    return str(Path(value).expanduser())
+
+
 def read_settings(value: str, cwd: str) -> dict[str, object]:
     """The settings a `--settings` value gives: the JSON object it spells (a value starting
     with `{`), or the one in the file it names (relative to `cwd`), which is read and never
@@ -532,7 +619,7 @@ def read_settings(value: str, cwd: str) -> dict[str, object]:
             raise Unreadable(catalog.EXTRA, f"--settings {value} is not JSON: {exc}",
                              "pass a JSON object or a settings file") from exc
         return given
-    path = Path(value).expanduser()
+    path = Path(settings_arg(value))
     if not path.is_absolute():
         path = Path(cwd) / path
     try:
@@ -547,10 +634,11 @@ def read_settings(value: str, cwd: str) -> dict[str, object]:
 
 
 def settings_file(runs_dir: str, request_id: str,
-                  user_settings: Mapping[str, object] | None) -> SettingsFile:
-    """The settings run file of a launch that carries the skip key: the user's own
-    settings, when the launch passes some, with the key added."""
-    merged = {**dict(user_settings or {}), SKIP_BYPASS_WARNING: True}
+                  user_settings: Mapping[str, object] | None,
+                  managed: Mapping[str, object] | None = None) -> SettingsFile:
+    """A launch's settings run file: the user's own settings, when the launch passes
+    some, with the launcher's per-run settings laid over them."""
+    merged = {**dict(user_settings or {}), **dict(managed or {})}
     return SettingsFile(settings_path(runs_dir, request_id),
                         json.dumps(merged, indent=2, sort_keys=True) + "\n")
 
@@ -770,21 +858,33 @@ def commands(values: Mapping[str, object]) -> tuple[str, ...]:
     return tuple(granted)
 
 
-def option_stamps(values: Mapping[str, object]) -> dict[str, str]:
+def option_stamps(values: Mapping[str, object], *,
+                  queue_stop: str | None = None) -> dict[str, str]:
     """The stamps a launch's option rows set: keep-warm on, recycle on expiry's value,
     and the crossing mark (`limit_mark`) for a `relaunch` launch only where it is told it
     may recycle itself (`selfrecycle.missing` with `told`): its arm would be accepted and
-    it warns at a mark. A stop (`stop_holds`) stamps its mark and the launch's handoff
-    folder under usage's variables. The lead_fleet row, on, stamps 1 under fleet's
-    variable, which makes the session the fleet lead."""
+    it warns at a mark. A queued run's stop (`queue_stop_holds`, `queue_stop` its exact
+    hand-off file) stamps its mark, the queue way out and that file under usage's
+    variables; otherwise a stop (`stop_holds`) stamps its mark and the launch's handoff
+    folder. The lead_fleet row, on, stamps 1 under fleet's variable, which makes the
+    session the fleet lead."""
     env: dict[str, str] = {}
+    from .. import parent_refuse
+
+    env.update(parent_refuse.stamps(values))
     if values.get("keep_warm") == "on":
         env[KEEP_WARM_ENV] = "on"
     if values.get("recycle_on_expiry") in ("clear", "compact"):
         env[RECYCLE_ON_EXPIRY_ENV] = str(values["recycle_on_expiry"])
     if relaunch_holds(values):
         _stamp(env, "usage", 1, "CROSSING_AT_ENV", limit_mark(values))
-    if stop_holds(values):
+    if queue_stop_holds(values, queue_stop):
+        found = modules.load("usage", interface=QUEUE_STOP_USAGE_INTERFACE)
+        if found.ok and found.api is not None:
+            env[found.api.STOP_AT_ENV] = str(values[catalog.STOP_AT])
+            env[found.api.STOP_WAY_OUT_ENV] = str(found.api.QUEUE_STOP_WAY_OUT)
+            env[found.api.STOP_HANDOFF_ENV] = str(queue_stop)
+    elif stop_holds(values):
         from .. import handoffs
 
         _stamp(env, "usage", catalog.STOP_USAGE_INTERFACE, "STOP_AT_ENV",
@@ -828,6 +928,24 @@ def stop_holds(values: Mapping[str, object]) -> bool:
     return True
 
 
+#: usage's interface that takes a queued run's stop: the way-out and hand-off-file stamps.
+QUEUE_STOP_USAGE_INTERFACE = 9
+
+
+def queue_stop_holds(values: Mapping[str, object], queue_stop: str | None) -> bool:
+    """Whether a launch of `values` takes its `stop_at` as a queued run's stop: the queue
+    gave the run's hand-off file (`queue_stop`), a `stop_at` is set, and the mark lies
+    past `warn_at` (`catalog.refuse_stop_mark`). Its way out is the queue's next run, so
+    it needs no self relaunch."""
+    if not queue_stop or not catalog.is_set(values.get(catalog.STOP_AT)):
+        return False
+    try:
+        catalog.refuse_stop_mark(values)
+    except catalog.Refused:
+        return False
+    return True
+
+
 def limit_mark(values: Mapping[str, object]) -> str:
     """The mark a launch that relaunches itself is stamped to cross at, read when the
     launch is composed: its `warn_at`, the mark usage warns it at, so the relaunch line
@@ -836,6 +954,7 @@ def limit_mark(values: Mapping[str, object]) -> str:
 
 
 def stamps(request_id: str, *, turns: bool = False, additions: Additions | None = None,
+           fork_of: str | None = None,
            warn_at: str | None = None, notes_dir: str | None = None,
            granted: Sequence[str] = COMMANDS,
            options: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -848,6 +967,8 @@ def stamps(request_id: str, *, turns: bool = False, additions: Additions | None 
         _stamp(env, "turns", 2, "COMMANDS_ENV", ",".join(granted))
     if additions is not None:
         env.update(additions.env)
+    if fork_of:
+        _stamp(env, "turns", _TURNS_FORK_INTERFACE, "FORK_OF_ENV", fork_of)
     if warn_at:
         _stamp(env, "usage", 1, "WARN_AT_ENV", str(warn_at))
     if notes_dir:
@@ -895,6 +1016,7 @@ WINDOWS_BASE_NAMES = (
     "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "COMPUTERNAME",
     "USERPROFILE", "USERNAME", "USERDOMAIN", "HOMEDRIVE", "HOMEPATH",
     "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "PUBLIC", "ALLUSERSPROFILE", "PROGRAMDATA",
+    "WIN_PD_OVERRIDE_APPDATA", "WIN_PD_OVERRIDE_LOCAL_APPDATA",
     "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432",
     "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)", "COMMONPROGRAMW6432",
 )
@@ -1037,11 +1159,15 @@ __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "C
            "SKIP_BYPASS_WARNING", "SettingsFile", "TooLong", "TurnsAdditions",
            "Unreadable", "agent_role", "base_env", "check_sizes", "commands",
            "director_words", "encode",
-           "env_class", "child_env", "first_turn", "headless_words", "identity_block",
+           "env_class", "child_env", "first_turn", "forked_from",
+           "given_settings",
+           "headless_words", "identity_block",
            "LAUNCH_HEADER", "launch_lines",
            "limit_mark", "locator", "no_credentials", "option_stamps",
            "prompt_path", "read_settings", "relaunch_holds", "stop_holds",
            "launch_env", "replay_env", "scratch_dir", "scratch_name", "scratch_root",
-           "scratch_root_problem", "scrub", "seat_text", "settings_file", "settings_path",
+           "scratch_root_problem", "scrub", "seat_text",
+           "settings_arg",
+           "settings_file", "settings_path",
            "settings_value", "short_env",
            "skip_key_owed", "stamps", "without_settings", "write_prompt", "write_settings"]

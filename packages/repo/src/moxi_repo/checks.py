@@ -289,7 +289,8 @@ def _push_rows(repo, label: str, name: str, spec: dict, item: dict,
     if not remote:
         return []
     out = []
-    for gap in committer.unpushed(repo.root, remote, item["push"], head=head):
+    for gap in committer.unpushed(repo.root, remote, set(item["push"]) | _draining(item),
+                                  head=head):
         branch, ahead = gap["branch"], gap["ahead"]
         if ahead is None:
             what = f"{branch} has never been pushed to {remote}"
@@ -301,6 +302,13 @@ def _push_rows(repo, label: str, name: str, spec: dict, item: dict,
                        what + (f"; the last push failed: {error}" if error else ""),
                        f"moxi repo commit {quote_arg(repo.root)} --spec {name}"))
     return out
+
+
+def _draining(item: dict) -> set[str]:
+    """The branches a spec's listing holds a piece size for: its passes push them until
+    they are level, whichever branch is checked out."""
+    return {b for b, entry in (item.get("push_step") or {}).items()
+            if isinstance(entry, dict) and entry.get("step")}
 
 
 def _left_rows(label: str, item: dict, now: float) -> list[Row]:
@@ -322,8 +330,8 @@ def _stray_push_rows(repo, label: str, item: dict, head: str | None,
                      ledger: dict) -> list[Row]:
     """Push records no pass clears by itself. A spec that isn't saved is retried only by its
     caller, so when the caller stops running it, its push record stays. A saved spec's
-    branch that is not checked out and has no failed push in the state file is in no
-    pass's push set."""
+    branch that is not checked out and has neither a failed push nor a piece size in the
+    state file is in no pass's push set."""
     out = []
     root = str(repo.root)
     for key in item["records"]:
@@ -336,7 +344,7 @@ def _stray_push_rows(repo, label: str, item: dict, head: str | None,
                            f"the spec isn't saved, so only its caller's passes retry the "
                            f"push of {branch}; if nothing runs it any more, forget it",
                            f"moxi repo specs remove {quote_arg(root)} {item['name']}"))
-        elif branch != head and branch not in item["push"]:
+        elif branch != head and branch not in item["push"] and branch not in _draining(item):
             if git(repo.root, "rev-parse", "-q", "--verify",
                    f"refs/heads/{branch}").returncode != 0:
                 continue  # the sweep clears it; the ledger rows say so

@@ -1,8 +1,10 @@
 """`moxi memory`: the search lines and the read line under them, exit codes and the
 incomplete-answer lines, `ingest` and `reindex` returning at once, and `status`."""
 
+import io
 import json
 import os
+import sys
 import time
 
 import pytest
@@ -10,7 +12,10 @@ from moxi import files
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 from moxi_sessions import api as sessions
 
-from moxi_memory import clock, cli, index, ingest, links, start, state
+from moxi_memory import clock, cli, index, ingest, links, start, state, weigh as weighing
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32",
+                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
 
 T = sessions.testing
 START = 1_700_000_000.0
@@ -241,6 +246,103 @@ def test_since_refuses_a_bare_year():
     assert cli.parse_since("2026-01-01") > 1_700_000_000.0
 
 
+# -- weigh ------------------------------------------------------------------------------
+
+def weighed(**fields):
+    values = {"parts": [], "new": [], "common": 0,
+              "common_at_least": weighing.WORD_COMMON, "uncounted": 0,
+              "partial": False, "closest": (), "weighed_tokens": 0,
+              "elapsed_ms": 1, "notes": ()}
+    values.update(fields)
+    return weighing.Weighing(**values)
+
+
+def test_weigh_reads_utf8_standard_input_with_replacement(capsys, monkeypatch):
+    seen = []
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"caf\xc3\xa9\xff")))
+    monkeypatch.setattr(weighing, "weigh",
+                        lambda text, **kw: seen.append((text, kw)) or weighed())
+    code, out, err = memory(capsys, "weigh", "-")
+    from moxi_memory.listener import REMINDER
+
+    assert code == 0 and out == f"{REMINDER}\n" and err == ""
+    assert seen == [("caf\N{LATIN SMALL LETTER E WITH ACUTE}\N{REPLACEMENT CHARACTER}",
+                     {"project": None, "session_id": None, "scratch": False,
+                      "forks": False, "subagents": False})]
+
+
+def test_weigh_passes_its_scope_flags_to_the_library(capsys, monkeypatch):
+    seen = []
+    monkeypatch.setattr(weighing, "weigh",
+                        lambda text, **kw: seen.append((text, kw)) or weighed())
+    code, _, _ = memory(capsys, "weigh", "prompt", "--project", "p", "--session",
+                        "s", "--scratch", "--forks", "--subagents")
+    assert code == 0
+    assert seen == [("prompt", {"project": "p", "session_id": "s", "scratch": True,
+                                "forks": True, "subagents": True})]
+
+
+def test_weigh_json_carries_every_result_field(capsys, monkeypatch):
+    found = weighed(
+        parts=[weighing.Part(text="clip producer", sessions=2, last_at=START)],
+        new=[weighing.NewUnit(text="flimflam", sessions=0)], common=3,
+        uncounted=1, partial=True, weighed_tokens=3, elapsed_ms=17,
+        closest=(weighing.Closest(session_id="s", harness="codex", around=START,
+                                  read_command="moxi sessions read s --harness codex"),),
+        notes=("index still filling: 1 of 2 sources read",))
+    monkeypatch.setattr(weighing, "weigh", lambda text, **kw: found)
+    code, out, err = memory(capsys, "weigh", "clip producer flimflam", "--json")
+    doc = json.loads(out)
+    assert code == 0 and err == "" and "clip producer" in doc["note"]
+    assert doc["parts"] == [{"text": "clip producer", "sessions": 2,
+                             "last_at": "2023-11-14T22:13:20Z"}]
+    assert doc["new"] == [{"text": "flimflam", "sessions": 0}]
+    assert doc["common"] == 3 and doc["common_at_least"] == 50
+    assert doc["uncounted"] == 1 and doc["partial"] is True
+    assert doc["closest"] == [{"session_id": "s", "harness": "codex",
+                               "around": "2023-11-14T22:13:20Z",
+                               "read_command": "moxi sessions read s --harness codex"}]
+    assert doc["weighed_tokens"] == 3 and doc["elapsed_ms"] == 17
+    assert doc["notes"] == ["index still filling: 1 of 2 sources read"]
+
+
+def test_weigh_prints_the_note_then_the_incomplete_lines(capsys, monkeypatch):
+    found = weighed(new=[weighing.NewUnit(text="heron", sessions=0)],
+                    notes=("index still filling: 1 of 2 sources read",))
+    monkeypatch.setattr(weighing, "weigh", lambda text, **kw: found)
+    code, out, err = memory(capsys, "weigh", "heron")
+    assert code == 0 and err == ""
+    assert out.splitlines()[-2:] == [
+        "  index incomplete, so no part is called new",
+        "index still filling: 1 of 2 sources read",
+    ]
+
+
+def test_weigh_empty_standard_input_is_a_usage_error(capsys, monkeypatch):
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"")))
+    code, out, err = memory(capsys, "weigh")
+    assert code == 2 and out == ""
+    assert err == ("moxi memory weigh: give the prompt text as an argument or on "
+                   "standard input\n")
+
+
+def test_weigh_a_missing_index_exits_1_as_search_does(capsys):
+    code, out, err = memory(capsys, "weigh", "heron", "--json")
+    assert code == 1 and "moxi memory status" in err and "moxi memory reindex" in err
+    assert json.loads(out)["error"] == "missing"
+
+
+def test_weigh_an_unreadable_glue_file_exits_1(capsys, monkeypatch):
+    def unreadable(text, **kw):
+        raise OSError("glue.txt: can't be read")
+
+    monkeypatch.setattr(weighing, "weigh", unreadable)
+    code, out, err = memory(capsys, "weigh", "anything", "--json")
+    assert code == 1 and "glue.txt" in err
+    assert json.loads(out) == {"error": "unreadable",
+                               "message": "glue.txt: can't be read"}
+
+
 # -- ingest and reindex -----------------------------------------------------------------
 
 @pytest.fixture
@@ -394,7 +496,7 @@ def test_status_counts_a_harness_with_no_root_as_nothing_behind(capsys):
     t.write()
     run()                              # the Codex and OpenCode roots are not there
     code, out, _ = memory(capsys, "status", "--json")
-    assert json.loads(out)["backlog"] == {"claude": 0, "codex": 0, "opencode": 0}
+    assert json.loads(out)["backlog"] == {"claude": 0, "codex": 0, "opencode": 0, "pi": 0}
     code, out, _ = memory(capsys, "status")
     assert "root not listable" not in out
 

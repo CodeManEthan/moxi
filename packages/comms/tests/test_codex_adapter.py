@@ -13,9 +13,10 @@ import json
 import time
 
 import pytest
+from claim_kit import wait_for_claim
 from moxi import modules
 
-from conftest import clock_reads_warm, cursor_of, frame_kinds, wait_until
+from conftest import LAUNCHES, clock_reads_warm, cursor_of, frame_kinds, wait_until
 import moxi_turns
 from moxi_comms import claimfile, codex_threads, owed, paths
 from moxi_comms.adapters import codex
@@ -23,7 +24,7 @@ from moxi_comms.adapters.codex import CodexAdapter, HostGone, layer_one_hash
 from moxi_comms.adapters.codex_roster import CodexAgent
 from moxi_dev.testing import PROC_WAIT_S
 
-from fake_turns import FakeSession, fake_find
+from fake_turns import CODEX, FakeSession, fake_find
 
 
 @pytest.fixture(autouse=True)
@@ -148,6 +149,28 @@ def test_the_look_ignores_an_ancestor_session_until_the_hosts_own_appears(
     assert adapter.session is own and adapter.thread_id == "own"
 
 
+def test_a_session_of_another_harness_at_the_hosts_pid_is_never_taken(
+        rig, launch, caplog):
+    """A harness name comms has no note for is not this adapter's: the session is closed
+    and the look goes on until the host's own answers. The log says so once."""
+    other = FakeSession("other")
+    other.harness = "copilot"
+    looks = []
+
+    def find(pid, timeout):
+        looks.append(pid)
+        return other if len(looks) < 3 else adapter.fake
+
+    adapter = launch(start=False, find_step=0.01)
+    adapter._find = find
+    with caplog.at_level("WARNING", logger="comms.codex"):
+        adapter.start()
+    assert adapter.session is adapter.fake and other.closed
+    assert looks == [4242] * 3
+    said = [r for r in caplog.records if "'copilot' session" in r.getMessage()]
+    assert len(said) == 1
+
+
 def test_a_host_that_ends_before_its_session_is_ready_ends_the_look(rig, launch):
     adapter = launch(start=False, alive=lambda: False)
     adapter._find = lambda pid, timeout: pytest.fail("no look once the host has ended")
@@ -205,6 +228,17 @@ def test_the_stop_handler_is_taken_at_the_launch(rig, launch):
     assert adapter.fake.holder is not None
     adapter.stop()
     assert adapter.fake.holder.closed
+
+
+def test_a_session_without_a_stop_handler_is_bound_with_none_asked_for(rig, launch):
+    """The stop handler is a capability: a session that doesn't offer it is still bound,
+    and its mail goes in at its turn boundaries."""
+    session = FakeSession(capabilities=CODEX - {"stop-handler"})
+    adapter = launch(session=session)
+    assert adapter.session is session and session.holder is None
+    send(rig, "no stop handler")
+    assert delivered(session)
+    adapter.stop()
 
 
 # --------------------------------------------------------------------------- delivery
@@ -278,6 +312,7 @@ def test_a_refused_delivery_is_unhandled_at_once_and_not_put_back(rig, launch, f
     assert len(adapter.fake.delivered) == 1, "not handed again at once"
     adapter.fake.answer = "start"
     adapter.fake.start_turn()
+    rig.clock.advance(5)
     adapter.fake.end_turn("answer")              # the next release point
     rows = delivered(adapter.fake, 2)
     assert "try again" in rows[1].text and rows[1].steer is False
@@ -377,6 +412,18 @@ def test_a_turn_that_ended_before_the_watch_sets_turned(rig, launch):
 def test_a_register_before_the_launch_reports_a_new_session(rig, launch):
     adapter = launch(start=False)
     assert adapter.session_report(register=True)["new_session"] is True
+
+
+def test_the_default_exit_hook_sets_the_stop_event_and_signals_nothing(tmp_path):
+    """The default ends nothing by signal: on Windows a signal to its own process is
+    TerminateProcess, which skips every `finally`. It sets the event the wrapper waits on."""
+    agent = CodexAgent(qualified=IDENTITY, name="planner", scope="proj-a",
+                       cwd=str(tmp_path), thread_file=codex_threads.path(IDENTITY))
+    adapter = CodexAdapter(agent, find=fake_find(FakeSession()), harness_pid=4242,
+                           autoreconnect=False)
+    assert not adapter.exit_requested.is_set()
+    adapter.exit_hook()
+    assert adapter.exit_requested.is_set()
 
 
 def test_the_session_going_away_ends_the_launch(rig, launch):
@@ -763,7 +810,7 @@ def test_a_headless_launch_hands_in_the_brief_first_and_mail_after_its_turn(
 
 def test_the_claim_records_headless_and_the_rule(rig, headless):
     adapter = headless("idle=5m", "cold")
-    record = claimfile.read(adapter.claims.key)
+    record = wait_for_claim(adapter.claims.key)
     assert (record["claim"]["headless"], record["claim"]["exit"]) == (True,
                                                                      ["idle=5m", "cold"])
     assert headless_default_claim(headless)["exit"] == ["done"]
@@ -771,7 +818,7 @@ def test_the_claim_records_headless_and_the_rule(rig, headless):
 
 def headless_default_claim(headless):
     other = headless(name="writer", session=FakeSession("thread-2"))
-    return claimfile.read(other.claims.key)["claim"]
+    return wait_for_claim(other.claims.key)["claim"]
 
 
 @pytest.mark.parametrize("answer", ["refuse", ("lose", "the endpoint went away")])
@@ -1026,7 +1073,7 @@ def test_a_launch_with_a_person_has_no_watch_and_refuses_end(rig, launch):
     adapter = launch()
     assert adapter.exit_watch is None and adapter.headless_step() is None
     assert adapter.claims.end_answer()["not_headless"] is True
-    assert "headless" not in (claimfile.read(adapter.claims.key)["claim"] or {})
+    assert "headless" not in (wait_for_claim(adapter.claims.key)["claim"] or {})
 
 
 def test_an_end_asked_before_the_bind_ends_the_session_once_the_watch_starts(
@@ -1048,7 +1095,7 @@ def test_an_end_asked_before_the_bind_ends_the_session_once_the_watch_starts(
 @pytest.fixture
 def served(headless, caplog):
     """A headless adapter run by the wrapper's `serve` on a thread, over a stand-in host
-    (a child process, `serve`'s handle a pidfd on it). `.ends()` reads the end lines
+    (a child process, `serve`'s handle a `moxi.proc.Handle` on it). `.ends()` reads the end lines
     logged so far."""
     import logging
     import os
@@ -1057,7 +1104,7 @@ def served(headless, caplog):
     import threading
 
     from moxi_comms.adapters import codex_wrapper
-    from moxi_comms.adapters.terminal import pidfd_open
+    from moxi import proc as moxi_proc
 
     caplog.set_level(logging.INFO)
     hosts: list = []
@@ -1066,7 +1113,7 @@ def served(headless, caplog):
     def build(*rule, find=None, **kwargs):
         host = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
         hosts.append(host)
-        handle = pidfd_open(host.pid)
+        handle = moxi_proc.Handle.open(host.pid, moxi_proc.identity(host.pid))
         handles.append(handle)
         adapter = headless(*rule, start=False, **kwargs)
         if find is not None:
@@ -1086,9 +1133,10 @@ def served(headless, caplog):
             host.kill()
         host.wait()
     for handle in handles:
-        os.close(handle)
+        handle.close()
 
 
+@LAUNCHES
 def test_a_host_that_ends_before_its_session_is_found_logs_host_ended(rig, served):
     def find(pid, timeout):
         raise TimeoutError("not ready")
@@ -1102,6 +1150,7 @@ def test_a_host_that_ends_before_its_session_is_found_logs_host_ended(rig, serve
                               "waiting for the name"]
 
 
+@LAUNCHES
 def test_a_host_that_ends_on_its_own_logs_host_ended(rig, served):
     adapter = served()
     assert wait_until(lambda: adapter.exit_watch is not None and adapter.exit_watch.found)
@@ -1112,6 +1161,7 @@ def test_a_host_that_ends_on_its_own_logs_host_ended(rig, served):
                               "waiting for the name"]
 
 
+@LAUNCHES
 def test_a_session_a_cause_ended_writes_no_second_end_line(rig, served):
     adapter = served("after=2h")
     assert wait_until(lambda: adapter.exit_watch is not None and adapter.exit_watch.found)

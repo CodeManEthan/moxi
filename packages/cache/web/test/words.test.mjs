@@ -127,3 +127,26 @@ test("harness words and a folder under home", () => {
   assert.equal(folderWords("/home/alicex/proj-a", "/home/alice"), "/home/alicex/proj-a");
   assert.equal(folderWords("/srv/proj-a", null), "/srv/proj-a");
 });
+
+test("a Windows folder is drawn with forward slashes and its home matched without case", () => {
+  assert.equal(folderWords("C:\\Users\\Alice\\code\\proj-a", "C:\\Users\\Alice"), "~/code/proj-a");
+  assert.equal(folderWords("c:\\users\\alice\\code", "C:\\Users\\Alice\\"), "~/code");
+  assert.equal(folderWords("C:\\Users\\Alice", "c:/users/alice"), "~");
+  assert.equal(folderWords("C:\\Users\\Alicex\\proj-a", "C:\\Users\\Alice"), "C:/Users/Alicex/proj-a");
+  assert.equal(folderWords("D:\\work\\proj-a", "C:\\Users\\Alice"), "D:/work/proj-a");
+  assert.equal(folderWords("C:/mixed\\seps/proj-a", null), "C:/mixed/seps/proj-a");
+  assert.equal(folderWords("\\\\server\\share\\proj-a", "C:\\Users\\Alice"), "//server/share/proj-a");
+  assert.equal(folderWords("\\\\Server\\Home\\alice\\x", "\\\\server\\home\\alice"), "~/x");
+});
+
+test("a POSIX folder keeps its case and any backslash in its name", () => {
+  assert.equal(folderWords("/home/Alice/proj", "/home/alice"), "/home/Alice/proj");
+  assert.equal(folderWords("/home/alice/a\\b", "/home/alice"), "~/a\\b");
+  assert.equal(folderWords("/home/alice/x", "C:\\Users\\alice"), "/home/alice/x");
+});
+
+test("a typed name's where is a Windows folder's last segment", () => {
+  const named = sessionName({ harness: "claude", name: "fix", folder: "C:\\work\\proj-a\\", started: null },
+                            TODAY, UTC);
+  assert.equal(named.where, "proj-a");
+});

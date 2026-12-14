@@ -22,8 +22,9 @@ from moxi_sessions.testing.codex import spawn_meta
 NOW = START + 600.0
 HOUR = 3600.0
 
-not_root = pytest.mark.skipif(os.geteuid() == 0,
-                              reason="root reads a folder without permission")
+not_root = pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0,
+                              reason="Windows has no POSIX modes to take a read away with, "
+                                     "and root reads a folder without permission")
 
 
 def sid(n: int) -> str:
@@ -359,7 +360,7 @@ def test_a_session_a_list_read_first_is_named_with_no_further_read(roots, turns_
 # --- the name other modules call -----------------------------------------------------------------
 
 def test_interface_5_adds_session_facts_and_nothing_it_is_built_from():
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9})
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 11})
     modules.reset()
     assert modules.load("sessions", interface=5).ok
     assert not modules.load("sessions", interface=10).ok

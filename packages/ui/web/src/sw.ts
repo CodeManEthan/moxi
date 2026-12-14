@@ -32,10 +32,18 @@ interface FetchEvent extends ExtendableEvent {
   respondWith(answer: Response | Promise<Response>): void;
 }
 
+interface WindowClient {
+  readonly url: string;
+  navigate(url: string): Promise<unknown>;
+}
+
 interface WorkerScope {
   readonly location: Location;
   skipWaiting(): Promise<void>;
-  readonly clients: { claim(): Promise<void> };
+  readonly clients: {
+    claim(): Promise<void>;
+    matchAll(options: { type: "window" }): Promise<readonly WindowClient[]>;
+  };
   addEventListener(type: "install" | "activate", fn: (event: ExtendableEvent) => void): void;
   addEventListener(type: "fetch", fn: (event: FetchEvent) => void): void;
 }
@@ -169,8 +177,20 @@ async function tidy(): Promise<void> {
   }
 }
 
+/** Loads each tab this worker now controls again, through it. WebKit answers a tab's first
+ * navigation after its controller changes from the HTTP cache without asking the worker, so
+ * a page another server cached there for a year, at a URL the tab opened before, would run
+ * in this origin once. Loading the tab here makes that first navigation the worker's own;
+ * the tab's later ones come through the fetch handler. A tab open when the worker first
+ * takes it, or takes it after an update, reloads once. */
+async function reloadTabs(): Promise<void> {
+  for (const tab of await scope.clients.matchAll({ type: "window" })) {
+    tab.navigate(tab.url).catch(() => undefined);
+  }
+}
+
 scope.addEventListener("activate", (event) => {
-  event.waitUntil(tidy().catch(() => undefined).then(() => scope.clients.claim()));
+  event.waitUntil(tidy().catch(() => undefined).then(() => scope.clients.claim()).then(() => reloadTabs()));
 });
 
 scope.addEventListener("fetch", (event) => {

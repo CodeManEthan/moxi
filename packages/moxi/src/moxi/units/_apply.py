@@ -9,19 +9,27 @@ The hold: a timer `add` or `change` whose timer has a `switch` is written only w
 `units.json` already holds that change's declaration digest. Only the settle step writes
 that entry, after it has set the switch, so no other caller makes a changed timer fire
 behind a switch that was on for its old declaration. Any other caller gets
-`Applied(ok=True)` with a line naming `moxi install <module>`, and the unit is left as it
-is. A switchless timer has no entry and is written by any caller.
+`Applied(ok=True)` with a line naming `moxi install <module> --units-only`
+(`moxi.units.write_fix`), and the unit is left as it is. A switchless timer has no entry
+and is written by any caller.
 
 A switch another unit of the module also uses (a daemon's, or another timer's) is never
 written by the settle step, so such a timer is installed, off, only while that key reads
-off. Its held line says so and names the key, rather than sending the user to an install
-that would hold it again.
+off. Its held line says so and names the key, with the commands that turn it off, write
+the units and turn it on again, rather than sending the user to an install that would
+hold it again.
+
+The cleared set: `moxi install <module> --units-only` decides each timer itself and
+passes `cleared`, the names (`<module>/<name>`) of the timers it cleared. Given one,
+`apply` writes a timer `add` or `change` (after its `replace` handling) only when its name
+is in the set, and leaves every other one as it is, silently: no held line, since the step
+printed one for each timer it held. Daemons, sockets, keeps and removes go as without it.
 """
 
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from contextlib import contextmanager
 from dataclasses import replace as _replaced
 from pathlib import Path
@@ -49,7 +57,8 @@ def core_lock():
 
 
 def apply(changes: Iterable[UnitChange], *, replace: bool = False, restart: bool = False,
-          runner=None, say: Callable[[str], object] = print) -> list[Applied]:
+          runner=None, say: Callable[[str], object] = print,
+          cleared: Collection[str] | None = None) -> list[Applied]:
     """Carry out a plan; one `Applied` per change, in order. Takes the core lock.
 
     `replace=True` writes a unit planned `refuse` for a foreign file, moving that file to
@@ -62,16 +71,20 @@ def apply(changes: Iterable[UnitChange], *, replace: bool = False, restart: bool
     reason and is `ok=False`, except for cause `editable`, which is how a development
     install reads and is ok. A failed step prints the command and the supervisor's text
     and one remedy line, makes that change `ok=False`, and the rest go on.
+
+    `cleared`, given by `moxi install <module> --units-only` alone, names the timers it
+    cleared: a timer `add` or `change` not named there is left as it is, ok, with no line.
     """
     changes = list(changes)
     with core_lock():
         return apply_held(changes, replace=replace, restart=restart, runner=runner,
-                          say=say)
+                          say=say, cleared=cleared)
 
 
 def apply_held(changes: Sequence[UnitChange], *, replace: bool = False,
                restart: bool = False, runner=None,
-               say: Callable[[str], object] = print) -> list[Applied]:
+               say: Callable[[str], object] = print,
+               cleared: Collection[str] | None = None) -> list[Applied]:
     """`apply` without taking the core lock, for a caller that holds it. Since the lock
     is taken with `nested=True`, `apply` itself yields inside such a caller's block, so
     callers use `apply`; `apply` is built on this."""
@@ -80,10 +93,13 @@ def apply_held(changes: Sequence[UnitChange], *, replace: bool = False,
     act: list[UnitChange] = []
     recorded = _state.read()
     for change in changes:
+        displaced = False
         if change.action == "refuse" and change.cause == "foreign" and replace \
                 and change.texts:
             change = _replaced(change, action="change", cause=None)
+            displaced = True
         order.append(change)
+        timer = change.kind == "timer" and change.action in ("add", "change")
         if change.action == "refuse":
             say(change.reason)
             done[id(change)] = Applied(change, change.cause == "editable", (change.reason,))
@@ -92,8 +108,13 @@ def apply_held(changes: Sequence[UnitChange], *, replace: bool = False,
             done[id(change)] = Applied(change, ok=True, lines=(change.reason,))
         elif change.action == "keep" and not restart:
             done[id(change)] = Applied(change, ok=True)
+        elif timer and cleared is not None:
+            if change.unit in cleared:
+                act.append(change)
+            else:
+                done[id(change)] = Applied(change, ok=True)
         elif change.action in ("add", "change") and _held(change, recorded):
-            line = _held_line(change, sharers(change, changes))
+            line = _held_line(change, sharers(change, changes), replace=displaced)
             say(line)
             done[id(change)] = Applied(change, ok=True, lines=(line,))
         elif change.action in ("add", "change", "remove", "keep"):
@@ -148,7 +169,7 @@ def fence(impl, runner=None) -> Fence:
 
 
 def _io(impl, runner, say, *, replace: bool) -> ApplyIO:
-    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())  # noqa: MX7 -- a backup file name
     io = ApplyIO(fence(impl, runner), say=say, replace=replace,
                  on_displaced=lambda path: _displaced(stamp, path))
     io.encoding = impl.encoding
@@ -169,12 +190,15 @@ def _held(change: UnitChange, recorded: dict) -> bool:
     return not (isinstance(entry, dict) and entry.get("digest") == change.digest)
 
 
-def _held_line(change: UnitChange, others: Sequence[str] = ()) -> str:
+def _held_line(change: UnitChange, others: Sequence[str] = (), *,
+               replace: bool = False) -> str:
+    from . import write_fix
+
     if others:
         return shared_line(change, others, held=True)
     what = "is new" if change.action == "add" else "changed"
-    return (f"{change.unit} {what}; `moxi install {change.module}` applies it and asks "
-            "about its switch")
+    return (f"{change.unit} {what}; `{write_fix(change.module, replace=replace)}` writes "
+            "it, and asks first when its switch is on")
 
 
 def sharers(change: UnitChange, changes: Iterable[UnitChange]) -> list[str]:
@@ -197,12 +221,15 @@ def sharers(change: UnitChange, changes: Iterable[UnitChange]) -> list[str]:
 def shared_line(change: UnitChange, others: Sequence[str], *, held: bool) -> str:
     """The line for a switched timer whose switch key other units also use: the settle
     step leaves that key as it is. With `held`, the timer waits for the key to read off,
-    and the line says how it gets installed."""
+    and the line names the commands that write it (`write_fix`'s shared form)."""
+    from . import write_fix
+
     switch, module = change.switch, change.module
     whose = (f"{others[0]}'s switch" if len(others) == 1
              else f"the switch of {', '.join(others)}")
     line = (f"{change.unit}: {switch} is also {whose}; set it with moxi config set "
             f"{module} {switch}")
     if held:
-        line += f"; it is installed off at the next moxi install once {switch} is false"
+        line += (f"; it is written while {switch} is false: "
+                 f"{write_fix(module, shared=switch)}")
     return line

@@ -5,6 +5,7 @@ the rebuild and the relabel, and the starters that return at once."""
 import json
 import os
 import re
+import sys
 import time
 
 import pytest
@@ -13,6 +14,9 @@ from moxi_secrets import REDACT_VERSION
 from moxi_sessions import api
 
 from moxi_memory import index, ingest, links, rows, start, state, table
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32",
+                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
 
 T = api.testing
 TOKEN = "ghp_" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5A"     # a 40-character token
@@ -544,6 +548,24 @@ def test_a_rebuild_with_subagents_off_and_tails_lowered():
     assert not any(r[3] for r in index_rows())
     assert all(len(r[-1]) <= 200 + len("[... 1300 earlier characters cut] ")
                for r in index_rows("tails"))
+
+
+def test_a_child_records_the_cwd_and_a_rebuild_fills_a_row_without_one(
+        tmp_path):
+    project = tmp_path / "proj"
+    (project / ".git").mkdir(parents=True)
+    t = claude(cwd=str(project / "sub"))
+    t.user("a prompt")
+    t.write()
+    run()
+    sc = state.connect()
+    assert table.row(sc, "claude", t.session_id).cwd == str(project / "sub")
+    # A row indexed before the column has none until a rebuild reads its session again.
+    sc.execute("UPDATE sessions SET cwd = NULL")
+    run()
+    assert table.row(sc, "claude", t.session_id).cwd is None
+    run("rebuild")
+    assert table.row(sc, "claude", t.session_id).cwd == str(project / "sub")
 
 
 def test_a_rebuild_drops_gone_sessions_and_keeps_labels_and_relabel_rederives(tmp_path):

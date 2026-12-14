@@ -1,6 +1,76 @@
 # Changelog
 
-## 0.1.8 (unreleased)
+## Unreleased
+
+- cache reads Pi sessions: `api.read("pi", session_id, cache_source=...)` and
+  `moxi cache read --harness pi` give a Pi session's clock from its session file, found
+  through sessions under the Pi sessions root the caller names, or every Pi root sessions
+  knows. The clock is the newest request in the file that renewed the session's cache (an
+  assistant message that did not end in error, a cache-warming usage entry, or a fork's
+  copied request), stamped at its start where Pi records one; summaries, other usage
+  entries and errored messages are passed over. Only
+  `anthropic-messages` on the `anthropic` provider has a lifetime: an hour where a request
+  wrote the hour tier, else five minutes (`ttl_source` `tier`, or `default` when no
+  request named one); any other API or provider reads `no-cache`, `no-row`. A
+  `model_change` after the last request to another model or provider, a compaction or a
+  `thinking_level_change` reads `cold`, `changed`. `HARNESSES` gains `pi`, last, and cache's page names Pi sessions. The
+  watcher and the timer don't time Pi sessions.
+- `api.last_requests(harness, session_id, *, projects_root=None, now=None)` reads the
+  times of a Claude session's newest requests: its main conversation's, the request the
+  clock reads, and each subagent's, from sessions' `subagents` and a backward read of
+  each subagent's file. It answers a `Requests`, `read` with the times (`main_at`, and one
+  `SubagentRequest` per subagent; none when the session has no subagents), or `unknown`
+  with a code and a reason when a request can't be ruled out: a transcript or a
+  subagent's file that can't be read, or holds lines that will not parse and no request
+  (`malformed`), or a subagents folder that can't be listed (the new code
+  `subagents-unreadable`). The clock itself still reads the main conversation only.
+- cache declares a `HEALTH` check for its `watch` daemon, the `daemon watch health` row
+  `moxi doctor` shows while the watcher's unit is active. It fails when the watcher reads
+  `not-reading` or `stopped`, in the words of `moxi cache doctor`'s watcher line, and when
+  two or more live records whose session's process started at least 30 minutes ago exist
+  and none of them has a clock; it warns for one such record, and when the watcher has
+  been active over 10 minutes with no reading written. Otherwise it is `ok` with the count
+  of live records and clocks. An active watcher whose clock never fires no longer reads
+  healthy.
+- Every timer ask starts through the core's detached spawn on every system and writes its
+  stdout and stderr to a file of its own, `STATE/cache/asks/<at in ms>-<n>-<subscriber>.log`,
+  made before it runs. Linux and macOS asks no longer write into the watcher's stderr. When
+  the watcher reaps an ask whose file is not empty, it copies the file's last 4 KiB, cut to
+  whole lines and prefixed with the subscriber and the session, into its own log, with one
+  line naming the file and the bytes left out. The bounds that held on Windows hold
+  everywhere: an empty file is deleted, a file keeps its last 256 KiB, 32 files are kept.
+  An ask that could not start is named in the watcher's log too. An ask still running when
+  the watcher is ended without its cleanup (the Windows task's stop, or a crash) gets no
+  timer log line; its own file is its record.
+- Clock records carry `process_started`, the start time of the session's process, or null
+  when it can't be read. The timer asks about a session only while `moxi.proc.alive`
+  confirms that process, so a process that has ended or a reused pid starts no ask; the
+  watcher's log names it once and `moxi cache timers` shows it. A record without the field
+  starts no ask until the next tick rewrites it.
+- On Windows a subscription with `requires_env` is refused at load ("Windows shows only
+  a process's current environment, not the one it started with"), and so is one whose `run[0]` is a `.cmd` or
+  `.bat` file, judged as Windows opens the name, since cmd.exe would read its words; name
+  cmd.exe itself as `run[0]` to run one. `api.asking` gives the unconditional names there
+  and no longer answers null. The `timer requires_env` row cache added to `moxi doctor` is
+  gone: the refusal shows in `moxi cache timers` and `moxi cache doctor`.
+- The timer log is created 0600, and cache's state directory, the clock records' directory
+  and the drift record's are made private through the core. Clock records and the drift
+  record are written with the core's atomic write, the drift learner's lock is the core's
+  lock, and `claude agents --json` runs through `moxi.proc.run`.
+- The watcher finds Claude at Claude Code's install place under the home when it is not on
+  PATH on every system, `claude.exe` under the profile on Windows.
+- With turns installed (the new `turns` extra), the watcher gives a clock record to each
+  live Claude session turns lists that `claude agents --json` does not, such as a
+  headless session turns' Claude host runs, with the host's pid: each tick that reads the
+  live list also calls `turns.sessions()`. A `turns.sessions()` that raises is logged once
+  until it answers again, and the tick keeps `claude agents`' list; a list that can't be
+  read still writes nothing, turns' sessions included.
+- A package whose metadata can't be read no longer fails the timer's tick, `moxi cache
+  timers` or `doctor`. The timer keeps your config's subscriptions and those of the modules
+  read before that package; the modules read after it go unread until it is fixed.
+- The watcher's timer reads the modules' timer entries again when a package is
+  installed, upgraded or removed, and at least every five minutes, rather than at every
+  tick.
 
 - Every time cache shows now follows the core time zone and clock settings: the timers
   and watcher lines, a Codex lifetime's lowered date, and the page's times and day words.
@@ -12,9 +82,18 @@
   `CLAUDE_CONFIG_DIR="~/x"` now expands under the supplied environment's home instead of
   being read as a literal `~` folder.
 
-## 0.1.7 (unreleased)
 
-- The package metadata records why its operating-system support remains Linux-only.
+- `moxi cache timers` said "not asked: the process lacks the process's environment cannot
+  be read" for a `requires_env` subscription where a process's environment can't be read
+  (a process that is gone or another user's). It says "not asked: the process's
+  environment cannot be read"; `timer.ENV_UNREAD` names that entry of `missing_env`.
+- moxi-cache supports Windows, macOS and Linux. Its metadata names all three and no longer
+  declares an operating-system classifier exception, and its README's install words name
+  the three systems and their units: a systemd user unit, a launch agent, a Task Scheduler
+  task.
+- On Windows cache's page is served on the core's per-home pipe address, which moxi 0.1.12
+  brought: a browser shell started under an older core must be restarted after the core's
+  upgrade before cache's page answers.
 - With launcher installed, a warm row whose launch carries launcher's `next_keep_alive_at`
   ends line two in it, in place of the cost: `next keep-alive 19:49`, or `next keep-alive
   due` once that time has come. A null or missing time, or a failed read, draws nothing.
@@ -44,7 +123,6 @@
   module imports `records`. It keeps its fields, equality, hash and repr, and refuses
   assignment with a plain `AttributeError`.
 
-## 0.1.6 (unreleased)
 
 - Every setting carries page fields, which `moxi config cache show --json` prints and
   the settings page draws: a plain label, a line where the label can't carry it, and
@@ -68,7 +146,6 @@
 - A watcher already running when cache updates to 0.1.6 writes no `asks` until it
   restarts on 0.1.6.
 
-## 0.1.5 (unreleased)
 
 - The watcher writes its reading, `watch.json` beside the clock records, after every
   tick: when it last ticked, when it last listed Claude Code's live sessions (null until

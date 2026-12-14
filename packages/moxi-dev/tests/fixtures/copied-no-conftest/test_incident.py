@@ -61,7 +61,11 @@ def test_the_incident_s_writes_land_inside_the_fence():
 @pytest.fixture(scope="session")
 def session_write():
     config.set_value("launcher", "ready.wait_s", 5, by="fixture")
+    path = Layout("launcher").config_file()
+    roots = (Path(os.environ["HOME"]), Path(os.environ["MOXI_TEST_FENCED"]))
+    assert any(path.resolve().is_relative_to(root.resolve()) for root in roots)
+    return path
 
 
-def test_a_session_fixture_cannot_write_the_real_launcher_config(session_write):
-    raise AssertionError("the real-place refusal should stop fixture setup")
+def test_a_session_fixture_writes_only_in_the_runs_home(session_write):
+    assert session_write.read_text(encoding="utf-8")

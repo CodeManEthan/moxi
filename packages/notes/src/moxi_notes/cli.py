@@ -422,7 +422,7 @@ def _export_list(args, out) -> int:
     for one in found:
         parts = [one["name"], one["folder"] or "(the project's)", one["clone"],
                  export.remote_label(one["remote"]),
-                 f"exported {one['made']}" if one["made"] else "never exported",
+                 f"exported {times.moment(one['made'])}" if one["made"] else "never exported",
                  "listed" if one["listed"] else "unlisted"]
         if one["project"]:
             parts.append(f"serves {one['project']}")

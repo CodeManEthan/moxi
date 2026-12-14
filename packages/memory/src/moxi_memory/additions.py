@@ -3,7 +3,9 @@
 The start line tells the agent to run two commands, `moxi memory search` and `moxi
 sessions read`, so a launch lets both run without an approval prompt: Claude Code gets
 one allowed-tools rule for each, and OpenCode the matching `bash` rules. Codex has no
-per-launch rule form, so turns adds nothing there and says so in its note.
+per-launch rule form, so turns adds nothing there and says so in its note. Pi has no
+permission system: it runs every enabled tool and asks nothing, so it needs no rule, and
+memory names none for it.
 
 The `moxi sessions read` rule also lets `moxi sessions read --all` run: the flag keeps
 the easy command small, but an agent that asks for a whole session is not stopped.

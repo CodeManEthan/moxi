@@ -48,10 +48,10 @@ as a labelled rule, a request as its model and token counts.
 
 from __future__ import annotations
 
-import time
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from .shape import CODEX, UNKNOWN, Record, squeezed_first, tool_summary
@@ -102,10 +102,18 @@ FIELDS: Mapping[str, tuple[tuple[str, str], ...]] = {
 #: A marker's own fields the row carries, by the marker's name: (field, row key, type).
 MARKER_FIELDS: Mapping[str, tuple[tuple[str, str, str], ...]] = {
     "compaction": (("trigger", "trigger", STRING), ("pre_tokens", "pre_tokens", INT)),
-    "turn_end": (("duration_ms", "duration_ms", INT),),
+    "turn_end": (("duration_ms", "duration_ms", INT),
+                 ("input_tokens", "input_tokens", INT),
+                 ("cache_read_input_tokens", "cache_read_input_tokens", INT),
+                 ("cache_creation_input_tokens", "cache_creation_input_tokens", INT),
+                 ("output_tokens", "output_tokens", INT),
+                 ("reasoning_output_tokens", "reasoning_output_tokens", INT),
+                 ("cost_usd", "cost_usd", FLOAT), ("model_calls", "model_calls", INT),
+                 ("stop_reason", "stop_reason", STRING)),
     "title": (("title", "title", STRING), ("source", "title_source", STRING)),
     "settings": (("model", "model", STRING), ("provider", "provider", STRING),
                  ("service_tier", "service_tier", STRING)),
+    "fork": (("parent", "parent", STRING),),
 }
 
 #: The row keys a None cannot fill: those the row declares not nullable.
@@ -510,9 +518,15 @@ SYNTHETIC_CUT = 200
 NO_TIME = "(no time)".ljust(20)
 
 
+#: Epoch second 0.
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+
 def stamp(epoch: float) -> str:
-    """Epoch seconds as UTC `YYYY-MM-DDTHH:MM:SSZ`, the form `--around` takes back."""
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
+    """Epoch seconds as UTC `YYYY-MM-DDTHH:MM:SSZ`, the form `--around` takes back, for
+    any time from year 1 to the end of year 9999 on every system (the system's `gmtime`
+    stops at year 3000 on Windows). Raises OverflowError outside those years."""
+    return (_EPOCH + timedelta(seconds=epoch)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _count(n: int | float) -> str:
@@ -578,6 +592,9 @@ def marker_line(row: Mapping[str, Any]) -> str:
         return f"Title ({source}): {title}" if source else f"Title: {title}"
     if marker == "session_meta":
         return "Session started"
+    if marker == "fork":
+        parent = row.get("parent")
+        return f"Forked from {parent}" if isinstance(parent, str) else "Forked"
     return f"Marker {marker or row.get('raw_kind')}"
 
 

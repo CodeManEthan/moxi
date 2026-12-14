@@ -2,7 +2,8 @@
 `moxi sessions read` and the chat's `read_session` both open.
 
 `locate(harness, session)` asks as the read does. With `harness` named, every non-archive
-root of that harness (`roots()`), then its archive folders. Without it, every harness's
+root of that harness (`roots()`), then its archive folders. For Claude, the non-archive
+roots start with the reading process's account and then `claude.account_dirs`. Without it, every harness's
 non-archive roots in turn with `find`, which looks at names and, for OpenCode, one row,
 never a whole transcript; only when none holds the session are the archive folders of
 every harness tested together, once, and asked. It decides nothing: the caller words what

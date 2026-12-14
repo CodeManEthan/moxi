@@ -5,6 +5,9 @@ import {
   BY_DEFAULT, CHIP_ROWS, filledAt, filledNote, filledRefusal, fillFace, fillIn, fillNote, fillOf, fillRows, fills, fillText, fromLast, FROM_LAST,
   harnessStep, keptFill, keptForPick, lastFor, lastKey, lastValue, lastWhen, parseLast, pickedHarnessFill, refusalNote, WHOSE, withoutFill,
 } from "../src/fill-model.ts";
+import { timesFor } from "../../../ui/web/src/times.ts";
+const TIMES = timesFor({ zone: "UTC", clock: "24-hour" });
+
 import { changes, offRows, turnedOn, valueNow, withOption } from "../src/options-model.ts";
 import { filledFields, NO_PRESET, parseForm } from "../src/panel.ts";
 import { lastQuery } from "../src/preset-model.ts";
@@ -307,12 +310,10 @@ test("the sentence under the list says whose last launch filled it, by the line'
                + "one. The preset sets nothing for it.");
   assert.equal(fromLast(""), "the default, as no launch here set one");
   assert.deepEqual([FROM_LAST, BY_DEFAULT], ["From last launch", "Default"]);
-  const hour = (at) => `${at.getHours()}:${String(at.getMinutes()).padStart(2, "0")}`;
-  const day = (at) => `day ${at.getDate()}`;
-  const now = new Date(2026, 10, 10, 20, 0);
-  assert.equal(lastWhen(new Date(2026, 10, 10, 18, 45).toISOString(), now, hour, day), "today 18:45");
-  assert.equal(lastWhen(new Date(2026, 10, 3, 8, 20).toISOString(), now, hour, day), "day 3 8:20");
-  assert.equal(lastWhen("", now, hour, day), "");
+  const now = Date.parse("2026-11-10T20:00:00Z") / 1000;
+  assert.equal(lastWhen("2026-11-10T18:45:00Z", TIMES, now), "today 18:45");
+  assert.equal(lastWhen("2026-11-03T08:20:00Z", TIMES, now), "Nov 3 08:20");
+  assert.equal(lastWhen("", TIMES, now), "");
 });
 
 const RUN = { target: "headless" };

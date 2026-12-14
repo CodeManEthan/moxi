@@ -286,8 +286,10 @@ class _Life:
         _thread.interrupt_main(signal.SIGTERM)
 
 
-def _log_to(*, window: bool) -> None:
-    fmt = f"{PROG}[%(process)d] %(asctime)s %(levelname)s %(name)s %(message)s"
+def _log_to(*, window: bool, prog: str = PROG, log_file: str = LOG_FILE) -> None:
+    """The host's log: stderr without a window, else `log_file` in turns' state
+    folder, since the terminal belongs to the window."""
+    fmt = f"{prog}[%(process)d] %(asctime)s %(levelname)s %(name)s %(message)s"
     if not window:
         logging.basicConfig(stream=sys.stderr, level=logging.INFO, format=fmt)
         return
@@ -298,7 +300,7 @@ def _log_to(*, window: bool) -> None:
     try:
         state_dir = Layout(MODULE).state_dir()
         state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        logging.basicConfig(filename=str(state_dir / LOG_FILE), level=logging.INFO,
+        logging.basicConfig(filename=str(state_dir / log_file), level=logging.INFO,
                             format=fmt)
     except OSError:
         # No log is better than one written over the window.

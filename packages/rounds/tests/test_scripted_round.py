@@ -133,7 +133,7 @@ def report(round_dir: Path, name: str, text: str, *lines: str) -> str:
 
 def build_report(round_dir, name, stage, head, verdict, pass_, *tables) -> str:
     return report(round_dir, name, "A check of the build.",
-                  'kind = "build"', f'verdict = "{verdict}"', f'pass = "{pass_}"',
+                  'kind = "build"', 'switches = "none"', f'verdict = "{verdict}"', f'pass = "{pass_}"',
                   f'by = "{CHECKER}"', 'model = "a-model"', f'stage = "{stage}"',
                   f'head = "{head}"', *tables)
 
@@ -249,7 +249,13 @@ def test_a_full_round_runs_from_open_to_its_close_on_what_next_names(script):
     s.read(cwd=reader)
     s.names(f"round {FULL}   flow full   stage B1   step finish   by builder")
     finished = s.do("moxi rounds finish", by=BUILDER, cwd=reader)
-    assert "finished B1" in finished and not reader.exists()
+    assert "finished B1" in finished
+    if sys.platform == "win32":
+        # Windows removes no folder a process works in, and the finish runs from inside
+        # the worktree: it stays for the sweep, and the finish says so.
+        assert f"kept {reader}: removal: git did not remove it" in finished
+    else:
+        assert not reader.exists()
 
     # The operator rules Q1 from the waiting list, which also holds B1's decision.
     s.read("proj-a/scripted")

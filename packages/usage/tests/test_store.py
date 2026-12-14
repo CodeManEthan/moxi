@@ -15,6 +15,8 @@ UNKNOWN = sessions.UNKNOWN
 Request = sessions.Request
 ClaudeTranscript = sessions.testing.ClaudeTranscript
 usage = sessions.testing.usage
+PARENT_COST = sessions.testing.pi.PARENT_COST
+FORK_OWN_COST = sessions.testing.pi.FORK_OWN_COST
 
 
 @pytest.fixture
@@ -39,7 +41,8 @@ def test_the_index_is_state_usage_index_db_private_and_wal():
     try:
         path = Layout("usage").state_dir() / "index.db"
         assert store.index_path() == path and path.exists()
-        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+        if os.name == "posix":  # Windows keeps no mode bits
+            assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
         assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         assert store.lock_path() == path.with_name("index.lock")
@@ -124,7 +127,7 @@ def test_version_3_keeps_every_row_and_settles_all_but_the_claude_files_read(tmp
             for file_id in (read, archived, rollout):
                 conn.execute("INSERT INTO requests (file_id, key, seq, sidechain, synthetic,"
                              " won) VALUES (?, ?, 1, 0, 0, 1)", (file_id, file_id))
-        result = store.migrate(conn, offline=["archive:old"])
+        result = store.migrate(conn, offline=["archive:old"], steps=store.STEPS[:3])
         assert (result.before, result.after) == (2, 3) and result.dropped == ()
         assert store.get_meta(conn, store.META_INDEX_VERSION) == "3"
         flags = {f["path"]: (f["marks_read"], f["prompts_read"]) for f in store.files(conn)}
@@ -133,6 +136,23 @@ def test_version_3_keeps_every_row_and_settles_all_but_the_claude_files_read(tmp
         assert conn.execute("SELECT count(*) FROM requests").fetchone()[0] == 3
         assert conn.execute("SELECT count(*) FROM prompts").fetchone()[0] == 0
         assert store.check(conn) == [] and skipped
+    finally:
+        conn.close()
+
+
+def test_version_4_keeps_every_row_and_marks_none_carried(tmp_path):
+    conn = store.connect(path=tmp_path / "index.db")
+    try:
+        store.migrate(conn, steps=store.STEPS[:3])
+        file_id = add_file(conn, "/p/fork.jsonl")
+        with moxi.store.transaction(conn):
+            conn.execute("INSERT INTO requests (file_id, key, seq, sidechain, synthetic,"
+                         " won) VALUES (?, 1, 1, 0, 0, 1)", (file_id,))
+        result = store.migrate(conn, steps=store.STEPS[:4])
+        assert (result.before, result.after) == (3, 4) and result.dropped == ()
+        assert [tuple(row) for row in conn.execute(
+            "SELECT key, carried FROM requests")] == [(1, 0)]
+        assert conn.execute("SELECT carried_read FROM files").fetchone()[0] == 0
     finally:
         conn.close()
 
@@ -279,7 +299,7 @@ def test_a_request_becomes_a_row_with_unknown_counts_null_and_named():
                       model="gpt-x", provider="openai", input_tokens=900,
                       cache_read_input_tokens=0, cache_creation_input_tokens=UNKNOWN,
                       output_tokens=40, reasoning_output_tokens=None,
-                      service_tier="priority", turn_id="t1")
+                      service_tier="priority", turn_id="t1", extra={"forkedFrom": {}})
     got = store.request_row(request, lane="codex", path="/r.jsonl")
     assert got.key == keys.request_key("codex", "tc:main:12", lane="codex", path="/r.jsonl")
     assert (got.seq, got.ts, got.model, got.provider) == (12, 50.5, "gpt-x", "openai")
@@ -291,7 +311,7 @@ def test_a_request_becomes_a_row_with_unknown_counts_null_and_named():
                                                   "reasoning"]
     assert (got.service_tier, got.speed, got.turn_id, got.harness_cost) == ("priority", None,
                                                                            "t1", None)
-    assert (got.sidechain, got.synthetic, got.response_model) == (0, 0, None)
+    assert (got.sidechain, got.synthetic, got.response_model, got.carried) == (0, 0, None, 0)
     assert got.context_window is None
     reported = Request(harness="codex", request_id="r", context_window=258_400)
     assert store.request_row(reported, lane="codex", path="/r").context_window == 258_400
@@ -316,7 +336,8 @@ def test_a_claude_transcript_read_by_sessions_gives_rows_keyed_and_ordered(tmp_p
     t.assistant("one", usage=usage(input_tokens=3, cache_read=900, cache_write=50,
                                    cache_write_1h=20, output=40))
     t.user("again")
-    t.assistant("two", request_id=None, message_id=None, usage=usage(output=7))
+    t.request(request_id=None, message_id=None, usage_block=usage(output=7)).text(
+        "two", forkedFrom={"sessionId": "parent", "messageUuid": "message"})
     path = str(t.write())
     found = list(sessions.records(sessions.Source("claude", path, t.session_id),
                                   kinds={"request"}))
@@ -328,6 +349,70 @@ def test_a_claude_transcript_read_by_sessions_gives_rows_keyed_and_ordered(tmp_p
     assert (rows[0].cache_read, rows[0].cache_write, rows[0].cache_write_1h,
             rows[0].output) == (900, 50, 20, 40)
     assert rows[0].sidechain == 0 and rows[0].synthetic == 0
+    assert [row.carried for row in rows] == [0, 1]
+
+
+def pi_rows(source, **read):
+    """The request rows of a Pi source, read whole or in batches of `max_bytes`."""
+    if "max_bytes" not in read:
+        found = list(sessions.records(source, kinds={"request"}))
+    else:
+        found, cursor = [], None
+        while True:
+            batch = sessions.records_since(source, cursor, kinds=("request",), **read)
+            found += batch.records
+            cursor = batch.cursor
+            if batch.complete:
+                break
+    return found, [store.request_row(r, lane="pi", path=source.path) for r in found]
+
+
+def test_a_pi_forks_copied_requests_are_carried_and_its_own_are_not(tmp_path):
+    parent, child = sessions.testing.research_pair(tmp_path)
+    _, parent_rows = pi_rows(sessions.Source("pi", str(parent.path), "parent1"))
+    found, rows = pi_rows(sessions.Source("pi", str(child.path), "fork1"))
+    assert [row.carried for row in parent_rows] == [0, 0]
+    assert [row.carried for row in rows] == [1, 1, 0]
+    assert [row.key for row in rows[:2]] == [row.key for row in parent_rows]
+    own = sum(row.harness_cost for row in rows if not row.carried)
+    assert own == pytest.approx(FORK_OWN_COST)
+    assert sum(row.harness_cost for row in rows if row.carried) == pytest.approx(PARENT_COST)
+    assert [(row.model, row.provider) for row in rows] == [("claude-haiku-5-5",
+                                                           "anthropic")] * 3
+    assert all(sessions.pi.is_carried(r) == bool(row.carried) for r, row in zip(found, rows))
+
+
+def test_a_pi_fork_read_in_small_batches_marks_every_copied_request(tmp_path):
+    _, child = sessions.testing.research_pair(tmp_path)
+    _, rows = pi_rows(sessions.Source("pi", str(child.path), "fork1"), max_bytes=1)
+    assert [row.carried for row in rows] == [1, 1, 0]
+
+
+def test_pi_cache_warming_is_carried_in_a_forks_copy_and_its_own_after(tmp_path):
+    parent = sessions.testing.PiSession(tmp_path, session_id="warm-parent")
+    parent.user("Read it.")
+    parent.assistant("Read.", response_id="msg_parent")
+    parent.usage_entry(sessions.testing.pi_usage(fresh=0, output=1, cache_read=900))
+    parent.write()
+    child = sessions.testing.fork(parent, session_id="warm-fork", at=parent.tick(60))
+    child.usage_entry(sessions.testing.pi_usage(fresh=0, output=1, cache_read=900))
+    child.user("Again.")
+    child.assistant("Again.", response_id="msg_fork")
+    child.write()
+    _, rows = pi_rows(sessions.Source("pi", str(child.path), "warm-fork"))
+    assert [row.carried for row in rows] == [1, 1, 0, 0]
+
+
+def test_only_claudes_and_pis_own_carried_facts_mark_a_row_carried():
+    pi_marked = {"carried": {"parentSession": "/p/parent.jsonl"}}
+    claude_marked = {"forkedFrom": {"sessionId": "parent", "messageUuid": "message"}}
+    cases = [("pi", pi_marked, 1), ("pi", claude_marked, 0), ("claude", pi_marked, 0),
+             ("claude", claude_marked, 1), ("codex", pi_marked, 0),
+             ("opencode", pi_marked, 0), ("pi", {"carried": "yes"}, 0)]
+    for harness, extra, carried in cases:
+        request = Request(harness=harness, request_id="r", extra=extra)
+        assert store.request_row(request, lane=harness, path="/r").carried == carried, (
+            harness, extra)
 
 
 def test_a_request_that_comes_again_replaces_its_copy(conn):

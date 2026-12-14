@@ -158,9 +158,12 @@ def _duty(turns: Any, child: children.Child, invocation: str,
                       target=CALLER, grant=None,
                       fields=tuple(str(f) for f in report.get("fields") or ()),
                       references=tuple(str(r) for r in report.get("references") or ()),
+                      checklist=tuple(str(item) for item in report.get("checklist") or ()),
                       tries=int(report.get("tries") or 1),
                       nothing_found=str(report.get("nothing_found") or ""),
-                      deliver_nothing_found=bool(report.get("deliver_nothing_found")))
+                      deliver_nothing_found=bool(report.get("deliver_nothing_found")),
+                      stream_findings=bool(report.get("stream_findings")),
+                      at_limit=str(report.get("at_limit") or "checked"))
     return {str(turns.REPORT_ENV): duty.stamp()}
 
 
@@ -178,13 +181,16 @@ def launch_child(name: str, *, parent: str | None = None, text: str | None = Non
                  cwd: str | None = None, env: Mapping[str, str] | None = None,
                  turns: Any = None, launch: Callable[..., Any] | None = None,
                  start: Callable[..., Any] | None = None,
-                 available: Callable[[str], bool] | None = None) -> Any:
+                 available: Callable[[str], bool] | None = None,
+                 slots_api: Any = None) -> Any:
     """Launch the child preset `name` for a caller (see the module's text), with
     `parent` the session it is a child of, if any, and `text` its context. Runs in `cwd`,
-    else its parent's folder, else this process's. Returns its `api.LaunchResult` with
+    else its parent's folder, else this process's. A `slot` list takes its first free
+    slot, and is dropped headless (`firing.with_free_slot`); with none free the launch
+    ends `launch-failed` naming them. Returns its `api.LaunchResult` with
     `invocation` set, `end` set when it ended at once. Raises `ChildRefused`, or
     `target.NotLaunched` for a parent no launch holds. `launch` stands in for
-    `api.launch`, `start` for `fork.start`."""
+    `api.launch`, `start` for `fork.start`, `slots_api` for slots' API."""
     from . import api, fork
 
     parent_row = _parent_row(parent, env) if parent else None
@@ -211,8 +217,11 @@ def launch_child(name: str, *, parent: str | None = None, text: str | None = Non
     turns = firing._turns(turns)
     bound_s = int(settings.get("hold_cap_s") or 0) if place == "headless" else None
     try:
+        rows = firing.with_free_slot(dict(settings.get("rows") or {}), place,
+                                     slots_api=slots_api)
         stamps = _duty(turns, child, invocation, parent_sid)
-        rows = {**dict(settings.get("rows") or {}), **children.tool_rows(settings)}
+        rows = {**rows,
+                **children.tool_rows(settings, parent_row.values if parent_row else None)}
         parent_name = str(parent_row.values.get("name") or "") if parent_row else ""
         mark = api.ChildMark(
             of=parent_sid or "", name=child.name,

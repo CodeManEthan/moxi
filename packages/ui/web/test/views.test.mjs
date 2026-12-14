@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { ago, doctorRows, failurePanel, homeBlocks, homeRows, mainPiece, moduleLines, moduleOrder, serverView, serverViews } from "../src/views.ts";
+import { ago, doctorRows, failurePanel, homeBlocks, homeFacts, homeRows, mainPiece, moduleLines, moduleOrder, serverView, serverViews } from "../src/views.ts";
 
 const NOW = Date.parse("2026-10-30T12:00:00Z");
 
@@ -91,7 +91,8 @@ test("the modules view's blocks: those that ask for home and have no seat on Hom
   const blocks = homeBlocks([
     mod("fixture", { components: [block("page", { home: false, place: "page" }), block("today"),
                                   block("one", { place: "inline" }), block("line", { home_as: "row", order: 100 }),
-                                  block("box", { home_as: "main", order: 10 })] }),
+                                  block("box", { home_as: "main", order: 10 }),
+                                  block("facts", { home_as: "facts", about: "session" })] }),
     mod("ui", { components: [block("page", { home: false, place: "page" }), block("servers")] }),
     mod("gone", { state: "broken", components: [block("x")] }),
   ]);
@@ -110,6 +111,30 @@ test("Home's rows: present modules' row components by order, then module and nam
   assert.deepEqual(rows.map((item) => `${item.module}.${item.name}:${item.order}`),
                    ["alpha.tie:100", "zeta.a:100", "zeta.b:100", "alpha.unranked:500", "alpha.late:900"]);
   assert.equal(rows[0].title, "tie");
+});
+
+test("a row keeps the kind of thing it takes facts about, and a main piece never has one", () => {
+  const rows = homeRows([mod("one", { components: [
+    block("sessions", { home_as: "row", order: 1, about: "session" }), block("lanes", { home_as: "row", order: 2, about: "harness" }),
+    block("plain", { home_as: "row", order: 3 }), block("odd", { home_as: "row", order: 4, about: "project" }),
+  ] })]);
+  assert.deepEqual(rows.map((item) => [item.name, item.about]),
+                   [["sessions", "session"], ["lanes", "harness"], ["plain", null], ["odd", null]]);
+  assert.equal(mainPiece([mod("one", { components: [block("box", { home_as: "main", about: "session" })] })]).about, null);
+});
+
+test("Home's facts components: present modules' by order, then module and name, each with what it is about", () => {
+  const facts = (name, order, about = "session") => block(name, { home_as: "facts", order, about });
+  const seats = homeFacts([
+    mod("turns", { components: [facts("session-facts", 100), block("row", { home_as: "row", about: "session" })] }),
+    mod("sessions", { components: [facts("session-facts", 100), facts("unsaid", 1, null), facts("odd", 1, "project")] }),
+    mod("lanes", { components: [facts("harness-facts", 50, "harness"), facts("shy", 1, "harness")] }),
+    mod("gone", { state: "broken", components: [facts("x", 1)] }),
+  ].map((one) => (one.name === "lanes"
+    ? { ...one, components: one.components.map((comp) => (comp.name === "shy" ? { ...comp, home: false } : comp)) } : one)));
+  assert.deepEqual(seats.map((item) => `${item.module}.${item.name}:${item.order}:${item.about}`),
+                   ["lanes.harness-facts:50:harness", "sessions.session-facts:100:session", "turns.session-facts:100:session"]);
+  assert.deepEqual(homeRows([mod("turns", { components: [facts("session-facts", 1)] })]), []);
 });
 
 test("the main piece: the lowest order among present modules, ties by module name", () => {

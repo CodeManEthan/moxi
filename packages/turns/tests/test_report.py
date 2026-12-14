@@ -14,7 +14,7 @@ from moxi_turns import report as rp
 from moxi_turns.client import Session
 from moxi_turns.endpoint import Endpoint
 from moxi_turns.invocations import ENDED, IN_FLIGHT
-from moxi_turns.listeners import Registry
+from moxi_turns.listeners import Listener, Registry
 from moxi_turns.results import StopFacts
 
 from fake_harness import FakeHarness
@@ -35,6 +35,7 @@ class Route:
         self.refuse = refuse
         self.claims = []
         self.posts = []
+        self.findings = []
 
     def claim(self, grant):
         self.claims.append(grant)
@@ -42,6 +43,10 @@ class Route:
 
     def deliver(self, claim, invocation, text):
         self.posts.append((claim, invocation, text))
+        return self.refuse
+
+    def finding(self, claim, invocation, text):
+        self.findings.append((claim, invocation, text))
         return self.refuse
 
 
@@ -76,7 +81,8 @@ def reporter(tmp_path, d=None, *, parent=None, route=None):
 
 
 def test_the_stamp_reads_back():
-    d = duty(fields=("Found",), references=("path",), tries=2, nothing_found="nothing")
+    d = duty(fields=("Found",), references=("path",), tries=2, nothing_found="nothing",
+             stream_findings=True)
     assert rp.read_duty({rp.REPORT_ENV: d.stamp()}) == d
     assert rp.read_duty({}) is None
 
@@ -107,9 +113,9 @@ def test_the_start_line_names_the_command_fields_kinds_and_nothing_found():
                              nothing_found="nothing relevant"))
     assert "moxi turns report" in line and "`Found:`" in line and "path" in line
     assert "'nothing relevant'" in line
-    assert "run exactly `moxi turns report '<text>'`" in line
+    assert 'run exactly `moxi turns report "<text>"`' in line
     assert "admitted even if another shell call was refused" in line
-    assert "single-quoted argument" in line and "cannot contain an apostrophe" in line
+    assert "double-quoted argument" in line and "apostrophe needs no escape" in line
 
 
 def test_the_start_line_and_the_held_answer_say_the_check_runs_at_the_stop():
@@ -118,6 +124,18 @@ def test_the_start_line_and_the_held_answer_say_the_check_runs_at_the_stop():
     assert "stop without sending it again" in line
     assert "refused until a report passes" not in line
     assert rp.HELD == "report held: the check runs when you stop. Stop now."
+
+
+def test_the_start_line_is_the_one_duty_text_in_brackets():
+    d = duty(fields=("Found",), references=("path",), nothing_found="none")
+    assert rp.duty_line(d) == f"[turns: {rp.duty_text(d)}]"
+    assert rp.duty_text(d).startswith("you are the child 'sub'. Before you stop")
+    assert "[" not in rp.duty_text(d) and "]" not in rp.duty_text(d)
+
+
+def test_the_start_line_says_streamed_findings_are_unchecked():
+    text = rp.duty_text(duty(stream_findings=True))
+    assert "--finding" in text and "sent at once" in text and "not checked" in text
 
 
 # -- the check --------------------------------------------------------------------------
@@ -177,6 +195,14 @@ def test_the_route_is_read_from_its_group():
 # -- the steps at the child's stop ------------------------------------------------------
 
 
+def test_a_launch_marked_for_a_one_word_close_holds_with_that_answer(tmp_path):
+    r, _, _ = reporter(tmp_path)
+    r.end_in_one_word()
+    assert r.hold("Found: it") == rp.HELD_ONE_WORD
+    assert rp.HELD_ONE_WORD == ("report held: the check runs when you stop. End with one "
+                                "word.")
+
+
 def test_a_passing_report_is_announced_then_posted_then_let_through(tmp_path):
     r, parent, route = reporter(tmp_path)
     assert r.hold("Found: it") == rp.HELD
@@ -187,6 +213,35 @@ def test_a_passing_report_is_announced_then_posted_then_let_through(tmp_path):
     with pytest.raises(rp.NoReportOwed):
         r.hold("again")
     assert r.at_stop() is None and len(parent.calls) == 1
+
+
+def test_a_finding_is_refused_when_the_duty_does_not_stream_them(tmp_path):
+    r, _, route = reporter(tmp_path)
+    with pytest.raises(ValueError, match="this report duty does not stream findings"):
+        r.finding("Found: one")
+    assert route.findings == [] and route.posts == [] and r.owes
+
+
+def test_a_finding_posts_without_a_candidate_try_or_invocation_end(tmp_path):
+    r, parent, route = reporter(tmp_path, duty(stream_findings=True))
+    assert r.finding("Found: one") == rp.FINDING_SENT
+    assert route.findings == [("cred-g1", "i1", "Found: one")]
+    assert route.posts == [] and parent.calls == [] and r.owes
+    assert r.at_stop() == rp.NOT_SENT
+
+
+def test_a_route_without_finding_support_refuses_one_clearly(tmp_path):
+    class ReportsOnly:
+        def claim(self, grant):
+            return f"cred-{grant}"
+
+        def deliver(self, claim, invocation, text):
+            return None
+
+    r, _, _ = reporter(tmp_path, duty(stream_findings=True), route=ReportsOnly())
+    with pytest.raises(ValueError, match="route 'session' takes no findings"):
+        r.finding("Found: one")
+    assert r.owes
 
 
 def test_a_failing_report_refuses_tries_stops_then_fails_loudly(tmp_path, caplog):
@@ -386,14 +441,15 @@ def pair(make_endpoint, monkeypatch):
 def test_the_steps_through_real_endpoints_stay_inside_the_stop_bound(pair):
     parent, child, route = pair
     session = Session(child.address, child.session(), endpoint_dir=child.dir)
-    assert session.report("Found: it") == {"held": True, "reason": rp.HELD,
-                                           "invocation": "i1"}
+    text = "Found: the child's result"
+    assert session.report(text) == {"held": True, "reason": rp.HELD,
+                                    "invocation": "i1"}
     session.close()
     started = time.monotonic()
     assert child.on_stop(StopFacts()) is None
     took = time.monotonic() - started
     assert parent.invocations.state("i1") == {"state": IN_FLIGHT, "end": None}
-    assert route.posts == [("cred-g1", "i1", "Found: it")]
+    assert route.posts == [("cred-g1", "i1", text)]
     # The harness bounds a Stop by stop_handler.wait_ms plus 1 s on both harnesses.
     assert took < child.stop_wait_s + 1.0, took
 
@@ -407,6 +463,34 @@ def test_a_refused_stop_and_the_report_call_with_nothing_owed(pair, make_endpoin
     assert session.report("x")["held"] is False
     assert session.report("x")["reason"] == rp.NO_REPORT_OWED
     session.close()
+
+
+@_POSIX
+def test_the_report_check_precedes_stop_listeners_on_every_try(make_endpoint):
+    calls = []
+
+    def answer(event):
+        calls.append(event.event)
+        return "listener hold"
+
+    registry = Registry((Listener(
+        "sample", frozenset({"stop"}), "sample:answer", _fn=answer,
+    ),))
+    import os
+    stamp = rp.Duty(child="worker", parent=None, invocation="i-stop",
+                    target="caller").stamp()
+    child, _ = make_endpoint(session_id="c-stop", registry=registry,
+                             env={**os.environ, rp.REPORT_ENV: stamp})
+    assert child.on_stop(StopFacts(turn_id="t-stop")) == rp.NOT_SENT
+    assert calls == []
+    # A second try is still the report's to hold, until its own tries run out.
+    second = StopFacts(turn_id="t-stop", stop_hook_active=True)
+    assert child.on_stop(second) == rp.NOT_SENT
+    assert child.on_stop(second) == rp.NOT_SENT
+    assert calls == []
+    # The last try fails the report; the listener is told but cannot hold a second try.
+    assert child.on_stop(second) is None
+    assert calls == ["stop"]
 
 
 @_POSIX
@@ -523,8 +607,8 @@ class OwnSession:
         self.answer = answer
         self.sent = []
 
-    def report(self, text):
-        self.sent.append(text)
+    def report(self, text, *, finding=False):
+        self.sent.append((text, finding))
         return self.answer
 
     def close(self):
@@ -539,9 +623,22 @@ def test_report_hands_the_text_to_its_own_session(monkeypatch, capsys, tmp_path)
     note = tmp_path / "r.md"
     note.write_text("from a file")
     assert turns_cli.main(["report", "--file", str(note)]) == 0
-    assert own.sent == ["Found: it", "from a file"]
+    assert own.sent == [("Found: it", False), ("from a file", False)]
+    assert turns_cli.main(["report", "--finding", "Found: now"]) == 0
+    assert own.sent[-1] == ("Found: now", True)
     assert turns_cli.main(["report"]) == 2
     assert turns_cli.main(["report", "x", "--file", str(note)]) == 2
+
+
+@_POSIX
+def test_report_finding_exits_refused_when_the_duty_does_not_stream(pair, monkeypatch,
+                                                                   capsys):
+    _, child, route = pair
+    session = Session(child.address, child.session(), endpoint_dir=child.dir)
+    monkeypatch.setattr(turns_cli, "_own_session", lambda: session)
+    assert turns_cli.main(["report", "--finding", "Found: one"]) == 3
+    assert "this report duty does not stream findings" in capsys.readouterr().err
+    assert route.findings == []
 
 
 def test_report_refused_or_with_no_session(monkeypatch, capsys):

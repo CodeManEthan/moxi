@@ -69,9 +69,8 @@ _NO_IPV6 = frozenset(code for code in (
     errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT,
     getattr(errno, "WSAEADDRNOTAVAIL", None), getattr(errno, "WSAEAFNOSUPPORT", None),
 ) if code is not None)
-# Not every Python exposes these two names on every system; the values are the systems'.
+# Not every Python exposes this name on every system; the value is the system's.
 _SO_EXCLUSIVEADDRUSE = getattr(socket, "SO_EXCLUSIVEADDRUSE", ~socket.SO_REUSEADDR)
-_SO_ACCEPTCONN = getattr(socket, "SO_ACCEPTCONN", 30 if sys.platform == "linux" else 2)
 
 
 class NotLoopback(ValueError):
@@ -193,13 +192,15 @@ def browser_names(sockets: Iterable[socket.socket]) -> frozenset[str]:
     """
     if isinstance(sockets, socket.socket):
         raise NotLoopback("browser_names takes a collection of sockets")
+    from moxi.units import is_listener
+
     v4 = v6 = 0
     ports = set()
     for sock in sockets:
         if not isinstance(sock, socket.socket) or sock.type != socket.SOCK_STREAM:
             raise NotLoopback("every inherited socket must be a TCP socket")
         try:
-            listening = sock.getsockopt(socket.SOL_SOCKET, _SO_ACCEPTCONN)
+            listening = is_listener(sock)
             address = sock.getsockname()
         except OSError as exc:
             raise NotLoopback(f"an inherited socket cannot be read: {exc}") from None
@@ -330,15 +331,18 @@ async def open_connection(info: RuntimeInfo, *, timeout: float = 5.0) -> tuple[A
     try:
         conn = h11.Connection(h11.CLIENT)
         nonce = secrets.token_urlsafe(32)
-        limit = min(PROVE_LIMIT, deadline - time.monotonic())
+        left = deadline - time.monotonic()
+        # Which bound a timeout was is known from the bounds, not from the clock after:
+        # a loop's timer can fire up to its clock's step early (about 15 ms on Windows).
+        is_callers_bound = left <= PROVE_LIMIT
         try:
-            async with asyncio.timeout(max(limit, 0)):
+            async with asyncio.timeout(max(min(PROVE_LIMIT, left), 0)):
                 writer.write(_prove_request(conn, host, nonce))
                 await writer.drain()
                 # A proof answer has no body, so its head is the whole answer.
                 head = await reader.readuntil(b"\r\n\r\n")
         except TimeoutError:
-            if time.monotonic() >= deadline:
+            if is_callers_bound:
                 raise
             raise NotOurServer(f"no answer to {PROVE_PATH} within {PROVE_LIMIT} s") from None
         except (OSError, asyncio.IncompleteReadError, asyncio.LimitOverrunError) as exc:
@@ -388,7 +392,7 @@ def call(info: RuntimeInfo, method: str, path: str, body: Any = None, *,
             _send(sock, _prove_request(conn, host, nonce), proof_deadline)
             status, headers, _ = _receive(sock, conn, proof_deadline)
         except TimeoutError:
-            if time.monotonic() >= deadline:
+            if proof_deadline == deadline:
                 raise
             raise NotOurServer(f"no answer to {PROVE_PATH} within {PROVE_LIMIT} s") from None
         except (OSError, h11.ProtocolError) as exc:

@@ -69,8 +69,11 @@ def test_a_parent_session_gets_the_fork_brief_and_skips_itself(monkeypatch):
     assert "--project" not in search_line
     assert "End of recall." not in text
     assert "your last message" not in text
-    assert "one single-quoted argument to moxi turns report" in text
-    assert "cannot contain an apostrophe" in text
+    report_text = " ".join(text.split())
+    assert "one double-quoted argument to moxi turns report" in report_text
+    assert "An apostrophe needs no escape" in report_text
+    assert ("Backslash-escape each backslash, dollar sign, backtick or double quote" in
+            report_text)
     assert "at most 8 tool calls" not in text
 
 

@@ -128,8 +128,9 @@ further:
 - After a point you may add where it came from: a session as [session <id>], or a file
   path in backticks. A citation never stands in for the fact.
 - No preamble, no advice on how to answer, nothing already known.
-- Send the whole report as one single-quoted argument to moxi turns report. The report
-  cannot contain an apostrophe.
+- Send the whole report as one double-quoted argument to moxi turns report. An apostrophe
+  needs no escape. Backslash-escape each backslash, dollar sign, backtick or double quote
+  inside it.
 """
 
 JOB_FORK = ("Your one job: find facts from past work that the main agent needs for this "
@@ -140,13 +141,13 @@ JOB_CALLER = ("Your one job: find facts from past work that the caller needs and
 
 def keywords(text: str) -> list[str]:
     """The first search's keywords in `text`, in order, each once."""
-    from .search import MAX_TOKENS, _token_char
+    from .search import MAX_TOKENS, token_char
 
     out: list[str] = []
     seen: set[str] = set()
     word: list[str] = []
     for ch in f"{text or ''} ":
-        if _token_char(ch) or ch == "'":
+        if token_char(ch) or ch == "'":
             word.append(ch)
             continue
         token = "".join(word).strip("'")
@@ -414,7 +415,7 @@ def _part_lines(part: Part) -> list[str]:
         lines.append(f"(past sessions could not be searched: {part.error})")
     for hit in part.hits:
         when = show(hit.time) if hit.time is not None else "-"
-        lines.append(f"- session {hit.session_id} ({hit.harness}), {when}, project "
+        lines.append(f"- session {hit.session_id} ({hit.harness}), {when}, project "  # noqa: MX7 -- when is clock.show
                      f"{hit.project or '-'}: {hit.snippet}")
         lines.append(f"  {read_line(hit)}")
     for path, note_lines in part.notes:

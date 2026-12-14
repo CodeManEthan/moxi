@@ -223,7 +223,7 @@ def cmd_send(args, ctx: Context) -> int:
 _NOT_WITH_AS = (("reply_to", "--reply-to"), ("standing", "--standing"),
                 ("audience", "--audience"), ("held", "--held"), ("cap", "--cap"),
                 ("no_cap", "--no-cap"), ("new", "--new"), ("new_name", "--new-name"),
-                ("ask", "--ask"), ("asks", "--asks"), ("on", "--on"))
+                ("ask", "--ask"), ("asks", "--asks"), ("see", "--see"), ("on", "--on"))
 
 
 def cmd_send_under(args, ctx: Context, tags) -> int:
@@ -725,6 +725,9 @@ def cmd_cache(args, ctx: Context) -> int:
 
 #: The adapter binaries `moxi comms doctor` looks for.
 DOCTOR_BINARIES = ("claude", "codex", "opencode")
+#: The doctor's line under `codex` on Windows, until a real machine has shown it.
+CODEX_SANDBOX_UNPROVED = ("on Windows, whether Codex's sandbox lets the agent's shell "
+                          "reach comms' named pipe is not proved yet")
 #: How long one `<binary> --version` may take before doctor says so and moves on.
 DOCTOR_VERSION_TIMEOUT = 5.0
 
@@ -786,6 +789,8 @@ def cmd_doctor(args, ctx: Context) -> int:
     """What this box's comms is and where it lives. Read-only."""
     import shutil
 
+    from moxi import paths as moxi_paths
+
     from . import record as gw, secrets
     from .paths import LAYOUT, daemon_socket
 
@@ -829,8 +834,10 @@ def cmd_doctor(args, ctx: Context) -> int:
     # Other programs, found on PATH the way their users find them. comms' own entry
     # points are never looked up there (`moxi.paths.script` names them).
     for name in DOCTOR_BINARIES:
-        path = shutil.which(name, path=ctx.env.get("PATH", os.environ.get("PATH")))
+        path = moxi_paths.which(name, {**os.environ, **ctx.env})
         row(name, f"{path}, {_binary_version(path)}" if path else "not on PATH")
+        if name == "codex" and sys.platform == "win32":
+            row("", CODEX_SANDBOX_UNPROVED)
 
     socket_path = ctx.socket_path or daemon_socket()
     try:
@@ -1237,19 +1244,25 @@ ASKS_HELP = ("questions already recorded that this message puts to the user: "
              "<round>:Q<n> or <project>:P<n>, comma-separated; each must still be open")
 ON_HELP = ("where this message's questions go: a round or a project. Default: the "
            "project of the folder you send from")
+SEE_HELP = ("a reference for the questions this message asks with --ask: a pointer to a "
+            "file, design section, message or session that bears on them, such as "
+            "file:design.md#<anchor>, comms:<id> or <session>@<UTC time>; give it once "
+            "for each. It is recorded with each new question. A question already "
+            "recorded gains one with moxi rounds ask <round> Q<n> --see PTR")
 
-#: The heading `--ask`, `--asks` and `--on` are listed under in `--help`.
+#: The heading `--ask`, `--asks`, `--see` and `--on` are listed under in `--help`.
 QUESTIONS_TITLE = "questions for the user"
 
 
 def _question_options(parser) -> None:
-    """`--ask`, `--asks` and `--on` on `parser`, under a heading of their own. The line
+    """`--ask`, `--asks`, `--see` and `--on` on `parser`, under a heading of their own. The line
     that teaches them (`asks.TAUGHT`) goes under the heading when the help is printed,
     and only while a module answers `moxi.comms.asks`, so building the parser reads
     no entry point."""
     group = parser.add_argument_group(QUESTIONS_TITLE)
     group.add_argument("--ask", action="append", metavar="SENTENCE", help=ASK_HELP)
     group.add_argument("--asks", action="append", metavar="REF,...", help=ASKS_HELP)
+    group.add_argument("--see", action="append", metavar="PTR", help=SEE_HELP)
     group.add_argument("--on", metavar="ROUND|PROJECT", help=ON_HELP)
     plain = parser.format_help
 

@@ -162,6 +162,7 @@ def test_a_bare_string_is_refused_rather_than_read_letter_by_letter(tmp_path):
 # --- symlinks, case and identity -----------------------------------------------------------
 
 @POSIX
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_root_registered_through_a_symlink_is_found_by_its_real_path(tmp_path):
     real = tmp_path / "real"
     (real / "src").mkdir(parents=True)
@@ -173,6 +174,7 @@ def test_a_root_registered_through_a_symlink_is_found_by_its_real_path(tmp_path)
 
 
 @POSIX
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_symlinked_parent_of_the_queried_path_is_followed(tmp_path):
     root = tmp_path / "proj"
     (root / "src").mkdir(parents=True)
@@ -183,6 +185,7 @@ def test_a_symlinked_parent_of_the_queried_path_is_followed(tmp_path):
 
 
 @POSIX
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_symlinked_root_that_now_points_elsewhere_is_not_matched_by_its_old_target(
         tmp_path):
     first = tmp_path / "first"
@@ -199,6 +202,7 @@ def test_a_symlinked_root_that_now_points_elsewhere_is_not_matched_by_its_old_ta
 
 
 @POSIX
+@pytest.mark.usefixtures("needs_symlinks")
 def test_two_roots_naming_one_dir_tie_to_the_lower_key(tmp_path):
     real = tmp_path / "real"
     (real / "src").mkdir(parents=True)
@@ -239,6 +243,7 @@ def test_a_case_only_spelling_without_identity_does_not_match(tmp_path):
 
 
 @POSIX
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_root_without_an_inode_number_has_no_identity(tmp_path, monkeypatch):
     real = tmp_path / "real"
     (real / "src").mkdir(parents=True)
@@ -262,6 +267,7 @@ def test_a_root_without_an_inode_number_has_no_identity(tmp_path, monkeypatch):
 
 
 @POSIX
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_lookup_touches_no_root_that_is_not_a_candidate(tmp_path, monkeypatch):
     here = tmp_path / "here"
     (here / "deep" / "er").mkdir(parents=True)

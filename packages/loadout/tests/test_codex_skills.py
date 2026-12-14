@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from moxi_dev.testing import toml_string
 
 from moxi_loadout import codex_skills
 
@@ -179,7 +180,7 @@ def test_a_scoped_status_gives_them_with_the_user_section_only(lo, tmp_path):
 
     root = tmp_path / "app"
     root.mkdir()
-    kit.manifest(lo, f'[user]\nskills = ["review"]\n[project."{root}"]\nskills = []\n')
+    kit.manifest(lo, f'[user]\nskills = ["review"]\n[project.{toml_string(root)}]\nskills = []\n')
     codex_skill("atlas", "name: atlas\ndescription: Maps.")
 
     def names(scope):

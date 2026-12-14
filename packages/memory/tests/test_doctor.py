@@ -1,18 +1,22 @@
 """The doctor's rows, the announcement, and the additions contribution."""
 
 import os
+import sys
 
 import pytest
 from moxi.doctor import Row
 from moxi_secrets import REDACT_VERSION
 from moxi_sessions import api
 
-from moxi_memory import additions, doctor, ingest, links, module, state, table
+from moxi_memory import additions, doctor, ingest, links, module, settings, state, table
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32",
+                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
 
 T = api.testing
 #: With comms, the launcher and notes absent, as the fixture below has them, each link is
 #: a row of its own and there is no `links` row.
-NAMES = ["index", "ingest", "folders", "sets", "start", "sessions", "comms link",
+NAMES = ["index", "ingest", "folders", "sets", "export", "start", "sessions", "comms link",
          "launcher link", "notes link", "retention", "recall"]
 
 
@@ -207,6 +211,7 @@ def test_a_harness_with_no_root_is_not_a_walk_missing():
     assert row.state == "ok", row.detail
     assert "codex: nothing to read, no root at " in row.detail
     assert "opencode: nothing to read, no root at " in row.detail
+    assert "pi: nothing to read, no root at " in row.detail
     os.makedirs(api.root("codex"), exist_ok=True)
     row = by_name()["ingest"]
     assert row.state == "warn" and "codex: no walk yet" in row.detail
@@ -302,7 +307,13 @@ def test_the_retention_row_is_sessions_brief_and_warns_where_sessions_does():
         fh.write("[features]\nlocal_thread_store_compression = true\n")
     row = by_name()["retention"]
     assert row.state == "warn"
-    assert row.detail == "; ".join(item.brief for item in api.retention())
+    harnesses = settings.read()["harnesses"]
+    items = api.retention()
+    assert row.detail == "; ".join(item.brief for item in items if item.harness in harnesses)
+    grok = [item for item in items if item.harness == "grok"]
+    assert grok and "grok" not in harnesses
+    assert all(item.brief not in row.detail for item in grok)
+    assert "Grok Build" not in row.detail
 
 
 # -- the announcement -----------------------------------------------------------------------
@@ -313,7 +324,8 @@ def test_the_announcement_names_every_part():
     assert module.SETUP == "moxi_memory.setup:setup"
     assert module.TEARDOWN == "moxi_memory.setup:teardown"
     assert module.DOCTOR == "moxi_memory.doctor:rows"
-    assert set(module.OPTIONAL) == {"comms", "launcher", "connector", "secrets", "notes"}
+    assert set(module.OPTIONAL) == {"comms", "launcher", "connector", "secrets", "notes",
+                                     "repo"}
     assert module.TIMERS["ingest"] == {
         "command": "moxi-memory-ingest", "args": ["--walk"], "every": "1h",
         "switch": "ingest.timer.enabled",

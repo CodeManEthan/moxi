@@ -65,10 +65,13 @@ def _routes(export: Mapping[str, Any] | None) -> list[Mapping[str, Any]]:
 
 def gateway_problem(export: Mapping[str, Any] | None) -> str | None:
     """Why the gateway can't mount `export`, naming the route, or None. A gateway act must
-    be confirmed and name a status route the gateway reaches."""
+    be confirmed and name a status route the gateway reaches, and no upload route reaches
+    the gateway."""
     routes = _routes(export)
     reads = {route.get("path"): route for route in routes if route.get("kind") == "read"}
     for route in routes:
+        if route.get("kind") == "upload" and route.get("gateway") is not False:
+            return f"the upload route {route.get('path')} reaches the gateway"
         if route.get("gateway") is not True or route.get("kind") != "act":
             continue
         path = route.get("path")

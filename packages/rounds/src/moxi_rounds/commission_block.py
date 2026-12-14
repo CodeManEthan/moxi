@@ -5,10 +5,15 @@ and its project's log as they stood under the commission's lock. It holds only w
 builder needs: the round, stage and flow; the repo, branch, base and target; the two
 folders, the scratch folder said to be for logs and probes only; each private file
 copied into the worktree, with what an edit of it does and how to let it go; the
-commands the builder runs, `claim` first so the build records who works on it, and
+commands the builder runs, `claim` first so the build records who works on it,
 `moxi rounds merge-target` among them in a repo with `generated_files`, with a line
-saying when; the one way a question reaches the operator (through the lead); who
-finishes and what must be true first; what the build step reads; the rulings
+saying when, and `moxi rounds precheck` among them where the pre-check's gate applies
+to the build (`_gated`), with a line saying it runs before the check; the one way a
+question reaches the operator (through the lead); the switch verb, for a setting the
+build adds that is off by default (`_switch_line`); who finishes and what must be true
+first; for a stage that names `systems`, each target system with the test machine the
+fix is proved on and the lead's push of the tip's proof ref before finish
+(`_systems_line`); what the build step reads; the rulings
 the build follows, each with the operator's words kept with it and the question or
 decision it answers; the stage's slices; the operator's skips that reach it; the round's
 checklist marks and the skills they name, with the items of a repo the round could not
@@ -18,9 +23,21 @@ the repo's own `brief` lines.
 **The rulings a build follows** are the ones `tracing.given` gives for the stage, each
 as it stands now. In a flow with a design step they are exactly the ones its rows cite
 for the stage: a cited ruling that was replaced is given as the one in its place,
-marked with the id the row cites, and one that was taken back is left out. With no
+marked with the id the row cites, and one that was taken back is left out. A cited
+ruling of another round is read in that round's log, given under its full id, with
+the operator's words and what it answers read there. With no
 design step, or a skipped one, they are the round's own rulings that say what is built and name every stage or this
 one. Nothing else from the register is in the block.
+
+**The target systems line** names, for each system, the first test machine of that
+system the machines record holds and reaches over ssh, read as the block is printed
+(`settings.target_machine`); with machines not installed, its record unreadable or no
+such machine, the line leaves the machine out. It ends with the lead's push of the
+checked tip, before finish, to its proof ref: the repo's `ci.full_ref` prefix, then
+`<B12>-<branch>`, `<B12>` the first 12 hex digits of the tip's merge-base with the
+target (`system_check.proof_ref`), and says that `moxi rounds check` prints the
+commands; a repo whose `ci` names no `full_ref`, or that declares no `ci`, gets no push
+clause.
 
 **What the lead is told** after the block, by the same call that commissioned the
 build, is each standing ruling that stands, names the stage's repo in its scope and is
@@ -30,7 +47,8 @@ cited by no row, for the lead to check. It is not a gate.
 each ruling recorded after the block was printed that is among the rulings the build
 follows (`tracing.follows`, the same definition the block reads), one that replaces
 such a ruling, and one that takes such a ruling back, each with the operator's words
-kept with it and what it answers. `next` prints them with the stage, so a correction reaches a build already commissioned. With a design step, a
+kept with it and what it answers: in the round's log, the register, and the log of
+each other round a row cites. `next` prints them with the stage, so a correction reaches a build already commissioned. With a design step, a
 ruling no row cites is told once a version's row cites it.
 """
 
@@ -40,7 +58,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import answering, checklist, corrections, flows, rebuilding, ruling, skips, stages, tracing
+from . import (answering, builds, checklist, corrections, flows, rebuilding, render_step,
+               ruling, skips, stages, tracing)
 from . import settings as own
 from . import state as states
 
@@ -49,6 +68,9 @@ BUILD = "build"
 CHECK = "check"
 VERIFY_BUILD = "verify-build"
 FINISH = "finish"
+
+#: The verb that runs and records a part of a build's pre-check.
+PRECHECK = "moxi rounds precheck"
 
 #: Who runs a builder's commands, as a flow's step entries name the role.
 BUILDER = "builder"
@@ -84,11 +106,14 @@ def _reads(entry: Mapping) -> list[str]:
     return [str(line) for line in ([reads] if isinstance(reads, str) else reads)]
 
 
-def _commands(state: states.State, settings, repo: str) -> list[str]:
+def _commands(state: states.State, settings, repo: str, *, gated: bool) -> list[str]:
     """The commands a builder runs, from the worktree: `claim` first and `next` always,
-    `check` where the repo declares one, `merge-target` where it names
-    `generated_files`, and `finish` where the flow's finish is the builder's."""
+    `precheck` where the pre-check's gate applies to the build (`gated`), `check` where
+    the repo declares one, `merge-target` where it names `generated_files`, and
+    `finish` where the flow's finish is the builder's."""
     said = ["moxi rounds claim (first)", "moxi rounds next"]
+    if gated:
+        said.append(PRECHECK)
     if own.build_setting(settings, repo, "check") is not None:
         said.append("moxi rounds check")
     if own.generated_files(settings, repo) is not None:
@@ -96,6 +121,30 @@ def _commands(state: states.State, settings, repo: str) -> list[str]:
     if _entry(state, FINISH).get("by") == BUILDER:
         said.append("moxi rounds finish")
     return said
+
+
+def _gated(settings, repo: str, base: str) -> bool:
+    """Whether the pre-check's gate applies to a build of `repo` cut from `base`: the
+    repo's check table names `precheck`, its builds are not checked by CI or in a cloud
+    session (`checking.checked_elsewhere`), and the base holds the commit its `precheck_from` names, where
+    it names one. A repo or a commit git can't read counts as gated: the check then
+    says why it refuses."""
+    from . import checking, folders, prechecking
+    from .errors import RoundsError
+    from .gitreads import Git
+
+    table = own.build_setting(settings, repo, "check")
+    if (not isinstance(table, Mapping) or not isinstance(table.get("precheck"), str)
+            or checking.checked_elsewhere(settings, repo)):
+        return False
+    since = table.get("precheck_from")
+    if since is None:
+        return True
+    try:
+        _key, root = folders.root(repo)
+        return prechecking.applies(Git(root), since, base)
+    except RoundsError:
+        return True
 
 
 def _finish_line(state: states.State, settings, *, repo: str, stage: str,
@@ -120,6 +169,8 @@ def _finish_line(state: states.State, settings, *, repo: str, stage: str,
         checker = _entry(state, VERIFY_BUILD).get("by")
         first.append("its verification is recorded publishable"
                      + ("" if checker is None else f" by the {checker}"))
+    if _judged(state, stage):
+        first.append("the render step is done at the tip")
     if (own.build_setting(settings, repo, "check") is not None
             and not skips.is_skipped(state, CHECK, stage)):
         first.append("the check passes at the tip")
@@ -131,6 +182,40 @@ def _finish_line(state: states.State, settings, *, repo: str, stage: str,
     if verifies:
         lines.append("        You do not record a verdict or mark a finding.")
     return lines
+
+
+def _systems_line(stage: states.Stage | None, settings, repo: str,
+                  branch: str) -> list[str]:
+    """The line for a stage that names `systems`: each system, with the test machine the
+    machines record gives it, where it gives one, and, where the repo's `ci` names a
+    `full_ref`, the lead's push of the checked tip to its proof ref, that template's
+    prefix then `<B12>-<branch>`, before finish; nothing for a stage that names none."""
+    from . import ci
+
+    if stage is None or not stage.systems:
+        return []
+    parts = []
+    for system in stage.systems:
+        machine = own.target_machine(system)
+        where = "" if machine is None else f" on {machine}"
+        parts.append(f"{system}: prove the fix{where} with moxi remote run")
+    declared = ci.declared(settings, repo)
+    if declared is not None and declared.full_ref is not None:
+        parts.append(f"before finish your lead pushes your checked tip to "
+                     f"{ci.ref_for(declared.full_ref, f'<B12>-{branch}')}, <B12> its "
+                     "merge-base's first 12 hex digits; moxi rounds check prints the "
+                     "commands")
+    return [f"target systems: {'; '.join(parts)}"]
+
+
+def _judged(state: states.State, stage: str) -> bool:
+    """Whether the build of `stage` may owe the render step: the flow has it, the
+    operator did not skip it, and the build's commission recorded render settings the
+    owed rule is read for."""
+    build = builds.current(state, stage)
+    return (build is not None and flows.has(state.steps, render_step.RENDER)
+            and not skips.is_skipped(state, render_step.RENDER, stage)
+            and render_step.out_of_scope(render_step.recorded(state, build)) is None)
 
 
 def _ruling_lines(one: tracing.Given, held: states.State) -> list[str]:
@@ -184,15 +269,17 @@ def _uncited(state: states.State, register: states.State, stage: states.Stage,
 
 def block(state: states.State, register: states.State, *, name: str, stage: str,
           repo: str, branch: str, base: str, target: str, worktree: Path,
-          scratch: Path, settings, brought: Sequence[Mapping] = ()) -> Block:
+          scratch: Path, settings, brought: Sequence[Mapping] = (),
+          others: tracing.Rounds | None = None) -> Block:
     """The commission block of the build of `stage` in the round `name`, read from
     `state`, the round's state, and `register`, its project's, as they stood when the
-    build was commissioned. The other arguments are the build's, as recorded; `brought`
-    is the event's private files copied into the worktree."""
+    build was commissioned, and the other rounds a row cites through `others`. The
+    other arguments are the build's, as recorded; `brought` is the event's private
+    files copied into the worktree."""
     planned = stages.find(state, stage)
-    gives = tracing.given(state, register, stage)
+    gives = tracing.given(state, register, stage, others=others)
     project = name.partition("/")[0]
-    commands = _commands(state, settings, repo)
+    commands = _commands(state, settings, repo, gated=_gated(settings, repo, base))
     lines = [
         f"round {name}   stage {stage}   flow {state.flow}",
         f"repo {repo}   branch {branch}   base {base[:7]}   target {target}",
@@ -205,12 +292,17 @@ def block(state: states.State, register: states.State, *, name: str, stage: str,
         *([f"{rebuilding.MERGE_TARGET}: to bring {target} into the branch; it rebuilds "
            "the generated files a merge leaves conflicted"]
           if rebuilding.MERGE_TARGET in commands else []),
+        *([f"before moxi rounds check, run {PRECHECK} {name} {stage} until it says "
+           "nothing is owed"] if PRECHECK in commands else []),
         "a question for the operator: tell your lead",
+        _switch_line(name, stage),
         *_finish_line(state, settings, repo=repo, stage=stage, target=target),
+        *_systems_line(planned, settings, repo, branch),
         f"reads: {'; '.join(_reads(_entry(state, BUILD))) or 'nothing named'}",
         "rulings this build follows:" + ("" if gives else " none"),
         *(line for one in gives
-          for line in _ruling_lines(one, _held(one.ruling, state, register))),
+          for line in _ruling_lines(one, one.held if one.held is not None
+                                    else _held(one.ruling, state, register))),
         f"slices: {'none' if planned is None else _slices(planned)}",
         f"skipped by the operator: {_skipped(state, stage)}",
         *_checklist_lines(state, settings, project=project, repo=repo),
@@ -219,6 +311,14 @@ def block(state: states.State, register: states.State, *, name: str, stage: str,
     uncited = (() if planned is None or planned.repo is None
                else _uncited(state, register, planned, gives))
     return Block(lines=tuple(lines), gives=gives, uncited=uncited)
+
+
+def _switch_line(name: str, stage: str) -> str:
+    """The line that has the builder record a switch when the build adds one."""
+    return ("a setting you add that is off by default, or a step the work needs after "
+            "landing before it runs as built, is a switch: record it when you add it, "
+            f"moxi rounds switch {name} (--key MODULE:KEY | --what TEXT) --how TEXT "
+            f"--needs lead|operator --stage {stage}")
 
 
 def _checklist_lines(state: states.State, settings, *, project: str,
@@ -281,14 +381,15 @@ def _commissioned(state: states.State, stage: str) -> dict | None:
                 None)
 
 
-def changed(state: states.State, register: states.State | None,
-            stage: str) -> tuple[Change, ...]:
+def changed(state: states.State, register: states.State | None, stage: str, *,
+            others: tracing.Rounds | None = None) -> tuple[Change, ...]:
     """What changed for the open build of `stage` since its block was printed: each
-    ruling recorded after its commission, in the round's log or the register, that is
-    among the rulings the build follows, replaces one that is, or takes one back, as
-    `tracing.follows` reads them now. Empty for a
+    ruling recorded after its commission, in the round's log, the register or another
+    round a row cites, that is among the rulings the build follows, replaces one that
+    is, or takes one back, as `tracing.follows` reads them now. Empty for a
     stage with no open build. `register` is the project's state; with None only the
-    round's rulings are read."""
+    round's rulings are read. `others` reads the other rounds; with None theirs are
+    not."""
     event = _commissioned(state, stage)
     if event is None:
         return ()
@@ -300,25 +401,34 @@ def changed(state: states.State, register: states.State | None,
     if register is not None:
         found += [(one, register) for one in register.rulings
                   if one.id is not None and one.at >= event["at"]]
+    # Another round's times are of its own log too, so the same holds.
+    found += [(one, held) for one, held in tracing.other_rulings(state, others)
+              if one.at >= event["at"]]
+
+    def follows(one: states.Ruling) -> bool:
+        return tracing.follows(state, register, one, stage, others=others)
+
+    def find(ruling_id: str) -> states.Ruling | None:
+        return tracing.find(state, register, ruling_id, others=others)
+
     said = []
     for one, held in sorted(found, key=lambda pair: pair[0].at):
         if one.revokes is not None:
-            back = corrections.find(held, one.revokes)
-            if back is not None and tracing.follows(state, register, back, stage):
+            back = find(one.revokes)
+            if back is not None and follows(back):
                 said.append(Change(one, revokes=back.id, was=back.text,
                                    answers=answering.of(one, held)))
             continue
         if one.kind != ruling.SUBSTANCE:
             continue
-        earlier = None if one.supersedes is None else corrections.find(held, one.supersedes)
-        if earlier is not None and (tracing.follows(state, register, earlier, stage)
-                                    or tracing.follows(state, register, one, stage)):
+        earlier = None if one.supersedes is None else find(one.supersedes)
+        if earlier is not None and (follows(earlier) or follows(one)):
             said.append(Change(one, replaces=earlier.id,
                                answers=answering.of(one, held)))
-        elif earlier is None and tracing.follows(state, register, one, stage):
+        elif earlier is None and follows(one):
             said.append(Change(one, answers=answering.of(one, held)))
     return tuple(said)
 
 
-__all__ = ["BUILD", "CHECK", "VERIFY_BUILD", "FINISH", "BUILDER", "Block",
+__all__ = ["BUILD", "CHECK", "VERIFY_BUILD", "FINISH", "PRECHECK", "BUILDER", "Block",
            "block", "Change", "changed", "lines"]

@@ -33,10 +33,17 @@ SEGMENT_PACKAGE = {
 }
 
 
-def child(code: str, *args, cwd=None) -> subprocess.CompletedProcess:
+def child(code: str, *args, cwd=None, env=None) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, "-c", textwrap.dedent(code), *args],
                           capture_output=True, text=True, timeout=60, cwd=cwd,
-                          env=dict(os.environ))
+                          env=dict(os.environ) if env is None else env)
+
+
+def byte_code_on(tmp_path) -> dict[str, str]:
+    """The test's environment with byte code writes left on, each to a prefix under
+    `tmp_path`, so an import tries one and nothing lands beside a source."""
+    return {**os.environ, "PYTHONDONTWRITEBYTECODE": "",
+            "PYTHONPYCACHEPREFIX": str(tmp_path / "pycache")}
 
 
 def segment_package(root, name="fakeseg"):
@@ -90,8 +97,12 @@ def test_the_hook_refuses_effects_and_passes_reads(tmp_path):
         t("subprocess", lambda: subprocess.run(["true"]))
         t("system", lambda: os.system("true"))
         t("kill", lambda: os.kill(os.getpid(), 0))
-        t("connect", lambda: socket.socket(socket.AF_UNIX).connect(str(d / "sock")))
-        t("bind", lambda: socket.socket(socket.AF_UNIX).bind(str(d / "sock")))
+        if hasattr(socket, "AF_UNIX"):
+            family, there, here = socket.AF_UNIX, str(d / "sock"), str(d / "sock")
+        else:  # Windows' Python has no Unix sockets: a TCP one there
+            family, there, here = socket.AF_INET, ("127.0.0.1", 9), ("127.0.0.1", 0)
+        t("connect", lambda: socket.socket(family).connect(there))
+        t("bind", lambda: socket.socket(family).bind(here))
         t("sqlite rw", lambda: sqlite3.connect(str(d / "x.db")))
         t("sqlite memory", lambda: sqlite3.connect(":memory:"))
         t("sqlite uri rw", lambda: sqlite3.connect(f"file:{d}/x.db?mode=rwc", uri=True))
@@ -129,7 +140,7 @@ def test_an_import_with_no_bytecode_goes_on_under_the_hook(tmp_path):
         assert segment.__file__.startswith(sys.argv[1])
         print(segment.segment("abc").text, len(refused))
     '''
-    proc = child(probe, str(tmp_path / "pkg"))
+    proc = child(probe, str(tmp_path / "pkg"), env=byte_code_on(tmp_path))
     assert proc.returncode == 0, proc.stderr
     text, refusals = proc.stdout.split()
     assert text == "seg:abc" and int(refusals) >= 1
@@ -156,7 +167,7 @@ def test_a_hook_raising_another_error_breaks_that_import(tmp_path):
         except RuntimeError:
             print("import failed")
     '''
-    proc = child(probe, str(tmp_path / "pkg"))
+    proc = child(probe, str(tmp_path / "pkg"), env=byte_code_on(tmp_path))
     assert proc.stdout.strip() == "import failed", proc.stderr
 
 
@@ -206,3 +217,20 @@ def test_install_twice_adds_one_hook():
         print(len(added), render.installed())
     ''')
     assert proc.stdout.split() == ["1", "True"], proc.stderr
+
+
+def test_a_modules_config_dir_is_named_under_the_hook():
+    # With no Moxi home set, Windows names the folders from the shell's known folders,
+    # which it reads through ctypes: install() reads them before the hook refuses that.
+    env = {key: value for key, value in os.environ.items()
+           if key != "MOXI_HOME" and not key.startswith("WIN_PD_OVERRIDE_")}
+    proc = child('''
+        import os
+        from moxi import paths, render
+        env = {key: value for key, value in os.environ.items()
+               if key != "MOXI_HOME" and not key.startswith("WIN_PD_OVERRIDE_")}
+        before = paths.core().config_dir(env)
+        render.install()
+        print(paths.core().config_dir(env) == before, paths.core().state_dir(env).is_absolute())
+    ''', env=env)
+    assert proc.stdout.split() == ["True", "True"], proc.stderr
