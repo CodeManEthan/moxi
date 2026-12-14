@@ -167,6 +167,16 @@ def test_a_cut_off_with_no_hand_off_stays_a_cut_off(usage, brief, tmp_path, turn
     assert job.runs[0]["end"][tick.RUN_LIMIT] == "refused", "the refusal is recorded"
 
 
+def test_a_completed_turn_at_its_usage_limit_is_no_cut_off(usage, brief, tmp_path, turns):
+    # A turn that completed was not cut off, whatever the usage reads: with a refusal and
+    # no hand-off it fails run-limit.
+    limited(usage, brief, tmp_path)
+    usage.at_limit = {"claude"}
+    job, told = settled(usage, 0)
+    assert (job.state, job.reason) == ("failed", tick.RUN_LIMIT)
+    assert job.runs[0]["end"]["outcome"] == tick.RUN_LIMIT
+
+
 # -- the run limit's rows -----------------------------------------------------------------
 
 
