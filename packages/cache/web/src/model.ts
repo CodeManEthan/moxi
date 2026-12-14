@@ -36,13 +36,11 @@ const finite = (value: unknown): value is number => typeof value === "number" &&
 // --- the clocks answer --------------------------------------------------------------------
 
 /** The watcher's reading: when it last ticked, when it last listed Claude Code's live
- * sessions (null until it has), the `stale_after` it writes into its records, and the
- * names of the accounts whose live list it could not read (`unread`, absent when none). */
+ * sessions (null until it has), and the `stale_after` it writes into its records. */
 export interface WatchReading {
   tick_at: number;
   listed_at: number | null;
   stale_after: number;
-  unread?: string[];
 }
 
 /** `/api/clocks` (without `now`) and the topic `clocks`, as the page reads them. */
@@ -55,11 +53,10 @@ export interface PageClocks extends Clocks {
 /** The reading in an answer, or null when there is none or it is not one. */
 export function parseReading(data: unknown): WatchReading | null {
   if (typeof data !== "object" || data === null) return null;
-  const { tick_at, listed_at, stale_after, unread } = data as Record<string, unknown>;
+  const { tick_at, listed_at, stale_after } = data as Record<string, unknown>;
   if (!finite(tick_at) || !finite(stale_after)) return null;
   if (listed_at !== null && !finite(listed_at)) return null;
-  const names = Array.isArray(unread) ? unread.filter((name): name is string => typeof name === "string") : [];
-  return names.length ? { tick_at, listed_at, stale_after, unread: names } : { tick_at, listed_at, stale_after };
+  return { tick_at, listed_at, stale_after };
 }
 
 /** The page's value of the route and the topic, or null when it isn't one. */
@@ -231,8 +228,6 @@ export const STOPPED_LINE = "These times were right then. A session that has wor
   + "reads here. Start it with moxi cache watch.";
 export const NO_READING_LINE = "The watcher reads live Claude Code sessions. Start it with moxi cache watch, "
   + "or moxi install cache, which keeps it running.";
-export const UNREAD_LINE = "It could not list these accounts' live sessions, so their rows stand still; "
-  + "moxi cache doctor says why.";
 
 /** The row above the groups when the watcher is not reading: `Watcher · <what>`, its
  * sentence, and the command its `Copy` writes when it has one. */
@@ -242,14 +237,12 @@ export interface WatcherRow {
   copy: string | null;
 }
 
-/** The Watcher row for an outcome; null when the reading is fresh and names no account
- * whose live list it could not read (`unread`). */
-export function watcherRow(found: Watching, today: string | null, times: Times,
-                           unread: readonly string[] = []): WatcherRow | null {
+/** The Watcher row for an outcome; null when the reading is fresh. */
+export function watcherRow(found: Watching, today: string | null, times: Times): WatcherRow | null {
   const when = (at: number): string => whenWord(at, today, times);
   switch (found.outcome) {
     case "fresh":
-      return unread.length ? { what: `Not listing ${unread.join(", ")}`, line: UNREAD_LINE, copy: null } : null;
+      return null;
     case "not-reading":
       return { what: found.at === null ? "Not reading" : `Not reading since ${when(found.at)}`,
                line: NOT_READING_LINE, copy: null };
@@ -682,7 +675,7 @@ export function pageModel(input: PageInput): PageModel {
     line: `${sorted.untimed.length} with no cache reading`, count: sorted.untimed.length,
     act: untimedShown ? "Hide" : "Show", rows: untimedShown ? draw(sorted.untimed) : [],
   };
-  const page = { ...none, state: "up" as const, groups, untimed, watcher: watcherRow(found, today, times, reading?.unread) };
+  const page = { ...none, state: "up" as const, groups, untimed, watcher: watcherRow(found, today, times) };
   const timedCount = sorted.warm.length + sorted.cold.length;
   switch (found.outcome) {
     case "fresh":

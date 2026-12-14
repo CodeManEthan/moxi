@@ -95,7 +95,7 @@ def test_clock_records_is_in_interface_1():
 def test_required_is_the_ten_names_and_asks_is_not_one():
     assert records.REQUIRED == ("v", "session", "harness", "pid", "kind", "last_request",
                                 "ttl", "read_at", "seen_at", "code")
-    assert records.FIELDS[-3:] == (records.ASKS, records.PROCESS_STARTED, records.ACCOUNT)
+    assert records.FIELDS[-2:] == (records.ASKS, records.PROCESS_STARTED)
     assert records.ASKS == "asks" and records.PROCESS_STARTED == "process_started"
 
 

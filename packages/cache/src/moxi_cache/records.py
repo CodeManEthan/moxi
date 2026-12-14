@@ -7,7 +7,7 @@ replaced whole at every tick that finds the session live:
      "last_request": <epoch seconds or null>, "ttl": <seconds or null>,
      "read_at": <epoch seconds>, "seen_at": <epoch seconds>, "code": <code or null>,
      "warn_before": <seconds>, "stale_after": <seconds>, "asks": [<name>, ...] or null,
-     "process_started": <epoch seconds or null>, "account": <account id or null>}
+     "process_started": <epoch seconds or null>}
 
 `kind`, `ttl` and `code` are the clock's read (`api.read`) at `read_at`, and
 `last_request` is when the session's last request ended by that read. `seen_at` is the
@@ -41,11 +41,6 @@ has ended, or a pid another process has since, starts no ask. A record without t
 which an older watcher wrote, is still a record for display, and the timer asks nothing
 from it; the next tick of a current watcher rewrites it with the key.
 
-`account` is the id of the core account (`moxi.accounts`) whose live list named the
-session, or, for a session only turns lists, whose home holds its transcript; null when
-no account is known for it. It is optional, as `asks` is: a record an older watcher wrote
-lacks it.
-
 The format is a contract: a shell status line reads it with one `jq` and no config. A
 record is for display and for the timer; it can lag the transcript by a tick, so nothing
 decides about a cache from it. A caller that decides calls `api.read`.
@@ -54,18 +49,15 @@ The watcher's reading is one more file beside the records' directory,
 `RUNTIME/cache/watch.json`, replaced whole after every tick:
 
     {"v": 1, "pid": ..., "tick_at": <epoch seconds>, "listed_at": <epoch seconds or null>,
-     "stale_after": <seconds>,
-     "unread": [{"account": <id>, "name": <name>, "reason": <text>}, ...]}
+     "stale_after": <seconds>}
 
-`tick_at` is the newest tick. `listed_at` is the newest tick that held some account's
-live list from Claude Code, not halted on a shape the watcher does not know: the last
-time the records matched the live sessions, none live included. It is null until the first such tick, and
+`tick_at` is the newest tick. `listed_at` is the newest tick that held Claude Code's live
+list and was not halted on a shape the watcher does not know: the last time the records
+matched the live sessions, none live included. It is null until the first such tick, and
 it is not a record's `read_at`, which is when one session's clock was read. `stale_after`
 is the one the watcher writes into its records. The file stays when the watcher stops, so
 its `tick_at` is then when it stopped. A watcher older than this file writes none.
-`unread` names each account whose last live list could not be read, with its name and
-why; its sessions' records are kept as they stood. It is optional: a watcher older than
-the key writes none, and `reading` gives an empty list then. `reading` loads it. It is not under `clock/`, so the listing of records never sees it.
+`reading` loads it. It is not under `clock/`, so the listing of records never sees it.
 
 `watching` judges a watcher from the reading, the records and the time, the one rule by
 which `moxi cache doctor` and cache's page say how the watcher stands.
@@ -98,10 +90,8 @@ THRESHOLDS = ("warn_before", "stale_after")
 ASKS = "asks"
 #: The field holding the start time of the session's process.
 PROCESS_STARTED = "process_started"
-#: The field holding the id of the session's account.
-ACCOUNT = "account"
 #: Every field a record holds, in the order the watcher writes them.
-FIELDS = REQUIRED + THRESHOLDS + (ASKS, PROCESS_STARTED, ACCOUNT)
+FIELDS = REQUIRED + THRESHOLDS + (ASKS, PROCESS_STARTED)
 #: `stale_after` is this many of the watcher's ticks.
 STALE_TICKS = 3
 #: The directory under cache's runtime directory that holds the records.
@@ -112,8 +102,6 @@ DIR_NAME = "clock"
 READING_NAME = "watch.json"
 READING_VERSION = 1
 READING_FIELDS = ("v", "pid", "tick_at", "listed_at", "stale_after")
-#: The reading's optional field naming the accounts whose live list could not be read.
-UNREAD = "unread"
 
 #: How a watcher stands, `watching`'s four outcomes, in the order they are judged.
 FRESH = "fresh"
@@ -192,11 +180,9 @@ def load(path: Path) -> dict | None:
 
 
 def reading(path: Path | None = None) -> dict | None:
-    """The watcher's reading, its `READING_FIELDS` and `unread` alone, or None when the
-    file is absent, unreadable or not in the format: `pid` an integer, `tick_at` and
-    `stale_after` finite numbers, `listed_at` a finite number or null. `unread` keeps
-    each entry whose `account`, `name` and `reason` are strings, and is empty when the
-    file has none."""
+    """The watcher's reading, its `READING_FIELDS` alone, or None when the file is absent,
+    unreadable or not in the format: `pid` an integer, `tick_at` and `stale_after` finite
+    numbers, `listed_at` a finite number or null."""
     try:
         with open(reading_path() if path is None else path, "rb") as fh:
             doc = json.loads(fh.read())
@@ -212,14 +198,7 @@ def reading(path: Path | None = None) -> dict | None:
     if not (_finite(doc["tick_at"]) and _finite(doc["stale_after"])
             and (doc["listed_at"] is None or _finite(doc["listed_at"]))):
         return None
-    found = {name: doc[name] for name in READING_FIELDS}
-    unread = doc.get(UNREAD)
-    found[UNREAD] = [
-        {key: entry[key] for key in ("account", "name", "reason")}
-        for entry in (unread if isinstance(unread, list) else ())
-        if isinstance(entry, dict)
-        and all(isinstance(entry.get(key), str) for key in ("account", "name", "reason"))]
-    return found
+    return {name: doc[name] for name in READING_FIELDS}
 
 
 class Watching:
@@ -298,8 +277,7 @@ def watching(found: dict | None, records: Iterable[dict], now: float) -> Watchin
     return Watching(outcome, at, last)
 
 
-__all__ = ["VERSION", "FIELDS", "REQUIRED", "THRESHOLDS", "ASKS", "ACCOUNT", "STALE_TICKS",
-           "DIR_NAME", "SAFE_ID_RE", "READING_NAME", "READING_VERSION", "READING_FIELDS",
-           "UNREAD", "FRESH",
+__all__ = ["VERSION", "FIELDS", "REQUIRED", "THRESHOLDS", "ASKS", "STALE_TICKS", "DIR_NAME",
+           "SAFE_ID_RE", "READING_NAME", "READING_VERSION", "READING_FIELDS", "FRESH",
            "NOT_READING", "STOPPED", "NO_READING", "Watching", "record_dir", "record_path",
            "reading_path", "valid", "thresholds", "load", "reading", "watching"]

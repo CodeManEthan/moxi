@@ -78,23 +78,19 @@ def row(rec: dict) -> dict:
 
 
 def put_reading(tick_at: float | None = None, listed_at: float | None = 0.0,
-                stale_after: float = 30, text: str | None = None,
-                unread: list[dict] | None = None) -> dict:
+                stale_after: float = 30, text: str | None = None) -> dict:
     """Write the watcher's reading, as the watcher does: whole, by a rename. `listed_at`
     0.0 means at `tick_at`. Returns what the page should send for it."""
     tick_at = time.time() - 1 if tick_at is None else tick_at
     listed_at = tick_at if listed_at == 0.0 else listed_at
     doc = {"v": 1, "pid": 4242, "tick_at": tick_at, "listed_at": listed_at,
            "stale_after": stale_after}
-    if unread is not None:
-        doc["unread"] = unread
     path = records.reading_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(doc) if text is None else text)
     os.replace(tmp, path)
-    return {"tick_at": tick_at, "listed_at": listed_at, "stale_after": stale_after,
-            "unread": [entry["name"] for entry in unread or ()]}
+    return {"tick_at": tick_at, "listed_at": listed_at, "stale_after": stale_after}
 
 
 def value(rows: list[dict], reading: dict | None = None, today: str = TODAY) -> dict:
@@ -283,14 +279,6 @@ def test_clocks_carries_the_watchers_reading_cut_to_its_declared_keys():
     assert status == 200 and body["state"] == "up"
     assert body["reading"] == sent
     assert list(body["reading"]) == list(page.READING.items)
-
-
-def test_clocks_sends_each_unread_accounts_name_and_never_why():
-    sent = put_reading(unread=[{"account": "max", "name": "Backup",
-                                "reason": "no claude at /home/you/.local/bin/claude"}])
-    status, body = run(get(served(), "/api/clocks"))
-    assert status == 200 and body["reading"] == sent
-    assert body["reading"]["unread"] == ["Backup"] and "/home/you" not in json.dumps(body)
 
 
 def test_clocks_carries_a_reading_that_never_listed():

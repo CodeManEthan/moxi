@@ -16,13 +16,10 @@ supervisor for the unit's start time only when it needs one. The row is, in this
    `warn` for one, since one idle session that never sent a request is normal. A record
    has a clock when it holds a `last_request` and a `ttl`, the timer's own test; without
    one the timer starts no ask about that session;
-4. `warn` when the reading names accounts whose live list could not be read
-   (`unread`), each with why: their sessions' records stand still while the other
-   accounts' are written;
-5. `ok` otherwise, with the count of live records and of clocks.
+4. `ok` otherwise, with the count of live records and of clocks.
 
 `watcher_line` is the words of the first case and of `moxi cache doctor`'s watcher line,
-so the two never differ; it ends with the accounts the fourth case names.
+so the two never differ.
 """
 
 from __future__ import annotations
@@ -52,9 +49,6 @@ RESTART = ("moxi services restart cache/watch, or without services stop moxi cac
 NO_CLAUDE_CODE = ("where Claude Code isn't used the watcher has nothing to list: stop it "
                   "with moxi services stop cache/watch until the next login, or turn it "
                   "off for good with moxi uninstall cache")
-#: The fix when an account's live list can't be read.
-UNREAD_FIX = ("check the account's home in the core's accounts list (moxi config moxi) "
-              "and that claude agents --json runs with its CLAUDE_CONFIG_DIR")
 
 
 def load_records(records_dir: Path | None = None) -> list[dict]:
@@ -82,23 +76,6 @@ def watcher_line(found: Sequence[dict], reading: Mapping | None, now: float,
     """How the watcher stands and how its records stand. Each record is judged stale by
     its own `stale_after`, as the segment judges it. With the watcher's reading the line
     leads with `records.watching`'s outcome; without one it judges by the records alone."""
-    words = _watcher_words(found, reading, now, records_dir)
-    unread = unread_words(reading)
-    return words if unread is None else f"{words}; {unread}"
-
-
-def unread_words(reading: Mapping | None) -> str | None:
-    """The accounts the reading names as unread, each with why; None when it names none."""
-    unread = (reading or {}).get(records.UNREAD) or ()
-    if not unread:
-        return None
-    named = "; ".join(f"account {entry['account']} ({entry['name']}): {entry['reason']}"
-                      for entry in unread)
-    return f"cannot list the live sessions of {named}"
-
-
-def _watcher_words(found: Sequence[dict], reading: Mapping | None, now: float,
-                   records_dir: Path | None) -> str:
     records_dir = records.record_dir() if records_dir is None else records_dir
     if reading is None:
         if not found:
@@ -230,11 +207,6 @@ def check(now: float | None = None) -> Row:
                   f"about them: {sessions}")
         return Row(MODULE, ROW_NAME, "fail" if len(old) >= 2 else "warn", detail,
                    f"moxi cache read {min(r['session'] for r in old)}")
-    unread = unread_words(reading)
-    if unread is not None:
-        return Row(MODULE, ROW_NAME, "warn",
-                   f"{unread}; their records stand still while the other accounts' are "
-                   "written", UNREAD_FIX)
     return Row(MODULE, ROW_NAME, "ok",
                f"{len(live)} live clock record(s), {clocks} with a clock")
 
@@ -246,11 +218,9 @@ __all__ = [
     "OLD_S",
     "RESTART",
     "ROW_NAME",
-    "UNREAD_FIX",
     "WATCHER",
     "check",
     "has_clock",
     "load_records",
-    "unread_words",
     "watcher_line",
 ]

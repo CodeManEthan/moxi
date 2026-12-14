@@ -2,8 +2,7 @@
 
 Every answer comes from `api.clock_records()`, which `moxi cache timers` lists through,
 and from the watcher's reading, `records.reading()`. A handler only cuts each record and
-the reading to the route's declared keys (a key a record lacks is sent as null; of the
-reading's `unread`, only each account's name), adds the
+the reading to the route's declared keys (a key a record lacks is sent as null), adds the
 server's date in the shown zone as `today` and, on the read, the server's `now`, and turns
 any failure into `state` `error` with a fixed `detail` naming only the exception's class
 and the reading null, so no message text, which may hold a path, reaches the browser. The
@@ -85,8 +84,6 @@ def _fits(value: Any, shape: Any) -> bool:
         return shape.nullable
     if shape.type == "string":
         return isinstance(value, str)
-    if shape.type == "list":
-        return isinstance(value, list) and all(_fits(item, shape.items) for item in value)
     if shape.type == "float":
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             return False
@@ -109,8 +106,7 @@ def _reading() -> dict | None:
     found = records.reading()
     if found is None:
         return None
-    reading = {key: found[key] for key in READING_KEYS if key != records.UNREAD}
-    reading[records.UNREAD] = [entry["name"] for entry in found[records.UNREAD]]
+    reading = {key: found[key] for key in READING_KEYS}
     for key, value in reading.items():
         if not _fits(value, READING.items[key]):
             raise ValueError(f"the watcher's reading's {key} is not of its declared type")

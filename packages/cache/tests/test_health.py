@@ -38,15 +38,11 @@ def _watch(state: str = "active", **kw) -> units.UnitState:
     return units.UnitState("cache", "watch", "daemon", "systemd", state, **kw)
 
 
-def _reading(tick_at: float, listed_at: float | None, stale_after: float = 30,
-             unread: list | None = None) -> None:
+def _reading(tick_at: float, listed_at: float | None, stale_after: float = 30) -> None:
     path = records.reading_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    doc = {"v": 1, "pid": 7, "tick_at": tick_at, "listed_at": listed_at,
-           "stale_after": stale_after}
-    if unread is not None:
-        doc["unread"] = unread
-    path.write_text(json.dumps(doc))
+    path.write_text(json.dumps({"v": 1, "pid": 7, "tick_at": tick_at, "listed_at": listed_at,
+                                "stale_after": stale_after}))
 
 
 def _record(session: str, *, started: float | None = OLD, clock: bool = True,
@@ -156,28 +152,6 @@ def test_one_old_clock_is_enough():
     _record(SIDS[2])
     row = health.check(NOW)
     assert (row.state, row.detail) == ("ok", "3 live clock record(s), 1 with a clock")
-
-
-SPARE = {"account": "spare", "name": "Spare", "reason": "`claude agents --json` exited 1"}
-
-
-def test_an_account_whose_list_cant_be_read_warns_with_why():
-    _reading(NOW - 2, NOW - 2, unread=[SPARE])
-    _record(SIDS[0])
-    row = health.check(NOW)
-    assert row.state == "warn" and row.fix == health.UNREAD_FIX
-    assert row.detail == ("cannot list the live sessions of account spare (Spare): "
-                          "`claude agents --json` exited 1; their records stand still "
-                          "while the other accounts' are written")
-    line = health.watcher_line(health.load_records(), records.reading(), NOW)
-    assert line.endswith("; cannot list the live sessions of account spare (Spare): "
-                         "`claude agents --json` exited 1")
-
-
-def test_a_reading_with_no_unread_accounts_is_ok():
-    _reading(NOW - 2, NOW - 2, unread=[])
-    _record(SIDS[0])
-    assert health.check(NOW).state == "ok"
 
 
 # The 500-record read is checked twice. The land-check test keeps every behaviour

@@ -1,6 +1,5 @@
 // <moxi-cache-page route="...">: cache's panel. Under the shell's top line, from top to
-// bottom: the Watcher row when the watcher is not reading or cannot list an account's
-// sessions; the groups `N warm` and `N cold`,
+// bottom: the Watcher row when the watcher is not reading; the groups `N warm` and `N cold`,
 // each a dim count beside its rows; the dim line for the sessions with no clock time, which
 // shows and hides their rows; the empty state's sentences where the page has them; the
 // foot, `Last reading <time>` and `Cache settings`; then the page's last lines, one for

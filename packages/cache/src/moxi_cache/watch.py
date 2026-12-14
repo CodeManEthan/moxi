@@ -4,54 +4,43 @@
 verdict is made from its records; a caller that decides about a cache calls `api.read`.**
 A record can lag the transcript by a tick, so it is not evidence.
 
-It watches every Claude account the core lists (`moxi.accounts.listed`, read again at each
-tick): with no `accounts` rows that is the one folder this process's own
-`CLAUDE_CONFIG_DIR` (or `~/.claude`) names. A refused `accounts` setting is logged once and
-read as no rows.
-
 At each tick (`watch.tick_s`, 10 s by default):
 
-1. For each account, every third tick, and whenever a file in that account's Claude Code
-   sessions folder (`<home>/sessions`) is added, removed or rewritten, it runs
-   `claude agents --json` with that account's environment (`moxi.accounts.env_for`) for
-   the account's live interactive sessions (pid and session id). Claude Code rewrites a
-   session's file there at a `/clear`, a resume and each change of status, so a new id is
-   seen within a tick. The list and the folder are Claude Code's own records of its
-   sessions, read as files are read. With turns installed, a tick that read some
-   account's list also asks turns for its live sessions (`turns.sessions()`, which
-   probes every live turns endpoint and sweeps dead ones in turns' runtime folder) and
-   adds each Claude one whose session id no list named, with its endpoint's pid
-   (`hosted_sessions`): a headless session turns' Claude host runs is no interactive
-   session, and between its turns no `claude` runs at all, so `claude agents` never lists
-   it. A `turns.sessions()` that raises is logged once until it answers again, and the
-   tick keeps the accounts' lists. A session two accounts list is the first account's.
-2. For each live session it finds the transcript through sessions, first under its
-   account's projects root (under each watched account's, for a session only turns
-   lists) and then across every root sessions reads with no root named, and stats it. When its size or modification time changed, or the last read was
-   `unknown`, it reads the clock (`api.read`) under the root that held the transcript.
+1. Every third tick, and whenever a file in Claude Code's sessions folder
+   (`${CLAUDE_CONFIG_DIR:-~/.claude}/sessions`) is added, removed or rewritten, it runs
+   `claude agents --json` for the live interactive sessions (pid and session id). Claude
+   Code rewrites a session's file there at a `/clear`, a resume and each change of status,
+   so a new id is seen within a tick. The list and the folder are Claude Code's own records
+   of its sessions, read as files are read. With turns installed, the same tick also asks
+   turns for its live sessions (`turns.sessions()`, which probes every live turns
+   endpoint and sweeps dead ones in turns' runtime folder) and adds each Claude one whose
+   session id the list did not name, with its endpoint's pid (`hosted_sessions`): a
+   headless session turns' Claude host runs is no interactive session, and between its
+   turns no `claude` runs at all, so `claude agents` never lists it. A
+   `turns.sessions()` that raises is logged once until it answers again, and the tick
+   keeps `claude agents`' list.
+2. For each live session it finds the transcript through sessions and stats it. When its
+   size or modification time changed, or the last read was `unknown`, it reads the clock
+   (`api.read`).
 3. It writes `RUNTIME/cache/clock/<session>.json` by atomic replace
    (`moxi.files.atomic_write`, in a private directory: `records`), with `seen_at` at this
-   tick whether it read or not, `account`, the id of the account whose list named the
-   session (for a session only turns lists, the account whose home holds its transcript,
-   or null), and `process_started`, the start time of the session's process by
-   `moxi.proc.identity`, read when the session or its pid is first seen (null when it
-   can't be read), and removes the record of a session that left the live list. Every
-   record it writes carries `warn_before` (the effective `segment.warn_before_s`) and
-   `stale_after` (three times the effective tick), both in seconds, from the config as
-   read at this tick, so a config change reaches every record within one tick
-   (`records`). The tick that sets `stale_after` is the one the watcher then waits, so a
-   fresh record never shows dim. Every record also carries `asks`, the timer's
-   subscriptions this watcher will ask about the session (`Timer.asking`), or null while
-   the timer has loaded nothing; a session whose process has no start time gets an empty
-   list, since the timer asks nothing about it.
+   tick whether it read or not, and `process_started`, the start time of the session's
+   process by `moxi.proc.identity`, read when the session or its pid is first seen (null
+   when it can't be read), and removes the record of a session that
+   left the live list. Every record it writes carries `warn_before` (the effective
+   `segment.warn_before_s`) and `stale_after` (three times the effective tick), both in
+   seconds, from the config as read at this tick, so a config change reaches every record
+   within one tick (`records`). The tick that sets `stale_after` is the one the watcher
+   then waits, so a fresh record never shows dim. Every record also carries `asks`, the
+   timer's subscriptions this watcher will ask about the session (`Timer.asking`), or
+   null while the timer has loaded nothing; a session whose process has no start time
+   gets an empty list, since the timer asks nothing about it.
 4. After every tick, whatever it wrote, it replaces its reading, `RUNTIME/cache/watch.json`
-   (`records`), through `moxi.files.atomic_write`: `tick_at` is this tick, `listed_at`
-   moves to it only at a tick that held some account's live list, one with no live
-   session included, and `unread` names each account whose last list failed, with why. A
-   write that fails is logged once per change and the tick goes on. The reading is not
-   under `clock/`, so no listing of the records sees it.
-5. It runs the timer's work for the tick (`timer`) over the records it wrote, holding
-   what the timer keeps of the sessions of an account whose list failed (`held`).
+   (`records`), through `moxi.files.atomic_write`: `tick_at` is this tick, and `listed_at`
+   moves to it only at a tick that held the live list and was not halted, one with no live
+   session included. A write that fails is logged once per change and the tick goes on.
+   The reading is not under `clock/`, so no listing of the records sees it.
+5. It runs the timer's work for the tick (`timer`) over the records it wrote.
 
 Before the first tick, `run` loads the timer's subscriptions once (`Timer.reload`), so the
 first tick's records carry `asks` too.
@@ -59,16 +48,13 @@ first tick's records carry `asks` too.
 A session id is used in a path only after the reader's own check (`records.record_path`):
 an id it refuses, such as one holding `/` or `..`, gets no record and one log line.
 
-**One account's failed list never blinds the others.** A shape of `claude agents --json`
-it does not know, or a list it cannot read at all (no `claude`, an exit, a timeout), stops
-that account's writes, with one log line naming the shape or the reason, and the next
-tick asks that account again. The records of the sessions that account's last good list
-named are kept as they stand, neither rewritten nor removed, so they show dim; the other
-accounts' sessions are read and written as usual. When no account's list can be read,
-the tick writes no record. Either way the reading's `tick_at` moves, and its `listed_at`
-stands still when no account was listed, so a reader can tell a watcher that runs and
-cannot list from one that stopped. Each log line is written once per change of what it
-says. Codex and OpenCode sessions get no records.
+A shape of `claude agents --json` it does not know stops its writes, with one log line
+naming the shape, until the shape is one it knows again; the records then stand still and
+show dim. When the list cannot be read at all (no `claude`, an exit, a timeout), the tick
+writes no record and the next tick asks again. Either way the reading's `tick_at` moves
+and its `listed_at` stands still, so a reader can tell a watcher that runs and cannot list
+from one that stopped. Each log line is written once per change of
+what it says. Codex and OpenCode sessions get no records.
 
 The watcher runs in the foreground (`moxi cache watch`, or this script), or as a unit of
 the system's supervisor, which `moxi install cache` writes: a systemd user service, a
@@ -84,20 +70,19 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import signal
 import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
-from moxi import accounts as core_accounts
-from moxi import harnesses as harness_table
 from moxi import modules
+from moxi import harnesses as harness_table
 from moxi import proc as _proc
-from moxi.accounts import Account
 from moxi.config import Config, ConfigError
 from moxi.files import atomic_write, private_dir
 from moxi_sessions.api import find
@@ -109,8 +94,6 @@ from .settings import MODULE, default, schema
 
 log = logging.getLogger("moxi.cache")
 
-#: The harness whose sessions the watcher keeps records for.
-HARNESS = "claude"
 #: `claude agents --json` runs at least every this many ticks.
 AGENTS_EVERY = 3
 #: How long one `claude agents --json` may take.
@@ -171,56 +154,36 @@ def parse_agents(doc) -> list[Live]:
 AGENTS_ARGS = ("agents", "--json")
 
 
-# --- the accounts ---------------------------------------------------------------------------
-
-def own_account(env: Mapping[str, str] | None = None) -> Account:
-    """The one Claude account this process has with no `accounts` rows: its own folder,
-    `${CLAUDE_CONFIG_DIR:-~/.claude}`, as `moxi.accounts` gives a harness with no row."""
-    effective_env = os.environ if env is None else env
-    facts = harness_table.built_in()[HARNESS]
-    given = effective_env.get(facts.own_dir_env) or core_accounts.DEFAULT_HOME
-    try:
-        home_dir = harness_table.own_dir(HARNESS, env)
-    except LookupError:
-        home_dir = None
-    return Account(HARNESS, HARNESS, facts.display_name, given, home_dir, default=True,
-                   configured=False)
+def install_place(env=None) -> Path:
+    """Where Claude Code's own installer puts its program, under the user's home:
+    `~/.local/bin/claude`, and `claude.exe` on Windows. The home is `HOME` (`USERPROFILE`
+    on Windows) in `env`, else `Path.home()`."""
+    env = os.environ if env is None else env
+    windows = sys.platform == "win32"
+    home = env.get("USERPROFILE" if windows else "HOME") or str(Path.home())
+    return Path(home) / ".local" / "bin" / ("claude.exe" if windows else "claude")
 
 
-def listed_accounts() -> list[Account]:
-    """Every Claude account the core lists (`moxi.accounts.listed`). Raises
-    `moxi.config.ConfigError` when the `accounts` setting is refused."""
-    return core_accounts.listed(HARNESS)
-
-
-def account_env(account: Account | None,
-                env: Mapping[str, str] | None = None) -> dict[str, str]:
-    """`env` (`os.environ` without one) with `account`'s variable set or removed
-    (`moxi.accounts.env_for`): the environment a child runs in as that account. With no
-    account, `env` as it is."""
-    found = dict(os.environ if env is None else env)
-    if account is None:
+def claude_binary(env=None) -> str | None:
+    """`claude` on PATH, else at Claude Code's install place under the home
+    (`install_place`). A user service's PATH often lacks the second."""
+    env = os.environ if env is None else env
+    found = shutil.which("claude", path=env.get("PATH"))
+    if found:
         return found
-    for name, value in core_accounts.env_for(account).items():
-        if value is None:
-            found.pop(name, None)
-        else:
-            found[name] = value
-    return found
+    fallback = install_place(env)
+    return str(fallback) if fallback.is_file() and os.access(fallback, os.X_OK) else None
 
 
-def run_agents(account: Account | None = None, timeout: float = AGENTS_TIMEOUT):
-    """`claude agents --json` as `account` (this process's own environment without one),
-    parsed, through `moxi.proc.run`, which ends what it started at the timeout on every
-    system. The program is the core's (`moxi.harnesses.binary`). Raises
-    `AgentsUnreadable`."""
-    env = None if account is None else account_env(account)
-    exe = harness_table.binary(HARNESS, env)
+def run_agents(timeout: float = AGENTS_TIMEOUT):
+    """`claude agents --json`, parsed, through `moxi.proc.run`, which ends what it started
+    at the timeout on every system. Raises `AgentsUnreadable`."""
+    exe = claude_binary()
     if exe is None:
         raise AgentsUnreadable(f"no claude on PATH or at Claude Code's install place "
-                               f"({harness_table.install_place(HARNESS, env)})")
+                               f"({install_place()})")
     try:
-        proc = _proc.run([exe, *AGENTS_ARGS], timeout_s=timeout, env=env)
+        proc = _proc.run([exe, *AGENTS_ARGS], timeout_s=timeout)
     except subprocess.TimeoutExpired:
         raise AgentsUnreadable(f"`claude agents --json` took over {timeout:g}s") from None
     except OSError as exc:
@@ -245,7 +208,7 @@ def hosted_sessions() -> list[Live]:
     for session in found.api.sessions():
         try:
             pid, session_id = session.pid, session.session_id
-            if (session.harness == HARNESS and isinstance(session_id, str) and session_id
+            if (session.harness == "claude" and isinstance(session_id, str) and session_id
                     and isinstance(pid, int) and not isinstance(pid, bool)):
                 live.append(Live(pid, session_id))
         finally:
@@ -255,16 +218,14 @@ def hosted_sessions() -> list[Live]:
 
 def sessions_dir(env=None) -> Path:
     """Claude Code's sessions folder, `${CLAUDE_CONFIG_DIR:-~/.claude}/sessions`."""
-    home = harness_table.own_dir(HARNESS, env)
+    home = harness_table.own_dir("claude", env)
     assert home is not None
     return home / "sessions"
 
 
-def sessions_stamp(sessions_dir: Path | None):
+def sessions_stamp(sessions_dir: Path):
     """What the sessions folder holds now: each `.json` file's name, size and
-    modification time. None when the folder cannot be read, or there is none."""
-    if sessions_dir is None:
-        return None
+    modification time. None when the folder cannot be read."""
     try:
         with os.scandir(sessions_dir) as entries:
             found = []
@@ -282,32 +243,11 @@ def sessions_stamp(sessions_dir: Path | None):
 
 
 @dataclass
-class Listing:
-    """What the watcher holds of one account's live list between ticks: the folder whose
-    changes ask for it again and what that folder held at the last ask (`stamp`), whether
-    the next tick asks (`ask`), why its last ask failed (`failure`, None when it was
-    read), and the sessions its last good list named (`live`, None before one)."""
-
-    account: Account
-    stamp: frozenset | None = None
-    ask: bool = True
-    failure: str | None = None
-    live: list[Live] | None = None
-
-    @property
-    def sessions_dir(self) -> Path | None:
-        home = self.account.home_dir
-        return None if home is None else home / "sessions"
-
-
-@dataclass
 class Seen:
     """What the watcher holds of one live session between ticks."""
 
     pid: int
     path: Path | None = None
-    #: The root that held the transcript at `path`, as sessions' `find` names it.
-    root: str | None = None
     stat: tuple | None = None
     clock: Clock | None = None
     read_at: float | None = None
@@ -315,8 +255,6 @@ class Seen:
     #: The process's start time by `moxi.proc.identity`, read once for `pid`; None when
     #: it can't be read.
     started: float | None = None
-    #: The id of the session's account; None when no account is known for it.
-    account: str | None = field(default=None, kw_only=True)
 
 
 def process_started(pid: int) -> float | None:
@@ -329,12 +267,12 @@ def process_started(pid: int) -> float | None:
 def make_record(session: str, seen: Seen, now: float, *, warn_before: float,
                 stale_after: float, asks: Sequence[str] | None) -> dict:
     clock = seen.clock
-    return {"v": records.VERSION, "session": session, "harness": HARNESS, "pid": seen.pid,
+    return {"v": records.VERSION, "session": session, "harness": "claude", "pid": seen.pid,
             "kind": clock.kind, "last_request": seen.last_request,
             "ttl": clock.ttl_s, "read_at": seen.read_at, "seen_at": now,
             "code": clock.code, "warn_before": warn_before, "stale_after": stale_after,
             "asks": None if asks is None else list(asks),
-            "process_started": seen.started, "account": seen.account}
+            "process_started": seen.started}
 
 
 def write_record(records_dir: Path, record: dict) -> Path:
@@ -350,9 +288,9 @@ def write_record(records_dir: Path, record: dict) -> Path:
 
 class Watcher:
     """The watcher's state and its tick. Every outside effect can be replaced for tests:
-    `accounts` (the Claude accounts it watches, read at each tick; `listed_accounts`),
-    `agents` (one account's live list, `run_agents`), `read` (the clock), `now`,
-    `records_dir` (where records go), `reading` (the reading's file; by default
+    `agents` (the live list), `read` (the clock), `now`, `projects_root` (where
+    transcripts are found), `records_dir` (where records go), `session_files_dir` (the folder whose
+    changes ask for the list again), `reading` (the reading's file; by default
     `watch.json` beside `records_dir`, which is `records.reading_path()` for the default
     directory), `asking` (what the timer asks about a session and its pid, written as
     the record's `asks`; `run` sets it to its timer's `Timer.asking`, and by default it
@@ -362,42 +300,41 @@ class Watcher:
     `warn_before` and `stale_after` are what the next tick writes into every record;
     `run` sets them from the config before each tick. They start at the keys' defaults."""
 
-    def __init__(self, *, agents: Callable[[Account], object] = run_agents,
+    def __init__(self, *, agents: Callable[[], object] = run_agents,
                  read: Callable[..., Clock] = api.read,
                  now: Callable[[], float] = time.time,
-                 accounts: Callable[[], Sequence[Account]] = listed_accounts,
-                 records_dir: Path | None = None,
+                 projects_root: Callable[[], str] | None = None,
+                 records_dir: Path | None = None, session_files_dir: Path | None = None,
                  reading: Path | None = None,
                  asking: Callable[[str, int], Sequence[str] | None] | None = None,
                  started: Callable[[int], float | None] = process_started,
                  hosted: Callable[[], Sequence[Live]] = hosted_sessions):
         self.agents = agents
-        self.accounts = accounts
         self.started = started
         self.hosted = hosted
         self.asking = asking or (lambda session, pid: None)
         self.read = read
         self.now = now
+        self.projects_root = projects_root or (lambda: api.projects_root(None))
         self.records_dir = records.record_dir() if records_dir is None else Path(records_dir)
+        self.session_files_dir = sessions_dir() if session_files_dir is None else Path(session_files_dir)
         self.reading = (self.records_dir.parent / records.READING_NAME if reading is None
                         else Path(reading))
         self.warn_before = default("segment.warn_before_s")
         self.stale_after = records.STALE_TICKS * max(MIN_TICK, default("watch.tick_s"))
         self.ticks = 0
         #: The records this tick wrote, by session id, for the timer; None when the tick
-        #: wrote nothing because no account's live list could be read.
+        #: wrote nothing because the live list could not be read or has a shape it does
+        #: not know.
         self.current: dict[str, dict] | None = None
-        #: The sessions of the accounts whose list failed, kept from their last good
-        #: list: the timer holds what it keeps of them.
-        self.held: set[str] = set()
         self.tick_at: float | None = None
-        #: The newest tick that held some account's live list; None until one.
+        #: The newest tick that held the live list and was not halted; None until one.
         self.listed_at: float | None = None
         self.live: list[Live] | None = None
         self.seen: dict[str, Seen] = {}
-        #: Each watched account's listing, by account id, in the accounts' order.
-        self.listings: dict[str, Listing] = {}
-        self._hosted: list[Live] = []
+        self._stamp = None
+        self._ask = True                  # ask for the list at the next tick
+        self._halted = False              # the list's shape is not one the watcher knows
         self._said: dict[str, str] = {}
 
     # -- logging, once per change --------------------------------------------------------
@@ -423,50 +360,20 @@ class Watcher:
     def _tick(self) -> list[Live]:
         now = self.tick_at = self.now()
         self.current = None
-        self.held = set()
-        listings = self._listings()
-        every = self.ticks % AGENTS_EVERY == 0
+        stamp = sessions_stamp(self.session_files_dir)
+        if self._ask or self.ticks % AGENTS_EVERY == 0 or stamp != self._stamp:
+            self._stamp = stamp
+            if not self._refresh():
+                self.ticks += 1
+                return []
         self.ticks += 1
-        refreshed = False
-        for listing in listings:
-            stamp = sessions_stamp(listing.sessions_dir)
-            if listing.ask or every or stamp != listing.stamp:
-                listing.stamp = stamp
-                refreshed = self._refresh(listing, several=len(listings) > 1) or refreshed
-        if refreshed:
-            self._hosted = self._hosted_list()
-        good = [listing for listing in listings
-                if listing.failure is None and listing.live is not None]
-        if not good:
-            self.held = {live.session for listing in listings for live in listing.live or ()}
+        if self._halted or self.live is None:
             return []
-        unique: dict[str, tuple[Live, Account | None]] = {}
-        unsafe: list[str] = []
-        for listing in good:
-            for live in listing.live:
-                if records.record_path(live.session, self.records_dir) is None:
-                    unsafe.append(live.session)
-                    continue
-                unique.setdefault(live.session, (live, listing.account))
-        self.held = {live.session for listing in listings if listing.failure is not None
-                     for live in listing.live or ()} - set(unique)
-        for live in self._hosted:
-            if live.session not in unique and live.session not in self.held:
-                if records.record_path(live.session, self.records_dir) is None:
-                    unsafe.append(live.session)
-                    continue
-                unique[live.session] = (live, None)
-        self.say("unsafe", None if not unsafe else
-                 "`claude agents --json` listed session ids that cannot name a record file "
-                 f"({', '.join(map(repr, sorted(set(unsafe))))}); they get no clock record")
-        for gone in set(self.seen) - set(unique) - self.held:
-            del self.seen[gone]
-        self._remove_others(set(unique) | self.held)
         private_dir(self.records_dir.parent)
         private_dir(self.records_dir)
         current: dict[str, dict] = {}
-        for live, account in unique.values():
-            seen = self._observe(live, account, listings, now)
+        for live in self.live:
+            seen = self._observe(live, now)
             asks = self.asking(live.session, live.pid) if seen.started is not None else ()
             record = current[live.session] = make_record(
                 live.session, seen, now, warn_before=self.warn_before,
@@ -477,78 +384,59 @@ class Watcher:
             except OSError as exc:
                 self.say("write", f"cannot write the clock record of {live.session}: {exc}")
         self.current = current
-        self.live = [live for live, _account in unique.values()]
         self.listed_at = now
         return list(self.live)
-
-    def _listings(self) -> list[Listing]:
-        """This tick's accounts, each with its listing: one kept from the last tick for
-        an account whose id and home are the same, a new one otherwise. A refused
-        `accounts` setting is logged once and read as no rows (`own_account`)."""
-        try:
-            found = list(self.accounts())
-            self.say("accounts", None)
-        except ConfigError as exc:
-            self.say("accounts", f"the core's accounts setting is refused ({exc}); the "
-                                 "watcher reads this process's own Claude folder alone")
-            found = [own_account()]
-        kept: dict[str, Listing] = {}
-        for account in found:
-            if account.id in kept:
-                continue
-            listing = self.listings.get(account.id)
-            if listing is None or listing.account.home_dir != account.home_dir:
-                listing = Listing(account)
-            listing.account = account
-            kept[account.id] = listing
-        for gone in set(self.listings) - set(kept):
-            self.say(f"agents:{gone}", None)
-        self.listings = kept
-        return list(kept.values())
 
     def _write_reading(self) -> None:
         """Replace the reading whole with this tick's. Nothing to write before a first
         tick time."""
         if self.tick_at is None:
             return
-        unread = [{"account": listing.account.id, "name": listing.account.name,
-                   "reason": listing.failure}
-                  for listing in self.listings.values() if listing.failure is not None]
         doc = {"v": records.READING_VERSION, "pid": os.getpid(), "tick_at": self.tick_at,
-               "listed_at": self.listed_at, "stale_after": self.stale_after,
-               records.UNREAD: unread}
+               "listed_at": self.listed_at, "stale_after": self.stale_after}
         try:
             atomic_write(self.reading, json.dumps(doc) + "\n")
             self.say("reading", None)
         except OSError as exc:
             self.say("reading", f"cannot write the watcher's reading {self.reading}: {exc}")
 
-    def _refresh(self, listing: Listing, *, several: bool) -> bool:
-        """Ask for one account's live list. False when it could not be read; its last
-        good list is then kept in `listing.live`."""
-        topic = f"agents:{listing.account.id}"
-        whose = f"account {listing.account.id}: " if several else ""
+    def _refresh(self) -> bool:
+        """Ask for the live list. False when this tick writes nothing."""
         try:
-            listed = parse_agents(self.agents(listing.account))
+            listed = parse_agents(self.agents())
         except AgentsUnreadable as exc:
-            listing.ask, listing.failure = True, str(exc)
-            self.say(topic, f"{whose}{exc}; no clock record is written from its list "
-                            "until it can be read")
+            self._ask = True
+            self.say("agents", f"{exc}; no clock record is written until it can be read")
             return False
         except ShapeError as exc:
-            listing.ask = True
-            listing.failure = f"`claude agents --json` printed {exc}, a shape the watcher " \
-                              "does not know"
-            self.say(topic, f"{whose}{listing.failure}; it writes no clock record from "
-                            "its list until it does")
+            self._ask = True
+            self._halted = True
+            self.say("agents", f"`claude agents --json` printed {exc}, a shape the watcher "
+                               "does not know; it writes no clock record until it does")
             return False
-        listing.ask, listing.failure, listing.live = False, None, listed
-        self.say(topic, None)
+        self._ask = False
+        self._halted = False
+        self.say("agents", None)
+        listed = listed + self._hosted_unlisted({live.session for live in listed})
+        unique: dict[str, Live] = {}
+        unsafe: list[str] = []
+        for live in listed:
+            if records.record_path(live.session, self.records_dir) is None:
+                unsafe.append(live.session)
+                continue
+            unique.setdefault(live.session, live)
+        self.say("unsafe", None if not unsafe else
+                 "`claude agents --json` listed session ids that cannot name a record file "
+                 f"({', '.join(map(repr, sorted(set(unsafe))))}); they get no clock record")
+        self.live = list(unique.values())
+        for gone in set(self.seen) - set(unique):
+            del self.seen[gone]
+        self._remove_others(set(unique))
         return True
 
-    def _hosted_list(self) -> list[Live]:
-        """turns' live Claude sessions; none when turns' list raised, which is logged once
-        until it answers again."""
+    def _hosted_unlisted(self, listed: set[str]) -> list[Live]:
+        """turns' live Claude sessions whose ids are not in `listed`; none when turns'
+        list raised, which is logged once until it answers again."""
         try:
             hosted = list(self.hosted())
         except Exception as exc:                              # noqa: BLE001
@@ -557,7 +445,7 @@ class Watcher:
                                   "the tick keeps claude agents' list")
             return []
         self.say("turns", None)
-        return hosted
+        return [live for live in hosted if live.session not in listed]
 
     def _remove_others(self, keep: set[str]) -> None:
         """Remove the record of every session not in `keep`, and stray temporary files."""
@@ -579,21 +467,7 @@ class Watcher:
             except OSError as exc:
                 self.say("remove", f"cannot remove {path}: {exc}")
 
-    def _find(self, session: str, account: Account | None, listings: Sequence[Listing]):
-        """The session's transcript: first under its account's projects root (each
-        watched account's, in order, for a session with none), then across every root
-        sessions reads with no root named."""
-        owners = [account] if account is not None else [
-            listing.account for listing in listings if listing.account.home_dir is not None]
-        if owners:
-            found = find(HARNESS, session, root=[api.projects_root(account_env(owner))
-                                                 for owner in owners])
-            if found.found:
-                return found
-        return find(HARNESS, session)
-
-    def _observe(self, live: Live, account: Account | None, listings: Sequence[Listing],
-                 now: float) -> Seen:
+    def _observe(self, live: Live, now: float) -> Seen:
         """Find and stat one session's transcript; read its clock when it changed."""
         seen = self.seen.get(live.session)
         if seen is None or seen.pid != live.pid:
@@ -601,19 +475,13 @@ class Watcher:
             if seen is None:
                 seen = self.seen[live.session] = Seen(live.pid)
             seen.pid, seen.started = live.pid, started
-        if account is not None:
-            seen.account = account.id
         if seen.path is None or not seen.path.is_file():
             try:
-                found = self._find(live.session, account, listings)
-                hit = next((probe for probe in found.probes if probe.hit), None)
-                seen.path = Path(found.hits[0].source.path) if hit is not None else None
-                seen.root = hit.root if hit is not None else None
+                found = find("claude", live.session, root=self.projects_root())
+                seen.path = Path(found.hits[0].source.path) if found.found else None
             except (ConfigError, OSError) as exc:
                 self.say("root", f"cannot find transcripts: {exc}")
-                seen.path = seen.root = None
-            if account is None and seen.path is not None:
-                seen.account = _holder(seen.path, listings)
+                seen.path = None
         stat = None
         if seen.path is not None:
             try:
@@ -622,27 +490,11 @@ class Watcher:
             except OSError:
                 stat = None
         if seen.clock is None or stat != seen.stat or seen.clock.kind == UNKNOWN:
-            clock = self.read(HARNESS, live.session, now=now, projects_root=seen.root)
+            clock = self.read("claude", live.session, now=now)
             seen.clock, seen.stat, seen.read_at = clock, stat, now
             seen.last_request = (now - clock.age_s
                                  if clock.age_s is not None else None)
         return seen
-
-
-def _holder(path: Path, listings: Sequence[Listing]) -> str | None:
-    """The id of the watched account whose home holds `path` (the deepest), by the core's
-    path rule (`moxi.accounts.path_key`); None when none does."""
-    key = core_accounts.path_key(path)
-    best: tuple[int, str] | None = None
-    for listing in listings:
-        home = listing.account.home_dir
-        if home is None:
-            continue
-        home_key = core_accounts.path_key(home)
-        inside = key == home_key or key.startswith(home_key.rstrip("/\\") + os.sep)
-        if inside and (best is None or len(home_key) > best[0]):
-            best = (len(home_key), listing.account.id)
-    return None if best is None else best[1]
 
 
 # --- running it ---------------------------------------------------------------------------
@@ -699,7 +551,7 @@ def run(*, watcher: Watcher | None = None, stop: threading.Event | None = None,
                 watcher.current = None
                 watcher.say("tick-error", f"a tick failed ({type(exc).__name__}: {exc})")
             try:
-                timer.tick(watcher.current, watcher.tick_at, held=watcher.held)
+                timer.tick(watcher.current, watcher.tick_at)
                 watcher.say("timer-error", None)
             except Exception as exc:  # noqa: BLE001 -- one timer failure must not stop the watcher
                 watcher.say("timer-error", f"the timer's tick failed "
@@ -731,7 +583,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     return run(stop=stop)
 
 
-__all__ = ["Watcher", "Live", "Listing", "Seen", "ShapeError", "AgentsUnreadable",
-           "parse_agents", "run_agents", "own_account", "listed_accounts", "account_env",
-           "process_started", "AGENTS_ARGS", "HARNESS", "sessions_dir", "sessions_stamp",
-           "make_record", "write_record", "run", "main", "AGENTS_EVERY", "AGENTS_TIMEOUT"]
+__all__ = ["Watcher", "Live", "Seen", "ShapeError", "AgentsUnreadable", "parse_agents",
+           "run_agents", "claude_binary", "install_place", "process_started", "AGENTS_ARGS",
+           "sessions_dir", "sessions_stamp", "make_record",
+           "write_record", "run", "main", "AGENTS_EVERY", "AGENTS_TIMEOUT"]
