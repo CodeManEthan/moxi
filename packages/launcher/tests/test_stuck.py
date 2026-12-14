@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from moxi_launcher import api, stuck, store
+from moxi_launcher import api, outside, stuck, store
 
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
 TIMES = [f"2026-12-12T12:{minute:02d}:00.000000Z" for minute in range(10)]
@@ -154,6 +154,29 @@ def test_one_stuck_mark_and_one_tell_are_kept_for_a_stretch(conn):
     assert len(marks) == 1
     assert len(comms.sent) == len(comms.operator) == 1
     assert comms.operator[0][-1] is True
+
+
+@pytest.mark.parametrize(("setting", "expected"), [
+    ("off", 0),
+    ("restart", 1),
+    ("tell", 0),
+])
+def test_a_new_stuck_mark_triggers_one_outside_run_only_at_restart(
+        conn, monkeypatch, setting, expected):
+    input_run(conn, "clear", 0)
+    second = input_run(conn, "exit", 2)
+    started = []
+    monkeypatch.setattr(outside, "restart",
+                        lambda *args, **kwargs: started.append((args, kwargs)))
+    current = {"relaunch.stuck": setting, "relaunch.fallback": ""}
+
+    stuck.after(conn, row(conn), SID, second.run_id, cache=Cache(), slots_api=Slots(),
+                secrets_api=Secrets(), comms=None, current=current)
+    third = input_run(conn, "note", 4)
+    stuck.after(conn, row(conn), SID, third.run_id, cache=Cache(), slots_api=Slots(),
+                secrets_api=Secrets(), comms=None, current=current)
+
+    assert len(started) == expected
 
 
 def test_off_marks_and_keeps_no_unredacted_pane_but_tells_nobody(conn):

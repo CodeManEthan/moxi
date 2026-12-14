@@ -117,6 +117,14 @@ def after(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, run_i
     if setting != "off":
         _tell(conn, row, session_id, run_id, found, setting, comms=comms,
               current=current)
+    if setting == "restart":
+        from . import job, outside
+
+        outside.restart(conn, row, session_id, reading=found,
+                        cache=job.LOOK if cache is LOOK else cache,
+                        slots_api=job.LOOK if slots_api is LOOK else slots_api,
+                        comms=job.LOOK if comms is LOOK else comms,
+                        current=current, now=now)
     return found
 
 
