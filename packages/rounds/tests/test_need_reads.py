@@ -12,8 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from moxi_rounds import (api, freezing, log, needs, notice_timer, numbers, opening,
-                         pagehandlers, ruling, step_workers)
+from moxi_rounds import (api, folders, freezing, log, needs, notice_timer, numbers,
+                         opening, pagehandlers, ruling, step_workers)
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
 
@@ -224,6 +224,28 @@ def test_outside_any_block_each_read_reads_the_log(planned, reads):
     for _ in range(3):
         assert needs.read(f"{OTHER}:B1") == needs.WAITING
     assert reads.needs == 3
+
+
+def test_a_block_resolves_the_needed_project_home_once(planned, monkeypatch):
+    real = folders.home
+    calls: list[str] = []
+
+    def counting(project, settings=None):
+        calls.append(project)
+        return real(project, settings)
+
+    monkeypatch.setattr(folders, "home", counting)
+    with needs.reading():
+        for _ in range(3):
+            assert needs.read(f"{OTHER}:B1") == needs.WAITING
+        with needs.reading():
+            assert needs.read(f"{OTHER}:B2") == needs.WAITING
+    assert calls == ["proj-a"]
+    with needs.reading():
+        assert needs.read(f"{OTHER}:B1") == needs.WAITING
+    assert calls == ["proj-a", "proj-a"]
+    assert needs.read(f"{OTHER}:B1") == needs.WAITING
+    assert calls == ["proj-a", "proj-a", "proj-a"]
 
 
 def test_a_block_inside_another_shares_the_outer_one_s_reads(planned, reads):

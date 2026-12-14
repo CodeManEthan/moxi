@@ -20,7 +20,9 @@ modification time and file id), and a later need of the same round in the block 
 it from there while the stamp holds; a log that changed is read and folded again, so a
 need reads what it reads outside the block. Each entry of rounds (a verb, a call of the
 read API, the notice timer's pass, a page gather) opens one block. Nothing is kept past
-the block, and a thread the call starts reads as outside it.
+the block, and a thread the call starts reads as outside it. Inside a block each
+project's home is also resolved once, so a walk that asks after many needs does not
+look the project up again for every read.
 """
 
 from __future__ import annotations
@@ -99,20 +101,44 @@ class Needed:
 _READS: contextvars.ContextVar[dict[Path, tuple[tuple[int, int, int], Needed]] | None] = (
     contextvars.ContextVar("moxi_rounds_need_reads", default=None))
 
+#: The homes of the innermost `reading()` block, by project and the settings object
+#: they were resolved with (kept beside the home so its id stays its own): each
+#: project's home is resolved once in a block. None outside any block.
+_HOMES: contextvars.ContextVar[
+    dict[tuple[str, int], tuple[object, folders.Home]] | None] = (
+    contextvars.ContextVar("moxi_rounds_need_homes", default=None))
+
 
 @contextmanager
 def reading() -> Iterator[None]:
-    """Read each needed round's log once inside the block while it is unchanged. A
-    block inside another shares the outer one's reads; when the outermost ends, its
-    reads go."""
+    """Read each needed round's log once inside the block while it is unchanged, and
+    resolve each project's home once there. A block inside another shares the outer
+    one's reads and homes; when the outermost ends, they go."""
     if _READS.get() is not None:
         yield
         return
     token = _READS.set({})
+    homes_token = _HOMES.set({})
     try:
         yield
     finally:
         _READS.reset(token)
+        _HOMES.reset(homes_token)
+
+
+def _home(project: str, settings) -> folders.Home:
+    """The home of `project` under `settings`, from the block's homes inside
+    `reading()`, else resolved now. A home that can't be resolved is not kept."""
+    kept = _HOMES.get()
+    if kept is None:
+        return folders.home(project, settings)
+    key = (project, id(settings))
+    had = kept.get(key)
+    if had is not None and had[0] is settings:
+        return had[1]
+    found = folders.home(project, settings)
+    kept[key] = (settings, found)
+    return found
 
 
 def _needed(path: Path) -> Needed:
@@ -149,7 +175,7 @@ def read(need: str, *, settings=None) -> str:
     name, stage = split(need)
     try:
         project, slug = folders.split(name)
-        home = folders.home(project, settings)
+        home = _home(project, settings)
         needed = _needed(log.round_log(home.round_dir(slug)))
     except RoundsError:
         return WAITING
