@@ -163,7 +163,8 @@ _NAME_TIME = re.compile(r"^rollout-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2})-")
 def rollout_name(thread: str, started: datetime, rollout: str | None = None) -> str:
     """A rollout's name, rebuilt from its thread id and `session_meta` time (UTC)."""
     tail = f"_{rollout.lower()}" if rollout else ""
-    return f"rollout-{started.strftime('%Y-%m-%dT%H-%M-%S')}-{thread.lower()}{tail}.jsonl"
+    name_time = started.strftime('%Y-%m-%dT%H-%M-%S')  # noqa: MX7 -- Codex's file name
+    return f"rollout-{name_time}-{thread.lower()}{tail}.jsonl"
 
 
 class Codex:

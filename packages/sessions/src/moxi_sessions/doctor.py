@@ -370,10 +370,10 @@ def uploads_row() -> Row:
              or "no stored session"]
     if record["uploads"]:
         last = record["uploads"][-1]
-        from .view import stamp
+        from moxi import times
 
         counts = last.get("counts") or {}
-        parts.append(f"last upload {stamp(last.get('at') or 0)}: "
+        parts.append(f"last upload {times.moment(last.get('at') or 0)}: "
                      + ", ".join(f"{key} {value}" for key, value in counts.items()))
     return Row(MODULE, "uploads", "ok", "; ".join(parts))
 
