@@ -16,14 +16,17 @@ block that marks it as data, so the task's own prompt must say what to do with i
 whose JSON gives an `https://` `claude_code_session_url` gives a `Started` with
 `how="fire"`, `ok` and the session's link in `session`. It refuses, never raising, with
 `code` 1 and one line in `refused`: cloud's settings that don't read, a task the `tasks`
-setting doesn't name, a token file that is missing, empty or unreadable (each before any
-request), an answer that isn't 200 (its status and the first `SAID_CHARS` characters of
-its body), a request that failed or ran past the bound, and a 200 with no session link.
+setting doesn't name, a token file that is missing, empty, unreadable or not one
+header-safe line (each before any request), an answer that isn't 200 (its status and
+the first `SAID_CHARS` characters of its body; a redirect is answered as its 3xx
+status and never followed), a request that failed or ran past the bound, and a 200
+with no session link.
 """
 
 from __future__ import annotations
 
 import json
+import urllib.request
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
@@ -57,6 +60,14 @@ def token_path(name: str, env: Mapping[str, str] | None = None) -> Path:
     return Layout(MODULE).state_dir(env) / TOKENS_DIR / f"{name}.token"
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect handler that follows nothing: a redirect answer raises `HTTPError`,
+    so `_post` reads it as its 3xx status and the bearer token goes nowhere else."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def _post(url: str, headers: Mapping[str, str], body: bytes,
           timeout_s: float) -> tuple[int, str]:
     """POST `body` to `url` with `headers`: the answer's status and its body as text."""
@@ -65,9 +76,10 @@ def _post(url: str, headers: Mapping[str, str], body: bytes,
     import urllib.request
 
     request = urllib.request.Request(url, data=body, headers=dict(headers), method="POST")
+    opener = urllib.request.build_opener(_NoRedirect())
     try:
-        with urllib.request.urlopen(request, timeout=timeout_s) as answer:
-            return answer.status, answer.read().decode("utf-8", "replace")
+        with opener.open(request, timeout=timeout_s) as answer_fh:
+            return answer_fh.status, answer_fh.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
         try:
             said = exc.read().decode("utf-8", "replace")
@@ -81,10 +93,15 @@ def _post(url: str, headers: Mapping[str, str], body: bytes,
 def _refused(text: str, token: str = "") -> Started:
     if token:
         text = text.replace(token, MASK)
+        escaped = repr(token)[1:-1]
+        if escaped != token:
+            text = text.replace(escaped, MASK)
     return Started(ok=False, how=FIRE, refused=text, code=1)
 
 
-def _shown(said: str) -> str:
+def _shown(said: str, token: str = "") -> str:
+    if token:
+        said = said.replace(token, MASK)
     return " ".join(said.split())[:SAID_CHARS] or "(empty)"
 
 
@@ -114,7 +131,8 @@ def fire(name: str, text: str, *, tasks: Mapping[str, str] | None = None,
     if not url:
         return _refused(f"fire: cloud's tasks setting names no task {name!r}: copy the "
                         f"Fire URL of the task's API trigger on {ROUTINES_URL}, then run "
-                        f"moxi config set cloud tasks.{name} URL")
+                        f"moxi config set cloud tasks '{{ \"{name}\" = \"<Fire URL>\" }}' "
+                        f"(that sets the whole tasks table, replacing any tasks in it)")
     path = token_path(name, env)
     try:
         token = path.read_text(encoding="utf-8").strip()
@@ -125,6 +143,9 @@ def fire(name: str, text: str, *, tasks: Mapping[str, str] | None = None,
     if not token:
         return _refused(f"fire: no token for the task {name!r}: generate one in its API "
                         f"trigger on {ROUTINES_URL} and write it, alone, to {path}")
+    if any(ord(ch) < 33 or ord(ch) > 126 for ch in token):
+        return _refused(f"fire: the token for the task {name!r} in {path} is not one "
+                        f"header-safe line: write the token alone, on one line, to {path}")
     headers = {"Authorization": f"Bearer {token}", "anthropic-beta": BETA,
                "anthropic-version": API_VERSION, "Content-Type": "application/json"}
     body = json.dumps({"text": text}).encode("utf-8")
@@ -133,7 +154,8 @@ def fire(name: str, text: str, *, tasks: Mapping[str, str] | None = None,
     except (OSError, ValueError) as exc:
         return _refused(f"fire: the task {name!r} could not be fired: {_why(exc)}", token)
     if status != 200:
-        return _refused(f"fire: the task {name!r} answered {status}: {_shown(said)}", token)
+        return _refused(f"fire: the task {name!r} answered {status}: {_shown(said, token)}",
+                        token)
     try:
         data = json.loads(said)
     except ValueError:
@@ -141,7 +163,7 @@ def fire(name: str, text: str, *, tasks: Mapping[str, str] | None = None,
     session = data.get("claude_code_session_url") if isinstance(data, dict) else None
     if not isinstance(session, str) or not session.startswith("https://"):
         return _refused(f"fire: the task {name!r} answered 200 with no session link: "
-                        f"{_shown(said)}", token)
+                        f"{_shown(said, token)}", token)
     return Started(ok=True, how=FIRE, session=session, code=0)
 
 

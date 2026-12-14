@@ -134,10 +134,11 @@ it never raises.
    API trigger and generate its token. The web shows the token once; no command can make
    a trigger or its token.
 2. Name the task in cloud's settings, by a name of yours (letters, digits, `.`, `_` and
-   `-`):
+   `-`). The `tasks` setting is set as a whole table, so this replaces any tasks
+   already in it:
 
    ```sh
-   moxi config set cloud tasks.check https://api.anthropic.com/v1/claude_code/routines/<id>/fire
+   moxi config set cloud tasks '{ "check" = "https://api.anthropic.com/v1/claude_code/routines/<id>/fire" }'
    ```
 
 3. Write the token, alone, to the file `check.token` in the `tasks` folder of cloud's
@@ -158,9 +159,10 @@ Each request carries the beta header `anthropic-beta: experimental-cc-routine-20
 and `anthropic-version: 2023-06-01`, and may take 60 seconds (`FIRE_TIMEOUT_S`).
 
 It refuses, before any request, a task `tasks` doesn't name and a token file that is
-missing or empty, each naming the fix; and after one, an answer that isn't 200 (with its
-status and the first 300 characters of its body), a request that failed or got no answer
-in time, and a 200 that gives no `https://` session link.
+missing, empty or not one header-safe line, each naming the fix; and after one, an
+answer that isn't 200 (with its status and the first 300 characters of its body; a
+redirect is answered as its 3xx status and never followed), a request that failed or
+got no answer in time, and a 200 that gives no `https://` session link.
 
 Limits: Claude allows 30 runs an hour per task (a run started on the web counts too) and
 100 API fires an hour per account. The API trigger is a research preview: its beta

@@ -3,7 +3,12 @@ it gives back, and each refusal, with the endpoint faked so no request leaves th
 
 from __future__ import annotations
 
+import http.server
 import json
+import socket
+import threading
+import time
+from contextlib import contextmanager
 
 import pytest
 from moxi.config import ConfigError
@@ -84,7 +89,8 @@ def test_a_task_the_setting_does_not_name_is_refused_before_any_request():
     assert not started.ok and started.code == 1 and endpoint.calls == []
     assert started.how == api.FIRE
     assert "names no task 'check'" in started.refused
-    assert "moxi config set cloud tasks.check URL" in started.refused
+    assert "moxi config set cloud tasks '{ \"check\" = \"<Fire URL>\" }'" in started.refused
+    assert "replacing any tasks in it" in started.refused
 
 
 @pytest.mark.parametrize("token", [None, "", "  \n"])
@@ -159,3 +165,135 @@ def test_the_setting_refuses_what_is_no_task(text):
         settings.check(text)
 
     assert "tasks" in str(caught.value)
+
+
+def test_a_token_across_the_shown_cut_is_masked_before_the_cut():
+    write_config(f'tasks = {{ check = "{URL}" }}\n')
+    put_token()
+
+    started = firing.fire("check", "x", post=Endpoint(401, "x" * 290 + TOKEN))
+
+    assert not started.ok
+    assert TOKEN not in started.refused and TOKEN[:6] not in started.refused
+    assert firing.MASK in started.refused
+
+
+@pytest.mark.parametrize("token", ["line-one\nline-two", "has space", "has\ttab"])
+def test_a_token_that_is_not_one_header_safe_line_is_refused_before_any_request(token):
+    write_config(f'tasks = {{ check = "{URL}" }}\n')
+    put_token(token=token)
+    endpoint = Endpoint()
+
+    started = firing.fire("check", "x", post=endpoint)
+
+    assert not started.ok and started.code == 1 and endpoint.calls == []
+    assert "not one header-safe line" in started.refused
+    assert str(firing.token_path("check")) in started.refused
+    assert token not in started.refused
+    assert "line-one" not in started.refused and "line-two" not in started.refused
+
+
+class _Handler(http.server.BaseHTTPRequestHandler):
+    routes = {}
+    hits = []
+
+    def log_message(self, format, *args):  # noqa: A002 -- the name http.server calls
+        pass
+
+    def _handle(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length:
+            self.rfile.read(length)
+        type(self).hits.append((self.command, self.path,
+                                self.headers.get("Authorization")))
+        status, body, extra, delay_s = type(self).routes.get(
+            self.path, (404, "no such path", {}, 0.0))
+        if delay_s:
+            time.sleep(delay_s)
+        data = body.encode()
+        self.send_response(status)
+        for key, value in extra.items():
+            self.send_header(key, value)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    do_GET = _handle  # noqa: N815 -- the name http.server calls
+    do_POST = _handle  # noqa: N815 -- the name http.server calls
+
+
+@contextmanager
+def serve(routes):
+    _Handler.routes = routes
+    _Handler.hits = []
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_the_real_post_reads_a_401_and_fire_refuses_it():
+    put_token()
+    with serve({"/fire": (401, '{"error": "nope"}', {}, 0.0)}) as base:
+        url = base + "/fire"
+        assert firing._post(url, {"Authorization": f"Bearer {TOKEN}"}, b"{}", 5) == (
+            401, '{"error": "nope"}')
+        started = firing.fire("check", "x", tasks={"check": url})
+
+    assert not started.ok and "answered 401:" in started.refused
+    assert '{"error": "nope"}' in started.refused
+    assert _Handler.hits[-1] == ("POST", "/fire", f"Bearer {TOKEN}")
+
+
+def test_the_real_post_refuses_a_redirect_and_sends_the_token_nowhere_else():
+    put_token()
+    routes = {"/fire": (302, "", {"Location": "/other"}, 0.0),
+              "/other": (200, json.dumps({"claude_code_session_url": LINK}), {}, 0.0)}
+    with serve(routes) as base:
+        started = firing.fire("check", "x", tasks={"check": base + "/fire"})
+
+    assert not started.ok and "answered 302:" in started.refused
+    assert [path for _, path, _ in _Handler.hits] == ["/fire"]
+
+
+def test_the_real_post_refuses_a_closed_port():
+    put_token()
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+
+    started = firing.fire("check", "x", tasks={"check": f"http://127.0.0.1:{port}/fire"})
+
+    assert not started.ok and "could not be fired:" in started.refused
+    assert TOKEN not in started.refused
+
+
+def test_the_real_post_times_out():
+    with serve({"/fire": (200, "{}", {}, 1.0)}) as base:
+        with pytest.raises(OSError):
+            firing._post(base + "/fire", {}, b"{}", 0.2)
+
+
+def test_the_real_post_wraps_a_bad_answer_as_oserror():
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = listener.getsockname()[1]
+
+    def answer():
+        conn, _ = listener.accept()
+        with conn:
+            conn.recv(4096)
+            conn.sendall(b"not http at all\r\n\r\n")
+        listener.close()
+
+    thread = threading.Thread(target=answer, daemon=True)
+    thread.start()
+    with pytest.raises(OSError):
+        firing._post(f"http://127.0.0.1:{port}/fire", {}, b"{}", 5)
+    thread.join(timeout=5)
