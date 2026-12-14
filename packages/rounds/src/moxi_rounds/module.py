@@ -1,14 +1,15 @@
 """The announcement of Moxi's rounds module, which moxi.modules reads.
 
-It offers interfaces 1 to 6, the read API in `moxi_rounds.api` (interface 2 adds
+It offers interfaces 1 to 7, the read API in `moxi_rounds.api` (interface 2 adds
 `queue_work` and `step_launch`, interface 3 `check_runs`, interface 4 `check_due`,
-interface 5 `stage_build`, interface 6 `check_requests`), the verb `moxi rounds`, with
+interface 5 `stage_build`, interface 6 `check_requests`, interface 7 adds an open
+build's `worktree` and `scratch` to `stage_build`), the verb `moxi rounds`, with
 ui its page in the browser UI shell, and with the connector the questions section of the
 connector's startup tool.
 """
 
 ANNOUNCES = 3
-INTERFACES = frozenset({1, 2, 3, 4, 5, 6})
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7})
 API = "moxi_rounds.api"
 #: What `moxi rounds` runs, in process, as `main(argv, prog="moxi rounds")`.
 CLI = "moxi_rounds.cli:main"
@@ -86,13 +87,17 @@ SEGMENT = None
 #: its runs' jobs, read again when missing; the index, a cache of what the rounds' logs
 #: say, made by the first write and built again from the logs whenever it is missing; the
 #: sweep's log, its account of each folder it removed, which nothing else holds, kept to a
-#: size; and the trial merges' kept answers, which a finish runs again whenever it reads
-#: one, kept to a size. The logs themselves are the user's files, in the folders the user
+#: size; the shots, the screenshots and index of each set `moxi rounds render` takes,
+#: kept while their build is open and removed by its finish or drop, with no age limit
+#: since nothing sweeps them; and the trial merges' kept answers, which a finish runs
+#: again whenever it reads one, kept to a size. The logs themselves are the user's files, in the folders the user
 #: chose, and the lock files hold nothing, so neither is a store.
 STORES = {"ci_times": {"root": "cache", "path": "ci-times", "kind": "dir", "private": True,
                        "retention": "keep", "rebuildable": True, "lazy": True},
           "index": {"root": "data", "path": "index.db", "kind": "sqlite", "private": True,
                     "retention": "keep", "rebuildable": True, "lazy": True},
+          "shots": {"root": "data", "path": "shots", "kind": "dir", "private": True,
+                    "rebuildable": True, "lazy": True},
           "sweeps": {"root": "state", "path": "sweep.jsonl", "kind": "jsonl",
                      "private": True, "retention": "2M", "rebuildable": False,
                      "lazy": True},

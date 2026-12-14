@@ -213,6 +213,7 @@ def info_row(key: str, info: dict[str, Any], capabilities: frozenset[str]) -> di
         "capabilities": sorted(c for c in capabilities if isinstance(c, str)),
         "endpoint_version": _text(info.get("endpoint_version")),
         "mod_version": _text(info.get("mod_version")),
+        "transport": _text(info.get("transport")),
         "trouble": trouble or None,
     }
 

@@ -358,7 +358,9 @@ def _stamped(request) -> dict[str, object] | None:
     if (not stamped and reuse is None and not getattr(request, "stable_prefix", False)
             and not getattr(request, "context_handoff", None)
             and not getattr(request, "queue_stop", None)
-            and not getattr(request, "queue_job", None)):
+            and not getattr(request, "queue_job", None)
+            and not getattr(request, "queue_dirs", None)
+            and not getattr(request, "queue_dirs_line", None)):
         return None
     out: dict[str, object] = {"extra_stamps": stamped}
     if reuse is not None:
@@ -368,6 +370,8 @@ def _stamped(request) -> dict[str, object] | None:
     out["context_handoff"] = getattr(request, "context_handoff", None)
     out["queue_stop"] = getattr(request, "queue_stop", None)
     out["queue_job"] = getattr(request, "queue_job", None)
+    out["queue_dirs"] = tuple(getattr(request, "queue_dirs", None) or ())
+    out["queue_dirs_line"] = getattr(request, "queue_dirs_line", None)
     return out
 
 

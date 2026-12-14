@@ -1,0 +1,605 @@
+"""The shared ACP v1 host and turns adapter."""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from collections.abc import Mapping
+from concurrent.futures import Future
+from pathlib import Path
+
+from moxi_turns.endpoint import Endpoint, package_version
+from moxi_turns.harness import CommandRequest, Delivery, Harness, Live
+from moxi_turns.results import Agent, Agents, Passed, Ran, Refused, StopFacts
+
+from .profiles import Profile, get
+from .wire import AcpError, Connection, ProtocolError
+
+OUTCOMES = {
+    "cancelled": "aborted",
+    "end_turn": "answer",
+    "max_tokens": "error",
+    "max_turn_requests": "error",
+    "refusal": "refusal",
+}
+WORK_UPDATES = frozenset({"agent_message_chunk", "agent_thought_chunk", "plan", "tool_call"})
+METADATA_UPDATES = frozenset({
+    "available_commands_update",
+    "config_option_update",
+    "current_mode_update",
+    "session_info_update",
+    "usage_update",
+})
+
+
+class AcpHost(Harness):
+    """A turns harness backed by one ACP v1 agent process."""
+
+    mod_version = None
+    transport = "acp"
+
+    def __init__(self, profile: Profile, *, cwd: str | os.PathLike,
+                 env: Mapping[str, str] | None = None, resume: str | None = None,
+                 instructions: str | None = None,
+                 launch: Mapping[str, object] | None = None):
+        self.profile = profile
+        self.name = profile.name
+        self.cwd = os.path.abspath(cwd)
+        self.env = dict(os.environ if env is None else env)
+        self.resume = resume
+        self.instructions = instructions
+        self.launch = dict(launch or {})
+        self.pid = os.getpid()
+        self.agent_pid: int | None = None
+        self.agent_started: float | None = None
+        self.session_id: str | None = None
+        self.protocol_version: int | None = None
+        self.agent_info: dict = {}
+        self.agent_capabilities: dict = {}
+        self.sign_in: str | None = None
+        self.late_pieces = 0
+        self._proc: subprocess.Popen | None = None
+        self._conn: Connection | None = None
+        self._lock = threading.RLock()
+        self._pending: Future | None = None
+        self._turn_id: str | None = None
+        self._turn_self_started = False
+        self._last_closed_at: float | None = None
+        self._answer: list[str] = []
+        self._first_prompt_context: str | None = None
+        self._start_context: str | None = None
+        self._closed = False
+        self._stop_held = False
+        self._replaying = False
+        self._seen_tool_calls: set[str] = set()
+        self._children: dict[str, Agent] = {}
+        self._own_session_ids: set[str] = set()
+        self._opening_updates: list[tuple[dict, str]] | None = None
+        self._sessions_resolved = profile.sessions
+        self.can = frozenset({"agents", "deliver", "environ", "exit", "keep",
+                              "only-if-idle", "stop-handler"})
+
+    @classmethod
+    def of(cls, profile: Profile):
+        """A class whose static tool points reflect ``profile`` for doctor reads."""
+        points = profile.hooks or {}
+        pre = bool(getattr(points, "pre", False) if not isinstance(points, dict)
+                   else points.get("pre"))
+        after = bool(getattr(points, "after", False) if not isinstance(points, dict)
+                     else points.get("after"))
+
+        class ProfileHost(cls):
+            @staticmethod
+            def tool_points() -> dict[str, bool]:
+                return {"pre": pre, "after": after}
+
+        ProfileHost.__name__ = f"{profile.title.replace(' ', '')}Host"
+        return ProfileHost
+
+    def attach(self, endpoint) -> None:
+        super().attach(endpoint)
+
+    def start(self) -> str:
+        """Start and initialize the agent, create or resume its session, and announce it."""
+        from moxi import proc
+
+        settings = self.endpoint._config.start()
+        v2 = settings["acp.v2_harnesses"] if "acp.v2_harnesses" in settings else []
+        if isinstance(v2, (list, tuple)) and self.name in v2:
+            raise ValueError(f"{self.name} requests ACP v2, but this turns has only a v1 layer")
+        argv = self.profile.argv(settings, self.env)
+        if not argv:
+            raise ValueError(f"the {self.profile.title} ACP command is empty")
+        process = proc.tie(
+            argv,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=None,
+            cwd=self.cwd,
+            env=self.env,
+        )
+        assert process.stdin is not None and process.stdout is not None
+        self._proc = process
+        self.agent_pid = process.pid
+        identity = proc.identity(process.pid)
+        self.agent_started = None if identity is None else identity.started
+        self._conn = Connection(process.stdout, process.stdin, handler=self._incoming)
+        self._write_agent_record()
+        initialized = self._call("initialize", self._initialize_params())
+        if not isinstance(initialized, dict):
+            raise ProtocolError("initialize returned no object")
+        selected = initialized.get("protocolVersion")
+        if selected != 1:
+            raise ProtocolError(f"the agent selected ACP {selected!r}; this host has v1")
+        self.protocol_version = selected
+        self.agent_info = initialized.get("agentInfo") \
+            if isinstance(initialized.get("agentInfo"), dict) else {}
+        self.agent_capabilities = initialized.get("agentCapabilities") \
+            if isinstance(initialized.get("agentCapabilities"), dict) else {}
+        if self.profile.server_name and self.agent_info.get("name") != self.profile.server_name:
+            raise ProtocolError(f"expected {self.profile.server_name}, got "
+                                f"{self.agent_info.get('name') or 'an unnamed agent'}")
+        self._write_agent_record()
+        self._resolve_sessions()
+        start_context = self.endpoint.ready("startup" if self.resume is None else "resume",
+                                            None, announce=False)
+        self._start_context = start_context
+        if self.resume is not None:
+            self._open_session(start_context, resume=True)
+            session_id = self.resume
+        else:
+            response = self._open_session(start_context, resume=False)
+            session_id = response.get("sessionId") if isinstance(response, dict) else None
+            if not isinstance(session_id, str) or not session_id:
+                raise ProtocolError("the session response has no sessionId")
+        self.session_id = session_id
+        self.endpoint.identify(session_id, ready="startup" if self.resume is None else "resume")
+        self._set_capabilities()
+        threading.Thread(target=self._watch_agent, name="moxi-acp-agent-wait",
+                         daemon=True).start()
+        return session_id
+
+    def _initialize_params(self) -> dict:
+        capabilities = {"elicitation": {"form": {}}, "plan": {}, "subagents": {}}
+        if self.profile.client_meta:
+            capabilities["_meta"] = dict(self.profile.client_meta)
+        return {
+            "protocolVersion": 1,
+            "clientCapabilities": capabilities,
+            "clientInfo": {"name": "moxi", "title": "Moxi", "version": package_version()},
+        }
+
+    def _resolve_sessions(self) -> None:
+        caps = self.agent_capabilities
+        session_caps = caps.get("sessionCapabilities") \
+            if isinstance(caps.get("sessionCapabilities"), dict) else {}
+        declared = self.profile.sessions
+
+        def pick(*, value: bool | None, offered: bool) -> bool:
+            return offered if value is None else value
+
+        self._sessions_resolved = type(declared)(
+            resume=pick(value=declared.resume, offered="resume" in session_caps
+                        or bool(caps.get("resumeSession"))),
+            load=pick(value=declared.load, offered=bool(caps.get("loadSession"))),
+            close=pick(value=declared.close, offered="close" in session_caps),
+            clear=declared.clear,
+        )
+
+    @property
+    def _sessions(self):
+        return self._sessions_resolved
+
+    def _system_prompt_allowed(self) -> bool:
+        session_caps = self.agent_capabilities.get("sessionCapabilities")
+        if not isinstance(session_caps, dict):
+            return False
+        return session_caps.get("systemPrompt") is not None
+
+    def _open_session(self, start_context: str | None, *, resume: bool) -> dict:
+        params: dict[str, object] = {"cwd": self.cwd, "mcpServers": []}
+        if resume:
+            held = []
+            if start_context and self.profile.start_context in ("first-prompt", "session"):
+                held.append(start_context)
+            if self.instructions and self.profile.instructions in ("first-prompt", "session"):
+                held.append(self.instructions)
+            if held:
+                self._first_prompt_context = "\n\n".join(held)
+        if not resume:
+            pieces = []
+            if start_context and self.profile.start_context == "session":
+                pieces.append(start_context)
+            elif start_context and self.profile.start_context == "first-prompt":
+                self._first_prompt_context = start_context
+            if self.instructions and self.profile.instructions == "session":
+                pieces.append(self.instructions)
+            elif self.instructions and self.profile.instructions == "first-prompt":
+                self._first_prompt_context = "\n\n".join(
+                    p for p in (self._first_prompt_context, self.instructions) if p)
+            if pieces and self._system_prompt_allowed():
+                params["systemPrompt"] = {"content": "\n\n".join(pieces), "mode": "append"}
+            elif pieces:
+                self._first_prompt_context = "\n\n".join(
+                    p for p in (self._first_prompt_context, *pieces) if p)
+        meta = dict(self.profile.session_meta(self.launch))
+        if meta:
+            params["_meta"] = meta
+        if resume:
+            assert self.resume is not None
+            params["sessionId"] = self.resume
+            with self._lock:
+                self._own_session_ids.add(self.resume)
+            method = "session/resume" if self._sessions.resume else "session/load"
+            if method.endswith("load") and not self._sessions.load:
+                raise ValueError(f"{self.profile.title} does not offer session resume or load")
+            self._replaying = True
+            try:
+                return self._call(method, params)
+            finally:
+                self._replaying = False
+        with self._lock:
+            self._opening_updates = []
+        try:
+            response = self._call("session/new", params)
+        except BaseException:
+            with self._lock:
+                self._opening_updates = None
+            raise
+        session_id = response.get("sessionId") if isinstance(response, dict) else None
+        with self._lock:
+            if isinstance(session_id, str) and session_id:
+                self._own_session_ids.add(session_id)
+                self.session_id = session_id
+            queued = self._opening_updates or []
+            self._opening_updates = None
+        for queued_update, queued_session_id in queued:
+            self._update(queued_update, session_id=queued_session_id)
+        return response
+
+    def _set_capabilities(self) -> None:
+        offered = set(self.can)
+        if self._sessions.clear:
+            offered.add("clear")
+        self.can = frozenset(offered)
+
+    def _write_agent_record(self) -> None:
+        from moxi.files import atomic_write
+
+        path = self.endpoint.dir / "agent.json"
+        record = {"harness": self.name, "pid": self.agent_pid, "started": self.agent_started}
+        if self.protocol_version is not None:
+            record["protocol_version"] = self.protocol_version
+        version = self.agent_info.get("version")
+        if isinstance(version, str) and version:
+            record["agent_version"] = version
+        data = json.dumps(record, sort_keys=True) + "\n"
+        atomic_write(path, data)
+
+    def live(self) -> Live:
+        return Live.of(self.agents())
+
+    def agents(self) -> Agents:
+        with self._lock:
+            entries = tuple(self._children.values())
+        return Agents(entries, complete=True, at=time.time())
+
+    def submit(self, delivery: Delivery) -> None:
+        reason = self.endpoint.entering(delivery.id)
+        if reason is not None:
+            self.endpoint.on_refused(delivery.id, reason)
+            return
+        with self._lock:
+            if self._pending is not None and not self._pending.done():
+                self.endpoint.on_refused(delivery.id, "busy-turn")
+                return
+            turn_id = uuid.uuid4().hex
+            context = self.endpoint.prompt(delivery.text, delivery.by,
+                                           delivery_id=delivery.id)
+            self._turn_id = turn_id
+            self._turn_self_started = False
+            self._stop_held = False
+            self._answer = []
+            self.endpoint.turn_started(turn_id, delivery.id)
+            self._send_prompt(delivery.text, context)
+
+    def _send_prompt(self, text: str, context: str | None) -> None:
+        blocks = [{"type": "text", "text": text}]
+        if self._first_prompt_context is not None:
+            blocks.append({"type": "text", "text": self._first_prompt_context})
+            self._first_prompt_context = None
+        if context and self.profile.prompt_context(self.sign_in) == "inline":
+            blocks.append({"type": "text", "text": context})
+        future = self._request("session/prompt", {"sessionId": self.session_id,
+                                                   "prompt": blocks})
+        self._pending = future
+        future.add_done_callback(self._prompt_done)
+
+    def _prompt_done(self, future: Future) -> None:
+        try:
+            response = future.result()
+        except BaseException as exc:  # noqa: BLE001 -- a request failure ends its turn
+            self._end_prompt("error", error=str(exc))
+            return
+        stop_reason = response.get("stopReason") if isinstance(response, dict) else None
+        outcome = OUTCOMES.get(stop_reason, "error")
+        if outcome == "answer":
+            with self._lock:
+                held = self._stop_held
+            facts = StopFacts(turn_id=self._turn_id, session_id=self.session_id,
+                              stop_hook_active=held)
+            reason = self.endpoint.on_stop(facts)
+            if reason:
+                with self._lock:
+                    self._stop_held = True
+                self.endpoint.prompt(reason, "stop", opens=False)
+                self._send_prompt(reason, None)
+                return
+        self._end_prompt(outcome, error=None if stop_reason in OUTCOMES
+                         else f"unknown ACP stopReason {stop_reason!r}",
+                         stop_reason=stop_reason if isinstance(stop_reason, str) else None)
+
+    def _end_prompt(self, outcome: str, *, error: str | None = None,
+                    stop_reason: str | None = None) -> None:
+        with self._lock:
+            turn_id = self._turn_id
+            answer = "".join(self._answer) or None
+            self._pending = None
+            self._turn_id = None
+            self._stop_held = False
+            self._last_closed_at = time.monotonic()
+        self.endpoint.turn_ended(turn_id, outcome, answer=answer, error=error,
+                                 stop_reason=stop_reason)
+
+    def append(self, delivery: Delivery) -> None:
+        self.endpoint.on_refused(delivery.id, "unsupported")
+
+    def fork(self, delivery: Delivery) -> None:
+        self.endpoint.on_refused(delivery.id, "unsupported")
+
+    def cancel_fork(self, delivery: Delivery) -> None:
+        return
+
+    def cancel(self) -> str:
+        """Cancel immediately, outside the endpoint's ordered worker."""
+        with self._lock:
+            if self._turn_id is None:
+                return "refused"
+        self._notify("session/cancel", {"sessionId": self.session_id})
+        return "sent"
+
+    def release(self, turn_id: str) -> bool:
+        """End a self-started turn for a profile with no idle signal."""
+        with self._lock:
+            if not self._turn_self_started or self.profile.idle_signal is not None \
+                    or turn_id != self._turn_id:
+                return False
+            self._turn_id = None
+            self._turn_self_started = False
+            self._last_closed_at = time.monotonic()
+        self.endpoint.turn_ended(turn_id, "answer")
+        return True
+
+    def command(self, request: CommandRequest) -> None:
+        reason = self.endpoint.command_entering(request.id)
+        if reason is not None:
+            return
+        if request.name == "clear":
+            try:
+                if self._sessions.close:
+                    self._call("session/close", {"sessionId": self.session_id})
+                self._first_prompt_context = None
+                response = self._open_session(self._start_context, resume=False)
+                session_id = response.get("sessionId")
+                if not isinstance(session_id, str) or not session_id:
+                    raise ProtocolError("session/new returned no sessionId")
+                self.session_id = session_id
+                self.endpoint.ready("clear", session_id)
+                self.endpoint.command_settled(request.id, Ran(session_id))
+            except Exception as exc:  # noqa: BLE001 -- a command failure is its result
+                self.endpoint.command_settled(request.id, Refused(str(exc)))
+        elif request.name == "exit":
+            if self._sessions.close:
+                with contextlib.suppress(Exception):
+                    self._call("session/close", {"sessionId": self.session_id})
+            self.endpoint.command_settled(request.id, Passed())
+            self.endpoint.on_gone("the ACP session exited")
+        else:
+            self.endpoint.command_settled(request.id, Refused("unsupported"))
+
+    def close(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+        if self._sessions.close and self.session_id and self._conn and not self._conn.closed:
+            with contextlib.suppress(Exception):
+                self._call("session/close", {"sessionId": self.session_id}, timeout_s=2)
+        process = self._proc
+        if process is not None:
+            lifeline = getattr(process, "lifeline", None)
+            if lifeline is not None:
+                with contextlib.suppress(OSError):
+                    lifeline.close()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                return
+        if self._conn is not None:
+            self._conn.close()
+        if process is not None:
+            with contextlib.suppress(OSError):
+                (self.endpoint.dir / "agent.json").unlink()
+
+    def _incoming(self, method: str, params: object) -> object:
+        if method != "session/update" or not isinstance(params, dict):
+            raise AcpError(-32601, f"method not found: {method}")
+        update = params.get("update")
+        if isinstance(update, dict):
+            self._update(update, session_id=params.get("sessionId"))
+        return {}
+
+    def _register_child(self, child_id: str, update: dict) -> None:
+        existing = self._children.get(child_id)
+        if existing is not None and existing.final:
+            return
+        status = update.get("status") or update.get("state")
+        final = status in ("done", "completed", "failed", "stopped", "cancelled")
+        state = {"completed": "done", "cancelled": "stopped"}.get(status, status) \
+            if isinstance(status, str) else "running"
+        if state not in ("pending", "running", "waiting", "idle", "done", "failed", "stopped"):
+            state = "running"
+        title = update.get("title") or update.get("description")
+        self._children[child_id] = Agent(
+            child_id, "subagent", state, final=final,
+            description=title if isinstance(title, str) else None)
+
+    def _update(self, update: dict, *, session_id: object = None) -> None:
+        kind = update.get("sessionUpdate")
+        with self._lock:
+            if self._replaying:
+                return
+            if kind == "subagent_update":
+                child = update.get("sessionId") or update.get("subagentId") \
+                    or update.get("id") or session_id
+                if isinstance(child, str) and child and child != self.session_id \
+                        and child not in self._own_session_ids:
+                    self._register_child(child, update)
+                return
+            if isinstance(session_id, str):
+                if self._opening_updates is not None:
+                    if session_id in self._own_session_ids:
+                        return
+                    self._opening_updates.append((update, session_id))
+                    return
+                if session_id != self.session_id:
+                    if session_id in self._own_session_ids:
+                        return
+                    if self.session_id is not None or self._own_session_ids:
+                        self._register_child(session_id, update)
+                        return
+            if kind == "tool_call":
+                call_id = update.get("toolCallId") or update.get("id")
+                if isinstance(call_id, str) and call_id:
+                    if call_id in self._seen_tool_calls:
+                        return
+                    self._seen_tool_calls.add(call_id)
+            open_turn = self._turn_id is not None
+            since = None if self._last_closed_at is None \
+                else (time.monotonic() - self._last_closed_at) * 1000
+            if not open_turn and kind in WORK_UPDATES and (since is None or since > self.profile.late_grace_ms):
+                if self.profile.self_start:
+                    turn_id = uuid.uuid4().hex
+                    self._turn_id = turn_id
+                    self._turn_self_started = True
+                    self._answer = []
+                    self.endpoint.turn_started(turn_id)
+                else:
+                    self.late_pieces += 1
+            if kind == "agent_message_chunk" and (open_turn or self._turn_id is not None):
+                content = update.get("content")
+                text = content.get("text") if isinstance(content, dict) else None
+                if isinstance(text, str):
+                    self._answer.append(text)
+            if self._turn_self_started and self.profile.idle_signal == kind:
+                turn_id = self._turn_id
+                self._turn_id = None
+                self._turn_self_started = False
+                self._last_closed_at = time.monotonic()
+                self.endpoint.turn_ended(turn_id, "answer")
+        if kind in METADATA_UPDATES:
+            return
+
+    def _watch_agent(self) -> None:
+        process = self._proc
+        if process is None:
+            return
+        code = process.wait()
+        with self._lock:
+            ended_by_host = self._closed
+        if not ended_by_host and not self.endpoint.is_gone:
+            self.endpoint.on_gone(f"the ACP agent exited with status {code}")
+
+    def _call(self, method: str, params: object = None, *, timeout_s: float = 30):
+        return self._connection.call(method, params, timeout_s=timeout_s)
+
+    def _request(self, method: str, params: object = None) -> Future:
+        return self._connection.request(method, params)
+
+    def _notify(self, method: str, params: object = None) -> None:
+        self._connection.notify(method, params)
+
+    @property
+    def _connection(self) -> Connection:
+        if self._conn is None:
+            raise ProtocolError("the ACP agent is not connected")
+        return self._conn
+
+
+def launch(profile: Profile, *, cwd: str | os.PathLike, env: Mapping[str, str] | None = None,
+           resume: str | None = None, instructions: str | None = None,
+           launch_options: Mapping[str, object] | None = None) -> tuple[AcpHost, Endpoint]:
+    """Create, open and start one ACP endpoint."""
+    host = AcpHost.of(profile)(profile, cwd=cwd, env=env, resume=resume,
+                               instructions=instructions, launch=launch_options)
+    endpoint = Endpoint(host, env=host.env)
+    endpoint.prepare()
+    try:
+        host.start()
+        endpoint.open()
+    except BaseException:
+        endpoint.stop("the ACP launch failed")
+        raise
+    return host, endpoint
+
+
+def main(argv: list[str] | None = None) -> int:
+    from moxi import exit as moxi_exit
+    from moxi import proc as moxi_proc
+
+    from moxi_turns.codex_host import _Life, _Stopped, _why
+
+    parser = argparse.ArgumentParser(prog="moxi-turns-acp-host")
+    parser.add_argument("--harness", required=True)
+    parser.add_argument("--cwd", required=True)
+    parser.add_argument("--resume")
+    parser.add_argument("--instructions-file")
+    args = parser.parse_args(argv)
+    instructions = Path(args.instructions_file).read_text(encoding="utf-8") \
+        if args.instructions_file else None
+    life = _Life()
+    life.install()
+    if moxi_proc.lifeline_kind() is not None:
+        moxi_proc.lifeline(on_close=life.on_lifeline)
+    endpoint = None
+    try:
+        _host, endpoint = launch(get(args.harness), cwd=args.cwd, resume=args.resume,
+                                 instructions=instructions)
+        while not endpoint.wait_closed(0.5):
+            pass
+    except _Stopped:
+        life.armed = False
+        if endpoint is None:
+            print(f"moxi-turns-acp-host: the launch was stopped before the session was "
+                  f"ready ({life.reason})", file=sys.stderr, flush=True)
+            return moxi_exit.ERROR
+        endpoint.stop(f"the ACP host was stopped ({life.reason})")
+    except Exception as exc:  # noqa: BLE001 -- the launch failure is printed for its caller
+        life.armed = False
+        if endpoint is not None:
+            endpoint.stop(f"the ACP host failed: {exc}")
+        print(f"moxi-turns-acp-host: the ACP launch failed: {_why(exc)}", file=sys.stderr,
+              flush=True)
+        return moxi_exit.ERROR
+    life.armed = False
+    return moxi_exit.OK
+
+
+__all__ = ["AcpHost", "launch", "main"]

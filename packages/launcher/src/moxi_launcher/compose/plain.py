@@ -28,21 +28,27 @@ pass on (`passthrough`) and the environment names taken out of the child's
    adds the catalog's read rules. Quiet values are added unless the row set them. The
    flag and object follow the first turn and precede every row; the user's settings row
    is not also passed.
-5. **Rows.** The harness's rows in file order, through the modes rule (`catalog.fit`),
+5. **Reach.** A launch whose catalog names a `reach` row adds the hand-off file's
+   folder (with `handoff_to`) and a queued round job's scratch folders (`queue_dirs`)
+   to that path-list row, after its own entries, the hand-off folder first and each
+   folder once only. The launch record keeps the folders and a line for `preview`.
+   When no scratch folder was passed, `queue_dirs_line` is that line. A mode that
+   does not take the row adds nothing and records why.
+6. **Rows.** The harness's rows in file order, through the modes rule (`catalog.fit`),
    then the flags passed on, which `catalog.refuse_passthrough` checks first. A `config`
    row's items (Muse's `-c key=value`) are checked as a passed-on override is: a held key
    (`catalog.HELD_KEYS`) or one that sets what a posture row sets (`catalog.POSTURE_KEYS`)
    is refused.
-6. **Compaction.** With the launcher's `compaction.enabled` off, a mode that has a
+7. **Compaction.** With the launcher's `compaction.enabled` off, a mode that has a
    per-run control (`compaction_off` in its table) adds its words after the rows and
    its names to the environment, and the launch counts as controlled; a `config` item,
    a passed-on override or the dedicated flag for a key the control sets is refused
    (`CompactionKey`), since the harness would refuse the run for the clash. A mode with
    no control launches as before, and `compose()` adds its warning.
-7. **Environment.** The request stamp and the option rows' stamps (`common.stamps`, with
+8. **Environment.** The request stamp and the option rows' stamps (`common.stamps`, with
    no turns), then the control's names. `Composition.unset_env` holds the file's
    `env_remove`, which `common.child_env` drops after the scrub.
-8. **Sizes.** `common.check_sizes`, as every composer.
+9. **Sizes.** `common.check_sizes`, as every composer.
 
     <command> [args] ["<first turn>"] [rows] [control] [extra flags]          prompt = argv
     <command> [args] [<prompt_flag> "<first turn>"] [rows] [control] [extra flags]
@@ -297,7 +303,36 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     extra = [str(token) for token in values.get(catalog.EXTRA) or ()]
     catalog.refuse_passthrough(harness, extra, mode.name)
     fit = catalog.fit(harness, mode.name, {**values, "cwd": cwd}, ctx.chosen)
-    config = fit.applied.get(CONFIG) or ()
+    applied = dict(fit.applied)
+    reach_record = None
+    if cat.reach is not None:
+        handoff_to = values.get("handoff_to")
+        wanted: list[str] = []
+        if handoff_to:
+            wanted.append(str(Path(str(handoff_to)).parent))
+        for given_dir in ctx.queue_dirs:
+            if str(given_dir) not in wanted:
+                wanted.append(str(given_dir))
+        if wanted or ctx.queue_dirs_line:
+            reach_row = cat[cat.reach]
+            if mode.name not in reach_row.modes:
+                reach_record = {
+                    "dirs": [],
+                    "line": f"{cat.reach} is not taken by {mode.words}",
+                }
+            elif wanted:
+                reached = list(applied.get(cat.reach) or ())
+                for wanted_dir in wanted:
+                    if wanted_dir not in reached:
+                        reached.append(wanted_dir)
+                applied[cat.reach] = reached
+                line = f"adds {', '.join(wanted)} to {cat.reach} for this launch"
+                if ctx.queue_dirs_line and not ctx.queue_dirs:
+                    line += f"; {ctx.queue_dirs_line}"
+                reach_record = {"dirs": wanted, "line": line}
+            else:
+                reach_record = {"dirs": [], "line": str(ctx.queue_dirs_line)}
+    config = applied.get(CONFIG) or ()
     catalog.refuse_held_keys(harness, config)
     catalog.refuse_posture_keys(harness, config, mode.name)
     control = None if ctx.compaction_enabled else mode.compaction_off
@@ -332,9 +367,9 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
 
     flags: list[str] = []
     for row in cat:
-        if row.name in fit.applied and not (ctx.plain_trust is not None
-                                            and row.name == trust_row):
-            flags += row.tokens(mode.name, fit.applied[row.name], cwd=cwd)
+        if row.name in applied and not (ctx.plain_trust is not None
+                                        and row.name == trust_row):
+            flags += row.tokens(mode.name, applied[row.name], cwd=cwd)
     if control is not None:
         flags += control.args
 
@@ -356,6 +391,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     if control is not None:
         env.update(control.env)
     recorded = common.recorded(harness, values, mode.name, fit.not_applied)
+    if reach_record is not None:
+        recorded["reach"] = reach_record
     if ctx.plain_trust is not None:
         trust_record = ctx.plain_trust.recorded()
         if ctx.git_line is not None:

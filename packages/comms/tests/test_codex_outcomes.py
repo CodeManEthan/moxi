@@ -235,8 +235,10 @@ def test_a_refusal_gone_is_unhandled_at_once_and_replays_at_the_next_release(
     ep.script.append(gone())
     send(rig, "to an ending endpoint")
     assert wait_until(lambda: turn_frames(frames, "unhandled_ids"))
+    assert frame_kinds(frames, "turn")[-1]["hand_in_failed"] is True
     assert not a.hands and not a.queue, "not put back by the adapter"
     running(a, ep)
+    rig.clock.advance(5)
     ep.end_turn("answer")                 # the next release point
     assert wait_until(lambda: len(ep.texts) == 1), "the digest replays, there"
     assert not a.gone.is_set()
@@ -253,9 +255,11 @@ def test_a_hand_in_never_written_is_unhandled_at_once(rig, adapter, endpoints, f
     a.session = dead
     send(rig, "never written")
     assert wait_until(lambda: turn_frames(frames, "unhandled_ids"))
+    assert frame_kinds(frames, "turn")[-1]["hand_in_failed"] is True
     assert ep.calls == [] and not a.hands
     a.session = live
     running(a, ep)
+    rig.clock.advance(5)
     ep.end_turn("answer")                 # the next release point
     assert wait_until(lambda: len(ep.texts) == 1), "the digest replays, there"
 
@@ -267,6 +271,7 @@ def test_a_settled_lost_delivery_is_unhandled(rig, adapter, endpoints, frames):
     send(rig, "settled lost")
     assert wait_until(lambda: len(ep.texts) == 1)
     assert wait_until(lambda: turn_frames(frames, "unhandled_ids"))
+    assert frame_kinds(frames, "turn")[-1]["hand_in_failed"] is True
     assert not turn_frames(frames, "handled_ids") and not a.hands
     assert not a.gone.is_set(), "an expired delivery keeps the session"
 
@@ -339,8 +344,22 @@ def test_an_unknown_whose_endpoint_no_longer_serves_is_unhandled_only_then(
     assert a.hands, "the digest stays open"
     ep.go_away("the endpoint ended")
     assert wait_until(lambda: turn_frames(frames, "unhandled_ids"))
+    assert frame_kinds(frames, "turn")[-1]["hand_in_failed"] is True
     assert len(ep.calls) == 1
     assert wait_until(lambda: a.exits), "the session's end ends the launch"
+
+
+def test_a_failed_hand_in_with_an_owed_turn_end_is_not_marked(
+        rig, adapter, endpoints, frames):
+    ep = endpoints(auto=False)
+    a = adapter(ep)
+    ep.script.append(hold())
+    send(rig, "held by the endpoint")
+    hand = wait_until(lambda: next(iter(a.hands.values()), None))
+    a.owe_unhandled(hand.ids)
+    a.report_turn_end(unhandled=hand.ids, hand_in_failed=True)
+    assert wait_until(lambda: frame_kinds(frames, "turn"))
+    assert "hand_in_failed" not in frame_kinds(frames, "turn")[-1]
 
 
 def test_a_steer_the_harness_takes_past_the_read_bound_is_acked_once(
