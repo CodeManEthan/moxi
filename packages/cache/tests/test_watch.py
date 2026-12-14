@@ -949,10 +949,13 @@ class _TurnsSession:
 
 
 def test_hosted_sessions_reads_turns_claude_sessions_and_closes_each(monkeypatch):
+    """Only a `claude` session is Claude's evidence: Codex's, and one of a harness name
+    cache has no note for, are passed over."""
     from types import SimpleNamespace
 
     listed = [_TurnsSession("claude", 77, B), _TurnsSession("codex", 78, C),
-              _TurnsSession("claude", 79, None), _TurnsSession("claude", None, A)]
+              _TurnsSession("copilot", 80, C), _TurnsSession("claude", 79, None),
+              _TurnsSession("claude", None, A)]
     api_ = SimpleNamespace(sessions=lambda: listed)
     monkeypatch.setattr(watch.modules, "load",
                         lambda name: SimpleNamespace(ok=name == "turns", api=api_))
