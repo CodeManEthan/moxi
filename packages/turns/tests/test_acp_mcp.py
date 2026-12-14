@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import subprocess
 import sys
 import threading
@@ -84,6 +85,48 @@ def test_acp_servers_keeps_the_launch_rules_and_leaves_tool_rules_out(monkeypatc
     assert servers == {} and any("MX_TOKEN is not in" in n for n in notes)
 
 
+MALFORMED = [
+    {"tool_permissions": {"test-acp": 5}},
+    additions.Contribution(tool_permissions=None),
+    additions.Contribution(mcp_servers=None),
+    {"tool_permissions": {"nosuch": ["mcp__comms__send"]}},
+    {"mcp_servers": {"bad": {"url": "http://127.0.0.1:9/x", "port": 9}}},
+]
+
+
+def _beside_a_good_one(bad):
+    def good(_request):
+        return additions.Contribution(mcp_servers={"comms": SERVERS["comms"]})
+
+    return Group((Contributor("bad", lambda _r: bad), Contributor("comms", good)))
+
+
+@pytest.mark.parametrize("bad", MALFORMED)
+def test_acp_servers_skips_a_malformed_contribution_alone(monkeypatch, bad):
+    monkeypatch.setattr(additions, "load", lambda: _beside_a_good_one(bad))
+    servers, notes = additions.acp_servers("test-acp", cwd="/", env={"MX_TOKEN": "x"})
+    assert servers == {"comms": SERVERS["comms"]}
+    assert len(notes) == 1 and notes[0].startswith("additions of bad skipped: ")
+    assert additions.render(bad, "claude").skipped  # the same contribution, refused there
+
+
+def test_a_malformed_contribution_never_ends_an_acp_launch(turns_env, tmp_path,
+                                                           monkeypatch):
+    monkeypatch.setattr(additions, "load", lambda: _beside_a_good_one(
+        {"tool_permissions": {"test-acp": 5}}))
+    monkeypatch.setattr(mcp, "bridge_command", lambda: BRIDGE)
+    env = {**os.environ, "MX_TOKEN": SECRET}
+    host, endpoint = launch(_profile(), cwd=tmp_path, env=env)
+    try:
+        assert host.mcp.paths() == {"comms": "bridge"}
+        record = json.loads((endpoint.dir / "agent.json").read_text())
+        assert any(n.startswith("additions of bad skipped: its test-acp tool permissions")
+                   for n in record["mcp_notes"])
+    finally:
+        endpoint.stop("the test ended")
+        assert endpoint.wait_closed(10)
+
+
 def _sent(log: Path, method: str) -> list[dict]:
     frames = [json.loads(line) for line in log.read_text().splitlines()]
     return [f["params"]["mcpServers"] for f in frames if f.get("method") == method]
@@ -122,16 +165,25 @@ def test_every_session_call_carries_the_servers(turns_env, tmp_path, monkeypatch
 
 class _Server(BaseHTTPRequestHandler):
     seen: list = []
+    #: Set when the bridge posts the agent's answer to the server's own request.
+    answered = threading.Event()
+    #: Set just before a streamed call's answer is written.
+    result_sent = threading.Event()
 
     def log_message(self, *_args):
         pass
 
     def do_POST(self):  # noqa: N802 -- the http.server hook name
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        self.seen.append((dict(self.headers), body))
-        if "id" not in body:
+        self.seen.append((self.headers, body))
+        if "method" not in body:
+            type(self).answered.set()
+        if "id" not in body or "method" not in body:
             self.send_response(202)
             self.end_headers()
+            return
+        if body["method"] == "tools/call":
+            self._stream(body["id"])
             return
         answer = {"jsonrpc": "2.0", "id": body["id"],
                   "result": {"protocolVersion": "2025-06-18"}
@@ -148,8 +200,26 @@ class _Server(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _stream(self, request_id):
+        """A progress notification and a request of the server's own, then the answer
+        once the agent has answered that request (or 10 s pass)."""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for event in ({"jsonrpc": "2.0", "method": "notifications/progress",
+                       "params": {"progressToken": 1, "progress": 1}},
+                      {"jsonrpc": "2.0", "id": "ask-1", "method": "elicitation/create",
+                       "params": {}}):
+            self.wfile.write(b"data: " + json.dumps(event).encode() + b"\n\n")
+            self.wfile.flush()
+        type(self).answered.wait(10)
+        type(self).result_sent.set()
+        answer = {"jsonrpc": "2.0", "id": request_id, "result": {"content": []}}
+        self.wfile.write(b"data: " + json.dumps(answer).encode() + b"\n\n")
+        self.wfile.flush()
+
     def do_DELETE(self):  # noqa: N802 -- the http.server hook name
-        self.seen.append((dict(self.headers), "DELETE"))
+        self.seen.append((self.headers, "DELETE"))
         self.send_response(200)
         self.send_header("Content-Length", "0")
         self.end_headers()
@@ -164,12 +234,24 @@ def _bridge(url: str, stdin: bytes, env_token: str | None) -> subprocess.Complet
                           env=env, timeout=30, check=False)
 
 
-def test_the_bridge_forwards_with_the_token_from_its_env():
+def _serve():
     _Server.seen = []
+    _Server.answered = threading.Event()
+    _Server.result_sent = threading.Event()
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Server)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    url = f"http://127.0.0.1:{server.server_address[1]}/mcp"
+    return server, thread, f"http://127.0.0.1:{server.server_address[1]}/mcp"
+
+
+def _stop(server, thread):
+    server.shutdown()
+    server.server_close()
+    thread.join(5)
+
+
+def test_the_bridge_forwards_with_the_token_from_its_env():
+    server, thread, url = _serve()
     try:
         # A lone initialize first, so its session id is kept before the rest are posted.
         lines = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}]
@@ -189,9 +271,81 @@ def test_the_bridge_forwards_with_the_token_from_its_env():
         assert out == [{"jsonrpc": "2.0", "id": 2, "result": {"tools": []}}]
         assert len(_Server.seen) == 2
     finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(5)
+        _stop(server, thread)
+
+
+class _Running:
+    """A bridge process, fed a message at a time and read a line at a time, each read
+    bounded."""
+
+    def __init__(self, url: str, err: Path):
+        env = {**os.environ, "MX_TOKEN": SECRET}
+        self._err_fh = err.open("wb")
+        self.proc = subprocess.Popen(
+            [sys.executable, "-m", "moxi_turns.acp.bridge", "--url", url,
+             "--token-env", "MX_TOKEN"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=self._err_fh, env=env)
+        self._lines: queue.Queue = queue.Queue()
+        self._reader = threading.Thread(target=self._read, daemon=True)
+        self._reader.start()
+
+    def _read(self):
+        for line in self.proc.stdout:
+            self._lines.put(line)
+        self._lines.put(None)
+
+    def send(self, message: dict) -> None:
+        self.proc.stdin.write(json.dumps(message).encode() + b"\n")
+        self.proc.stdin.flush()
+
+    def next(self) -> dict:
+        line = self._lines.get(timeout=20)
+        assert line is not None, "the bridge ended its output"
+        return json.loads(line)
+
+    def close(self) -> int:
+        try:
+            self.proc.stdin.close()
+            return self.proc.wait(30)
+        finally:
+            self._reader.join(5)
+            self.proc.stdout.close()
+            self._err_fh.close()
+
+
+def test_the_bridge_keeps_its_session_and_streams_each_event(tmp_path):
+    server, thread, url = _serve()
+    bridge = _Running(url, tmp_path / "bridge.err")
+    try:
+        bridge.send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+        assert bridge.next()["result"]["protocolVersion"] == "2025-06-18"
+        bridge.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        bridge.send({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        assert bridge.next() == {"jsonrpc": "2.0", "id": 2, "result": {"tools": []}}
+
+        bridge.send({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {}})
+        progress = bridge.next()
+        assert progress["method"] == "notifications/progress"
+        # It arrived while the server still held the answer, not with it.
+        assert not _Server.result_sent.is_set()
+        asked = bridge.next()
+        assert asked["method"] == "elicitation/create"
+        bridge.send({"jsonrpc": "2.0", "id": asked["id"], "result": {"action": "decline"}})
+        assert bridge.next() == {"jsonrpc": "2.0", "id": 3, "result": {"content": []}}
+    finally:
+        returncode = bridge.close()
+        _stop(server, thread)
+    assert returncode == 0, (tmp_path / "bridge.err").read_text()
+    assert _Server.answered.is_set()
+    posts = [headers for headers, body in _Server.seen if body != "DELETE"]
+    assert len(posts) == 5
+    assert "MCP-Protocol-Version" not in posts[0] and "Mcp-Session-Id" not in posts[0]
+    for headers in posts[1:]:
+        assert headers["MCP-Protocol-Version"] == "2025-06-18"
+        assert headers["Mcp-Session-Id"] == "sess-1"
+        assert headers["Authorization"] == f"Bearer {SECRET}"
+    assert _Server.seen[-1][1] == "DELETE"
+    assert _Server.seen[-1][0]["Mcp-Session-Id"] == "sess-1"
 
 
 def test_the_bridge_answers_a_failed_post_and_refuses_a_missing_token():

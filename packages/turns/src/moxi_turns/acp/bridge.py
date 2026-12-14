@@ -3,12 +3,12 @@
 An ACP agent runs it as a stdio server: `moxi-turns-mcp-bridge --url URL [--token-env
 VAR]`. It reads the bearer token from `VAR` in the environment it inherits, so the value
 is never on argv, and posts each newline-framed JSON-RPC message from stdin to `URL`
-(MCP's streamable HTTP transport): a JSON answer or each event of an event-stream answer
-goes back on stdout, one message per line. It keeps the server's `Mcp-Session-Id` and the
-protocol version `initialize` settled, follows no redirect, uses no proxy, and answers a
-request whose post failed with a JSON-RPC error, so the agent never waits on it. It opens
-no server-to-client stream. At stdin's end it waits for posts in flight, ends the HTTP
-session where the server gave one, and exits.
+(MCP's streamable HTTP transport): a JSON answer goes back on stdout, and each event of an
+event-stream answer goes back as it arrives, one message per line. It keeps the server's
+`Mcp-Session-Id` and the protocol version `initialize` settled, follows no redirect, uses
+no proxy, and answers a request whose post failed with a JSON-RPC error, so the agent
+never waits on it. It opens no server-to-client stream of its own. At stdin's end it
+waits for posts in flight, ends the HTTP session where the server gave one, and exits.
 """
 
 from __future__ import annotations
@@ -93,6 +93,7 @@ class Bridge:
         initialize = isinstance(message, dict) and message.get("method") == "initialize"
         request = urllib.request.Request(self.url, data=json.dumps(message).encode("utf-8"),
                                          headers=self._headers(), method="POST")
+        answered = False
         try:
             with self._opener.open(request, timeout=POST_TIMEOUT_S) as reply_fh:
                 session = reply_fh.headers.get("Mcp-Session-Id")
@@ -100,23 +101,24 @@ class Bridge:
                     with self._state_lock:
                         self._session = session
                 kind = reply_fh.headers.get("Content-Type") or ""
-                if "text/event-stream" in kind:
-                    bodies = list(_events(reply_fh))
-                else:
-                    bodies = [reply_fh.read()]
+                # Each event goes out as it arrives: a progress notification reaches the
+                # agent before the answer, and a request from the server can be answered
+                # while this stream stays open.
+                bodies = _events(reply_fh) if "text/event-stream" in kind \
+                    else iter([reply_fh.read()])
+                for body in bodies:
+                    answered = self._forward(body, request_id, initialize=initialize) \
+                        or answered
         except urllib.error.HTTPError as exc:
             body = exc.read()
             if is_request and not self._forward(body, request_id, initialize=initialize):
                 self._error(request_id, f"the MCP server answered HTTP {exc.code}")
             return
         except (OSError, ValueError) as exc:
-            if is_request:
+            if is_request and not answered:
                 self._error(request_id, f"the MCP server could not be reached: "
                                         f"{type(exc).__name__}")
             return
-        answered = False
-        for body in bodies:
-            answered = self._forward(body, request_id, initialize=initialize) or answered
         if is_request and not answered:
             self._error(request_id, "the MCP server sent no answer")
 
