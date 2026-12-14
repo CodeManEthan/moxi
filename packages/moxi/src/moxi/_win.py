@@ -481,8 +481,6 @@ def console(handle: int) -> bool:
     return bool(api.GetConsoleMode(handle, api.ctypes.byref(mode)))
 
 
-# -- private directories ------------------------------------------------------------------
-
 # -- byte locks ---------------------------------------------------------------------------
 
 _LOCKFILE_FAIL_IMMEDIATELY = 0x1
@@ -517,6 +515,8 @@ def unlock_byte(handle: int, offset: int) -> None:
     if not api.UnlockFileEx(handle, 0, 1, 0, api.ctypes.byref(_at(api, offset))):
         raise _error("UnlockFileEx")
 
+
+# -- private directories ------------------------------------------------------------------
 
 def private_dir(path: str | os.PathLike) -> None:
     """Make directory `path` (and its parents) so that only the current user can use it.
