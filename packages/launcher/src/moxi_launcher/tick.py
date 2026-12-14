@@ -77,7 +77,8 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    left for the run; another failure, or a merge past `MERGE_WAIT_S`, which is ended and
    aborted, ends the job `failed` `pre-merge-failed`, told); the request id minted and
    stored on the job (`launching`) before the launcher's `launch` is called, the run's
-   hand-off file cleared, the declaration on the first run only. A refusal before the
+   hand-off file cleared, and a declaration made for the name the chosen lane's launch
+   takes. A refusal before the
    launch row, a hand-off folder that can't be made, or a launch row that fails, ends the
    job `failed`, told;
 8. tells a job that has waited without an entry past `queue.stall_notice_minutes`, once
@@ -221,16 +222,15 @@ from moxi.config import ConfigError
 
 from . import (catalog, jobcap, live, presets, queue, queue_store, queued_check, room,
                rotation, round_pull, round_step, store, targets, usage_client, waiter)
-from .tick_stamp import STAMP_NAME, read_stamp, stamp_path, state_dir
+from .tick_stamp import LOCK_NAME, STAMP_NAME, read_stamp, stamp_path, state_dir
 
 #: The warning an entry gets whose own preset's run limit its wall-clock bound would cut
 #: short.
 UNDER_RUN_LIMIT = "wall-clock-under-run-limit"
 #: The warning an entry gets whose wrap marks no steer can reach its runs with.
 WRAP_UNREACHABLE = "wrap-unreachable"
-#: The queue's lock file and the file holding each entry's last room answer, beside the
-#: launch log.
-LOCK_NAME = "queue.lock"
+#: The file holding each entry's last room answer, beside the launch log (the queue's
+#: lock file, `LOCK_NAME`, is named in `tick_stamp`, which the watch reads).
 ROOM_NAME = "queue-room.json"
 #: How long a queued run's waiter waits for the lock before it leaves its end to a tick.
 SETTLE_WAIT_S = 60.0
@@ -1354,7 +1354,7 @@ class _Tick:
         """Launch `job`'s next run on `item` (with `request_id`, its stored run made
         again). With `fork`, the run forks that base build when the launcher's row
         comparison allows, else starts fresh naming why (`fresh_because`)."""
-        from . import api
+        from . import api, declare
 
         again = request_id is not None
         request_id = request_id or str(uuid.uuid4())
@@ -1477,6 +1477,28 @@ class _Tick:
                        f"{handoff_path(job, current)} can't be made ready: {exc}",
                        expect=("launching",))
             return None
+        name = api.launch_name(resolved)
+        declaration_id = None
+        kept_id = current.get("declaration") if again else None
+        if name is not None and kept_id is not None:
+            kept = store.get_declaration(self.conn, str(kept_id))
+            if kept is not None and kept.request_id is None and kept.name == name:
+                declaration_id = kept.declaration_id
+        if name is not None and declaration_id is None:
+            declaration_id = declare.declare_queued(
+                name, owner=job.notify or job.actor, by=job.actor,
+                env=self.env).declaration_id
+        sequence_identity = (resolved.identity
+                             if resolved.sources.get("identity") == presets.FILLED
+                             else None)
+        request = dataclasses.replace(request, declaration=declaration_id,
+                                      sequence_identity=sequence_identity)
+        if current.get("declaration") != declaration_id:
+            marked = queue_store.mark_last_run(
+                self.conn, job.seq, expect=("launching",), declaration=declaration_id)
+            if marked is None:
+                return None
+            job = marked
         try:
             try:
                 result = launch_call(
@@ -1556,14 +1578,18 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
     """The one `LaunchRequest` a job's run on `item` is: the job's preset, else the
     entry's; the job's rows typed; its brief with posture `go` where the harness carries a
     start posture (a plain harness carries none); off-posture only through the entry's
-    own preset; the declaration on the first run only. A marked run (`mark_choice`) is
+    own preset; and no declaration (the tick writes that after the lane is chosen). A
+    marked run (`mark_choice`) is
     typed `warn_at` 1x and `stop_at` 1.5x over any preset, told the slice words
     (`CONTEXT_HANDOFF`), and its stop is the queue's (`queue_stop`, its hand-off file);
     a marked round job also carries its confirmed round directory as usage's stop root;
     an unmarked one carries none of them. Every headless run, marked or not, carries its
     job id (`queue_job`), which stamps its session for the queue-foreground guard. A
     round step job with no model of its own runs on its tier's model for the entry's
-    harness, and its row records its mark."""
+    harness, and its row records its mark. A round job on a harness whose catalog
+    names a `reach` row also carries its stage's scratch folder (`queue_dirs`), or
+    why none was passed (`queue_dirs_line`); a harness with no `reach` row is not
+    read for it."""
     from . import api
     from .compose import plain
 
@@ -1603,12 +1629,13 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
     stamps = ({selected.stamp: selected.id} if selected is not None else {})
     if marked:
         stamps.update(_round_stop_stamp(job))
+    queue_dirs, queue_dirs_line = _queue_dirs(job, item, found)
     return api.LaunchRequest(
         seat=name if kind == "seat" else None,
         project_preset=name if kind == "project" else None, typed=typed,
         off_posture=bool(item.off_posture and preset == item.preset),
         cwd=found.get("caller_cwd") or job.cwd, request_id=request_id, actor=job.actor,
-        declaration=found.get("declaration") if first else None,
+        declaration=None,
         wall_clock_s=bound_for(job, item)[0],
         append_flags=((CLAUDE_STABLE_PREFIX_FLAG,) if stable_prefix else ()),
         stable_prefix=stable_prefix,
@@ -1616,7 +1643,85 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
         queue_stop=str(typed["handoff_to"]) if marked else None,
         queue_job=job.job_id if typed["target"] == "headless" else None,
         stamps=stamps,
-        round_step=found.get(round_step.ROUND_STEP))
+        round_step=found.get(round_step.ROUND_STEP),
+        queue_dirs=queue_dirs, queue_dirs_line=queue_dirs_line)
+
+
+def _canonical_dir(raw: str) -> Path:
+    path = Path(raw).expanduser()
+    try:
+        return path.resolve()
+    except (OSError, ValueError):
+        return path
+
+
+def _queue_dirs(job: queue_store.Job, item: rotation.Entry,
+                found: Mapping[str, Any]) -> tuple[tuple[str, ...], str | None]:
+    """A round job's scratch folder for its launch, and why none was passed.
+
+    Only a harness whose catalog names a `reach` row is read for one, and only a
+    job whose settings carry `round_step` or whose brief carries rounds' fixed
+    line counts as a round job. The folder is passed only when the stage's build
+    is open (`building` or `empty`), the job's resolved folder (`found`'s `cwd`,
+    not `job.cwd` with its caller fallback) is the build's worktree, compared
+    canonically, and the scratch folder exists. Any rounds error counts as no
+    folder; it never refuses the launch.
+    """
+    try:
+        reach = catalog.load(item.harness).reach
+    except Exception:  # noqa: BLE001 -- an unreadable catalog takes no scratch folder
+        return (), None
+    if reach is None:
+        return (), None
+    kept = found.get(round_step.ROUND_STEP)
+    if isinstance(kept, Mapping):
+        round_name, stage = kept.get("round"), kept.get("stage")
+    else:
+        fixed = round_step.brief_round(job.brief or "")
+        if fixed is None:
+            return (), None
+        round_name, stage = fixed.round, fixed.stage
+    if not isinstance(round_name, str) or not round_name:
+        return (), None
+    if stage is None:
+        return (), (f"no scratch folder for {round_name}: "
+                    "a round's own step has no stage")
+    if not isinstance(stage, str) or not stage:
+        return (), f"no scratch folder for {round_name}: it names no stage"
+    label = f"{round_name} {stage}"
+    rounds = round_step.stage_build_api()
+    if rounds is None:
+        return (), (f"no scratch folder for {label}: rounds with interface "
+                    f"{round_step.STAGE_BUILD_INTERFACE} is not available")
+    try:
+        built = rounds.stage_build(round_name, stage)
+    except Exception:  # noqa: BLE001 -- any rounds error counts as no folder
+        return (), f"no scratch folder for {label}: rounds could not read its build"
+    if not isinstance(built, Mapping):
+        return (), f"no scratch folder for {label}: rounds could not read its build"
+    if built.get("state") not in ("building", "empty"):
+        return (), (f"no scratch folder for {label}: "
+                    f"its build is {built.get('state') or 'unreadable'}")
+    worktree, scratch = built.get("worktree"), built.get("scratch")
+    if (not isinstance(worktree, str) or not worktree
+            or not isinstance(scratch, str) or not scratch):
+        return (), (f"no scratch folder for {label}: "
+                    "rounds names no worktree or scratch folder for its build")
+    resolved = found.get("cwd")
+    if not isinstance(resolved, str) or not resolved:
+        return (), (f"no scratch folder for {label}: "
+                    "the job names no folder to compare with its worktree")
+    if _canonical_dir(resolved) != _canonical_dir(worktree):
+        return (), (f"no scratch folder for {label}: the job runs in {resolved}, "
+                    f"not the build's worktree {worktree}")
+    scratch_dir = Path(scratch).expanduser()
+    try:
+        exists = scratch_dir.is_dir()
+    except (OSError, ValueError):
+        exists = False
+    if not exists:
+        return (), f"no scratch folder for {label}: {scratch} is not a folder"
+    return (str(scratch_dir),), None
 
 
 def _round_stop_stamp(job: queue_store.Job) -> dict[str, str]:
@@ -2332,10 +2437,15 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     return new
 
 
+#: The events a lane's retry hold and streak read: only these are fetched, so the read
+#: doesn't grow with the store's other events.
+LANE_KINDS = ("brief-completed", "lane-backoff", "retry")
+
+
 def lane_retry_streak(conn, entry: str) -> int:
     """The rate-limited attempts on `entry` since its latest completed brief."""
     attempts: set[str] = set()
-    for event in queue_store.events_log(conn):
+    for event in queue_store.events_log(conn, kinds=LANE_KINDS):
         if event.detail.get("entry") != entry:
             continue
         if event.kind == "brief-completed":
@@ -2349,7 +2459,7 @@ def lane_retry_streak(conn, entry: str) -> int:
 def lane_backoff(conn, entry: str, *, at: datetime | None = None) -> datetime | None:
     """The future retry hold on `entry`, or None when it is reset or elapsed."""
     moment = at or datetime.now(timezone.utc)
-    for event in queue_store.events_log(conn):
+    for event in queue_store.events_log(conn, kinds=LANE_KINDS):
         if event.detail.get("entry") != entry \
                 or event.kind not in ("brief-completed", "lane-backoff", "retry"):
             continue
@@ -2629,7 +2739,8 @@ def handoff_result(job: queue_store.Job, run: Mapping[str, Any],
 def _held_behind(conn, job: queue_store.Job) -> list[queue_store.Job]:
     """The jobs not ended held behind `job` through any number of `after` links, in the
     order added."""
-    waiting = [j for j in queue_store.jobs(conn) if not j.ended and j.seq != job.seq]
+    open_states = [state for state in queue_store.STATES if state not in queue_store.ENDED]
+    waiting = [j for j in queue_store.jobs(conn, open_states) if j.seq != job.seq]
     behind: list[queue_store.Job] = []
     seqs = {job.seq}
     grew = True

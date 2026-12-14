@@ -32,7 +32,8 @@
 - trigger ledger: `off`, needing turns, without turns; `warn` when cloud's after-tool row
   is not registered with turns (no `moxi.turns.listeners` entry named cloud), or its
   newest ledger line is unread; otherwise `ok`, with how many triggers the
-  ledger holds and when a full list last fed it.
+  ledger holds and when a list page last fed it. While none has, it names the one-page
+  limit.
 - trigger ledger drops: `warn` when the ledger holds a line for a `RemoteTrigger` result
   turns dropped for passing the 4 MiB a message carries, with how many and the last one's
   time; otherwise `ok`.
@@ -141,10 +142,64 @@ def loadout_push_row() -> Row:
     return Row(MODULE, name, "ok", detail)
 
 
+def _made(value) -> str:
+    from moxi import times
+    return times.moment(value) if value else "never"
+
+
 def notes_row() -> Row:
-    """The notes a session gets: none yet."""
-    return Row(MODULE, "notes", "ok", "off: a cloud session gets notes only through notes' "
-               "per-project export, which notes doesn't have yet")
+    """The notes a session gets, per export row at interface 2."""
+    from moxi import modules
+
+    from . import noteslink, settings
+
+    name = "notes"
+    api, state, reason = noteslink.notes_available()
+    if api is None:
+        return Row(MODULE, name, "off", "off: install notes for a project's notes in its "
+                   "sessions" if state == "absent" else
+                   "off: update notes for a project's notes in its sessions",
+                   "moxi install notes")
+    try:
+        exports = list(api.exports())
+    except Exception as exc:  # noqa: BLE001
+        return Row(MODULE, name, "warn", f"notes' exports can't be read: {exc}",
+                   "moxi doctor notes")
+    parts = []
+    warn = False
+    for e in exports:
+        where = e.repo or noteslink.host_of(e.url) or "no repo"
+        parts.append(f"{e.name}: {where}, exported {_made(e.made)}")
+        if e.problem:
+            parts.append(f"{e.name}: {e.problem}")
+            warn = True
+        elif e.url and not e.repo:
+            parts.append(f"{e.name}: the environment needs a network secret for "
+                         f"{noteslink.host_of(e.url)}")
+    try:
+        cloud = settings.read()
+    except Exception:  # noqa: BLE001
+        cloud = None
+    if cloud is not None and "notes" in cloud.modules:
+        parts.append("modules lists notes: its notes repo in the VM is lost with the VM")
+        warn = True
+    if cloud is not None and any(cloud.env.get(v) for v in ("GH_TOKEN", "GITHUB_TOKEN")):
+        parts.append("env sets a GitHub token, which widens what a session can reach")
+        warn = True
+    if not parts:
+        parts.append("no export rows; a session gets no notes")
+    return Row(MODULE, name, "warn" if warn else "ok", "; ".join(parts))
+
+
+def notes_watcher_row() -> Row:
+    """In a session, whether the notes watcher runs (by its lock)."""
+    from . import watch
+
+    lines = watch.doctor_lines()
+    detail = "; ".join(lines)
+    state = "warn" if (detail.startswith("notes watcher: off") or "held" in detail
+                       or "push refused for more than five minutes" in detail) else "ok"
+    return Row(MODULE, "notes watcher", state, detail)
 
 
 def _export_dirs() -> list[str]:
@@ -355,8 +410,10 @@ def trigger_ledger_row() -> Row:
                    "moxi install cloud, to install it again")
     found = ledger.read()
     held = len(found.triggers)
-    fed = (f"a full RemoteTrigger list last fed it {times.near(found.last_list)}"
-           if found.last_list else "no full RemoteTrigger list has fed it yet")
+    fed = (f"a RemoteTrigger list page last fed it {times.near(found.last_list)}"
+           if found.last_list else "no RemoteTrigger list page has fed it yet: list "
+           "returns only the newest page, and a page feeds the ledger only when its "
+           "oldest trigger was on an earlier newest-first page, or it is the whole list")
     if found.latest_unread is not None:
         return Row(MODULE, name, "warn", "the trigger ledger's newest RemoteTrigger line "
                    f"is unread: {found.latest_unread}; the ledger holds {held} "
@@ -384,18 +441,22 @@ def trigger_drops_row() -> Row:
     last = times.near(found.last_dropped) if found.last_dropped else "at an unknown time"
     return Row(MODULE, name, "warn", f"{results} passed the 4 MiB turns carries in a "
                f"message and reached the ledger without their triggers, the last {last}",
-               "remove the triggers you no longer need, so a full list fits in 4 MiB")
+               "remove the triggers you no longer need, so a list page fits in 4 MiB")
 
 
 def rows() -> list[Row]:
     """Every row, in the order the module's docs give them."""
-    return [settings_row(), loadout_dir_row(), loadout_push_row(), notes_row(),
-            memory_export_row(), terminal_start_row(), install_from_row(),
-            trigger_gate_row(), trigger_setup_row(), trigger_ledger_row(),
-            trigger_drops_row()]
+    out = [settings_row(), loadout_dir_row(), loadout_push_row(), notes_row(),
+           memory_export_row(), terminal_start_row(), install_from_row(),
+           trigger_gate_row(), trigger_setup_row(), trigger_ledger_row(),
+           trigger_drops_row()]
+    if os.environ.get("CLAUDE_CODE_REMOTE") == "true":
+        out.append(notes_watcher_row())
+    return out
 
 
 __all__ = ["AUTH_TIMEOUT_S", "LISTENER_GROUP", "MODULE", "PUSH_STATE_TIMEOUT_S",
-           "install_from_row", "loadout_dir_row", "loadout_push_row", "memory_export_row", "notes_row",
-           "rows", "settings_row", "terminal_start_row", "trigger_drops_row",
+           "install_from_row", "loadout_dir_row", "loadout_push_row",
+           "memory_export_row", "notes_row", "notes_watcher_row", "rows",
+           "settings_row", "terminal_start_row", "trigger_drops_row",
            "trigger_gate_row", "trigger_ledger_row", "trigger_setup_row"]

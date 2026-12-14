@@ -7,6 +7,107 @@
   questions` and one item that names the first two questions and their rounds, each
   round by its slug, or as `<project>/<slug>` once the open rounds are of more than one
   project. It reports nothing when no question is open, and nothing on the phone.
+- `moxi rounds render [ROUND B<n>] [--max-pages N] [--at base] [--no-wait]` runs a
+  project's new `projects.<key>.render.command` at a build's tip, in its worktree, under
+  the machine's check lock and `render.timeout_s`, to take the screenshots the render
+  judge reads. It runs only while the build owes the render step; open findings don't
+  refuse it. The command writes the shots and `index.json` into the set's folder, filled
+  from the check's placeholders and its own: `{shots}`, `{widths}`, `{dark_widths}`,
+  `{pages}`, `{max_pages}`, `{since}` and `{shot_at}` (`tip` or `base`). The verb checks
+  the index, copies it into the round's folder as `shots-B<n>-<head>.json` and records
+  `render.ran`; a run that exits non-zero or writes an index that fails a check takes no
+  set and exits 1. A valid set with no page, taken while no render finding is open,
+  prints `nothing to shoot at <tip>` and is the render verdict at that tip. `--at base`
+  shoots the pages of the open findings marked `before` at the build's merge base, in a
+  detached worktree in the scratch folder, for the judge to tell an old defect from a
+  new one. The set's folder is emptied, and the base's worktree made, only once the check
+  lock is held, so a run refused for a busy lock leaves the last set as it was. The
+  README's new "The render index" gives the index's version 1 and every check.
+- The sets live in rounds' new `shots` store, `<rounds data>/shots/<project>/<slug>/B<n>/`.
+  An open build keeps its two newest; `finish`, merged or not, and `drop`, of a round or
+  of a build, remove the build's folder, and the round's folder keeps the index copies.
+  A folder that can't be removed is named and stays; finish records it as `kept shots`.
+- With a render step owed, `next` names the verb, the judge with the newest set's folder
+  and index, the report to write, rounds' criteria and the project's `render.brief`
+  lines, the run `--at base`, or a fix first. A finding marked `before` asks for the run
+  `--at base` until a clean base run recorded after it was marked answers its page: a
+  set of the page, once a render report lists the finding after it, or the page named
+  missing, at once; a failed base run answers nothing, and `next` names it with its two
+  ways past. It warns when a build changes web files
+  and its project set no `render.command` at commission, and `moxi config rounds check`
+  warns of each project whose render judge is on with no command.
+- The render settings are now documented: `defaults.render.enabled`, `paths`, `widths`,
+  `dark_widths`, `pages`, `max_pages` and `timeout_s`, each also settable in
+  `[projects.<key>.render]` with `command` and `brief`; a `[[stage]]`'s `render_pages`;
+  and `commission --render-page`.
+- A render of a round's note reads each repo's branch heads once, in one `git
+  for-each-ref`, in place of one `git rev-parse` per branch for each open build, and
+  writes a generated file (the note, the numbers, the register, the questions) only when
+  its text differs from the file on disk: an unchanged file keeps its time and inode.
+  The listing of open builds reads each repo's heads once per read the same way. The
+  text of every file, and when it is made, are as before.
+- A stage that names target systems is now proved on them before it finishes. The
+  `ci` table takes `systems`, the full run's jobs that test each of macOS and Windows,
+  and `systems_reference`, the branch of the target's reference run. Once `moxi rounds
+  check` finds such a build's tip checked, it prints the git commands that push the tip
+  to its proof ref, `<full_ref prefix><B12>-<branch>`, and remove it; rounds pushes
+  nothing. `moxi rounds check ROUND B<n> --systems` reads that proof run on each target
+  system, excuses the failures the reference run shares on the same system, and records
+  `systems.read`; the check step and join's or finish's gate 3 hold until that read is
+  met at the tip, whatever `check_by` is. Commission and the design's fold refuse such a
+  stage when its repo declares no `ci`, its `ci.systems` misses a target system, or gh
+  is not on PATH. The commission block's target-systems line now names the proof ref.
+- The read API's interface 7 adds an open build's `worktree` and `scratch` folders
+  to `stage_build`, each None where the stage has no open build.
+- Rulings and questions carry tags: short index words of lower-case letters, digits and
+  `-`, up to 8 each. `rule --tags LIST` and `ask --tags LIST` take them on every form,
+  and a design's `[[question]]` takes `tags`. An answer or a pick takes its question's
+  tags, then any given. No ruling is refused for carrying none; `rule` prints `tags:
+  none` under a ruling of substance recorded without them. The tags are stored in the
+  `ruling.recorded` and `question.asked` events, and shown by `show`, `show --json`,
+  the round note and the project's `rulings.md`.
+- `moxi rounds mark ROUND C<n> --tags LIST` (`mark PROJECT S<n> --tags LIST` for the
+  register) sets a ruling's tags from then on with a new `ruling.tagged` event. It takes
+  no pointer and is taken on a round that ended and on a ruling replaced or taken back.
+  `--tags ""` takes the tags away. `rule` and `mark` note a tag new to the project.
+- `moxi rounds list [PROJECT] --tags [--json]` lists the tags in use, each with how many
+  rulings and questions carry it.
+- `moxi rounds search PROJECT [WORDS...] [--tags LIST] [--untagged] [--all] [--json]`
+  finds a project's rulings of substance in its register and every round, open, closed
+  or dropped. Each word starts a word of a ruling's sentence, its tags or its question's
+  sentence, case and accents folded by the core's `moxi.words`, and every word must
+  match; `--tags` matches any tag given, and words or tags find a ruling either way.
+  `--untagged` lists the rulings that stand with no tags. Only rulings that stand are
+  found, a replaced one as what stands in its place, unless `--all`. Hits are `S<n>` or
+  `<project>/<slug>:C<n>`, in log order, unranked. It writes no log.
+- The index's standing items carry each ruling's kind, tags, the sentence of the
+  question it answers and the rulings it replaced, and every index is rebuilt once.
+- A design's block declares the ruling searches it ran in `[[search]]` (`words`,
+  `tags`, `passed`). `fold` runs them over the project's rulings and stores them with
+  their hits in `design.frozen` (`searches`); `show --json` gives them under each
+  version. Where the project's `trace` setting is on, a round opened from this version on
+  is held to them: a version passes the trace check only if it declares a search, one
+  search gives words, and every hit outside the round is cited by a trace row or listed
+  in `passed`. The stored result gains `unsearched`, `unread` and `unfound`. The check
+  proves that much and no more; whether the searches cover the design's subject is the
+  verifier's to judge. `next` prints a `search:` line at the design step.
+- `round.opened` records `ruling_search: true`. A round opened before has no such field
+  and is not held to the search.
+- A trace row may cite a ruling of another round of the project as
+  `<project>/<slug>:C<n>`. Its chain of replacements is followed in that round's log, it
+  is given to the stages the row names, under its full id, it goes stale when replaced
+  or taken back there, and `next`'s changed-since lines tell a build of a change to it.
+  `fold` refuses a row naming another project, a round with no log, or this round by its
+  full id.
+- The shipped `moxi-rounds` skill tells the drafter how to search past rulings and tag
+  new ones, and the verifier how to judge a design's searches.
+- The rounds page's board serves each stage's `repo`, the child round it stands for,
+  `after`, `needs` with how each reads (`finished`, `waiting` or `gone`) and its
+  commission's `waits`, each with a `kind` and a `subject` beside rounds' own words; and
+  each round's `opened_at` and frozen `versions`. The page's model reads a round as its
+  design, its builds and its close, gives each build one status, and works out where
+  each came from, which started together, which versions handed builds off and the
+  header's summary.
 - The connector provider serves two read-only tools beside `open_questions`:
   `list_rounds`, the rounds of every project or of one, open or closed, a page at a time,
   found by the starts of words in their names, reading no git; and `show_round`, one

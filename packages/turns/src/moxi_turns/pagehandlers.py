@@ -84,13 +84,12 @@ def _named(value: dict[str, Any]) -> dict[str, Any]:
 def shells(call: Any) -> dict[str, Any]:
     """`GET /api/shells`: running Codex shell tails for one exact live session."""
     empty = {"entries": [], "complete": True}
-    if call.query["harness"] != "codex":
-        return empty
     session = None
     try:
         session = client.find(session_id=call.query["session"])
-        if (session is None or session.harness != "codex"
-                or session.session_id != call.query["session"]):
+        if (session is None or session.harness != call.query["harness"]
+                or session.session_id != call.query["session"]
+                or "shells" not in session.capabilities):
             return empty
         answer = session.shells()
         return {"entries": answer["entries"], "complete": answer["complete"]}

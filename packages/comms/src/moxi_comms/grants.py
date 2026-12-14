@@ -36,6 +36,7 @@ from .mcp.tokens import root_ended
 from .membership import DEFAULT_PROC, TREE, Root, gone
 from .paths import daemon_socket
 from .store import StoreRefused, open_read, open_write
+from .store.schema import GRANT_POST_KINDS
 
 log = logging.getLogger("comms.grants")
 
@@ -48,6 +49,11 @@ GRANT_REFUSED = "grant-refused"
 POSTED, REFUSED, UNKNOWN = "posted", "refused", "unknown"
 #: The daemon capability a granted send needs.
 GRANTED_CAPABILITY = "granted-senders"
+#: The daemon capability a finding needs. Without it a finding would be stored as a
+#: final report, so a client posts none until the hello lists this.
+FINDING_CAPABILITY = "grant-findings"
+#: What a granted post carries to turns.
+POST_KINDS = GRANT_POST_KINDS
 #: Why a sweep revokes a grant. One grant can meet more than one, joined in this order.
 WHY_LAUNCH = "its launch has ended"
 WHY_PROCESS = "its claiming process is gone"
@@ -537,7 +543,7 @@ def _deliver_refusal(row, claim: Claim) -> str | None:
     return None
 
 
-def _post_granted(row, credential: str, content: str, invocation: str,
+def _post_granted(row, credential: str, content: str, invocation: str, kind: str,
                   env) -> Delivery:
     """Post through the daemon. A request that left and got no answer is `UNKNOWN`."""
     client = None
@@ -548,8 +554,12 @@ def _post_granted(row, credential: str, content: str, invocation: str,
             return Delivery(REFUSED, str(exc))
         if GRANTED_CAPABILITY not in (client.capabilities or ()):
             return Delivery(REFUSED, "the comms daemon has no granted senders")
+        if kind == "finding" and FINDING_CAPABILITY not in (client.capabilities or ()):
+            return Delivery(REFUSED, "the comms daemon does not take findings; "
+                            "restart it before streaming them")
         try:
-            answer = client.send(row["name"], credential, content, report=invocation)
+            answer = client.send(row["name"], credential, content, report=invocation,
+                                 report_kind=kind)
         except DaemonNoAnswer:
             return Delivery(UNKNOWN, "the daemon did not answer, so this message may "
                             "have been posted")
@@ -561,7 +571,8 @@ def _post_granted(row, credential: str, content: str, invocation: str,
             client.close()
 
 
-def deliver(claim, invocation: str, text: str, *, target=None, env=None) -> Delivery:
+def deliver(claim, invocation: str, text: str, *, kind: str = "report", target=None,
+            env=None) -> Delivery:
     """Post one message from `claim` to its recipient and return what became of it.
 
     The message carries `[no reply]` and `[interrupt]`, and `invocation` rides with
@@ -579,6 +590,8 @@ def deliver(claim, invocation: str, text: str, *, target=None, env=None) -> Deli
         raise ValueError("invocation names the report")
     if not isinstance(text, str):
         raise ValueError("text is the message")
+    if kind not in POST_KINDS:
+        raise ValueError("kind is one of " + ", ".join(POST_KINDS))
     row, unread = _read_grant(claim.grant_id, target, env)
     if unread is not None:
         return Delivery(REFUSED, unread)
@@ -587,7 +600,7 @@ def deliver(claim, invocation: str, text: str, *, target=None, env=None) -> Deli
         return Delivery(REFUSED, reason)
     content = machine_line.compose([row["recipient"]], text,
                                    posture=machine_line.POSTURE_NONE, interrupt=True)
-    posted = _post_granted(row, claim.credential, content, invocation, env)
+    posted = _post_granted(row, claim.credential, content, invocation, kind, env)
     if posted.outcome == POSTED:
         log.info("posted %s under %s for %s", posted.message_id, row["name"],
                  row["recipient"])
@@ -634,6 +647,26 @@ class ReportRoute:
         whole = Claim(grant_id, credential, row["name"], row["recipient"])
         try:
             posted = deliver(whole, invocation, text)
+        except ValueError as exc:
+            return str(exc)
+        if posted.outcome == POSTED:
+            return None
+        return posted.reason or f"the post was {posted.outcome}"
+
+    def finding(self, claim: str, invocation: str, text: str) -> str | None:
+        """Post `text` as a finding. None when the daemon accepted it, else why not."""
+        grant_id, sep, credential = claim.partition(_CLAIM_SEP) \
+            if isinstance(claim, str) else ("", "", "")
+        if not (grant_id and sep and credential):
+            return "the claim is not one this route answered"
+        row, unread = _read_grant(grant_id, None, None)
+        if unread is not None:
+            return unread
+        if row is None:
+            return "no such grant"
+        whole = Claim(grant_id, credential, row["name"], row["recipient"])
+        try:
+            posted = deliver(whole, invocation, text, kind="finding")
         except ValueError as exc:
             return str(exc)
         if posted.outcome == POSTED:

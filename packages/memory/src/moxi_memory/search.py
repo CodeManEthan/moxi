@@ -139,7 +139,8 @@ class Result:
 
 # -- the query ------------------------------------------------------------------------
 
-def _token_char(ch: str) -> bool:
+def token_char(ch: str) -> bool:
+    """Whether `ch` is part of a token under the index tokenizer's Unicode rule."""
     category = unicodedata.category(ch)
     return not (category[0] in "ZPS" or category in _SEPARATES)
 
@@ -163,7 +164,7 @@ def cut(query: str) -> tuple[str, ...]:
             word.clear()
 
     for ch in query:
-        if _token_char(ch):
+        if token_char(ch):
             word.append(ch)
         else:
             end()
@@ -401,4 +402,4 @@ def stamp(epoch: float | None) -> str:
 
 __all__ = ["MAX_TOKENS", "Hit", "Filling", "Result", "IndexMissing", "IndexUnreadable",
            "StateUnreadable", "cut", "match", "match_every", "since_seconds", "filling",
-           "rebuilding", "search", "stamp"]
+           "rebuilding", "search", "stamp", "token_char"]

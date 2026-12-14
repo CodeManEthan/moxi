@@ -11,15 +11,15 @@ from moxi import cli, config, modules
 from moxi.units import switch_problem
 
 import moxi_rounds.api
-from moxi_rounds import ci_times, module, notices, paths, sweeping, trial
+from moxi_rounds import ci_times, module, notices, paths, render_step, sweeping, trial
 
 
 def test_the_module_loads_at_interface_one_with_its_read_api():
-    for iface in (1, 2, 3, 4, 5, 6):
+    for iface in (1, 2, 3, 4, 5, 6, 7):
         found = modules.load("rounds", interface=iface)
         assert found.state == modules.PRESENT, found.reason
         assert found.api is moxi_rounds.api
-    assert modules.load("rounds", interface=7).state != modules.PRESENT
+    assert modules.load("rounds", interface=8).state != modules.PRESENT
 
 
 def test_the_announcement_names_the_command_the_settings_and_their_check():
@@ -57,9 +57,9 @@ def test_the_announcement_declares_no_variable_of_its_own():
     assert dict(found.internal_env) == {} and dict(found.session_env) == {}
 
 
-def test_the_stores_are_ci_times_the_index_the_sweeps_log_the_notice_log_and_the_trials():
+def test_the_stores_are_ci_times_the_index_the_shots_the_logs_and_the_trials():
     found = modules.load("rounds")
-    assert set(found.stores) == {"ci_times", "index", "sweeps", "notices", "trials"}
+    assert set(found.stores) == {"ci_times", "index", "shots", "sweeps", "notices", "trials"}
     times = found.stores["ci_times"]
     assert (times["root"], times["path"], times["kind"]) == ("cache", ci_times.CACHE_DIR,
                                                              "dir")
@@ -68,6 +68,11 @@ def test_the_stores_are_ci_times_the_index_the_sweeps_log_the_notice_log_and_the
     assert (index["root"], index["path"], index["kind"]) == ("data", "index.db", "sqlite")
     assert index["rebuildable"] is True and index["lazy"] is True
     assert index["path"] == paths.INDEX_FILE
+    shots = found.stores["shots"]
+    assert (shots["root"], shots["path"], shots["kind"]) == ("data", render_step.SHOTS, "dir")
+    assert shots["private"] is True and shots["rebuildable"] is True
+    # Nothing sweeps the shots by age: a build's finish or drop removes them.
+    assert "retention" not in shots
     sweeps = found.stores["sweeps"]
     assert (sweeps["root"], sweeps["path"], sweeps["kind"]) == ("state", "sweep.jsonl",
                                                                 "jsonl")

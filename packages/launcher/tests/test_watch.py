@@ -18,7 +18,7 @@ import pytest
 from moxi import config, files, modules, proc, units
 from moxi.paths import Layout
 
-from moxi_launcher import catalog, doctor, module, store, tick, waits, watch
+from moxi_launcher import catalog, doctor, module, store, tick, tick_stamp, waits, watch
 
 #: The time every pass here runs at.
 NOW = datetime(2026, 12, 2, 12, 0, tzinfo=timezone.utc).timestamp()
@@ -83,7 +83,7 @@ class Said:
 
 class FakeTeller:
     def __init__(self):
-        self.tells, self.retried = [], []
+        self.tells, self.operators, self.retried = [], [], []
 
     def tell(self, module_name, name, key, to, text, **options):
         self.tells.append(SimpleNamespace(module=module_name, name=name, key=tuple(key),
@@ -93,6 +93,12 @@ class FakeTeller:
     def retry_told(self, module_name, prefix=None):
         self.retried.append(tuple(prefix or ()))
         return ()
+
+    def tell_operator(self, module_name, name, key, text, ring_line, *, ring=True):
+        self.operators.append(SimpleNamespace(
+            module=module_name, name=name, key=tuple(key), text=text,
+            ring_line=ring_line, ring=ring))
+        return SimpleNamespace(copy_state="sent", ring_state="rung" if ring else "off")
 
 
 def teller(level=watch.HEADS_UP_INTERFACE):
@@ -675,11 +681,13 @@ class FakeRounds:
                            for i, name in enumerate(self.leads)]}
 
 
-def launch(*, identity="rounds-lead", harness="claude", keep_warm="on"):
+def launch(*, identity="rounds-lead", harness="claude", keep_warm="on",
+           directors=("director",)):
     conn = store.connect()
     try:
         store.insert(conn, request_id="r1", by="ann", harness=harness, target="slot",
-                     cwd="/work", values={"keep_warm": keep_warm}, argv=[harness],
+                     cwd="/work", values={"keep_warm": keep_warm,
+                                           "director": list(directors)}, argv=[harness],
                      env={}, posture="operator", session_id=SID, slot="3",
                      identity=identity)
         conn.execute("UPDATE launches SET endpoint = ? WHERE request_id = ?",
@@ -714,12 +722,13 @@ def test_a_lead_cold_with_subagents_at_work_is_told_once_a_spell():
     [spell] = found.cold
     assert spell.lead == "rounds-lead" and spell.told
     [told] = comms.api.tells
-    assert told.to == ["rounds-lead"] and "to_queue_owner" not in told.options
+    assert told.to == ["director"] and "to_queue_owner" not in told.options
     assert told.options["heads_up"] == "session went cold with work out"
     assert told.key[0] == "cold-lead" and told.key[1:3] == ("r1", SID)
-    assert told.text.startswith("launcher: your session went cold at ")
-    assert told.text.endswith("with work out: subagents b2-builder, b2-checker. Their "
-                              "results wait for you; read them now.")
+    assert told.text.startswith(f"launcher: rounds-lead's session {SID} went cold at ")
+    assert told.text.endswith(f"with work out: subagents b2-builder, b2-checker. It can't "
+                              f"take this in. Relaunch it from outside: moxi launcher "
+                              f"relaunch {SID}.")
     item = SimpleNamespace(request_id="r1", session_id=SID, identity="rounds-lead")
     watch.run(now=NOW + 300, comms=comms, rounds_api=FakeRounds("rounds-lead"),
               cache=FakeCache(25.0), turns=FakeTurns(session), directing=None,
@@ -813,7 +822,74 @@ def test_a_comms_without_the_heads_up_gets_none():
     assert "heads_up" not in told.options
 
 
+def test_a_cold_lead_goes_to_the_fallback_but_never_to_itself():
+    turn_on()
+    config.set_value("launcher", "relaunch.fallback", value="queue-owner", by="test")
+    comms = teller(watch.OPERATOR_INTERFACE)
+    cold_pass(comms, session=FakeSession([agent("a1")]), directors=("rounds-lead",))
+    [told] = comms.api.tells
+    assert told.to == ["queue-owner"]
+    assert "rounds-lead" not in told.to
+
+
+def test_a_cold_lead_with_no_agent_recipient_copies_the_operator_without_a_ring_at_off():
+    turn_on()
+    comms = teller(watch.OPERATOR_INTERFACE)
+    cold_pass(comms, session=FakeSession([agent("a1")]), directors=())
+    assert comms.api.tells == []
+    [told] = comms.api.operators
+    assert told.key[0] == "cold-lead" and told.ring is False
+
+
 def test_a_lead_named_with_its_scope_answers_to_its_scoped_name():
     assert watch.is_lead("rounds-lead", "moxi", {"rounds-lead@moxi"}) == "rounds-lead@moxi"
     assert watch.is_lead("rounds-lead", None, {"rounds-lead"}) == "rounds-lead"
     assert watch.is_lead(None, None, {"rounds-lead"}) is None
+
+
+def test_a_live_holder_reads_tick_running_then_hung_and_a_gone_one_is_said():
+    """The watch names a running, hung, or gone holder of the queue lock."""
+    turn_on()
+    write_runs(*every_minute(60, 20))
+    comms = teller()
+    with held_lock(tick.lock_path()):
+        pid = tick_stamp.lock_holder()
+        assert pid is not None and pid != os.getpid()
+        first = queue_pass(comms)
+        assert first.reading.code == watch.TICK_RUNNING
+        assert f"pid {pid}, alive" in first.reading.words
+        assert watch.read_record().holder.pid == pid
+        second = queue_pass(comms, now=NOW + 300)
+    assert second.reading.code == watch.LOCK_HELD
+    assert f"pid {pid} has held the queue's lock" in second.reading.words
+    assert "looks hung" in second.reading.words
+    assert [tell.key[:2] for tell in comms.api.tells] == [
+        (watch.STOP_KEY, watch.TICK_RUNNING), (watch.STOP_KEY, watch.LOCK_HELD)]
+    gone = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"],
+                          capture_output=True, text=True, check=True)
+    dead = int(gone.stdout)
+    files.atomic_write(tick.lock_path(), f"{dead}\n")
+    third = queue_pass(teller(), now=NOW + 600)
+    assert third.reading.code == watch.NO_TICK
+    assert f"the lock's last holder, pid {dead}, is gone" in third.reading.words
+    assert watch.read_record().holder is None
+
+
+def test_a_reused_pid_left_in_the_lock_file_does_not_read_tick_running():
+    """A pid a dead holder left, reused by a process started after the lock file was
+    written, reads as gone, not as a running tick."""
+    turn_on()
+    write_runs(*every_minute(60, 20))
+    sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        started = proc.identity(sleeper.pid).started
+        files.atomic_write(tick.lock_path(), f"{sleeper.pid}\n")
+        written = started - 60
+        os.utime(tick.lock_path(), (written, written))
+        result = queue_pass(teller())
+    finally:
+        sleeper.kill()
+        sleeper.wait(timeout=30)
+    assert result.reading.code == watch.NO_TICK
+    assert f"the lock's last holder, pid {sleeper.pid}, is gone" in result.reading.words
+    assert watch.read_record().holder is None

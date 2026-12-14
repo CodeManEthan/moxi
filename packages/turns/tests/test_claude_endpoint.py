@@ -22,7 +22,7 @@ from moxi_turns import claude_leg as leg
 from moxi_turns import claude_endpoint, claude_stale, client, listeners, protocol
 from moxi_turns.claude_endpoint import ClaudeHarness
 from moxi_turns import endpoint as endpoint_mod
-from moxi_turns.endpoint import Endpoint
+from moxi_turns.endpoint import WAKE_FLOOR_ROW, Endpoint
 from moxi_turns.listeners import Listener, Registry
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32",
@@ -91,6 +91,7 @@ def test_the_first_line_and_no_hello_before_the_session_id(claude):
     assert s.capabilities == frozenset({"deliver", "only-if-idle", "steer", "stop-handler",
                                         "clear", "exit", "compact", "agents",
                                         "stop-shells", "guards", "after-tool", "usage",
+                                        "reply-text",
                                         "environ", "fork", "keep", "stale-agents"})
     assert s.info["mod_version"] == "0.1.0"
 
@@ -408,6 +409,148 @@ def _stale_transcripts(runner, root, *agent_ids):
 STALE = {"id": "old", "type": "general-purpose", "description": "d", "status": "waiting"}
 
 
+class _Clock:
+    """A monotonic clock the test moves."""
+
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+def _carrying(claude, monkeypatch, record_path=None):
+    """A new endpoint whose runner, loaded again mid-turn, carries turn T1: the endpoint,
+    its runner, the fake clock, every turn event emitted in order, and the ledger's open
+    turn as `learn_session` found it."""
+    ep, runner = claude(session=None)
+    clock = _Clock()
+    ep.harness.clock = clock
+    ep.harness.carry_tick_s = 3600               # the test looks itself
+    emitted, at_learn = [], []
+    emit, learn = ep._emit, ep.learn_session
+    monkeypatch.setattr(ep, "_emit", lambda ev: (emitted.append(ev), emit(ev)))
+    monkeypatch.setattr(ep, "learn_session",
+                        lambda sid: (at_learn.append(ep.ledger.open), learn(sid))[1])
+    runner.session("s-1", transcript_path=record_path, turn_id="T1")
+    ep.open()
+    return ep, runner, clock, emitted, at_learn
+
+
+def _turn_events(emitted):
+    return [(type(e).__name__, e.turn_id, getattr(e, "outcome", None), e.deliveries)
+            for e in emitted if type(e).__name__ in ("TurnStarted", "TurnEnded")]
+
+
+def _assistant_end(path, stop_reason="end_turn"):
+    path.write_text(json.dumps({"type": "user", "timestamp": "2026-12-01T00:00:00Z",
+                                "message": {"role": "user", "content": "go"}}) + "\n"
+                    + json.dumps({"type": "assistant", "timestamp": "2026-12-01T00:00:01Z",
+                                  "message": {"role": "assistant",
+                                              "stop_reason": stop_reason}}) + "\n")
+
+
+def test_a_carried_turn_opens_before_the_session_is_known_and_ends_at_its_complete(
+        claude, monkeypatch):
+    ep, runner, _, emitted, at_learn = _carrying(claude, monkeypatch)
+    assert at_learn[0] is not None and at_learn[0].turn_id == "T1" and at_learn[0].carried
+    f = turns.find(session_id="s-1").facts()
+    assert f.turn_open and f.turn.turn_id == "T1"
+    runner.turn_complete("T1")
+    assert _turn_events(emitted) == [("TurnStarted", "T1", None, ()),
+                                     ("TurnEnded", "T1", "answer", ())]
+    assert not turns.find(session_id="s-1").facts().turn_open
+
+
+def test_a_turn_already_open_is_not_carried(claude):
+    ep, runner = claude(session=None)
+    runner.turn_start("T2")
+    runner.session("s-1", turn_id="T1")
+    ep.open()
+    f = turns.find(session_id="s-1").facts()
+    assert (f.turn_number, f.turn.turn_id, ep.ledger.open.carried) == (1, "T2", False)
+
+
+def test_uncarried_ends_the_carried_turn_and_changes_no_other(claude, monkeypatch):
+    ep, runner, _, emitted, _ = _carrying(claude, monkeypatch)
+    runner.report(leg.R_TURN_UNCARRIED, turn_id="T0")      # not the carried one
+    assert ep.ledger.open is not None
+    runner.report(leg.R_TURN_UNCARRIED, turn_id="T1")
+    assert ep.ledger.open is None
+    assert _turn_events(emitted)[-1] == ("TurnEnded", "T1", "error", ())
+    runner.turn_start("T2")
+    runner.report(leg.R_TURN_UNCARRIED, turn_id="T2")      # a turn that started here
+    assert ep.ledger.open.turn_id == "T2"
+
+
+def test_a_newer_turn_start_ends_the_carried_turn(claude, monkeypatch):
+    ep, runner, _, emitted, _ = _carrying(claude, monkeypatch)
+    runner.turn_start("T2")
+    assert _turn_events(emitted)[1:] == [("TurnEnded", "T1", "error", ()),
+                                         ("TurnStarted", "T2", None, ())]
+
+
+def test_the_carry_bound_ends_a_quiet_carried_turn_and_its_late_end_still_goes_out(
+        claude, monkeypatch, tmp_path):
+    record = tmp_path / "s-1.jsonl"
+    _assistant_end(record, stop_reason="tool_use")       # the turn's last record runs on
+    ep, runner, clock, emitted, _ = _carrying(claude, monkeypatch, str(record))
+    d = turns.find(session_id="s-1").deliver("digest")
+    clock.now += claude_endpoint.CARRY_QUIET_S - 1
+    ep.harness.carry_tick()
+    assert ep.ledger.open is not None and runner.no_line()
+    clock.now += 1
+    ep.harness.carry_tick()
+    assert ep.ledger.open is None
+    assert runner.next_line()["delivery"] == d.id        # the waiting delivery goes
+    runner.turn_complete("T1")                           # its real end, after the bound's
+    assert _turn_events(emitted)[1:] == [("TurnEnded", "T1", "error", ()),
+                                         ("TurnEnded", "T1", "answer", ())]
+
+
+def test_runner_traffic_or_a_transcript_write_keeps_a_carried_turn(
+        claude, monkeypatch, tmp_path):
+    record = tmp_path / "s-1.jsonl"
+    _assistant_end(record, stop_reason="tool_use")
+    ep, runner, clock, _, _ = _carrying(claude, monkeypatch, str(record))
+    clock.now += claude_endpoint.CARRY_QUIET_S - 10
+    runner.post(leg.PATH_CONTEXT, {"event": "prompt"})    # a runner ask moves it
+    clock.now += 20
+    ep.harness.carry_tick()
+    assert ep.ledger.open is not None
+    clock.now += claude_endpoint.CARRY_QUIET_S - 10
+    os.utime(record, (1, 1))                              # a changed mtime, any value
+    ep.harness.carry_tick()
+    clock.now += 20
+    ep.harness.carry_tick()
+    assert ep.ledger.open is not None
+
+
+@pytest.mark.parametrize("path", [leg.PATH_LIVE, leg.PATH_AGENTS, leg.PATH_RECENT])
+def test_an_endpoint_answer_does_not_keep_a_carried_turn_open(
+        claude, monkeypatch, path):
+    ep, runner, clock, _, _ = _carrying(claude, monkeypatch)
+    clock.now += claude_endpoint.CARRY_QUIET_S - 1
+    runner.post(path, {"ask": 999})
+    clock.now += 1
+    ep.harness.carry_tick()
+    assert ep.ledger.open is None
+
+
+def test_a_transcript_whose_last_record_ends_the_turn_ends_the_carried_turn_once_still(
+        claude, monkeypatch, tmp_path):
+    record = tmp_path / "s-1.jsonl"
+    _assistant_end(record)
+    ep, runner, clock, emitted, _ = _carrying(claude, monkeypatch, str(record))
+    clock.now += claude_endpoint.CARRY_SETTLE_S - 1
+    ep.harness.carry_tick()
+    assert ep.ledger.open is not None
+    clock.now += 1
+    ep.harness.carry_tick()
+    assert ep.ledger.open is None
+    assert _turn_events(emitted)[-1] == ("TurnEnded", "T1", "error", ())
+
+
 def _projects_dir():
     """The `projects` folder of the Claude Code folder the test's environment places."""
     from moxi import paths
@@ -720,6 +863,50 @@ def test_a_long_context_ask_runs_once_while_the_runner_polls(claude):
         assert SLOW_CONTEXT_CALLS == ["prompt"]
     finally:
         SLOW_CONTEXT_RELEASE.set()
+
+
+def test_an_abandoned_wake_prompt_puts_the_finding_back(claude):
+    """A wake prompt the runner abandons before taking the answer puts its items back."""
+    started = threading.Event()
+    release = threading.Event()
+    done = threading.Event()
+
+    def block(event):
+        started.set()
+        release.wait(2)
+        done.set()
+        return "row text"
+
+    registry = Registry((Listener("slow", frozenset({"prompt"}),
+                                  f"{__name__}:block", _fn=block),))
+    ep, runner = claude(registry=registry)
+    try:
+        ep.register_child("w1", "sub", delivery="with-prompt", late_report="wake")
+        ep.place_report("w1", "kept", kind="deliver", report_kind="finding")
+        line = None
+        for _ in range(4):
+            got = runner.next_line(timeout=2)
+            if got.get("op") == "submit":
+                line = got
+                break
+        assert line is not None and line["text"] == "Message from sub"
+        assert runner.enter(line["nonce"], draft=False, agents=0)["verdict"] == "pass"
+        first = runner.post(leg.PATH_CONTEXT, {
+            "event": "prompt", "session_id": "s-1", "text": "Message from sub",
+            "wait_ms": 50, "abandon_ms": 80})
+        assert first["pending"] is True and started.wait(1)
+        deadline = time.monotonic() + 1
+        while ep.harness._context_tasks and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ep.harness._context_tasks == {}
+        release.set()
+        assert done.wait(2)
+        deadline = time.monotonic() + 2
+        while not ep._wake_items and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ep.after_tool("Read") == "Finding from sub:\nkept"
+    finally:
+        release.set()
 
 
 def test_an_abandoned_context_ask_is_forgotten_at_its_bound(claude):
@@ -1729,6 +1916,42 @@ def test_after_tool_floors_usage_and_the_prompt_through_the_leg(claude):
     assert [(c[0], c[2], c[3], c[4]) for c in seen] == [
         ("usage", None, None, reading), ("prompt", "hi there", "composer", None)]
     assert all(c[1] == ep.harness.cwd for c in seen)
+
+
+def test_a_waiting_finding_publishes_a_floor_and_rides_the_tool_result(claude):
+    """While hidden items wait, the floor map names `WAKE_FLOOR_ROW` at 0, so a runner
+    whose other rows are below the context still asks; the ask names only that row
+    and the finding comes back as context. Once the items are taken the row leaves."""
+    import listener_targets
+
+    listener_targets.CALLS.clear()
+    listener_targets.FLOOR["value"] = 50_000
+    registry = Registry((
+        Listener("usage", frozenset({"after-tool"}), "listener_targets:after",
+                 "listener_targets:floor"),))
+    ep, runner = claude(registry=registry)
+    runner.post(leg.PATH_CONTEXT, {"event": "ready", "source": "startup",
+                                   "session_id": "s-1"})
+    floors = runner.next_line(timeout=2)
+    assert floors == {"op": "floors", "rows": {"listener_targets:after": 50_000}}
+    ep.turn_started("turn-1")
+    ep.register_child("w1", "sub", delivery="with-prompt", late_report="wake")
+    ep.place_report("w1", "the hidden finding", kind="deliver", report_kind="finding")
+    published = runner.next_line(timeout=2)
+    assert published == {"op": "floors", "rows": {
+        "listener_targets:after": 50_000, WAKE_FLOOR_ROW: 0}}
+    answer = runner.post(leg.PATH_AFTER_TOOL, {
+        "call": {"tool": "Read", "tool_use_id": "u1", "agentId": None, "is_error": False},
+        "rows": [WAKE_FLOOR_ROW]})
+    assert answer == {"ok": True, "context": "Finding from sub:\nthe hidden finding"}
+    assert [c for c in listener_targets.CALLS if c[0] == "after"] == []
+    assert ep.invocations.state("w1") == {"state": "open", "end": None}
+    cleared = runner.next_line(timeout=2)
+    assert cleared == {"op": "floors", "rows": {"listener_targets:after": 50_000}}
+    assert WAKE_FLOOR_ROW not in ep.gate_floors()
+    assert runner.post(leg.PATH_AFTER_TOOL, {
+        "call": {"tool": "Read", "tool_use_id": "u2", "agentId": None},
+        "rows": []}) == {"ok": True, "context": None}
 
 
 def test_an_after_tool_events_cwd_is_the_launch_dir_not_the_calls(claude):

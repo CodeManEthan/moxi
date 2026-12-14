@@ -337,8 +337,9 @@ class Session:
     `info` is the last `session` answer: `harness`, `pid` (the harness process, the
     root of the session's process tree), `endpoint_pid` (the process serving the
     endpoint), `session_id`, `earlier`, `cwd`, `nonce`, `started`, `endpoint_version`,
-    `mod_version`, `trouble` when the endpoint has some, and `after_tool_dropped` once an
-    after-tool row has had a call's input and result dropped. `refresh()` asks again.
+    `mod_version`, optional `transport`, `trouble` when the endpoint has some, and
+    `after_tool_dropped` once an after-tool row has had a call's input and result dropped.
+    `refresh()` asks again.
     `capabilities` is what the session offers, as its hello answered. Close it with
     `close()`, or use it as a context manager; collecting it closes it too.
     """
@@ -385,6 +386,10 @@ class Session:
     @property
     def endpoint_pid(self) -> int | None:
         return self._info.get("endpoint_pid")
+
+    @property
+    def transport(self) -> str | None:
+        return self._info.get("transport")
 
     @property
     def session_id(self) -> str | None:
@@ -522,6 +527,7 @@ class Session:
 
     def register_invocation(self, invocation: str, child: str, *, hold: str = "none",
                             wait_s: float = 0.0, launch_s: float | None = None,
+                            life_s: float | None = None,
                             lifetime: str = "until-report",
                             delivery: str = "while-running",
                             late_report: str = "at-once") -> dict[str, Any]:
@@ -530,7 +536,8 @@ class Session:
         `TurnsError`."""
         return self._invocation_call("invocation.register", {
             "invocation": invocation, "child": child, "hold": hold, "wait_s": wait_s,
-            "launch_s": launch_s, "lifetime": lifetime, "delivery": delivery,
+            "launch_s": launch_s, "life_s": life_s, "lifetime": lifetime,
+            "delivery": delivery,
             "late_report": late_report})
 
     def invocation(self, invocation: str) -> dict[str, Any]:
@@ -539,12 +546,17 @@ class Session:
         `TurnsError`."""
         return self._invocation_call("invocation", {"invocation": invocation})
 
-    def report(self, text: str) -> dict[str, Any]:
+    def report(self, text: str, *, finding: bool = False) -> dict[str, Any]:
         """Hand this session's report to its endpoint, which keeps it for the check at
         the session's Stop. Answers `{held, reason, invocation}`: `held` true with
         `reason` the held answer (`report.HELD`, or `report.HELD_ONE_WORD` in a Claude
-        Code fork), or false with `no-report-owed`. Raises `TurnsError`."""
-        raw = self._read(self._short, "report", READ_S, {"text": text})
+        Code fork), or, with `finding`, the sent answer; false with a refusal. A finding
+        is unchecked and changes no candidate, tries or invocation state. Raises
+        `TurnsError`."""
+        if not isinstance(finding, bool):
+            raise ValueError("finding is true or false")
+        raw = self._read(self._short, "report", READ_S,
+                         {"text": text, "finding": finding})
         if not isinstance(raw, dict) or not isinstance(raw.get("held"), bool):
             raise TurnsError(f"the endpoint at {self.address} answered report with "
                              f"{raw!r}", why="unreadable")
@@ -594,10 +606,11 @@ class Session:
                 refuse_agents: bool = False, ref: str | None = None,
                 by: str | None = None, senders: Iterable[str] = (),
                 keep: bool = False, report: str | None = None,
-                invocation: str | None = None) -> Delivery:
+                report_kind: str = "report", invocation: str | None = None) -> Delivery:
         """Hand `text` to the session as the next input. `report` is the invocation id of
         a child's accepted report this text carries: the endpoint places it by that id
         (into the prompt holding for it) and may settle the delivery at once.
+        `report_kind` is `report` or `finding` when `report` is set.
         `invocation`, on a reporting child that lives with its parent, is the invocation
         id of a later brief this text is: the endpoint puts the child's duty line ahead
         of it, and the duty moves to that invocation when its turn starts; a session
@@ -626,12 +639,14 @@ class Session:
                           refuse_draft=refuse_draft, refuse_agents=refuse_agents)
         if report is not None:
             params["report"] = report
+            params["report_kind"] = report_kind
         if invocation is not None:
             params["invocation"] = invocation
         return self._hand("deliver", params, ref, keep=keep)
 
     def steer(self, text: str, *, ref: str | None = None, by: str | None = None,
-              senders: Iterable[str] = (), report: str | None = None) -> Delivery:
+              senders: Iterable[str] = (), report: str | None = None,
+              report_kind: str = "report") -> Delivery:
         """Hand `text` into the turn now running. A session with no turn running refuses
         it `idle`. `by`, `senders` and `report` are as `deliver`'s."""
         _check_text(text)
@@ -641,6 +656,7 @@ class Session:
             params["ref"] = ref
         if report is not None:
             params["report"] = report
+            params["report_kind"] = report_kind
         return self._hand("steer", params, ref)
 
     def fork(self, text: str, *, by: str, ref: str | None = None, keep: bool = False,

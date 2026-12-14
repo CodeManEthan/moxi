@@ -4,7 +4,7 @@ stamped with its adapter's own."""
 
 from __future__ import annotations
 
-from claim_kit import FakeProc, wait_for
+from claim_kit import FakeProc, wait_for, wait_for_claim
 from conftest import LAUNCHES
 from moxi_comms import claimfile, claimhold
 from moxi_comms.adapters import session
@@ -30,14 +30,16 @@ def test_a_respawned_shim_comes_back_holding_its_recorded_claim(rig):
     assert first.identity == PLANNER and PLANNER in rig.daemon.bindings
     first.stop()                                  # the file stays; the root still lives
     assert wait_for(lambda: PLANNER not in rig.daemon.bindings)
-    assert claimfile.read("sess-r")["claim"]["qualified"] == PLANNER
+    record = wait_for_claim("sess-r")
+    assert record["claim"]["qualified"] == PLANNER
     again = rig.shim(scope="proj-a", claim_key="sess-r", claim_roots=roots,
                      claim_proc=proc)             # no name of its own
     assert again.identity == PLANNER, "the recorded claim, not the respawn's arguments"
     assert again.claims.state == "bound" and again.claims.claim["qualified"] == PLANNER
     assert "slot" not in again.claims.claim
     assert PLANNER in rig.daemon.bindings
-    assert claimfile.read("sess-r")["state"] == "bound"
+    record = wait_for_claim("sess-r", lambda row: row["state"] == "bound")
+    assert record["state"] == "bound"
 
 
 def test_a_session_never_inherits_its_wrappers_claim_socket():
