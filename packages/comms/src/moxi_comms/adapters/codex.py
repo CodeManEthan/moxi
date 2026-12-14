@@ -20,6 +20,8 @@ from .hosted import (ANSWER, FIND_STEP, FLUSH_RETRY, MCP_TOKEN_CAPABILITY, RELOA
 log = logging.getLogger("comms.codex")
 
 ADAPTER_KIND = "codex"
+#: The harness name of the sessions a Codex adapter takes.
+HARNESS = "codex"
 
 
 def layer_one_text(roster_info, comms: str = BARE_COMMS, *, directors=(),
@@ -75,7 +77,7 @@ def by_launcher(sessions, launched: int, ancestry=None):
     found = None
     for session in sessions:
         pid = session.pid
-        if (found is None and session.harness == "codex" and isinstance(pid, int)
+        if (found is None and session.harness == HARNESS and isinstance(pid, int)
                 and launched in ancestry(pid)[1:LAUNCHER_DEPTH + 1]):
             found = session
         else:
@@ -88,6 +90,7 @@ class CodexAdapter(HostedAdapter):
 
     KIND = ADAPTER_KIND
     HEADLESS_KIND = "codex"
+    HARNESS = HARNESS
     STATE_NOUN = "thread-id file"
     log = log
 

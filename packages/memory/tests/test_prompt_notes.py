@@ -1,6 +1,7 @@
 """The prompt-note switch, listener record, retention and status summary."""
 
 from contextlib import contextmanager
+import sys
 import time
 from types import SimpleNamespace
 
@@ -37,6 +38,7 @@ def clear_process_state(monkeypatch):
 def test_a_switch_turned_on_after_the_endpoint_started_records_unbound():
     assert listeners.prompt_wait_ms({}) is None
     write_config("[prompt_note]\nenabled = true\n")
+    state.connect().close()
 
     assert listener.prompt(event()) == listener.REMINDER
 
@@ -207,6 +209,8 @@ def test_a_write_removes_records_older_than_ninety_days_and_keeps_no_text():
     assert "prompt" not in columns and "note" not in columns and "text" not in columns
 
 
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="Windows: memory's index locks with fcntl there for now")
 def test_status_reports_scope_and_the_last_seven_days():
     now = time.time()
     write_config("[prompt_note]\nidentities = ['one', 'two']\n")

@@ -24,7 +24,7 @@ from moxi_comms.adapters.codex import CodexAdapter, HostGone, layer_one_hash
 from moxi_comms.adapters.codex_roster import CodexAgent
 from moxi_dev.testing import PROC_WAIT_S
 
-from fake_turns import FakeSession, fake_find
+from fake_turns import CODEX, FakeSession, fake_find
 
 
 @pytest.fixture(autouse=True)
@@ -149,6 +149,28 @@ def test_the_look_ignores_an_ancestor_session_until_the_hosts_own_appears(
     assert adapter.session is own and adapter.thread_id == "own"
 
 
+def test_a_session_of_another_harness_at_the_hosts_pid_is_never_taken(
+        rig, launch, caplog):
+    """A harness name comms has no note for is not this adapter's: the session is closed
+    and the look goes on until the host's own answers. The log says so once."""
+    other = FakeSession("other")
+    other.harness = "copilot"
+    looks = []
+
+    def find(pid, timeout):
+        looks.append(pid)
+        return other if len(looks) < 3 else adapter.fake
+
+    adapter = launch(start=False, find_step=0.01)
+    adapter._find = find
+    with caplog.at_level("WARNING", logger="comms.codex"):
+        adapter.start()
+    assert adapter.session is adapter.fake and other.closed
+    assert looks == [4242] * 3
+    said = [r for r in caplog.records if "'copilot' session" in r.getMessage()]
+    assert len(said) == 1
+
+
 def test_a_host_that_ends_before_its_session_is_ready_ends_the_look(rig, launch):
     adapter = launch(start=False, alive=lambda: False)
     adapter._find = lambda pid, timeout: pytest.fail("no look once the host has ended")
@@ -206,6 +228,17 @@ def test_the_stop_handler_is_taken_at_the_launch(rig, launch):
     assert adapter.fake.holder is not None
     adapter.stop()
     assert adapter.fake.holder.closed
+
+
+def test_a_session_without_a_stop_handler_is_bound_with_none_asked_for(rig, launch):
+    """The stop handler is a capability: a session that doesn't offer it is still bound,
+    and its mail goes in at its turn boundaries."""
+    session = FakeSession(capabilities=CODEX - {"stop-handler"})
+    adapter = launch(session=session)
+    assert adapter.session is session and session.holder is None
+    send(rig, "no stop handler")
+    assert delivered(session)
+    adapter.stop()
 
 
 # --------------------------------------------------------------------------- delivery
@@ -279,6 +312,7 @@ def test_a_refused_delivery_is_unhandled_at_once_and_not_put_back(rig, launch, f
     assert len(adapter.fake.delivered) == 1, "not handed again at once"
     adapter.fake.answer = "start"
     adapter.fake.start_turn()
+    rig.clock.advance(5)
     adapter.fake.end_turn("answer")              # the next release point
     rows = delivered(adapter.fake, 2)
     assert "try again" in rows[1].text and rows[1].steer is False
