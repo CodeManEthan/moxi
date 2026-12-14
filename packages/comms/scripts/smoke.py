@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -42,17 +43,31 @@ BIN = Path(sys.executable).parent
 #: on stdin, one JSON line `{"argv": [...], "env": {...}}`, as its own child, inside the
 #: session, and writes one JSON line back. At EOF it stops the shim and exits.
 SESSION_ROOT = r"""
-import json, subprocess, sys
-shim = subprocess.Popen(json.loads(sys.argv[1]), stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL)
+import json, os, subprocess, sys
+log = open(sys.argv[2], "wb")
+# The shim reads no stdin. On Windows a child that inherits this root's command
+# pipe as stdin can block before it runs, so it gets none.
+shim = subprocess.Popen(json.loads(sys.argv[1]), stdout=log, stderr=log,
+                        stdin=subprocess.DEVNULL)
+log.write(f"session root pid {os.getpid()} started shim pid {shim.pid}\n".encode())
+log.flush()
 try:
     for line in sys.stdin:
         req = json.loads(line)
-        out = subprocess.run(req["argv"], env=req["env"], capture_output=True, text=True)
-        sys.stdout.write(json.dumps({"returncode": out.returncode, "stdout": out.stdout,
-                                     "stderr": out.stderr}) + "\n")
+        try:
+            out = subprocess.run(req["argv"], env=req["env"], capture_output=True,
+                                 text=True, timeout=90)
+            got = {"returncode": out.returncode, "stdout": out.stdout,
+                   "stderr": out.stderr}
+        except subprocess.TimeoutExpired:
+            got = {"returncode": -1, "stdout": "", "stderr": "timed out after 90 s"}
+        sys.stdout.write(json.dumps(got) + "\n")
         sys.stdout.flush()
 finally:
+    code = shim.poll()
+    if code is not None:
+        log.write(f"shim ended with exit code {code} while its session ran\n".encode())
+        log.flush()
     shim.terminate()
     try:
         shim.wait(timeout=5)
@@ -73,9 +88,9 @@ def clean_env() -> dict:
 class Session:
     """One identity's session: its root process and the shim under it."""
 
-    def __init__(self, shim_argv, env):
+    def __init__(self, shim_argv, env, log):
         self.proc = subprocess.Popen([sys.executable, "-c", SESSION_ROOT,
-                                      json.dumps([str(a) for a in shim_argv])],
+                                      json.dumps([str(a) for a in shim_argv]), str(log)],
                                      env=env, stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, text=True)
 
@@ -100,6 +115,22 @@ class Session:
         except subprocess.TimeoutExpired:
             self.proc.kill()
             self.proc.wait()
+
+
+def shim_cmd() -> list:
+    """The command that starts a shim as its session root's own child.
+
+    A hand-run shim with `--claim-socket` takes its parent as the session's root. On
+    Linux and macOS the `moxi-comms-shim` script runs in the interpreter's own process,
+    so its parent is the root. On Windows the script is an `.exe` launcher that starts
+    the interpreter as its child (through the venv's redirector when there is one), so
+    the shim's parent would be its own launcher. There the root starts the base
+    interpreter directly, with this run's import path."""
+    if os.name != "nt":
+        return [BIN / "moxi-comms-shim"]
+    code = (f"import sys; sys.path[:0] = {sys.path!r}; "
+            "from moxi_comms.adapters.claude_shim import main; raise SystemExit(main())")
+    return [getattr(sys, "_base_executable", sys.executable), "-c", code]
 
 
 def wait(pred, timeout=10.0, what="condition"):
@@ -154,24 +185,34 @@ def main() -> int:
     os.environ.update(env)
 
     from moxi_comms.mock_record import MockRecord
-    from moxi_comms.paths import cursors_dir, comms_db
+    from moxi_comms.claimfile import serves
+    from moxi_comms.paths import claim_socket, comms_db, daemon_socket
     from moxi_comms.provision import provision
+    from moxi_comms.store.books import read_cursor
 
-    procs, sessions = [], {}
+    procs, sessions, logs = [], {}, []
     try:
-        provision(MockRecord(store), comms_db(), slots=4,
+        provision(MockRecord(store), comms_db(),
                   standing=[("main", "smoke")], operator=("900001", "operator"))
         print(f"provisioned -> {comms_db()}")
 
-        procs.append(subprocess.Popen([BIN / "moxi-comms-daemon",
-                                       "--backend-store", str(store)],
-                                      env=env, stdout=subprocess.DEVNULL,
-                                      stderr=subprocess.DEVNULL))
-        sock = runtime / "comms" / "moxi-comms-daemon.sock"
-        wait(lambda: sock.exists(), what="the daemon socket")
+        logs.append(home / "daemon.log")
+        with open(logs[-1], "wb") as daemon_fh:
+            procs.append(subprocess.Popen([BIN / "moxi-comms-daemon",
+                                           "--backend-store", str(store)],
+                                          env=env, stdout=daemon_fh, stderr=daemon_fh))
+        # The daemon's address is the core's: a socket on Linux and macOS, a named pipe
+        # on Windows. It is up when it answers a connect.
+        sock = daemon_socket()
+        wait(lambda: serves(sock), what="the daemon socket")
+        # The pipe can open before the daemon's first start is done (slow on Windows);
+        # the shims start once it answers a call.
+        wait(lambda: subprocess.run([BIN / "moxi", "comms", "agents"], env=env,
+                                    capture_output=True, timeout=90).returncode == 0,
+             timeout=60.0, what="the daemon to answer")
 
         inbox, claim = {}, {}
-        for slot, name in ((1, "planner"), (2, "reviewer")):
+        for name in ("planner", "reviewer"):
             inject = home / f"{name}.inject"
             boundary = home / f"{name}.turn"
             inbox[name] = (inject, boundary)
@@ -181,19 +222,20 @@ def main() -> int:
             # `moxi comms` runs for an identity are its root's children. Only a live
             # session holding a name sends under it: a stamp alone is refused. Every
             # socket is inside comms' runtime directory, the only place comms uses one.
-            claim[name] = runtime / "comms" / f"comms-claim-smoke-{name}.sock"
+            claim[name] = claim_socket(f"smoke-{name}")
             session_id = str(uuid.uuid4())
             transcripts = claude_dir / "projects" / f"smoke-{name}"
             transcripts.mkdir(parents=True)
             (transcripts / f"{session_id}.jsonl").touch()
             sessions[name] = Session(
-                [BIN / "moxi-comms-shim", "--comm-slot", str(slot), "--name", name,
+                [*shim_cmd(), "--name", name,
                  "--scope", "smoke", "--inject-file", str(inject),
                  "--boundary-file", str(boundary), "--claim-socket", str(claim[name])],
                 {**env, "CLAUDE_CODE_SESSION_ID": session_id,
-                 "CLAUDE_CONFIG_DIR": str(claude_dir)})
+                 "CLAUDE_CONFIG_DIR": str(claude_dir)}, home / f"{name}.log")
+            logs.append(home / f"{name}.log")
 
-        def show(argv, out, where):
+        def print_run(argv, out, where):
             print(f"  [{where}] $ moxi comms {' '.join(argv)}\n{out.stdout.rstrip()}")
             if out.returncode != 0 and out.stderr.strip():
                 print(out.stderr)
@@ -203,25 +245,27 @@ def main() -> int:
             """`moxi comms` inside the session whose claim socket `extra` carries."""
             name = next(n for n, path in claim.items()
                         if str(path) == extra.get("MOXI_COMMS_CLAIM_SOCKET"))
-            return show(argv, sessions[name].run([BIN / "moxi", "comms", *argv],
+            return print_run(argv, sessions[name].run([BIN / "moxi", "comms", *argv],
                                                  {**env, **extra}), name)
 
         def run_outside(argv, **extra):
             """`moxi comms` from this script, which is inside no session."""
-            return show(argv, subprocess.run([BIN / "moxi", "comms", *argv],
+            return print_run(argv, subprocess.run([BIN / "moxi", "comms", *argv],
                                              env={**env, **extra},
 
-                                             capture_output=True, text=True), "outside")
+                                             capture_output=True, text=True, timeout=90),
+                        "outside")
 
         planner_env = {"MOXI_COMMS_SLOT": "1", "MOXI_COMMS_NAME": "planner", "MOXI_COMMS_SCOPE": "smoke",
                        "MOXI_COMMS_CLAIM_SOCKET": str(claim["planner"])}
         reviewer_env = {"MOXI_COMMS_SLOT": "2", "MOXI_COMMS_NAME": "reviewer", "MOXI_COMMS_SCOPE": "smoke",
                         "MOXI_COMMS_CLAIM_SOCKET": str(claim["reviewer"])}
 
-        wait(lambda: "planner@smoke" in run(["agents"], **planner_env).stdout,
-             what="both shims to register")
+        wait(lambda: all(f"{n}@smoke" in run(["agents"], **planner_env).stdout
+                         for n in ("planner", "reviewer")),
+             timeout=60.0, what="both shims to register")
 
-        out = run(["send", "reviewer", "does the loop hold end to end?", "--posture", "once"],
+        out = run(["send", "reviewer@smoke", "does the loop hold end to end?", "--posture", "once"],
                   **planner_env)
         assert out.returncode == 0, out.stderr
         message_id = out.stdout.split()[1]
@@ -235,12 +279,14 @@ def main() -> int:
         assert "::to" not in digest, "the machine line must never be injected"
         print(f"  injected digest:\n      {digest.replace(chr(10), chr(10) + '      ')}")
 
-        cursor = cursors_dir() / "reviewer@smoke.json"
-        assert not cursor.exists(), "the cursor must not advance before the turn completes"
+        def cursor():
+            got = read_cursor("reviewer@smoke")
+            return got and got["cursor"]
+
+        assert cursor() != message_id, "the cursor must not advance before the turn completes"
         time.sleep(0.2)
         boundary.touch()                                    # the turn runs to completion
-        wait(lambda: cursor.exists(), what="the cursor advance")
-        assert json.loads(cursor.read_text())["cursor"] == message_id
+        wait(lambda: cursor() == message_id, what="the cursor advance")
 
         out = run(["reply", message_id, "it holds."], **reviewer_env)
         assert out.returncode == 0, out.stderr
@@ -260,25 +306,38 @@ def main() -> int:
 
         run(["send", "curator", "you are not bound yet", "--posture", "none"], **planner_env)
         stamp_only = {k: v for k, v in planner_env.items() if k != "MOXI_COMMS_CLAIM_SOCKET"}
-        out = run_outside(["send", "reviewer", "a stamp alone", "--posture", "none"],
+        out = run_outside(["send", "reviewer@smoke", "a stamp alone", "--posture", "none"],
                           **stamp_only)
-        assert out.returncode == 2, out
+        assert out.returncode == 3, out
         assert ("this process is not inside the session that holds planner@smoke — "
                 "nothing was sent.") in out.stdout, out
         # A claim socket answers only inside its own session: not this script, and not
         # the other shim's session, which has its own root.
-        out = run_outside(["send", "reviewer", "from outside", "--posture", "none"],
+        out = run_outside(["send", "reviewer@smoke", "from outside", "--posture", "none"],
                           **planner_env)
-        assert out.returncode == 2 and "not inside the session" in out.stdout, out
-        out = sessions["reviewer"].run([BIN / "moxi", "comms", "send", "reviewer", "borrowed",
+        assert out.returncode == 3 and "not inside the session" in out.stdout, out
+        out = sessions["reviewer"].run([BIN / "moxi", "comms", "send", "reviewer@smoke", "borrowed",
                                         "--posture", "none"],
                                        {**env, **planner_env})
-        show(["send", "reviewer", "borrowed (planner's socket)"], out, "reviewer")
-        assert out.returncode == 2 and "not inside the session" in out.stdout, out
+        print_run(["send", "reviewer@smoke", "borrowed (planner's socket)"], out, "reviewer")
+        assert out.returncode == 3 and "not inside the session" in out.stdout, out
         run(["agents"], **planner_env)
         run(["history", "reviewer@smoke"], **planner_env)
-        print("\nSMOKE OK: send -> route -> digest -> inject -> complete -> cursor -> reply")
+        # The doctor reads this system's install; its rows for what the smoke doesn't
+        # set up (the service unit, a login's keyring) may warn, but it must run whole.
+        out = run_outside(["doctor"])
+        assert "Traceback" not in out.stderr and out.stdout.strip(), out
+        assert re.search(r"^daemon +answers at ", out.stdout, re.M), out.stdout
+        print("\nSMOKE OK: send -> route -> digest -> inject -> complete -> cursor -> reply -> doctor")
         return 0
+    except BaseException:
+        for session in sessions.values():
+            session.close()
+        for log in logs:
+            text = log.read_text(errors="replace").strip() if log.exists() else ""
+            if text:
+                print(f"--- {log.name} ---\n{text[-4000:]}")
+        raise
     finally:
         for session in sessions.values():
             session.close()

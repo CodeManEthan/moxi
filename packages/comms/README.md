@@ -21,7 +21,8 @@ moxi comms reply 4611686018427387905 "Looks good; one nit on line 40."
 ```
 
 No account and nothing off the machine: comms keeps everything in one SQLite file in
-your home directory, and the CLI and the adapters reach the daemon over Unix sockets.
+your home directory, and the CLI and the adapters reach the daemon over a local socket
+(a Unix socket on Linux and macOS, a named pipe on Windows).
 The daemon also serves comms' tools to sessions over MCP on `127.0.0.1:8450`, a loopback
 TCP port on by default; every request needs the token minted for one session, and
 `[mcp] enabled = false` in the config file and a daemon restart turn it off. Any account
@@ -52,12 +53,13 @@ as directives, and every other message as information from a peer.
 
 ## Install
 
-Linux, Python 3.12 or later, and [uv](https://docs.astral.sh/uv/). On Windows the daemon
-and the `moxi comms` commands run, and you start the daemon yourself (`moxi-comms-daemon`;
-no service is written, and Ctrl+Break in its console stops it cleanly). A Claude Code
-session there reads the roster at its start, but no mail is delivered into it yet:
-delivery goes through turns' Claude leg, which is POSIX only. The Codex and OpenCode
-wrappers need a POSIX terminal and don't run there. macOS is not supported yet.
+Linux, macOS or Windows, Python 3.12 or later, and [uv](https://docs.astral.sh/uv/).
+Every wrapper runs on all three systems. Two things differ by system. On Windows no
+supervisor holds comms' tools port while the daemon is down, so on a machine other
+people log in to, keep the daemon running or set `[mcp] enabled = false` (see
+[docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.2/packages/comms/docs/security.md)).
+And on Windows the daemon has no clean stop: its supervisor ends it, and the next start
+closes what was open and says so.
 
 ```sh
 uv tool install moxi
@@ -78,11 +80,12 @@ command if you want one.
   file, the backend (`local`) and where that choice came from, the provisioned
   identities, and whether the daemon answers. It writes nothing.
 - `moxi install comms` also writes the daemon as a unit of your system's supervisor (a
-  systemd user unit on Linux) and starts it. On its first start the daemon provisions
+  systemd user unit on Linux, a launchd agent on macOS, a Task Scheduler task on
+  Windows) and starts it. On its first start the daemon provisions
   itself: the operator identity. Nothing else needs setting up. The unit runs the
   `moxi-comms-daemon` of the environment comms is installed in. Stop and start it with
-  `moxi services` (when services is installed) or `systemctl --user`, and check it with
-  `moxi comms doctor`.
+  `moxi services` (when services is installed) or your supervisor's own command
+  (`systemctl --user` on Linux), and check it with `moxi comms doctor`.
 
 The daemon also runs fine in the foreground, which is the simplest way to watch it.
 `moxi install comms` puts it in the `moxi` tool's environment, whose scripts uv doesn't put
@@ -92,10 +95,10 @@ on PATH, so run it by its path there:
 "$(uv tool dir)/moxi/bin/moxi-comms-daemon"
 ```
 
-The unit's `ExecStart=` names the same path, and `moxi modules --json` names the
+The unit names the same path, and `moxi modules --json` names the
 environment as `prefix`.
 
-The user service stops when you log out. To keep it running, enable lingering for your
+On Linux the user service stops when you log out. To keep it running, enable lingering for your
 user (`loginctl enable-linger $USER`); comms doesn't do that for you, because it changes
 your login policy for the whole machine.
 
@@ -174,16 +177,14 @@ mark, and that read clears the message's wait.
 | Local backend (SQLite record), daemon, `moxi comms` CLI | supported |
 | Claude Code sessions through `moxi comms claude` | supported, through Moxi turns: the session must load turns' Claude plugin; until its adapter finds the session's turns endpoint, mail to it waits and a send says `waiting` |
 | A headless Claude Code or Codex session (`--headless`), ended by its exit rule | supported for Claude Code, through Moxi turns' Claude host; experimental for Codex |
-| The daemon as a systemd user unit, written by `moxi install comms` | supported |
+| The daemon as a supervisor unit, written by `moxi install comms` (systemd on Linux, launchd on macOS, Task Scheduler on Windows) | supported |
 | Held mail, catch-up on start, delivery at turn boundaries | supported |
 | Attribution and the binding history | supported |
 | Reply enforcement for the operator's and directors' messages | supported |
 | Codex adapter (`moxi-comms-codex`) | experimental |
 | OpenCode adapter (`moxi-comms-opencode`) | experimental |
 | Cold-cache hold: a message to an agent whose prompt cache is cold waits for its next session start, /clear, compaction or turn, on any adapter and from any sender; a send comms cannot read the cache for is refused; checked on send and again by the daemon at delivery | experimental |
-| Windows: the daemon (started by hand) and the `moxi comms` commands, sending from your own terminal | supported |
-| Windows: delivery into Claude Code sessions; the Codex and OpenCode wrappers | not yet |
-| macOS | not yet |
+| Windows and macOS: the daemon, the `moxi comms` commands and every wrapper above | supported; on Windows no supervisor holds the tools port while the daemon is down, and the daemon has no clean stop there (see Install) |
 
 ## Commands
 

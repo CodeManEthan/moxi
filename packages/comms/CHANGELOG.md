@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- comms runs on Windows and macOS as on Linux: the daemon, the `moxi comms` commands,
+  the Claude, Codex and OpenCode wrappers and the headless host. The README's
+  Linux-only restriction is gone. On Windows no supervisor holds the tools port while
+  the daemon is down, and the daemon has no clean stop there; `docs/security.md` and
+  the doctor's tools row say so.
+- The end-to-end smoke (`scripts/smoke.py`) runs in CI on Linux, macOS and Windows.
+  Its session roots now record the shim's pid in the shim's log, and the shim gets no
+  stdin: on Windows a shim that inherited its root's command pipe could block before
+  it ran, so the second session never registered.
+
 - Wrappers that run a turns host now share one adapter body and one launch path. Codex
   keeps its thread record, cache path, layer one and Windows host lookup in its own
   adapter, while the Claude and Codex wrappers keep their existing commands and
