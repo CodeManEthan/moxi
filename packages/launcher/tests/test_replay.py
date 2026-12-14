@@ -15,13 +15,14 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from moxi import config
 from moxi.paths import Layout
 
 import launcher_starts as starts
 import launcher_fake_slots as fake
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
-from moxi_launcher import api, catalog, first, names, slots, store, targets
+from moxi_launcher import accounts, api, catalog, first, names, slots, store, targets
 from moxi_launcher.api import LaunchRequest, ReplayRequest
 from moxi_launcher.compose import Context, claude, codex, common
 
@@ -488,6 +489,54 @@ def test_a_replay_keeps_the_rows_profile_and_usage_roots(work, harness, no_exec,
     assert row("r2").values["usage_state_home"] == second_usage
 
 
+def test_a_replay_keeps_its_recorded_account_after_the_default_and_shell_move(
+        work, harness, no_exec, monkeypatch, tmp_path):
+    main = tmp_path / "accounts" / "main"
+    backup = tmp_path / "accounts" / "backup"
+    rows = [
+        {"id": "main", "harness": "claude", "name": "Main", "home": str(main)},
+        {"id": "backup", "harness": "claude", "name": "Backup",
+         "home": str(backup), "default": True},
+    ]
+    config.set_value("moxi", "accounts", rows, by="test")
+    api.launch(request(work))
+    first_row = row("r1")
+    assert first_row.values[accounts.ACCOUNT] == "backup"
+    rows[0]["default"] = True
+    rows[1].pop("default")
+    config.set_value("moxi", "accounts", rows, by="test")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "replaying"))
+    api.launch(ReplayRequest(first_row, relaunch_of="r1", request_id="r2", actor="ann"))
+    assert no_exec[-1]["env"]["CLAUDE_CONFIG_DIR"] == str(backup)
+    replayed = row("r2")
+    assert replayed.values[accounts.ACCOUNT] == "backup"
+    assert replayed.values[accounts.ACCOUNT_ENV] == {
+        "CLAUDE_CONFIG_DIR": str(backup)}
+
+
+def test_a_relaunch_pass_env_harness_home_does_not_beat_the_recorded_account(
+        work, harness, no_exec, monkeypatch, tmp_path):
+    main = tmp_path / "accounts" / "main"
+    backup = tmp_path / "accounts" / "backup"
+    rows = [
+        {"id": "main", "harness": "claude", "name": "Main", "home": str(main)},
+        {"id": "backup", "harness": "claude", "name": "Backup",
+         "home": str(backup), "default": True},
+    ]
+    config.set_value("moxi", "accounts", rows, by="test")
+    api.launch(request(work))
+    first_row = row("r1")
+    assert first_row.values[accounts.ACCOUNT] == "backup"
+    settings_file('[relaunch]\npass_env = ["CLAUDE_CONFIG_DIR"]\n')
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "replaying"))
+    api.launch(ReplayRequest(first_row, relaunch_of="r1", request_id="r2", actor="ann"))
+    assert no_exec[-1]["env"]["CLAUDE_CONFIG_DIR"] == str(backup)
+    replayed = row("r2")
+    assert replayed.values[accounts.ACCOUNT] == "backup"
+    assert replayed.values[accounts.ACCOUNT_ENV] == {
+        "CLAUDE_CONFIG_DIR": str(backup)}
+
+
 def test_a_replay_refuses_usage_state_home_without_usage_interface_7(
         work, harness, no_exec, monkeypatch, tmp_path):
     from types import SimpleNamespace
@@ -628,10 +677,15 @@ def test_a_row_with_no_base_takes_only_the_short_list_from_the_replaying_process
         work, harness, no_exec, monkeypatch, tmp_path):
     api.launch(request(work))
     old = row("r1")
+    legacy_values = {key: value for key, value in old.values.items()
+                     if key not in (accounts.ACCOUNT, accounts.ACCOUNT_ENV,
+                                    accounts.ACCOUNT_SOURCE,
+                                    accounts.INHERITED_PROFILE_DIR)}
+    old = dataclasses.replace(old, base_env_json=None,
+                              values_json=json.dumps(legacy_values))
     monkeypatch.setenv("ARMED_IN_SHELL", "1")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config" / "job"))
-    got = api.launch(ReplayRequest(dataclasses.replace(old, base_env_json=None),
-                                   relaunch_of="r1", request_id="r2", actor="ann"))
+    got = api.launch(ReplayRequest(old, relaunch_of="r1", request_id="r2", actor="ann"))
     env = no_exec[-1]["env"]
     assert got.base == "job" and "ARMED_IN_SHELL" not in env
     assert env["PATH"] == os.environ["PATH"] and env["HOME"] == os.environ["HOME"]
