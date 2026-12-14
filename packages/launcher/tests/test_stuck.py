@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from moxi_launcher import stuck, store
+from moxi_launcher import api, stuck, store
 
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
 TIMES = [f"2026-12-12T12:{minute:02d}:00.000000Z" for minute in range(10)]
@@ -19,6 +19,11 @@ class Cache:
     def last_requests(self, harness, session_id, **options):
         return SimpleNamespace(kind=self.kind, newest_at=self.newest_at,
                                reason=self.reason)
+
+
+class UnreadCache:
+    def last_requests(self, harness, session_id, **options):
+        pytest.fail("an unmarked session must not read request transcripts")
 
 
 class Slots:
@@ -60,8 +65,10 @@ class Comms:
 
 
 @pytest.fixture
-def conn(tmp_path):
-    db_conn = store.connect(tmp_path / "launcher.db")
+def conn(tmp_path, monkeypatch):
+    db = tmp_path / "launcher.db"
+    monkeypatch.setattr(store, "path", lambda env=None: db)
+    db_conn = store.connect(db)
     store.insert(db_conn, request_id="launch", by="ann", harness="claude", target="slot",
                  cwd="/work", values={"director": ["boss"]}, argv=["claude"], env={},
                  posture="operator", session_id=SID, slot="3", identity="worker")
@@ -166,3 +173,40 @@ def test_an_ended_relaunch_run_names_each_unanswered_input_kind(conn):
     assert stuck.run_has_input(exit_run, store.run_events(conn, exit_run.run_id))
     note_run = input_run(conn, "note", 2)
     assert stuck.run_has_input(note_run, store.run_events(conn, note_run.run_id))
+
+
+def test_the_api_reads_only_a_current_stuck_mark(conn, monkeypatch):
+    cache = Cache()
+    monkeypatch.setattr(stuck, "_cache_api", lambda: cache)
+    input_run(conn, "clear", 0)
+    latest = input_run(conn, "exit", 2)
+
+    assert api.stuck(SID) is False
+    stuck.after(conn, row(conn), SID, latest.run_id, cache=cache, slots_api=Slots(),
+                secrets_api=Secrets(), comms=None,
+                current={"relaunch.stuck": "off"})
+    conn.commit()
+    assert api.stuck(SID) is True
+
+    cache.newest_at = store.parse_time(TIMES[4]).timestamp()
+    assert api.stuck(SID) is False
+
+
+def test_the_api_does_not_read_requests_for_an_unmarked_session(conn, monkeypatch):
+    monkeypatch.setattr(stuck, "_cache_api", lambda: UnreadCache())
+
+    assert api.stuck(SID) is False
+
+
+def test_the_api_reads_false_without_a_launch_or_readable_requests(conn, monkeypatch):
+    input_run(conn, "clear", 0)
+    latest = input_run(conn, "exit", 2)
+    cache = Cache()
+    stuck.after(conn, row(conn), SID, latest.run_id, cache=cache, slots_api=Slots(),
+                secrets_api=Secrets(), comms=None,
+                current={"relaunch.stuck": "off"})
+    monkeypatch.setattr(stuck, "_cache_api",
+                        lambda: Cache(kind="unknown", reason="subagents unreadable"))
+
+    assert api.stuck("not-launched") is False
+    assert api.stuck(SID) is False
