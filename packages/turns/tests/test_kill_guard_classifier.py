@@ -122,12 +122,72 @@ def test_every_syntactic_reassignment_drops_last_background_pid_trust(reassignme
 
 @pytest.mark.parametrize("middle", [
     "echo child=211",
-    "read -p child other",
-    "mapfile -C child rows",
-    "((child==211))",
+    "ps -o child= -p $child",
+    "echo $child ${child} ${#child}",
+    "wait $child",
+    "bash -c 'child=211'",
+    "if true; then :; fi",
+    "case x in a) :;; esac",
+    "end=$((SECONDS + 5))",
 ])
 def test_non_assigning_arguments_do_not_drop_last_background_pid_trust(middle):
     assert actions(f"child=$!; {middle}; kill $child")[-1] == KillAction("kill")
+
+
+@pytest.mark.parametrize("write", [
+    "if true; then child=211; fi",
+    "if false; then :; else child=211; fi",
+    "while :; do child=211; break; done",
+    "until child=211; do :; done",
+    "{ child=211; }",
+    "! child=211",
+    "time child=211",
+    "f() { child=211; }; f",
+    "function f { child=211; }; f",
+    "case x in x) child=211;; esac",
+    "true && child=211",
+    "((child<<=1))",
+    "((child <<= 1))",
+    "((child>>=1))",
+    "let 'child<<=1'",
+    "((child==211))",
+    ": $((child=211))",
+    "echo $((child=211))",
+    "x=$((child=211))",
+    ": ${child:=211}",
+    "eval child=211",
+    "eval 'child=211'",
+    "a=chi; eval \"${a}ld=211\"",
+    "wait -n -p child",
+    "coproc child { :; }",
+    "declare -n r=child; r=211",
+    "printf -v \"$name\" 211",
+    "x='child=211'; : $((x))",
+    "f() { (( $1 = 211 )); }; f child",
+    "read -p child other",
+    "mapfile -C child rows",
+    "cat <<E\n${child:=211}\nE",
+])
+def test_a_write_the_reader_cannot_place_drops_last_background_pid_trust(write):
+    assert actions(f"sleep 9 & child=$!\n{write}\nkill $child")[-1] == KillAction(
+        "kill",
+        refusal=RUNTIME_PID,
+    )
+
+
+@pytest.mark.parametrize("text", [
+    "if true; then sleep 9 & child=$!; fi; kill $child",
+    "true && child=$!; kill $child",
+    "child=$! | cat; kill $child",
+    "{ child=$!; }; kill $child",
+])
+def test_a_last_background_pid_write_off_the_top_level_is_not_trusted(text):
+    assert actions(text)[-1] == KillAction("kill", refusal=RUNTIME_PID)
+
+
+def test_a_placed_last_background_pid_write_keeps_trust_past_a_compound_command():
+    assert actions("sleep 9 & child=$!\nwhile false; do :; done\nkill $child") == (
+        KillAction("kill"),)
 
 
 def test_an_unread_assignment_keeps_the_variable_distrusted_for_the_call():

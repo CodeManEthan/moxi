@@ -26,7 +26,9 @@ from moxi_turns.guards import (GUARDS, KILL_COMMAND_WORDS, Deny, Found, Guard, P
                                regex_problem)
 from moxi_turns.guards import question as qm
 from moxi_turns.guards import removal
+from moxi_turns.guards.kill import classify
 from moxi_turns.guards.run import GuardRunner, break_deny, decide, entry_for
+from moxi_turns.guards.shell import read_shell
 from moxi_turns.results import SessionEvent
 
 BY_NAME = {g.name: g for g in GUARDS}
@@ -184,6 +186,58 @@ def test_the_kill_filter_passes_every_shell_script_shape_the_classifier_reads():
 def test_adding_a_classifier_word_adds_it_to_the_kill_filter():
     words = (*KILL_COMMAND_WORDS, "terminate-worker")
     assert re.search(_kill_match(words), "env terminate-worker 19")
+
+
+@pytest.mark.parametrize(("command", "dialect"), [
+    ("k'i'll 19", "sh"),
+    ('k"il"l 19', "sh"),
+    ('"k"ill 19', "sh"),
+    ('"kill" 19', "sh"),
+    ("k\\ill 19", "sh"),
+    ("kil\\\nl 19", "sh"),
+    ("$'kill' 19", "sh"),
+    ("pk''ill worker", "sh"),
+    ("sys''temctl --user stop plasma-plasmashell.service", "sh"),
+    ("bash -c 'k\"\"ill 19'", "sh"),
+    ("Stop-Pro`cess -Id 19", "powershell"),
+    ("St''op-Process -Id 19", "powershell"),
+    ("tas^kkill /pid 19", "cmd"),
+])
+def test_the_kill_filter_reads_a_split_command_word_as_the_judge_does(command, dialect):
+    assert classify(command, dialect=dialect, system="linux", local_names=())
+    assert compile_match(BY_NAME["kill"])["command"].search(command), command
+
+
+_SPLITS = {
+    "sh": ("''", '""', "\\", "\\\n", "'$'"),
+    "powershell": ("''", '""', "`"),
+    "cmd": ('""', "^"),
+}
+
+
+def test_every_split_of_every_classifier_word_reaches_the_judge():
+    kill_filter = compile_match(BY_NAME["kill"])["command"]
+    for dialect, splits in _SPLITS.items():
+        for word in KILL_COMMAND_WORDS:
+            for at, split in product(range(1, len(word)), splits):
+                rest = word[at:]
+                if split == "`" and rest[0] in "0abefnrtuv":
+                    continue
+                command = (f"{word[:at]}$'{rest}' 19" if split == "'$'"
+                           else f"{word[:at]}{split}{rest} 19")
+                [first] = read_shell(command, dialect=dialect).commands[:1]
+                assert first.words[0].text == word, (dialect, command)
+                assert kill_filter.search(command), (dialect, command)
+
+
+@pytest.mark.parametrize("command", [
+    "e'c'ho \"skill\"",
+    "'kil'n 19",
+    "\"ki\"ln 19",
+])
+def test_a_quoted_word_that_is_no_kill_command_stays_out_of_the_judge(command):
+    assert compile_match(BY_NAME["kill"])["command"].search(command) is None
+    assert classify(command, system="linux", local_names=()) == ()
 
 
 @pytest.mark.parametrize("command", [

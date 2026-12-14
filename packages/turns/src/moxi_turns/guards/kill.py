@@ -37,13 +37,36 @@ _ASSIGNMENT = re.compile(
     r"([A-Za-z_][A-Za-z0-9_]*)(?:\[[^]]*\])?(\+?=)(.*)",
     re.DOTALL,
 )
-_VARIABLE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_ARITHMETIC_ASSIGNMENT = re.compile(
-    r"(?:\+\+|--)?([A-Za-z_][A-Za-z0-9_]*)(?:\[[^]]*\])?"
-    r"(?:\+\+|--|[-+*/%&|^]?=(?!=))",
-)
-_ARITHMETIC_COMPARISON = re.compile(r"==|!=|<=|>=")
-_ARITHMETIC_WRITE = re.compile(r"\+\+|--|(?:<<|>>|\*\*|[-+*/%&|^])?=(?!=)")
+#: Reserved words that open and close a compound command; `case` and `esac` are counted
+#: apart, since a `case` pattern ends with an unmatched `)`.
+_SH_OPENERS = frozenset({"{", "for", "if", "select", "until", "while"})
+_SH_CLOSERS = frozenset({"}", "done", "fi"})
+#: Builtins that run text as code, or name a callback that runs later.
+_SH_CODE_RUNNERS = frozenset(""".
+    alias autoload bind compgen complete emulate enable eval fc mapfile readarray
+    sched source trap zle zmodload""".split())
+#: Builtins whose `-n` or `-i` option makes a later assignment write elsewhere.
+_SH_DECLARES = frozenset({"declare", "export", "local", "readonly", "typeset"})
+#: Shell builtins (bash, zsh, ksh), any of which might write a variable it is named.
+_SH_BUILTINS = frozenset(""". : [
+    alias autoload bg bind break builtin caller cd command compgen complete compopt
+    continue declare dirs disown echo emulate enable eval exec exit export false fc fg
+    float getln getopts hash help history integer jobs kill let local logout mapfile
+    nameref popd print printf pushd pwd read readarray readonly return sched set setopt
+    shift shopt source suspend test times trap true type typeset ulimit umask unalias
+    unset unsetopt vared wait whence zformat zle zmodload zparseopts zregexparse zstyle
+    """.split())
+#: The builtins above whose arguments never name a variable they write; `printf` and
+#: `print` lose this with `-v`, and `wait` with `-p`.
+_SH_QUIET_BUILTINS = frozenset(""": [
+    bg break cd continue disown echo exit false fg jobs kill logout popd print printf
+    pushd pwd return shift test times true type umask wait""".split())
+#: `[[` operators that read their operands as arithmetic.
+_TEST_ARITHMETIC = frozenset({"-eq", "-ge", "-gt", "-le", "-lt", "-ne"})
+_PLAIN_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
+_PLAIN_VALUE = re.compile(r"[0-9]*|\$!|\$\$|\$\(\([^\0]*\)\)", re.DOTALL)
+_NAME_TOKEN = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*")
+_POSITIONAL = re.compile(r"\$\{?[0-9@*]")
 _JOB = re.compile(r"%[0-9]+")
 _USER_SERVICE = re.compile(r"user@[^/]+\.service", re.IGNORECASE)
 _DOMAIN = re.compile(r"gui/[0-9]+/?", re.IGNORECASE)
@@ -157,12 +180,11 @@ def _read(text: object, dialect: str, depth: int, system: str,
     shell = read_shell(text, dialect=dialect)
     scripts = shell_scripts(shell, dialect=dialect) if depth > 0 else ()
     own_vars: set[str] = set()
-    distrusted_vars: set[str] = set()
+    own_writes = _own_child_writes(shell.commands) if dialect == "sh" else {}
     for index, command in enumerate(shell.commands):
         before = shell.commands[index - 1] if index and \
             shell.commands[index - 1].ended_by == "|" else None
-        if dialect == "sh":
-            _track_assignments(command, own_vars, distrusted_vars)
+        own_vars.update(own_writes.get(index, ()))
         words = _command_words(command, dialect)
         if words:
             out.extend(_command(words, dialect, before, system, own_vars, local_names))
@@ -268,149 +290,166 @@ def _command(words: list[ShellWord], dialect: str, before: ShellCommand | None,
     return [stop] if stop is not None else []
 
 
-def _track_assignments(command: ShellCommand, own_vars: set[str],
-                       distrusted_vars: set[str]) -> None:
-    """Trust a variable only when every write in this call assigns it ``$!``."""
-    words = [word.text for word in command.words]
-    command_at = command_word_index(command, dialect="sh")
-    prefix_end = command_at or 0
-    if command_at in (None, 0):
-        while prefix_end < len(words) and _looks_like_assignment(words[prefix_end]):
-            prefix_end += 1
-    for word in words[:prefix_end]:
-        match = _ASSIGNMENT.fullmatch(word)
-        if match is None:
-            if _looks_like_assignment(word):
-                _distrust_unknown(word, own_vars, distrusted_vars)
+def _own_child_writes(commands: Sequence[ShellCommand]) -> dict[int, frozenset[str]]:
+    """The variables each command leaves holding this shell's last background pid.
+
+    Trust is placed, never assumed: a variable is trusted from a ``name=$!`` command
+    standing alone at the top level (no reserved word before it, outside every compound
+    command, function body and subshell, not in a pipeline, a background job or after
+    ``&&`` or ``||``), and only when nothing else in the call can write it. Any other
+    appearance of the name drops that trust, except a plain ``$name`` or ``${name}``
+    read, or an argument of a command that writes no shell variable outside any
+    ``${...}``, ``$((...))`` or ``$[...]``. A construct that can write a variable the text
+    doesn't name (``eval``, ``source``, a nameref, a command word fed at run time, a
+    computed name given to a writing builtin, arithmetic over a value the call can't
+    vouch for) drops trust in every variable.
+    """
+    placed: dict[int, frozenset[str]] = {}
+    seen: set[str] = set()
+    unknown_values: set[str] = set()
+    arithmetic: set[str] = set()
+    depth = case_depth = 0
+    previous = ""
+    for index, command in enumerate(commands):
+        texts = [word.text for word in command.words]
+        at = command_word_index(command, dialect="sh")
+        lead = texts if at is None else texts[:at]
+        if (depth == 0 and case_depth == 0 and at is None and texts
+                and previous in ("", ";", "\n", "&")
+                and command.ended_by not in ("|", "&", "(")
+                and all(_PLAIN_ASSIGNMENT.fullmatch(text) for text in texts)):
+            placed[index] = frozenset(name for name, _, value in
+                                      (text.partition("=") for text in texts)
+                                      if value == "$!")
+        for text in lead:
+            if text == "case":
+                case_depth += 1
+            elif text == "esac":
+                case_depth = max(case_depth - 1, 0)
+            elif text in _SH_OPENERS:
+                depth += 1
+            elif text in _SH_CLOSERS:
+                depth = max(depth - 1, 0)
+        if case_depth == 0 and command.ended_by in ("(", ")"):
+            depth = max(depth + (1 if command.ended_by == "(" else -1), 0)
+        previous = command.ended_by
+        if _writes_unnamed(command, at):
+            return {}
+        safe_from = _safe_arguments_from(command, at)
+        whole_arithmetic = (
+            any(text.startswith("((") for text in lead)
+            or (at is not None and _base(command.words[at]) == "let")
+            or ("[[" in lead and any(text in _TEST_ARITHMETIC for text in texts)))
+        pieces = list(enumerate(texts))
+        pieces += [(-1, redirect.target.text) for redirect in command.redirects
+                   if redirect.target is not None]
+        pieces += [(-1, redirect.body) for redirect in command.redirects if redirect.body]
+        for k, text in pieces:
+            spans = _expansion_spans(text)
+            for start, end in spans:
+                inner = text[start:end]
+                computed = inner.startswith(("$((", "$[")) or "[" in inner
+                if "\0" in inner or (computed and _POSITIONAL.search(inner)) or (
+                        inner.startswith("${!") and "=" in inner):
+                    return {}
+                arithmetic.update(_NAME_TOKEN.findall(inner))
+            if whole_arithmetic and k >= 0:
+                if "\0" in text or _POSITIONAL.search(text):
+                    return {}
+                arithmetic.update(_NAME_TOKEN.findall(text))
+            assignment = _ASSIGNMENT.fullmatch(text) if k >= 0 else None
+            for start, name in _bare(text):
+                inside = any(s <= start < e for s, e in spans)
+                if k >= 0 and start == 0 and name in placed.get(index, ()):
+                    continue
+                if not inside and k >= 0 and safe_from is not None and k >= safe_from:
+                    continue
+                if k == -1 and not inside:
+                    continue
+                seen.add(name)
+                if whole_arithmetic or inside:
+                    continue
+                if assignment is not None and start == 0 and \
+                        _PLAIN_VALUE.fullmatch(assignment.group(3)):
+                    continue
+                unknown_values.add(name)
+    if arithmetic & unknown_values:
+        return {}
+    return {index: names - seen for index, names in placed.items()}
+
+
+def _writes_unnamed(command: ShellCommand, at: int | None) -> bool:
+    """Whether the command can write a variable its text doesn't name."""
+    if at is None:
+        return False
+    word = command.words[at]
+    if word.is_sub or any(c in word.text for c in "$`\0"):
+        return True
+    name = _base(word)
+    if name in _SH_CODE_RUNNERS:
+        return True
+    args = [w.text for w in command.words[at + 1:]]
+    if name in _SH_DECLARES and any(
+            arg[:1] in "-+" and ("n" in arg or "i" in arg) for arg in args):
+        return True
+    if _safe_arguments_from(command, at) is not None:
+        return False
+    return any(w.is_sub or any(c in w.text.split("=", 1)[0] for c in "$`\0")
+               for w in command.words[at + 1:])
+
+
+def _safe_arguments_from(command: ShellCommand, at: int | None) -> int | None:
+    """The index of the first argument that can't name a variable the command writes,
+    or None when the command is a shell builtin that may write one."""
+    if at is None:
+        return None
+    name = _base(command.words[at])
+    options = [w.text for w in command.words[at + 1:] if w.text.startswith("-")]
+    if name in ("printf", "print") and any("v" in option for option in options):
+        return None
+    if name == "wait" and any("p" in option for option in options):
+        return None
+    if name in _SH_QUIET_BUILTINS or name not in _SH_BUILTINS:
+        return at + 1
+    return None
+
+
+def _expansion_spans(text: str) -> list[tuple[int, int]]:
+    """Every ``${...}``, ``$((...))`` and ``$[...]`` in a word, nested ones too, as
+    (start, end) offsets."""
+    spans: list[tuple[int, int]] = []
+    for i in range(len(text) - 1):
+        if text[i] != "$" or text[i + 1] not in "{[(":
             continue
-        name, operator, value = match.groups()
-        if operator == "=" and value == "$!" and name not in distrusted_vars:
-            own_vars.add(name)
-        else:
-            _distrust(name, own_vars, distrusted_vars)
-
-    if not words:
-        return
-    first = words[0]
-    if first in ("for", "select") and len(words) > 1:
-        if words[1].startswith("((") and words[1].endswith("))"):
-            _forget_arithmetic(words[1][2:-2], own_vars, distrusted_vars)
-        else:
-            _distrust(words[1], own_vars, distrusted_vars)
-    if first.startswith("((") and first.endswith("))"):
-        _forget_arithmetic(first[2:-2], own_vars, distrusted_vars)
-    if command_at is None:
-        return
-
-    name = _base(command.words[command_at]).lower()
-    args = words[command_at + 1:]
-    if name in ("declare", "export", "local", "readonly", "typeset", "unset"):
-        _forget_named_args(args, own_vars, distrusted_vars)
-    elif name == "printf":
-        for index, arg in enumerate(args[:-1]):
-            if arg == "-v":
-                _distrust(args[index + 1], own_vars, distrusted_vars)
-    elif name == "read":
-        _forget_read_args(args, own_vars, distrusted_vars)
-    elif name in ("mapfile", "readarray"):
-        _forget_mapfile_args(args, own_vars, distrusted_vars)
-    elif name == "getopts" and len(args) > 1:
-        _distrust(args[1], own_vars, distrusted_vars)
-    elif name == "let":
-        for arg in args:
-            _forget_arithmetic(arg, own_vars, distrusted_vars)
-
-
-def _looks_like_assignment(word: str) -> bool:
-    return "=" in word and not word.startswith(("-", "=", "((", "[["))
-
-
-def _distrust(name: str, own_vars: set[str], distrusted_vars: set[str]) -> None:
-    own_vars.discard(name)
-    distrusted_vars.add(name)
-
-
-def _distrust_all(own_vars: set[str], distrusted_vars: set[str]) -> None:
-    distrusted_vars.update(own_vars)
-    own_vars.clear()
-
-
-def _distrust_unknown(text: str, own_vars: set[str],
-                      distrusted_vars: set[str]) -> None:
-    names = set(_VARIABLE_NAME.findall(text))
-    if not names:
-        _distrust_all(own_vars, distrusted_vars)
-        return
-    for name in names:
-        _distrust(name, own_vars, distrusted_vars)
-
-
-def _forget_named_args(args: Sequence[str], own_vars: set[str],
-                       distrusted_vars: set[str]) -> None:
-    for arg in args:
-        candidate = arg.split("=", 1)[0].split("[", 1)[0]
-        if _VARIABLE_NAME.fullmatch(candidate):
-            _distrust(candidate, own_vars, distrusted_vars)
-
-
-def _forget_read_args(args: Sequence[str], own_vars: set[str],
-                      distrusted_vars: set[str]) -> None:
-    assigned: list[str] = []
-    index = 0
-    while index < len(args):
-        arg = args[index]
-        if arg == "--":
-            assigned.extend(args[index + 1:])
-            break
-        if arg == "-a" and index + 1 < len(args):
-            assigned.append(args[index + 1])
-            index += 2
+        if text[i + 1] == "(" and text[i + 2:i + 3] != "(":
             continue
-        if arg in ("-d", "-i", "-n", "-N", "-p", "-t", "-u"):
-            index += 2
-            continue
-        if arg.startswith("-"):
-            index += 1
-            continue
-        assigned.extend(args[index:])
-        break
-    if not assigned:
-        assigned.append("REPLY")
-    _forget_named_args(assigned, own_vars, distrusted_vars)
+        opener = text[i + 1]
+        closer = {"{": "}", "[": "]", "(": ")"}[opener]
+        level = 0
+        end = len(text)
+        for j in range(i + 1, len(text)):
+            if text[j] == opener:
+                level += 1
+            elif text[j] == closer:
+                level -= 1
+                if level == 0:
+                    end = j + 1
+                    break
+        spans.append((i, end))
+    return spans
 
 
-def _forget_mapfile_args(args: Sequence[str], own_vars: set[str],
-                         distrusted_vars: set[str]) -> None:
-    index = 0
-    while index < len(args):
-        arg = args[index]
-        if arg == "--":
-            args = args[index + 1:]
-            break
-        if arg in ("-c", "-C", "-n", "-O", "-s", "-u"):
-            index += 2
+def _bare(text: str) -> Iterator[tuple[int, str]]:
+    """Each name in the text that isn't a plain ``$name`` or ``${name}`` read."""
+    for match in _NAME_TOKEN.finditer(text):
+        start, end = match.span()
+        if text[start - 1:start] == "$":
             continue
-        if arg.startswith("-"):
-            index += 1
+        if text[max(start - 2, 0):start] == "${" and text[end:end + 1] == "}":
             continue
-        args = args[index:]
-        break
-    else:
-        args = ()
-    _forget_named_args(args[-1:] or ("MAPFILE",), own_vars, distrusted_vars)
-
-
-def _forget_arithmetic(text: str, own_vars: set[str],
-                       distrusted_vars: set[str]) -> None:
-    matches = tuple(_ARITHMETIC_ASSIGNMENT.finditer(text))
-    for match in matches:
-        _distrust(match.group(1), own_vars, distrusted_vars)
-    unread = list(text)
-    for match in matches:
-        unread[match.start():match.end()] = " " * (match.end() - match.start())
-    remainder = _ARITHMETIC_COMPARISON.sub("", "".join(unread))
-    if _ARITHMETIC_WRITE.search(remainder):
-        _distrust_unknown(remainder, own_vars, distrusted_vars)
+        if text[max(start - 3, 0):start] == "${#" and text[end:end + 1] == "}":
+            continue
+        yield start, match.group()
 
 
 def _kill(args: list[ShellWord], own_vars: set[str], *, git_bash: bool) -> KillAction:

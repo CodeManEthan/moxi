@@ -972,15 +972,23 @@ def judge_of(found: Found) -> Callable[[ToolCall], object]:
 #: run of `\`, `'` and `"` between its letters, since the judge also reads the command with
 #: those deleted. It passes every command the judge could refuse.
 REMOVAL_MATCH = r"""\b(r[\\'"]*m([\\'"]*d[\\'"]*i[\\'"]*r)?)(?![A-Za-z_])"""
+#: What the shell readers take out of a word before the judge names its command: quotes,
+#: the escapes of sh (a backslash), PowerShell (a backtick) and cmd (`^`), the `$` of `$'...'`
+#: and `$"..."`, and the newline a line continuation joins.
+_WORD_DROPS = r"""[\\'"`^$\r\n]*"""
+
+
 def _kill_match(words: Iterable[str]) -> str:
-    """Build the loose kill pre-filter from the classifier's command words."""
-    choices = "|".join(re.escape(word) for word in words)
+    """The kill pre-filter for these command words: each word as the judge reads it, so
+    any run of what the readers take out of a word may stand between its letters."""
+    choices = "|".join(_WORD_DROPS.join(re.escape(c) for c in word) for word in words)
     return (rf"(?:^|[^A-Za-z0-9_-])(?:{choices})(?:[.]exe)?"
             rf"(?=$|[^A-Za-z0-9_-])")
 
 
-#: The kill guard's loose command-word pre-filter. It deliberately ignores shell shape:
-#: the judge parses the call and decides whether a matched word is a command.
+#: The kill guard's pre-filter: a classifier command word, read as the judge reads it,
+#: whatever quotes or escapes split it. It ignores shell shape: the judge parses the call
+#: and decides whether a matched word is a command.
 KILL_MATCH = _kill_match(KILL_COMMAND_WORDS)
 #: The no-nested-agents guard's refusal.
 NO_NESTED_AGENTS_DENY = (
