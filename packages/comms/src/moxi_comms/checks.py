@@ -9,6 +9,7 @@ MCP libraries.
 from __future__ import annotations
 
 import os
+import sys
 import time
 from collections.abc import Callable, Mapping
 
@@ -193,6 +194,12 @@ def endpoint_row(answer: Mapping, configured=None):
         url = answer.get("url")
         if answer.get("held"):
             return Row(MODULE, name, "ok", f"served at {url}; the supervisor holds the port")
+        if sys.platform == "win32":
+            return Row(MODULE, name, "ok",
+                       f"served at {url}; on Windows no supervisor holds the port while "
+                       "the daemon is down, so another local user could take it then: on "
+                       "a machine others log on to, set [mcp] enabled = false or keep the "
+                       "daemon running")
         return Row(MODULE, name, "warn",
                    f"served at {url} on a port the daemon bound itself, not one the "
                    "supervisor holds: another local user could take the port while the "
@@ -267,7 +274,8 @@ def tokens_row(*, env=None, now: Callable[[], float] = time.time):
     from .store import StoreRefused
     from .store.open import open_read
 
-    since = time.strftime(TIMESTAMP_FMT, time.gmtime(now() - REVOKED_WINDOW))
+    since = time.strftime(  # noqa: MX7 -- a stored UTC stamp
+        TIMESTAMP_FMT, time.gmtime(now() - REVOKED_WINDOW))
     try:
         conn = open_read(env=env)
     except (StoreRefused, sqlite3.Error):

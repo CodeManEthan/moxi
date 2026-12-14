@@ -9,6 +9,7 @@ import asyncio
 import itertools
 import json
 import os
+import sys
 from datetime import datetime
 from importlib import metadata
 from pathlib import Path
@@ -24,6 +25,9 @@ from moxi_sessions import api as sessions_api
 from moxi_memory import cli, connector, index, ingest, rows, state
 from moxi_memory.connector import tool, walk
 from moxi_memory.connector.redaction import Gate
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32",
+                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
 
 PACKAGE = Path(connector.__file__).parent
 HOST = modules.load("connector", interface=1).api
@@ -175,7 +179,7 @@ def test_the_tool_is_read_only_ends_with_the_untrusted_line_and_bounds_its_input
                               "description": "How many hits."}
     for switch in ("results", "subagents", "scratch", "forks"):
         assert props[switch]["default"] is False
-    assert props["harness"]["enum"] == ["claude", "codex", "opencode"]
+    assert props["harness"]["enum"] == ["claude", "codex", "opencode", "pi"]
     assert isinstance(connector.MEMORY.limit, HOST.Limit)
 
 
@@ -390,6 +394,7 @@ def test_each_hit_carries_its_fields_and_no_marks(db, clock):
     result, _ = search({"words": "deploy", "subagents": True})
     (hit,) = result.structured["hits"]
     assert hit == {"session": "s-9", "agent": "a-1", "harness": "codex",
+                   "held_in": "live",
                    "at": "2023-11-15T03:43:20+05:30",
                    "at_shown": moxi_times.moment(1_700_000_000.0),
                    "project": "widgets", "kind": "user", "writer": "unknown",
@@ -946,3 +951,24 @@ def test_before_start_the_tool_refuses_and_the_search_row_reads_nothing(db):
 def test_the_real_search_needs_sessions_at_interface_seven():
     assert tool._sessions().OPENING
     assert sessions_api.writer
+
+
+def test_the_provider_acts_as_no_identity_only_where_the_host_reads_it(monkeypatch):
+    """Its tools and section are the same whatever the grant, so it says `identity="none"`
+    to a host offering interface 8, and says nothing to an older one."""
+    import importlib
+    from types import SimpleNamespace
+
+    from moxi import modules as moxi_modules
+
+    provider_module = importlib.import_module("moxi_memory.connector")
+
+    def provider():
+        got = provider_module.build()
+        return got[1] if isinstance(got, tuple) else got
+
+    assert provider().identity == "none"
+    real = moxi_modules.load
+    monkeypatch.setattr(moxi_modules, "load", lambda name, interface=None: (
+        SimpleNamespace(ok=False) if interface == 8 else real(name, interface=interface)))
+    assert provider().identity is None

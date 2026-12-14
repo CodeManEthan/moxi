@@ -5,7 +5,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import { ROOT_ARGV as ROOT, world } from './world'
 import type { World } from './world'
-import { GUARDS_ONLY, NO_RUN_LIMIT_DENY, NO_TOOL_LIST_DENY, isReportCommand, runLimitDeny, toolListDeny, toolListStamped, toolsListReport, NO_TABLE_ASK_DENY, NO_TABLE_DENY, NO_TABLE_NESTED_DENY, NO_TABLE_REMOVAL_DENY, catchRefuses, catchRefusesAsk, coverAskDeny, coverDeny, decide, globRegex, noTableAskDeny, noTableDeny, noTableRefuses, parseLastTable, parseStandIn, parseTable } from '../hooks/register'
+import { HEADLESS, NO_RUN_LIMIT_DENY, NO_TOOL_LIST_DENY, isReportCommand, runLimitDeny, toolListDeny, toolListStamped, toolsListReport, NO_TABLE_ASK_DENY, NO_TABLE_DENY, NO_TABLE_NESTED_DENY, NO_TABLE_REMOVAL_DENY, catchRefuses, catchRefusesAsk, coverAskDeny, coverDeny, decide, globRegex, noTableAskDeny, noTableDeny, noTableRefuses, parseLastTable, parseStandIn, parseTable } from '../hooks/register'
 import TABLE from './guard-cases'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -913,15 +913,15 @@ describe('a headless session', () => {
   const NESTED = entry('turns.no-nested-agents', { calls: ['Agent', 'Task'], who: 'agents', judge: false, deny: 'no subagents of subagents', on_error: 'deny' })
   const QUESTION = entry('turns.question-mode', { calls: ['AskUserQuestion'], wants: ['prompts'], on_error: 'deny', deadline_ms: 3000 })
 
-  test('spawns the endpoint guards-only and reads the record', async ($: E, on) => {
+  test('spawns the endpoint headless and reads the record', async ($: E, on) => {
     const w = world(on, { env: { MOXI_TURNS_GUARDS_SEEN: RECORD }, files: { [RECORD]: record({}) } })
     await headless($)
-    expect(GUARDS_ONLY).toBe('--guards-only')
-    expect(w.spawned).toEqual([[...ROOT, GUARDS_ONLY]])
+    expect(HEADLESS).toBe('--headless')
+    expect(w.spawned).toEqual([[...ROOT, HEADLESS]])
     expect(w.reads).toContain(RECORD)
   })
 
-  test('a stamped run limit reports a headless turn start and end', async ($: E, on) => {
+  test('a headless session reports its turn start and end', async ($: E, on) => {
     const w = world(on, { env: { MOXI_TURNS_RUN_LIMIT: '{"s":60,"calls":8}' } })
     await headless($)
     await w.hello({ guards: [] })
@@ -1072,6 +1072,17 @@ describe('the tool-list stand-in', () => {
     expect(await $.tool.call({ tool: 'Read', tool_use_id: 'r3', file_path: '/a' })).toEqual({ deny: NO_TOOL_LIST_DENY })
     expect(ran(w)).toEqual([])
   })
+
+  test('a refusal-only stamp refuses before its table and while the table names the stand-in', async ($: E, on) => {
+    const refusals = '{"children":[{"name":"recall","list":["command:moxi memory search"]}]}'
+    const w = world(on, { env: { MOXI_TURNS_REFUSE: refusals } })
+    await start($)
+    expect(await $.tool.call({ tool: 'Read', tool_use_id: 'r1', file_path: '/a' })).toEqual({ deny: NO_TOOL_LIST_DENY })
+    await w.hello({ guards: [listEntry] })
+    await w.line({ op: 'guards', table: [listEntry], guards_ok: true, stand_in: ['tool_list'] })
+    expect(await $.tool.call({ tool: 'Read', tool_use_id: 'r2', file_path: '/a' })).toEqual({ deny: NO_TOOL_LIST_DENY })
+    expect(ran(w)).toEqual([])
+  })
 })
 
 describe('the run-limit stand-in', () => {
@@ -1092,14 +1103,17 @@ describe('the run-limit stand-in', () => {
     expect(runLimitDeny(true, true, table, false)).toBeNull()
   })
 
-  test('only a listed safe single-quoted report command bypasses the run-limit stand-in', () => {
+  test('only a listed report command with one safe quoted argument bypasses the run-limit stand-in', () => {
     expect(toolsListReport(reportTools)).toBe(true)
     expect(toolsListReport('{"list":["read"]}')).toBe(false)
     expect(toolsListReport('{"list":["write","command:moxi turns report"]}')).toBe(false)
     expect(toolsListReport('not json')).toBe(false)
     expect(isReportCommand('Bash', { command: "moxi turns report 'done\nline 2'" })).toBe(true)
     expect(isReportCommand('Bash', { command: "  moxi turns report 'ok'  " })).toBe(true)
+    expect(isReportCommand('Bash', { command: 'moxi turns report "the child\'s result"' })).toBe(true)
     expect(isReportCommand('Bash', { command: "moxi turns report 'ok'; rm x" })).toBe(false)
+    expect(isReportCommand('Bash', { command: 'moxi turns report "the child\'s result"; rm x' })).toBe(false)
+    expect(isReportCommand('Bash', { command: 'moxi turns report "the child\'s result"\nrm x' })).toBe(false)
     expect(isReportCommand('Bash', { command: 'moxi turns report "$(touch x)"' })).toBe(false)
     expect(isReportCommand('Bash', { command: "moxi turns report 'ok' extra" })).toBe(false)
     expect(isReportCommand('Bash', { command: "moxi turns report 'ok'", run_in_background: true })).toBe(false)
@@ -1119,6 +1133,19 @@ describe('the run-limit stand-in', () => {
     expect(await $.tool.call({ tool: 'Read', tool_use_id: 'r2', file_path: '/a' })).toEqual({ deny: NO_RUN_LIMIT_DENY })
     await w.line({ op: 'guards', table: [limitEntry], guards_ok: true, stand_in: ['run_limit'] })
     expect(await $.tool.call({ tool: 'Read', tool_use_id: 'r3', file_path: '/a' })).toEqual({ deny: NO_RUN_LIMIT_DENY })
+    expect(ran(w)).toEqual([])
+  })
+
+  test('a run-limit stand-in refusal after a table came tells the endpoint once a session', async ($: E, on) => {
+    const w = world(on, { env: { MOXI_TURNS_RUN_LIMIT: '{"s":60,"calls":8}' } })
+    await start($)
+    const told = () => w.got.filter(g => g.path === '/run-limit/refused').map(g => g.body)
+    expect(await $.tool.call({ tool: 'Read', tool_use_id: 'r1', file_path: '/a' })).toEqual({ deny: NO_RUN_LIMIT_DENY })
+    expect(told()).toEqual([])
+    await w.hello({ guards: [listEntry], guards_ok: true, stand_in: ['run_limit'] })
+    expect(await $.tool.call({ tool: 'Read', tool_use_id: 'r2', file_path: '/a' })).toEqual({ deny: NO_RUN_LIMIT_DENY })
+    expect(await $.tool.call({ tool: 'Read', tool_use_id: 'r3', file_path: '/a' })).toEqual({ deny: NO_RUN_LIMIT_DENY })
+    expect(told()).toEqual([{ session_id: 'S-1' }])
     expect(ran(w)).toEqual([])
   })
 

@@ -6,11 +6,15 @@ is asked: turns' endpoint reads this module when it starts, and imports each fun
 its own thread at its first ask.
 
 The ready recorder observes `ready`, `gone` and `load` (its answer is ignored). The
-Codex seat listener and the handoff pointer answer `start`, the event whose answers turns
-adds to start context; turns asks them only when the launcher is on its `start.order`, and
-joins their answers in the order below. The child rows (`listen_children`) fire a launch's
+Codex seat listener, the handoff pointer and the line for each child that starts only
+when asked answer `start`, the event whose answers turns adds to start context; turns
+asks them only when the launcher is on its `start.order`, and joins their answers in the
+order below. The child rows (`listen_children`) fire a launch's
 children at its prompts, with the `prompt` row's own bound (`wait_ms`), and end them at a
-child's `turn`, a parent's `invocation` and a parent's `gone`.
+child's `turn`, a parent's `invocation` and a parent's `gone`. The status row
+(`listen_status`) answers `after-tool` with one line for each child that sets `status`
+and each of that child's own children, while the child's firing is open; its floor keeps
+turns from asking it on the main loop of a launch with no such child.
 
 **A launch belongs to the one session process the launcher started for it.** Each launch
 stamps `MOXI_LAUNCHER_REQUEST` into its session's environment, and every process the session
@@ -46,11 +50,17 @@ LISTENERS = (
     (("ready", "gone", "load"), "moxi_launcher.listen_ready:observe"),
     (("start",), "moxi_launcher.listen_codex:answer"),
     (("start",), "moxi_launcher.listen_handoff:answer"),
+    (("start",), "moxi_launcher.listen_children:start"),
     (("prompt",), "moxi_launcher.listen_children:prompt",
      {"wait_ms": "moxi_launcher.listen_children:wait_ms",
       "recent_turns": "moxi_launcher.listen_children:recent_turns_wanted"}),
-    (("turn",), "moxi_launcher.listen_children:turn"),
+    (("after-tool",), "moxi_launcher.listen_children:after_tool",
+     {"reply_text": "moxi_launcher.listen_children:reply_text_wanted"}),
+    (("turn",), "moxi_launcher.listen_children:turn",
+     {"reply_text": "moxi_launcher.listen_children:reply_text_wanted"}),
     (("invocation",), "moxi_launcher.listen_children:invocation"),
+    (("after-tool",), "moxi_launcher.listen_status:after_tool",
+     {"floor": "moxi_launcher.listen_status:floor"}),
     (("gone",), "moxi_launcher.listen_children:gone"),
 )
 

@@ -146,8 +146,9 @@ def backup(  # noqa: MX1 -- keep is a count of backups, not a duration
     folder made private, the file 0600), and prune that name's backups to the newest
     `keep`."""
     backup_dir = private_dir(backups)
-    stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime()) + f"{time.time_ns() % 10**9:09d}"
-    out = backup_dir / f"{stamp}-{path.name}"
+    stamp = time.strftime(  # noqa: MX7 -- a backup file name
+        "%Y%m%dT%H%M%S", time.gmtime()) + f"{time.time_ns() % 10**9:09d}"
+    out = backup_dir / f"{stamp}-{path.name}"  # noqa: MX7 -- stamp is a backup file name
     atomic_write(out, data, mode=0o600)
     mine = sorted(p for p in backup_dir.iterdir() if p.name.endswith("-" + path.name))
     for old in mine[:-keep] if keep > 0 else []:

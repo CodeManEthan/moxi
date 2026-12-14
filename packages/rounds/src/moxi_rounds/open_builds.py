@@ -16,6 +16,11 @@ shares with nothing, since nothing of it was read. A round whose log can't be re
 named in `unreadable`, and a project whose rounds folder can't be worked out in
 `no_folder`; neither is left out silently.
 
+Each repo's builds are read with one `Git.snapshot()`: every branch head is read once
+for the read, not once per build. A caller reading many things at one moment, as a
+render of a round's note does, hands in its own `Snapshots` so the whole of it reads
+each repo's heads once.
+
 Nothing here writes: not a log, not the index, and git is only read.
 """
 
@@ -28,7 +33,7 @@ from datetime import datetime, timezone
 from . import builds, folders, index, log
 from . import settings as own
 from .errors import BadArgument, RoundsError
-from .gitreads import Git
+from .gitreads import Snapshots
 
 #: The fields of a build's state as data, each None for a build that could not be
 #: read.
@@ -87,12 +92,14 @@ class OpenBuilds:
 
 
 def read(repo: str | None = None, *, settings=None, now: str | None = None,
-         tips: Mapping[tuple[str, str], str] | None = None) -> OpenBuilds:
+         tips: Mapping[tuple[str, str], str] | None = None,
+         heads: Snapshots | None = None) -> OpenBuilds:
     """The open builds of every project, or with `repo` those that build in that
     project, each read from git now. `settings` is what `settings.load()` gives, read
     now when left out, and `now` the second idle is read at, as a log writes a time.
     `tips` holds, by `(round, stage)`, the commit to read a build at as its branch's
-    tip; every other build is read at its branch's tip as it is now.
+    tip; every other build is read at its branch's tip as it is now. `heads` gives
+    each repo's branch heads; each repo's are read once, now, when it is left out.
 
     Raises `BadArgument` for a `repo` with no name and `UnknownProject` for one the
     projects list does not hold."""
@@ -103,6 +110,7 @@ def read(repo: str | None = None, *, settings=None, now: str | None = None,
             raise BadArgument("the repo to keep the listing to has no name",
                               "name a project by its key, or leave it out")
         repo, _root = folders.root(repo)
+    heads = Snapshots() if heads is None else heads
     homes, unresolved = folders.homes(settings)
     found: list[tuple[index.Summary, builds.Build]] = []
     landed: list[builds.Landing] = []
@@ -124,7 +132,7 @@ def read(repo: str | None = None, *, settings=None, now: str | None = None,
     at = datetime.strptime(now, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
     for (key, target), members in groups.items():
         here = [one for one in landed if one.repo.casefold() == key and one.target == target]
-        read_now.update(_group(members, here, settings, at, tips or {}))
+        read_now.update(_group(members, here, settings, at, tips or {}, heads))
     return OpenBuilds(
         computed=now, repo=repo,
         builds=tuple(read_now[(summary.name, one.stage)] for summary, one in found),
@@ -134,14 +142,16 @@ def read(repo: str | None = None, *, settings=None, now: str | None = None,
 
 def _group(members: list[tuple[index.Summary, builds.Build]],
            landed: list[builds.Landing], settings, at: datetime,
-           tips: Mapping[tuple[str, str], str]) -> Mapping[tuple[str, str], OpenBuild]:
-    """The builds `members`, all of one repo and one target, read in that repo."""
+           tips: Mapping[tuple[str, str], str],
+           heads: Snapshots) -> Mapping[tuple[str, str], OpenBuild]:
+    """The builds `members`, all of one repo and one target, read in that repo with
+    its branch heads as `heads` gives them."""
     try:
         _key, root = folders.root(members[0][1].repo)
+        git = heads.git(root)
     except RoundsError as exc:
         return {(summary.name, one.stage): OpenBuild(summary.name, one, problem=exc)
                 for summary, one in members}
-    git = Git(root)
     done: dict[tuple[str, str], OpenBuild] = {}
     for summary, one in members:
         name = (summary.name, one.stage)
@@ -172,16 +182,18 @@ def _group(members: list[tuple[index.Summary, builds.Build]],
 
 
 def of_round(name: str, repos, *, settings=None,
-             tips: Mapping[str, str] | None = None) -> dict[str, OpenBuild]:
+             tips: Mapping[str, str] | None = None,
+             heads: Snapshots | None = None) -> dict[str, OpenBuild]:
     """The open builds of the round `name` by stage, read as `read` reads every open
     build of each repo of `repos` (so sharing is read against every round). `tips`
-    holds, by stage, the commit to read a build of this round at as its branch's tip.
-    A repo that can't be read at all gives no build here; the caller says so."""
+    holds, by stage, the commit to read a build of this round at as its branch's tip,
+    and `heads` each repo's branch heads, read once here when left out. A repo that can't be read at all gives no build here; the caller says so."""
     found: dict[str, OpenBuild] = {}
     at = {(name, stage): tip for stage, tip in (tips or {}).items()}
+    heads = Snapshots() if heads is None else heads
     for repo in dict.fromkeys(repos):
         try:
-            listed = read(repo, settings=settings, tips=at)
+            listed = read(repo, settings=settings, tips=at, heads=heads)
         except RoundsError:
             continue
         found.update({one.build.stage: one for one in listed.builds if one.round == name})

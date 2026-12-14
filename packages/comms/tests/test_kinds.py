@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from moxi import modules
 from moxi_comms import cache, kinds
 from moxi_comms.client import DaemonClient, DaemonError
 from moxi_comms.daemon import ADAPTER_KINDS
@@ -86,6 +87,25 @@ def test_a_declaration_that_does_not_hold_is_left_out_with_its_reason(entry, rea
     assert got.names() == ADAPTER_KINDS
     (broken,) = got.broken
     assert broken.name == entry.name and reason in broken.reason, broken
+
+
+def test_a_declaration_whose_module_is_missing_says_the_import_error():
+    missing = modules.Extension(module="ghost", name="ghost", target="moxi_no_such_kind:KIND",
+                                distribution="moxi-ghost")
+    got = kinds.load([missing])
+    assert got.names() == ADAPTER_KINDS
+    assert got.broken == (kinds.Broken("ghost", "its declaration does not load: "
+                                                "ModuleNotFoundError: No module named "
+                                                "'moxi_no_such_kind'"),)
+
+
+def test_an_injected_failure_is_said_as_raised():
+    try:
+        raise ValueError("bad table") from KeyError("inner")
+    except ValueError as exc:
+        fails = exc
+    (broken,) = kinds.load([Entry("broken", fails=fails)]).broken
+    assert broken.reason == "its declaration does not load: ValueError: bad table"
 
 
 def test_two_declarations_of_one_kind_are_both_left_out():

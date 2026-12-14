@@ -7,12 +7,12 @@
 Only the host loads this package, and nothing else in notes imports it. It uses nothing of
 the host but its provider interface, `moxi_connector.provider`. The host comes with the
 `connector` extra, so this package reaches it only through `moxi.modules.load("connector",
-interface=4)`, and no import statement in notes names the host's package. When that
-interface does not load, importing this package raises `ImportError` with the reason.
+interface=5)` (`host`), and no import statement in notes names the host's package. When
+that interface does not load, importing this package raises `ImportError` with the reason.
 
 The tools reach only the notes root, notes' own `root` setting, under the path rules of
-`pathrules`, and every text they return or file goes through `moxi_secrets.chat_redact`
-first.
+`pathrules`, the host's file kit over that root, and every text they return or file goes
+through `moxi_secrets.chat_redact` first.
 
 * `list_notes`, `read_note` and `search_notes` (`tools`, `search`) only read;
   `handoff` (module `handoff`) files a handoff of a chat into the `chat-handoffs`
@@ -36,11 +36,10 @@ from moxi import modules
 
 from . import handoff, lasthandoff, pathrules
 from . import tools as tools_mod
-
-#: The host's module name, the interface this provider is written against, and the one it
-#: requires.
-MODULE = "connector"
-INTERFACE = 4
+from .host import INTERFACE, MODULE
+#: The host's interface that reads what a provider does with a grant's identity: this
+#: provider acts as no identity, so its tools answer the same whatever the grant.
+IDENTITY_INTERFACE = 8
 
 #: Each schema-bearing tool's text render.
 RENDERS = {"list_notes": tools_mod.render_list_notes,
@@ -49,8 +48,14 @@ RENDERS = {"list_notes": tools_mod.render_list_notes,
            handoff.NAME: handoff.render_handoff}
 
 
+def _no_identity() -> dict[str, str]:
+    """`identity="none"` while the host offers `IDENTITY_INTERFACE`; nothing for an older
+    host, whose `Provider` has no such field."""
+    return {"identity": "none"} if modules.load(MODULE, interface=IDENTITY_INTERFACE).ok else {}
+
+
 def _interface():
-    """The host's provider interface 4. A host that is missing, broken or too old raises
+    """The host's provider interface 5. A host that is missing, broken or too old raises
     `ImportError`."""
     found = modules.load(MODULE, interface=INTERFACE)
     if not found.ok or found.api is None:
@@ -198,7 +203,7 @@ class Notes:
             kw["section"] = api.Section(lasthandoff.KIND, lasthandoff.TITLE,
                                         self.read_section, keyed=True)
         return api.Provider(tools=tools, start=self.start, stop=self.stop,
-                            status=self.status, **kw)
+                            status=self.status, **kw, **_no_identity())
 
 
 def _root_shown() -> str:

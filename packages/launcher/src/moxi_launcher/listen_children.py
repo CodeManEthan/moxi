@@ -3,11 +3,16 @@
 Each runs in the session's turns endpoint, for a launch this endpoint holds
 (`listeners.claim`):
 
+- `start`, in a parent: one line for each child on for the launch with `trigger =
+  "none"`, which starts only when asked, telling the agent it may start it with `moxi
+  launcher child NAME "<text>"`.
 - `prompt`, in a parent: each child on for the launch (its row's `children`) with
   `trigger = "prompt-submit"` whose `trigger_prompts` admits the prompt fires. The row
   mints the firing's invocation id, starts the detached firing process
-  (`firing.start`), and answers turns a `Fired` for it, which registers the invocation
-  with this endpoint and holds the prompt as the child's `hold` says. `own` admits the
+  (`firing.start`), notes the firing when a status line reads it (`firing.note_fired`,
+  `listen_status.noted`), and answers turns a `Fired` for it, which registers the
+  invocation with this endpoint and holds the prompt as the child's `hold` says. `own`
+  admits the
   person's own prompts; `own-and-deliveries` those and turns deliveries, less one whose
   every sender is a granted sender of one of this launch's children, so a child's report
   never fires a child. What only the running session can tell (the session has no comms
@@ -17,13 +22,17 @@ Each runs in the session's turns endpoint, for a launch this endpoint holds
 - `wait_ms`, the `prompt` row's own bound, read once at the session's start: the longest
   hold among its children that fire at prompts, in milliseconds (a `timed` child's
   `hold_s`; an `until-report` child's `hold_cap_s` plus turns' flight bound).
-- `turn`, in a child with `lifetime = "until-report"`: its turn ended, so the child ends
-  (`firing.start_end`).
+- `turn`, in a child with `lifetime = "until-report"`, a parent's or a caller's with no
+  parent: its turn ended, so the child ends (`firing.start_end`).
 - `invocation`, in a parent: an invocation ended; under `until-report` its child ends.
 - `gone`, in a parent: each of its children still running ends.
 
 Each child ends by `firing.end_child`, in a detached process, so the row answers at
 once; ending a child already ended does nothing.
+
+A child whose own preset turns children on (`[child.A.child.B]`) records them on its own
+launch row, so in its endpoint every row above reads it as a parent to them: its `start`
+line names each it may fire, its granted senders are theirs, and its `gone` ends them.
 """
 
 from __future__ import annotations
@@ -36,18 +45,23 @@ from typing import Any
 
 from moxi import modules
 
-from . import listeners
+from . import children, listeners
 
 log = logging.getLogger("moxi.launcher.listen_children")
 
 #: The child's trigger that fires it at a prompt.
 PROMPT_SUBMIT = "prompt-submit"
+#: The child's trigger that fires it only when asked.
+NO_TRIGGER = "none"
 #: The lifetime that ends a child with its first turn or its invocation.
 UNTIL_REPORT = "until-report"
 
 #: The reason last told for each (launch, child) whose firing failed at the trigger.
 _told: dict[tuple[str, str], str] = {}
 _told_lock = threading.Lock()
+#: Visible reply text already fed in the current own turn, by launch and child.
+_replied: dict[tuple[str, str], str] = {}
+_replied_lock = threading.Lock()
 
 
 def _children(row) -> list[dict]:
@@ -159,35 +173,34 @@ def trigger_problem(child: Mapping[str, Any], row) -> str | None:
     if report.get("to") == "parent" and child.get("route") == "session" \
             and not getattr(row, "identity", None):
         return "the session has no comms name for its report to reach"
-    if child.get("route") == "subagent":
+    if child.get("route") == "subagent" or not child.get("target"):
         return None
-    target = child.get("target") or []
-    if target and target[0] == "slot":
-        from . import catalog
+    from . import catalog, firing, slots
 
-        why = catalog.CONDITIONS["slots-here"](row.harness)
-        if why is not None:
-            return f"no slot can be made here: {why}"
+    if firing.place(child, row.harness) is None:
+        why = (catalog.CONDITIONS["slots-here"](row.harness) if slots.links("slots")
+               else "slots isn't installed")
+        return f"no slot can be made here: {why or 'its target names no place that runs here'}"
     return None
 
 
 def _launch_s(child: Mapping[str, Any], flight_s: float) -> float:
     """The most the firing may take to give word of its launch: the brief builder's bound,
-    the launcher's wait for a started session, and the flight bound for an earlier child's
-    report it may wait out first."""
-    from . import children, settings
+    the launcher's wait for a started session, and for an earlier child it ends first, the
+    flight bound for its report and the grace it gets to end (`firing.end_grace_s`)."""
+    from . import children, firing, settings
 
     try:
         ready_s = float(settings.current()["ready.wait_s"])
     except Exception:  # noqa: BLE001 -- the shipped default stands in
         ready_s = 60.0
-    return children.brief_bound_s(child) + ready_s + flight_s
+    return children.brief_bound_s(child) + ready_s + flight_s + firing.end_grace_s()
 
 
 def prompt(event):
     """The `prompt` row: fire the launch's children this prompt admits. Answers a list of
     `Fired` and lines, or None when nothing fired."""
-    from . import firing
+    from . import firing, listen_status
 
     fired_type = modules.load("turns").api.Fired
     conn = listeners.open_store()
@@ -195,12 +208,11 @@ def prompt(event):
         return None
     try:
         row = listeners.claim(event, conn)
+        fired = [] if row is None else [c for c in _children(row) if _fires(c)]
+        noted = {_name(c) for c in fired if listen_status.noted(row, conn, c)}
     finally:
         conn.close()
-    if row is None or not event.session_id:
-        return None
-    fired = [c for c in _children(row) if _fires(c)]
-    if not fired:
+    if row is None or not event.session_id or not fired:
         return None
     own_children = granted_names(row, [_name(c) for c in _children(row)])
     flight_s = _flight_s(listeners.event_env(event))
@@ -226,13 +238,32 @@ def prompt(event):
                          cwd=str(event.cwd or row.cwd), prompt=str(event.text or ""),
                          child=child, launch_s=launch_s, flight_s=flight_s,
                          failed=problem,
-                         recent_turns=tuple(getattr(event, "recent_turns", None) or ()))
+                         recent_turns=tuple(getattr(event, "recent_turns", None) or ()),
+                         source="prompt", note_prompted=name in noted)
+        queued = False
+        if child.get("refire") == "feed" \
+                and child.get("lifetime") == UNTIL_REPORT:
+            from . import feed
+
+            queued = not feed.submit(job, feed.PROMPT, env=listeners.event_env(event))
+        if queued:
+            log.info("child.queued session=%s child=%s kind=prompt", event.session_id,
+                     name)
+            continue
         try:
             firing.start(job, env=listeners.event_env(event))
         except OSError as exc:
+            if child.get("refire") == "feed" \
+                    and child.get("lifetime") == UNTIL_REPORT:
+                from . import feed
+
+                feed.reset_current(job.parent, job.name, invocation,
+                                   env=listeners.event_env(event))
             log.warning("child.not-fired session=%s child=%s: %s", event.session_id, name,
                         exc)
             continue
+        if name in noted:
+            firing.note_fired(row.request_id, invocation, name, prompted=True)
         log.info("child.fired session=%s child=%s invocation=%s problem=%s",
                  event.session_id, name, invocation, problem)
         hold = str(child.get("hold") or "none")
@@ -241,8 +272,97 @@ def prompt(event):
         out.append(fired_type(invocation, name, hold=hold, wait_s=wait_s, launch_s=launch_s,
                               lifetime=str(child.get("lifetime") or UNTIL_REPORT),
                               delivery=str(child.get("delivery") or "while-running"),
-                              late_report=str(child.get("late_report") or "at-once")))
+                              late_report=str(child.get("late_report") or "at-once"),
+                              life_s=children.report_life_s(child, row.values)))
     return out or None
+
+
+def start_line(child: Mapping[str, Any]) -> str:
+    """The line that tells the agent it may start a child that starts only when asked."""
+    name = _name(child)
+    reports = (child.get("report") or {}).get("to") == "parent"
+    return (f"child {name}: `moxi launcher child {name} \"<text>\"` starts it, the text "
+            "as its prompt" + (", and it sends you its report" if reports else "")
+            + ". It starts only when asked; each start spends tokens.")
+
+
+def start(event) -> str | None:
+    """The `start` row: a line for each child on for the launch that starts only when
+    asked (`trigger = "none"`), or None when it has none."""
+    if event.event != "start":
+        return None
+    conn = listeners.open_store()
+    if conn is None:
+        return None
+    try:
+        row = listeners.claim(event, conn)
+    finally:
+        conn.close()
+    if row is None:
+        return None
+    instructions = [str(c.get("parent_instructions") or "") for c in _children(row)
+                    if c.get("parent_instructions")]
+    lines = [*instructions,
+             *(start_line(c) for c in _children(row) if c.get("trigger") == NO_TRIGGER)]
+    return "\n".join(lines) or None
+
+
+def reply_text_wanted(env: Mapping[str, str]) -> bool:
+    """Whether this launch has a child whose reply feed asks turns for visible text."""
+    from . import store
+
+    request_id = (env or {}).get(listeners.REQUEST_ENV)
+    if not request_id:
+        return False
+    conn = listeners.open_store()
+    if conn is None:
+        return False
+    try:
+        row = store.get(conn, request_id)
+    finally:
+        conn.close()
+    return bool(row is not None and any(c.get("parent_replies") != "none"
+                                        for c in _children(row)))
+
+
+def _reply(event, *, ending: bool) -> None:
+    """Feed the unfed suffix of an own turn's visible text to each child that asks."""
+    if getattr(event, "own", None) is not True:
+        return
+    text = getattr(event, "reply_text", None)
+    conn = listeners.open_store()
+    if conn is None:
+        return
+    try:
+        row = listeners.claim(event, conn)
+    finally:
+        conn.close()
+    if row is None or not event.session_id:
+        return
+    from . import feed
+
+    for child in _children(row):
+        if child.get("parent_replies") == "none":
+            continue
+        name = _name(child)
+        key = (row.request_id, name)
+        with _replied_lock:
+            before = _replied.get(key, "")
+            suffix = (text[len(before):] if isinstance(text, str) and text.startswith(before)
+                      else text if isinstance(text, str) else "")
+        if suffix and feed.append_reply(event.session_id, row.request_id, name, suffix,
+                                        env=listeners.event_env(event)):
+            with _replied_lock:
+                _replied[key] = text
+        if ending:
+            with _replied_lock:
+                _replied.pop(key, None)
+
+
+def after_tool(event) -> None:
+    """The `after-tool` row: feed newly visible own-turn reply text."""
+    _reply(event, ending=False)
+    return None
 
 
 def _end(row, event) -> None:
@@ -258,7 +378,9 @@ def _end(row, event) -> None:
 
 
 def turn(event) -> None:
-    """The `turn` row: a child that lives until its report ends with its turn."""
+    """The `turn` row: a child that lives until its report ends with its turn, a caller's
+    child with no parent among them."""
+    _reply(event, ending=True)
     conn = listeners.open_store()
     if conn is None:
         return None
@@ -266,7 +388,7 @@ def turn(event) -> None:
         row = listeners.claim(event, conn)
     finally:
         conn.close()
-    if row is not None and row.child_of and row.lifetime == UNTIL_REPORT:
+    if row is not None and (row.child_of or row.child) and row.lifetime == UNTIL_REPORT:
         _end(row, event)
     return None
 
@@ -283,6 +405,12 @@ def invocation(event) -> None:
     """The `invocation` row: an until-report child ends with its invocation."""
     from . import firing
 
+    from . import feed
+
+    if event.session_id and getattr(event, "child", None) \
+            and getattr(event, "invocation", None):
+        feed.ended(event.session_id, str(event.child), str(event.invocation),
+                   env=listeners.event_env(event))
     conn = listeners.open_store()
     if conn is None:
         return None
@@ -313,5 +441,7 @@ def gone(event) -> None:
     return None
 
 
-__all__ = ["PROMPT_SUBMIT", "UNTIL_REPORT", "admits", "gone", "granted_names", "invocation",
-           "prompt", "recent_turns_wanted", "trigger_problem", "turn", "wait_ms"]
+__all__ = ["NO_TRIGGER", "PROMPT_SUBMIT", "UNTIL_REPORT", "admits", "after_tool", "gone",
+           "granted_names", "invocation", "prompt", "recent_turns_wanted",
+           "reply_text_wanted", "start", "start_line", "trigger_problem", "turn",
+           "wait_ms"]

@@ -41,7 +41,6 @@ import page_kit
 from page_kit import put, record
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(240, method="thread"),
-              pytest.mark.skipif(not sys.platform.startswith("linux"), reason="cache runs on Linux only"),
               pytest.mark.skipif(not {"launcher", "usage"} <= {found.name for found in modules.scan()},
                                  reason="moxi-launcher and moxi-usage are not both installed")]
 
@@ -69,9 +68,10 @@ LAUNCHES = [{"request_id": "r-slot", "session": SLOT, "target": "slot", "slot": 
              "folder": "kestrel-web", "values": {"name": "planner", "model": "sonnet"}}]
 
 #: Writes one Claude Code session per item of the JSON list in argv[1], `[id, folder]`,
-#: under `~/code/<folder>`, its requests by model argv[2].
+#: under `~/code/<folder>`, its requests by model argv[2], in a project folder named as
+#: Claude Code names it: every character of the cwd but a letter or digit made `-`.
 SEED = """
-import json, os, sys, time
+import json, os, re, sys, time
 from pathlib import Path
 from moxi_sessions import api as sessions
 T = sessions.testing
@@ -79,7 +79,7 @@ now = time.time()
 for session, folder in json.loads(sys.argv[1]):
     cwd = os.path.join(os.environ["HOME"], "code", folder)
     t = T.ClaudeTranscript(Path(sessions.root("claude")), session_id=session,
-                           project=cwd.replace("/", "-"), cwd=cwd, start=now - 7200)
+                           project=re.sub("[^A-Za-z0-9]", "-", cwd), cwd=cwd, start=now - 7200)
     for n in range(2):
         t.user("Fix the failing test.")
         t.assistant("Done.", usage=T.usage(input_tokens=2, cache_read=150_000, cache_write=2_000,
@@ -523,6 +523,9 @@ def test_the_contract_admits_launcher_and_usage_only_where_installed(
                                 (no_usage, ("launcher",), "/m/launcher/api/running")):
         page = ui_times.context(shell).pages[0]
         page.goto("/m/ui/")
+        # Home seats its row components after the modules subscription answers. Let
+        # comms' initial mail read finish before attributing requests to cache's page.
+        expect(page.locator("moxi-comms-mail")).to_have_count(1)
         check = ui_component_check(page, "cache", "page", allow=allow, keep=True)
         assert check.element == "moxi-cache-page"
         assert any(reads in url for url in check.requests), check.requests

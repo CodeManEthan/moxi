@@ -16,7 +16,7 @@ threads queue for it). Every line is a JSON object `{"v": 1, "kind", "key": [seg
 
 | kind | fields |
 |---|---|
-| `key` | `name`, `text`, `named`, `to_queue_owner`, `to_live_agents`, `to_directors`, `split`, `expires`, `interrupt`, `bound_s`, `keep_days`, `retry_reserved`, `fields`, `why_nobody` |
+| `key` | `name`, `text`, `named`, `to_queue_owner`, `to_live_agents`, `to_directors`, `split`, `expires`, `interrupt`, `bound_s`, `keep_days`, `retry_reserved`, `fields`, `why_nobody`; `heads_up` (the alert's subject) when the caller gave one; `heads_up_of` (the recipient it is about) on a heads-up's own key |
 | `resolved` | `sends`: a list of name lists, one per send; `owner_sends`: their owner-copy indexes |
 | `try` | `send` (its index; null for the recipients' own read), `n`, `pid`, `fields` when a recheck changed them |
 | `outcome` | `send`, `n`, `outcome`, `code`, `why`, `message_id`, `deliveries` |
@@ -27,8 +27,21 @@ line that is not a JSON object are skipped (the next write first ends a torn lin
 never joins the line after it), and a line of an unknown `v` or `kind` is
 left out of the fold. A key is kept for its `keep_days` after its last line; after that it
 reads as never told. A write under the lock that finds the file's first key past its keep
-rewrites the file without every key past its keep; a rewrite that fails leaves the file as
-it was and is tried at the next write.
+rewrites the file without every key past its keep. When the rewrite raises, the hold reads
+the file again, so its records and fold match the file, and a file the rewrite did not
+replace is tried again at the next write.
+
+**The heads-up.** A key told with `heads_up` (a one-line subject) owes one heads-up per
+named recipient (a name in `to`) whose delivery, in a send that posted, reads
+`held-cold`, `unbound` or `waiting` (`HEADS_UP_DELIVERIES`): the recipient hasn't read
+the alert. It goes to the heads-up name, comms' `[policy] heads_up_to`, else the queue
+owner, under the key's own segments plus `("heads-up", <recipient>)` (`HEADS_UP`), as a
+key of its own, so it is sent once and tried again as any key is. It names the
+recipient, the module, the subject, when the alert was sent and why comms holds it,
+never the alert's text (`heads_up_text`). None is sent while no heads-up name is set, to
+the recipient itself, or to a name one of the alert's sends went to. `tell` sends what
+its key owes after its tries; `retry_told` sends what each key it selects owes, while
+that key is within its bound, so a heads-up a pass died before is sent by the next.
 
 **The write rule.** Every line written for a key that already has lines, except the
 outcome of the writer's own try, is written under the lock and only if the key's newest
@@ -41,9 +54,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
-import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -79,11 +92,24 @@ TOLD_STATES = ("trying", "sent", "incomplete", "nobody", "would-send")
 SEND_STATES = ("sent", "trying", "sending", "unknown", "unsent", "refused", "error",
                "would-send")
 
+#: The deliveries a recipient hasn't read an alert under, which owe a heads-up: its
+#: session's cache is cold, no session holds its name, or its session has no endpoint
+#: yet.
+HEADS_UP_DELIVERIES = ("held-cold", "unbound", "waiting")
+#: The segment a heads-up's key adds to its alert's key, before the recipient's name.
+HEADS_UP = "heads-up"
+#: The most characters a heads-up's subject holds.
+SUBJECT_MAX_CHARS = 200
+
 #: The version of the record's lines this comms writes and reads.
 LINE_VERSION = 1
 _KINDS = ("key", "resolved", "try", "outcome", "ended")
 _DAY_S = 86400.0
 _REFUSED_OUTCOMES = ("refused", "blocked")
+
+# The control characters (Unicode's `Cc`, a set the standard never changes), which no key
+# segment or heads-up subject holds.
+_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f]")
 
 # The clock and the wait every call reads, here so a test can move them.
 _clock = time.time
@@ -113,7 +139,7 @@ def _segments(value, *, what: str) -> tuple[str, ...]:
         if not isinstance(segment, str) or not segment:
             raise ValueError(f"each segment of a {what} is a non-empty string, not "
                              f"{segment!r}")
-        if any(unicodedata.category(ch) == "Cc" for ch in segment):
+        if _CONTROL.search(segment):
             raise ValueError(f"a {what} segment holds no control characters: {segment!r}")
     if sum(len(segment) for segment in value) > KEY_MAX_CHARS:
         raise ValueError(f"a {what}'s segments hold at most {KEY_MAX_CHARS} characters "
@@ -227,26 +253,31 @@ def _line_key(line) -> tuple[str, ...] | None:
         return None
 
 
-def _readable(line) -> bool:
-    """Whether the fold reads `line`: this version, a known kind, a key, a time."""
-    return (line.get("v") == LINE_VERSION and line.get("kind") in _KINDS
-            and _line_key(line) is not None and _epoch(line.get("at")) is not None)
+def _reads(line, key) -> bool:
+    """Whether the fold reads `line`, whose key is `key` (`_line_key`): this version, a
+    known kind, a key, a time."""
+    return (key is not None and line.get("v") == LINE_VERSION
+            and line.get("kind") in _KINDS and _epoch(line.get("at")) is not None)
+
+
+def _fold_in(gens: dict, line: dict, key: tuple) -> None:
+    """One step of the fold: a line the fold reads, of `key`, into `gens`."""
+    if line["kind"] == "key":
+        gens.pop(key, None)
+        gens[key] = [line]
+    elif key in gens:
+        gens[key].append(line)
 
 
 def _generations(records: list) -> dict:
     """key -> its lines from its newest readable `key` line on, ordered by that line's
     place in the file (newest key last). Lines before a key's first `key` line, and lines
-    the fold doesn't read, are left out."""
+    the fold doesn't read, are left out. Each line's key is checked once."""
     gens: dict = {}
     for line in records:
-        if not _readable(line):
-            continue
         key = _line_key(line)
-        if line["kind"] == "key":
-            gens.pop(key, None)
-            gens[key] = [line]
-        elif key in gens:
-            gens[key].append(line)
+        if _reads(line, key):
+            _fold_in(gens, line, key)
     return gens
 
 
@@ -513,19 +544,43 @@ def _held(module: str, *, env=None) -> Iterator[_Held]:
 
 
 class _Held:
-    """The record under its lock: what it held when read, and the lines written since."""
+    """The record under its lock: what it held when read, and the lines written since.
+    Its fold is made once, from the lines read, and each line this hold writes is folded
+    in as it is written; a rewrite folds the kept lines again. Nothing of it outlives the
+    hold: the next hold reads the file again."""
 
     def __init__(self, module: str, path: Path, records: list):
         self.module = module
         self.path = path
-        self.records = records
         self.pruned = False
         self.mended = False
+        self._index(records, [_line_key(each) for each in records])
+
+    def _index(self, records: list, keys: list) -> None:
+        """The hold's fold of `records`, whose keys (`_line_key`) are `keys`: each key's
+        generation and the place of its newest readable `key` line."""
+        self.records, self.keys = records, keys
+        self.gens: dict = {}
+        self.starts: dict = {}
+        for place, (line, key) in enumerate(zip(records, keys, strict=True)):
+            self._fold(place, line, key)
+
+    def _fold(self, place: int, line: dict, key) -> None:
+        if _reads(line, key):
+            if line["kind"] == "key":
+                self.starts[key] = place
+            _fold_in(self.gens, line, key)
+
+    def _reread(self) -> None:
+        """Fold the file as it is now. A rewrite's raise can come after the file was
+        already replaced, and the hold's records then match the file."""
+        records = files.read_records(self.path)
+        self._index(records, [_line_key(each) for each in records])
 
     def generation(self, key: tuple, now: float) -> list:
-        """`key`'s lines, or none when it has none or is past its keep."""
-        gen = _generations(self.records).get(key)
-        return gen if gen and _kept(gen, now) else []
+        """A copy of `key`'s lines, or none when it has none or is past its keep."""
+        gen = self.gens.get(key)
+        return list(gen) if gen and _kept(gen, now) else []
 
     def write(self, key: tuple, seen: tuple, line: dict, *, durable: bool = False) -> bool:
         """Write `line` for `key` only when the key's newest line is still the one its
@@ -541,7 +596,10 @@ class _Held:
         self._prune()
         self._mend()
         files.append_record(self.path, line, max_bytes=None, durable=durable)
+        key = _line_key(line)
         self.records.append(line)
+        self.keys.append(key)
+        self._fold(len(self.records) - 1, line, key)
 
     def _mend(self) -> None:
         """Once per hold: when the file's last byte is not a newline (a writer killed
@@ -566,28 +624,26 @@ class _Held:
             return
         self.pruned = True
         now = _clock()
-        starts: dict = {}               # key -> the place of its newest readable key line
-        for place, each in enumerate(self.records):
-            if _readable(each) and each["kind"] == "key":
-                starts[_line_key(each)] = place
-        gens = _generations(self.records)
+        starts, gens, keys = self.starts, self.gens, self.keys
         first = next((place for place, each in enumerate(self.records)
-                      if _readable(each)), None)
+                      if _reads(each, keys[place])), None)
         if first is None:
             return
-        first_key = _line_key(self.records[first])
+        first_key = keys[first]
         if starts.get(first_key) == first and _kept(gens[first_key], now):
             return
         kept = {each for each, gen in gens.items() if _kept(gen, now)}
-        keep = [each for place, each in enumerate(self.records)
-                if _line_key(each) in kept and place >= starts[_line_key(each)]]
+        places = [place for place, key in enumerate(keys)
+                  if key in kept and place >= starts[key]]
+        keep = [self.records[place] for place in places]
         text = "".join(json.dumps(each, separators=(",", ":"), ensure_ascii=False) + "\n"
                        for each in keep)
         try:
             files.atomic_write(self.path, text)
         except OSError:
+            self._reread()
             return
-        self.records = keep
+        self._index(keep, [keys[place] for place in places])
 
 
 def _mark(gen: list) -> tuple:
@@ -892,17 +948,25 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
          split: bool = False, expires=None,
          interrupt: bool = False, bound_s: float = TELL_BOUND_S, hold_s: float = 0.0,
          retry_reserved: bool = False, keep_days: float = TELL_KEEP_DAYS, fields=None,
-         why_nobody: str = "", dry_run: bool = False) -> Told:
-    """Send `text` under `module`'s reserved `name`, once per `key` (`api.tell`)."""
+         why_nobody: str = "", heads_up: str | None = None, dry_run: bool = False) -> Told:
+    """Send `text` under `module`'s reserved `name`, once per `key` (`api.tell`), and
+    the heads-up its key owes (`heads_up`)."""
     head = _key_fields(module, name, key, to, text, to_live_agents=to_live_agents,
                        to_directors=to_directors, to_queue_owner=to_queue_owner,
                        split=split, expires=expires,
                        interrupt=interrupt, bound_s=bound_s, hold_s=hold_s,
                        retry_reserved=retry_reserved, keep_days=keep_days,
-                       fields=fields, why_nobody=why_nobody)
+                       fields=fields, why_nobody=why_nobody, heads_up=heads_up)
     key = as_key(key)
     if dry_run:
         return _dry_run(module, key, head)
+    told = _tell_key(module, key, head, hold_s=hold_s)
+    send_heads_ups(module, key)
+    return told
+
+
+def _tell_key(module: str, key: tuple, head: dict, *, hold_s: float) -> Told:
+    """`tell`'s record and tries of `key`, whose `key` line holds `head`."""
     first = _new_line("key", key, **head)
     with _held(module) as rec:
         gen = rec.generation(key, _clock())
@@ -932,7 +996,7 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
 
 def _key_fields(module, name, key, to, text, *, to_live_agents, to_directors,
                 to_queue_owner, split, expires, interrupt, bound_s, hold_s,
-                retry_reserved, keep_days, fields, why_nobody) -> dict:
+                retry_reserved, keep_days, fields, why_nobody, heads_up=None) -> dict:
     """The `key` line's fields, or `ValueError` for an argument `tell` refuses."""
     check_module(module)
     as_key(key)
@@ -970,7 +1034,12 @@ def _key_fields(module, name, key, to, text, *, to_live_agents, to_directors,
         json.dumps(fields)
     except (TypeError, ValueError) as exc:
         raise ValueError(f"fields must be JSON: {exc}") from None
-    return {"name": name, "text": text, "named": named,
+    extra = {}
+    if heads_up is not None:
+        extra["heads_up"] = _subject(heads_up)
+        for each in named:
+            as_key(as_key(key) + (HEADS_UP, each))   # a heads-up's key must hold too
+    return {**extra, "name": name, "text": text, "named": named,
             "to_live_agents": bool(to_live_agents), "to_directors": bool(to_directors),
             "to_queue_owner": bool(to_queue_owner), "split": bool(split),
             "expires": expires, "interrupt": bool(interrupt),
@@ -979,13 +1048,130 @@ def _key_fields(module, name, key, to, text, *, to_live_agents, to_directors,
             "why_nobody": str(why_nobody or "")}
 
 
+def _subject(value) -> str:
+    """A heads-up's subject: one line of text, or `ValueError`."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("heads_up must be the alert's subject, a line of text")
+    if _CONTROL.search(value):
+        raise ValueError("heads_up is one line, with no control characters")
+    if len(value) > SUBJECT_MAX_CHARS:
+        raise ValueError(f"heads_up holds at most {SUBJECT_MAX_CHARS} characters")
+    return value.strip()
+
+
+# --------------------------------------------------------------------------- heads-ups
+
+def heads_up_text(module: str, recipient: str, subject: str, delivery: str,
+                  sent_at: datetime) -> str:
+    """The heads-up's words: who hasn't read which module's alert, about what, sent
+    when, and why comms holds it (from its `delivery`)."""
+    from moxi import times
+
+    if delivery == "unbound":
+        why = f"no session holds {recipient}"
+    elif delivery == "waiting":
+        why = f"{recipient}'s session has no endpoint yet"
+    else:
+        why = f"{recipient}'s session is cold"
+    return (f"{recipient} has a {module} alert it hasn't read ({subject}), sent "
+            f"{times.clock(sent_at.timestamp())}; comms holds it because {why}.")
+
+
+def _heads_up_name() -> str:
+    """Whom a heads-up goes to: `[policy] heads_up_to`, else the queue owner, qualified;
+    empty when neither is set."""
+    from . import config
+
+    policy = config.load().policy
+    return policy.heads_up_to or policy.queue_owner
+
+
+def _owed_heads_ups(key: tuple, gen: list, gens: dict, now: float) -> list:
+    """`(recipient, delivery, sent at)` for each heads-up `key` owes and has no key of its
+    own yet: none for a key told with no subject, past its bound, or not yet resolved."""
+    fold = _fold_lines(gen)
+    if not isinstance(fold.head.get("heads_up"), str) or fold.sends is None:
+        return []
+    if _past_bound(fold, now):
+        return []
+    named = {}
+    for name in fold.head.get("named") or ():
+        named.setdefault(_as_comms_reads(str(name)), str(name))
+    owed = []
+    for one in fold.sends:
+        posted = next((each for each in reversed(one.tries)
+                       if (each["outcome"] or {}).get("outcome") == "sent"), None)
+        deliveries = None if posted is None else posted["outcome"].get("deliveries")
+        if not isinstance(deliveries, dict):
+            continue
+        for qualified, word in deliveries.items():
+            name = named.get(qualified)
+            if (name is None or word not in HEADS_UP_DELIVERIES
+                    or any(each[0] == name for each in owed)):
+                continue
+            if key + (HEADS_UP, name) in gens:
+                continue
+            owed.append((name, word, datetime.fromtimestamp(posted["at"], UTC)))
+    return owed
+
+
+def send_heads_ups(module: str, key) -> tuple[Told, ...]:
+    """Send each heads-up `key` owes (the heads-up rule above), as a key of its own: the
+    records of those it told now. A record that can't be read, a config comms can't
+    load, and a heads-up `tell` refuses send nothing; the next `retry_told` tries
+    again."""
+    key = as_key(key)
+    try:
+        gens = _generations(_read(module))
+    except OSError:
+        return ()
+    gen = gens.get(key)
+    now = _clock()
+    if not gen or not _kept(gen, now):
+        return ()
+    owed = _owed_heads_ups(key, gen, gens, now)
+    if not owed:
+        return ()
+    try:
+        to = _heads_up_name()
+    except Exception:  # noqa: BLE001  (a config comms can't load sends none)
+        return ()
+    if not to:
+        return ()
+    fold = _fold_lines(gen)
+    reached = {_as_comms_reads(name) for one in fold.sends or () for name in one.to}
+    if _as_comms_reads(to) in reached:
+        return ()
+    head = fold.head
+    out = []
+    for name, word, sent_at in owed:
+        if _as_comms_reads(name) == _as_comms_reads(to):
+            continue
+        text = heads_up_text(module, name, str(head["heads_up"]), word, sent_at)
+        try:
+            fields = _key_fields(module, str(head.get("name")), key + (HEADS_UP, name),
+                                 [to], text, to_live_agents=False, to_directors=False,
+                                 to_queue_owner=False, split=False, expires=None,
+                                 interrupt=False, bound_s=TELL_BOUND_S, hold_s=0.0,
+                                 retry_reserved=bool(head.get("retry_reserved")),
+                                 keep_days=TELL_KEEP_DAYS, fields={}, why_nobody="")
+            told = _tell_key(module, key + (HEADS_UP, name),
+                             {**fields, "heads_up_of": name}, hold_s=0.0)
+        except (ValueError, OSError, files.LockTimeout):
+            continue
+        if not told.already_told:
+            out.append(told)
+    return tuple(out)
+
+
 # --------------------------------------------------------------------------- retry_told
 
 def retry_told(module: str, *, prefix=None, recheck=None, hold_s: float = 0.0
                ) -> tuple[Told, ...]:
     """Try again every send of `module` still owed a try, and end those past their
-    bound; with `prefix`, only the keys it selects (`api.retry_told`). The records it
-    touched, in the record's order."""
+    bound; with `prefix`, only the keys it selects (`api.retry_told`); then send each
+    heads-up those keys owe. A heads-up's own key is tried with no `recheck`. The
+    records it touched, in the record's order, heads-ups' own keys left out."""
     check_module(module)
     lead = None if prefix is None else as_prefix(prefix)
     if isinstance(hold_s, bool) or not isinstance(hold_s, (int, float)) or hold_s < 0:
@@ -995,11 +1181,13 @@ def retry_told(module: str, *, prefix=None, recheck=None, hold_s: float = 0.0
     touched: list = []
     while True:
         now = _clock()
-        owed = [key for key, gen in _generations(_read(module)).items()
+        gens = _generations(_read(module))
+        owed = [key for key, gen in gens.items()
                 if (lead is None or selects(lead, key)) and _kept(gen, now)
                 and _next_step(_fold_lines(gen), now, [], set()) is not None]
         for key in owed:
-            if _pass(module, key, mine=[], overlay={}, recheck=recheck) \
+            own = recheck if gens[key][0].get("heads_up_of") is None else None
+            if _pass(module, key, mine=[], overlay={}, recheck=own) \
                     and key not in touched:
                 touched.append(key)
         if hold_s <= 0 or not owed or last:
@@ -1007,7 +1195,15 @@ def retry_told(module: str, *, prefix=None, recheck=None, hold_s: float = 0.0
         wait, last = _hold(until, wait)
     now = _clock()
     gens = _generations(_read(module))
-    return tuple(_told(module, gens[key], now) for key in gens if key in touched)
+    for key, gen in gens.items():
+        # Owed is read on the fold just made, so a key that owes none (past its bound,
+        # or each heads-up keyed) costs no read of its own; `send_heads_ups` reads again.
+        if ((lead is None or selects(lead, key)) and isinstance(gen[0].get("heads_up"), str)
+                and _kept(gen, now) and _owed_heads_ups(key, gen, gens, now)):
+            send_heads_ups(module, key)
+    gens = _generations(_read(module))
+    return tuple(_told(module, gens[key], now) for key in gens
+                 if key in touched and gens[key][0].get("heads_up_of") is None)
 
 
 # --------------------------------------------------------------------------- the dry run

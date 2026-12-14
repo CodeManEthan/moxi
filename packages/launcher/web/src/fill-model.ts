@@ -31,15 +31,14 @@
 //
 // Every string here goes into the page as text.
 
-import type { FieldDescriptor, FormValue } from "/m/ui/client.js";
+import type { FieldDescriptor, FormValue, TimeAt, Times } from "/m/ui/client.js";
 
 import type { Refusal } from "./feed.ts";
 import { isListField, refusalOf, same, shownValue } from "./panel.ts";
 import type { Choice, Form, Presets } from "./panel.ts";
 import { dangerNames, panelFields, rowLabel } from "./options-model.ts";
 import type { Mode, PanelField } from "./options-model.ts";
-import { DAY, HOUR, tilde } from "./prompt-model.ts";
-import type { Clock } from "./prompt-model.ts";
+import { tilde } from "./prompt-model.ts";
 
 type Fields = Record<string, unknown>;
 
@@ -233,11 +232,11 @@ export function keptFill(filled: Readonly<Record<string, FormValue>>, fields: re
 }
 
 /** The filled values a launch in `mode` takes: those of the chip's rows, and of the rows the
- * panel draws in that mode. */
+ * panel draws in that mode, less any row whose value the launch target fixes (`fixed`). */
 export function fillIn(filled: Readonly<Record<string, FormValue>>, fields: readonly PanelField[],
-                       mode: Mode): Record<string, FormValue> {
+                       mode: Mode, fixed: ReadonlySet<string> = new Set()): Record<string, FormValue> {
   const names = new Set([...CHIP_ROWS, ...panelFields(fields, mode).map((field) => field.name)]);
-  return Object.fromEntries(Object.entries(filled).filter(([name]) => names.has(name)));
+  return Object.fromEntries(Object.entries(filled).filter(([name]) => names.has(name) && !fixed.has(name)));
 }
 
 /** The filled values less the rows `names`: what `Clear` on a row other than the harness
@@ -316,14 +315,11 @@ export const WHOSE: Readonly<Record<LastKey, string>> = {
   seat: "this agent's", project: "this project's", cwd: "this folder's",
 };
 
-/** When the last launch was made: `today 18:45`, else the day and the time. Empty for a
- * time that can't be read. */
-export function lastWhen(at: string, now: Date, hour: Clock = HOUR, day: Clock = DAY): string {
-  const then = new Date(at);
-  if (at === "" || Number.isNaN(then.getTime())) return "";
-  const today = then.getFullYear() === now.getFullYear() && then.getMonth() === now.getMonth()
-    && then.getDate() === now.getDate();
-  return today ? `today ${hour(then)}` : `${day(then)} ${hour(then)}`;
+/** When the last launch was made, in the shown zone and clock: `today 18:45`, else
+ * its day and time. Empty for a time that can't be read. */
+export function lastWhen(at: string, times: Times, now: TimeAt): string {
+  if (at === "" || Number.isNaN(Date.parse(at))) return "";
+  return times.near(at, { now, sayToday: true });
 }
 
 /** The dim sentence under the item's list: `Filled from this project's last launch, today

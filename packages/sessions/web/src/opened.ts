@@ -207,6 +207,8 @@ export function openedView(row: RowView, feed: FeedState<SessionAnswer> | null,
                            { today: string; roots?: Root[]; zone?: Zone; cacheLink?: boolean; resumable?: boolean }):
                            OpenedView {
   const answer = feed?.value ?? null;
+  const heldIn = answer?.held_in ?? row.heldIn ?? "live";
+  const canBox = resumable && heldIn === "live";
   const view: OpenedView = {
     status: openedStatus(feed),
     prompt: null,
@@ -217,7 +219,7 @@ export function openedView(row: RowView, feed: FeedState<SessionAnswer> | null,
       : { label: CACHE_LABEL, value: row.cache.value, tail: row.cache.tail, link: cacheLink ? CACHE_LINK : null },
     resume: null,
     transcript: row.route !== null ? { text: OPEN_PAGE, route: row.route } : null,
-    box: resumable ? { text: RESUME, route: boxResumeRoute(row.session) } : null,
+    box: canBox ? { text: RESUME, route: boxResumeRoute(row.session) } : null,
     copyId: { text: COPY_ID, id: row.session },
   };
   if (answer === null) return view;
@@ -235,7 +237,7 @@ export function openedView(row: RowView, feed: FeedState<SessionAnswer> | null,
     };
   }
   view.session = { label: SESSION, ...sessionLine(answer, today, zone) };
-  if (answer.resume !== null && answer.resume.command !== "") {
+  if (heldIn === "live" && answer.resume !== null && answer.resume.command !== "") {
     const folder = label(answer.resume.folder);
     view.resume = {
       label: view.box !== null ? RESUME_COMMAND : RESUME,

@@ -11,6 +11,7 @@ import re
 
 import pytest
 from playwright.sync_api import Error, expect
+from moxi_ui.testing.browser import tab
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(90, method="thread")]
 
@@ -147,12 +148,12 @@ def test_on_a_narrow_screen_the_pane_takes_the_lists_place_under_the_top_line(ui
     expect(_item(page, "atlas")).to_be_hidden()
     items = page.locator("moxi-fixture-page .item:focus")
     back.focus()
-    page.keyboard.press("Shift+Tab")
+    tab(page, back=True)
     expect(back).not_to_be_focused()
     assert items.count() == 0
     back.focus()
     for _ in range(12):
-        page.keyboard.press("Tab")
+        tab(page)
         assert items.count() == 0
     # No contents list on a narrow screen; the page's margin stands above the document.
     reader = page.locator("moxi-fixture-page moxi-ui-markdown")
@@ -266,11 +267,13 @@ def test_the_list_keys_walk_read_find_and_close(ui_contexts):
     expect(frame).not_to_have_attribute("open", "")
 
 
-def test_with_the_band_of_pages_open_escape_closes_the_band_alone(ui_contexts):
-    page = _kit(ui_contexts, "light", DESK, "kit/item/kestrel")
+def test_with_the_band_opened_at_a_phones_width_escape_closes_the_band_alone(ui_contexts):
+    # At a phone's width the band starts hidden and its button opens it.
+    page = _kit(ui_contexts, "light", PHONE, "kit/item/kestrel")
     frame = _frame(page)
     expect(frame).to_have_attribute("open", "")
     band, button = page.locator("#moxi-pages"), page.locator("#moxi-pages-button")
+    expect(band).to_be_hidden()
     button.click()
     expect(band).to_be_visible()
     # The list behind the band takes no key.
@@ -283,6 +286,19 @@ def test_with_the_band_of_pages_open_escape_closes_the_band_alone(ui_contexts):
     # With the band closed, the next Escape is the pane's.
     page.keyboard.press("Escape")
     expect(frame).not_to_have_attribute("open", "")
+
+
+def test_with_the_band_shown_under_the_top_line_the_keys_and_escape_are_the_pages(ui_contexts):
+    page = _kit(ui_contexts, "light", DESK, "kit/item/kestrel")
+    frame = _frame(page)
+    expect(frame).to_have_attribute("open", "")
+    expect(page.locator("#moxi-pages")).to_be_visible()
+    page.locator("body").click(position={"x": 5, "y": 5})
+    page.keyboard.press("j")
+    expect(page).not_to_have_url(re.compile(r"/kit/item/kestrel$"))
+    page.keyboard.press("Escape")
+    expect(frame).not_to_have_attribute("open", "")
+    expect(page.locator("#moxi-pages")).to_be_visible()
 
 
 def test_with_a_popover_open_escape_is_the_popovers_alone(ui_contexts):

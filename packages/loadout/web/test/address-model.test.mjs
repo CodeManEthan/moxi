@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  addressPath, closed, filteredView, goneLine, goneLineOf, itemAddress, NOTHING_OPEN, openKind, opensItem, parseRoute,
+  addressPath, closed, filteredView, goneLine, goneLineOf, itemAddress, NOTHING_OPEN, parseRoute,
   pathToWrite, projectChoices, projectNamed, routeOf, sameAddress, sectionFor, sectionsFor, unfilteredLine,
 } from "../src/address-model.ts";
 import { problemsOf } from "../src/placed-model.ts";
@@ -16,6 +16,10 @@ const ADDRESSES = [
   ["item/~!2Fcode!2Fkestrel/agent/api-lead", { piece: "item", section: "~/code/kestrel", kind: "agent", name: "api-lead" }],
   ["kind/C:!5Cw!5Capp/mcp", { piece: "kind", section: "C:\\w\\app", kind: "mcp" }],
   ["global", { piece: "global" }],
+  ["stray/codex/tidy-notes", { piece: "stray", harness: "codex", name: "tidy-notes" }],
+  ["show/codex/only/claude/item/user/skill/tidy-notes/as/claude",
+    { piece: "item", section: "user", kind: "skill", name: "tidy-notes",
+      show: "codex", only: "claude", as: "claude" }],
   ["kind/user/agent", { piece: "kind", section: "user", kind: "agent" }],
   ["add/skill/bump-version", { piece: "add", kind: "skill", name: "bump-version" }],
   ["add", { piece: "add", kind: null, name: null }],
@@ -55,6 +59,12 @@ test("a route naming nothing the page opens is the page", () => {
                        "project/a!2", "project/!ZZ", "project/!C3"]) {
     assert.deepEqual(parseRoute(route), { piece: "page" }, route);
   }
+});
+
+test("the lens and filter survive close, while Read it as belongs to the open pane", () => {
+  const item = parseRoute("show/codex/only/claude/item/user/skill/tidy-notes/as/claude");
+  assert.deepEqual(closed(item, false), { piece: "page", show: "codex", only: "claude" });
+  assert.equal(routeOf(closed(item, false)), "show/codex/only/claude");
 });
 
 test("the address is written only when it changes, and only at the page", () => {
@@ -106,8 +116,8 @@ test("the filtered view: its line, Placed over its section and Your items, its o
   // whose record names no section.
   assert.deepEqual(filtered.placed.problems.map((p) => [p.section, p.name]),
                    [["atlas-api", "api-lead"], ["user", "tidy-notes"]]);
-  assert.equal(filtered.placed.verdict, "2 items need you");
-  assert.equal(filtered.placed.counts, "Claude Code 10 of 11 placed · Codex 8 of 9 · OpenCode 8 of 8");
+  assert.equal(filtered.placed.verdict, "2 placements need you");
+  assert.equal(filtered.placed.others, "The other 26 are placed as you chose");
   assert.deepEqual(filtered.own.map((o) => [o.label, o.count]), [["Atlas-API", "2 of its own"]]);
   assert.deepEqual(filtered.own[0].group.rows.map((r) => r.name), ["release-checklist", "api-lead"]);
   assert.deepEqual([filtered.yours.label, filtered.yours.count], ["Yours too", "8 items"]);
@@ -176,14 +186,6 @@ test("Open and Close: an item, a kind, and an item opened inside its kind", () =
   assert.equal(routeOf(item), "item/user/agent/code-reviewer");
   assert.ok(sameAddress(item, parseRoute("item/user/agent/code-reviewer")));
   assert.ok(!sameAddress(item, itemAddress("atlas-api", "agent", "code-reviewer")));
-  assert.ok(opensItem(item, "user", "agent", "code-reviewer"));
-  assert.ok(!opensItem(item, "user", "skill", "code-reviewer"));
-  assert.ok(!opensItem({ piece: "global" }, "user", "agent", "code-reviewer"));
-  // A folded group shows open the kind the address opens, or the kind of the item it opens.
-  assert.equal(openKind({ piece: "kind", section: "user", kind: "skill" }, "user"), "skill");
-  assert.equal(openKind(item, "user"), "agent");
-  assert.equal(openKind(item, "atlas-api"), null);
-  assert.equal(openKind({ piece: "global" }, "user"), null);
   // Close on an item inside its kind leaves the kind open; anything else closes to nothing.
   assert.deepEqual(closed(item, true), { piece: "kind", section: "user", kind: "agent" });
   assert.deepEqual(closed(item, false), NOTHING_OPEN);

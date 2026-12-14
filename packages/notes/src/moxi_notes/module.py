@@ -1,12 +1,12 @@
 """The announcement of Moxi's notes module, which moxi.modules reads.
 
-It offers interface 1, the API in `moxi_notes.api`: where a session's notes live, its
-handoffs folder, the inbox one-offs, the frontmatter reader and validation. Its verb is
-`moxi notes`.
+It offers interfaces 1 and 2 of the API in `moxi_notes.api`: where a session's notes
+live, its handoffs folder, the inbox one-offs, the frontmatter reader and validation, and
+in 2 the per-project exports. Its verb is `moxi notes`.
 """
 
 ANNOUNCES = 1
-INTERFACES = frozenset({1})
+INTERFACES = frozenset({1, 2})
 API = "moxi_notes.api"
 #: What `moxi notes` runs, in process, as `main(argv, prog="moxi notes")`.
 CLI = "moxi_notes.cli:main"
@@ -22,6 +22,8 @@ OPTIONAL = {
                "the read tools redact with every chat set without this extra.",
 }
 GATED = {}
+#: The exports table, kept in `exports.toml` beside the config file (`moxi_notes.exports`).
+CONFIG_TABLES = {"exports": "moxi_notes.exports:TABLE"}
 #: The one variable notes reads from a session's environment, never from its own API's.
 SESSION_ENV = {"MOXI_NOTES_DIR": "the session's notes directory, set by the launcher's "
                                  "notes_dir row"}

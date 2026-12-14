@@ -32,6 +32,8 @@ export interface HealthLine {
   time?: string;
   needs?: number;
   opens?: boolean;
+  /** The failing and warning counts, once a run that worked is read. */
+  figures?: Array<{ label: string; value: number }>;
 }
 
 /** One failing or warning check, as the opened row lists it. */
@@ -107,7 +109,9 @@ export function healthWords(value: Checks | null): Array<{ text: string; heavy?:
  * The Health row's line: `healthWords`, then the first entry's detail after ` · ` and the
  * time. A text the gateway cut is left out together with its ` · `, so the phone reads the
  * counts alone. `desk` is false on the phone, where a run that could not run opens
- * nothing: there is nothing to press.
+ * nothing: there is nothing to press. Once a run that worked is read, the line carries two
+ * count figures, `failing` and `warnings`; it sends no items, so while a check fails its
+ * line is what needs the user.
  */
 export function healthLine(value: Checks | null, desk: boolean, times: Times): HealthLine {
   const parts = healthWords(value);
@@ -116,10 +120,11 @@ export function healthLine(value: Checks | null, desk: boolean, times: Times): H
   const time = stamp ? { time: `checked ${stamp}` } : {};
   if (runFailed(value)) return { parts, ...time, needs: BROKEN, ...(desk ? { opens: true } : {}) };
   const entries = healthEntries(value);
-  if (entries.length === 0) return { parts, ...time };
+  const fails = entries.filter((entry) => entry.failing).length;
+  const figures = [{ label: "failing", value: fails }, { label: "warnings", value: entries.length - fails }];
+  if (entries.length === 0) return { parts, ...time, figures };
   const detail = entries[0].detail ? [{ text: ` · ${entries[0].detail}` }] : [];
-  const failing = entries.some((entry) => entry.failing);
-  return { parts: [...parts, ...detail], ...time, ...(failing ? { needs: BROKEN } : {}), opens: true };
+  return { parts: [...parts, ...detail], ...time, ...(fails ? { needs: BROKEN } : {}), opens: true, figures };
 }
 
 /** What the opened row's foot says of the rest: "" when no other check ran. With

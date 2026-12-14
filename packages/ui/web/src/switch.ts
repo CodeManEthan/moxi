@@ -19,7 +19,8 @@ const SWITCH = "moxi-ui-switch";
 const SEGMENT = "moxi-ui-segment";
 
 const CSS = `
-:host { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0; font-size: 13px; line-height: 1; }
+:host { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0; border: 1px solid var(--moxi-border);
+        border-radius: var(--moxi-radius); font-size: 13px; line-height: 1; }
 :host([hidden]) { display: none; }
 ::slotted(moxi-ui-segment) { display: inline-block; padding: 5px 7px; border: 1px solid transparent;
                              border-radius: var(--moxi-radius); color: var(--moxi-text-dim); cursor: pointer;

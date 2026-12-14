@@ -49,15 +49,26 @@ KEPT = {"rows": [{"module": "ui", "name": "shell", "state": "ok", "detail": "The
                  {"module": "fixture", "name": "count", "state": "ok", "detail": "The count reads"}]}
 
 # Holds back every `ui.servers` event the push stream brings, keeping the last one, until
-# `releaseServers()` passes it on.
+# `releaseServers()` passes it on; counts the reads still out (`reads`, every fetch but the
+# push stream's, till its answer comes); and, once `holdOthers()` is called, holds back
+# every other event too, so no block redraws on news of its own while the test watches
+# what the servers list moves.
 _HOLD_SERVERS = """(() => {
-  const held = window.heldServers = { on: true, frame: null, streams: [] };
+  const held = window.heldServers = { on: true, frame: null, streams: [], reads: 0,
+                                      others: false, kept: [] };
   const encoder = new TextEncoder();
   const fetched = window.fetch.bind(window);
   window.fetch = async (input, init) => {
-    const answer = await fetched(input, init);
     const url = typeof input === "string" ? input : input.url;
-    if (!url.includes("/m/ui/api/push") || answer.body === null) return answer;
+    const push = url.includes("/m/ui/api/push");
+    if (!push) held.reads += 1;
+    let answer;
+    try {
+      answer = await fetched(input, init);
+    } finally {
+      if (!push) held.reads -= 1;
+    }
+    if (!push || answer.body === null) return answer;
     const reader = answer.body.pipeThrough(new TextDecoderStream()).getReader();
     let rest = "";
     const body = new ReadableStream({
@@ -72,6 +83,7 @@ _HOLD_SERVERS = """(() => {
           let pass = "";
           for (const frame of frames) {
             if (held.on && /^event: ui\\.servers$/m.test(frame)) held.frame = frame;
+            else if (held.others) held.kept.push(frame);
             else pass += `${frame}\\n\\n`;
           }
           if (pass) { controller.enqueue(encoder.encode(pass)); return; }
@@ -82,6 +94,7 @@ _HOLD_SERVERS = """(() => {
     return new Response(body, { status: answer.status, statusText: answer.statusText,
                                 headers: answer.headers });
   };
+  window.holdOthers = () => { held.others = true; };
   window.releaseServers = () => {
     held.on = false;
     for (const controller of [...held.streams].reverse()) {

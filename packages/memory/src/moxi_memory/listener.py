@@ -6,27 +6,14 @@ first ask. It imports only the standard library at import time.
 
 `start(event)` answers a `start` with the start line, the same for every harness. It names
 the session's project label when the session's folder gives one, and leaves the
-parenthesis about `--project` out when it doesn't. In a session whose launch turned the
-subconscious on on demand, a second line names `moxi memory subconscious recall`.
+parenthesis about `--project` out when it doesn't.
 
-`prompt(event)` answers a main-loop prompt with the reminder, the same for every harness,
-or None when config `reminder.enabled` is off.
+`prompt(event)` answers a main-loop prompt with the weighed prompt note when its switches
+cover the session, otherwise with the reminder (or None when config `reminder.enabled`
+is off). The note path never raises and keeps a small record without prompt text.
 
 `fire(event)` only starts the ingest child for a `turn` or a `gone`, detached, and
 returns (`moxi_memory.start.fire`).
-
-`subconscious(event)` answers a main-loop prompt with nothing, always, and at once. In a
-session whose launch turned the subconscious on (`moxi_memory.recall_start`), a prompt
-config `subconscious.trigger` counts starts a recall in automatic mode, once a route can
-run (else it logs the session's `off` line), and resets the agent's count of recalls in
-on-demand mode. It runs on the last good `subconscious.*` settings while memory's config
-file is in error (the defaults when none read cleanly yet), logs the error once as a
-warning, and passes the settings to the recall's child. It never raises.
-
-`subconscious_gone(event)` answers a `gone` of a session whose launch turned the
-subconscious on: when a recall's line of the session is still open or kept, it starts a
-taker for the session's lines, detached (`moxi_memory.recall_take`), and returns. It
-never raises.
 
 `lists(event)` answers a `start` with two lists of recent sessions, read from memory's
 session table and nothing else: this agent's own recent sessions from any project, then
@@ -50,7 +37,6 @@ ever raises: a store that is busy or broken costs the lists, never the start lin
 
 from __future__ import annotations
 
-import logging
 import os
 import shlex
 import threading
@@ -76,6 +62,12 @@ IDENTITY_WAIT = 0.5
 IDENTITY_WRITE_WAIT = 0.25
 #: The most each list query runs.
 QUERY_WAIT = 0.25
+#: The most a prompt waits to read its session's identity from the state store.
+PROMPT_IDENTITY_WAIT = 0.1
+#: The most a prompt waits to write its prompt-note record.
+PROMPT_RECORD_WAIT = 0.1
+#: The part of the bound left for the record, imports and return to turns.
+PROMPT_MARGIN_MS = 500
 #: How many sessions each list shows.
 SHOWN = 5
 #: The lists' headings.
@@ -119,124 +111,162 @@ def start_line(label: str | None) -> str:
 
 
 def start(event) -> str:
-    """The start line for `event`'s session, and the on-demand command's line under it
-    in a session whose launch turned the subconscious on on demand."""
-    line = start_line(_label(event))
-    from . import recall_start
+    """The start line for `event`'s session."""
+    return start_line(_label(event))
 
-    if recall_start.mode(getattr(event, "env", None)) == recall_start.ON_DEMAND:
-        return f"{line}\n{recall_start.START_LINE}"
-    return line
+
+_PROMPT_IDENTITIES: dict[tuple[str, str], str] = {}
+
+
+def _prompt_identity(event) -> str | None:
+    """The session's recorded identity, caching a found value for this process."""
+    harness = getattr(event, "harness", None)
+    session_id = getattr(event, "session_id", None)
+    if not (isinstance(harness, str) and harness and isinstance(session_id, str)
+            and session_id):
+        return None
+    key = (harness, session_id)
+    if key in _PROMPT_IDENTITIES:
+        return _PROMPT_IDENTITIES[key]
+
+    from . import state, table
+
+    deadline = time.monotonic() + PROMPT_IDENTITY_WAIT
+    conn = None
+    try:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return None
+        conn = state.connect(getattr(event, "env", None) or None,
+                             timeout=left,
+                             create=False)
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return None
+        with state.bounded(conn, left):
+            found = table.row(conn, harness, session_id)
+        identity = None if found is None else found.identity
+        if identity:
+            _PROMPT_IDENTITIES[key] = identity
+        return identity
+    except Exception:  # noqa: BLE001 - an unavailable identity leaves the note off
+        return None
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _record_prompt(event, *, at: float, identity: str | None, shown: str, why: str,
+                   elapsed_ms: int, parts_count: int = 0, new_count: int = 0,
+                   common: int = 0, uncounted: int = 0, closest: str = "") -> None:
+    """Write what this listener returned, bounded; a failed write is skipped."""
+    harness = getattr(event, "harness", None)
+    session_id = getattr(event, "session_id", None)
+    if not (isinstance(harness, str) and harness and isinstance(session_id, str)
+            and session_id):
+        return
+
+    from . import state
+
+    record = state.PromptNote(
+        harness=harness, session_id=session_id, at=at, identity=identity,
+        own=bool(getattr(event, "own", False)),
+        delivered=getattr(event, "delivery_by", None) is not None, shown=shown, why=why,
+        elapsed_ms=elapsed_ms, parts_count=parts_count, new_count=new_count,
+        common=common, uncounted=uncounted, closest=closest)
+    deadline = time.monotonic() + PROMPT_RECORD_WAIT
+    conn = None
+    try:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return
+        conn = state.connect(getattr(event, "env", None) or None,
+                             timeout=left)
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return
+        with state.bounded(conn, left):
+            state.write_prompt_note(conn, record)
+    except Exception:  # noqa: BLE001 - a record never costs the prompt answer
+        pass
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 def prompt(event) -> str | None:
-    """The reminder, or None when config `reminder.enabled` is off. A config memory can't read
-    gives the default, which is on."""
-    from moxi.config import ConfigError
+    """The prompt note when its switch covers this session, else today's reminder.
 
+    The deadline starts on entry, so the identity read comes out of the weighing budget.
+    A record's `shown` says what this function returned; turns may still drop an answer
+    that reaches it after the remaining margin.
+    """
     from . import settings
 
+    entered = time.monotonic()
+    at = time.time()
     try:
-        on = bool(settings.read()["reminder.enabled"])
-    except ConfigError:
-        on = bool(settings.schema().keys["reminder.enabled"].default)
-    return REMINDER if on else None
+        config = settings.read(getattr(event, "env", None) or None)
+    except Exception:  # noqa: BLE001 - unreadable config keeps today's reminder
+        return REMINDER
 
+    fallback = REMINDER if config["reminder.enabled"] else None
+    if not (config["prompt_note.enabled"] or config["prompt_note.identities"]):
+        return fallback
+    identity = _prompt_identity(event)
+    active = bool(config["prompt_note.enabled"]
+                  or identity in config["prompt_note.identities"])
+    if not active:
+        return fallback
 
-#: The last good `subconscious.*` settings this process read.
-_good_subconscious: dict | None = None
-#: The config error this process last reported, None once a read is good again.
-_reported_error: str | None = None
+    from . import listeners
 
+    kept_ms = listeners.kept_prompt_wait_ms()
+    if kept_ms is None:
+        elapsed_ms = max(0, round((time.monotonic() - entered) * 1000))
+        _record_prompt(event, at=at, identity=identity,
+                       shown="reminder" if fallback else "none", why="unbound",
+                       elapsed_ms=elapsed_ms)
+        return fallback
 
-def subconscious_settings() -> dict:
-    """The settings a recall's child reads now, keyed by their last names
-    (`recall_start.subconscious_settings`): the last good ones while the config file is
-    in error, and the defaults when none were ever good. A config error is reported to
-    the process's log as a warning, once per error text, whether or not a good read came
-    before it."""
-    global _good_subconscious, _reported_error
-    from moxi.config import ConfigError
+    timeout_s = min(config["prompt_note.wait_ms"] / 1000,
+                    entered + (kept_ms - PROMPT_MARGIN_MS) / 1000 - time.monotonic())
+    answer = fallback
+    shown = "reminder" if fallback else "none"
+    why = "late"
+    counts = {"parts_count": 0, "new_count": 0, "common": 0, "uncounted": 0,
+              "closest": ""}
+    if timeout_s > 0:
+        from . import index, weigh
 
-    from . import recall_start, settings
-
-    try:
-        _good_subconscious = recall_start.subconscious_settings(settings.read())
-        _reported_error = None
-    except ConfigError as exc:
-        if str(exc) != _reported_error:
-            _reported_error = str(exc)
-            logging.getLogger(__name__).warning(
-                "memory's config is in error, so the subconscious runs on %s: %s",
-                "its last good settings" if _good_subconscious is not None
-                else "the default settings", exc)
-        if _good_subconscious is None:
-            return recall_start.default_settings()
-    return dict(_good_subconscious)
-
-
-def subconscious(event) -> None:
-    """Start a recall for a counted prompt in an automatic session, or reset the agent's
-    count in an on-demand one, and return None at once. See the module's docstring."""
-    try:
-        _subconscious(event)
-    except Exception:  # noqa: BLE001 - the prompt never waits on a recall's start
-        logging.getLogger(__name__).exception("the subconscious's start failed")
-    return None
-
-
-def _subconscious(event) -> None:
-    from . import recall_start, recalls
-
-    env = getattr(event, "env", None) or {}
-    mode = recall_start.mode(env)
-    session_id = getattr(event, "session_id", None)
-    if mode is None or recall_start.is_fork(env) or not recalls.is_safe(session_id):
-        return
-    held = subconscious_settings()
-    if not recall_start.counts(event, held["trigger"]):
-        return
-    senders = [str(s) for s in getattr(event, "delivery_senders", None) or () if s]
-    if mode == recall_start.ON_DEMAND:
-        recall_start.reset_asked(session_id)
-        return
-    harness = getattr(event, "harness", None)
-    route, why = recall_start.route(harness, session_id, env)
-    if route is None:
-        recalls.note_off(session_id, why, harness=harness)
-        return
-    recall_start.begin(session_id, harness, start=recalls.PROMPT,
-                       text=getattr(event, "text", None) or "",
-                       senders=senders, settings=held, cwd=session_path(event),
-                       notes_dir=notes_override(env), route_name=route)
-
-
-def subconscious_gone(event) -> None:
-    """When a session with the subconscious on is ending and a recall's line of it is
-    still open or kept, start a taker for its lines, detached, and return None at once."""
-    try:
-        from . import recall_start, recall_take
-
-        session_id = getattr(event, "session_id", None)
-        if (recall_start.mode(getattr(event, "env", None)) is not None
-                and recall_take.session_needs_taking(session_id)):
-            recall_take.start_taker(session_id)
-    except Exception:  # noqa: BLE001 - an ending session never waits on a taker's start
-        logging.getLogger(__name__).exception("the subconscious's taker did not start")
-    return None
-
-
-def notes_override(env) -> str | None:
-    """The session's notes directory override from its environment, when the notes
-    module is installed and names one."""
-    from . import links
-
-    link = links.notes()
-    if not link.ready:
-        return None
-    name = getattr(link.api, "NOTES_DIR_ENV", None)
-    value = (env or {}).get(name) if isinstance(name, str) else None
-    return value or None
+        try:
+            result = weigh.weigh(getattr(event, "text", None) or "",
+                                 session_id=getattr(event, "session_id", None),
+                                 timeout_s=timeout_s,
+                                 env=getattr(event, "env", None) or None)
+            note = weigh.note(result)
+            if result.partial and not result.parts:
+                why = "late"
+            elif note is None:
+                why = "nothing"
+            else:
+                answer, shown = note, "note"
+                why = "partial" if result.partial else "weighed"
+                counts = {"parts_count": len(result.parts),
+                          "new_count": len(result.new), "common": result.common,
+                          "uncounted": result.uncounted,
+                          "closest": " ".join(item.session_id
+                                                for item in result.closest)}
+        except index.IndexMissing:
+            why = "no-index"
+        except (index.IndexUnreadable, OSError):
+            why = "unreadable"
+        except Exception:  # noqa: BLE001 - the prompt note never breaks a prompt
+            why = "error"
+    elapsed_ms = max(0, round((time.monotonic() - entered) * 1000))
+    _record_prompt(event, at=at, identity=identity, shown=shown, why=why,
+                   elapsed_ms=elapsed_ms, **counts)
+    return answer
 
 
 def fire(event) -> None:
@@ -438,7 +468,7 @@ def lists(event) -> str | None:
 
 
 __all__ = ["START_LINE", "PROJECT", "REMINDER", "DEADLINE", "ROW_WAIT", "IDENTITY_WAIT",
-           "IDENTITY_WRITE_WAIT", "QUERY_WAIT", "SHOWN", "session_path", "start_line",
-           "start", "prompt", "fire", "subconscious", "subconscious_gone",
-           "subconscious_settings",
-           "notes_override", "lists", "format_lists", "write_late_identity"]
+           "IDENTITY_WRITE_WAIT", "QUERY_WAIT", "PROMPT_IDENTITY_WAIT",
+           "PROMPT_RECORD_WAIT", "PROMPT_MARGIN_MS", "SHOWN", "session_path",
+           "start_line", "start", "prompt", "fire", "lists", "format_lists",
+           "write_late_identity"]

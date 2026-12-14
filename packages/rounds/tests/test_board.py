@@ -9,7 +9,8 @@ import os
 import pytest
 
 from moxi_rounds import (board, checking, closing, drift, events, freezing, listing, log,
-                         next_step, opening, ruling, showing, steps, verdicts, workers)
+                         next_step, opening, render_step, ruling, showing, steps,
+                         step_workers, verdicts, workers)
 from moxi_rounds import settings as own
 from moxi_rounds.errors import Unmet
 
@@ -108,6 +109,8 @@ def ran(round_dir, stage_id: str = "B1", *, step: str = "check", code: int = 0) 
 
 
 def seen_of(*stages_, check=("true",), **more) -> dict:
+    """Each stage read from git as building at `TIP`, owing no render step."""
+    more.setdefault("render", render_step.Owed(owed=False, why="no page changed"))
     return {one: steps.Seen(state="building", tip=TIP, clean=True, check=check, head=TIP,
                             since=(), values={}, **more) for one in stages_}
 
@@ -132,8 +135,8 @@ def test_columns_hold_the_round_s_own_then_each_stage_s_then_the_end_steps():
             {"step": "finish"}]
     found = board.columns([flow, flow])
     assert [one["id"] for one in found] == [
-        "design", "verify-design", "docket", "commission", "build", "check", "staging",
-        "verify-build", "finish", "ratify", "retro", "close"]
+        "design", "verify-design", "docket", "commission", "build", "check", "render",
+        "staging", "verify-build", "finish", "ratify", "retro", "close"]
     assert [one["label"] for one in found][:2] == ["design", "verify"]
     assert {one["id"]: one["part"] for one in found}["staging"] == "stage"
 
@@ -703,6 +706,18 @@ def test_a_record_fills_its_step_s_lines_on_demand(kit):
     assert found["state"] == "owed"
 
 
+def test_a_commission_record_names_a_builder_set_by_a_later_mark(kit):
+    round_dir = kit()
+    verified(round_dir, stage("B1"))
+    commission(round_dir)
+    step_workers.mark(ROUND, "build", stage="B1", worker="builder-2", by="lead")
+
+    found = board.record(part(), "commission", "B1", board.Items())
+    facts = {one["key"]: one["value"] for one in found["facts"]}
+
+    assert facts["builder"] == "builder-2"
+
+
 def test_a_retro_s_record_has_no_numbers(kit, monkeypatch):
     from moxi_rounds import numbers as counted
 
@@ -819,6 +834,10 @@ def test_every_type_of_event_rounds_writes_has_a_place_in_the_table():
     ({"type": "wait.marked", "id": "B1.W1"}, ("close", None)),
     ({"type": "finish.done", "stage": "B1"}, ("finish", "B1")),
     ({"type": "finish.kept", "stage": "B1"}, ("finish", "B1")),
+    ({"type": "step.claimed", "step": "verify-design"}, ("verify-design", None)),
+    ({"type": "step.worker", "step": "build", "stage": "B1"}, ("build", "B1")),
+    ({"type": "step.worker", "step": "verify-design", "stage": None},
+     ("verify-design", None)),
     ({"type": "repair"}, (None, None)),
 ])
 def test_an_event_belongs_to_the_step_its_fields_say(event, expected):
@@ -1019,3 +1038,93 @@ def test_the_operators_cells_count_what_waits_on_the_operator_for_the_round(kit)
                 if one["state"] == "yours")
     assert yours == items.count == len(items.questions)
     assert items.questions == ("Q1",)
+
+
+# -- each stage's facts and the round's versions -----------------------------------------
+
+def line_of(made: board.Part, stage_id: str, reader=None) -> dict:
+    found, _folds = board.lines(made, board.columns([made.state.steps]), board.Items(),
+                                reader=reader)
+    return next(one for one in found if one["stage"] == stage_id)
+
+
+def test_a_line_serves_its_stage_s_after_repo_and_commission_waits_by_kind(kit):
+    round_dir = kit()
+    verified(round_dir, question("Q1", '["B2"]'), stage("B1"), stage("B2", after=("B1",)))
+    made = part()
+    first = line_of(made, "B1")
+    assert first["kind"] == board.ROUND_LINE
+    assert first == {**first, **dict(repo="kestrel", round=None, after=[], needs=[],
+                                     waits=[])}
+    held = line_of(made, "B2")
+    assert held["after"] == ["B1"]
+    assert [(one["kind"], one["subject"]) for one in held["waits"]] == [
+        ("question", "Q1"), ("after", "B1")]
+    assert held["waits"][1]["reason"] == "B2 waits for B1, which is not finished"
+    assert held["waits"][1]["fix"] == f"moxi rounds next {ROUND}"
+
+
+def test_a_stage_with_a_build_waits_on_nothing(kit):
+    round_dir = kit()
+    verified(round_dir, stage("B1"), stage("B2"))
+    commission(round_dir, "B1")
+    assert line_of(part(seen=seen_of("B1")), "B1")["waits"] == []
+
+
+def test_a_child_round_s_stage_names_the_round_and_what_holds_it(kit):
+    round_dir = kit()
+    verified(round_dir, question("Q1", '["B1"]'), stage("B1", round_="kestrel/a-child"),
+             stage("B2"))
+    found = line_of(part(), "B1")
+    assert found == {**found, **dict(round="kestrel/a-child", repo=None)}
+    assert [(one["kind"], one["subject"]) for one in found["waits"]] == [("question", "Q1")]
+
+
+@pytest.mark.parametrize("reads", ["finished", "waiting", "gone"])
+def test_each_need_is_served_with_how_its_round_s_log_reads_it(kit, reads):
+    round_dir = kit()
+    need = "kestrel/other-round:B3"
+    verified(round_dir, stage("B1") + f'\nneeds = ["{need}"]', stage("B2"))
+    asked = []
+
+    def reader(one):
+        asked.append(one)
+        return reads
+
+    found = line_of(part(), "B1", reader=reader)
+    assert found["needs"] == [{"need": need, "state": reads}]
+    assert asked == [need]
+
+
+def test_a_need_on_a_round_that_cannot_be_found_reads_waiting(kit):
+    round_dir = kit()
+    need = "kestrel/no-such-round:B3"
+    verified(round_dir, stage("B1") + f'\nneeds = ["{need}"]', stage("B2"))
+    found = line_of(part(), "B1")
+    assert found["needs"] == [{"need": need, "state": "waiting"}]
+    assert [(one["kind"], one["subject"]) for one in found["waits"]] == [("need", need)]
+
+
+def test_a_round_serves_when_it_opened_and_each_frozen_version(kit):
+    round_dir = kit()
+    fold(round_dir, stage("B1"))
+    fold(round_dir, stage("B1"))
+    made = part()
+    value = board.round_value(made, board.columns([made.state.steps]), board.Items(),
+                              step=None, counts={})
+    opened = next(one["at"] for one in made.state.history
+                  if one["type"] == "round.opened")
+    assert value["opened_at"] == opened
+    assert [one["n"] for one in value["versions"]] == [1, 2]
+    assert value["versions"] == [{"n": one.n, "at": one.at} for one in made.state.versions]
+    assert all(one["at"] for one in value["versions"])
+
+
+def test_a_fix_round_with_no_design_serves_when_it_opened_and_no_versions(kit):
+    kit("fix")
+    made = part()
+    value = board.round_value(made, board.columns([made.state.steps]), board.Items(),
+                              step=None, counts={})
+    assert value["opened_at"] is not None
+    assert (value["versions"], value["version"]) == ([], None)
+    assert value["lines"][0]["waits"] == []

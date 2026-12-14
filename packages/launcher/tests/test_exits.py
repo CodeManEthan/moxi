@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 from types import SimpleNamespace
 
 import pytest
 from moxi import proc
-from moxi_dev.testing import PROC_WAIT_S
+from moxi_dev.testing import PROC_WAIT_S, time_settings, wait_for
 
 from moxi_launcher import exits, first, fork, job, relaunch, store, target
 
@@ -348,27 +349,21 @@ def test_a_person_at_the_pane_holds(conn):
     assert (result.data["outcome"], result.run.word) == ("held", "person")
 
 
-def mark_recall_fork(conn, monkeypatch):
-    stamp = "MOXI_MEMORY_SUBCONSCIOUS_FORK"
-    conn.execute("UPDATE launches SET env_json = ?, fork_of = ? WHERE request_id = 'r1'",
-                 (json.dumps({stamp: "recall-1"}), OTHER))
-    memory = SimpleNamespace(ok=True, api=SimpleNamespace(SUBCONSCIOUS_FORK_ENV=stamp))
-    load = fork.moxi_modules.load
-    monkeypatch.setattr(fork.moxi_modules, "load",
-                        lambda name, *a, **k: memory if name == "memory" else load(
-                            name, *a, **k))
+def mark_callers_child(conn):
+    conn.execute("UPDATE launches SET child = 'chat-recall' WHERE request_id = 'r1'")
+    conn.commit()
 
 
-def test_recent_client_activity_does_not_hold_a_recall_fork(conn, monkeypatch):
-    mark_recall_fork(conn, monkeypatch)
+def test_recent_client_activity_does_not_hold_a_callers_child(conn):
+    mark_callers_child(conn)
     pane = SimpleNamespace(pane_id="%9", pane_in_mode=False,
                            client_activity=time.time() - 5, pane_activity=None)
     result = go(conn, slots_api=FakeSlots(ended=True, pane=pane))
     assert result.data["outcome"] == "exited"
 
 
-def test_an_open_turn_still_holds_a_recall_fork(conn, monkeypatch):
-    mark_recall_fork(conn, monkeypatch)
+def test_an_open_turn_still_holds_a_callers_child(conn):
+    mark_callers_child(conn)
     session = FakeSession(facts_seq=[facts(turn_open=True)])
     result = go(conn, session=session)
     assert (result.data["outcome"], result.run.word) == ("held", "turn")
@@ -544,7 +539,7 @@ def _host(tmp_path, *, ignores_term=False):
             + ("signal.signal(signal.SIGTERM, signal.SIG_IGN)\n" if ignores_term else "")
             + "print('ready', flush=True)\ntime.sleep(60)\n")
     child = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE)
-    assert child.stdout.readline() == b"ready\n"
+    assert child.stdout.readline().rstrip() == b"ready"
     ident = proc.identity(child.pid)
     conn = store.connect(tmp_path / "launcher.db")
     store.insert(conn, request_id="r1", by="ann", harness="codex", target="slot",
@@ -576,6 +571,8 @@ def test_a_quiet_codex_session_exits_by_its_host_stopping(tmp_path):
         conn.close()
 
 
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="Windows: SIGTERM is TerminateProcess, which no host can ignore")
 def test_a_codex_host_still_running_at_the_bound_is_not_exited(tmp_path):
     child, conn, session = _host(tmp_path, ignores_term=True)
     try:
@@ -793,17 +790,64 @@ def test_background_shells_reads_the_children_of_the_process(tmp_path):
         exits.background_shells(2 ** 22 + 17)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX shell stands in for the tool's")
+def test_background_shells_finds_a_child_that_sources_a_shell_snapshot(tmp_path):
+    import subprocess
+    snapshot = tmp_path / "shell-snapshots" / "snapshot-sh-1-x.sh"
+    snapshot.parent.mkdir()
+    snapshot.write_text(":\n")
+    # `read` is the shell's own: it waits on stdin with no child of its own.
+    child = subprocess.Popen(["/bin/sh", "-c", f"source {snapshot}; read x"],
+                             stdin=subprocess.PIPE)
+    try:
+        wait_for(lambda: exits.background_shells(os.getpid()) == [child.pid], PROC_WAIT_S,
+                 what="the shell child to be read as a tool shell")
+    finally:
+        child.kill()
+        child.wait(PROC_WAIT_S)
+        child.stdin.close()
+    assert exits.background_shells(os.getpid()) == []
+
+
+def _stand_in_children(monkeypatch, children, argvs):
+    me = proc.ProcId(4242, 1000.0)
+    monkeypatch.setattr(proc, "identity", lambda pid: me if pid == me.pid else None)
+    monkeypatch.setattr(proc, "children",
+                        lambda found: children if found == me else pytest.fail(found))
+    monkeypatch.setattr(proc, "cmdline", argvs.get)
+    return me.pid
+
+
+def test_background_shells_keeps_the_childrens_order_and_skips_an_unread_command_line(
+        monkeypatch):
+    shell = ["/bin/bash", "-c", "source /home/you/.claude/shell-snapshots/s.sh && sleep 9"]
+    pid = _stand_in_children(
+        monkeypatch, [proc.ProcId(9, 1001.0), proc.ProcId(7, 1002.0),
+                      proc.ProcId(8, 1003.0), proc.ProcId(6, 1004.0)],
+        {9: shell, 7: ["python", "-m", "moxi_turns"], 6: shell})
+    assert exits.background_shells(pid) == [9, 6]
+
+
+def test_background_shells_raises_when_the_children_give_no_answer(monkeypatch):
+    pid = _stand_in_children(monkeypatch, None, {})
+    with pytest.raises(OSError, match="can't be read"):
+        exits.background_shells(pid)
+    with pytest.raises(OSError, match="can't be read"):
+        exits.background_shells(pid + 1)  # no such process: identity gives None
+
+
 # -- the exit log ---------------------------------------------------------------------------
 
 
 def test_the_exit_log_lists_every_verdict_newest_first(conn):
+    time_settings("Asia/Kolkata", "12-hour")
     store.add_exit(conn, request_id="r1", session_id=SID, verdict="refused", word="changed",
                    detail="another endpoint", at="2026-10-01T00:00:00.000000Z")
     store.add_exit(conn, request_id="r1", session_id=SID, verdict="exited", slot="3",
                    at="2026-10-02T00:00:00.000000Z")
     result = exits.exits(conn=conn)
     assert result.exit_code == 0
-    assert result.lines[0].startswith("2026-10-02T00:00:00.000000Z exited session")
+    assert result.lines[0].startswith("2026-10-02 5:30:00 AM exited session")
     assert "refused (changed)" in result.lines[1] and "another endpoint" in result.lines[1]
     assert [e["verdict"] for e in result.data["exits"]] == ["exited", "refused"]
     assert len(exits.exits(conn=conn, limit=1).data["exits"]) == 1

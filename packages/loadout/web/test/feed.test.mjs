@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  Feed, FINE, parseDrift, parseJob, parseProjects, parseSourceDir,
+  Feed, FINE, parseDrift, parseItem, parseItems, parseJob, parseKeptLines, parseProjects, parseSourceDir,
   RETRIES, STATES,
 } from "../src/feed.ts";
 
@@ -146,4 +146,29 @@ test("a job reads in each of its three states", () => {
   assert.equal(parseJob({ ...running, state: "queued" }), null);
   assert.equal(parseJob({ ...done, exit: "0" }), null);
   assert.equal(parseJob({ ...done, outcome: { rows: [] } }), null);
+});
+
+test("the shelf, one document and persistent kept lines read their exact shapes", () => {
+  const items = { problem: null, items: [{ scope: "user", kind: "skill", name: "tidy",
+    description: "Tidy notes.", description_chars: 11, changed_at: "2026-11-30T12:00:00Z",
+    uncommitted: true }], strays: [{ harness: "codex", kind: "agent", name: "loose",
+      path: "/h/.codex/agents/loose.md", description: null, description_chars: 0 }] };
+  assert.deepEqual(parseItems(items), items);
+  assert.equal(parseItems({ ...items, items: [{ ...items.items[0], description_chars: "11" }] }), null);
+
+  const detail = { section: "user", kind: "skill", name: "tidy", description: "Tidy notes.",
+    description_chars: 11, text: "# Tidy", text_truncated: false, syntax: "markdown",
+    files: [{ path: "/l/skills/tidy/SKILL.md", size_bytes: 7 }], more_files: 0,
+    forms: [{ harness: "claude", form: "link", state: "ok", reason: "", target: "/t",
+      text: "# Tidy", text_truncated: false, syntax: "markdown", losses: [] }], parts: [],
+    commits: [{ at: "2026-11-30T12:00:00Z", subject: "Tidy the prose" }], older_commits: 2 };
+  assert.deepEqual(parseItem(detail), detail);
+  assert.equal(parseItem({ ...detail, files: [{ path: "/x", size_bytes: 1.5 }] }), null);
+  const { syntax: _syntax, ...unsaid } = detail;
+  assert.equal(parseItem(unsaid), null);
+  assert.equal(parseItem({ ...detail, forms: [{ ...detail.forms[0], syntax: null }] }), null);
+
+  const kept = { kept: [{ target: "/t", copy: "/c", how: "copied", id: null, back: "cp /c /t" }] };
+  assert.deepEqual(parseKeptLines(kept), kept);
+  assert.equal(parseKeptLines({ kept: [{ ...kept.kept[0], back: null }] }), null);
 });

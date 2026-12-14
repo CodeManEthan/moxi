@@ -9,6 +9,7 @@ import time
 
 import pytest
 
+from moxi_dev.testing import PROC_WAIT_S
 from moxi_turns.client import Session
 from moxi_turns.invocations import ENDED
 from moxi_turns.listeners import Listener, Registry
@@ -53,8 +54,9 @@ def test_a_report_placed_by_its_invocation_is_attached_under_its_heading(parent)
 def test_the_cap_ends_an_open_invocation_capped(parent, monkeypatch):
     register = parent.invocations.register
 
-    def register_after_word(invocation, child, *, launch_s, lifetime):
-        registered = register(invocation, child, launch_s=launch_s, lifetime=lifetime)
+    def register_after_word(invocation, child, *, launch_s, lifetime, life_s=None):
+        registered = register(invocation, child, launch_s=launch_s, lifetime=lifetime,
+                              life_s=life_s)
         if registered:
             assert parent.invocations.launched(invocation, "launch-2")["taken"] is True
         return registered
@@ -113,3 +115,66 @@ def test_a_failed_report_under_an_open_hold_is_not_handed_in_again(parent, monke
                                                           by="child")).start()
     assert parent.prompt("hi", "composer").endswith("[child sub failed to report: no field]")
     assert told == []
+
+
+@pytest.mark.parametrize("hold, wait_s, prompt_wait_s", [
+    ("timed", 0.3, 30.0),            # the hold's own wait runs out
+    ("until-report", 10, 0.5),       # the session's prompt bound runs out, in flight
+])
+def test_a_report_placed_as_the_holds_wait_runs_out_still_reaches_the_prompt(
+        parent, monkeypatch, hold, wait_s, prompt_wait_s):
+    parent.prompt_wait_s = prompt_wait_s
+    parent.flight_s = 0.1
+    FIRED.append(Fired("i9", "sub", hold, wait_s=wait_s))
+    ended = parent.invocations.ended
+    wait = parent.invocations.wait
+    placing = threading.Event()
+    ran_out = threading.Event()
+    gap = []
+
+    def wait_past_placing(invocation, timeout):
+        # The hold's wait ends only once the report is being placed, however late the
+        # child's report comes: the row orders the two, not a timer.
+        until = None if timeout is None else time.monotonic() + timeout
+        placing.wait(PROC_WAIT_S)
+        try:
+            return wait(invocation, None if until is None
+                        else max(0.0, until - time.monotonic()))
+        finally:
+            ran_out.set()
+
+    def slow_ended(invocation, end, reason=None, **kw):
+        if end == "passed":
+            # The report is being placed: the hold's wait runs out in this gap.
+            placing.set()
+            gap.append(ran_out.wait(PROC_WAIT_S))
+        return ended(invocation, end, reason, **kw)
+
+    monkeypatch.setattr(parent.invocations, "wait", wait_past_placing)
+    monkeypatch.setattr(parent.invocations, "ended", slow_ended)
+
+    def child():
+        while parent.invocations.get("i9") is None:
+            time.sleep(0.01)
+        parent.invocations.accepted("i9")
+        time.sleep(0.1)
+        s = Session(parent.address, parent.session(), endpoint_dir=parent.dir)
+        s.steer("Found: it", report="i9")
+        s.close()
+
+    threading.Thread(target=child, daemon=True).start()
+    context = parent.prompt("hi", "composer")
+    assert placing.is_set()
+    assert gap == [True], "the hold's wait ran out while the report was being placed"
+    assert context == "row text\n\nReport from sub:\nFound: it"
+    assert _until(lambda: parent.invocations.state("i9") == {"state": ENDED,
+                                                            "end": "passed"})
+
+
+def _until(predicate, timeout_s=5.0):
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return predicate()

@@ -1,7 +1,26 @@
 # Changelog
 
-## 0.1.1 (unreleased)
+## Unreleased
 
+- credentials gains `moxi-connector-key`: a Moxi connector bearer key, `moxi_ck_` and 43
+  URL-safe characters, as `moxi connector key` prints it. Callers that judge with
+  credentials now refuse one, and memory and chat redact it. This changes rule data
+  only, so `REDACT_VERSION` stays at 3.
+- credentials gains `discord-webhook` and `bearer-token`. The first finds a Discord
+  webhook URL on `discord.com` or `discordapp.com`, with or without an API version in
+  its path; its secret is the token after the webhook's id. The second finds a Bearer
+  token after the scheme word in any case, with no `Authorization` key before it: 20 or
+  more token characters, entropy above 3.5, and a capital or a digit among them, so
+  hyphen- or slash-joined words after the word stay quiet. An `Authorization: Bearer`
+  line now gives two hits on its token, one per rule; an allowlist line naming
+  `authorization-bearer` still holds for that rule only. Callers that judge with
+  credentials (notes, publishing) now refuse both, and memory and chat redact them. This
+  changes rule data only, so `REDACT_VERSION` stays at 3.
+- On Windows the engine's platform facts (for the `re2` wheel) are read through
+  `moxi.paths.uname`, which makes no WMI query: CPython 3.12's query, given up under
+  load, left a thread that later closed a handle the process held or crashed it.
+  secrets needs moxi 0.1.11 or later for `moxi.paths.uname`; the release raises the
+  floor.
 - The doctor's `personal-data` row, `off` while the `personal-data` extra is not
   installed, now says so in a field of its own: `moxi doctor --json` writes
   `"needs": "secrets[personal-data]"` on it. Its words are unchanged. secrets needs

@@ -20,17 +20,20 @@
 // gap; a read that fails drops only its own fact.
 //
 // The dock, at the desk only, holds rounds' `answers` block for the session's open
-// questions (folded at first at 720 px and under), the agents turns says are busy, and
-// comms' `send` block while the session holds its name.
+// questions (folded at first at 720 px and under), the agents turns says are busy and the
+// shells that read running (`shells.ts`), and comms' `send` block while the session holds
+// its name.
 //
 // The page sits in the kit's frame, whose reading pane (540 px at the desk, the whole
-// screen at 720 px and under) holds one of two things. A Claude Code subagent, opened from
+// screen at 720 px and under) holds one of three things. A Claude Code subagent, opened from
 // a busy chip in the dock, a Background card or the subagents list, shows its transcript
 // there (`pane.ts`) under its own address, `claude/<session>/<agent>`, which opens the
 // parent's page with the pane on it; closing it writes the session's address back. Or the
 // one answer place: `Questions N` at the right of the head line, at the desk, opens rounds'
 // `answers` block for each running session holding an open question, and a question new
-// in another running session raises the kit's toast, whose `Show` opens the same pane.
+// in another running session raises the kit's toast, whose `Show` opens the same pane. Or
+// a background shell, opened from its Background card or its chip in the dock: its
+// command, folder, times and exit, and the last of its output in a fixed-width block.
 //
 // A session the list does not hold (a thread another one started) keeps the view's own
 // heading and its facts in the open, as before.
@@ -38,9 +41,20 @@
 // Reads: every one at the page's open, on `Refresh` and when its tab is shown again, and
 // every 30 s while the tab is shown. Then each topic reads only its own: launcher's
 // running launches and cache's clocks follow their topics; a turn's start or end on turns'
-// topic reads the records, the head, and comms' mail and senders; comms' topic `roster`
-// reads the names again when the name's row changes and the mail and senders when the
-// mail waiting for it does; rounds' topic `rounds` reads rounds' read of the name.
+// topic reads the records, the head, comms' mail and senders, and turns' kept hook results;
+// comms' topic `roster` reads the names again when the name's row changes and the mail and
+// senders when the mail waiting for it does; rounds' topic `rounds` reads rounds' read of
+// the name. `Earlier` reads the mail and the kept hook results back to its records. A
+// turn's start or end, or a change to the shells turns lists for the session, reads its
+// shells again; and while the pane is open on a running shell and the tab is shown, its
+// shells are read every 2 s.
+//
+// Hooks: an OpenCode session's store marks no refusal, so where turns is installed and
+// offers its page, the page reads the refusals turns' plugin kept for the session's own id
+// (`/m/turns/api/hooks`) since the oldest turn read, and draws each as a Hooks item after
+// its call, or by its time where its call isn't read: in the thread, or among the records
+// of a session the list does not hold (an OpenCode child session). Every other harness's
+// hook records come with the session's own records.
 //
 // With launcher installed, opening a Claude Code session asks launcher once whether a
 // launch holds it (`/api/state`); where launcher refuses it as never launched and its head
@@ -55,13 +69,13 @@ import { api, components, gateway, installed, listKeys, navigate, place, setAddr
 import type { FrameElement, ListKeys, SwitchChange } from "/m/ui/client.js";
 
 import {
-  bgWords, chatOnly, chatPressed, countsOf, deliveryWords, firstLine, freshKeys, HIDE_LEVELS, HIDE_ONLY, hideOnly, hookWords,
-  JUST_THE_CHAT, KIND_COLOURS, KIND_NAMES, KIND_WORDS, KINDS, kindOf, LEVEL_CHOICES, levelOf, LEVELS, LEVELS_ITEM,
-  LEVELS_NOTE, loadedFrom, MAIL_PAGES, MAIL_STATE_PATH, mailPath, namedPath, openQuestions, parseLevels, parseMailPage,
-  parseNamed, parseOperators, roundNowWords, roundWords, SHOW_EVERYTHING, SHOW_ONLY, showOnly, spanBounds, startHooksOf,
-  startWords, threadOf, toolsWords, toWords,
+  bgWords, chatOnly, chatPressed, countsOf, deliveryWords, firstLine, freshKeys, HIDE_LEVELS, HIDE_ONLY, hideOnly, hooksPath,
+  hookWords, JUST_THE_CHAT, keptAmong, keptCut, KIND_COLOURS, KIND_NAMES, KIND_WORDS, KINDS, kindOf, LEVEL_CHOICES, levelOf, LEVELS,
+  LEVELS_ITEM, LEVELS_NOTE, loadedFrom, MAIL_PAGES, MAIL_STATE_PATH, mailPath, namedPath, omittedAtMinimal, openQuestions, parseKept,
+  parseLevels, parseMailPage, parseNamed, parseOperators, roundNowWords, roundWords, SHOW_EVERYTHING, SHOW_ONLY, showOnly,
+  spanBounds, startHooksOf, startWords, threadOf, toolsWords, toWords,
 } from "./activity.ts";
-import type { Kind, Level, Mail, Named, ThreadItem } from "./activity.ts";
+import type { KeptHook, Kind, Level, Mail, Named, ThreadItem } from "./activity.ts";
 
 import { clockOf, clocksRead, clocksTopic, CLOCKS_PATH, CLOCKS_TOPIC, serverNow } from "./clocks.ts";
 import type { Clocks } from "./clocks.ts";
@@ -87,14 +101,21 @@ import {
 } from "./switcher.ts";
 import type { Asked, SwitchRow } from "./switcher.ts";
 import { CLOSE } from "./pane.ts";
+import {
+  LAST_4_KB, paneTail, parseLiveTails, parseShells, runningKeys, SHELL_HARNESSES, shellEndWords, shellKey, shellMiniWords,
+  shellsPath, shellStartWords, shellStateWords, shellWhat, shownTail,
+} from "./shells.ts";
+import type { LiveTail, Shell, Shells } from "./shells.ts";
 import { SessionView } from "./view.ts";
-import { entryView, fmtBytes, headerFields, headingOf, parentOf, parseRoute, routeOf, textView, windowView } from "./views.ts";
+import { entryView, fmtBytes, fmtTime, headerFields, headingOf, parentOf, parseRoute, routeOf, textView, windowView } from "./views.ts";
 import type { EntryView, Item, Pages, Target } from "./views.ts";
 
 const TAG = "moxi-sessions-thread";
 
 /** How often every read is made again while the tab is shown. */
 export const EVERY_MS = 30_000;
+/** How often a running shell's routes are read while its pane is open and the tab shown. */
+export const SHELL_EVERY_MS = 2_000;
 
 const STYLES = [BASE, VIEW, css`
   :host { display: block; max-width: 780px; margin: 0 auto; padding: 4px 0 16px; font-size: 14px; line-height: 20px; }
@@ -243,6 +264,16 @@ const STYLES = [BASE, VIEW, css`
   .bgstrip button.chip { color: var(--moxi-text); background: var(--moxi-bg); font: inherit; line-height: 22px; cursor: pointer; }
   .bgstrip .chip .kind { color: var(--moxi-text-dim); }
   .bgstrip .chip .st { font-weight: 600; }
+  .shpane { display: grid; gap: 10px; }
+  .shpane .qbar { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
+  .shpane h2 { flex: 1 1 auto; margin: 0; font-size: 15px; }
+  .shpane .facts { margin: 0; }
+  .shpane pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--moxi-font-mono);
+                font-size: var(--moxi-font-size-sm); }
+  .shpane .out { display: grid; gap: 4px; min-width: 0; }
+  .shpane .out p { margin: 0; }
+  .shpane pre.tail { padding: 6px 8px; border-radius: var(--moxi-radius); background: var(--moxi-bg-sunken);
+                     white-space: pre; overflow: auto; max-height: 60vh; tab-size: 8; }
   @media (prefers-reduced-motion: reduce) { .strip button.bump { animation: none; } }
   @media (max-width: 899px) {
     .frame[data-switch] { display: block; }
@@ -262,6 +293,12 @@ const BUMP_MS = 2600;
 /** Whether the page reads turns: where it is installed, at the desk (turns' routes are
  * not the gateway's). */
 const readsTurns = (): boolean => installed("turns") && !gateway();
+
+/** Whether the page reads the hook results turns keeps for `target`'s session: an OpenCode
+ * session's (whose store marks no refusal), where turns is read and offers its page. */
+const readsKept = (target: Target): boolean =>
+  target.harness === "opencode" && target.agent === null && readsTurns()
+  && components("turns").some((one) => one.place === "page");
 
 /** The levels kept in the browser's storage, or the defaults where it holds none or
  * can't be read. */
@@ -286,8 +323,9 @@ function keepLevels(levels: Readonly<Record<Kind, Level>>): void {
  * answered yet, or its last read failed (a failed read drops what it showed). */
 type Kept<V> = V | null;
 
-/** What the reading pane holds: a subagent's transcript, or the one answer place. */
-type Pane = { kind: "agent"; target: Target } | { kind: "questions" };
+/** What the reading pane holds: a subagent's transcript, the one answer place, or a
+ * background shell, by its key. */
+type Pane = { kind: "agent"; target: Target } | { kind: "questions" } | { kind: "shell"; key: string };
 
 /** Whether `module` is installed and offers the block `name`. */
 const offers = (module: string, name: string): boolean =>
@@ -339,6 +377,11 @@ export class SessionThread extends SessionView {
   #named: Kept<{ span: Span; named: Named }[]> = null;
   /** The oldest record's time the mail was last read back to. */
   #activityFrom: number | null = null;
+  /** turns' kept hook results for the session, the oldest record's time they were last read
+   * back to, and the reads made. */
+  #kept: Kept<KeptHook[]> = null;
+  #keptFrom: number | null = null;
+  #keptReads = 0;
   /** Whether the records are drawn as the thread (a session the list holds). */
   #threading = false;
   /** The cards opened or closed by hand, by key. */
@@ -350,7 +393,7 @@ export class SessionThread extends SessionView {
   #tintFrom: number | null = null;
   /** Whether comms' mail and rounds' read have been drawn in the thread yet: what a read
    * brings the first time it answers was there before the page opened, and is not new. */
-  #drawn = { mail: false, rounds: false };
+  #drawn = { mail: false, rounds: false, kept: false };
   /** The name the agent's replies are drawn under. */
   #agentName: string | null = null;
   /** How many items of each kind the thread drawn last holds; null when it drew none. */
@@ -381,6 +424,19 @@ export class SessionThread extends SessionView {
   #asked: Kept<Map<string, Asked>> = null;
   #questionsFor = "";
   #questionReads = 0;
+  /** sessions' shells for the session, and turns' live tails of its running Codex shells. */
+  #shells: Kept<Shells> = null;
+  #tails: Kept<Map<string, LiveTail>> = null;
+  #shellReads = 0;
+  #shellReading = 0;
+  #shellsLanded = 0;
+  #tailsLanded = 0;
+  /** The keys of the shells that read running, as last drawn. */
+  #runningShells = new Set<string>();
+  /** The shell ids turns listed for the session at its last read. */
+  #listedShells = "";
+  /** The 2 s reads while the pane is open on a running shell. */
+  #shellTimer: ReturnType<typeof setInterval> | undefined;
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -421,6 +477,8 @@ export class SessionThread extends SessionView {
     for (const stop of this.#stops) stop();
     this.#stops = [];
     clearInterval(this.#timer);
+    clearInterval(this.#shellTimer);
+    this.#shellTimer = undefined;
     this.#head?.close();
     this.#head = null;
     this.#keys?.stop();
@@ -452,15 +510,24 @@ export class SessionThread extends SessionView {
     this.#operators = this.#mail = this.#named = null;
     this.#live = this.#roster = this.#senders = null;
     this.#turn = null;
+    this.#shells = this.#tails = null;
+    this.#shellReads += 1;
+    this.#shellReading = 0;
+    this.#shellsLanded = this.#tailsLanded = this.#shellReads;
+    this.#runningShells = new Set();
+    this.#listedShells = "";
     this.#bumped = new Map();
     this.#activityFrom = null;
+    this.#kept = null;
+    this.#keptFrom = null;
+    this.#keptReads += 1;
     this.#mailReads += 1;
     this.#roundReads += 1;
     this.#senderReads += 1;
     this.#cards = new Map();
     this.#seen = null;
     this.#tintFrom = null;
-    this.#drawn = { mail: false, rounds: false };
+    this.#drawn = { mail: false, rounds: false, kept: false };
     const path = target !== null ? headPath(target) : null;
     if (path !== null) this.#head = new Feed<SessionAnswer>(() => api("sessions", path), parseSession, () => this.requestUpdate());
     this.#byHand = null;
@@ -517,6 +584,45 @@ export class SessionThread extends SessionView {
         if (still()) this.#takeLive(answer.status === 200 ? parseLive(answer.data) : null, false);
       });
     }
+    void this.#readShells();
+    void this.#readKept();
+  }
+
+  /** Reads sessions' shells for a Claude Code or Codex session, then, for a Codex session
+   * with a shell that reads running, turns' live tails. A read that fails drops what it
+   * gave; a slow read still lands unless a newer read has already landed. */
+  async #readShells(): Promise<void> {
+    const target = this.target;
+    const read = ++this.#shellReads;
+    if (target === null || target.agent !== null || !SHELL_HARNESSES.includes(target.harness)) {
+      this.#shells = this.#tails = null;
+      this.#shellsLanded = this.#tailsLanded = read;
+      return;
+    }
+    const still = this.#still();
+    this.#shellReading = read;
+    try {
+      const answer = await api("sessions", shellsPath(target.harness, target.session));
+      if (!still() || read <= this.#shellsLanded) return;
+      this.#shellsLanded = read;
+      this.#shells = answer.status === 200 ? parseShells(answer.data) : null;
+      this.requestUpdate();
+      const running = runningKeys(this.#shells?.entries ?? [], this.#live, target.harness);
+      if (target.harness !== "codex" || !readsTurns() || running.size === 0) {
+        if (read > this.#tailsLanded) {
+          this.#tailsLanded = read;
+          this.#tails = null;
+        }
+        return;
+      }
+      const live = await api("turns", shellsPath(target.harness, target.session));
+      if (!still() || read <= this.#tailsLanded) return;
+      this.#tailsLanded = read;
+      this.#tails = live.status === 200 ? parseLiveTails(live.data) : null;
+      this.requestUpdate();
+    } finally {
+      if (this.#shellReading === read) this.#shellReading = 0;
+    }
   }
 
   /** Reads the names comms bound to the session, then everything that hangs on them. */
@@ -534,8 +640,9 @@ export class SessionThread extends SessionView {
   }
 
   /** What turns says of the session now. A turn's start or end, seen on turns' topic,
-   * reads the session's records and head again, and comms' mail and senders for its name,
-   * since a turn's end is when the mail the agent sent in it is complete. */
+   * reads the session's records and head again, comms' mail and senders for its name,
+   * since a turn's end is when the mail the agent sent in it is complete, and the hook
+   * results turns kept for it. */
   #takeLive(live: Live | null, follow: boolean): void {
     const target = this.target;
     if (target === null || target.agent !== null) return;
@@ -543,14 +650,19 @@ export class SessionThread extends SessionView {
     const mark = turnMark(session);
     this.#liveAll = live;
     const moved = follow && this.#turn !== null && mark !== null && mark !== this.#turn;
+    const listed = (session?.agents?.entries ?? []).filter((agent) => agent.kind === "shell").map((agent) => agent.id).sort().join(" ");
+    const shellsMoved = follow && listed !== this.#listedShells;
     this.#live = session;
     this.#turn = mark;
+    this.#listedShells = listed;
     if (moved) {
       super.refreshSession();
       void this.#head?.refresh();
       void this.#readMail();
       void this.#readSenders();
+      void this.#readKept();
     }
+    if (moved || shellsMoved) void this.#readShells();
     this.requestUpdate();
   }
 
@@ -573,8 +685,31 @@ export class SessionThread extends SessionView {
 
   protected loaded(): void {
     const from = loadedFrom(this.loadedRows);
-    if (from === null || !this.#spans?.length) return;
+    if (from === null) return;
+    if (this.#keptFrom === null || from < this.#keptFrom) void this.#readKept();
+    if (!this.#spans?.length) return;
     if (this.#activityFrom === null || from < this.#activityFrom) void this.#readMail();
+  }
+
+  /** Reads the hook results turns kept for the session since its oldest record read, which
+   * is the start of the oldest turn read; an OpenCode child session's by its own id. Where
+   * the page doesn't read them, or before any record is read, there are none; a read that
+   * fails drops only these. */
+  async #readKept(): Promise<void> {
+    const target = this.target;
+    const from = loadedFrom(this.loadedRows);
+    const read = ++this.#keptReads;
+    if (target === null || !readsKept(target) || from === null) {
+      this.#kept = null;
+      this.#keptFrom = null;
+      return;
+    }
+    this.#keptFrom = from;
+    const still = this.#still();
+    const answer = await api("turns", hooksPath(target.harness, target.session, from));
+    if (!still() || this.#keptReads !== read) return;
+    this.#kept = answer.status === 200 ? parseKept(answer.data) : null;
+    this.requestUpdate();
   }
 
   /** Reads comms' mail for each span the session held its name in, back to the oldest
@@ -782,6 +917,7 @@ export class SessionThread extends SessionView {
     this.#paneFrom = from;
     if (pane.kind === "agent" && pane.target.agent !== null) this.#address(routeOf(pane.target));
     else if (was?.kind === "agent" && was.target.agent !== null) this.#address(this.#loadedFor);
+    if (pane.kind === "shell") void this.#readShells();
     this.requestUpdate();
   }
 
@@ -817,7 +953,70 @@ export class SessionThread extends SessionView {
       return keyed(routeOf(pane.target), html`<moxi-sessions-pane .opened=${pane.target}
         .onClose=${() => void this.#frame()?.requestClose()}></moxi-sessions-pane>`);
     }
+    if (pane.kind === "shell") return this.#shellPane(pane.key);
     return this.#questionsPane();
+  }
+
+  /** The shells that read running now: open, with turns listing the session (`shells.ts`). */
+  #runningNow(): Set<string> {
+    const target = this.target;
+    return target !== null ? runningKeys(this.#shells?.entries ?? [], this.#live, target.harness) : new Set();
+  }
+
+  /** The shell sessions lists under `key`; null where it lists none such now. */
+  #shellOf(key: string): Shell | null {
+    return this.#shells?.entries.find((one) => shellKey(one) === key) ?? null;
+  }
+
+  /** A background shell: its command whole as sessions keeps it, its description, folder,
+   * times, exit and state, and the last of its output in a fixed-width block, stripped of
+   * the terminal's escapes; `last 4 KB` beside it when that is not the whole output. For a
+   * running Codex shell, turns' live tail stands in for sessions' where it is newer. On the
+   * phone what the gateway redacts reads `(hidden)`. Nothing here stops it. */
+  #shellPane(key: string) {
+    const shell = this.#shellOf(key);
+    const running = this.#runningShells.has(key);
+    const close = html`<div class="qbar"><h2>Shell</h2><button type="button" data-action="close-pane"
+      @click=${() => void this.#frame()?.requestClose()}>${CLOSE}</button></div>`;
+    if (shell === null) return html`<section class="shpane" data-part="shell" aria-label="Shell">${close}</section>`;
+    const hidden = gateway();
+    const shown = (value: string | null): string | null => value ?? (hidden ? "(hidden)" : null);
+    const command = shown(shell.command);
+    const description = shown(shell.description);
+    const tail = paneTail(shell, running ? this.#tails?.get(shell.id) ?? null : null, running);
+    const output = shown(tail.tail);
+    const state = shellStateWords(shell, running);
+    return html`<section class="shpane" data-part="shell" data-shell=${shell.id} aria-label="Shell">${close}
+      <dl class="facts">
+        ${command !== null ? html`<dt>Command</dt><dd><pre data-line="command">${command}</pre></dd>` : nothing}
+        ${description !== null ? html`<dt>About</dt><dd data-line="description">${description}</dd>` : nothing}
+        ${shell.cwd !== null ? html`<dt>Folder</dt><dd data-line="cwd">${shell.cwd}</dd>` : nothing}
+        ${shell.started_at !== null ? html`<dt>Started</dt><dd data-line="started">${fmtTime(shell.started_at)}</dd>` : nothing}
+        ${shell.ended_at !== null ? html`<dt>Ended</dt><dd data-line="ended">${fmtTime(shell.ended_at)}</dd>` : nothing}
+        ${shell.exit_code !== null ? html`<dt>Exit</dt><dd data-line="exit">${shell.exit_code}</dd>` : nothing}
+        ${state !== null ? html`<dt>State</dt><dd data-line="state">${state}</dd>` : nothing}
+        ${shell.agent !== null ? html`<dt>Subagent</dt><dd data-line="agent">${shell.agent}</dd>` : nothing}
+      </dl>
+      ${output !== null ? html`<div class="out"><p class="d" data-line="output">Output${tail.cut ? html` · <span
+        data-line="cut">${LAST_4_KB}</span>` : nothing}${tail.at !== null ? ` · ${fmtTime(tail.at)}` : ""}</p>
+        <pre class="tail" data-part="tail" data-live=${tail.live ? "true" : "false"} tabindex="0">${
+          tail.tail !== null ? shownTail(output) : output}</pre></div>` : nothing}
+    </section>`;
+  }
+
+  /** Reads the shells every 2 s while the pane is open on a running shell and the tab is
+   * shown, skipping a tick while a read is already in flight; stops otherwise. */
+  #syncShellReads(): void {
+    const pane = this.#pane;
+    const want = pane !== null && pane.kind === "shell" && this.#runningShells.has(pane.key);
+    if (want && this.#shellTimer === undefined) {
+      this.#shellTimer = setInterval(() => {
+        if (document.visibilityState === "visible" && this.#shellReading === 0) void this.#readShells();
+      }, SHELL_EVERY_MS);
+    } else if (!want && this.#shellTimer !== undefined) {
+      clearInterval(this.#shellTimer);
+      this.#shellTimer = undefined;
+    }
   }
 
   /** The `Questions N` button at the right of the head line, at the desk, opening the one
@@ -868,6 +1067,7 @@ export class SessionThread extends SessionView {
 
   protected updated(): void {
     this.#syncPane();
+    this.#syncShellReads();
     this.#placeBlocks();
     this.toggleAttribute("data-switch", this.renderRoot.querySelector('.frame[data-switch]') !== null);
     if (components("launcher").some((one) => one.name === "state")) {
@@ -918,8 +1118,8 @@ export class SessionThread extends SessionView {
   #items(shown: Pages, rows: readonly Row[]): ThreadItem[] {
     return threadOf({
       rows, items: shown.items, atStart: shown.startLine !== null, startHooks: startHooksOf(this.#head?.value ?? null),
-      mail: this.#mail, operators: new Set(this.#operators ?? []), named: this.#named,
-      subagents: this.listed?.entries ?? null,
+      kept: this.#kept, mail: this.#mail, operators: new Set(this.#operators ?? []), named: this.#named,
+      subagents: this.listed?.entries ?? null, shells: this.#shells?.entries ?? null,
     });
   }
 
@@ -1027,10 +1227,13 @@ export class SessionThread extends SessionView {
     if (gateway()) return nothing;
     const asked = offers("rounds", "answers") ? (this.#named ?? []).filter(({ named }) => named.questions.length) : [];
     const open = asked.length ? openQuestions(asked).length : 0;
-    const busy = busyOf(this.#live);
+    // With sessions' shells read, the running ones are drawn from them, so turns' own
+    // shells are left out of its busy agents.
+    const busy = busyOf(this.#live).filter((agent) => this.#shells === null || agent.kind !== "shell");
+    const shells = (this.#shells?.entries ?? []).filter((shell) => this.#runningShells.has(shellKey(shell)));
     const newest = spans?.[0] ?? null;
     const to = newest !== null && newest.until === null && offers("comms", "send") ? newest.qualified : null;
-    if (!open && !busy.length && to === null) return nothing;
+    if (!open && !busy.length && !shells.length && to === null) return nothing;
     if (open && this.#answersOpen === null) this.#answersOpen = !window.matchMedia("(max-width: 720px)").matches;
     const unfolded = this.#answersOpen === true;
     const iso = (at: number): string => new Date(at * 1000).toISOString();
@@ -1047,7 +1250,7 @@ export class SessionThread extends SessionView {
             ? { name: span.qualified, since: iso(span.from), until: iso(span.until) }
             : { name: span.qualified, since: iso(span.from) })}></div>`)}</div>
       </section>` : nothing}
-      ${busy.length ? html`<div class="bgstrip" data-kind="bg" data-part="busy" role="group" aria-label="Background">
+      ${busy.length || shells.length ? html`<div class="bgstrip" data-kind="bg" data-part="busy" role="group" aria-label="Background">
         <span class="lbl"><span class="mk" data-m="bg" aria-hidden="true"></span>Background</span>
         ${busy.map((agent) => {
           const words = html`<span class="kind">${agent.kind}</span>${agent.what !== null ? html`<span>${agent.what}</span>`
@@ -1058,6 +1261,13 @@ export class SessionThread extends SessionView {
               @click=${(event: MouseEvent) => this.#openPane({ kind: "agent", target: opens }, event.currentTarget as Element)}>${
               words}</button>`
             : html`<span class="chip" data-agent=${agent.id}>${words}</span>`;
+        })}
+        ${shells.map((shell) => {
+          const what = shellWhat(shell);
+          return html`<button type="button" class="chip" data-shell=${shell.id} data-action="shell"
+            aria-label=${`shell ${what ?? shell.id}, running. Opens its output`}
+            @click=${(event: MouseEvent) => this.#openPane({ kind: "shell", key: shellKey(shell) }, event.currentTarget as Element)}><span
+            class="kind">shell</span>${what !== null ? html`<span>${what}</span>` : nothing}<span class="st">running</span></button>`;
         })}
       </div>` : nothing}
       ${to !== null && this.target !== null ? keyed(to, html`<div class="placed" data-part="send" data-place="comms:send"
@@ -1074,12 +1284,23 @@ export class SessionThread extends SessionView {
   }
 
   protected renderRecords(shown: Pages, rows: readonly Row[]): unknown {
-    if (!this.#threading) return super.renderRecords(shown, rows);
+    if (!this.#threading) {
+      // A session drawn as its records (an OpenCode child session) still shows the hook
+      // results turns kept for it, among its records, at the Hooks level.
+      const kept = this.#kept;
+      if (kept === null || !kept.length) return super.renderRecords(shown, rows);
+      const levels = this.levels;
+      return html`<ol data-part="records" aria-label="Records, oldest first">
+        ${repeat(keptAmong(rows, shown.items, kept), (item) => item.key, (item) => item.type === "record"
+          ? this.renderItem(item.item)
+          : levels.hook !== "hidden" ? this.#threadItem(item, levels, new Set(), false) : nothing)}</ol>`;
+    }
     const operators = new Set(this.#operators ?? []);
     const items = this.#items(shown, rows);
-    this.#counts = countsOf(items);
     const levels = this.levels;
+    this.#counts = countsOf(items, levels);
     const drawn = items.filter((item) => {
+      if (omittedAtMinimal(item, levels)) return false;
       const kind = kindOf(item);
       return kind === null || levels[kind] !== "hidden";
     });
@@ -1087,8 +1308,10 @@ export class SessionThread extends SessionView {
     const landing = new Set<ThreadItem["type"]>([
       ...(this.#mail !== null && !this.#drawn.mail ? ["mail", "yours"] as const : []),
       ...(this.#named !== null && !this.#drawn.rounds ? ["round", "question"] as const : []),
+      ...(this.#kept !== null && !this.#drawn.kept ? ["kept"] as const : []),
     ]);
-    this.#drawn = { mail: this.#drawn.mail || this.#mail !== null, rounds: this.#drawn.rounds || this.#named !== null };
+    this.#drawn = { mail: this.#drawn.mail || this.#mail !== null, rounds: this.#drawn.rounds || this.#named !== null,
+                    kept: this.#drawn.kept || this.#kept !== null };
     const fresh = freshKeys(items, this.#seen, this.#tintFrom, landing);
     this.#seen = new Set([...(this.#seen ?? []), ...items.map((item) => item.key)]);
     return html`<ol class="thread" data-part="records" aria-label="The thread, oldest first">
@@ -1146,6 +1369,13 @@ export class SessionThread extends SessionView {
         return this.#kindItem(item, "hook", levels.hook, fresh, `delivered between turns: ${firstLine(this.#text(item.item))}`,
                               item.at, () => this.#exact(this.#text(item.item), item.item.type === "message"
                                 ? item.item.row.text_bytes ?? null : null, false));
+      case "kept": {
+        const hook = item.hook;
+        return this.#kindItem(item, "hook", levels.hook, fresh, this.#hookSum(hook), item.at, () => html`
+          <dl><dt>Event</dt><dd>${hook.event ?? "not said"}</dd>${hook.tool !== null
+            ? html`<dt>Tool</dt><dd>${hook.tool}</dd>` : nothing}</dl>
+          ${this.#exact(hook.text, hook.text_bytes, keptCut(hook) ?? false)}`);
+      }
       case "start":
         return this.#kindItem(item, "hook", levels.hook, fresh, startWords(item.hooks), item.at, () => html`
           <ul class="inj">${item.hooks.map((hook) => html`<li><details><summary>${hookWords(hook)}</summary>
@@ -1187,22 +1417,35 @@ export class SessionThread extends SessionView {
             else navigate("sessions", agent.route + location.search);
           }}>Open its transcript</a></p>`);
       }
+      case "shell": {
+        const shell = item.shell;
+        const sum = levels.bg === "minimal" ? shellMiniWords(shell, item.ended)
+          : item.ended ? shellEndWords(shell) : shellStartWords(shell);
+        const command = shell.command ?? (gateway() ? "(hidden)" : null);
+        return this.#kindItem(item, "bg", levels.bg, fresh, sum, item.at, () => html`
+          ${command !== null ? html`<pre class="box">${command}</pre>` : nothing}
+          <p><button type="button" class="link" data-action="shell" @click=${(event: MouseEvent) =>
+            this.#openPane({ kind: "shell", key: shellKey(shell) }, event.currentTarget as Element)}>Show its output</button></p>`);
+      }
     }
   }
 
-  #hookSum(row: Row) {
-    const words = hookWords(row);
-    return row.outcome === "refused" ? html`<strong class="word">${words}</strong>` : words;
+  #hookSum(hook: Row | KeptHook) {
+    const words = hookWords(hook);
+    return hook.outcome === "refused" ? html`<strong class="word">${words}</strong>` : words;
   }
 
   #text(item: Item): string | null {
     return item.type === "message" ? textView(item.row, true).shown : null;
   }
 
-  /** A hook's or a message's exact text, with its size in bytes. */
-  #exact(text: string | null, bytes: number | null, cut: boolean) {
-    return html`${bytes !== null ? html`<p class="dim">Exact text · ${fmtBytes(bytes)}${cut ? " · cut where the page server cut it" : ""}</p>`
-      : nothing}<pre class="box">${text ?? "(hidden)"}</pre>`;
+  /** A hook's or a message's exact text, with its size in bytes; `cut` says it was cut where
+   * the page server cut it, or in its own words where it was cut. */
+  #exact(text: string | null, bytes: number | null, cut: boolean | string) {
+    const size = bytes === null ? null
+      : typeof cut === "string" ? `Exact text · ${cut}`
+      : `Exact text · ${fmtBytes(bytes)}${cut ? " · cut where the page server cut it" : ""}`;
+    return html`${size !== null ? html`<p class="dim">${size}</p>` : nothing}<pre class="box">${text ?? "(hidden)"}</pre>`;
   }
 
   async #copy(key: string, text: string): Promise<void> {
@@ -1303,6 +1546,7 @@ export class SessionThread extends SessionView {
     }
     this.#threading = sessionAnswer !== null && target.agent === null;
     this.#agentName = name;
+    this.#runningShells = this.#runningNow();
     this.#counts = null;
     // The records first: drawing them counts the thread's items for the Activity line.
     const turns = answer !== null ? this.renderTurns(target, answer, fields) : nothing;
@@ -1314,7 +1558,8 @@ export class SessionThread extends SessionView {
     }, (at) => LOCAL.clock(at)) : [];
     const pane = this.#pane;
     const frame = (col: unknown) => html`<moxi-ui-frame pane-width-px=${PANE_WIDTH_PX} back=${name ?? nothing}
-      label=${pane === null ? nothing : pane.kind === "questions" ? QUESTIONS_TITLE : headingOf(null, pane.target)}
+      label=${pane === null ? nothing : pane.kind === "questions" ? QUESTIONS_TITLE : pane.kind === "shell" ? "Shell"
+        : headingOf(null, pane.target)}
       @moxi-pane-close=${() => this.#paneClosing()}>${rows.length
         ? html`<div class="frame" data-switch>${this.#switcher(rows)}<div class="col">${this.#picker(rows, name)}${col}</div></div>`
         : html`<div class="frame"><div class="col">${col}</div></div>`}${pane !== null

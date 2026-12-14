@@ -13,6 +13,8 @@ out of the harness. This package is turns' whole public API, the announcement's
     s.harness                        # "claude" | "codex" | "opencode"
     s.pid, s.endpoint_pid            # the harness process; the process serving the endpoint
     s.capabilities                   # frozenset of CAPABILITIES' names the session offers
+    turns.adapter_capabilities("claude")  # capabilities declared by an adapter; empty
+                                      # for a harness turns has no adapter for
     s.info; s.refresh()              # the endpoint's last `session` answer; ask again
     f = s.facts()    # Facts(session_id, turn_number, turn_open, turn, agents, draft, at,
                      #       stale, ready); turn: OpenTurn | None
@@ -50,6 +52,11 @@ out of the harness. This package is turns' whole public API, the announcement's
     v = turns.wait_ref(ref, *, session_id, until="ended", timeout_s=None)
     turns.ack(ref, *, session_id)    # the same for a caller holding no Delivery, on the
                                      # live endpoint or turns' state folder
+    r = turns.kept_report(invocation, *, session_id)   # {end, reason, text, child,
+                              # settled_at} | None: the end a child reporting to its
+                              # caller kept for invocation, text the report when it
+                              # passed; None while none is kept; ack(invocation, ...)
+                              # removes it
 
     r = s.command("clear" | "exit" | "compact", *, if_turn_number=None, timeout_s=None,
                   stop_shells=False)              # Ran(new_session_id, shells) | Refused | Failed
@@ -64,6 +71,9 @@ out of the harness. This package is turns' whole public API, the announcement's
                               # group moxi.turns.additions (a Contribution each;
                               # its mcp_servers McpServer(url, token_env) values);
                               # refuse(fragment) -> str | None skips one module's alone
+    names = turns.mcp_server_names(harness, *, cwd, env)
+                              # {server name: module}: each MCP server a launch of harness
+                              # registers through the additions; asks as the doctor does
     p = turns.start_plan(harness, env=None)   # StartPlan(harness, total, limit, ceiling,
                               # entries, skipped): the start list as a session would get
                               # it, each StartEntry(name, kind, share, size) with its
@@ -75,13 +85,27 @@ out of the harness. This package is turns' whole public API, the announcement's
                                          # process of its own: wait_ready(harness_pid=its pid)
     turns.codex_host_available()         # True when the Codex host can start (the
                                          # `codex` extra is installed); imports nothing
+    lookup = turns.codex_command_lookup(env)   # the model-command shell and its one
+                                         # absolute bare-moxi application path, or None
+    turns.claude_host_refusal(argv, *, env=None)   # why moxi-turns-claude-host would
+                                         # refuse these flags (exit 2), or None
     lim = turns.codex_rate_limits(timeout=3.0)   # CodexLimits(payload, received_at, via)
                               # | None: a live Codex host's `usage.codex_limits` (via
                               # "host"), else an app-server of its own ("app-server")
     s.mcp_reload()            # a Codex host (capability mcp-token): settle its launch's
                               # MCP servers, reloading a failed one; {reloaded, servers}
     s = turns.opencode.launch(cwd, *, instructions=None, env=None, options=None,
-                              additions=None)   # an OpenCode host, experimental
+                              additions=None, resume=None, fork=None, window=False,
+                              asks=None)   # an OpenCode host, experimental; asks
+                                           # "reject" | "once" answers its permission asks
+    kw = turns.opencode.launch_args(argv)   # moxi-turns-opencode-host's flags as
+                                            # launch()'s keywords; that entry runs the
+                                            # host as a process of its own:
+                                            # wait_ready(harness_pid=its pid)
+    turns.opencode_host_available()      # True when the OpenCode host can start (an
+                                         # opencode binary, and Unix sockets here)
+    lookup = turns.opencode_command_lookup(binary, version, env)   # OpenCode's agent
+                                         # shell and its bare-moxi application path
     turns.Guard(name, calls, *, who="any", match=None, match_flags="", judge=None,
                 deny="", wants=(), on_error="allow", deadline_ms=500, switch=None,
                 sessions=None, doc="", step="call")
@@ -113,8 +137,18 @@ out of the harness. This package is turns' whole public API, the announcement's
     col.allowed_tools(entries)   # the tool names the list admits a call of there
     col.stamp(entries, start_dir)   # the TOOLS_ENV value; col.read_only is read-only's
                               # list
-    turns.run_limit_stamp(seconds, calls)  # the RUN_LIMIT_ENV value; zero means no
-                              # limit of that kind
+    turns.refuse_entry_problem(entry)   # None for command:<words> or tool:<name>, else
+                              # why it is outside the parent-refusal form
+    turns.refuse_stamp(children)  # the REFUSE_ENV value; children is an iterable of
+                              # (child preset name, refusal entries) pairs
+    turns.run_limit_stamp(seconds, calls, handoff_to=None)  # the RUN_LIMIT_ENV value;
+                              # zero means no limit of that kind; handoff_to, the launch's
+                              # hand-off file, which the run limit's warning names
+    turns.run_limit_reached(harness, session_id, *, env=None)   # True when turns refused
+                              # a call of that session for its run limit, False when its
+                              # record holds none, None when turns can't tell
+    turns.run_limit_covers(harness)   # whether turns' run-limit guard judges every call
+                              # of that harness
     turns.report_flight_s(env=None)   # the flight bound (report.flight_s), in seconds
     turns.CODEX_HOOK_LIMIT_S  # the most Codex lets a turns hook run, in seconds
     s.invocation(invocation)  # {state, end} of a child firing this session holds
@@ -143,16 +177,23 @@ from __future__ import annotations
 
 #: Each public name and the submodule that holds it.
 _WHERE = {
+    "adapter_capabilities": "adapters",
     "codex": "codex",
-    **dict.fromkeys(("find", "sessions", "wait_ready", "wait_ref", "ack", "Session",
+    **dict.fromkeys(("find", "sessions", "wait_ready", "wait_ref", "ack", "kept_report",
+                     "Session",
                      "Delivery", "Watch", "StopHandler", "TurnsError", "VersionError"),
                     "client"),
-    **dict.fromkeys(("launch_additions", "LaunchAdditions", "Contribution",
-                     "AdditionsRequest", "McpServer"), "additions"),
+    **dict.fromkeys(("launch_additions", "mcp_server_names", "LaunchAdditions",
+                     "Contribution", "AdditionsRequest", "McpServer"), "additions"),
     "codex_host_available": "codex_host",
+    "codex_command_lookup": "codex_shell",
+    "claude_host_refusal": "claude_host",
     **dict.fromkeys(("codex_rate_limits", "CodexLimits"), "codex_appserver"),
+    "FORK_OF_ENV": "fork_context",
     **dict.fromkeys(("start_plan", "StartPlan", "StartEntry"), "listeners"),
     "opencode": "opencode",     # a host's namespace (`turns.opencode.launch`): the module
+    "opencode_host_available": "opencode_host",
+    "opencode_command_lookup": "opencode_shell",
     **dict.fromkeys(("Facts", "Agents", "Agent", "OpenTurn", "Started", "Refused", "Lost",
                      "Ended", "Ran", "Shells", "LeftShell", "Failed", "Ready",
                      "TurnStarted", "TurnSteered", "TurnEnded", "DeliveryRef", "Gone",
@@ -166,8 +207,10 @@ _WHERE = {
                      "shell_scripts", "command_word_index", "ShellText", "ShellCommand",
                      "ShellWord", "ShellRedirect", "ShellScript", "ShellMark"),
                     "guards.shell"),
-    **dict.fromkeys(("tool_map", "Column", "TOOLS_ENV"), "tool_list"),
-    **dict.fromkeys(("RUN_LIMIT_ENV", "run_limit_stamp"), "run_limit"),
+    **dict.fromkeys(("tool_map", "Column", "TOOLS_ENV", "REFUSE_ENV",
+                     "refuse_entry_problem", "refuse_stamp"), "tool_list"),
+    **dict.fromkeys(("RUN_LIMIT_ENV", "run_limit_stamp", "run_limit_reached",
+                     "run_limit_covers"), "run_limit"),
     **dict.fromkeys(("REPORT_ENV", "Duty"), "report"),
     "COMMANDS_ENV": "config",
     "report_flight_s": "config",
@@ -176,19 +219,29 @@ _WHERE = {
 }
 
 __all__ = [
-    "find", "sessions", "wait_ready", "wait_ref", "ack", "codex", "codex_host_available", "opencode",
+    "adapter_capabilities",
+    "find", "sessions", "wait_ready", "wait_ref", "ack", "kept_report", "codex",
+    "codex_host_available", "claude_host_refusal",
+    "codex_command_lookup",
+    "opencode",
+    "opencode_host_available",
+    "opencode_command_lookup",
     "codex_rate_limits", "CodexLimits", "start_plan", "StartPlan", "StartEntry",
-    "launch_additions", "LaunchAdditions", "Contribution", "AdditionsRequest",
-    "McpServer", "Session", "Delivery", "Watch", "StopHandler", "TurnsError", "VersionError",
+    "launch_additions", "mcp_server_names", "LaunchAdditions", "Contribution",
+    "AdditionsRequest", "McpServer", "Session", "Delivery", "Watch", "StopHandler", "TurnsError", "VersionError",
     "Facts", "Agents", "Agent", "OpenTurn", "Started", "Refused", "Lost", "Ended", "Ran",
     "Shells", "LeftShell", "Failed", "Ready", "TurnStarted", "TurnSteered", "TurnEnded",
-    "DeliveryRef", "Gone", "StopFacts", "SessionEvent", "Fired", "HOLDS", "REPORT_ENV",
+    "DeliveryRef", "Gone", "StopFacts", "SessionEvent", "Fired", "HOLDS",
+    "FORK_OF_ENV",
+    "REPORT_ENV",
     "Duty", "CAPABILITIES", "OUTCOMES", "DELIVERY_REFUSALS", "COMMAND_REFUSALS", "READY_SOURCES",
     "COMMANDS", "COMMANDS_ENV", "STALE_AFTER_S", "Guard", "ToolCall", "Prompt", "Allow",
     "Deny", "TouchedFile", "touched_files", "DIALECTS", "MARK_KINDS", "SCRIPT_SOURCES",
     "read_shell", "shell_scripts", "command_word_index", "ShellText", "ShellCommand",
     "ShellWord", "ShellRedirect", "ShellScript", "ShellMark", "tool_map", "Column",
-    "TOOLS_ENV", "RUN_LIMIT_ENV", "run_limit_stamp", "report_flight_s",
+    "TOOLS_ENV", "REFUSE_ENV", "refuse_entry_problem", "refuse_stamp",
+    "RUN_LIMIT_ENV", "run_limit_stamp", "run_limit_reached",
+    "run_limit_covers", "report_flight_s",
     "CODEX_HOOK_LIMIT_S",
 ]
 

@@ -1,0 +1,106 @@
+"""A small ACP v1 agent used by turns' host tests."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+import uuid
+
+
+def send(frame: dict) -> None:
+    print(json.dumps(frame, separators=(",", ":")), flush=True)
+
+
+def result(request_id, value) -> None:
+    send({"jsonrpc": "2.0", "id": request_id, "result": value})
+
+
+pending_prompt = None
+pending_client = None
+
+for line in sys.stdin:
+    frame = json.loads(line)
+    if log_path := os.environ.get("FAKE_ACP_LOG"):
+        with open(log_path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(frame, sort_keys=True) + "\n")
+    method = frame.get("method")
+    params = frame.get("params") or {}
+    request_id = frame.get("id")
+    if method is None and request_id == "from-agent":
+        if pending_client is not None:
+            result(pending_client, {"client_answer": frame.get("result")})
+            pending_client = None
+        continue
+    if method == "initialize":
+        bad = os.environ.get("FAKE_ACP_BAD")
+        result(request_id, {
+            "protocolVersion": 2 if bad == "version" else 1,
+            "agentInfo": {"name": "other-agent" if bad == "name" else "moxi-test-acp",
+                          "version": "1.0"},
+            "agentCapabilities": {
+                "loadSession": True,
+                "sessionCapabilities": {"close": {}, "resume": {}}
+                if os.environ.get("FAKE_ACP_NO_PROMPT_CAP") else
+                {"close": {}, "resume": {}, "systemPrompt": True},
+            },
+        })
+    elif method == "session/new":
+        session_id = str(uuid.uuid4())
+        result(request_id, {"sessionId": session_id})
+        if os.environ.get("FAKE_ACP_UPDATE_ON_NEW"):
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": session_id,
+                "update": {"sessionUpdate": "available_commands_update", "availableCommands": []},
+            }})
+    elif method in ("session/load", "session/resume"):
+        if os.environ.get("FAKE_ACP_REPLAY"):
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": params.get("sessionId"),
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {
+                    "type": "text", "text": "replayed"}},
+            }})
+        result(request_id, {})
+    elif method == "session/prompt":
+        text = "".join(part.get("text", "") for part in params.get("prompt", []))
+        if "hold-me" in text:
+            pending_prompt = request_id
+            continue
+        if text == "exit-agent":
+            sys.stdout.flush()
+            os._exit(3)
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": params["sessionId"],
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {
+                "type": "text", "text": f"answer:{text}"}},
+        }})
+        stop_reason = {"cancel-me": "cancelled", "refuse-me": "refusal",
+                       "limit-me": "max_tokens"}.get(text, "end_turn")
+        result(request_id, {"stopReason": stop_reason})
+    elif method == "session/cancel":
+        if pending_prompt is not None:
+            result(pending_prompt, {"stopReason": "cancelled"})
+            pending_prompt = None
+        if request_id is not None:
+            result(request_id, {})
+    elif method == "session/close":
+        if request_id is not None:
+            result(request_id, {})
+    elif method == "test/request-client":
+        pending_client = request_id
+        send({"jsonrpc": "2.0", "id": "from-agent", "method": "test/echo",
+              "params": params})
+    elif method == "test/emit-child":
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": "child-1",
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {
+                "type": "text", "text": "child text"}},
+        }})
+        result(request_id, {})
+    else:
+        send({"jsonrpc": "2.0", "id": request_id,
+              "error": {"code": -32601, "message": f"unknown {method}"}})
+
+if os.environ.get("FAKE_ACP_OUTLIVE_EOF"):
+    time.sleep(60)

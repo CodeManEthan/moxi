@@ -17,8 +17,8 @@ any other (`skips.action_live`). While it stands, `finish` does not run the acti
 that stage and treats it as done; the ruling is the record, and no `ok` is written.
 
 **What a finish left** (`kept_of`): each thing a finish left behind is on the log, a
-`finish.kept` event apiece for the build's worktree, scratch folder and branch, and the
-checkout of the target a merge added and could not remove in that merge's own record,
+`finish.kept` event apiece for the build's worktree, scratch folder, shots (`what` is
+`shots`, the build's folder in rounds' `shots` store) and branch, and the checkout of the target a merge added and could not remove in that merge's own record,
 under `kept`. `show` lists them under the build and the board counts them.
 
 `blocked` is the one answer to "may this finish run its commands", read by `finish`
@@ -30,6 +30,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
+from moxi import times
+
 from . import builds, skips
 from . import settings as own
 from . import state as states
@@ -40,7 +42,7 @@ ACTION = "finish.action"
 #: The event of one thing a finish left behind.
 KEPT = "finish.kept"
 #: What a finish leaves behind: the build's worktree, its scratch folder or its branch,
-#: each a `finish.kept` of its own; or the checkout of the target a merge added, which
+#: each a `finish.kept` of its own (as are its shots, `render_step.SHOTS`); or the checkout of the target a merge added, which
 #: that merge's record holds as its `kept`.
 WORKTREE, SCRATCH, BRANCH, CHECKOUT = "worktree", "scratch", "branch", "checkout"
 #: The states of a finish action's record: run and passed, run and failed, or a merge
@@ -126,7 +128,7 @@ def blocked(state: states.State, build: builds.Build, tip: str,
                 and run_again(action, last, again=again) is None):
             found.append(Unmet(
                 f"the finish action {action['id']} of {build.stage} started at "
-                f"{last.get('at')} and has no result: it may have done its work, so it "
+                f"{times.moment(last.get('at'))} and has no result: it may have done its work, so it "
                 "is not run again on its own",
                 f"look at what it did; if it did not do its work, or running it twice "
                 f"is harmless: moxi rounds finish {name} {build.stage} --again "

@@ -5,7 +5,6 @@ roster deltas announce no join or leave for it, however often it sends."""
 from __future__ import annotations
 
 import json
-import sys
 
 import pytest
 
@@ -69,8 +68,6 @@ def test_the_deltas_announce_no_join_or_leave_for_it(digest, tmp_path):  # noqa:
     assert FORMED not in json.loads(state.read_text())
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"),
-                    reason="comms' page is served through loopback, as test_page does")
 def test_the_page_lists_no_scoped_sender(sent):
     from test_page import get, run, served
 

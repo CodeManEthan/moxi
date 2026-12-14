@@ -34,12 +34,14 @@ export const STALL_MS = 45_000;
 export const STATE_EVENT = "moxi.state";
 const PRUNE_MS = 5_000;
 
-/** How a stream ended. */
+/** How a stream ended. A status ending's `oldKey` is true when the refusal answered a
+ * key that is no longer the stored one: another sign-in stored a new key while the
+ * stream was being opened. */
 export type Ending =
   | { kind: "closed" }
   | { kind: "network" }
   | { kind: "stalled" }
-  | { kind: "status"; status: number; error: string | null; retryAfter: number | null };
+  | { kind: "status"; status: number; error: string | null; retryAfter: number | null; oldKey?: boolean };
 
 export interface StreamHandlers {
   event(name: string, raw: string): void;
@@ -152,12 +154,14 @@ export class Leader {
     this.schedule();
   }
 
-  /** Sign-in again, or a new key: try the stream again at once. */
+  /** Sign-in again, or a new key: open the stream again at once, with the new key. A
+   * stream open or being opened was sent with the key before, so it is closed. */
   reset(): void {
     this.out = false;
     this.refused = null;
     this.failures = 0;
     this.clear("retryTimer");
+    this.closeStream();
     this.reconcile();
   }
 
@@ -265,6 +269,11 @@ export class Leader {
 
   private ended(key: string, ending: Ending): void {
     let wait: number;
+    if (ending.kind === "status" && ending.status === 403 && ending.oldKey === true) {
+      // The key it refused was replaced while it was out: open it again with the new one.
+      this.reconcile();
+      return;
+    }
     if (ending.kind === "status" && ending.status === 403) {
       this.out = true;
       this.hooks.signedOut();
@@ -379,6 +388,12 @@ function call<T>(fn: (value: T) => void, value: T): void {
 
 // --- the stream -------------------------------------------------------------------------
 
+/** Whether a request sent with key `sent` was sent with an old key: a different key is
+ * stored now. A key removed since counts as current, so its refusal still signs out. */
+export function isOldKey(sent: string, stored: string | null): boolean {
+  return stored !== null && stored !== "" && stored !== sent;
+}
+
 /** An Opener that reads the push stream with fetch, sending the key `key()` gives. */
 export function fetchOpener(key: () => string | null): Opener {
   return (topics, handlers) => {
@@ -425,7 +440,8 @@ export function fetchOpener(key: () => string | null): Opener {
         }
         const after = Number.parseInt(answer.headers.get("Retry-After") ?? "", 10);
         finish({ kind: "status", status: answer.status, error,
-                 retryAfter: Number.isFinite(after) && after >= 0 ? after : null });
+                 retryAfter: Number.isFinite(after) && after >= 0 ? after : null,
+                 oldKey: isOldKey(value, key()) });
         return;
       }
       const parser = new SseParser();

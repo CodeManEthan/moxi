@@ -83,7 +83,7 @@ def _write_marker(*, added: bool) -> None:
 
     path = marker_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())  # noqa: MX7 -- a stored UTC stamp
     files.atomic_write(path, json.dumps({"finished_at": stamp, "added": added}) + "\n")
 
 

@@ -6,11 +6,15 @@ of the file stays."""
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from moxi import exit as codes
 from moxi import files
 from moxi.config import ConfigError
 
+from launcher_rooted import rooted
+from moxi_dev.testing import toml_string
 from moxi_launcher import catalog, presets
 
 
@@ -37,7 +41,7 @@ def save(kind, name, values=None, cleared=(), was=None, **kw):
     return presets.save(kind, name, values or {}, cleared, was, **kw)
 
 
-FILE = """\
+FILE = f"""\
 # My presets.
 [defaults]
 model = "opus"  # every launch
@@ -54,7 +58,7 @@ effort = "high"
 # The project presets.
 [project.moxi]
 harness = "codex"
-cwd = "/work/moxi"
+cwd = {toml_string(rooted("/work/moxi"))}
 search = true
 """
 
@@ -88,9 +92,9 @@ def test_a_value_the_same_as_the_layers_under_it_is_written_into_a_preset_held()
 
 
 def test_a_missing_file_is_made_with_the_one_table():
-    saved = save("project", "web", {"cwd": "/work/web"})
+    saved = save("project", "web", {"cwd": rooted("/work/web")})
     assert saved.changed
-    assert text() == '[project.web]\ncwd = "/work/web"\n'
+    assert text() == f'[project.web]\ncwd = {toml_string(rooted("/work/web"))}\n'
 
 
 def test_a_changed_key_keeps_its_place_and_comment_and_a_new_key_goes_after_the_last():
@@ -129,11 +133,13 @@ def test_an_inline_brief_is_replaced_or_cleared_only_when_named():
 
 def test_text_is_read_as_each_rows_type():
     write(FILE)
-    save("project", "moxi", {"search": "false", "add_dir": '["/a", "/b"]'})
+    save("project", "moxi", {"search": "false",
+                              "add_dir": json.dumps([rooted("/a"), rooted("/b")])})
     values = presets.read().get("project", "moxi").values
-    assert values["search"] is False and values["add_dir"] == ["/a", "/b"]
-    save("project", "moxi", {"add_dir": ["/c"]})
-    assert presets.read().get("project", "moxi").values["add_dir"] == ["/c"]
+    assert values["search"] is False
+    assert values["add_dir"] == [rooted("/a"), rooted("/b")]
+    save("project", "moxi", {"add_dir": [rooted("/c")]})
+    assert presets.read().get("project", "moxi").values["add_dir"] == [rooted("/c")]
 
 
 def test_a_save_that_changes_nothing_writes_nothing(monkeypatch):
@@ -258,7 +264,7 @@ def test_a_save_over_the_table_as_read_goes_ahead():
     write(FILE)
     saved = save("seat", "planner", {"effort": "low"}, was=PLANNER_READ)
     assert saved.changed
-    moxi_read = {"harness": "codex", "cwd": "/work/moxi", "search": "true"}
+    moxi_read = {"harness": "codex", "cwd": rooted("/work/moxi"), "search": "true"}
     assert save("project", "moxi", {"search": "false"}, was=moxi_read).changed
 
 

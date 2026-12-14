@@ -82,7 +82,7 @@ def test_add_writes_the_manifest_then_installs_only_that_item(lo, capsys):
     assert main(["add", "skill", "review"]) == 0
     out = capsys.readouterr().out
     assert "listed skill review in user for every harness" in out
-    assert (kit.claude() / "review").is_symlink()
+    assert kit.placed(kit.claude() / "review")
     assert not os.path.lexists(kit.claude() / "other")
     assert "# my loadout" in (lo / "loadout.toml").read_text()
 
@@ -90,7 +90,7 @@ def test_add_writes_the_manifest_then_installs_only_that_item(lo, capsys):
 def test_add_for_a_harness_lists_and_places_it_for_that_harness_only(lo, capsys):
     assert main(["add", "skill", "review", "--harness", "claude"]) == 0
     assert "listed skill review in user for claude\n" in capsys.readouterr().out
-    assert (kit.claude() / "review").is_symlink()
+    assert kit.placed(kit.claude() / "review")
     assert not os.path.lexists(kit.codex_skills() / "review")
     found = manifest.load()
     assert found.harnesses("skill", "review") is None
@@ -105,8 +105,8 @@ def test_remove_then_add_for_every_harness_places_it_for_every_harness(lo, capsy
     assert main(["remove", "skill", "review"]) == 0
     assert main(["add", "skill", "review"]) == 0
     assert "listed skill review in user for every harness" in capsys.readouterr().out
-    assert (kit.claude() / "review").is_symlink()
-    assert (kit.codex_skills() / "review").is_symlink()
+    assert kit.placed(kit.claude() / "review")
+    assert kit.placed(kit.codex_skills() / "review")
     assert manifest.load().user.disabled == ()
 
 
@@ -121,7 +121,7 @@ def test_disable_and_remove_install_their_item_and_leave_no_lock_file(lo, capsys
     main(["install"])
     assert main(["disable", "skill:other@codex"]) == 0
     assert not os.path.lexists(kit.codex_skills() / "other")
-    assert (kit.claude() / "other").is_symlink()
+    assert kit.placed(kit.claude() / "other")
     assert main(["remove", "skill", "other"]) == 0
     assert not os.path.lexists(kit.claude() / "other")
     assert sorted(os.listdir(lo)) == ["loadout.toml", "skills"]
@@ -184,11 +184,11 @@ def test_install_replace_asks_at_a_terminal_and_accept_diff_skips_the_question(
     monkeypatch.setattr(sys, "stderr", Tty())
     assert main(["install", "--replace", "skill:review@claude"]) != 0
     assert "differs from what would be placed" in sys.stderr.getvalue()
-    assert not target.is_symlink()
+    assert not kit.placed(target)
     # With --json nothing is asked, and the replace is refused naming the flag.
     monkeypatch.setattr(sys, "stdin", Tty("y\n"))
     assert main(["install", "--replace", "skill:review@claude", "--json"]) != 0
     assert "pass --accept-diff" in capsys.readouterr().out
     assert main(["install", "--replace", "skill:review@claude", "--accept-diff",
                  "--json"]) == 0
-    assert target.is_symlink()
+    assert kit.placed(target)

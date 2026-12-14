@@ -104,6 +104,10 @@ _DB_SUFFIXES = ("", "-wal", "-shm", "-journal")
 #: mark injected). A row stored before the step has none (NULL) until a rebuild reads
 #: it again; `rows_no_writer` finds those rows without a scan.
 #:
+#: Step 3 adds `held_in` to `rows` and `tails`: the kind of root (`live`, `cowork`,
+#: `cloud`, `uploaded`, `archive`) the row's session was read from (NULL on rows stored
+#: before the step, read as `live`).
+#:
 #: `tails` holds tier 2: the end of each main-session tool result, one row per record
 #: under that record's key, with whether the tool failed.
 #:
@@ -193,10 +197,17 @@ SCHEMA = (
     CREATE INDEX rows_no_writer ON rows (id) WHERE writer IS NULL;
     UPDATE meta SET value = '2' WHERE key = 'schema';
     """,
+    """
+    ALTER TABLE rows ADD COLUMN held_in TEXT;
+    ALTER TABLE tails ADD COLUMN held_in TEXT;
+    UPDATE meta SET value = '3' WHERE key = 'schema';
+    """,
 )
 
 #: The schema version whose rows record their writer.
 WRITER_SCHEMA = 2
+#: The schema version whose rows and tails record their root's `held_in` kind.
+HELD_IN_SCHEMA = 3
 
 
 class IndexMissing(Exception):
@@ -336,6 +347,13 @@ def has_writer(conn: sqlite3.Connection) -> bool:
     """Whether a generation's `rows` table has the `writer` column: its schema is at
     `WRITER_SCHEMA` or past it."""
     return any(column[1] == "writer" for column in
+               conn.execute("PRAGMA table_info(rows)"))
+
+
+def has_held_in(conn: sqlite3.Connection) -> bool:
+    """Whether a generation's `rows` and `tails` tables have the `held_in` column: its
+    schema is at `HELD_IN_SCHEMA` or past it."""
+    return any(column[1] == "held_in" for column in
                conn.execute("PRAGMA table_info(rows)"))
 
 
@@ -718,6 +736,7 @@ __all__ = ["INDEX_DIR", "POINTER", "WRITER_LOCK", "REBUILD_LOCK", "TOKENIZER", "
            "db_path", "lock_path", "pointer_path", "writer_lock_path", "rebuild_lock_path",
            "current", "generations", "meta_get", "meta_set", "stored_redact_version",
            "DELIVERED_KEY", "keeps_delivered",
-           "WRITER_SCHEMA", "schema_version", "has_writer", "rows_without_writer",
+           "WRITER_SCHEMA", "HELD_IN_SCHEMA", "schema_version", "has_writer", "has_held_in",
+           "rows_without_writer",
            "REDACT_VERSION_KEY", "open_read",
            "rebuild_running", "writer"]

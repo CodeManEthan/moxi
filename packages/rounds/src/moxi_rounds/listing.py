@@ -20,14 +20,16 @@ open question marked answered, an agent's to word; each parked question with wha
 waits for; each open waiting item of an open round (one the lead marked misfiled listed
 apart); each major decision of one not yet ruled (the operator's to rule only where it
 is put to the operator, `decisions.not_put`) and each minor one that is the operator's;
-and each open build of its rounds that is idle, gone, empty or unclear, that shares
-commits with another, or that git could not read. The question rows are the ones a
-project's questions export holds, from the same function, so the two never differ. A
-waiting item is no question, and is in no export.
+each open build of its rounds that is idle, gone, empty or unclear, that shares
+commits with another, or that git could not read; and each switch of an open round that
+is the operator's (`switch_asks`). The question rows are the ones a project's questions
+export holds, from the same function, so the two never differ. A waiting item is no
+question, and is in no export.
 
 Its lines list the operator's own items first, under "Waiting on you": open questions
-not marked answered, decisions put to the operator and jobs (waiting items `B<n>.W<k>`
-not marked misfiled). Everything else is agents' work, under "Owed by agents, not you".
+not marked answered, decisions put to the operator, jobs (waiting items `B<n>.W<k>`
+not marked misfiled) and switches. Everything else is agents' work, under "Owed by
+agents, not you".
 **The summary** (`summary`) counts only the operator's items, by kind and by project,
 in one line.
 
@@ -57,10 +59,10 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
-from moxi import store
+from moxi import store, times
 
-from . import (builds, checking, decisions, export, folders, index, leads, log,
-               open_builds, questions, steps, waits)
+from . import (builds, checking, decisions, export, flows, folders, index, leads, log,
+               notices, open_builds, questions, steps, switches, waits)
 from . import numbers as counted
 from . import settings as own
 from . import state as states
@@ -104,7 +106,8 @@ COUNTS: tuple[tuple[str, str, Callable[[index.Summary, Project], int | None]], .
 def _step(summary: index.Summary, project: Project,
           opened: Callable[[], open_builds.OpenBuilds], *,
           seen: Mapping | None = None,
-          on_closed: Callable[[str], bool] | None = None) -> dict | None:
+          on_closed: Callable[[str], bool] | None = None,
+          read_git: bool = True) -> dict | None:
     """The step the round is at, as `{"step", "stage", "state"}`, or None for a round
     at no step. The index keeps it as the round's own log gives it. The log is read
     again where that is not the answer: where the step is one whose state git says,
@@ -112,7 +115,12 @@ def _step(summary: index.Summary, project: Project,
     caller read them already; and where a question of the round is parked until
     another round closes and that round has, since the question reads as open from
     then on and may hold the round at an earlier step. `on_closed` answers whether a
-    round is closed, `questions.is_closed` when left out."""
+    round is closed, `questions.is_closed` when left out.
+
+    With `read_git` false no open build is read: the step is read again with the
+    settings alone (`checking.seen_of` with `read_git` false), and a step git decides
+    is given as `{"step": None, "stage", "state": None, "read": False}`, its stage the
+    one whose build is open."""
     kept = next((item.body for item in summary.of(index.STEP)), None)
     if kept is None:
         return None
@@ -126,12 +134,17 @@ def _step(summary: index.Summary, project: Project,
             folded = states.fold(log.read_round(log.round_log(summary.log_dir)))
         except RoundsError:
             return None
-        if seen is None:
+        if seen is None and not read_git:
+            seen = checking.seen_of(folded, summary.name, settings=project.settings,
+                                    read_git=False)
+        elif seen is None:
             read = {one.build.stage: one for one in opened().builds
                     if one.round == summary.name}
             seen = checking.seen_of(folded, summary.name, settings=project.settings,
                                     read=read)
         at = steps.current(folded, name=summary.name, on_closed=on_closed, seen=seen)
+        if at is not None and at.unread and not read_git:
+            return {"step": None, "stage": at.stage, "state": None, "read": False}
         kept = {} if at is None else {"step": at.step, "stage": at.stage,
                                       "state": at.state}
     if kept.get("step") is None:
@@ -151,6 +164,8 @@ class Round:
     flow: str | None = None
     #: The step it is at, as `{"step", "stage", "state"}`: the first of its flow that
     #: is neither done nor skipped. None for a round at no step, and one that ended.
+    #: Listed with git not read, a step git decides is `{"step": None, "stage",
+    #: "state": None, "read": False}`.
     step: Mapping | None = None
     counts: tuple[tuple[str, int | None], ...] = ()
     #: What the verification of its design stands at, for a round whose design was
@@ -164,6 +179,8 @@ class Round:
     #: Its lead, as `leads.of` gives it: `{"name", "from"}`, or None with neither its
     #: own nor its project's.
     lead: Mapping | None = None
+    #: Each round obligation whose unchanged threshold was reached.
+    stalls: tuple[Mapping, ...] = ()
 
     def data(self) -> dict:
         if self.unreadable is not None:
@@ -175,6 +192,7 @@ class Round:
                 "step": None if self.step is None else dict(self.step),
                 "counts": dict(self.counts),
                 "standing": self.standing,
+                "stalls": [dict(one) for one in self.stalls],
                 "ended": None if self.ended is None else dict(self.ended)}
 
 
@@ -202,7 +220,8 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
            now: str | None = None, refresh: bool = True, given: Projects | None = None,
            read: open_builds.OpenBuilds | None = None,
            seen: Mapping[str, Mapping] | None = None,
-           on_closed: Callable[[str], bool] | None = None) -> Rounds:
+           on_closed: Callable[[str], bool] | None = None,
+           read_git: bool = True) -> Rounds:
     """The open rounds of every project, or of `project`, each with its flow and its
     counts; with `ended`, the rounds that are open no longer. `settings` is what
     `settings.load()` gives, read now when left out, and `now` the second the listing
@@ -214,6 +233,10 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
     are then not used); `read`, the open builds as `open_builds.read` read them; `seen`,
     by round name, what `checking.seen_of` read of a round's open builds; `on_closed`,
     whether a round, by name, is closed (`questions.is_closed` when left out).
+
+    With `read_git` false git is not read and no process starts: a round whose step git
+    decides has its step as `{"step": None, "stage", "state": None, "read": False}`,
+    `stage` the one whose build is open; a step the settings decide is read with them.
 
     Raises `Refused` when `project` names a round, and `UnknownProject` or `NoFolder`
     for a project with no rounds folder."""
@@ -242,8 +265,9 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
                     summary.name, summary.project, str(summary.log_dir),
                     status=summary.status, flow=summary.flow, ended=summary.ended,
                     lead=leads.chosen(summary.lead, one.home.lead),
+                    stalls=tuple(notices.stalled_rows(summary.name)),
                     step=_step(summary, one, opened, seen=seen.get(summary.name),
-                               on_closed=on_closed),
+                               on_closed=on_closed, read_git=read_git),
                     standing=next((item.body.get("standing")
                                    for item in summary.of(index.VERSION)), None),
                     counts=tuple((key, count(summary, one))
@@ -268,13 +292,14 @@ def rounds_as_text(listing: Rounds) -> str:
         how = one.status
         if one.ended is not None and one.status == states.CLOSED:
             # Closing is nobody's act and carries no pointer.
-            how = f"{one.status} at {one.ended.get('at')}"
+            how = f"{one.status} at {times.moment(one.ended.get('at'))}"
         elif one.ended is not None:
-            how = (f"{one.status} by {one.ended.get('by')} at {one.ended.get('at')}, "
+            how = (f"{one.status} by {one.ended.get('by')} at {times.moment(one.ended.get('at'))}, "
                    f"record {one.ended.get('record')}")
         design = "" if one.standing is None else f"   design: {one.standing}"
         step = "" if one.ended is not None else f"   step {steps.said(one.step)}"
-        lines.append(f"{one.name}   {how}   flow {one.flow}{step}{design}   {counts}")
+        stalled = "" if not one.stalls else f"   stalled: {len(one.stalls)}"
+        lines.append(f"{one.name}   {how}   flow {one.flow}{step}{design}{stalled}   {counts}")
     if not listing.rounds:
         kind = "has ended" if listing.ended else "is open"
         where = "" if listing.project is None else f" of {listing.project}"
@@ -318,7 +343,7 @@ def _decision_lines(entries: Sequence, now: str) -> list[str]:
         weight = entry.weight + (", forecloses" if entry.forecloses else "")
         lines += [f"  {entry.holder} {entry.id}: {entry.text}",
                   f"    from: {entry.origin}   {weight}   by: {entry.by}   at: "
-                  f"{entry.at}   age: {age(entry.at, now)}",
+                  f"{times.moment(entry.at)}   age: {age(entry.at, now)}",
                   "    " + decisions.open_line(entry.holder, entry.id,
                                                  weight=entry.weight, why=entry.not_put,
                                                  ended=False)]
@@ -334,9 +359,9 @@ def _question_lines(entries: Sequence, now: str) -> list[str]:
     for entry in entries:
         said = [f"from: {entry.origin}", f"blocks: {questions.said(entry.blocks)}",
                 f"state: {entry.state}",
-                f"by: {questions.asker(entry.by, entry.builder)}", f"at: {entry.at}"]
+                f"by: {questions.asker(entry.by, entry.builder)}", f"at: {times.moment(entry.at)}"]
         if entry.state == questions.PARKED:
-            said.append(f"until: {entry.until or 'nothing named'}")
+            said.append(f"until: {entry.until or 'nothing named'}")  # noqa: MX7 -- a named condition, not a time
         else:
             keys = ", ".join(option.key for option in entry.options)
             said += [f"age: {age(entry.at, now)}", f"options: {keys or 'none'}",
@@ -390,10 +415,106 @@ def _wait_lines(rows: Sequence, now: str) -> list[str]:
     for row in rows:
         body = row.body
         lines += [f"  {row.round} {row.id}: {body.get('text')}",
-                  f"    {waits.origin_line(body)}   age: {age(body.get('at'), now)}"]
+                  f"    {waits.origin_line(body, format_times=True)}   "
+                  f"age: {age(body.get('at'), now)}"]
         if waits.is_misfiled(body):
             lines.append(f"    {waits.AGENTS_WORK}   record: {body['misfiled']}")
         lines.append(f"    once done: {waits.mark_line(row.round, row.id)}")
+    return lines
+
+
+#: What a switch of the operator's waits on: the operator's answer, on or off, or a
+#: due step only the operator does.
+ASKS_ANSWER = "answer"
+ASKS_MARK = "mark"
+ASKS_STEP = "step"
+
+
+def switch_asks(body: Mapping, core: switches.Core | None = None) -> str | None:
+    """What the open switch whose index body is `body` waits on of the operator, or None
+    when it is not the operator's: `ASKS_ANSWER`, `ASKS_STEP` or `ASKS_MARK` from
+    `switches.obligation`, the shared actionable state. The body carries the log's
+    `turned` and `install` fields, so a keyless turn-off step stays a step and a keyed
+    switch the core reads answered off becomes a mark even when an off answer is on
+    record."""
+    owed = operator_owes(body, core)
+    return None if owed is None else _asks(owed)
+
+
+def operator_owes(body: Mapping, core: switches.Core | None = None
+                  ) -> switches.Obligation | None:
+    """What the open switch whose index body is `body` owes as `switches.obligation`
+    says, when it is the operator's; None when it is not."""
+    one = switches.from_body("", body)
+    owed = switches.obligation(one, core, due=bool(body.get("due")))
+    return owed if owed is not None and owed.by == switches.OPERATOR else None
+
+
+def _asks(owed: switches.Obligation) -> str:
+    return {switches.ANSWER_OWED: ASKS_ANSWER,
+            switches.MARK_OWED: ASKS_MARK}.get(owed.what, ASKS_STEP)
+
+
+@dataclass(frozen=True)
+class SwitchRow:
+    """An open switch of an open round that is the operator's, as the index keeps it:
+    the `round` that holds it, its id, its body, what it waits on (`asks`) and `how`
+    its step is done (`switches.step_how`): the turn-on how, the turn-off how, or
+    None for a mark."""
+
+    round: str
+    id: str
+    body: Mapping
+    asks: str
+    how: str | None
+
+    @property
+    def once_done(self) -> str:
+        """The command that answers it: the operator's ruling, or the step's mark."""
+        if self.asks in (ASKS_MARK, ASKS_STEP):
+            return switches.mark_line(self.round, self.id)
+        return switches.rule_line(self.round, self.id)
+
+    def data(self) -> dict:
+        body = dict(self.body)
+        for field in ("answered_by", "install", "turned"):
+            body.pop(field, None)
+        body["how"] = self.how
+        if self.asks == ASKS_MARK:
+            body.update(answer=switches.OFF, step=None)
+        return {flows.ROUND: self.round, "id": self.id, **body, "asks": self.asks,
+                "once_done": self.once_done}
+
+
+def _switches(project: Project) -> Sequence:
+    found = []
+    for summary in project.rounds:
+        if summary.unreadable is not None or summary.status != states.OPEN:
+            continue
+        for item in summary.of(index.SWITCH):
+            owed = operator_owes(item.body)
+            if owed is not None:
+                found.append(SwitchRow(summary.name, item.id, item.body, _asks(owed),
+                                       owed.how))
+    return found
+
+
+def _switch_lines(rows: Sequence, now: str) -> list[str]:
+    lines = []
+    for row in rows:
+        body = row.body
+        said = body.get("key") or body.get("what")
+        due = "due" if body.get("due") else "not due"
+        stage = body.get("stage") or "none"
+        waits_on = ("your on or off" if row.asks == ASKS_ANSWER else
+                    "yours to mark off" if row.asks == ASKS_MARK else "yours to do")
+        lines += [f"  {row.round} {row.id}: {said}",
+                  *([] if row.asks == ASKS_MARK else
+                    [f"    how: {row.how or 'not said'}"]),
+                  f"    {waits_on}   stage: {stage}, {due}   by: {body.get('by')}   "
+                  f"at: {times.moment(body.get('at'))}   age: {age(body.get('at'), now)}",
+                  f"    {'answer' if row.asks == ASKS_ANSWER else 'once done'}: "
+                  f"{row.once_done}"]
     return lines
 
 
@@ -444,7 +565,8 @@ WAITING: tuple[Kind, ...] = (
     Kind("waits", _waits, _builds_data, _wait_lines),
     Kind("misfiled", _misfiled, _builds_data, _wait_lines),
     Kind("decisions", _decisions, _entries_data, _decision_lines),
-    Kind("builds", _builds_to_look_at, _builds_data, _build_lines))
+    Kind("builds", _builds_to_look_at, _builds_data, _build_lines),
+    Kind("switches", _switches, _builds_data, _switch_lines))
 
 
 def _job(row) -> bool:
@@ -472,7 +594,8 @@ SECTIONS: tuple[tuple[str, tuple[tuple[str, str, Callable | None], ...]], ...] =
     (YOURS, (
         ("open", "open questions", None),
         ("decisions", "decisions to rule", _put),
-        ("waits", "jobs: waiting items only you can do", _job))),
+        ("waits", "jobs: waiting items only you can do", _job),
+        ("switches", "switches: your on or off, and steps only you can do", None))),
     (AGENTS, (
         ("answered", "questions you answered, to word and record", None),
         ("waits", "fixes a rejected decision owes", _fix),
@@ -514,7 +637,10 @@ def waiting(project: str | None = None, *, settings=None,
     used). With `read_git` false git is not read, and no build is listed.
 
     Raises `Refused` when `project` names a round, and `UnknownProject` or `NoFolder`
-    for a project with no rounds folder."""
+    for a project with no rounds folder.
+
+    One listing reads each module once: every open keyed switch of a module shares
+    one `moxi config <module> show --json`."""
     now = log.stamp() if now is None else now
     if given is None:
         given = projects(project, settings=settings, now=now, refresh=refresh)
@@ -529,10 +655,11 @@ def waiting(project: str | None = None, *, settings=None,
     unreadable = [one.unreadable.reason for one in found if one.unreadable is not None]
     for one in readable:
         unreadable += [error.reason for error in one.rows.unreadable]
+    with switches.one_show_per_module():
+        rows = tuple((kind.key, tuple(row for one in readable for row in kind.rows(one)))
+                     for kind in WAITING)
     return Waiting(
-        computed=now, project=given.project,
-        found=tuple((kind.key, tuple(row for one in readable for row in kind.rows(one)))
-                    for kind in WAITING),
+        computed=now, project=given.project, found=rows,
         # One line for a log, whichever reading could not read it.
         unreadable=tuple(dict.fromkeys(unreadable)), unplaced=unplaced)
 
@@ -543,7 +670,7 @@ def waiting_as_text(listing: Waiting) -> str:
     kinds = {kind.key: kind for kind in WAITING}
     found = dict(listing.found)
     where = "" if listing.project is None else f" in {listing.project}"
-    lines = [f"waiting on the operator{where}, computed {listing.computed}"]
+    lines = [f"waiting on the operator{where}, computed {times.moment(listing.computed)}"]
     for heading, parts in SECTIONS:
         lines += ["", f"{heading}:"]
         for key, title, keep in parts:
@@ -562,11 +689,12 @@ def waiting_as_text(listing: Waiting) -> str:
 COUNTED: tuple[tuple[str, str, Callable | None, str, str], ...] = (
     ("questions", "open", None, "question", "questions"),
     ("decisions", "decisions", _put, "decision", "decisions"),
-    ("jobs", "waits", _job, "job", "jobs"))
+    ("jobs", "waits", _job, "job", "jobs"),
+    ("switches", "switches", None, "switch", "switches"))
 
 
 def _project_of(key: str, row) -> str:
-    holder = row.round if key == "waits" else row.holder
+    holder = row.round if key in ("waits", "switches") else row.holder
     return holder.partition("/")[0]
 
 
@@ -596,8 +724,8 @@ class Summary:
 
 def summary(listing: Waiting) -> Summary:
     """What waits on the operator in `listing`, counted: only the operator's own items,
-    questions not marked answered, decisions put to the operator and jobs. Agents' work
-    is not counted."""
+    questions not marked answered, decisions put to the operator, jobs and switches.
+    Agents' work is not counted."""
     found = dict(listing.found)
     counts, by_project = [], {}
     for key, kind, keep, _one, _many in COUNTED:
@@ -613,8 +741,8 @@ def summary(listing: Waiting) -> Summary:
 
 def summary_as_text(counted: Summary) -> str:
     """The summary as one line, ending in a line break, and a line more when logs or
-    rounds folders could not be read: `Waiting on you: 5 questions, 2 decisions, 1 job
-    (moxi 6, cloud-x 2).`, or `Nothing waits on you.`"""
+    rounds folders could not be read: `Waiting on you: 5 questions, 2 decisions, 1 job,
+    1 switch (moxi 7, cloud-x 2).`, or `Nothing waits on you.`"""
     if counted.total == 0:
         lines = ["Nothing waits on you."]
     else:
@@ -822,7 +950,8 @@ def _error(error: RoundsError) -> dict:
 
 
 __all__ = ["Project", "Projects", "projects", "COUNTS", "Round", "Rounds", "rounds",
-           "rounds_as_text", "Kind",
+           "rounds_as_text", "Kind", "ASKS_ANSWER", "ASKS_MARK", "ASKS_STEP", "SwitchRow", "switch_asks",
+           "operator_owes",
            "WAITING", "YOURS", "AGENTS", "SECTIONS", "Waiting", "waiting",
            "waiting_as_text", "COUNTED", "Summary", "summary", "summary_as_text",
            "Numbers", "numbers",

@@ -2,19 +2,24 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import textwrap
 import threading
 import time
 from pathlib import Path
 
+import psutil
 import pytest
+from moxi_dev.testing import PROC_WAIT_S
 
-from moxi import files
+from moxi import _win, files
 
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
 WINDOWS = pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
@@ -137,20 +142,39 @@ def test_atomic_write_retries_a_sharing_violation(tmp_path, monkeypatch):
 
 # -- lock --------------------------------------------------------------------------------
 
+#: A holder prints its own pid: on Windows a venv's python.exe starts the interpreter as its
+#: child, so `Popen.pid` is not the pid the lock records.
 HOLDER = textwrap.dedent("""
-    import sys, time
+    import os, sys, time
     from moxi import files
     with files.lock(sys.argv[1]):
-        print("held", flush=True)
+        print("held", os.getpid(), flush=True)
         time.sleep(float(sys.argv[2]))
 """)
 
 
 def hold(path: Path, seconds: float = 30.0) -> subprocess.Popen:
-    """A real process that holds the lock on `path` until killed or `seconds` pass."""
+    """A real process that holds the lock on `path` until killed or `seconds` pass, with
+    `own_pid` the pid it reports itself. A holder that never says so is waited for, and
+    its exit code and stderr go in the failure."""
+    err = tempfile.TemporaryFile()
     proc = subprocess.Popen([sys.executable, "-c", HOLDER, str(path), str(seconds)],
-                            stdout=subprocess.PIPE, text=True)
-    assert proc.stdout.readline().strip() == "held"
+                            stdout=subprocess.PIPE, stderr=err, text=True)
+    line = proc.stdout.readline()
+    said, _, pid = line.strip().partition(" ")
+    if said != "held":
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=PROC_WAIT_S)
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        err.seek(0)
+        stderr = err.read().decode(errors="replace")
+        err.close()
+        pytest.fail(f"the holder of {path} said {line!r} and exited {proc.returncode};"
+                    f" its stderr:\n{stderr}")
+    err.close()
+    proc.own_pid = int(pid)
     return proc
 
 
@@ -186,10 +210,10 @@ def test_timeout_zero_raises_at_once_naming_the_holder(tmp_path, holder):
         with files.lock(path, timeout_s=0):
             pass
     assert time.monotonic() - started < 0.5
-    assert caught.value.holder == proc.pid
+    assert caught.value.holder == proc.own_pid
     assert caught.value.path == path
     assert caught.value.exit_code == 75
-    assert str(proc.pid) in str(caught.value)
+    assert str(proc.own_pid) in str(caught.value)
 
 
 def test_a_float_timeout_waits_that_long(tmp_path, holder):
@@ -215,8 +239,16 @@ def test_a_killed_holder_frees_the_lock_at_once(tmp_path, holder):
     path = tmp_path / "x.lock"
     proc = holder(path)
     proc.kill()
+    try:
+        os.kill(proc.own_pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
     proc.wait()
-    with files.lock(path, timeout_s=0):
+    # On Windows a venv's python.exe is a launcher: the interpreter holding the lock ends
+    # a moment after it.
+    with contextlib.suppress(psutil.NoSuchProcess):
+        psutil.Process(proc.own_pid).wait(PROC_WAIT_S)
+    with files.lock(path, timeout_s=PROC_WAIT_S):
         pass
 
 
@@ -384,7 +416,7 @@ def test_a_standalone_nested_call_waits_for_an_install(core, holder):
         with files.lock(core, nested=True, timeout_s=0.3):
             pass
     assert time.monotonic() - started >= 0.3
-    assert caught.value.holder == proc.pid
+    assert caught.value.holder == proc.own_pid
     proc.kill()
     proc.wait()
     with files.lock(core, nested=True):
@@ -448,9 +480,10 @@ def test_another_thread_of_a_standalone_caller_waits_its_turn(core):
     one = threading.Thread(target=first)
     one.start()
     inside.wait(10)
-    started = time.monotonic()
+    started = time.perf_counter()
     second(0.2)
-    assert time.monotonic() - started >= 0.2
+    # the second thread's wait is a timed Lock.acquire, which waits the full time
+    assert time.perf_counter() - started >= 0.2
     two = threading.Thread(target=second, args=(None,))
     two.start()
     time.sleep(0.3)
@@ -459,6 +492,24 @@ def test_another_thread_of_a_standalone_caller_waits_its_turn(core):
     one.join(10)
     two.join(10)
     assert events == ["first in", "second timed out", "first out", "second in"]
+
+
+def test_gate_waits_again_when_a_timed_acquire_returns_early(core, monkeypatch):
+    timeouts = []
+
+    class EarlyGate:
+        def acquire(self, *, timeout):
+            timeouts.append(timeout)
+            time.sleep(timeout / 2)
+            return False
+
+    monkeypatch.setitem(files._gates, os.path.abspath(core), EarlyGate())
+    started = time.monotonic()
+    with pytest.raises(files.LockTimeout):
+        with files.lock(core, nested=True, timeout_s=0.2):
+            pass
+    assert time.monotonic() - started >= 0.2
+    assert len(timeouts) > 1
 
 
 def test_a_thread_still_waiting_to_take_the_lock_covers_no_other(core, holder):
@@ -647,7 +698,7 @@ def test_lock_never_reads_the_variable(core, holder, monkeypatch):
         with pytest.raises(files.LockTimeout) as caught:
             with files.lock(core, nested=True, timeout_s=0.2):
                 pass
-        assert caught.value.holder == proc.pid
+        assert caught.value.holder == proc.own_pid
         assert os.environ[files.LOCK_FD_ENV] == str(fd)
     finally:
         os.close(fd)
@@ -688,7 +739,7 @@ def test_an_adopted_claim_lets_nested_calls_yield(core, holder):
         assert files.adopt_core_claim(core) is True
         with files.lock(core, nested=True, timeout_s=0):
             pass
-        assert core.read_text().strip() == str(proc.pid)
+        assert core.read_text().strip() == str(proc.own_pid)
     finally:
         os.close(fd)
 
@@ -822,6 +873,7 @@ def test_edit_toml_keeps_an_existing_files_mode(tmp_path):
 
 
 @POSIX
+@pytest.mark.usefixtures("needs_symlinks")
 def test_edit_toml_writes_through_a_symbolic_link(tmp_path):
     real = tmp_path / "dotfiles" / "config.toml"
     real.parent.mkdir()
@@ -934,7 +986,7 @@ def test_the_roll_goes_through_the_retrying_replace(tmp_path, monkeypatch):
 @WINDOWS
 def test_the_roll_retries_a_sharing_violation(tmp_path, monkeypatch):
     log = tmp_path / "r.jsonl"
-    files.append_record(log, {"i": 0}, max_bytes=20)
+    files.append_record(log, {"i": 0}, max_bytes=10)
     calls = []
     real = os.replace
 
@@ -945,7 +997,7 @@ def test_the_roll_retries_a_sharing_violation(tmp_path, monkeypatch):
         real(src, dst)
 
     monkeypatch.setattr(os, "replace", flaky)
-    files.append_record(log, {"i": 1}, max_bytes=20)
+    files.append_record(log, {"i": 1}, max_bytes=10)  # two 8-byte lines pass the cap
     assert len(calls) == 3
     assert [r["i"] for r in files.read_records(log)] == [0, 1]
 
@@ -1013,6 +1065,57 @@ APPENDER = textwrap.dedent("""
         files.append_record(sys.argv[1], {"w": sys.argv[2], "i": i, "pad": "p" * 40},
                             max_bytes=4000)
 """)
+
+
+def hold_delete_access(path: Path, *, release_s: float) -> threading.Thread:
+    """Hold Windows DELETE access to `path`, with full sharing, for `release_s`."""
+    import _winapi
+    import ctypes
+    from ctypes import wintypes
+
+    create = ctypes.WinDLL("kernel32", use_last_error=True).CreateFileW
+    create.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                       wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    create.restype = wintypes.HANDLE
+    handle = create(str(path), 0x00010000, 7, None, 3, 0, None)
+    if handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    def let_go() -> None:
+        time.sleep(release_s)
+        _winapi.CloseHandle(handle)
+
+    thread = threading.Thread(target=let_go, daemon=True)
+    thread.start()
+    return thread
+
+
+@WINDOWS
+def test_an_append_waits_for_a_rollover_delete_handle(tmp_path):
+    log = tmp_path / "r.jsonl"
+    log.write_text("")
+    thread = hold_delete_access(log, release_s=0.1)
+    try:
+        files.append_record(log, {"i": 1})
+    finally:
+        thread.join(5)
+    assert not thread.is_alive()
+    assert files.read_records(log) == [{"i": 1}]
+
+
+@WINDOWS
+def test_an_append_raises_when_a_rollover_delete_handle_outlasts_the_retry(
+        tmp_path, monkeypatch):
+    log = tmp_path / "r.jsonl"
+    log.write_text("")
+    monkeypatch.setattr(files, "REPLACE_RETRY", 0.01)
+    thread = hold_delete_access(log, release_s=3)
+    try:
+        with pytest.raises(PermissionError):
+            files.append_record(log, {"i": 1})
+    finally:
+        thread.join(5)
+    assert not thread.is_alive()
+    assert files.read_records(log) == []
 
 
 def test_concurrent_appenders_write_whole_lines(tmp_path):
@@ -1131,6 +1234,7 @@ def test_private_dir_refuses_a_file(tmp_path):
 
 
 @POSIX
+@pytest.mark.usefixtures("needs_symlinks")
 def test_private_dir_refuses_a_symbolic_link_and_leaves_its_target(tmp_path):
     target = tmp_path / "target"
     target.mkdir()
@@ -1143,6 +1247,7 @@ def test_private_dir_refuses_a_symbolic_link_and_leaves_its_target(tmp_path):
 
 
 @POSIX
+@pytest.mark.usefixtures("needs_symlinks")
 def test_private_dir_refuses_a_dangling_symbolic_link_and_makes_nothing(tmp_path):
     link = tmp_path / "link"
     link.symlink_to(tmp_path / "nowhere")
@@ -1211,6 +1316,47 @@ def test_making_dirs_refuses_a_file_in_the_way(tmp_path):
     (tmp_path / "a").write_text("")
     with pytest.raises(FileExistsError):
         files._make_dirs(tmp_path / "a")
+
+
+@POSIX
+def test_is_private_reads_an_owned_path_with_no_group_or_other_bits(tmp_path):
+    target = tmp_path / "f"
+    target.write_text("x")
+    os.chmod(target, 0o600)
+    assert files.is_private(target)
+    target_dir = tmp_path / "d"
+    target_dir.mkdir()
+    os.chmod(target_dir, 0o700)
+    assert files.is_private(target_dir)
+
+
+@POSIX
+@pytest.mark.parametrize("mode", [0o640, 0o604, 0o620, 0o601, 0o777])
+def test_is_private_refuses_a_group_or_other_bit(tmp_path, mode):
+    target = tmp_path / "f"
+    target.write_text("x")
+    os.chmod(target, mode)
+    assert not files.is_private(target)
+
+
+@POSIX
+def test_is_private_refuses_a_path_owned_by_another_user(tmp_path, monkeypatch):
+    target = tmp_path / "f"
+    target.write_text("x")
+    os.chmod(target, 0o600)
+    monkeypatch.setattr(os, "getuid", lambda: os.stat(target).st_uid + 1)
+    assert not files.is_private(target)
+
+
+def test_is_private_refuses_a_missing_path(tmp_path):
+    assert not files.is_private(tmp_path / "missing")
+
+
+def test_is_private_on_windows_reads_the_access_list(tmp_path, monkeypatch):
+    monkeypatch.setattr(files, "_WINDOWS", True)
+    monkeypatch.setattr(_win, "is_private", lambda path: Path(path).name == "f")
+    assert files.is_private(tmp_path / "f")
+    assert not files.is_private(tmp_path / "g")
 
 
 @WINDOWS
@@ -1456,6 +1602,76 @@ def test_collapse_refuses_a_negative_bound():
         files.Collapse(after=-1)
     with pytest.raises(ValueError):
         files.Collapse(hourly_past=-1)
+
+
+@WINDOWS
+def test_an_append_whose_lock_fails_for_another_cause_raises_and_does_not_wait(tmp_path,
+                                                                               monkeypatch):
+    import errno
+    import msvcrt
+
+    def broken(fd, mode, nbytes):
+        raise OSError(errno.EBADF, "a bad handle")
+
+    monkeypatch.setattr(msvcrt, "locking", broken)
+    start = time.monotonic()
+    with pytest.raises(OSError) as caught:
+        files.append_record(tmp_path / "log.jsonl", {"a": 1})
+    assert caught.value.errno == errno.EBADF and time.monotonic() - start < 5
+
+
+@WINDOWS
+def test_an_append_waits_out_another_holder_of_the_byte(tmp_path, monkeypatch):
+    import errno
+    import msvcrt
+
+    real, busy = msvcrt.locking, [3]
+
+    def held_a_while(fd, mode, nbytes):
+        if mode == msvcrt.LK_NBLCK and busy[0]:
+            busy[0] -= 1
+            raise OSError(errno.EACCES, "held")
+        return real(fd, mode, nbytes)
+
+    monkeypatch.setattr(msvcrt, "locking", held_a_while)
+    files.append_record(tmp_path / "log.jsonl", {"a": 1})
+    assert files.read_records(tmp_path / "log.jsonl") == [{"a": 1}] and busy == [0]
+
+
+def test_writable_says_yes_for_a_dir_and_a_file_this_account_writes(tmp_path):
+    own = tmp_path / "own"
+    own.mkdir()
+    (own / "f.txt").write_text("x")
+    assert files.writable(own) and files.writable(own / "f.txt")
+    assert sorted(p.name for p in own.iterdir()) == ["f.txt"], "no probe is left"
+
+
+@WINDOWS
+def test_writable_reads_an_access_list_on_windows(tmp_path):
+    import getpass
+
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    who = getpass.getuser()
+    subprocess.run(["icacls", str(locked), "/deny", f"{who}:(WD,AD)"], check=True,
+                   capture_output=True)
+    try:
+        assert os.access(locked, os.W_OK), "os.access reads no access list"
+        assert not files.writable(locked)
+    finally:
+        subprocess.run(["icacls", str(locked), "/remove:d", who], check=True,
+                       capture_output=True)
+
+
+@POSIX
+def test_writable_reads_mode_bits_elsewhere(tmp_path):
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0o500)
+    try:
+        assert files.writable(locked) is (os.geteuid() == 0)
+    finally:
+        locked.chmod(0o700)
 
 
 def test_replace_on_windows_tries_again_until_the_target_is_let_go(tmp_path, monkeypatch):

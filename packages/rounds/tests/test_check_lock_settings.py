@@ -1,13 +1,17 @@
-"""The check lock's settings: `check_lock.at_once` and `check_lock.need_mib`, and
+"""The check lock's settings: `check_lock.at_once`, `check_lock.need_mib`,
+`check_lock.reserve_growth`, `check_lock.by_package`, its two headroom figures
+(`reserve_mib`, `growth_mib`), its peak figures (`peak_runs`, `peak_min_runs`),
+`check_lock.by_memory` and `check_lock.workers_max`, read again by a waiting run
+(`checking.LockLimits`), and
 `memory_mib` in a project's `check` and in its `ci.local`, which fills `{memory_mib}` in
 that table's own command lines."""
 
 from __future__ import annotations
 
 import pytest
-from moxi import config
+from moxi import config, proc
 
-from moxi_rounds import checking, ci, settings
+from moxi_rounds import check_line, checking, ci, settings
 
 
 def refusal(text: str) -> config.ConfigError:
@@ -80,6 +84,64 @@ def test_memory_mib_of_64_is_taken():
     settings.check_text(project(check=", memory_mib = 64", local=", memory_mib = 64"))
 
 
+@pytest.mark.parametrize("which", ["check", "local"])
+def test_required_caps_refuse_a_configured_run_with_no_memory_mib(monkeypatch, which):
+    monkeypatch.setattr(proc, "cap_policy", lambda: proc.Policy(required=True))
+    check = "" if which == "check" else ", memory_mib = 64"
+    local = "" if which == "local" else ", memory_mib = 64"
+
+    error = refusal(project(check=check, local=local))
+
+    assert error.key == f"projects.proj-a.{which if which == 'check' else 'ci.local'}.memory_mib"
+    assert error.fix == "give memory_mib: 1.2 x the most memory one run holds"
+
+
+def test_required_caps_leave_every_other_command_reading_a_check_with_no_memory_mib(
+        write_config, add_project, capsys):
+    from moxi_rounds.cli import main
+
+    add_project("proj-a")
+    config.set_value("moxi", "memory_cap.required", value=True, by="test")
+    write_config(project())
+
+    read = settings.load()
+
+    assert "memory_mib" not in read["projects"]["proj-a"]["check"]
+    assert main(["list"]) == 0
+    assert "memory_mib" not in capsys.readouterr().err
+
+
+def test_a_core_cap_figure_below_zero_leaves_rounds_settings_alone(write_config):
+    config.set_value("moxi", "memory_cap.static_max_mib", -1, by="test")
+    write_config(project())
+
+    settings.load()
+    settings.check_text(project())
+
+
+@pytest.mark.parametrize("key", ["memory_cap.static_max_mib", "memory_cap.tests_max_mib"])
+def test_a_core_cap_figure_a_check_does_not_read_leaves_its_caps_off(key):
+    config.set_value("moxi", key, -2, by="test")
+
+    assert checking.check_cap(None) is None
+    assert checking.check_cap(512) is None
+
+
+def test_a_bad_core_figure_leaves_the_check_cap_and_requirement_in_force():
+    config.set_value("moxi", "memory_cap.required", value=True, by="test")
+    config.set_value("moxi", "memory_cap.checks", value=True, by="test")
+    config.set_value("moxi", "memory_cap.static_max_mib", -2, by="test")
+
+    with pytest.raises(proc.CapError, match="declares no memory_mib"):
+        checking.check_cap(None)
+    assert checking.check_cap(512).cap.max_mib == 512
+
+
+def test_memory_mibs_doc_names_the_sizing_rule():
+    assert "1.2 times" in settings.schema().keys["projects"].doc
+    assert "next 256 MiB" in settings.schema().keys["projects"].doc
+
+
 def test_memory_mib_fills_each_tables_own_command_lines(write_config):
     write_config(project(check=", memory_mib = 8128", local=", memory_mib = 2048",
                          queue=True))
@@ -104,3 +166,183 @@ def test_with_no_memory_mib_the_placeholder_is_left_as_written(write_config):
 def test_the_fill_keeps_the_other_placeholders_for_the_build():
     words = settings.fill_memory(["x", "{memory_mib}", "{tip}"], {"memory_mib": 100})
     assert checking.fill(words, {"tip": "abc"}) == ["x", "100", "abc"]
+
+
+# -- the figures a waiting run reads again ----------------------------------------------
+
+def rewrite(write_config, text: str):
+    """Write `text` as rounds' config file, its modification time moved on so a file
+    system whose clock is coarse still shows the change."""
+    import os
+
+    path = write_config(text)
+    found = path.stat()
+    os.utime(path, ns=(found.st_atime_ns, found.st_mtime_ns + 1_000_000_000))
+    return path
+
+
+def test_lock_limits_read_a_changed_file(write_config):
+    write_config("[check_lock]\nat_once = 2\nneed_mib = 14592\n")
+    limits = checking.LockLimits(settings.load())
+    assert (limits().at_once, limits().need_mib) == (2, 14592)
+
+    rewrite(write_config, "[check_lock]\nat_once = 2\nneed_mib = 10240\n")
+
+    found = limits()
+    assert (found.at_once, found.need_mib, found.problem) == (2, 10240, None)
+
+
+def test_lock_limits_keep_the_last_figures_while_the_file_is_bad(write_config):
+    path = write_config("[check_lock]\nat_once = 2\nneed_mib = 14592\n")
+    limits = checking.LockLimits(settings.load())
+    assert limits().problem is None
+
+    rewrite(write_config, "[check_lock\nat_once = 2\n")
+    found = limits()
+    assert (found.at_once, found.need_mib) == (2, 14592)
+    assert str(path) in found.problem and "TOML" in found.problem
+
+    rewrite(write_config, "[check_lock]\nat_once = 3\nneed_mib = -1\n")
+    found = limits()
+    assert (found.at_once, found.need_mib) == (2, 14592)
+    assert str(path) in found.problem and "check_lock.need_mib" in found.problem
+
+    rewrite(write_config, "[check_lock]\nat_once = 3\nneed_mib = 8192\n")
+    assert limits() == check_line.Limits(at_once=3, need_mib=8192)
+
+
+def test_lock_limits_take_the_defaults_while_the_file_is_gone(write_config):
+    path = write_config("[check_lock]\nat_once = 2\nneed_mib = 4096\n")
+    limits = checking.LockLimits(settings.load())
+    assert (limits().at_once, limits().need_mib) == (2, 4096)
+
+    path.unlink()
+    assert limits() == check_line.Limits(at_once=1, need_mib=0)
+
+    rewrite(write_config, "[check_lock]\nat_once = 3\nneed_mib = 2048\nreserve_growth = true\n")
+    assert limits() == check_line.Limits(at_once=3, need_mib=2048, reserve_growth=True)
+
+
+def test_lock_limits_stat_only_while_the_file_is_unchanged(write_config):
+    write_config("[check_lock]\nat_once = 2\nneed_mib = 4096\n")
+    loads = []
+
+    def load():
+        loads.append(1)
+        return settings.load()
+
+    limits = checking.LockLimits(settings.load(), load=load)
+    found = [limits() for _ in range(10)]
+
+    assert len(loads) == 1
+    assert {(one.at_once, one.need_mib) for one in found} == {(2, 4096)}
+
+
+def test_lock_limits_of_settings_from_no_file_keep_their_first_figures():
+    limits = checking.LockLimits({"check_lock.at_once": 2, "check_lock.need_mib": 512},
+                                 load=lambda: pytest.fail("loaded"))
+    assert limits() == check_line.Limits(at_once=2, need_mib=512)
+
+
+def test_reserve_growth_reads_false_by_default_and_refuses_a_non_bool(write_config):
+    write_config("")
+    read = settings.load()
+    assert read["check_lock.reserve_growth"] is False
+    assert checking.lock_limits(read).reserve_growth is False
+    write_config("[check_lock]\nreserve_growth = true\n")
+    assert checking.lock_limits(settings.load()).reserve_growth is True
+    error = refusal('[check_lock]\nreserve_growth = "yes"\n')
+    assert error.key == "check_lock.reserve_growth"
+
+
+def test_the_estimate_keys_read_their_defaults_and_as_set(write_config):
+    write_config("")
+    found = checking.lock_limits(settings.load())
+    assert (found.by_package, found.reserve_mib, found.growth_mib, found.peak_runs,
+            found.peak_min_runs) == (False, 0, 0, 20, 5)
+    assert checking.lock_limits({}) == check_line.Limits(at_once=1, need_mib=0)
+
+    write_config("[check_lock]\nby_package = true\nreserve_mib = 4096\ngrowth_mib = 4608\n"
+                 "peak_runs = 3\npeak_min_runs = 2\n")
+    found = checking.lock_limits(settings.load())
+    assert (found.by_package, found.reserve_mib, found.growth_mib, found.peak_runs,
+            found.peak_min_runs) == (True, 4096, 4608, 3, 2)
+
+
+@pytest.mark.parametrize("text, key, problem", [
+    ("reserve_mib = -1", "check_lock.reserve_mib", "at least 0"),
+    ("growth_mib = -1", "check_lock.growth_mib", "at least 0"),
+    ("growth_mib = true", "check_lock.growth_mib", None),
+    ("peak_runs = 0", "check_lock.peak_runs", "at least 1"),
+    ("peak_min_runs = 0", "check_lock.peak_min_runs", "at least 1"),
+    ("peak_runs = 4\npeak_min_runs = 5", "check_lock.peak_min_runs",
+     "above check_lock.peak_runs (4)"),
+    ("peak_min_runs = 21", "check_lock.peak_min_runs", "above check_lock.peak_runs (20)"),
+    ('by_package = "yes"', "check_lock.by_package", None),
+])
+def test_the_estimate_keys_refuse_what_cant_be_read(text, key, problem):
+    error = refusal(f"[check_lock]\n{text}\n")
+    assert error.key == key
+    assert problem is None or problem in error.problem
+
+
+def test_by_memory_and_workers_max_read_their_defaults_and_as_set(write_config):
+    write_config("")
+    found = checking.lock_limits(settings.load())
+    assert (found.by_memory, found.workers_max) == (False, 0)
+    assert (found.follows_memory, found.fixed_places) == (False, 1)
+
+    write_config("[check_lock]\nneed_mib = 4096\nby_memory = true\nworkers_max = 16\n")
+    found = checking.lock_limits(settings.load())
+    assert (found.by_memory, found.workers_max) == (True, 16)
+    assert (found.follows_memory, found.fixed_places) == (True, None)
+
+    write_config("[check_lock]\nat_once = 2\nby_memory = true\n")
+    found = checking.lock_limits(settings.load())
+    assert (found.follows_memory, found.fixed_places) == (False, 2)
+
+
+@pytest.mark.parametrize("text, key, problem", [
+    ("workers_max = -1", "check_lock.workers_max", "at least 0"),
+    ("workers_max = true", "check_lock.workers_max", None),
+    ("workers_max = 1.5", "check_lock.workers_max", None),
+    ('by_memory = "yes"', "check_lock.by_memory", None),
+])
+def test_by_memory_and_workers_max_refuse_what_cant_be_read(text, key, problem):
+    error = refusal(f"[check_lock]\n{text}\n")
+    assert error.key == key
+    assert problem is None or problem in error.problem
+
+
+def test_by_memory_and_workers_max_are_read_again_at_each_poll(write_config):
+    write_config("[check_lock]\nat_once = 2\nneed_mib = 14336\n")
+    limits = checking.LockLimits(settings.load())
+    assert limits() == check_line.Limits(at_once=2, need_mib=14336)
+
+    rewrite(write_config, "[check_lock]\nat_once = 2\nneed_mib = 14336\nby_memory = true\n"
+            "workers_max = 16\n")
+    assert limits() == check_line.Limits(at_once=2, need_mib=14336, by_memory=True,
+                                         workers_max=16)
+
+    rewrite(write_config, "[check_lock]\nat_once = 2\nneed_mib = 14336\nworkers_max = -2\n")
+    found = limits()
+    assert (found.by_memory, found.workers_max) == (True, 16)
+    assert "check_lock.workers_max" in found.problem
+
+
+def test_the_estimate_keys_are_read_again_at_each_poll(write_config):
+    write_config("[check_lock]\nat_once = 2\nneed_mib = 14336\n")
+    limits = checking.LockLimits(settings.load())
+    assert limits() == check_line.Limits(at_once=2, need_mib=14336)
+
+    rewrite(write_config, "[check_lock]\nat_once = 2\nneed_mib = 14336\nby_package = true\n"
+            "reserve_mib = 4096\ngrowth_mib = 4608\npeak_runs = 3\npeak_min_runs = 2\n")
+    assert limits() == check_line.Limits(at_once=2, need_mib=14336, by_package=True,
+                                         reserve_mib=4096, growth_mib=4608, peak_runs=3,
+                                         peak_min_runs=2)
+
+    rewrite(write_config, "[check_lock]\nat_once = 2\nneed_mib = 14336\npeak_runs = 3\n"
+            "peak_min_runs = 4\n")
+    found = limits()
+    assert (found.by_package, found.peak_runs, found.peak_min_runs) == (True, 3, 2)
+    assert "check_lock.peak_min_runs" in found.problem

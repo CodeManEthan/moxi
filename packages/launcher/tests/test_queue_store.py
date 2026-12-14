@@ -95,6 +95,20 @@ def test_the_sweep_deletes_old_ended_jobs_and_keeps_their_end_on_a_binding(conn)
     assert after == [{"id": "old", "seq": None, "end": "failed"}]
 
 
+def test_the_sweep_keeps_a_job_until_every_notice_obligation_is_resolved(conn):
+    old = add(conn, job_id="old")
+    queue_store.update(conn, old.seq, state="done", at=at(0), events=[
+        queue_store.NewEvent("notice", {"to": ["lead"], "text": "done"})])
+    [notice] = [event for event in queue_store.events(conn, old.seq)
+                if event.kind == "notice"]
+    queue_store.set_told(conn, notice.id, {"state": "incomplete", "resolved": False})
+    assert queue_store.sweep(conn, 90, at=at(95)) == {
+        "queue_jobs": 0, "queue_events": 0}
+    queue_store.set_told(conn, notice.id, {"state": "incomplete", "resolved": True})
+    assert queue_store.sweep(conn, 90, at=at(95)) == {
+        "queue_jobs": 1, "queue_events": 2}
+
+
 def test_log_table_queue_lists_events_newest_first(conn):
     job = add(conn)
     queue_store.add_event(conn, job, "hold", {"reason": "folder-busy other"}, at=at(1))
@@ -257,7 +271,7 @@ def test_no_schema_step_and_jobs_without_the_key_keep_added_order(conn):
     b = add(conn, job_id="b", settings={"one_per": "repo"})
     c = add(conn, job_id="c")
     queue_store.update(conn, c.seq, state="continuing")
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 8 == len(store.STEPS)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 10 == len(store.STEPS)
     assert [queue_store.get(conn, job.seq).first_rank for job in (a, b, c)] == [
         None, None, None]
     assert [job.job_id for job in queue_store.walk_order(queue_store.jobs(conn))] == [

@@ -5,7 +5,8 @@ agents to read beside the logs.
                                            now, the skips that stand, its design's newest
                                            version and standing, the lead's
                                            decisions on threads, its stages, its
-                                           builds with their state, its
+                                           builds with their state, its waiting
+                                           items and switches, its decisions, its
                                            questions by state, its rulings, the
                                            verdicts of its design and its history
     <rounds folder>/<slug>/retro.md        one round that has ended: its numbers, as
@@ -13,10 +14,13 @@ agents to read beside the logs.
     <rounds folder>/rulings.md             the project's register: its standing rulings
     <rounds folder>/questions.md           the questions on the project's own list
 
-Each file is written whole, in one step, after every write to the log it is made from
-(`on_append`, one of the write path's after-append callbacks): the note, and once the
-round has ended its numbers, after a write to its round, the two project files after a
-write to the project's log. Nothing reads one back.
+Each file is made whole after every write to the log it is made from (`on_append`,
+after the append lock is released): the note, and once the round has ended its
+numbers, after a write to its round, the two project files after a write to the
+project's log. It is written, in one step, only when its text differs from the file on
+disk: a file that holds it already is left as it is, untouched. Nothing else reads one
+back. One render reads each repo's branch heads once (`gitreads.Snapshots`), however
+many open builds the note shows.
 
 A file is made from its logs alone, and a note also from its project's lead as the
 projects record names it then, so a hand edit is lost at the next write, and the same
@@ -26,10 +30,16 @@ here touches.
 A file that can't be written leaves the record as it is; the next write to the log
 writes the file again.
 
+A render reads its logs without their append locks, so it can meet a last line another
+writer is still writing. It reads the log again, a few times a lock's poll apart; while
+the line stays unfinished and a writer holds the log's lock, the note is made from the
+lines before it, and that writer renders again once its line is whole. A log cut short
+with no writer at work is unreadable, and said so as any other.
+
 What a file lists is what `showing` gives for the same state: the questions each with
 who asked it and when, the rulings each with its pointer, the operator's words kept
-with it, the question or decision it answers with the option it chose, and what it
-replaces or takes back.
+with it, the question or decision it answers with the option it chose, what it
+replaces or takes back, and its tags.
 
 **The register.** `rulings.md` holds the rulings of substance: the ones that say what is
 built. An act on the process (a parking, a withdrawal, a move or a taking back)
@@ -46,6 +56,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -56,7 +67,8 @@ from . import questions as asked
 from . import answering, closing, folders, leads, log, ruling, showing
 from . import numbers as counted
 from . import state as states
-from .errors import RoundsError, UnfencedTest
+from .errors import NoLog, RoundsError, UnfencedTest
+from .gitreads import Snapshots
 
 #: The names of the four files.
 NOTE_FILE = "round-note.md"
@@ -86,41 +98,84 @@ class Part:
 
 # -- the write path's callback -----------------------------------------------------------
 
-def on_append(written) -> None:
-    """Write the generated files of the logs a write just touched. Called by the write
-    path with its `Written`, the lock still held. It appends to no log.
+def on_append(written, *, wait_s: float | None = None, env=None) -> None:
+    """Write the generated files of the logs a write just touched. Each group reads
+    its logs after taking its render lock. It appends to no log.
 
-    Each file is tried whatever became of the one before it; the first failure is
-    raised once all were tried."""
+    Each file and group is tried whatever became of the one before it; the first
+    failure is raised once all were tried."""
+    # Imported here: the write path imports this module only when it renders.
+    from . import write
+
     where = written.where
     rounds_dir = Path(where.rounds_dir)
     wrote_project = len(written.project_events) > len(written.view.project_events)
-    work: list[Callable[[], None]] = []
+    if wait_s is None:
+        wait_s = write.WAIT_S
+    failed = []
+
+    heads = Snapshots()
 
     def put(path: Path, text: Callable[[], str]) -> Callable[[], None]:
-        # For people and agents to read, so not private as a log is.
-        return lambda: files.atomic_write(path, text(), mode=0o644)
+        return lambda: _put(path, text())
 
-    # A note is written only beside its log: a folder with none is not a round of
-    # ours, and a note there may be another tool's.
-    if where.slug is not None and log.exists(log.round_log(rounds_dir / where.slug)):
-        work.append(put(rounds_dir / where.slug / NOTE_FILE, lambda: note(
-            where.project, where.slug, written.round_events, written.project_events,
-            **_project_lead(where.project))))
-        if any(one.get("type") in _ENDINGS for one in written.round_events):
-            work.append(lambda: _put_retro(rounds_dir / where.slug, where.project,
-                                           where.slug, written.round_events))
-    # A round's verb that only read the project's log holds no lock on it, so that
-    # log's files are left for whoever writes it. A project with no log has no files.
-    if (where.slug is None or wrote_project) and written.project_events:
-        work.append(put(rounds_dir / RULINGS_FILE, lambda: rulings(
-            where.project, written.project_events)))
-        work.append(put(rounds_dir / QUESTIONS_FILE, lambda: questions(
-            where.project, written.project_events)))
-    failed = []
-    for step in work:
+    def run(work: Iterable[Callable[[], None]]) -> None:
+        for step in work:
+            try:
+                step()
+            except UnfencedTest:
+                raise
+            except Exception as exc:
+                failed.append(exc)
+
+    if where.slug is not None:
         try:
-            step()
+            with write._render_lock(
+                    write.round_render_lock(where.project, where.slug, env), wait_s):
+                round_log = log.round_log(rounds_dir / where.slug)
+                try:
+                    round_events = _read_log(
+                        round_log, log.parse_round,
+                        write.round_lock(where.project, where.slug, env))
+                except NoLog:
+                    round_events = None
+                if round_events is not None:
+                    try:
+                        project_events = _read_log(
+                            where.project_log, log.parse,
+                            write.project_lock(where.project, env))
+                    except NoLog:
+                        project_events = []
+                    work = [put(rounds_dir / where.slug / NOTE_FILE, lambda: note(
+                        where.project, where.slug, round_events, project_events,
+                        heads=heads, **_project_lead(where.project)))]
+                    if any(one.get("type") in _ENDINGS for one in round_events):
+                        work.append(lambda: _put_retro(
+                            rounds_dir / where.slug, where.project, where.slug,
+                            round_events))
+                    run(work)
+        except UnfencedTest:
+            raise
+        except Exception as exc:
+            failed.append(exc)
+
+    # A round's verb that only read the project's log leaves its files for whoever
+    # writes that log. A project with no log has no files.
+    if where.slug is None or wrote_project:
+        try:
+            with write._render_lock(write.project_render_lock(where.project, env), wait_s):
+                try:
+                    project_events = _read_log(where.project_log, log.parse,
+                                               write.project_lock(where.project, env))
+                except NoLog:
+                    project_events = []
+                if project_events:
+                    run([
+                        put(rounds_dir / RULINGS_FILE, lambda: rulings(
+                            where.project, project_events)),
+                        put(rounds_dir / QUESTIONS_FILE, lambda: questions(
+                            where.project, project_events)),
+                    ])
         except UnfencedTest:
             raise
         except Exception as exc:
@@ -129,19 +184,83 @@ def on_append(written) -> None:
         raise failed[0]
 
 
+#: How many times a render reads a log whose last line is unfinished, `files.POLL`
+#: apart, before it asks whether a writer holds the log's lock.
+_TRIES = 5
+
+
+def _put(path: Path, text: str) -> None:
+    """Write `text` to the generated file `path`, in one step, unless the file holds it
+    already: then it is left as it is, its time and inode with it."""
+    data = text.encode("utf-8")
+    try:
+        if path.read_bytes() == data:
+            return
+    except OSError:
+        pass
+    # For people and agents to read, so not private as a log is.
+    files.atomic_write(path, data, mode=0o644)
+
+
+def _read_log(path: Path, parse: Callable[[Path, bytes], list[dict]],
+              lock: Path) -> list[dict]:
+    """The events of the log `path` as `parse` gives them, read without its append lock
+    `lock`. Raises `NoLog` when no file is there.
+
+    A last line with no newline is an append in progress, or one a writer left cut
+    short when it died. It is read again `_TRIES` times. While it stays unfinished and
+    a writer holds `lock`, the lines before it are the log: that writer renders again
+    once its line is whole. With `lock` free, the log is read once more under it, and
+    a line still cut short raises `Unreadable` as `parse` says it."""
+    for _ in range(_TRIES):
+        data = _log_bytes(path)
+        if not _cut_short(data):
+            return parse(path, data)
+        time.sleep(files.POLL)
+    probe = files.lock(lock, timeout_s=0)
+    try:
+        probe.__enter__()
+    except (files.LockTimeout, RuntimeError):
+        # A writer holds it: another process, or another thread of this one, which the
+        # lock refuses outright.
+        data = _log_bytes(path)
+        whole = data[:data.rfind(b"\n") + 1]
+        if not whole:
+            raise NoLog(path) from None
+        return parse(path, whole)
+    try:
+        return parse(path, _log_bytes(path))
+    finally:
+        probe.__exit__(None, None, None)
+
+
+def _log_bytes(path: Path) -> bytes:
+    try:
+        return Path(path).read_bytes()
+    except FileNotFoundError:
+        raise NoLog(path) from None
+
+
+def _cut_short(data: bytes) -> bool:
+    return bool(data) and not data.endswith(b"\n")
+
+
 # -- a round's note ----------------------------------------------------------------------
 
 def note(project: str, slug: str, events: Iterable[dict],
          project_events: Iterable[dict] = (), *, on_closed: Closed | None = None,
-         project_lead: str | None = None, lead_unknown: str | None = None) -> str:
+         project_lead: str | None = None, lead_unknown: str | None = None,
+         heads: Snapshots | None = None) -> str:
     """The note of the round `<project>/<slug>`, as text: `events` is its whole log and
     `project_events` its project's.
     `on_closed` answers whether a round, by name, is closed, for a parked question that
     waits for one; the logs answer when it is left out. `project_lead` is the lead the
     project's record names, which a round with no lead of its own reads, and
-    `lead_unknown` why that can't be read, when it can't."""
+    `lead_unknown` why that can't be read, when it can't. `heads` gives each repo's
+    branch heads to the reads of its open builds, read once per repo here when left
+    out."""
     found = _read(project, events, project_events, on_closed, slug=slug,
-                  project_lead=project_lead)
+                  project_lead=project_lead, heads=Snapshots() if heads is None else heads)
     shown_as = showing.data(found)
     lines = [*_header("round-note", project, shown_as["description"],
                       ["round", slug], shown_as["history"],
@@ -202,7 +321,11 @@ def _flow(shown_as: dict) -> list[str]:
         lines += _item(f"skipped: {showing.skip_line(one)}")
     planned = [*showing.version_lines(shown_as["versions"], shown_as["standing"],
                                      shown_as["threads"], shown_as["trace"]),
-               *(f"stage {showing.stage_line(one)}" for one in shown_as["stages"])]
+               *(f"stage {showing.stage_line(one)}" for one in shown_as["stages"]),
+               *(f"step worker {showing.step_worker_line(one)}"
+                 for one in shown_as.get("step_workers", ())),
+               *(f"step claim {showing.step_claim_line(one)}"
+                 for one in shown_as.get("step_claims", ()))]
     if planned:
         lines.append("")
     for line in planned:
@@ -231,14 +354,14 @@ def _questions_by_state(listed: list, heading: str) -> list[str]:
             lines += _item(f"{one['id']}: {one['text']}")
             said = [f"from: {one['from']}", f"blocks: {_listed(one['blocks'])}",
                     f"by: {asked.asker(one['by'], one.get('builder'))}",
-                    f"at: {one['at']}"]
+                    f"at: {one['at']}"]  # noqa: MX7 -- a stamp in a generated record file, kept UTC ISO, ruled
             if "left_as" in one:
                 said.append(f"reads as {one['left_as']}, and the round has ended")
             if "recorded" in one:
-                said.append(f"recorded as {one['recorded']} until {one.get('until')}, "
+                said.append(f"recorded as {one['recorded']} until {one.get('until')}, "  # noqa: MX7 -- a stamp in a generated record file, kept UTC ISO, ruled
                             "which has come")
             elif "until" in one:
-                said.append(f"until: {one['until']}")
+                said.append(f"until: {one['until']}")  # noqa: MX7 -- a stamp in a generated record file, kept UTC ISO, ruled
             said += [f"{called}: {one[key]}" for key, called in (
                 ("ruling", "ruling"), ("chose", "chose"), ("record", "record"),
                 ("moved_from", "moved from"), ("moved_to", "moved to")) if key in one]
@@ -248,6 +371,8 @@ def _questions_by_state(listed: list, heading: str) -> list[str]:
                      for option in one.get("options", ())]
             if "retired" in one:
                 said.append(f"retired: {', '.join(one['retired'])}")
+            if "tags" in one:
+                said.append(f"tags: {', '.join(one['tags'])}")
             for line in said:
                 lines += _item(line, indent="  ")
     return lines
@@ -270,11 +395,11 @@ def _rulings(shown_as: dict) -> list[str]:
 def _ruling_facts(one: dict, *, kind: bool) -> list[str]:
     """What is said of one ruling under its sentence: its pointer, who recorded it and
     when, what it rules, replaces and takes back, what replaced it or took it back,
-    and why."""
+    why, and its tags when it carries some."""
     said = [f"record: {one['record']}"]
     if kind:
         said.append(f"kind: {one['kind']}")
-    said += [f"by: {one['by']}", f"at: {one['at']}"]
+    said += [f"by: {one['by']}", f"at: {one['at']}"]  # noqa: MX7 -- a stamp in a generated record file, kept UTC ISO, ruled
     said += [f"{called}: {_listed(one[key])}" for key, called in (
         ("rules", "rules"), ("chose", "chose"), ("stages", "stages"),
         ("scope", "scope"), ("supersedes", "replaces"), ("revokes", "takes back"),
@@ -282,6 +407,8 @@ def _ruling_facts(one: dict, *, kind: bool) -> list[str]:
         if one.get(key) is not None]
     if one["reason"] is not None:
         said.append(f"reason: {one['reason']}")
+    if one.get("tags"):
+        said.append(f"tags: {', '.join(one['tags'])}")
     return said
 
 
@@ -294,7 +421,7 @@ def _verdicts(shown_as: dict) -> list[str]:
         lines += _item(f"{one['verdict']} for v{one['version']}: {one['pass']} pass "
                        f"by {one['by']}, model {one['model']}")
         said = [f"report: {one['report']}", f"sha256: {one['sha256']}",
-                f"recorded: {one['at']} by {one['recorded_by']}"]
+                f"recorded: {one['at']} by {one['recorded_by']}"]  # noqa: MX7 -- a stamp in a generated record file, kept UTC ISO, ruled
         if one["flags"]:
             said.append(f"flags: {', '.join(one['flags'])}")
         said += [f"finding {finding.get('id')}: {finding.get('severity')}, "
@@ -314,7 +441,7 @@ def _history(shown_as: dict) -> list[str]:
     for event in events:
         of = showing.history_of(event)
         named = f" {of}" if of else ""
-        lines.append(f"{event.get('n')}. {event.get('at')} {event.get('actor')} "
+        lines.append(f"{event.get('n')}. {event.get('at')} {event.get('actor')} "  # noqa: MX7 -- a stamp in a generated record file, kept UTC ISO, ruled
                      f"{event.get('type')}{named}")
     return lines
 
@@ -325,7 +452,7 @@ def _repairs(shown_as: dict) -> list[str]:
         return ["No repair."]
     lines = []
     for one in listed:
-        lines += _item(f"{showing.repair_line(one)}, {one['at']} by {one['actor']}")
+        lines += _item(f"{showing.repair_line(one)}, {one['at']} by {one['actor']}")  # noqa: MX7 -- a stamp in a generated record file, kept UTC ISO, ruled
     return lines
 
 
@@ -337,7 +464,9 @@ def _builds(shown_as: dict) -> list[str]:
     lines = []
     for one in listed:
         lines += _item(showing.build_line(one))
-        said = [f"commissioned: {one['at']}"]
+        said = [f"commissioned: {one['at']}"]  # noqa: MX7 -- a stamp in a generated record file, kept UTC ISO, ruled
+        if one.get("queued"):
+            said.append(showing.queued_line(one))
         if one["record"] is not None:
             said.append(f"go: {one['record']}")
         said += [showing.check_line(run) for run in [one.get("check"),
@@ -370,6 +499,18 @@ def _waits(shown_as: dict) -> list[str]:
     return lines
 
 
+def _switches(shown_as: dict) -> list[str]:
+    listed = shown_as["switches"]
+    if not listed:
+        return ["No switch."]
+    lines = []
+    for one in listed:
+        lines += _item(showing.switch_line(one))
+        for line in showing.switch_facts(one):
+            lines += _item(line, indent="  ")
+    return lines
+
+
 def _decisions(shown_as: dict) -> list[str]:
     listed = shown_as["decisions"]
     if not listed:
@@ -387,6 +528,7 @@ PARTS: tuple[Part, ...] = (
     Part("Flow", _flow),
     Part("Builds", _builds),
     Part("Waiting items", _waits),
+    Part("Switches", _switches),
     Part("Decisions", _decisions),
     Part("Questions", _questions),
     Part("Rulings", _rulings),
@@ -427,7 +569,7 @@ def retro(project: str, slug: str, events: Iterable[dict]) -> str | None:
 def _put_retro(round_dir: Path, project: str, slug: str, events: Iterable[dict]) -> None:
     text = retro(project, slug, events)
     if text is not None:
-        files.atomic_write(round_dir / RETRO_FILE, text, mode=0o644)
+        _put(round_dir / RETRO_FILE, text)
 
 
 # -- a project's two files ---------------------------------------------------------------
@@ -491,7 +633,8 @@ def questions(project: str, project_events: Iterable[dict], *,
 
 def _read(project: str, events: Iterable[dict], project_events: Iterable[dict],
           on_closed: Closed | None, *, slug: str | None = None,
-          project_lead: str | None = None) -> showing.Shown:
+          project_lead: str | None = None,
+          heads: Snapshots | None = None) -> showing.Shown:
     """The logs as `showing` reads a round, so a file lists what `show` shows. A
     project's own log is read as a round with no slug. No folder is named: a file
     says nothing of the machine it was written on."""
@@ -500,7 +643,7 @@ def _read(project: str, events: Iterable[dict], project_events: Iterable[dict],
         slug=slug or "", round_dir=Path(),
         state=states.fold(events), register=states.fold(project_events),
         on_closed=asked.is_closed if on_closed is None else on_closed,
-        project_lead=project_lead)
+        project_lead=project_lead, heads=heads)
 
 
 def _header(kind: str, project: str, description: str | None, tags: list[str],

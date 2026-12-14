@@ -1,8 +1,8 @@
 """rounds' page: the routes its page server answers, declared as data.
 
-    GET /api/rounds   the board: every open round as lines of its steps, what waits on
-                      the operator, the builds last acted on and the closed rounds, with
-                      the server's `now`
+    GET /api/rounds   the board: every open round as lines of its steps and overdue
+                      stalls, what waits on the operator, unresolved queue notices, the
+                      builds last acted on and the closed rounds, with the server's `now`
     GET /api/record   `?what=&round=&column=&stage=&id=`: one marker's record, one waiting
                       item's or one round's card, from the last gather; `gone` is true,
                       and `record` null, for a round no longer open or an item no longer
@@ -119,9 +119,9 @@ MARK = lb.Out("table", nullable=True, items={
 #: A question or a decision as what waits on the operator gives it. `blocks` is the
 #: stages it holds; `blocks_word` is `all` or `none` where the item says that in place of
 #: a list; `prepared` is a question's newest prepared answer, null when it has none;
-#: `since` an open question's rulings made since it was asked, and `replied` a reply of
-#: the operator's not yet paired with it. The keys after `at` are present only where the
-#: item has them.
+#: `since` an open question's rulings made since it was asked, `replied` a reply of
+#: the operator's not yet paired with it, and `see` a question's references. The keys
+#: after `at` are present only where the item has them.
 ENTRY = lb.Out("table", items={
     "holder": TEXT, "id": TEXT, "text": _s("scrub"), "from": _s("scrub"),
     "blocks": WORDS, "blocks_word": _s(), "state": _s(), "by": _s(), "at": _s(),
@@ -129,7 +129,7 @@ ENTRY = lb.Out("table", items={
     "moved_from": _s(), "stage": _s(), "weight": _s(),
     "forecloses": lb.Out("bool", nullable=True), "alone": lb.Out("bool", nullable=True),
     "not_put": _s(), "prepared": PREPARED, "since": SINCE, "answered": MARK,
-    "replied": MARK,
+    "replied": MARK, "see": _list(lb.Out("string", mark="scrub")),
 })
 
 #: A job for the operator: the round that holds it, its id (`B<n>.W<k>`), its stage and
@@ -139,6 +139,19 @@ WAIT = lb.Out("table", items={
     "report": _s("scrub"), "by": _s(), "at": _s(),
 })
 
+#: A switch of the operator's: the round that holds it, its id (`N<n>`), its key or
+#: what it is, how it is turned on, who it needs, its stage, the answer on record, the
+#: way its step turns it, whether it is due, who recorded it and when, what it waits on
+#: (`asks`: `answer` for the operator's on or off, `step` for a due step only the
+#: operator does, `mark` for an answered-off install question) and the command that
+#: answers it (`once_done`).
+SWITCH = lb.Out("table", items={
+    "round": TEXT, "id": TEXT, "key": _s(), "what": _s("scrub"), "how": _s("scrub"),
+    "needs": _s(), "stage": _s(), "answer": _s(), "step": _s(),
+    "due": lb.Out("bool", nullable=True), "by": _s(), "at": _s(), "asks": _s(),
+    "once_done": _s("scrub"),
+})
+
 #: What a ruling answers: the question's or decision's id and sentence, the key or
 #: `accept` or `reject` it chose, and that option's line; null for a ruling that answers
 #: none.
@@ -146,11 +159,12 @@ ANSWERED = lb.Out("table", nullable=True, items={
     "id": TEXT, "text": _s("scrub"), "chose": _s(), "line": _s("scrub"),
 })
 
-#: What waits on the operator. Parked questions are not put to the operator: they are
-#: listed apart, in `parked_questions`, and counted in `parked`.
+#: What waits on the operator, the operator's switches among it. Parked questions are
+#: not put to the operator: they are listed apart, in `parked_questions`, and counted in
+#: `parked`.
 WAITING = lb.Out("table", items={
     "questions": _list(ENTRY), "parked_questions": _list(ENTRY), "decisions": _list(ENTRY),
-    "waits": _list(WAIT), "parked": INT,
+    "waits": _list(WAIT), "switches": _list(SWITCH), "parked": INT,
 })
 
 #: Where a build was started: the harness and session its commission ran in, its agent
@@ -182,11 +196,26 @@ RECENT = lb.Out("table", items={
     "steps": WORDS, "cells": _list(CELL),
 })
 
+#: A wait of a stage's commission, as `moxi rounds next` gives it: where it comes from
+#: (`kind`, null for one rounds gives none), what it waits on (`subject`: a stage, a
+#: question, a need or a ruling id, null where it names none), and rounds' own words.
+COMMISSION_WAIT = lb.Out("table", items={
+    "kind": _s(), "subject": _s(), "reason": lb.Out("string", mark="scrub"),
+    "fix": _s("scrub"),
+})
+
 #: A line: its kind, stage, branch and fold, its phrase and cells, and its stage's
-#: current build's workers, newest first, and where that build was started.
+#: current build's workers, newest first, and where that build was started; and of its
+#: stage the repo, the stages it waits for (`after`), the builds of other rounds it
+#: needs, each with how it reads (`finished`, `waiting` or `gone`), the child round it
+#: stands for and what its commission waits for (`waits`, empty once it has
+#: a build). A line with no stage has no repo, round, after, needs or waits.
 LINE = lb.Out("table", items={
     "kind": TEXT, "stage": _s(), "branch": _s(), "fold": _s(), "phrase": PHRASE,
     "cells": _list(CELL), "workers": _list(WORKER), "started_in": STARTED_IN,
+    "repo": _s(), "round": _s(), "after": WORDS,
+    "needs": _list(lb.Out("table", items={"need": TEXT, "state": TEXT})),
+    "waits": _list(COMMISSION_WAIT),
 })
 
 FOLDS = lb.Out("table", items={
@@ -197,8 +226,9 @@ FOLDS = lb.Out("table", items={
 
 #: One open round: what its show says of it, its lead, the step `next` reads for it and the
 #: rounds listing's counts, its group, phrase, how many of the operator's items it holds,
-#: its newest event, a short hash of the whole (`rev`), its lines and its folds, and
-#: where its newest build was started.
+#: its newest event, a short hash of the whole (`rev`), its lines and its folds,
+#: where its newest build was started, when it opened (`opened_at`) and its frozen
+#: versions, oldest first, each with its number and when it was frozen.
 ROUND = lb.Out("table", items={
     "name": TEXT, "project": TEXT, "slug": TEXT, "description": _s("scrub"),
     "flow": _s(), "standing": _s(), "version": lb.Out("int", nullable=True),
@@ -206,8 +236,15 @@ ROUND = lb.Out("table", items={
                                                   "state": TEXT}),
     "counts": lb.Out("table", items={"open": lb.Out("int", nullable=True),
                                      "parked": lb.Out("int", nullable=True)}),
+    "stalls": _list(lb.Out("table", items={"name": TEXT, "scope": TEXT, "step": TEXT,
+                                             "since": _s(), "delivery": _list(
+                                                 lb.Out("table", items={
+                                                     "to": _s(), "delivery": TEXT,
+                                                     "owner": BOOL, "why": _s("scrub"),
+                                                     "message_id": _s()}))})),
     "lead": LEAD, "group": TEXT, "phrase": PHRASE, "mine": INT, "last_at": _s(), "rev": TEXT,
     "lines": _list(LINE), "folds": FOLDS, "started_in": STARTED_IN,
+    "opened_at": _s(), "versions": _list(lb.Out("table", items={"n": INT, "at": _s()})),
 })
 
 CLOSED = lb.Out("table", items={"name": TEXT, "project": TEXT, "flow": _s(),
@@ -216,13 +253,19 @@ CLOSED = lb.Out("table", items={"name": TEXT, "project": TEXT, "flow": _s(),
 UNREADABLE = lb.Out("table", items={"name": TEXT, "reason": lb.Out("string", mark="scrub"),
                                     "fix": _s("scrub")})
 
+UNRESOLVED_NOTICE = lb.Out("table", items={
+    "repo": TEXT, "line": INT, "key": TEXT, "to": _s(), "about": _s("scrub"),
+    "delivery": TEXT, "owner": BOOL, "why": _s("scrub"), "at": _s(),
+    "text": _s("scrub"),
+})
+
 #: The board, as the route and the topic carry it. `state` is `up`, or `error` when the
 #: reads every row needs failed, with the failure whole in `detail`.
 BOARD = {
     "today": TEXT, "home": _s("path"), "read_at": TEXT, "state": TEXT,
     "detail": _s("scrub"), "columns": _list(COLUMN), "waiting": WAITING,
     "recent": _list(RECENT), "rounds": _list(ROUND), "closed": _list(CLOSED),
-    "unreadable": _list(UNREADABLE),
+    "unreadable": _list(UNREADABLE), "notices": _list(UNRESOLVED_NOTICE),
 }
 
 EVENT = lb.Out("table", items={"n": lb.Out("int", nullable=True), "at": _s(), "by": _s(),
@@ -312,7 +355,8 @@ RECORD = lb.Out("table", nullable=True, items={
     # none did)
     "what": TEXT,
     "item": lb.Out("table", items={
-        **ENTRY.items, **WAIT.items, "project": _s(), "ruling": _s("scrub"),
+        **ENTRY.items, **WAIT.items, **SWITCH.items, "project": _s(),
+        "ruling": _s("scrub"),
         "chose": _s(), "holder": _s(), "round": _s(), "id": TEXT}),
     "answer": lb.Out("string", mark="scrub"),
     "passage": _s("scrub"),
@@ -420,7 +464,7 @@ ANSWERS_BODY = {
 
 
 #: The record route's query: what the record is of (`step`, `card`, `question`,
-#: `decision`, `wait` or `ruling`), the round (`<project>/<slug>`, or the project alone
+#: `decision`, `wait`, `ruling` or `switch`), the round (`<project>/<slug>`, or the project alone
 #: for a project-level item), and the column and stage of a step or the id of an item.
 #: The handler checks which of these `what` needs.
 RECORD_QUERY = {key: lb.Field("string", required=False, max=QUERY_MAX)

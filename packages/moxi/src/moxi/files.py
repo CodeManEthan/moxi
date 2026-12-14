@@ -8,6 +8,8 @@ imports nothing heavy at module level, so a hook can import `moxi.files` cheaply
 - `replace` renames one file over another, as `os.replace` does, trying again for up to
   a second on Windows while something holds the target open.
 - `read_checked` reads one bounded regular-file descriptor and refuses a changed file.
+- `open_onward` reads one file forward from a kept `Mark`, returning raw complete lines
+  and checking the file's identity, size, head and optional tail before it resumes.
 - `lock` holds an exclusive lock on a lock file for the length of a `with` block. The
   lock dies with its process, so a crashed holder frees it at once. With `nested=True`
   it serves the core lock, which code under an install finds already held.
@@ -22,6 +24,9 @@ imports nothing heavy at module level, so a hook can import `moxi.files` cheaply
   returns. Its options refuse records that hold given field names, and collapse a busy
   class of records into one summary row a minute or an hour (`Collapse`).
 - `private_dir` makes a directory only its owner can enter.
+- `writable` says whether this account can write a file or folder, on Windows by trying.
+- `is_private` reads back whether a path is owned by this user and grants access to
+  no one else.
 """
 
 from __future__ import annotations
@@ -43,10 +48,17 @@ POLL = 0.05
 #: On Windows, `msvcrt.locking` locks this one byte, past the pid text at offset 0, so a
 #: waiting process can still read the holder's pid.
 LOCK_OFFSET = 2 ** 30
+#: On Windows an append holds this one byte of the log while it writes, far past any end
+#: a log reaches (`_append_held`).
+APPEND_LOCK_OFFSET = 2 ** 62
+#: How often a waiting append on Windows tries the byte again, in seconds.
+_APPEND_POLL_S = 0.002
 #: How long `replace` retries a replace that meets a sharing violation (Windows).
 REPLACE_RETRY = 1.0
 #: The block size `read_records` reads backwards in.
 BLOCK = 64 * 1024
+#: The most bytes `open_onward` hashes at the head of a file.
+HEAD_BYTES = 4096
 
 
 class LockTimeout(Exception):
@@ -131,6 +143,144 @@ def read_checked(path: str | os.PathLike, *, cap_bytes: int,
     return data, before
 
 
+# -- onward reads -------------------------------------------------------------------------
+
+def _mark_class():
+    from collections import namedtuple
+
+    return namedtuple(
+        "Mark", "dev ino end position head_bytes head tail_bytes tail")
+
+
+Mark = _mark_class()
+del _mark_class
+
+
+class Onward:
+    """One open file being read forward, as handed out by `open_onward`.
+
+    `stat` is the result of `os.fstat` on the open handle. `end` is the file size,
+    capped by `bound` when the caller gave one. `same` says a supplied `Mark` passed
+    every check, and `position` is that mark's position when it did, or zero. `complete`
+    becomes false when `lines` stops at `max_bytes` with another complete line left.
+    """
+
+    def __init__(self, fh, st: os.stat_result, end: int, mark: Mark | None,
+                 head: bytes, digest) -> None:
+        self._fh = fh
+        self._digest = digest
+        self._head = head
+        self._given = mark
+        self._last_tail: tuple[int, str] | None = None
+        self.stat = st
+        self.end = end
+        self.same = self._checks(mark)
+        self.position = mark.position if self.same else 0
+        self.complete = True
+
+    def _checks(self, mark: Mark | None) -> bool:
+        if mark is None:
+            return False
+        sizes = (mark.end, mark.position, mark.head_bytes, mark.tail_bytes)
+        if not all(isinstance(value, int) for value in sizes):
+            return False
+        if not (0 <= mark.position <= mark.end <= self.end):
+            return False
+        if mark.head_bytes != min(HEAD_BYTES, mark.end):
+            return False
+        if not (0 <= mark.tail_bytes <= mark.position):
+            return False
+        identity = ((self.stat.st_dev, self.stat.st_ino) == (mark.dev, mark.ino)
+                    or self.stat.st_ino == 0 or mark.ino == 0)
+        if not identity:
+            return False
+        if self._digest(self._head[:mark.head_bytes]).hexdigest() != mark.head:
+            return False
+        if mark.tail_bytes == 0:
+            return True
+        start = mark.position - mark.tail_bytes
+        if start < 0 or mark.position > self.end:
+            return False
+        self._fh.seek(start)
+        tail = self._fh.read(mark.tail_bytes)
+        return (len(tail) == mark.tail_bytes
+                and self._digest(tail).hexdigest() == mark.tail)
+
+    def lines(self, *, max_bytes: int | None = None) -> Iterator[tuple[int, bytes]]:
+        """Yield complete raw lines with their starts, moving `position` after each.
+
+        With `max_bytes`, stop before a later line would take this call over the bound,
+        but always yield the first complete line when there is one.
+        """
+        self.complete = True
+        taken = 0
+        while self.position < self.end:
+            self._fh.seek(self.position)
+            raw = self._fh.readline(self.end - self.position)
+            if not raw or not raw.endswith(b"\n"):
+                break
+            if max_bytes is not None and taken and taken + len(raw) > max_bytes:
+                self.complete = False
+                break
+            start = self.position
+            self.position += len(raw)
+            taken += len(raw)
+            self._last_tail = (len(raw), self._digest(raw).hexdigest())
+            yield start, raw
+
+    def line_at(self, position: int) -> bytes:
+        """The complete line starting at `position`, or `b""` when there is none."""
+        if position < 0 or position >= self.end:
+            return b""
+        if position:
+            self._fh.seek(position - 1)
+            if self._fh.read(1) != b"\n":
+                return b""
+        self._fh.seek(position)
+        raw = self._fh.readline(self.end - position)
+        return raw if raw.endswith(b"\n") else b""
+
+    def mark(self, *, position: int | None = None) -> Mark:
+        """A `Mark` for this read, at its position or at the supplied earlier one."""
+        position = self.position if position is None else position
+        tail_bytes, tail = 0, ""
+        if position == self.position:
+            if self._last_tail is not None:
+                tail_bytes, tail = self._last_tail
+            elif self.same and self._given is not None:
+                tail_bytes, tail = self._given.tail_bytes, self._given.tail
+        head_bytes = min(HEAD_BYTES, self.end)
+        return Mark(
+            self.stat.st_dev,
+            self.stat.st_ino,
+            self.end,
+            position,
+            head_bytes,
+            self._digest(self._head[:head_bytes]).hexdigest(),
+            tail_bytes,
+            tail,
+        )
+
+
+@contextmanager
+def open_onward(path: str | os.PathLike, mark: Mark | None = None, *,
+                bound: int | None = None) -> Iterator[Onward]:
+    """Open `path` once and read it forward from a checked `mark`.
+
+    The binary handle stays open only for the `with` block. A matching mark resumes at
+    its position; otherwise the read starts at zero from this same handle. `bound` caps
+    the read's end. Open errors pass through and no file is created.
+    """
+    import hashlib
+
+    with open(path, "rb") as fh:
+        st = os.fstat(fh.fileno())
+        end = st.st_size if bound is None else min(st.st_size, max(0, bound))
+        fh.seek(0)
+        head = fh.read(min(HEAD_BYTES, end))
+        yield Onward(fh, st, end, mark, head, hashlib.sha256)
+
+
 # -- whole-file writes -------------------------------------------------------------------
 
 def atomic_write(path: str | os.PathLike, data: bytes | str, *, mode: int = 0o600) -> None:
@@ -168,24 +318,31 @@ def atomic_write(path: str | os.PathLike, data: bytes | str, *, mode: int = 0o60
         _fsync_dir(path.parent)
 
 
-def replace(src: str | os.PathLike, dst: str | os.PathLike) -> None:
-    """Rename `src` over `dst` in one step, as `os.replace` does. On Windows a replace
-    refused (`PermissionError`) is tried again every 50 ms for up to a second, and one
-    still refused then raises."""
+def _windows_retry[T](step: Callable[[], T]) -> T:
+    """Call `step`, retrying `PermissionError` on Windows for `REPLACE_RETRY`.
+
+    This lets a transient sharing violation clear. A real access denial on Windows is
+    therefore raised after `REPLACE_RETRY`, rather than at once. Elsewhere `step` is
+    called once and every error is raised at once.
+    """
     if not _WINDOWS:
-        os.replace(src, dst)
-        return
-    # Another process holding the target open without delete sharing (a reader, a virus
-    # scanner) makes a replace fail for a moment; it is tried again for up to a second.
+        return step()
     deadline = time.monotonic() + REPLACE_RETRY
     while True:
         try:
-            os.replace(src, dst)
-            return
+            return step()
         except PermissionError:
             if time.monotonic() >= deadline:
                 raise
             time.sleep(POLL)
+
+
+def replace(src: str | os.PathLike, dst: str | os.PathLike) -> None:
+    """`os.replace(src, dst)`, which on Windows is tried again for up to `REPLACE_RETRY`
+    seconds while it raises `PermissionError`: another process holding `dst` open without
+    delete sharing (a reader, a virus scanner, another write of the same file) makes a
+    replace fail there for a moment. Elsewhere one `os.replace`; its errors are raised."""
+    _windows_retry(lambda: os.replace(src, dst))
 
 
 def _fsync_dir(target_dir: Path) -> None:
@@ -332,8 +489,9 @@ def _gated_lock(path: Path, *, timeout: float | None = None,
         gate.acquire()
     else:
         deadline = time.monotonic() + timeout
-        if not gate.acquire(timeout=max(timeout, 0)):
-            raise LockTimeout(path, os.getpid())
+        while not gate.acquire(timeout=max(0.0, deadline - time.monotonic())):
+            if time.monotonic() >= deadline:
+                raise LockTimeout(path, os.getpid())
         timeout = max(0.0, deadline - time.monotonic())
     try:
         with _lock(path, timeout, nested_take=nested_take):
@@ -612,12 +770,16 @@ def append_record(path: str | os.PathLike, record: dict, *,
     """Append `record` to the log `path` as one JSON line.
 
     The line is written with one `write` on a descriptor opened for appending (the file
-    is created 0600), so lines from several writers never interleave. When the file and
-    the line together would pass `max_bytes`, the file first moves to `<path>.1` (one
-    older generation is kept; on Windows a move that meets a sharing violation is tried
-    again for up to a second, as `atomic_write`'s replace is) and the line starts a new
-    file. A line longer than `max_bytes` raises `ValueError`. With `max_bytes=None` the
-    file never rolls and a line of any length is written.
+    is created 0600), so lines from several writers never interleave (on Windows the write
+    holds a byte of the file far past its end, since an append there is two steps). When
+    the file and the line together would pass `max_bytes`, the file first moves to
+    `<path>.1` (one older generation is kept; on Windows a move that meets a sharing
+    violation is tried again for up to a second, as `atomic_write`'s replace is) and the
+    line starts a new file. On Windows, opening the log waits by that same bound when a
+    rollover rename or another sharing violation refuses it; a real access denial is
+    therefore raised after the bound rather than at once. A line longer than `max_bytes`
+    raises `ValueError`. With `max_bytes=None` the file never rolls and a line of any
+    length is written.
 
     With `durable=True` the file is flushed to disk after the write, and so is its
     directory (POSIX) when this write created the file, so the line survives a power loss
@@ -789,7 +951,8 @@ def _key_path(path: str | os.PathLike) -> Path:
 def _stamp(when: float) -> str:
     """`when` as UTC to the millisecond: `2026-11-04T10:44:00.123Z`."""
     millis = int(when % 1 * 1000)
-    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(when)) + f".{millis:03d}Z"
+    return time.strftime(  # noqa: MX7 -- a stored UTC stamp
+        "%Y-%m-%dT%H:%M:%S", time.gmtime(when)) + f".{millis:03d}Z"
 
 
 def _size(path: Path) -> int:
@@ -807,20 +970,49 @@ def _append(path: Path, line: bytes, *, durable: bool = False) -> None:
         # A first try with O_EXCL tells whether this write makes the file, so its
         # directory entry is flushed too.
         try:
-            fd = os.open(path, flags | os.O_EXCL, 0o600)
+            fd = _windows_retry(lambda: os.open(path, flags | os.O_EXCL, 0o600))
             made = True
         except FileExistsError:
-            fd = os.open(path, flags, 0o600)
+            fd = _windows_retry(lambda: os.open(path, flags, 0o600))
     else:
-        fd = os.open(path, flags, 0o600)
+        fd = _windows_retry(lambda: os.open(path, flags, 0o600))
     try:
-        os.write(fd, line)
+        if _WINDOWS:
+            _append_held(fd, line)
+        else:
+            os.write(fd, line)
         if durable:
             os.fsync(fd)
     finally:
         os.close(fd)
     if made and not _WINDOWS:
         _fsync_dir(path.parent)
+
+
+def _append_held(fd: int, line: bytes) -> None:
+    """Write `line` at the end of `fd`'s file on Windows, holding the byte at
+    `APPEND_LOCK_OFFSET` meanwhile. The C runtime's append there is a seek to the end and
+    then a write, so without the byte two writers could land at one offset and one line
+    would overwrite the other. The byte goes when the write is done, or with the handle.
+    Only another holder of the byte (`EACCES`, `EDEADLOCK`) is waited out; any other error
+    is raised."""
+    import errno
+    import msvcrt
+
+    os.lseek(fd, APPEND_LOCK_OFFSET, os.SEEK_SET)
+    while True:
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            break
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EDEADLOCK):
+                raise
+            time.sleep(_APPEND_POLL_S)
+    try:
+        os.write(fd, line)
+    finally:
+        os.lseek(fd, APPEND_LOCK_OFFSET, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
 
 
 def _older(path: Path) -> Path:
@@ -899,6 +1091,31 @@ def _lines_backwards(path: Path) -> Iterator[bytes]:
 
 
 # -- directories -------------------------------------------------------------------------
+
+def writable(path: str | os.PathLike) -> bool:
+    """Whether this account can write `path`, an existing file or folder.
+
+    On Linux and macOS it is `os.access(path, os.W_OK)`. On Windows `os.access` reads only
+    the read-only attribute, never the access list, so it says yes for nearly every folder;
+    there a file is opened for appending and a folder is asked to hold a new file (made
+    and removed at once), and a refusal is no."""
+    if not _WINDOWS:
+        return os.access(path, os.W_OK)
+    import secrets
+
+    target = os.fspath(path)
+    try:
+        if os.path.isdir(target):
+            probe = os.path.join(target, f".moxi-write-{secrets.token_hex(4)}")
+            os.close(os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            os.unlink(probe)
+        else:
+            with open(target, "ab"):
+                pass
+    except OSError:
+        return False
+    return True
+
 
 def private_dir(path: str | os.PathLike) -> Path:
     """Make directory `path` (and its parents) so that only its owner can use it.
@@ -990,6 +1207,30 @@ def _make_dirs(target_dir: str | os.PathLike, *, private: bool = True) -> None:
                 raise
 
 
+def is_private(path: str | os.PathLike) -> bool:
+    """Whether `path` is private: owned by this user and granting access to no one else.
+
+    POSIX: the owner is this process's user and no group or other permission bit is
+    set. Windows: the owner is this user's SID or this token's default owner, and
+    every entry of the effective access list that grants anything names this user;
+    inherited entries count, inherit-only and deny entries grant nothing and are
+    skipped, and no list or an entry of another type is not private. A path that
+    cannot be read answers False.
+    """
+    if _WINDOWS:
+        from . import _win
+
+        try:
+            return _win.is_private(path)
+        except OSError:
+            return False
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return st.st_uid == os.getuid() and not st.st_mode & 0o077
+
+
 def _owner(uid: int) -> str:
     try:
         import pwd
@@ -999,5 +1240,26 @@ def _owner(uid: int) -> str:
         return f"uid {uid}"
 
 
-__all__ = ["LockTimeout", "atomic_write", "replace", "lock", "adopt_core_claim", "update", "edit_toml",
-           "toml_item", "append_record", "Collapse", "read_records", "private_dir", "read_checked"]
+__all__ = [
+    # keep-sorted start
+    "Collapse",
+    "HEAD_BYTES",
+    "LockTimeout",
+    "Mark",
+    "Onward",
+    "adopt_core_claim",
+    "append_record",
+    "atomic_write",
+    "edit_toml",
+    "is_private",
+    "lock",
+    "open_onward",
+    "private_dir",
+    "read_checked",
+    "read_records",
+    "replace",
+    "toml_item",
+    "update",
+    "writable",
+    # keep-sorted end
+]

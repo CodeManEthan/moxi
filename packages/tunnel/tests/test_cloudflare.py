@@ -10,6 +10,7 @@ import io
 import json
 import os
 import stat
+import sys
 
 import pytest
 
@@ -31,7 +32,7 @@ def test_the_exact_file(tmp_path):
     creds.write_text("{}")
     text = _render(tmp_path, [("a.example.com", 8461), ("b.example.com", 9000)], creds)
     rest = (f'tunnel: "{ID}"\n'
-            f'credentials-file: "{creds}"\n'
+            f"credentials-file: {json.dumps(str(creds))}\n"
             'metrics: "127.0.0.1:20241"\n'
             "ingress:\n"
             '  - hostname: "a.example.com"\n'
@@ -48,7 +49,8 @@ def test_the_exact_file(tmp_path):
 
 
 def test_every_string_is_quoted_so_a_path_cant_change_the_parse(tmp_path):
-    creds = tmp_path / "a #b: c\\d 'e.json"
+    # Windows forbids `:` in a file name; there the folder above brings the drive's `:`.
+    creds = tmp_path / ("a #b: c\\d 'e.json" if sys.platform != "win32" else "a #b c d 'e.json")
     creds.write_text("{}")
     text = _render(tmp_path, [("a.example.com", 8461)], creds)
     values = {}
@@ -97,7 +99,8 @@ def test_credentials_that_are_missing_or_not_a_file_are_a_problem_the_writer_ski
     assert "can't be found" in cloudflare.credentials_problem(str(tmp_path / "nope.json"))
     assert "not a regular file" in cloudflare.credentials_problem(str(tmp_path))
     # The writer checks only the path's form: taking a rule out needs no credentials file.
-    assert str(tmp_path / "nope.json") in _render(tmp_path, [], tmp_path / "nope.json")
+    assert json.dumps(str(tmp_path / "nope.json")) in _render(tmp_path, [],
+                                                               tmp_path / "nope.json")
 
 
 def test_the_credential_is_never_opened(tmp_path, monkeypatch, cf, units):
@@ -118,13 +121,15 @@ def test_the_credential_is_never_opened(tmp_path, monkeypatch, cf, units):
     assert str(cf) in json.loads(text.splitlines()[2].partition(": ")[2])
     assert cloudflare.setup_problems() == []
     assert opened == []
-    assert stat.S_IMODE(cf.stat().st_mode) == 0  # unreadable, and nothing needed to read it
+    if sys.platform != "win32":  # Windows keeps no POSIX mode bits
+        assert stat.S_IMODE(cf.stat().st_mode) == 0  # unreadable, and nothing needed to read it
 
 
 def test_the_file_is_written_0600_and_replaced_atomically(cf):
     path = cloudflare.config_path()
     cloudflare.write_file("one\n")
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    if sys.platform != "win32":  # Windows keeps no POSIX mode bits
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
     first = path.stat().st_ino
     cloudflare.write_file("two\n")
     assert path.read_text() == "two\n"
@@ -132,6 +137,7 @@ def test_the_file_is_written_0600_and_replaced_atomically(cf):
     assert sorted(os.listdir(path.parent)) == ["cloudflared.yml"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: no POSIX mode bits, so a mode changed by hand is not seen there")
 def test_a_file_whose_mode_changed_by_hand_is_not_written(cf):
     path = cloudflare.config_path()
     cloudflare.write_file("one\n")

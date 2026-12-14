@@ -16,7 +16,8 @@ import sys
 import time
 
 import pytest
-from conftest import wait_until, write_config
+from conftest import WINDOWS_ACL, wait_until, widen_to_everyone, write_config
+from moxi_dev.testing import toml_string
 
 from moxi import exit as moxi_exit
 from moxi_comms import config, daemon as daemon_mod, record as record_mod, paths
@@ -94,6 +95,7 @@ def test_a_record_in_a_shared_dir_opens_there_and_leaves_it_shared(tmp_path):
 
 
 @POSIX
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_record_through_a_linked_dir_opens_and_leaves_the_link(tmp_path):
     real = tmp_path / "real"
     real.mkdir()
@@ -133,6 +135,86 @@ def test_an_existing_record_keeps_its_mode_and_is_not_rewritten(tmp_path):
     try:
         second._conn().execute("SELECT 1")
         assert path.stat().st_mode & 0o777 == 0o644
+        assert path.read_bytes() == before
+    finally:
+        second.close()
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+
+
+# The twins of the POSIX-mode tests above, through the core's `is_private`: the owner and,
+# on Windows, an access list of this user alone. A store the record creates is private on
+# every system, and so is a folder it makes; a folder or store that is there already is
+# opened as it is, on Windows its access list kept.
+
+def test_a_new_record_is_created_private_on_every_system(tmp_path):
+    from moxi import files
+
+    record = LocalRecord(tmp_path / "state" / "record.db")
+    try:
+        assert files.is_private(tmp_path / "state" / "record.db")
+    finally:
+        record.close()
+
+
+def test_a_missing_record_dir_is_made_private_on_every_system(tmp_path):
+    from moxi import files
+
+    record = LocalRecord(tmp_path / "state" / "comms" / "record.db")
+    try:
+        assert files.is_private(tmp_path / "state")
+        assert files.is_private(tmp_path / "state" / "comms")
+    finally:
+        record.close()
+
+
+@WINDOWS_ACL
+def test_on_windows_a_record_in_a_shared_dir_opens_there_and_leaves_it_shared(tmp_path):
+    from moxi import files
+
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    widen_to_everyone(shared)
+    record = LocalRecord(shared / "record.db")
+    try:
+        assert not files.is_private(shared)
+        assert files.is_private(shared / "record.db")
+    finally:
+        record.close()
+
+
+@WINDOWS_ACL
+@pytest.mark.usefixtures("needs_symlinks")
+def test_on_windows_a_record_through_a_linked_dir_opens_and_leaves_the_link(tmp_path):
+    from moxi import files
+
+    real = tmp_path / "real"
+    real.mkdir()
+    widen_to_everyone(real)
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+    record = LocalRecord(link / "record.db")
+    try:
+        assert link.is_symlink()
+        assert not files.is_private(real)
+        assert files.is_private(real / "record.db")
+    finally:
+        record.close()
+
+
+@WINDOWS_ACL
+def test_on_windows_an_existing_record_keeps_its_access_list_and_is_not_rewritten(tmp_path):
+    from moxi import files
+
+    path = tmp_path / "record.db"
+    first = LocalRecord(path)
+    first.close()
+    widen_to_everyone(path)
+    before = path.read_bytes()
+    second = LocalRecord(path)
+    try:
+        second._conn().execute("SELECT 1")
+        assert not files.is_private(path)
         assert path.read_bytes() == before
     finally:
         second.close()
@@ -637,13 +719,14 @@ def test_local_is_one_of_two_backends_and_open_record_returns_it(monkeypatch, tm
 
 
 def test_the_local_table_is_read_and_a_token_shaped_key_in_it_is_still_refused():
-    write_config(None, 'backend = "local"\n\n[local]\nrecord = "/srv/record.db"\n'
+    record, other = os.path.abspath("/srv/record.db"), os.path.abspath("/srv/other.db")
+    write_config(None, f'backend = "local"\n\n[local]\nrecord = {toml_string(record)}\n'
                        'retain_days = 30\n')
     loaded = config.load()
     assert (loaded.backend, loaded.local.record, loaded.local.retain_days) == \
-        ("local", "/srv/record.db", 30)
-    env = dict(os.environ, MOXI_COMMS_LOCAL_RECORD="/srv/other.db")
-    assert config.load(env=env).local.record == "/srv/other.db"
+        ("local", record, 30)
+    env = dict(os.environ, MOXI_COMMS_LOCAL_RECORD=other)
+    assert config.load(env=env).local.record == other
 
     write_config(None, '[local]\nrecord_token = "abc"\n')
     with pytest.raises(config.ConfigError, match="looks like a secret"):
@@ -715,10 +798,14 @@ def test_the_daemon_takes_a_flag_that_agrees_and_mock_with_a_scratch_store(monke
         assert reached, f"{argv} should have got past the flag check"
 
 
-@pytest.mark.parametrize("has_sighup", [True, False])
+@pytest.mark.parametrize("has_sighup", [
+    pytest.param(True, marks=pytest.mark.skipif(sys.platform == "win32",
+                                                 reason="Windows has no SIGHUP to install")),
+    False])
 def test_the_daemon_stops_on_sigterm_and_on_sighup_where_there_is_one(monkeypatch, tmp_path,
                                                                     has_sighup):
-    """Windows has no SIGHUP; the daemon starts there all the same."""
+    """Windows has no SIGHUP; the daemon starts there all the same, and takes Ctrl+Break
+    (SIGBREAK) where the system has one."""
     import signal
 
     installed: list = []
@@ -740,7 +827,8 @@ def test_the_daemon_stops_on_sigterm_and_on_sighup_where_there_is_one(monkeypatc
         monkeypatch.delattr(signal, "SIGHUP", raising=False)
     with pytest.raises(SystemExit, match="stop here"):
         daemon_mod.main([])
-    expected = [signal.SIGTERM] + ([signal.SIGHUP] if has_sighup else [])
+    expected = [signal.SIGTERM] + ([signal.SIGHUP] if has_sighup else []) + (
+        [signal.SIGBREAK] if hasattr(signal, "SIGBREAK") else [])
     assert installed == expected
 
 

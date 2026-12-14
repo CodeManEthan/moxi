@@ -1,0 +1,112 @@
+"""The git reader's kept answers: a read only the commit graph decides runs git
+once, however often the queue's passes ask it; a branch's position is read fresh
+every time, because it moves."""
+
+from __future__ import annotations
+
+import shutil
+
+import pytest
+from conftest import GitRepo
+
+from moxi import proc
+from moxi_rounds import gitreads
+from moxi_rounds.gitreads import Git
+
+
+@pytest.fixture
+def counted(monkeypatch):
+    calls = []
+    real_run = proc.run
+
+    def counting(argv, **kwargs):
+        calls.append(list(argv))
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr(gitreads.proc, "run", counting)
+    gitreads._MEMO.clear()
+    yield calls
+    gitreads._MEMO.clear()
+
+
+def test_a_graph_read_runs_git_once(git_repo, counted):
+    head = git_repo.commit("a.txt")
+    git = Git(git_repo.root)
+    assert git.tree(head) == git.tree(head)
+    assert git.committed_at(head) == git.committed_at(head)
+    assert git.parents(head) == git.parents(head)
+    assert git.present([head]) == git.present([head]) == (head,)
+    assert git.is_ancestor(head, head) and git.is_ancestor(head, head)
+    assert git.merge_bases(head, head) == git.merge_bases(head, head)
+    assert git.between(head, head) == git.between(head, head) == []
+    assert git.changed_paths(head, head) == git.changed_paths(head, head)
+    trees = [c for c in counted if "rev-parse" in c and any("^{tree}" in a for a in c)]
+    assert len(trees) == 1, counted
+
+
+def test_a_branch_position_is_read_fresh(git_repo, counted):
+    git = Git(git_repo.root)
+    first = git.branch("main")
+    head = git_repo.commit("b.txt")
+    assert git.branch("main") == head != first
+    reads = [c for c in counted if "refs/heads/main^{commit}" in " ".join(c)]
+    assert len(reads) == 2, counted
+
+
+def test_a_commit_the_repo_lacks_is_asked_again_once_it_arrives(git_repo, counted):
+    base = git_repo.rev()
+    other = GitRepo(git_repo.root.parent / "other")
+    shutil.copytree(git_repo.root, other.root, symlinks=True)
+    later = other.commit("later.txt")
+    git = Git(git_repo.root)
+    assert git.present([base, later]) == (base,)
+    assert git.oldest_past(base, later) is None
+    git_repo.git("fetch", "-q", str(other.root), "main")
+    assert git.present([base, later]) == (base, later)
+    assert git.oldest_past(base, later) == later
+
+
+def test_a_snapshot_answers_every_branch_from_one_git_read(git_repo, counted):
+    git_repo.switch("feature/one", new_from="main")
+    one = git_repo.commit("one.txt")
+    git_repo.switch("main")
+    git = Git(git_repo.root)
+    expected = {name: git.branch(name) for name in ("main", "feature/one", "gone")}
+    counted.clear()
+
+    snapshot = git.snapshot()
+    found = {name: snapshot.branch(name) for name in ("main", "feature/one", "gone")}
+
+    assert found == expected and found["feature/one"] == one and found["gone"] is None
+    assert [call[3:4] for call in counted] == [["for-each-ref"]], counted
+
+
+@pytest.mark.parametrize("separator", ["\u2028", "\u0085"],
+                         ids=["line-separator", "next-line"])
+def test_a_snapshot_keeps_unicode_line_separators_in_branch_names(git_repo, separator):
+    branch = f"feature{separator}one"
+    git_repo.switch(branch, new_from="main")
+    head = git_repo.commit("unicode.txt")
+
+    snapshot = Git(git_repo.root).snapshot()
+
+    assert snapshot.branch(branch) == head
+
+
+def test_a_branch_moved_after_a_snapshot_is_read_by_the_next_one(git_repo):
+    snapshot = Git(git_repo.root).snapshot()
+    first = snapshot.branch("main")
+    later = git_repo.commit("b.txt")
+
+    assert snapshot.branch("main") == first != later
+    assert Git(git_repo.root).snapshot().branch("main") == later
+    assert gitreads.Snapshots().git(git_repo.root).branch("main") == later
+
+
+def test_snapshots_read_each_repo_once(git_repo, counted):
+    snapshots = gitreads.Snapshots()
+    first = snapshots.git(git_repo.root)
+
+    assert snapshots.git(git_repo.root) is first
+    assert snapshots.git(str(git_repo.root)) is first
+    assert sum("for-each-ref" in call for call in counted) == 1, counted

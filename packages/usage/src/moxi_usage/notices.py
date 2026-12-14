@@ -31,6 +31,8 @@ VERSION = 1
 KEEP_DAYS = 8
 LOCK_WAIT_S = 10.0
 DAY_S = 86_400.0
+#: The comms interface whose teller has the queue owner route (`to_queue_owner`).
+OWNER_INTERFACE = 5
 WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
 
@@ -87,13 +89,13 @@ def run(*, dry_run: bool = False, now: float | None = None,
     current = settings.current(env)
     rows = settings.notices(current)
     default_age = int(current["limits.max_age_s"])
-    comms = _comms()
+    found_comms = _comms()
     told_by_key: dict[tuple[str, ...], Any] = {}
-    if comms is not None and not dry_run:
-        for told in comms.retry_told(MODULE):
+    if found_comms is not None and not dry_run:
+        for told in found_comms.retry_told(MODULE):
             told_by_key[tuple(told.key)] = told
         _sync_told(tuple(told_by_key.values()), env=env)
-        for told in comms.told_records(MODULE):
+        for told in found_comms.told_records(MODULE):
             told_by_key[tuple(told.key)] = told
         _sync_told(tuple(told_by_key.values()), env=env)
     if not dry_run:
@@ -102,6 +104,7 @@ def run(*, dry_run: bool = False, now: float | None = None,
         candidate = _candidate(row, now=now, env=env,
                                max_age_s=(default_age if row.max_age_s is None
                                           else row.max_age_s))
+        comms = _comms_for(row, found_comms)
         firing = _record(row, candidate, now=now, env=env, dry_run=dry_run,
                          comms_absent=comms is None)
         if comms is not None and not dry_run and row.copy_to:
@@ -131,22 +134,34 @@ def run(*, dry_run: bool = False, now: float | None = None,
 
 
 def _comms():
-    """comms' interface 4 API, or None when it is absent, older or incomplete."""
+    """comms' teller API, interface 5 (with the queue owner route) when comms offers it,
+    else interface 4, or None when it is absent, older or incomplete."""
     from moxi import modules
 
-    found = modules.load("comms", interface=4)
-    api = found.api if found.ok else None
-    if api is None or not all(callable(getattr(api, name, None))
-                              for name in ("tell", "retry_told", "told_records")):
-        return None
-    return api
+    for interface in (OWNER_INTERFACE, 4):
+        found = modules.load("comms", interface=interface)
+        api = found.api if found.ok else None
+        if api is not None and all(callable(getattr(api, name, None))
+                                   for name in ("tell", "retry_told", "told_records")):
+            return api
+    return None
+
+
+def _comms_for(row: Notice, comms):
+    """The teller a row's firing goes through: None, as for a home without comms, when
+    the row tells the queue owner and this comms has no queue owner route."""
+    if comms is None or not row.tell_queue_owner:
+        return comms
+    return comms if callable(getattr(comms, "queue_owner", None)) else None
 
 
 def _tell(comms, row: Notice, firing: dict[str, Any], *, dry_run: bool):
+    owner = {"to_queue_owner": True} if row.tell_queue_owner else {}
     return comms.tell(MODULE, MODULE, key=tuple(firing["key"]), to=row.to,
                       text=firing["text"], to_live_agents=row.tell_live_agents,
                       to_directors=row.tell_directors, split=True, expires=row.expires,
-                      interrupt=row.interrupt, keep_days=KEEP_DAYS, dry_run=dry_run)
+                      interrupt=row.interrupt, keep_days=KEEP_DAYS, dry_run=dry_run,
+                      **owner)
 
 
 def _tell_copy(comms, row: Notice, firing: dict[str, Any], told, *, dry_run: bool):
@@ -220,7 +235,7 @@ def _reset_candidate(row: Notice, *, minutes: int, limit_id: str, now: float,
     loaded = limits._window_readings(row.harness, limit_id, minutes, now=now, env=env)
     if loaded is None:
         return None
-    found, _current = loaded
+    found, _current, _account = loaded
     passed = [reading for reading in found
               if _finite(reading.resets_at) and float(reading.resets_at) <= now]
     if not passed:
