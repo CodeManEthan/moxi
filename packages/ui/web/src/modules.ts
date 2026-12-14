@@ -568,14 +568,14 @@ export class ModulesPage extends LitElement {
         <button type="button" slot="acts-one" class="do" data-action="open" aria-expanded=${open ? "true" : "false"}
           aria-label=${`${open ? "Close" : "Open"} ${moduleWords(row.name)}`}
           @click=${() => this.#toggleRow(row.name)}>${open ? "Close" : "Open"}</button>
-        ${open ? this.#opened(row.name) : nothing}
+        ${open ? this.#openLines(row.name) : nothing}
       </moxi-ui-row>
     </div>`;
   }
 
   /** The open row's lines, each only when its fact is there; ui's once `ui.servers`' first
    * value is in, so they draw in one step. */
-  #opened(name: string) {
+  #openLines(name: string) {
     if (name === "ui" && !this.serversIn) return html`<div class="det" data-part="opened" data-waiting></div>`;
     const servers = name === "ui" ? serversView(this.servers, times) : null;
     const requires = requiresLine(name, this.value, this.checks);
