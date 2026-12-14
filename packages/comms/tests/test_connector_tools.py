@@ -446,6 +446,7 @@ def test_check_messages_newest_first_with_limit_and_read_means_written(rig, tool
 def test_a_failed_write_leaves_the_messages_unread(rig, tools, link):
     ids = [post(rig, [ME], f"m{i}") for i in range(2)]
     assert wait_until(lambda: len(link.pending()) == 2)
+    rig.clock.advance(5)
     got, _ = call(tools, "check_messages", written=False)
     assert [m["id"] for m in got.structured["messages"]] == list(reversed(ids))
     assert wait_until(lambda: len(link.pending()) == 2)
@@ -495,6 +496,7 @@ def test_a_cancel_while_the_digest_opens_leaves_the_mail_unread(rig, tools, link
     daemon opens the digest must not leave the messages in a digest nothing settles."""
     ids = [post(rig, [ME], f"m{i}") for i in range(2)]
     assert wait_until(lambda: len(link.pending()) == 2)
+    rig.clock.advance(5)
     real = link.open_digest
     inside, go_on = threading.Event(), threading.Event()
 

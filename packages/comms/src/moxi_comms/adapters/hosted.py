@@ -206,6 +206,9 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
 
     KIND = ""
     HEADLESS_KIND = ""
+    #: The harness name of the session this adapter takes. A session of any other name,
+    #: one comms has no note for included, is never the launch's.
+    HARNESS = ""
     STATE_NOUN = "session record"
     QUIET_OFFLINE_ON_STOP = True   # a wrapper stopping closed it: nothing to say
     HOLDS_UNTIL_TURN_ENDS = True   # a digest's ids are held until its turn ends
@@ -270,6 +273,8 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
         self.active_turn_id: str | None = None
         self._stops = None
         self._watch_handle = None
+        #: Whether the log has said the session found is another harness's.
+        self._other_harness_said = False
         self._watcher: threading.Thread | None = None
         #: Why the session ended (`Gone`), once it has.
         self.gone_reason: str | None = None
@@ -374,7 +379,8 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
     def find_session(self):
         """turns' session of the host, once it is ready. Looks in steps of `find_step`
         while the host runs and the adapter has not been stopped; raises `HostGone`
-        when the host ended first."""
+        when the host ended first. A session whose harness is not `HARNESS` is closed and
+        never taken."""
         while True:
             if self._stop.is_set():
                 raise HostGone("the adapter was stopped before the session was ready")
@@ -393,9 +399,18 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
                 self.log.info("the hosted session of %s is pid %d, under its launcher %d",
                               self.agent.qualified, self.host_pid, self.launched())
             try:
-                return self._find(self.host_pid, self.find_step)
+                session = self._find(self.host_pid, self.find_step)
             except TimeoutError:
                 continue
+            if session.harness == self.HARNESS:
+                return session
+            session.close()
+            if not self._other_harness_said:
+                self._other_harness_said = True
+                self.log.warning("the session at pid %s is a %r session, not this adapter's "
+                                 "%r; its mail waits", self.host_pid, session.harness,
+                                 self.HARNESS)
+            self._stop.wait(self.find_step)
 
     def _host_by_launcher(self) -> int | None:
         """The host's pid under its launcher, once the wrapper names that launcher."""
@@ -422,7 +437,10 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
             self.thread_id = thread_id
         # The first registration's reload, now that there is a session to ask.
         self._start_reload()
-        self._stops = session.handle_stops(self.on_stop)
+        # The stop handler is a capability: a session that doesn't offer it takes mail
+        # at its turn boundaries only.
+        if "stop-handler" in session.capabilities:
+            self._stops = session.handle_stops(self.on_stop)
         # The facts are read at the subscription: no turn event falls between them and
         # the first event the watch gives.
         watch = self._watch_handle = session.watch()

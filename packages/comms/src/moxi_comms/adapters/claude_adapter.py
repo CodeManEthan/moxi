@@ -31,7 +31,9 @@ the wrapper's child, named on the adapter's stdin):
                             look learned, as its own or an earlier one of its launch,
                             and its harness runs under the launched process (any system)
 
-A launch that names no id (an unnamed resume) has the first proof only. When nothing
+Either proof counts only for an endpoint whose harness is `claude`: an endpoint of
+another name, one comms has no note for included, is closed and never taken. A launch
+that names no id (an unnamed resume) has the first proof only. When nothing
 answers by it but an endpoint runs under the root (a program that runs Claude as its
 child), the adapter never takes that endpoint: it says once, in its log and the
 session's note, that it can't tell which session is the launch's, and mail waits.
@@ -153,6 +155,10 @@ from . import headless as headless_mod
 from .claude_shim import DELIVERY_BY, ClaudeShim, takes_report, takes_report_kind
 
 log = logging.getLogger("comms.claude.adapter")
+
+#: The harness name of the endpoints this adapter takes. An endpoint of any other name,
+#: one comms has no note for included, is never this launch's.
+HARNESS = "claude"
 
 #: How often the adapter looks for its session's endpoint while it has none: once
 #: a second.
@@ -395,7 +401,10 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
         if s is None:
             return False
         try:
-            stops = s.handle_stops(self._on_stop)
+            # The stop handler is a capability: a session that doesn't offer it takes
+            # mail at its turn boundaries only.
+            stops = (s.handle_stops(self._on_stop) if "stop-handler" in s.capabilities
+                     else None)
         except t.TurnsError as exc:
             log.info("the session's endpoint did not take this adapter as its stop "
                      "handler (%s); looking again", exc)
@@ -446,22 +455,22 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
         return True
 
     def _find(self):
-        """The launch's endpoint by its proofs, or None. Every endpoint read and not
-        taken is closed."""
+        """The launch's endpoint by its proofs, or None. Only a Claude endpoint is the
+        launch's. Every endpoint read and not taken is closed."""
         t = self.turns
         launched = self.launched()
         if launched is None:
             return None                         # the wrapper hasn't named it yet
         kept = launched == self.harness_pid
         if kept:
-            s = t.find(harness_pid=launched)
+            s = _claude(t.find(harness_pid=launched))
             if s is not None:
                 return s
         named = self.shim.session_id
         if named:
             return self._by_id(named, launched)
         if kept and not self._unplaced_said:
-            below = t.find(descendant_of_pid=launched)
+            below = _claude(t.find(descendant_of_pid=launched))
             if below is not None:
                 _close(below)
                 self._unplaced_said = True
@@ -474,15 +483,16 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
         return None
 
     def _by_id(self, named: str, launched: int):
-        """The endpoint that answers `named` and whose harness runs under `launched`:
-        every live endpoint is read, so another terminal's session of the same id is
-        passed over by the walk."""
+        """The Claude endpoint that answers `named` and whose harness runs under
+        `launched`: every live endpoint is read, so another terminal's session of the same
+        id, and an endpoint of another harness, are passed over."""
         found = None
         for s in self.turns.sessions():
             info = s.info
             answers = (info.get("session_id") == named
                        or named in (info.get("earlier") or ()))
-            if found is None and answers and _runs_under(s.pid, launched):
+            if (found is None and answers and s.harness == HARNESS
+                    and _runs_under(s.pid, launched)):
                 found = s
             else:
                 _close(s)
@@ -1077,6 +1087,14 @@ def _close(*things) -> None:
 #: resume's program runs Claude as its child, so no proof names the launch's endpoint.
 UNPLACED = ("comms can't tell which session is this launch's: resume it by id, or point "
             "--claude at the program itself")
+
+
+def _claude(s):
+    """`s` when it is a Claude endpoint; else None, `s` closed."""
+    if s is None or s.harness == HARNESS:
+        return s
+    _close(s)
+    return None
 
 
 def _runs_under(pid, ancestor: int) -> bool:
