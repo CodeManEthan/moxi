@@ -444,7 +444,8 @@ def test_each_session_carries_the_declared_fields_and_cwd_is_a_path():
     assert page.LIST["home"].mark == "path"
     assert list(page.FACTS.items) == ["session_id", "turn_number", "turn_open",
                                       "turn_started_at", "agents", "draft", "stale",
-                                      "ready", "at", "ended_at", "live_error"]
+                                      "ready", "at", "ended_at", "live_error",
+                                      "interactions"]
     assert page.FACTS.items["draft"].nullable
     assert list(page.READY.items) == ["source", "session_id", "at"]
     assert list(page.AGENTS.items) == ["entries", "complete"]

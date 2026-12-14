@@ -25,6 +25,7 @@ import sys
 import tempfile
 import textwrap
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -76,6 +77,16 @@ def fenced(fence, tmp_path):
     if refused is not None:
         pytest.fail(refused, pytrace=False)
     return fence
+
+
+@pytest.fixture(autouse=True)
+def source_prefix(fenced, tmp_path, monkeypatch) -> Path:
+    """Keep every default source-record read inside this test's temporary folder."""
+    from moxi_rounds import install_steps
+
+    prefix = tmp_path / "source-prefix"
+    monkeypatch.setattr(install_steps, "sys", SimpleNamespace(prefix=str(prefix)))
+    return prefix
 
 
 def own_path(path: Path, tmp_path: Path, fence) -> Path:

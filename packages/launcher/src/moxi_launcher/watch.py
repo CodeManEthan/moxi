@@ -10,12 +10,13 @@ at run time with no switch, so the core's gate runs it with no `--if`: a launche
 the gate can't read stops the queue's timer (its run lines read `unreadable`) and not
 this one. Each pass reads its settings itself:
 
-- with the config readable, it copies `watch.enabled`, the thresholds and
-  `watch.queue_stop_to` into its record; with `watch.enabled` off it writes that and does
-  nothing else;
+- with the config readable, it copies `watch.enabled`, the thresholds,
+  `watch.queue_stop_to`, and the relaunch settings into its record; with
+  `watch.enabled` off it skips the queue-stop and cold-lead checks, but still checks
+  stale and overdue outside relaunches when `relaunch.stuck = restart`;
 - with the config unreadable (it won't parse, can't be read, or holds a value of the
   wrong type), it acts on the settings it copied at its last good read, and does nothing
-  when it has none or they had the watch off.
+  when it has none or both the watch and stuck-session restart were off.
 
 **The queue stop.** The watch never takes the queue's lock. It reads the gate's run lines
 of `launcher/queue` (`moxi.units.last_runs`) and the stamp a tick that took the lock
@@ -907,20 +908,26 @@ def _pass(*, dry_run: bool, now: float | None, env: Mapping[str, str] | None, co
     try:
         current, source = read_settings(env), "config"
     except (ConfigError, OSError) as exc:
-        if record.settings is None or not record.settings.enabled:
+        if (record.settings is None
+                or (not record.settings.enabled
+                    and record.settings.relaunch_stuck != "restart")):
             say(f"launcher watch: the launcher's config can't be read ({exc}), and the "
-                "watch was not on at its last good read: nothing done")
+                "watch and stuck-session restart were not on at its last good read: "
+                "nothing done")
             return Watched(enabled=False, source=None)
         say(f"launcher watch: the launcher's config can't be read ({exc}); acting on "
             "the settings read last")
         current, source = record.settings, "copied"
     if source == "config":
         record = replace(record, settings=current)
+    needs_comms = current.enabled or current.relaunch_stuck == "restart"
+    found_comms = comms_of() if comms is LOOK and needs_comms else comms
+    if current.relaunch_stuck == "restart" and not dry_run:
+        _run_outside(current, now=now, env=env, comms=found_comms, cache=cache, say=say)
     if not current.enabled:
         if not dry_run:
             _write_record(record, env)
         return Watched(enabled=False, source=source, stop=record.stop, cold=record.cold)
-    found_comms = comms_of() if comms is LOOK else comms
     if found_comms is not None and not dry_run:
         for prefix in (STOP_KEY, RUNS_KEY, COLD_KEY):
             try:
@@ -944,6 +951,29 @@ def _pass(*, dry_run: bool, now: float | None, env: Mapping[str, str] | None, co
         _write_record(record, env)
     return Watched(enabled=True, source=source, reading=reading, stop=record.stop,
                    cold=record.cold, told=tuple(told), cold_failed=cold_failed)
+
+
+def _run_outside(current: Settings, *, now: float, env: Mapping[str, str] | None,
+                 comms: Comms | None, cache: Any,
+                 say: Callable[[str], None]) -> None:
+    """Run the stuck-session repair half of a watch pass."""
+    from . import job, outside, store
+
+    try:
+        conn = store.connect(create=False, env=env)
+    except store.NoLaunchLog:
+        return
+    try:
+        outside.watch_runs(
+            conn, cache=job.LOOK if cache is LOOK else cache,
+            comms=None if comms is None else comms.api,
+            current={"relaunch.stuck": current.relaunch_stuck,
+                     "relaunch.fallback": current.relaunch_fallback},
+            env=env, now=now)
+    except Exception as exc:  # noqa: BLE001 -- the ordinary watch pass still runs
+        say(f"launcher watch: the stuck-session check failed ({_words(exc)})")
+    finally:
+        conn.close()
 
 
 def _queue(record: Record, current: Settings, *, now: float,

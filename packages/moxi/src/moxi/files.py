@@ -8,6 +8,8 @@ imports nothing heavy at module level, so a hook can import `moxi.files` cheaply
 - `replace` renames one file over another, as `os.replace` does, trying again for up to
   a second on Windows while something holds the target open.
 - `read_checked` reads one bounded regular-file descriptor and refuses a changed file.
+- `open_onward` reads one file forward from a kept `Mark`, returning raw complete lines
+  and checking the file's identity, size, head and optional tail before it resumes.
 - `lock` holds an exclusive lock on a lock file for the length of a `with` block. The
   lock dies with its process, so a crashed holder frees it at once. With `nested=True`
   it serves the core lock, which code under an install finds already held.
@@ -62,6 +64,8 @@ _APPEND_POLL_S = 0.002
 REPLACE_RETRY = 1.0
 #: The block size `read_records` reads backwards in.
 BLOCK = 64 * 1024
+#: The most bytes `open_onward` hashes at the head of a file.
+HEAD_BYTES = 4096
 
 
 class LockTimeout(Exception):
@@ -144,6 +148,144 @@ def read_checked(path: str | os.PathLike, *, cap_bytes: int,
     if _read_stamp(before) != _read_stamp(after):
         raise ReadError("changed")
     return data, before
+
+
+# -- onward reads -------------------------------------------------------------------------
+
+def _mark_class():
+    from collections import namedtuple
+
+    return namedtuple(
+        "Mark", "dev ino end position head_bytes head tail_bytes tail")
+
+
+Mark = _mark_class()
+del _mark_class
+
+
+class Onward:
+    """One open file being read forward, as handed out by `open_onward`.
+
+    `stat` is the result of `os.fstat` on the open handle. `end` is the file size,
+    capped by `bound` when the caller gave one. `same` says a supplied `Mark` passed
+    every check, and `position` is that mark's position when it did, or zero. `complete`
+    becomes false when `lines` stops at `max_bytes` with another complete line left.
+    """
+
+    def __init__(self, fh, st: os.stat_result, end: int, mark: Mark | None,
+                 head: bytes, digest) -> None:
+        self._fh = fh
+        self._digest = digest
+        self._head = head
+        self._given = mark
+        self._last_tail: tuple[int, str] | None = None
+        self.stat = st
+        self.end = end
+        self.same = self._checks(mark)
+        self.position = mark.position if self.same else 0
+        self.complete = True
+
+    def _checks(self, mark: Mark | None) -> bool:
+        if mark is None:
+            return False
+        sizes = (mark.end, mark.position, mark.head_bytes, mark.tail_bytes)
+        if not all(isinstance(value, int) for value in sizes):
+            return False
+        if not (0 <= mark.position <= mark.end <= self.end):
+            return False
+        if mark.head_bytes != min(HEAD_BYTES, mark.end):
+            return False
+        if not (0 <= mark.tail_bytes <= mark.position):
+            return False
+        identity = ((self.stat.st_dev, self.stat.st_ino) == (mark.dev, mark.ino)
+                    or self.stat.st_ino == 0 or mark.ino == 0)
+        if not identity:
+            return False
+        if self._digest(self._head[:mark.head_bytes]).hexdigest() != mark.head:
+            return False
+        if mark.tail_bytes == 0:
+            return True
+        start = mark.position - mark.tail_bytes
+        if start < 0 or mark.position > self.end:
+            return False
+        self._fh.seek(start)
+        tail = self._fh.read(mark.tail_bytes)
+        return (len(tail) == mark.tail_bytes
+                and self._digest(tail).hexdigest() == mark.tail)
+
+    def lines(self, *, max_bytes: int | None = None) -> Iterator[tuple[int, bytes]]:
+        """Yield complete raw lines with their starts, moving `position` after each.
+
+        With `max_bytes`, stop before a later line would take this call over the bound,
+        but always yield the first complete line when there is one.
+        """
+        self.complete = True
+        taken = 0
+        while self.position < self.end:
+            self._fh.seek(self.position)
+            raw = self._fh.readline(self.end - self.position)
+            if not raw or not raw.endswith(b"\n"):
+                break
+            if max_bytes is not None and taken and taken + len(raw) > max_bytes:
+                self.complete = False
+                break
+            start = self.position
+            self.position += len(raw)
+            taken += len(raw)
+            self._last_tail = (len(raw), self._digest(raw).hexdigest())
+            yield start, raw
+
+    def line_at(self, position: int) -> bytes:
+        """The complete line starting at `position`, or `b""` when there is none."""
+        if position < 0 or position >= self.end:
+            return b""
+        if position:
+            self._fh.seek(position - 1)
+            if self._fh.read(1) != b"\n":
+                return b""
+        self._fh.seek(position)
+        raw = self._fh.readline(self.end - position)
+        return raw if raw.endswith(b"\n") else b""
+
+    def mark(self, *, position: int | None = None) -> Mark:
+        """A `Mark` for this read, at its position or at the supplied earlier one."""
+        position = self.position if position is None else position
+        tail_bytes, tail = 0, ""
+        if position == self.position:
+            if self._last_tail is not None:
+                tail_bytes, tail = self._last_tail
+            elif self.same and self._given is not None:
+                tail_bytes, tail = self._given.tail_bytes, self._given.tail
+        head_bytes = min(HEAD_BYTES, self.end)
+        return Mark(
+            self.stat.st_dev,
+            self.stat.st_ino,
+            self.end,
+            position,
+            head_bytes,
+            self._digest(self._head[:head_bytes]).hexdigest(),
+            tail_bytes,
+            tail,
+        )
+
+
+@contextmanager
+def open_onward(path: str | os.PathLike, mark: Mark | None = None, *,
+                bound: int | None = None) -> Iterator[Onward]:
+    """Open `path` once and read it forward from a checked `mark`.
+
+    The binary handle stays open only for the `with` block. A matching mark resumes at
+    its position; otherwise the read starts at zero from this same handle. `bound` caps
+    the read's end. Open errors pass through and no file is created.
+    """
+    import hashlib
+
+    with open(path, "rb") as fh:
+        st = os.fstat(fh.fileno())
+        end = st.st_size if bound is None else min(st.st_size, max(0, bound))
+        fh.seek(0)
+        head = fh.read(min(HEAD_BYTES, end))
+        yield Onward(fh, st, end, mark, head, hashlib.sha256)
 
 
 # -- whole-file writes -------------------------------------------------------------------
@@ -1193,7 +1335,28 @@ def _owner(uid: int) -> str:
         return f"uid {uid}"
 
 
-__all__ = ["LockTimeout", "atomic_write", "replace", "lock", "shared_lock",
-           "lock_held", "adopt_core_claim", "update",
-           "edit_toml", "toml_item", "append_record", "Collapse", "read_records", "writable",
-           "private_dir", "is_private", "read_checked"]
+__all__ = [
+    # keep-sorted start
+    "Collapse",
+    "HEAD_BYTES",
+    "LockTimeout",
+    "Mark",
+    "Onward",
+    "adopt_core_claim",
+    "append_record",
+    "atomic_write",
+    "edit_toml",
+    "is_private",
+    "lock",
+    "lock_held",
+    "open_onward",
+    "private_dir",
+    "read_checked",
+    "read_records",
+    "replace",
+    "shared_lock",
+    "toml_item",
+    "update",
+    "writable",
+    # keep-sorted end
+]
