@@ -117,8 +117,7 @@ import re
 import shutil
 import sys
 import threading
-import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -134,9 +133,11 @@ from ..paths import claim_socket, codex_threads_dir, log_dir
 from ..scoping import GLOBAL, NAME_RE, qualify
 from . import codex_roster
 from . import headless as headless_mod
+from . import hosted_wrapper
 from .cmdline import batch_refusal
 from .harness import plan_comms, plan_head
-from .session import _open_log, stamp_tools, tools_endpoint, tools_off
+from .hosted_wrapper import _open_log
+from .session import stamp_tools, tools_endpoint, tools_off
 from .word import BOUND, FAILED, await_word, exit_of, teller, word_for
 
 PROG = "moxi-comms-codex"
@@ -279,69 +280,19 @@ def launch_args(argv) -> dict:
 
 def sessions_dir(env=None) -> Path:
     """RUNTIME/comms/comms-sessions, which the Claude wrapper's sessions share."""
-    from .session import sessions_dir as shared
-
-    return shared(env)
+    return hosted_wrapper.sessions_dir(env)
 
 
 @dataclass
-class Launch:
+class Launch(hosted_wrapper.HostedLaunch):
     """Everything one Codex launch needs, written down in one place."""
 
-    agent: codex_roster.CodexAgent
-    #: Where the roster form's row came from, or "the command line".
-    source: str
-    cwd: str
-    #: The host's flags after `--cwd`, comms' additions included, without
-    #: `--instructions-file`.
-    flags: list
-    #: The thread parameters those flags give, as the host reads them.
-    options: dict
-    window: bool
     write_root: object = None
     write_root_reason: str = ""
-    comms_path: str | None = None
-    comms_path_class: str | None = None
-    key: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
-    #: The URL comms' tools answer at, as the daemon said, or None when it serves none.
-    tools_url: str | None = None
-    #: Why the session gets no comms tools, when `tools_url` is None.
-    tools_why: str = ""
-    #: The thread the host resumes, as turns' parser read `--resume`, or None: the host
-    #: starts a new thread.
-    resume: str | None = None
-    #: A headless launch's exit rule and brief; None for a launch with a person.
-    exit_rule: headless_mod.ExitRule | None = None
-    brief: str | None = None
 
-    @property
-    def headless(self) -> bool:
-        return self.exit_rule is not None
-
-    @property
-    def dir(self) -> Path:
-        return sessions_dir() / f"codex-{self.key}"
-
-    @property
-    def claim_socket(self) -> Path:
-        """The adapter's claim socket, named for the session's directory."""
-        return claim_socket(self.dir.name)
-
-    @property
-    def instructions(self) -> Path:
-        return self.dir / INSTRUCTIONS_NAME
-
-    @property
-    def brief_path(self) -> Path:
-        return self.dir / BRIEF_NAME
-
-    def log_path(self) -> Path:
-        """Where the session's adapter writes its log."""
-        return log_dir() / f"codex-{self.key}.log"
-
-    def host_argv(self, host) -> list[str]:
-        return [str(host), "--cwd", self.cwd, *self.flags,
-                "--instructions-file", str(self.instructions)]
+    KIND = "codex"
+    INSTRUCTIONS_NAME = INSTRUCTIONS_NAME
+    BRIEF_NAME = BRIEF_NAME
 
     @property
     def shell_reach_off(self) -> bool:
@@ -361,23 +312,6 @@ class Launch:
             env[SHELL_REACH_ENV] = SHELL_REACH_OFF
         env.pop(moxi_proc.LIFELINE_ENV, None)
         return env
-
-    def write(self) -> Path:
-        """Make the session's runtime directory (0700) and return it."""
-        moxi_files.private_dir(self.dir.parent)
-        moxi_files.private_dir(self.dir)
-        return self.dir
-
-    def write_instructions(self, text: str) -> Path:
-        """Write layer one to its 0600 file in the session's directory."""
-        moxi_files.atomic_write(self.instructions, text, mode=0o600)
-        return self.instructions
-
-    def write_brief(self) -> Path:
-        """Write a headless launch's brief to its 0600 file in the session's directory."""
-        moxi_files.atomic_write(self.brief_path, self.brief or "", mode=0o600)
-        return self.brief_path
-
 
 def settings_flags(args) -> list[str]:
     """The `--name` form's settings flags, as given."""
@@ -430,21 +364,8 @@ def headless_plan(args) -> tuple:
     """A headless launch's (exit rule, brief) from `args`, or (None, None) for a launch
     with a person (`headless.launch_plan`). Raises `Refused` for the refusals the
     module's docstring names."""
-    if args.headless:
-        if args.identity is not None:
-            raise Refused("--headless goes with --name: a roster launch is not headless")
-        clash = [flag for flag, value in (("--window", args.window),
-                                          ("--no-window", args.no_window),
-                                          ("--resume", args.resume is not None)) if value]
-        if clash:
-            raise Refused(f"--headless runs no window and starts a new thread; drop "
-                          f"{', '.join(clash)}")
-    try:
-        return headless_mod.launch_plan(headless=args.headless, exit_values=args.exit,
-                                        brief=args.brief, brief_file=args.brief_file,
-                                        harness="codex")
-    except ValueError as exc:
-        raise Refused(str(exc)) from None
+    return hosted_wrapper.headless_plan(args, harness="codex", refused=Refused,
+                                        state_noun="thread")
 
 
 def _codex_comms(agent, *, find_script=None, lookup=None):
@@ -705,10 +626,6 @@ def start(launch: Launch, host, *, prog: str = PROG, ready_wait: float = READY_W
     `TEMPFAIL`, and the host never starts; the wrapper says once that it is waiting when
     the word hasn't come after `word.NOTICE_AFTER`. `roster` stands in for the daemon's
     roster in layer one. On Windows `spawn_and_wait` does it."""
-    from moxi import proc as moxi_proc
-
-    from .claude_adapter import watch_root
-
     env = launch.env()
     # comms' tools: minted and stamped before the adapter forks, so the adapter and the
     # host it execs (turns' one caller of the launch additions here) both see the pair.
@@ -716,63 +633,15 @@ def start(launch: Launch, host, *, prog: str = PROG, ready_wait: float = READY_W
     launch.write()
     if launch.headless:
         launch.write_brief()
-    if sys.platform == "win32":
-        return spawn_and_wait(launch, host, env, prog=prog, ready_wait=ready_wait,
-                              roster=roster)
-    harness_pid = os.getpid()
-    root = moxi_proc.identity(harness_pid)
-    r, w = os.pipe()
-    # A headless host's lifeline: the adapter keeps the write end (close-on-exec, so
-    # nothing it starts holds it), the host the read end. The adapter's death closes it.
-    life_r, life_w = os.pipe() if launch.headless else (None, None)
-    child = os.fork()
-    if child == 0:                                         # pragma: no cover - forked
-        code = 70
-        try:
-            os.close(r)
-            if life_r is not None:
-                os.close(life_r)
-            os.setsid()
-            if os.fork() == 0:
-                code = 70
-                try:
-                    handle = watch_root(root, w)
-                    if handle is not None:
-                        code = _adapter_process(launch, env, harness_pid, handle, w)
-                finally:
-                    os._exit(code)
-            code = 0
-        finally:
-            os._exit(code)
-    os.close(w)
-    if life_w is not None:
-        os.close(life_w)
-    os.waitpid(child, 0)
-    who = launch.agent.qualified
-    word = await_word(r, ready_wait, notice=lambda: print(
-        f"{prog}: waiting for the comms daemon to bind {who} (up to {ready_wait:g}s)",
-        file=sys.stderr, flush=True))
-    os.close(r)
-    if word is None or word[0] != BOUND:
-        if life_r is not None:
-            os.close(life_r)
-    if word is None:
-        print(f"{prog}: {who} was not launched: the comms daemon did not answer in "
-              f"{ready_wait:g}s; try again, or run moxi comms doctor (its log: "
-              f"{launch.log_path()})", file=sys.stderr)
-        return moxi_exit.TEMPFAIL
-    if word[0] != BOUND:
-        code, why = word
-        print(f"{prog}: {launch.agent.qualified} was not launched: "
-              f"{why or 'the adapter ended before it bound'} (its log: "
-              f"{launch.log_path()})", file=sys.stderr)
-        _remove(launch)
-        return exit_of(code)
-    _write_layer_one(launch, env, roster)
-    argv = launch.host_argv(host)
-    if life_r is not None:
-        env = moxi_proc.exec_env(life_r, env)
-    return exec_(str(host), argv, env)
+    return hosted_wrapper.launch(
+        launch, str(host), launch.host_argv(host), env,
+        adapter_process=lambda harness_pid, handle, word_fd: _adapter_process(
+            launch, env, harness_pid, handle, word_fd),
+        who=launch.agent.qualified, prog=prog, ready_wait=ready_wait, exec_=exec_,
+        after_bind=lambda: _write_layer_one(launch, env, roster),
+        on_refused=lambda: _remove(launch),
+        spawn_and_wait=lambda: spawn_and_wait(
+            launch, host, env, prog=prog, ready_wait=ready_wait, roster=roster))
 
 
 def _write_layer_one(launch: Launch, env: dict, roster=None) -> None:
@@ -1034,22 +903,8 @@ def _adapter_process(launch: Launch, env: dict, harness_pid: int, handle,
     is."""
     from .codex import CodexAdapter
 
-    os.environ.clear()
-    os.environ.update(env)
     log_path = launch.log_path()
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    out = _open_log(log_path)
-    if not stdin_lifeline:
-        null = os.open(os.devnull, os.O_RDONLY)
-        os.dup2(null, 0)
-        os.close(null)
-    os.dup2(out, 1)
-    os.dup2(out, 2)
-    os.close(out)
-    sys.stdout = os.fdopen(1, "w", buffering=1)
-    sys.stderr = os.fdopen(2, "w", buffering=1)
-    logging.basicConfig(level="INFO", stream=sys.stderr, force=True,
-                        format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    hosted_wrapper.adapter_stdio(env, log_path, stdin_lifeline=stdin_lifeline)
     say = teller(word_fd)
     adapter = CodexAdapter(launch.agent, harness_pid=harness_pid,
                            claim_socket=launch.claim_socket, comms_path=launch.comms_path,

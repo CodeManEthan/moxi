@@ -40,10 +40,17 @@ class Ctx:
 
     def __init__(self):
         self.after, self.fields = [], {}
+        self.tracked, self.effects = False, {}
         self.grant_id, self.grant_label, self.request_id = "g1", "phone", "r1"
 
     def after_answer(self, fn):
         self.after.append(fn)
+
+    def tracks(self):
+        self.tracked = True
+
+    def did(self, text, key=None):
+        self.effects[key if key is not None else object()] = text
 
     def log(self, **fields):
         bad = provider_api.refused_field(fields)
@@ -419,68 +426,66 @@ def test_every_text_the_connector_shows_names_only_what_it_has(rig, tools):
 
 # --------------------------------------------------------------------------- check_messages
 
-def test_check_messages_oldest_first_with_limit_and_read_means_written(rig, tools, link):
+def test_check_messages_newest_first_with_limit_and_read_means_written(rig, tools, link):
     ids = [post(rig, [ME], f"m{i}") for i in range(3)]
     assert wait_until(lambda: len(link.pending()) == 3)
     got, _ = call(tools, "check_messages", {"limit": 2})
-    assert [m["id"] for m in got.structured["messages"]] == ids[:2]
+    assert [m["id"] for m in got.structured["messages"]] == list(reversed(ids[1:]))
     assert got.structured["more_waiting"] == 1
-    assert got.text.startswith("2 new messages.") and got.text.endswith("1 more waiting.")
+    assert got.text.startswith("2 unread messages for you, newest first")
+    assert "; 1 more wait, the oldest " in got.text
     assert "From planner@proj-a, just now, msg" in got.text
     assert wait_until(lambda: ME not in rig.daemon.queue
-                      or set(rig.daemon.queue[ME]) == {ids[2]})
+                      or set(rig.daemon.queue[ME]) == {ids[0]})
     got, _ = call(tools, "check_messages")
-    assert [m["id"] for m in got.structured["messages"]] == ids[2:]
+    assert [m["id"] for m in got.structured["messages"]] == ids[:1]
     got, _ = call(tools, "check_messages")
-    assert got.text == "No new messages." and got.structured["more_waiting"] == 0
+    assert got.text == "No unread messages." and got.structured["more_waiting"] == 0
 
 
 def test_a_failed_write_leaves_the_messages_unread(rig, tools, link):
     ids = [post(rig, [ME], f"m{i}") for i in range(2)]
     assert wait_until(lambda: len(link.pending()) == 2)
+    rig.clock.advance(5)
     got, _ = call(tools, "check_messages", written=False)
-    assert [m["id"] for m in got.structured["messages"]] == ids
+    assert [m["id"] for m in got.structured["messages"]] == list(reversed(ids))
     assert wait_until(lambda: len(link.pending()) == 2)
     got, _ = call(tools, "check_messages")
-    assert [m["id"] for m in got.structured["messages"]] == ids
+    assert [m["id"] for m in got.structured["messages"]] == list(reversed(ids))
 
 
 def test_a_failed_count_read_answers_an_error_and_reads_nothing(rig, tools, link):
     ids = [post(rig, [ME], f"m{i}") for i in range(2)]
     assert wait_until(lambda: len(link.pending()) == 2)
-    real = link.read
+    real = link.unread
 
-    def failing(method, params=None):
-        if method == "agents":
-            raise DaemonOffline("the short read failed")
-        return real(method, params)
+    def failing(params=None):
+        raise DaemonOffline("the binding read failed")
 
-    link.read = failing
+    link.unread = failing
     try:
         got, ctx = call(tools, "check_messages")     # the error answer was written
     finally:
-        link.read = real
+        link.unread = real
     assert got.is_error and got.refusal == "offline" and "Nothing was" in got.text
     assert ctx.after == [] and link.pending() and unread(rig) == set(ids)
     got, _ = call(tools, "check_messages")
-    assert [m["id"] for m in got.structured["messages"]] == ids
+    assert [m["id"] for m in got.structured["messages"]] == list(reversed(ids))
 
 
 def test_a_count_read_the_daemon_refuses_answers_the_code_refused(rig, tools, link):
     ids = [post(rig, [ME], f"m{i}") for i in range(2)]
     assert wait_until(lambda: len(link.pending()) == 2)
-    real = link.read
+    real = link.unread
 
-    def refusing(method, params=None):
-        if method == "agents":
-            raise DaemonError("no", code=-32000, data={"reason": "the read was refused"})
-        return real(method, params)
+    def refusing(params=None):
+        raise DaemonError("no", code=-32000, data={"reason": "the read was refused"})
 
-    link.read = refusing
+    link.unread = refusing
     try:
         got, _ = call(tools, "check_messages")
     finally:
-        link.read = real
+        link.unread = real
     assert got.is_error and got.refusal == "refused"
     assert got.text == "comms refused the read: the read was refused"
     assert unread(rig) == set(ids)
@@ -491,6 +496,7 @@ def test_a_cancel_while_the_digest_opens_leaves_the_mail_unread(rig, tools, link
     daemon opens the digest must not leave the messages in a digest nothing settles."""
     ids = [post(rig, [ME], f"m{i}") for i in range(2)]
     assert wait_until(lambda: len(link.pending()) == 2)
+    rig.clock.advance(5)
     real = link.open_digest
     inside, go_on = threading.Event(), threading.Event()
 
@@ -520,7 +526,7 @@ def test_a_cancel_while_the_digest_opens_leaves_the_mail_unread(rig, tools, link
     assert ctx.after == []
     assert sorted(p["message_id"] for p in link.pending()) == sorted(ids)
     got, _ = call(tools, "check_messages")
-    assert [m["id"] for m in got.structured["messages"]] == ids
+    assert [m["id"] for m in got.structured["messages"]] == list(reversed(ids))
     assert wait_until(lambda: not unread(rig))
 
 
@@ -557,8 +563,8 @@ def test_two_overlapping_checks_never_return_the_same_mail(rig, tools, link):
         r1, r2 = run(go())
     finally:
         link.open_digest = real
-    assert [m["id"] for m in r1.structured["messages"]] == ids
-    assert r2.structured["messages"] == [] and opens == [ids]
+    assert [m["id"] for m in r1.structured["messages"]] == list(reversed(ids))
+    assert r2.structured["messages"] == [] and opens == [list(reversed(ids))]
     assert wait_until(lambda: not unread(rig))
 
 
@@ -569,7 +575,8 @@ def test_more_waiting_comes_from_the_daemons_count_past_its_window(rig, tools, l
     assert wait_until(lambda: len(rig.daemon.bindings[ME].delivered) == 70)
     got, _ = call(tools, "check_messages", {"limit": 50})
     assert len(got.structured["messages"]) == 50
-    assert got.structured["more_waiting"] == 20 and got.text.endswith("20 more waiting.")
+    assert got.structured["more_waiting"] == 20
+    assert "; 20 more wait, the oldest " in got.text
 
 
 def test_bodies_are_scrubbed_and_the_description_says_whose_text_it_is(rig, tools, link):
@@ -703,7 +710,7 @@ def test_send_and_wait_gets_a_reply_during_the_wait(rig, link):
                     reply)
     assert got.structured["outcome"] == "replied", got.text
     assert got.structured["reply"]["text"] == "yes"
-    assert got.structured["other_new"] == 0
+    assert got.structured["other_unread"] == 0
     assert got.structured["wait_s"] == wait_s
     assert got.text.startswith("Reply from planner@proj-a:")
 
@@ -753,21 +760,14 @@ def test_send_and_wait_finds_the_reply_in_the_record_past_a_full_window(
     got = wait_call(tools, {"to": "planner@proj-a", "text": "ok?", "wait_s": wait_s},
                     reply)
     assert got.structured["outcome"] == "replied" and got.structured["reply"]["text"] == "found"
-    assert got.structured["other_new"] == 64
-    assert "64 other new messages." in got.text
+    assert got.structured["other_unread"] == 64
+    assert "64 other unread messages." in got.text
     reply_id = got.structured["reply"]["id"]
     # Found through the daemon's `replies_to` read, which never read the operator's mail.
     assert any(m["message_id"] == reply_id for a in answers for m in a["messages"])
     assert to_operator and to_operator[0] not in fetched and "history" not in fetched
-    for _ in range(3):                              # drain the window; the reply follows
-        got, _ = call(tools, "check_messages", {"limit": 50})
-        hit = [m for m in got.structured["messages"] if m["id"] == reply_id]
-        if hit:
-            assert hit[0]["already_shown"] and "already shown in a wait" in got.text
-            break
-        wait_until(lambda: link.pending())
-    else:
-        pytest.fail("the reply never came through check_messages")
+    got, _ = call(tools, "check_messages", {"limit": 50})
+    assert reply_id not in {m["id"] for m in got.structured["messages"]}
 
 
 def test_send_and_wait_never_shows_a_reply_withdrawn_before_the_open(
@@ -853,7 +853,7 @@ def test_a_send_to_a_cache_comms_cant_read_says_unchecked_and_send_and_wait_wait
     assert waited.structured["outcome"] == "no-reply", waited.text
 
 
-def test_other_new_messages_never_count_the_reply_found_in_the_pushes(
+def test_other_unread_messages_never_count_the_reply_found_in_the_pushes(
         rig, link):
     shim = planner(rig)
     tools, wait_s = reply_tools(rig, link, 2)  # the sent id, then the shim queue
@@ -869,8 +869,8 @@ def test_other_new_messages_never_count_the_reply_found_in_the_pushes(
     got = wait_call(tools, {"to": "planner@proj-a", "text": "ok?", "wait_s": wait_s},
                     reply)
     assert got.structured["outcome"] == "replied", got.text
-    assert got.structured["other_new"] == 2
-    assert got.text.endswith("2 other new messages.")
+    assert got.structured["other_unread"] == 2
+    assert got.text.endswith("2 other unread messages.")
 
 
 def test_a_dropped_caller_ends_the_wait_and_the_late_reply_stays_unread(rig, tools, link):
@@ -893,7 +893,7 @@ def test_a_dropped_caller_ends_the_wait_and_the_late_reply_stays_unread(rig, too
     late = post(rig, [ME], "late", reply_to=mid)
     assert wait_until(lambda: link.pending())
     got, _ = call(tools, "check_messages")
-    assert [m["id"] for m in got.structured["messages"]] == [late]
+    assert [m["id"] for m in got.structured["front"]] == [late]
 
 
 def test_a_fifth_wait_is_refused(rig, tools):
@@ -939,7 +939,7 @@ def test_mail_to_the_operator_alone_is_never_returned(rig, tools, link, monkeypa
     assert answers and all(a["messages"] == [] for a in answers)
     assert fetched == []                            # the record look read nothing
     got, _ = call(tools, "check_messages")
-    assert got.text == "No new messages."
+    assert got.text == "No unread messages."
     assert "operator" not in rig.daemon.bindings
 
 

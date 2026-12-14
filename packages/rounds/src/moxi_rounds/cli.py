@@ -15,6 +15,7 @@
     moxi rounds check [ROUND STAGE] [--step NAME | --full] [--timeout-s N] [--no-wait]
                       [--urgent | --lane NAME] [--as NAME]
     moxi rounds precheck [ROUND STAGE] [--part ID | --wait] [--as NAME]
+    moxi rounds render [ROUND STAGE] [--max-pages N] [--at base] [--no-wait] [--as NAME]
     moxi rounds finish [ROUND STAGE] [--again ID | --urgent | --leave] [--as NAME]
     moxi rounds merge-target [ROUND STAGE] [--as NAME]
     moxi rounds ask ROUND|PROJECT TEXT --from PTR [--blocks LIST|none] [--record PTR]
@@ -250,6 +251,13 @@ and the settings fingerprint read now on stdin, and its output in `precheck-<n>.
 the scratch folder. It takes no place of the machine's check lock. A result is recorded
 only when it carries the run id rounds made for it; a part that runs on detached is
 recorded as started, and `--wait` records its result once it ends.
+`render` runs the project's `render.command` for a build at its tip, in its worktree,
+under the machine's check lock, and records the run as `render.ran`: the screenshots of
+the pages the build changes go to rounds' `shots` store with an `index.json`, which it
+checks (the rounds README's "The render index") and copies into the round's folder. It
+runs only while the build owes the render step; open findings don't refuse it. `--at
+base` shoots the pages of the open render findings marked `before` at the build's merge
+base instead. It keeps the build's two newest sets; finish and drop remove them all.
 `finish` finishes a build at its branch's tip once every gate of finish holds there:
 it takes the repo's finish lock (a ref, `refs/rounds/finishing/<into>` or the repo's
 `lock_ref`), reads the gates the target's moves can change again, runs the repo's
@@ -2061,7 +2069,14 @@ def _declare_check(verbs) -> None:
             "(check_by = \"cloud\"), it runs nothing here: it asks for the check, "
             "recording the request and the branch its code and result go to, and exits "
             "1 while it is pending; once the result is on that branch it reads it and "
-            "records it, exiting 0 when it is green and 1 otherwise.")
+            "records it, exiting 0 when it is green and 1 otherwise. For a stage that "
+            "names target systems, a check that finds the tip checked also prints the "
+            "git commands that push the tip to its proof ref, <full_ref prefix><B12>-"
+            "<branch>, and remove it; rounds pushes nothing. With --systems it runs no "
+            "check: it reads the proof run of the tip on each target system and the "
+            "target's reference run, records the read, prints each system's reading with "
+            "its own and excused failures, and exits 0 when every system is met, 1 "
+            "otherwise, pending included.")
     parser = verbs.add_parser("check", help=said, description=said)
     parser.add_argument("round", metavar="ROUND", nargs="?",
                         help="the round, <project>/<slug>; left out in a build's "
@@ -2107,6 +2122,10 @@ def _declare_check(verbs) -> None:
                         help="for a build checked in a cloud session: run its scoped "
                              "check here, as a project checked here would, in place of "
                              "the cloud's; its pass meets the check")
+    parser.add_argument("--systems", action="store_true",
+                        help="for a stage that names target systems: run no check; read "
+                             "the proof run of the build's tip on those systems and "
+                             "record the read, which the check step and finish need")
     parser.add_argument("--if-due", action="store_true", dest="if_due",
                         help="run nothing and record nothing when a run is already "
                              "recorded at the tip, of any result, or the build is "
@@ -2130,6 +2149,8 @@ def _check(args, out) -> int:
         raise BadArgument(f"{name} is named with no stage, and a check is of one build",
                           f"moxi rounds check {name} B<n>, or moxi rounds check in the "
                           "build's worktree")
+    if args.systems:
+        return _systems_read(name, stage, args, out)
     ran = checking.check(name, stage, by=_actor(args), step=args.step,
                          full=args.full, timeout_s=args.timeout_s, wait=not args.no_wait,
                          say=lambda line: print(line, file=sys.stderr, flush=True),
@@ -2137,12 +2158,21 @@ def _check(args, out) -> int:
                          ask_again=args.again, wait_for_result=args.wait,
                          local=args.local)
     if isinstance(ran, checking.CiChecked):
-        return _ci_checked(ran, args, out)
+        code = _ci_checked(ran, args, out)
+        if ran.passed and ran.reading is not None:
+            _proof_push(ran.name, ran.stage, ran.commit, ran.reading.get("merge_base"), out)
+        return code
     if isinstance(ran, cloud_check.CloudChecked):
-        return _cloud_checked(ran, args, out)
+        code = _cloud_checked(ran, args, out)
+        if ran.passed:
+            _proof_push(ran.name, ran.stage, ran.commit, ran.merge_base, out)
+        return code
     if isinstance(ran, checking.NotRun):
         print(ran.line, file=out)
         code = ran.exit_code
+        if (code == 0 and ran.step == checking.CHECK and ran.run is not None
+                and ran.run.get("commit") == ran.commit):
+            _proof_push(ran.name, ran.stage, ran.commit, ran.run.get("merge_base"), out)
         return code if isinstance(code, int) and 0 <= code <= 255 else codes.ERROR
     code = ran.exit_code
     how = ("passed" if ran.passed else "was ended at its time limit" if code is None
@@ -2153,7 +2183,157 @@ def _check(args, out) -> int:
     print(f"ran: {shlex.join(ran.argv)}", file=out)
     print(f"output: {ran.output}", file=out)
     _warn_of(ran.failed, args.prog, args.verb)
+    if ran.passed and ran.step == checking.CHECK:
+        _proof_push(ran.name, ran.stage, ran.commit, ran.merge_base, out)
     return codes.OK if ran.passed else codes.ERROR
+
+
+def _proof_push(name: str, stage: str, tip: str, merge_base: str | None, out) -> None:
+    """Print, for a stage that names target systems, the commands that push its checked
+    tip to its proof ref and remove it (`system_check.push_lines`); nothing for a stage
+    that names none."""
+    from . import system_check
+
+    for line in system_check.push_lines(name, stage, tip=tip, merge_base=merge_base):
+        print(line, file=out)
+
+
+def _systems_read(name: str, stage: str, args, out) -> int:
+    """`check --systems`: read the proof run of the build's tip on its target systems
+    and record the read (`system_check.read`); exit 0 when every system is met."""
+    from . import system_check
+
+    system_check.refuse_with(**{
+        "--step": args.step is not None, "--full": args.full, "--again": args.again,
+        "--wait": args.wait, "--local": args.local, "--lane": args.lane is not None,
+        "--urgent": args.urgent})
+    done = system_check.read(name, stage, by=_actor(args))
+    event = done.event
+    run = ("no proof run" if event.get("run") is None
+           else f"run {event['run']} on {event.get('ref')}")
+    print(f"systems {done.name} {done.stage} at {done.commit[:12]} (base "
+          f"{str(done.merge_base)[:12]}): {run}" + (f"   {event['url']}" if event.get("url")
+                                                    else ""), file=out)
+    reference = event.get("reference_run")
+    if reference is not None:
+        print(f"reference: run {reference} on {event.get('reference')}", file=out)
+    for system in event.get("systems") or ():
+        one = (event.get("readings") or {}).get(system) or {}
+        own_ids = _failure_ids(one.get("own"))
+        excused = _failure_ids(one.get("excused"))
+        met = "met" if system_check.is_met(one) else "not met"
+        print(f"  {system}: {one.get('reading')}, {met}; own: {own_ids or 'none'}; "
+              f"excused: {excused or 'none'}", file=out)
+    for line in done.push:
+        print(line, file=out)
+    _warn_of(done.failed, args.prog, args.verb)
+    return codes.OK if done.met else codes.ERROR
+
+
+def _failure_ids(failures) -> str:
+    """The ids of `failures`, each its test or, with none named, its job."""
+    return ", ".join(str(one.get("test") or one.get("job")) for one in failures or ())
+
+
+# -- render ------------------------------------------------------------------------------
+
+#: How many of the render command's last output lines a run with no set prints.
+RENDER_TAIL_LINES = 20
+
+
+def _declare_render(verbs) -> None:
+    said = ("Run the project's render.command for a build at its tip, in the build's "
+            "worktree, to take a set of screenshots of the pages it changes for the "
+            "render judge, then check the set's index.json and record the run. Refused, "
+            "with nothing run, unless the build owes the render step at its tip, the "
+            "project sets render.command, and the worktree is on the build's branch with "
+            "nothing uncommitted. Its output goes to render-<n>.log in the build's "
+            "scratch folder. It keeps the build's two newest sets; the build's finish or "
+            "drop removes them all, and the round's folder keeps each set's index copy. "
+            "It exits non-zero when it took no set.")
+    parser = verbs.add_parser("render", help=said, description=said)
+    parser.add_argument("round", metavar="ROUND", nargs="?",
+                        help="the round, <project>/<slug>; left out in a build's "
+                             "worktree, the round of the open build on the branch "
+                             "checked out there")
+    parser.add_argument("stage", metavar="STAGE", nargs="?",
+                        help="the stage whose build is shot, B<n>; given with ROUND")
+    parser.add_argument("--max-pages", metavar="N", type=int, dest="max_pages",
+                        help="shoot at most N pages this run, in place of the recorded "
+                             "render.max_pages")
+    parser.add_argument("--at", choices=("base",), dest="at_base",
+                        help="base: shoot the pages of the open render findings marked "
+                             "before at the build's merge base with its target, to tell "
+                             "a defect the page already had from a new one")
+    parser.add_argument("--no-wait", action="store_true", dest="no_wait",
+                        help="refuse at once when no place of this machine's check "
+                             "lock can be taken now, in place of waiting in line")
+    _writes(parser)
+
+
+def _render(args, out) -> int:
+    from . import render_step
+
+    name, stage = args.round, args.stage
+    if name is None:
+        from . import by_branch
+
+        found = by_branch.find(os.getcwd(), verb="render")
+        name, stage = found.round, found.stage
+    elif stage is None:
+        raise BadArgument(f"{name} is named with no stage, and a set is of one build",
+                          f"moxi rounds render {name} B<n>, or moxi rounds render in the "
+                          "build's worktree")
+    ran = render_step.render(name, stage, by=_actor(args), at_base=args.at_base == "base",
+                             max_pages=args.max_pages, wait=not args.no_wait,
+                             say=lambda line: print(line, file=sys.stderr, flush=True))
+    where = f"{ran.name} {ran.stage} at {ran.head[:12]}" + (
+        f" (the base of {ran.tip[:12]})" if ran.shot_at == render_step.AT_BASE else "")
+    code = ran.exit_code
+    if ran.empty:
+        print(f"render {where}: nothing to shoot at {ran.tip[:12]}, in "
+              f"{ran.duration_s:g} s", file=out)
+    elif ran.has_set:
+        print(f"render {where}: {ran.pages} page{'' if ran.pages == 1 else 's'} shot, in "
+              f"{ran.duration_s:g} s", file=out)
+    else:
+        how = ("was ended at its time limit" if code is None
+               else f"failed: exit {code}" if code != 0
+               else "wrote no index the judge can read")
+        print(f"render {where}: no set, the command {how}, in {ran.duration_s:g} s",
+              file=out)
+    print(f"ran: {shlex.join(ran.argv)}", file=out)
+    print(f"output: {ran.output}", file=out)
+    if ran.has_set:
+        print(f"set: {ran.shots_dir}", file=out)
+        print(f"index: {ran.shots_dir / render_step.INDEX_FILE}", file=out)
+        print(f"copy: {ran.copy}", file=out)
+        for one in ran.missing:
+            print(f"missing: {one.get('page')} ({one.get('why')})", file=out)
+    elif ran.problems:
+        for problem in ran.problems:
+            print(f"index: {problem}", file=out)
+    else:
+        for line in _last_lines(ran.output, RENDER_TAIL_LINES):
+            print(f"  {line}", file=out)
+    for place in ran.removed:
+        print(f"removed: {place}", file=out)
+    for kept in ran.kept:
+        print(f"kept: {kept.place}: {kept.why}", file=out)
+    _warn_of(ran.failed, args.prog, args.verb)
+    return codes.OK if ran.has_set else codes.ERROR
+
+
+def _last_lines(path: os.PathLike, count: int) -> list[str]:
+    """The last `count` lines of the file at `path`, none when it can't be read."""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - 64 * 1024))
+            text = fh.read().decode(errors="replace")
+    except OSError:
+        return []
+    return text.splitlines()[-count:]
 
 
 # -- precheck ----------------------------------------------------------------------------
@@ -3333,6 +3513,7 @@ _DECLARE: tuple[Callable, ...] = (
     _declare_claim,
     _declare_check,
     _declare_precheck,
+    _declare_render,
     _declare_finish,
     _declare_merge_target,
     _declare_ask,
@@ -3371,6 +3552,7 @@ _VERBS: dict[str, Callable] = {
     "open": _open,
     "precheck": _precheck,
     "queue": _queue,
+    "render": _render,
     "rule": _rule,
     "search": _search,
     "serve": _serve,

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A queued round job on Antigravity adds its round stage's scratch folder to agy's
+  workspace through `--add-dir`, after its hand-off folder, when the job runs in the
+  open build's worktree. When no folder is passed, the launch's reach line says why.
+- `moxi_launcher.api.stuck(session_id)` reads whether a launched session's current
+  request-free stretch carries a stuck mark, so another module can hold work for it.
 - A queued Antigravity run adds its own hand-off folder to agy's workspace through
   `--add-dir`. The plain-harness catalog's `reach` field names that path-list row; the
   launch records and previews the folder, while harnesses without `reach` are unchanged.
@@ -27,6 +32,22 @@
   `queue.context_handoffs` only for a context end whose run made no known commit. A run
   that committed records `spent: false` on its `context_handoff` and continues. Every
   other job spends on each context end, and a record with no `spent` key still counts.
+- Child presets take `refire = "feed"` to queue later prompts and named asks for an
+  `until-report` child instead of replacing it, and `parent_replies = "feed"` or
+  `"feed-and-wait"` to add the parent's visible reply to that queue. The wait form also
+  holds a prompt-fired child's report for its first reply. `parent_instructions` adds
+  start context to the parent while the child is on. Preset checks warn when `refire`
+  is set on a `with-parent` child or parent replies lack a feed queue, and refuse feed
+  refiring where turns cannot steer or parent replies where it can read no reply text.
+- Child reports take `checklist`, `stream_findings` and `at_limit`. A child that receives
+  parent replies defaults to the built-in assumptions and prompt-claims checklist, and
+  an explicit empty list turns it off. `late_report = "wake"` keeps findings and the
+  final report hidden until the parent's turn ends, and is refused where turns cannot
+  add context to a tool result. Preset checks refuse a checklist entry that is not a
+  built-in item or `Heading: what to check`, with turns' own rule. `report_grace_s`
+  adds 60 seconds by default to the positive seconds run limit a reporting child
+  runs under, its own or, for a fork, its parent's, and registers that sum as its
+  life bound.
 - A child preset takes `parent_refuse`, a list of `command:<words>` and `tool:<name>`
   entries (default `[]`). The launch that turns the child on stamps the list on the
   parent session through turns' tool-list guard, which refuses those calls there and
@@ -383,6 +404,17 @@
   and use the operator copy when no agent remains. Cold-lead alerts follow the same route
   and tell whoever can relaunch the lead. Doctor warns about a live launch with no awake
   agent route, and `moxi launcher show` lists each operator copy and ring result.
+- The launcher now has an outside relaunch job for a stuck Claude slot session. On Linux
+  and macOS it checks the recorded process, turns, subagents, recent model requests and
+  person use of the pane first. The close gives the root process 10 seconds to end,
+  watches for new descendants during that grace, and ends each remaining descendant by
+  pid and start time before it replays the launch. Windows holds the run without closing
+  anything.
+- An outside relaunch carries `relaunch.pass_env` names from the old process, or from the
+  launch's recorded base environment when that process cannot be read. It chooses the
+  newest valid self-relaunch handoff, then the seat's waiting handoff, and otherwise
+  writes a private pointer handoff. The replacement's first turn says why the launcher
+  closed it and points to `moxi sessions read` when sessions is installed.
 - Automatic context compaction is off by default for launches. Claude gets
   `DISABLE_AUTO_COMPACT=1` plus per-run `autoCompactEnabled: false` and
   `idleCompaction: false` settings. Codex has no true off switch, so each launch uses

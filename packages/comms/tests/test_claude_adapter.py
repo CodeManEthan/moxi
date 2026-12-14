@@ -520,6 +520,7 @@ def test_a_carried_digest_settles_unhandled_at_a_look_that_reads_its_turn_gone(
     assert wait_until(lambda: a.session is None)
     time.sleep(0.3)
     assert mid not in turn_frames(frames, "unhandled_ids")
+    rig.clock.advance(5)
     again = endpoints(open_turn=next_turn)
     assert wait_until(lambda: a.session is not None and a.looks == 2)
     assert wait_until(lambda: mid in turn_frames(frames, "unhandled_ids"))

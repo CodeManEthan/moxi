@@ -148,6 +148,19 @@ def judge(listed: Agents, record_path: str | None, *, now: float | None = None,
     return replace(listed, entries=tuple(entries))
 
 
+def ends_turn(path: str | Path) -> bool:
+    """Whether a transcript's last `user` or `assistant` record is an assistant record
+    whose `stop_reason` is `end_turn` (condition 3 above), read from its last
+    `TAIL_BYTES`. False when it cannot tell."""
+    try:
+        _, last_turn = _tail(Path(path))
+    except _Unknown:
+        return False
+    message = last_turn.get("message")
+    return (last_turn.get("type") == "assistant" and isinstance(message, dict)
+            and message.get("stop_reason") == "end_turn")
+
+
 def _descendants(agent_id: str, children: dict[str, list[str]]) -> list[str]:
     """Every agent whose `parent_id` chain leads to `agent_id`."""
     out: list[str] = []

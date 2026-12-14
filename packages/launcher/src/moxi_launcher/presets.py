@@ -66,6 +66,7 @@ from moxi.paths import Layout
 
 # keep-sorted start
 from . import catalog
+from . import children
 from . import slots
 from .catalog import BadValue
 from .catalog import NeedsModule
@@ -521,6 +522,16 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
             out.append(Problem(where, None, exc.problem, exc.hint, code=exc.code,
                                child=exc.child))
 
+    def warn(where: str, child: children.Child) -> None:
+        for problem in children.warnings(child):
+            mark = (where, child.preset, "child-warning", problem) if per_where else (
+                child.preset, "child-warning", problem)
+            if mark in seen:
+                continue
+            seen.add(mark)
+            out.append(Problem(where, None, problem, children.warning_hint(problem),
+                               code="child-warning", level=WARNING, child=child.preset))
+
     def collect(where: str, name: str, values, harness: str, origin: str, *,
                 caller: bool = False):
         """Every problem of one resolved child in one context, added under `where`;
@@ -536,10 +547,13 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
                                          caller=caller)
             own = children.nested(values)
             if not own:
+                warn(where, child)
                 return child
-            return children.with_own_children(
+            resolved = children.with_own_children(
                 cat, child, own, harness=harness, available=avail,
                 conditions=conditions, has_parent_name=None, briefs=None)
+            warn(where, resolved)
+            return resolved
         except children.ChildRefused as exc:
             add(where, exc)
             skipped_first = False
@@ -2780,6 +2794,8 @@ def resolve(request, *, presets: Presets | None = None,
                       typed=frozenset(n for n, s in sources.items() if s == TYPED), env=env)
     kids = _children_on(request, found=presets, preset=preset, harness=harness,
                         identity=identity, available=avail, env=env)
+    warnings += [f"child.{kid.preset}: {warning}" for kid in kids
+                 for warning in children.warnings(kid)]
     links = {name for name, on in (
         ("turns", turns), ("comms", identity is not None or posture.startswith(WITH)),
         ("projects", project is not None), ("slots", target == "slot"),

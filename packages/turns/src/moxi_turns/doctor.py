@@ -37,8 +37,10 @@ The doctor adds readings and denies nothing.
 from __future__ import annotations
 
 import importlib
+import json
 import os
 import re
+import shutil
 import time
 from collections.abc import Iterator
 
@@ -46,7 +48,7 @@ from moxi import doctor as moxi_doctor
 from moxi import times
 from moxi.config import ConfigError
 
-from . import client, config, hooktimes, kept, listeners, protocol
+from . import adapters, client, config, hooktimes, kept, listeners, protocol
 
 MODULE = "turns"
 
@@ -55,14 +57,8 @@ ADAPTER_ROWS: tuple[str, ...] = (
     "moxi_turns.claude_setup:rows", "moxi_turns.codex:rows", "moxi_turns.opencode:rows",
     "moxi_turns.pi_endpoint:rows", "moxi_turns.pi_setup:rows",
 )
-#: `"package.module:Class"` of each harness's adapter, whose `tool_points` say where a
-#: guard can run there.
-HARNESS_CLASSES: dict[str, str] = {
-    "claude": "moxi_turns.claude_endpoint:ClaudeHarness",
-    "codex": "moxi_turns.codex:CodexHarness",
-    "opencode": "moxi_turns.opencode:OpenCodeHarness",
-    "pi": "moxi_turns.pi_endpoint:PiHarness",
-}
+#: Each harness's adapter class, whose `tool_points` say where a guard can run there.
+HARNESS_CLASSES = adapters.ADAPTER_CLASSES
 #: Where a guard runs on a harness with a pre-tool point.
 GUARD_PLACES = {"claude": "in the runner", "codex": "behind the hook",
                 "opencode": "in the plugin", "pi": "in the extension"}
@@ -80,6 +76,8 @@ GUARD_SETUPS: dict[str, str] = {"claude": "moxi_turns.claude_setup",
 #: A guard's import (its module's guards, then its judge) slower than this, in
 #: milliseconds, is a warn.
 IMPORT_WARN_MS = 10.0
+#: How long an ACP adapter's version command may run, in seconds.
+ACP_VERSION_WAIT_S = 5.0
 
 
 def Row(name: str, *, ok: bool, detail: str, fix: str | None = None) -> moxi_doctor.Row:  # noqa: N802 -- the adapter row protocol uses this constructor name
@@ -97,7 +95,7 @@ def check() -> Iterator[moxi_doctor.Row]:
     yield from _listener_rows(registry)
     yield from _guard_rows(settings)
     yield from _additions_rows()
-    yield from _endpoint_rows()
+    yield from _endpoint_rows(settings)
     yield from _kept_rows()
     yield _codex_limits_row()
     yield from _hook_rows()
@@ -380,7 +378,8 @@ def _additions_rows() -> list[moxi_doctor.Row]:
         return [Row("additions", ok=False, detail=f"could not be checked: {type(exc).__name__}: {exc}")]
 
 
-def _endpoint_rows() -> Iterator[moxi_doctor.Row]:
+def _endpoint_rows(settings=None) -> Iterator[moxi_doctor.Row]:
+    agent_records = _acp_agent_records()
     live = client.sessions()
     yield Row("endpoints", ok=True, detail=f"{len(live)} live under {client.runtime_dir()}")
     for s in live:
@@ -404,6 +403,8 @@ def _endpoint_rows() -> Iterator[moxi_doctor.Row]:
                 "tool_io_dropped and neither",
                 "a row whose listener needs every such result reads it another way, or "
                 "leaves that tool out of its tools option")
+    yield from _acp_rows(settings, agent_records)
+    yield from _orphaned_acp_rows(agent_records, {s.dir for s in live})
     for endpoint_dir in protocol.v1_endpoint_dirs(client.runtime_dir()):
         yield moxi_doctor.Row(
             MODULE, f"endpoints: v1 {endpoint_dir}", "warn",
@@ -411,6 +412,129 @@ def _endpoint_rows() -> Iterator[moxi_doctor.Row]:
             "removes",
             "reload that session's plugins or restart it; once no turns 0.1 session "
             "runs, remove the directory")
+
+
+def _acp_agent_records() -> list[tuple[object, dict, dict]]:
+    """Readable ACP agent records, captured before dead endpoints are swept."""
+    found = []
+    for endpoint_dir in protocol.v2_endpoint_dirs(client.runtime_dir()):
+        try:
+            text = (endpoint_dir / protocol.ACP_AGENT).read_text(encoding="utf-8")
+            record = json.loads(text)
+        except (OSError, ValueError):
+            continue
+        if isinstance(record, dict):
+            found.append((endpoint_dir, protocol.read_hello(endpoint_dir) or {}, record))
+    return found
+
+
+def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
+        -> Iterator[moxi_doctor.Row]:
+    """One base row for each registered ACP profile."""
+    from moxi import proc
+
+    from .acp import profiles
+
+    selected: dict[str, tuple[float, object, object]] = {}
+    for _, hello, record in records:
+        harness = record.get("harness") or hello.get("harness")
+        if not isinstance(harness, str):
+            continue
+        started = record.get("started")
+        order = float(started) if isinstance(started, (int, float)) else 0.0
+        if harness not in selected or order > selected[harness][0]:
+            selected[harness] = (order, record.get("protocol_version"),
+                                 record.get("agent_version"))
+    values = {} if settings is None else settings
+    for name in profiles.names():
+        profile = profiles.get(name)
+        try:
+            argv = profile.argv(values, os.environ)
+        except Exception as exc:  # noqa: BLE001 -- a doctor reports the profile fault
+            yield Row(f"ACP {name}", ok=False,
+                      detail=f"its command could not be read: {type(exc).__name__}: {exc}")
+            continue
+        command = _found_command(argv[0]) if argv else None
+        _, protocol_version, agent_version = selected.get(name, (0.0, None, None))
+        protocol_text = f"ACP v{protocol_version}" if isinstance(protocol_version, int) \
+            else "no protocol version recorded"
+        if command is None:
+            asked = argv[0] if argv else "an empty command"
+            yield moxi_doctor.Row(MODULE, f"ACP {name}", "off",
+                                  f"{asked} was not found; {protocol_text}")
+            continue
+        version_cmd = profile.version_cmd
+        if version_cmd:
+            default_argv = profile.command(values, os.environ)
+            if version_cmd[:len(default_argv)] == default_argv:
+                version_cmd = (*argv, *version_cmd[len(default_argv):])
+            elif argv != default_argv:
+                version_cmd = (*argv, *version_cmd[1:])
+            if version_cmd and version_cmd[0] == argv[0]:
+                version_cmd = (command, *version_cmd[1:])
+        else:
+            version_cmd = argv
+        try:
+            done = proc.run(version_cmd, timeout_s=ACP_VERSION_WAIT_S,
+                            env=os.environ)
+            output = _process_text(done.stdout) or _process_text(done.stderr)
+        except Exception as exc:  # noqa: BLE001 -- a doctor reports a bounded probe
+            yield moxi_doctor.Row(
+                MODULE, f"ACP {name}", "warn",
+                f"command {command}; its version could not be read: "
+                f"{type(exc).__name__}: {exc}; tested {profile.tested}; {protocol_text}")
+            continue
+        version = _first_version(output)
+        if version is None and isinstance(agent_version, str):
+            version = agent_version
+        state = "ok" if done.returncode == 0 and version == profile.tested else "warn"
+        if done.returncode != 0:
+            version_text = f"version command exited {done.returncode}"
+        elif version is None:
+            version_text = "version not found"
+        else:
+            version_text = f"version {version}"
+        yield moxi_doctor.Row(
+            MODULE, f"ACP {name}", state,
+            f"command {command}; {version_text}, tested {profile.tested}; {protocol_text}")
+
+
+def _found_command(word: str) -> str | None:
+    if os.path.dirname(word):
+        return word if os.path.isfile(word) else None
+    return shutil.which(word)
+
+
+def _process_text(value) -> str:
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace").strip()
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _first_version(text: str) -> str | None:
+    found = re.search(r"(?<![0-9])([0-9]+(?:\.[0-9]+)+(?:[-+][0-9A-Za-z.-]+)?)", text)
+    return None if found is None else found.group(1)
+
+
+def _orphaned_acp_rows(records: list[tuple[object, dict, dict]], live_dirs: set) \
+        -> Iterator[moxi_doctor.Row]:
+    """Warn about an identity-matched ACP agent whose endpoint host is gone."""
+    from moxi import proc
+
+    for endpoint_dir, hello, record in records:
+        if endpoint_dir in live_dirs:
+            continue
+        pid, started = record.get("pid"), record.get("started")
+        if isinstance(pid, bool) or not isinstance(pid, int) \
+                or isinstance(started, bool) or not isinstance(started, (int, float)):
+            continue
+        if not proc.alive(proc.ProcId(pid, float(started))):
+            continue
+        harness = record.get("harness") or hello.get("harness") or "ACP"
+        yield moxi_doctor.Row(
+            MODULE, f"orphaned {harness} agent pid {pid}", "warn",
+            "the ACP agent is still running after its endpoint host ended; the doctor "
+            "reports it and sends no signal")
 
 
 def _kept_rows(now: float | None = None) -> Iterator[moxi_doctor.Row]:

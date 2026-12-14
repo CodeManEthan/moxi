@@ -24,7 +24,7 @@ from conftest import LAUNCHES, WrapperHandle, wait_until
 import bind_kit
 from moxi import exit as moxi_exit
 from moxi_comms import api, claimfile, cli, reserved, secrets
-from moxi_comms.adapters import codex_wrapper
+from moxi_comms.adapters import codex_wrapper, hosted_wrapper
 from moxi_comms.adapters.codex_roster import record_write_root
 from moxi_comms.adapters.codex_wrapper import Refused, build_parser, plan
 from moxi_comms.claimhold import CLAIM_SOCKET_ENV
@@ -505,7 +505,7 @@ def test_a_headless_launch_the_wrapper_refuses_exits_2_before_any_fork(
     with pytest.raises(Refused) as refused:
         plan(args(*argv), cwd=str(tmp_path))
     assert says in str(refused.value)
-    monkeypatch.setattr(codex_wrapper.os, "fork",                 # none on Windows
+    monkeypatch.setattr(hosted_wrapper.os, "fork",                # none on Windows
                         lambda: pytest.fail("nothing is forked for a refused launch"),
                         raising=False)
     assert codex_wrapper.main(argv) == moxi_exit.USAGE
@@ -518,7 +518,7 @@ def test_cold_without_the_cache_module_is_refused(tmp_path, monkeypatch, capsys)
     from conftest import cache_absent
 
     cache_absent(monkeypatch)
-    monkeypatch.setattr(codex_wrapper.os, "fork",                 # none on Windows
+    monkeypatch.setattr(hosted_wrapper.os, "fork",                # none on Windows
                         lambda: pytest.fail("nothing is forked for a refused launch"),
                         raising=False)
     assert codex_wrapper.main([*HEADLESS, "--exit", "cold"]) == moxi_exit.USAGE
@@ -789,7 +789,7 @@ def test_on_windows_the_wrapper_starts_the_host_through_its_launcher_and_finds_i
         chain = [p for p, _ in DEFAULT_PROC.ancestry(host_pid)]
         assert root in chain[2:4], "the host runs under its launcher, under the wrapper"
         log = next(iter(codex_wrapper.log_dir().glob("codex-*.log")))
-        found = f"the Codex host of coder@proj-a is pid {host_pid}, under its launcher "
+        found = f"the hosted session of coder@proj-a is pid {host_pid}, under its launcher "
         assert wait_until(lambda: found in log.read_text(), timeout=PROC_WAIT_S), \
             log.read_text()
     finally:

@@ -80,6 +80,18 @@ answers every permission ask of its session and its subagents' at once, `reject`
 waits on one; with a window the person answers them. It needs Unix sockets, which some
 Windows Pythons lack; `moxi_turns.opencode_host_available()` says whether it can start.
 
+ACP sessions run under `moxi-turns-acp-host`. The host starts one agent process per
+session, speaks newline-framed JSON-RPC over its standard input and output, and serves the
+same turns endpoint as the other adapters. This path runs on Linux, macOS and Windows and
+does not need a terminal or Unix socket. The Claude Code plugins and Pi extension still
+have the platform limits described below. Every ACP harness starts on protocol v1.
+`acp.v2_harnesses` requests v2 once turns ships that layer; naming one before then refuses
+its launch. `acp.commands` replaces a profile's command with exact command words, and
+`acp.bundled_cli` names adapters that should use their bundled vendor CLI instead of your
+installed one. `moxi doctor turns` checks each registered ACP profile's command and tested
+version, shows the selected protocol of a live host, and warns when an agent is still
+running after its host has gone. The doctor never stops that process.
+
 Pi sessions are reached through a Pi extension. It runs inside the Pi process and spawns the session's endpoint,
 `moxi-turns-endpoint --harness pi`, which speaks the Claude runner's own leg: the
 extension submits a delivery as a user message and ties it at the run's start, puts a
@@ -127,6 +139,8 @@ session, `pid` walks up from a process to the nearest harness, and `harness_pid`
 only the endpoint whose harness process has that pid. `descendant_of_pid` walks down to
 the nearest harness strictly below a launcher process. `wait_ready` then waits for that
 session's ready event up to `timeout_s`.
+`moxi_turns.adapter_capabilities(harness)` reads the capability set declared by turns'
+adapter for that harness, or an empty set when turns has no adapter for it.
 
 ## Install
 
@@ -151,8 +165,12 @@ Only a user-scope install reads `endpoint.json`. A launcher can instead load the
 for one launch with `--plugin-dir`: the argv `moxi_turns.launch_additions("claude", ...)`
 returns carries both, and its environment names the endpoint command in
 `MOXI_TURNS_ENDPOINT`. It names the copy's folders when the copy is current, and the
-package's own otherwise. Such a launch writes nothing, so it works from a read-only
-install with no setup run, and many can start at once.
+package's own when no copy was placed. The copy belongs to the environment that placed
+it. When it is behind, a launch from that environment tries the core lock once, places
+the copy again and writes its endpoint file before using it. If the lock is held or a
+different environment owns the shared copy, the launch warns once and uses its package
+folders without changing the copy. A read-only install with no setup run still works,
+and endpoint writes are atomic.
 
 A Pi launch loads turns' extension the same way: the argv
 `moxi_turns.launch_additions("pi", ...)` returns starts with `-e` and the absolute path

@@ -14,8 +14,11 @@ from moxi import config
 
 from moxi_rounds import settings
 
+#: A project with a check and the render judge off, so the config check's notes are the
+#: lanes' alone.
 PROJECT = ('[projects.proj-a]\ncheck = { command = "make check", '
-           'scoped = "make part {base}", timeout_s = 60 }\n')
+           'scoped = "make part {base}", timeout_s = 60 }\n'
+           'render = { enabled = false }\n')
 
 
 def refusal(text: str) -> config.ConfigError:

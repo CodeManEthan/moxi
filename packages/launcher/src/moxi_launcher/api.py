@@ -23,6 +23,7 @@
     alive(session_id) -> bool | None        # interface 5: whether a session still runs
     usage_state_home() -> str | None        # interface 5: queue-observed usage store
     fork_points(session_ids) -> dict        # interface 6: each fork's parent and start
+    stuck(session_id) -> bool               # whether the session's stuck mark still holds
     launch_on(machine, words) -> LaunchedOn # a launch on another machine (`remote`)
     machine_launches() -> list[dict]        # every recorded machine's launches, here too
 
@@ -493,6 +494,14 @@ class LaunchRequest:
     #: A launch for a round's step: `{round, stage, step, role}`, recorded on its row as
     #: `round_step`; None for every other launch.
     round_step: Mapping[str, object] | None = None
+    #: A queued round job's scratch folders, set only by the queue: a plain composer
+    #: adds them to its catalog's `reach` row after the hand-off folder. Empty for
+    #: every other launch.
+    queue_dirs: Sequence[str] = ()
+    #: Why no scratch folder was passed, set only by the queue beside `queue_dirs`:
+    #: a plain composer records it as the launch's `reach` line when it adds none.
+    #: None when a folder was passed or no round job was read.
+    queue_dirs_line: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1671,7 +1680,8 @@ def _with_ids(request, harness: str):
                                    session_id=session_id)
     names = ("seat", "project_preset", "typed", "extra", "off_posture", "left_out",
              "filled", "cwd", "actor", "stamps", "children", "reuse", "append_flags",
-             "stable_prefix", "context_handoff", "queue_stop", "queue_job", "child")
+             "stable_prefix", "context_handoff", "queue_stop", "queue_job", "child",
+             "queue_dirs", "queue_dirs_line")
     given = {name: getattr(request, name, None) for name in names}
     request_id = getattr(request, "request_id", None) or str(uuid.uuid4())
     session_id = getattr(request, "session_id", None)
@@ -1768,6 +1778,27 @@ def launch_kinds(session_ids: Iterable[str], *,
                  timeout_s: float = 1.0) -> dict[str, str | None]:
     """`launch_kind` for each of `session_ids`, read in one opening of the launch log."""
     return store.kinds(session_ids, timeout=timeout_s)
+
+
+def stuck(session_id: str, *, timeout_s: float = 1.0) -> bool:
+    """Whether ``session_id`` has a stuck mark with no model request since it.
+
+    False when no launch holds the id, no launch log exists, the request history cannot
+    be read, the unanswered-input threshold has not been reached, or no ``stuck`` event
+    marks the current request-free stretch. Raises ``Busy`` when the launch log is held
+    past ``timeout_s`` seconds, and ``moxi.store.StoreTooNew`` when a newer launcher
+    wrote it.
+    """
+    from . import stuck as stuck_read
+
+    with store.reading(timeout=timeout_s) as conn:
+        if conn is None or (row := store.resolve(conn, session_id)) is None:
+            return False
+        if not stuck_read._marked(conn, row, session_id, None):
+            return False
+        found = stuck_read.read(conn, row, session_id)
+        return found.stuck and stuck_read._marked(
+            conn, row, session_id, found.newest_request_at)
 
 
 class ForkPoint(NamedTuple):
@@ -2030,6 +2061,7 @@ __all__ = [
     "session_roots",
     "settable_rows",
     "slots_here",
+    "stuck",
     "turn_result_path",
     "usage_state_home",
     "wait_report",

@@ -561,7 +561,10 @@ def test_a_tilde_entry_is_a_file(tmp_path, monkeypatch):
 
 def test_turns_settings_declare_the_keys_with_their_defaults():
     keys = config.schema().keys
-    expect = {"guards.run": ("list", [], "use"),
+    expect = {"acp.v2_harnesses": ("list", [], "start"),
+              "acp.commands": ("table", {}, "start"),
+              "acp.bundled_cli": ("list", [], "start"),
+              "guards.run": ("list", [], "use"),
               "guards.removal": ("bool", False, "use"),
               "kill_guard.enabled": ("bool", False, "use"),
               "guards.no_nested_agents": ("bool", False, "use"),

@@ -7,6 +7,35 @@
 # install suggests the removal guard on, and the kill guard, no-nested-agents guard and
 # question mode off.
 
+[acp.v2_harnesses]
+type = "list"
+items = "str"
+default = []
+doc = "The ACP harnesses that request protocol v2 once turns ships a v2 layer; until then, naming a harness refuses its launch."
+read = "start"
+label = "ACP v2 harnesses"
+line = "Takes effect once turns ships an ACP v2 layer; until then, a named harness does not launch."
+group = "ACP"
+
+[acp.commands]
+type = "table"
+default = {}
+doc = "Per ACP harness, the exact command words that replace its profile's default command."
+read = "start"
+label = "ACP commands"
+line = "Per harness, the command and arguments used in place of its default."
+group = "ACP"
+
+[acp.bundled_cli]
+type = "list"
+items = "str"
+default = []
+doc = "The ACP harnesses whose adapter runs its bundled vendor CLI instead of your installed CLI."
+read = "start"
+label = "Bundled ACP CLIs"
+line = "Every other adapter that bundles a vendor CLI uses your installed CLI."
+group = "ACP"
+
 [guards.removal]
 type = "bool"
 default = false

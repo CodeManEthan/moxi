@@ -35,7 +35,7 @@ And one that is not a `RoundsError`, re-exported from the core:
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from moxi import exit as exits
@@ -96,10 +96,15 @@ class TooNew(Unreadable):
 @dataclass(frozen=True)
 class Unmet:
     """One condition of a verb that does not hold: `reason` says which, and `fix` is the
-    command that makes it hold."""
+    command that makes it hold. A wait of a stage's `commission` says where it comes from
+    in `kind` (one of `steps.WAIT_KINDS`) and names what it waits on in `subject` (a
+    stage, a question, a need or a ruling id), so no reader parses `reason`; elsewhere
+    both are None. Neither takes part in comparing two conditions."""
 
     reason: str
     fix: str
+    kind: str | None = field(default=None, compare=False)
+    subject: str | None = field(default=None, compare=False)
 
     def __post_init__(self):
         if not self.reason or not self.fix:

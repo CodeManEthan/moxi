@@ -79,7 +79,7 @@ from . import settings as own
 from . import state as states
 from .errors import (BadArgument, NoLog, NoRound, Refused, RoundsError, Unmet,
                      Unreadable)
-from .gitreads import Git
+from .gitreads import Git, Snapshots
 
 #: The order the states of a question are shown in.
 _STATES = (questions.OPEN, questions.PARKED, questions.LEFT, questions.RULED,
@@ -97,10 +97,12 @@ class Shown:
     `register_unreadable`. `on_closed` answers whether a round, by name, is closed, and
     `settings` are rounds' settings, read when a build's state is (None: read then).
     `project_lead` is the lead the project's record names, which a round with no lead
-    of its own reads. `others` reads the other rounds of the project a trace row cites
-    (`tracing.rounds_of`), None where none are read. `reads_core` says its switches are
-    shown as the core reads their keys on this machine; without it they are shown from
-    the log alone."""
+    of its own reads. `heads` gives each repo's branch heads to every read of git the
+    round's builds make, so one read of a round reads each repo's heads once (None:
+    read as each is asked). `others` reads the other rounds of the project a trace row
+    cites (`tracing.rounds_of`), None where none are read. `reads_core` says its
+    switches are shown as the core reads their keys on this machine; without it they
+    are shown from the log alone."""
 
     name: str
     project: str
@@ -114,6 +116,7 @@ class Shown:
     on_closed: Callable[[str], bool] | None = None
     settings: object = None
     project_lead: str | None = None
+    heads: Snapshots | None = None
     others: Callable[[str], states.State | None] | None = None
     reads_core: bool = False
 
@@ -523,7 +526,7 @@ def _builds(found: Shown) -> list:
     known = workers.read({found.name: found.state.history, **_other_logs(found)})
     events = {event["n"]: event for event in found.state.history}
     read = open_builds.of_round(found.name, [one.repo for one in every if one.ended is None],
-                                settings=found.settings)
+                                settings=found.settings, heads=found.heads)
     listed = []
     for one in every:
         event = events.get(one.n, {})
@@ -1124,7 +1127,7 @@ def _head(found: Shown) -> dict:
                                        "fix": error.fix}}
     state = found.state
     settings = own.load() if found.settings is None else found.settings
-    seen = checking.seen_of(state, found.name, settings=settings)
+    seen = checking.seen_of(state, found.name, settings=settings, heads=found.heads)
     at = steps.current(state, name=found.name, on_closed=found.on_closed,
                        register=found.register, seen=seen)
     return {**head, "status": state.status,

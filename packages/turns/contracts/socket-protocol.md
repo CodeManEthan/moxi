@@ -13,9 +13,10 @@ as version 1 left them (see "Versions").
 
 Each session turns can reach has one endpoint: one turns process, keyed by its launch.
 
-- The endpoint's name is `<harness>-<nonce>`, where `harness` is `claude`, `codex` or
-  `opencode` and the nonce is minted when the endpoint starts. So the key is the launch,
-  not the session id: a `/clear` keeps the endpoint, and its files follow the new id.
+- The endpoint's name is `<harness>-<nonce>`, where `harness` is `claude`, `codex`,
+  `opencode`, `copilot`, `muse`, `antigravity` or `grok`, and the nonce is minted when the
+  endpoint starts. So the key is the launch, not the session id: a `/clear` keeps the
+  endpoint, and its files follow the new id.
 - Its caller address is `moxi.ipc.address("turns", "<harness>-<nonce>")`. On Linux and
   macOS that is the Unix socket `moxi.paths.socket_path` gives, `RUNTIME/turns/<name>.sock`
   (or a short hashed path under `/tmp/moxi-<uid>/` when that path is too long), with
@@ -90,26 +91,36 @@ A connection's first request is `rpc.hello`, which `moxi.ipc` answers for the en
 
 The session's capabilities:
 
-| capability | Claude Code | Codex | OpenCode | what it offers |
-|---|---|---|---|---|
-| `deliver` | yes | yes | yes | `deliver` |
-| `only-if-idle` | yes | yes | yes | `deliver` with `only_if_idle` |
-| `steer` | yes | yes | no | `steer` |
-| `stop-handler` | yes | yes | no | `stops.handle` |
-| `clear` | yes | no | no | `command` `clear` |
-| `exit` | yes | no | no | `command` `exit` |
-| `compact` | yes | yes | yes | `command` `compact` |
-| `agents` | yes | yes | yes | `agents` |
-| `shells` | no | yes | no | `shells` |
-| `stop-shells` | yes | yes | no | `command` `clear` or `compact` with `stop_shells: true` |
-| `guards` | yes | yes | no | the guard list runs at the session's tool calls |
-| `after-tool` | yes | yes | no | an `after-tool` listener row's text reaches the model after the tool |
-| `usage` | yes | yes | no | Claude Code reports its usage to `usage` listener rows; the Codex host hands each rate-limits reading to `codex_limits` rows and answers `usage.codex_limits` |
-| `mcp-token` | no | yes | no | `mcp.reload` |
-| `environ` | yes | yes | yes | `environ` |
-| `fork` | yes | no | no | `fork` |
-| `keep` | yes | yes | yes | `keep` on `deliver`, `fork` and `fork.continue`, and `ack` |
-| `stale-agents` | yes | no | no | `agents`, `facts.agents` and the busy checks read a stale `waiting` subagent `idle` |
+| capability | Claude Code | Codex | OpenCode | ACP Claude | ACP Codex | ACP OpenCode | Copilot | Muse | Antigravity | Grok | what it offers |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `deliver` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `deliver` |
+| `only-if-idle` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `deliver` with `only_if_idle` |
+| `steer` | yes | yes | no | yes | yes | no | no | no | yes | yes | `steer` |
+| `stop-handler` | yes | yes | no | yes | yes | yes | yes | yes | yes | yes | `stops.handle` |
+| `clear` | yes | no | no | yes | yes | yes | yes | yes | yes | yes | `command` `clear` |
+| `exit` | yes | no | no | yes | yes | yes | yes | yes | yes | yes | `command` `exit` |
+| `compact` | yes | yes | yes | profile | profile | profile | profile | profile | profile | profile | `command` `compact` |
+| `agents` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `agents` |
+| `shells` | no | yes | no | no | no | no | no | no | no | no | `shells` |
+| `stop-shells` | yes | yes | no | profile | profile | profile | profile | profile | profile | profile | `command` `clear` or `compact` with `stop_shells: true` |
+| `guards` | yes | yes | no | profile | profile | profile | profile | profile | profile | profile | the guard list runs at the session's tool calls |
+| `after-tool` | yes | yes | no | profile | profile | profile | profile | profile | profile | profile | an `after-tool` listener row's text reaches the model after the tool |
+| `usage` | yes | yes | no | profile | profile | profile | profile | profile | profile | profile | Claude Code reports its usage to `usage` listener rows; the Codex host hands each rate-limits reading to `codex_limits` rows and answers `usage.codex_limits`; usage readings the profile reports |
+| `reply-text` | yes | yes | no | no | no | no | no | no | no | no | listener events can carry the main loop's visible assistant text |
+| `mcp-token` | no | yes | no | no | no | no | no | no | no | no | `mcp.reload` |
+| `environ` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `environ` |
+| `fork` | yes | no | no | no | no | no | no | no | no | no | `fork` |
+| `keep` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `keep` on `deliver`, `fork` and `fork.continue`, and `ack` |
+| `stale-agents` | yes | no | no | no | no | no | no | no | no | no | `agents`, `facts.agents` and the busy checks read a stale `waiting` subagent `idle` |
+| `interactions` | no | no | no | no | no | no | no | no | no | no | the reserved `interaction.*` methods and notifications |
+| `chat` | no | no | no | no | no | no | no | no | no | no | the reserved `chat` and `chat.*` methods and notifications |
+| `options` | no | no | no | no | no | no | no | no | no | no | the reserved `options` and `options.*` methods |
+| `cancel` | no | no | no | no | no | no | no | no | no | no | the reserved `cancel` method |
+| `turn-end` | no | no | no | no | no | no | no | no | no | no | the reserved `turn.end` method |
+| `interaction-guards` | no | no | no | no | no | no | no | no | no | no | policy guards at ACP interaction points |
+
+`profile` means the ACP profile offers the capability only when its pinned agent and
+launch path provide it. The hello is authoritative for that live session.
 
 `session`, `facts`, `watch` and `wait` are always there and carry no capability. A method or
 option the session lacks is answered with the `capability` error, never a refusal. OpenCode
@@ -183,7 +194,9 @@ is null but for a `fork`'s. turns never acts on a
   `{turn_id, opening, command, started_at}`, or null. `opening` is the opening delivery's
   `{id, ref}`, or null when no delivery opened the turn: the person's own turn when
   `command` is also null, a turns command's turn (a Codex `compact`) when it is not.
-  `started_at` is the wall-clock time (Unix seconds, a float like `at`) the turn began.
+  `started_at` is the wall-clock time (Unix seconds, a float like `at`) the turn began; for
+  a turn the endpoint took over from an earlier load of the harness's plugin (Claude Code,
+  a plugin reload mid-turn) it is the time of the takeover.
   `turn` is set in the same step that sends `turn.started` and cleared in the step that
   sends `turn.ended`. So a watch sees an open turn in its first facts or in a
   `turn.started`, never both and never neither. A turn the endpoint holds for its tie to a
@@ -446,9 +459,11 @@ bound, `command`, `usage.codex_limits` (one app-server request, unless `cached`)
 ### `session`
 
 Result: `{harness, pid, endpoint_pid, session_id, earlier, cwd, nonce, started,
-endpoint_version, mod_version, trouble?, after_tool_dropped?}`.
+endpoint_version, mod_version, transport?, trouble?, after_tool_dropped?}`.
 
-- `harness` is `claude`, `codex` or `opencode`.
+- `harness` is one of the names under "Finding an endpoint". A caller with no note for a
+  name treats it as a harness it knows nothing about and reads what the session offers
+  from the hello's capabilities.
 - `pid` is the harness process, the root of the session's process tree.
 - `endpoint_pid` is the process that serves the endpoint, fixed for its life. A caller that
   names the session's tree uses `pid`; a caller that names the endpoint itself uses
@@ -462,6 +477,7 @@ endpoint_version, mod_version, trouble?, after_tool_dropped?}`.
   wall-clock time it started.
 - `endpoint_version` is turns' package version; `mod_version` the version of the endpoint's
   harness-side code where there is one, else null.
+- `transport` is `acp` on an ACP host and absent on another endpoint.
 - `trouble` is absent when the endpoint is healthy, and otherwise gives the host's current
   load warning or failure.
 - `after_tool_dropped` is absent until an after-tool row that names a tool got a call of
@@ -879,7 +895,7 @@ On a `watch` connection, in the order the endpoint's ledger saw them:
 | `session.ready` | `source`, `session_id` |
 | `turn.started` | `turn_id`, `session_id`, `turn_number`, `deliveries`, `command` |
 | `turn.steered` | `turn_id`, `session_id`, `delivery: {id, ref}` |
-| `turn.ended` | `turn_id`, `session_id`, `turn_number`, `outcome`, `deliveries`, `command`, `error` |
+| `turn.ended` | `turn_id`, `session_id`, `turn_number`, `outcome`, `deliveries`, `command`, `error`, `stop_reason` |
 | `session.gone` | `reason`; the connection closes after it |
 
 - `session.ready` comes at a start, resume, clear or compaction.
@@ -890,11 +906,16 @@ On a `watch` connection, in the order the endpoint's ledger saw them:
   empty for a turn no delivery opened. On `turn.ended` it holds every delivery the turn
   took: the opening one first, then each steered one in the order taken. So a caller needs
   no table of its own: a turn's notifications name each delivery and its `ref`.
+- A `turn.ended` can name a turn the endpoint holds no record of: one whose start went to
+  an earlier load of the harness's plugin, or one the endpoint already ended. Its
+  `deliveries` is then empty, and it still marks a turn boundary.
 - `turn.steered` comes when the harness confirms it took a steered delivery into the
   running turn.
 - `command` is `compact` for a turn the harness ran to compact on a turns command (Codex),
   else null.
 - `error` is the harness's one-line turn error when it supplied one, else null.
+- `stop_reason` is the ACP stop reason on an ACP turn and null on another transport. It is
+  an optional notification field, so an older caller ignores it.
 - A connection that ends without `session.gone` means the endpoint went away.
 
 On a `stops.handle` connection the one notification is `stop.asked`.
@@ -953,11 +974,18 @@ needs that connection.
 ## Reserved names
 
 These are reserved for later additions, each one a hello can carry without a version bump.
-An endpoint of this version offers none of them:
+An endpoint offers one only when its hello names the matching capability:
 
-- the client capability `guards`;
+- the capabilities `interactions`, `chat`, `options`, `cancel`, `turn-end` and
+  `interaction-guards`;
+- the method spaces `interaction.*`, `chat`, `chat.*`, `options`, `options.*`, `cancel`
+  and `turn.end`;
+- the notifications `interaction.*` and `chat.*`;
 - the method spaces `guard.*`, `tool.*`, `usage.*` and `mcp.*` beyond the methods this
   document names, and the notifications `tool.*`.
+
+The client capability `guards` is no longer reserved: `guards` is an offered capability
+in the table above, so its name left this list when the ACP columns landed.
 
 ## Versions
 

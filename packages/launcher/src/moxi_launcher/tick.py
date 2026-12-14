@@ -1586,7 +1586,10 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
     an unmarked one carries none of them. Every headless run, marked or not, carries its
     job id (`queue_job`), which stamps its session for the queue-foreground guard. A
     round step job with no model of its own runs on its tier's model for the entry's
-    harness, and its row records its mark."""
+    harness, and its row records its mark. A round job on a harness whose catalog
+    names a `reach` row also carries its stage's scratch folder (`queue_dirs`), or
+    why none was passed (`queue_dirs_line`); a harness with no `reach` row is not
+    read for it."""
     from . import api
     from .compose import plain
 
@@ -1626,6 +1629,7 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
     stamps = ({selected.stamp: selected.id} if selected is not None else {})
     if marked:
         stamps.update(_round_stop_stamp(job))
+    queue_dirs, queue_dirs_line = _queue_dirs(job, item, found)
     return api.LaunchRequest(
         seat=name if kind == "seat" else None,
         project_preset=name if kind == "project" else None, typed=typed,
@@ -1639,7 +1643,85 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
         queue_stop=str(typed["handoff_to"]) if marked else None,
         queue_job=job.job_id if typed["target"] == "headless" else None,
         stamps=stamps,
-        round_step=found.get(round_step.ROUND_STEP))
+        round_step=found.get(round_step.ROUND_STEP),
+        queue_dirs=queue_dirs, queue_dirs_line=queue_dirs_line)
+
+
+def _canonical_dir(raw: str) -> Path:
+    path = Path(raw).expanduser()
+    try:
+        return path.resolve()
+    except (OSError, ValueError):
+        return path
+
+
+def _queue_dirs(job: queue_store.Job, item: rotation.Entry,
+                found: Mapping[str, Any]) -> tuple[tuple[str, ...], str | None]:
+    """A round job's scratch folder for its launch, and why none was passed.
+
+    Only a harness whose catalog names a `reach` row is read for one, and only a
+    job whose settings carry `round_step` or whose brief carries rounds' fixed
+    line counts as a round job. The folder is passed only when the stage's build
+    is open (`building` or `empty`), the job's resolved folder (`found`'s `cwd`,
+    not `job.cwd` with its caller fallback) is the build's worktree, compared
+    canonically, and the scratch folder exists. Any rounds error counts as no
+    folder; it never refuses the launch.
+    """
+    try:
+        reach = catalog.load(item.harness).reach
+    except Exception:  # noqa: BLE001 -- an unreadable catalog takes no scratch folder
+        return (), None
+    if reach is None:
+        return (), None
+    kept = found.get(round_step.ROUND_STEP)
+    if isinstance(kept, Mapping):
+        round_name, stage = kept.get("round"), kept.get("stage")
+    else:
+        fixed = round_step.brief_round(job.brief or "")
+        if fixed is None:
+            return (), None
+        round_name, stage = fixed.round, fixed.stage
+    if not isinstance(round_name, str) or not round_name:
+        return (), None
+    if stage is None:
+        return (), (f"no scratch folder for {round_name}: "
+                    "a round's own step has no stage")
+    if not isinstance(stage, str) or not stage:
+        return (), f"no scratch folder for {round_name}: it names no stage"
+    label = f"{round_name} {stage}"
+    rounds = round_step.stage_build_api()
+    if rounds is None:
+        return (), (f"no scratch folder for {label}: rounds with interface "
+                    f"{round_step.STAGE_BUILD_INTERFACE} is not available")
+    try:
+        built = rounds.stage_build(round_name, stage)
+    except Exception:  # noqa: BLE001 -- any rounds error counts as no folder
+        return (), f"no scratch folder for {label}: rounds could not read its build"
+    if not isinstance(built, Mapping):
+        return (), f"no scratch folder for {label}: rounds could not read its build"
+    if built.get("state") not in ("building", "empty"):
+        return (), (f"no scratch folder for {label}: "
+                    f"its build is {built.get('state') or 'unreadable'}")
+    worktree, scratch = built.get("worktree"), built.get("scratch")
+    if (not isinstance(worktree, str) or not worktree
+            or not isinstance(scratch, str) or not scratch):
+        return (), (f"no scratch folder for {label}: "
+                    "rounds names no worktree or scratch folder for its build")
+    resolved = found.get("cwd")
+    if not isinstance(resolved, str) or not resolved:
+        return (), (f"no scratch folder for {label}: "
+                    "the job names no folder to compare with its worktree")
+    if _canonical_dir(resolved) != _canonical_dir(worktree):
+        return (), (f"no scratch folder for {label}: the job runs in {resolved}, "
+                    f"not the build's worktree {worktree}")
+    scratch_dir = Path(scratch).expanduser()
+    try:
+        exists = scratch_dir.is_dir()
+    except (OSError, ValueError):
+        exists = False
+    if not exists:
+        return (), f"no scratch folder for {label}: {scratch} is not a folder"
+    return (str(scratch_dir),), None
 
 
 def _round_stop_stamp(job: queue_store.Job) -> dict[str, str]:

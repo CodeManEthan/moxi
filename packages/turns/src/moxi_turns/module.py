@@ -10,12 +10,13 @@ read-only.
 #: Interface 3 adds the fork-parent stamp; interface 4 adds the Codex and OpenCode
 #: agent-shell command lookups used by wrappers that must compare a bare command;
 #: interface 5 adds the run limit's hand-off file in its stamp, `run_limit_reached` and
-#: `run_limit_covers`.
+#: `run_limit_covers`; interface 6 adds `adapter_capabilities`.
 INTERFACES = frozenset({
     2,
     3,
     4,
     5,
+    6,
 })
 API = "moxi_turns"
 CLI = "moxi_turns.cli:main"
