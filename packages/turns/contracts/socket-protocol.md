@@ -96,7 +96,7 @@ The session's capabilities:
 | `deliver` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `deliver` |
 | `only-if-idle` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `deliver` with `only_if_idle` |
 | `steer` | yes | yes | no | yes | yes | no | no | no | yes | yes | `steer` |
-| `stop-handler` | yes | yes | no | yes | yes | yes | yes | yes | yes | yes | `stops.handle` |
+| `stop-handler` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `stops.handle` |
 | `clear` | yes | no | no | yes | yes | yes | yes | yes | yes | yes | `command` `clear` |
 | `exit` | yes | no | no | yes | yes | yes | yes | yes | yes | yes | `command` `exit` |
 | `compact` | yes | yes | yes | profile | profile | profile | profile | profile | profile | profile | `command` `compact` |
@@ -415,7 +415,9 @@ adds `unanswered` for a command it wrote and got no answer to, and `not-exited` 
   bound reads `lost`.
 - **OpenCode host** (experimental). A delivery's turn is the one whose reply names the
   host's posted message as its parent. A turn that goes idle with no such reply is the
-  person's, and the delivery reads `lost` with a reason starting `untied`.
+  person's, and the delivery reads `lost` with a reason starting `untied`. At each
+  main-loop idle the host asks the stop handler before it ends the turn; a non-empty
+  answer is posted into the idle session as one prompt of the same turn.
 
 ## Methods
 

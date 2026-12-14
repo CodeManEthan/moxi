@@ -6779,7 +6779,7 @@ turns	packages/turns/src/moxi_turns/opencode.py	self.endpoint.refused(d.id, "uns
 turns	packages/turns/src/moxi_turns/opencode.py	self.endpoint.refused(d.id, reason)	use	refused	on_refused
 turns	packages/turns/src/moxi_turns/opencode.py	self.endpoint.refused(delivery.id, "unsupported")	use	refused	on_refused
 turns	packages/turns/src/moxi_turns/opencode.py	threading.Thread(target=self.endpoint.gone, args=(reason,), daemon=True,	use	gone	on_gone
-turns	packages/turns/src/moxi_turns/opencode.py	can = frozenset({"deliver", "only-if-idle", "compact", "agents", "environ", "keep"})	keep	environ	environ
+turns	packages/turns/src/moxi_turns/opencode.py	can = frozenset({"deliver", "only-if-idle", "compact", "agents", "environ", "keep",	keep	environ	environ
 turns	packages/turns/src/moxi_turns/opencode_server.py	EventStream._read	name	e	exc
 turns	packages/turns/src/moxi_turns/opencode_server.py	EventStream.start	name	e	exc
 turns	packages/turns/src/moxi_turns/opencode_server.py	Http.connect	name	e	exc
@@ -7031,7 +7031,7 @@ turns	packages/turns/tests/test_opencode_host.py	assert s.command("compact", tim
 turns	packages/turns/tests/test_opencode_host.py	host.make	kwonly	auto	auto
 turns	packages/turns/tests/test_opencode_host.py	result = s.command("compact", timeout=10)	use	timeout=	timeout_s=
 turns	packages/turns/tests/test_opencode_host.py	world.fake.compacted(h.session_id)	keep	compacted	compacted
-turns	packages/turns/tests/test_opencode_host.py	"environ", "keep"})	keep	environ	environ
+turns	packages/turns/tests/test_opencode_host.py	"environ", "keep", "stop-handler"})	keep	environ	environ
 turns	packages/turns/tests/test_shipped_guards.py	assert REMOVAL.calls == {"claude": ("Bash",)} and REMOVAL.who == "any"	keep	any	any
 turns	packages/turns/tests/test_shipped_guards.py	assert verdict(removal.judge(call_for(command))) == ("pass" if "R" in text else "T")	keep	R	R
 turns	packages/turns/tests/test_shipped_guards.py	{"claude": ("AskUserQuestion",)}, "any", ("prompts",), "deny", "guards.question_mode")	keep	any	any
