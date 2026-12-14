@@ -68,9 +68,9 @@ def rollout(thread, **kw):
 
 def test_the_rows_come_in_order_and_each_is_usages():
     found = list(doctor.rows(now=NOW))
-    assert [r.name for r in found] == ["store", "models.snapshot", "models.unpriced", "index",
-                                       "codex.imports", "marks", "turns", "notices",
-                                       "windows"]
+    assert [r.name for r in found] == ["store", "accounts", "models.snapshot",
+                                       "models.unpriced", "index", "codex.imports",
+                                       "marks", "turns", "notices", "windows"]
     assert {r.module for r in found} == {"usage"}
 
 

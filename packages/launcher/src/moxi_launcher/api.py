@@ -23,6 +23,7 @@
     alive(session_id) -> bool | None        # interface 5: whether a session still runs
     usage_state_home() -> str | None        # interface 5: queue-observed usage store
     fork_points(session_ids) -> dict        # interface 6: each fork's parent and start
+    stuck(session_id) -> bool               # whether the session's stuck mark still holds
     launch_on(machine, words) -> LaunchedOn # a launch on another machine (`remote`)
     machine_launches() -> list[dict]        # every recorded machine's launches, here too
 
@@ -1779,6 +1780,27 @@ def launch_kinds(session_ids: Iterable[str], *,
     return store.kinds(session_ids, timeout=timeout_s)
 
 
+def stuck(session_id: str, *, timeout_s: float = 1.0) -> bool:
+    """Whether ``session_id`` has a stuck mark with no model request since it.
+
+    False when no launch holds the id, no launch log exists, the request history cannot
+    be read, the unanswered-input threshold has not been reached, or no ``stuck`` event
+    marks the current request-free stretch. Raises ``Busy`` when the launch log is held
+    past ``timeout_s`` seconds, and ``moxi.store.StoreTooNew`` when a newer launcher
+    wrote it.
+    """
+    from . import stuck as stuck_read
+
+    with store.reading(timeout=timeout_s) as conn:
+        if conn is None or (row := store.resolve(conn, session_id)) is None:
+            return False
+        if not stuck_read._marked(conn, row, session_id, None):
+            return False
+        found = stuck_read.read(conn, row, session_id)
+        return found.stuck and stuck_read._marked(
+            conn, row, session_id, found.newest_request_at)
+
+
 class ForkPoint(NamedTuple):
     """Where a fork began (interface 6): `parent`, the session id the fork copied, and
     `created_at`, when the launcher wrote the fork's first launch row, UTC ISO 8601 text
@@ -2039,6 +2061,7 @@ __all__ = [
     "session_roots",
     "settable_rows",
     "slots_here",
+    "stuck",
     "turn_result_path",
     "usage_state_home",
     "wait_report",

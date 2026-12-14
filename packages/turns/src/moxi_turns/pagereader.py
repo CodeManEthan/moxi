@@ -175,6 +175,7 @@ def facts_row(facts: Any) -> dict[str, Any]:
         "at": _need(facts.at, _number, "facts.at"),
         "ended_at": _number(getattr(facts, "ended_at", None)),
         "live_error": live_error if live_error in LIVE_ERRORS else None,
+        "interactions": _int(getattr(facts, "interactions", None)),
     }
 
 
