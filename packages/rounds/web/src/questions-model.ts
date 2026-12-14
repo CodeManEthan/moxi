@@ -2,11 +2,11 @@
 // read it: from the board `/api/rounds` gives, the line for Home's row frame, the figure
 // `open questions`, and the one item that stands for every open question, with the first
 // two questions and the rounds that hold them. A round is named by its slug alone while
-// every open round is of one project, and as `<project>/<slug>` once they are of more than
-// one. It says only question texts, round names and counts.
+// the open rounds and the questions' holders are of one project, and as `<project>/<slug>`
+// once they are of more than one. It says only question texts, round names and counts.
 
 import type { Board, Entry } from "./feed.ts";
-import { isManyProjects, slugOf } from "./model.ts";
+import { slugOf } from "./model.ts";
 
 /** On Home's needs scale: something waits for the user. */
 export const WAITS = 20;
@@ -75,10 +75,26 @@ export function excerpt(text: string, maxChars: number = EXCERPT_CHARS): string 
 }
 
 /** The name a question's holder shows as: a round's slug alone, or its whole
- * `<project>/<slug>` with `many`, the board's open rounds being of more than one project;
- * a project, which holds a question of its own, as its name. */
+ * `<project>/<slug>` with `many` (`isManyHolders`); a project, which holds a question of its
+ * own, as its name. */
 export function holderName(holder: string, many: boolean): string {
   return many ? holder : slugOf(holder);
+}
+
+/** The project a holder is of: a round's `<project>`, or the project that is the holder. */
+export function projectOf(holder: string): string {
+  const at = holder.indexOf("/");
+  return at === -1 ? holder : holder.slice(0, at);
+}
+
+/** Whether the board's open rounds and the open questions' holders are of more than one
+ * project between them, so a round is named as `<project>/<slug>`. A project that holds a
+ * question counts with no open round of its own, so its name never reads beside a round's
+ * slug as if it were one. */
+export function isManyHolders(board: Board, open: readonly Entry[]): boolean {
+  const projects = new Set(board.rounds.map((one) => one.project));
+  for (const one of open) projects.add(projectOf(one.holder));
+  return projects.size > 1;
 }
 
 /**
@@ -95,7 +111,7 @@ export function questionsReport(board: Board | null): QuestionsReport | null {
   if (board === null || board.state !== "up") return null;
   const open = board.waiting.questions;
   if (open.length === 0) return null;
-  const many = isManyProjects(board);
+  const many = isManyHolders(board, open);
   const name = (one: Entry) => holderName(one.holder, many);
   const count = questionsWord(open.length);
   const holders = [...new Set(open.map(name))];

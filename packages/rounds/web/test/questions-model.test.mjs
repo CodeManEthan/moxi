@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  EXCERPT_CHARS, excerpt, FIGURE, holderName, KEY, namesWords, questionsReport, questionsWord, questionWords, WAITS,
+  EXCERPT_CHARS, excerpt, FIGURE, holderName, KEY, namesWords, projectOf, questionsReport, questionsWord, questionWords,
+  WAITS,
 } from "../src/questions-model.ts";
 
 const question = (holder, id, text = `Question ${id}?`) => ({ holder, id, text });
@@ -79,6 +80,22 @@ test("a round is named by its slug while every open round is of one project, a p
   assert.equal(holderName("kestrel", true), "kestrel");
   const report = questionsReport(board([question("kestrel", "Q4", "Keep the ledger?")]));
   assert.equal(report.items[0].detail, "kestrel: Keep the ledger?");
+});
+
+test("a project's own question counts its project, so a round beside it is named as project/slug", () => {
+  const rounds = { rounds: ["alpha/beta", "alpha/ledger"] };
+  const report = questionsReport(board([question("beta", "P1", "Keep it?"), question("alpha/beta", "Q1", "Rename it?")],
+                                       rounds));
+  assert.equal(report.items[0].detail, "beta: Keep it? · alpha/beta: Rename it?");
+  assert.equal(report.parts[1].text, " wait on you · beta and alpha/beta");
+  const alone = questionsReport(board([question("beta", "P1", "Keep it?"), question("alpha/ledger", "Q1", "A?")],
+                                      rounds));
+  assert.equal(alone.items[0].detail, "beta: Keep it? · alpha/ledger: A?");
+  const same = questionsReport(board([question("alpha", "P1", "Keep it?"), question("alpha/ledger", "Q1", "A?")],
+                                     rounds));
+  assert.equal(same.items[0].detail, "alpha: Keep it? · ledger: A?");
+  assert.equal(projectOf("alpha/ledger"), "alpha");
+  assert.equal(projectOf("beta"), "beta");
 });
 
 test("a question's words are its text on one line, else its id", () => {
