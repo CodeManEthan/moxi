@@ -322,7 +322,12 @@ def test_web_files_a_merge_of_the_target_brought_alone_open_none(rounds, repo, t
 
 def test_a_finish_retried_after_its_merge_is_on_record_reads_the_records_target_before(
         rounds, repo, tmp_path, monkeypatch):
-    _path, tree = build(rounds, repo)
+    path, tree = build(rounds, repo)
+    # The target moves before the merge, with a web file the merge of it into the
+    # build's branch brings into the build's tip: the merge base of the tip and
+    # the target before the finish's merge is that moved target, not the base.
+    _target_brings(repo, tree, "theirs.css")
+    ready(path, ROUND, "B1", tree)
     tip = tree.rev()
     real = finishing._record_done
 
@@ -342,12 +347,20 @@ def test_a_finish_retried_after_its_merge_is_on_record_reads_the_records_target_
     assert [one.ran for one in done.actions] == [False]
     (question,) = asked(tmp_path)
     assert "which changed page.html (pages:" in question["text"]
+    assert "theirs.css" not in question["text"]
+    assert "later.css" not in question["text"]
     assert done.owed == "opened proj-a:P1" and done.event["type"] == "finish.done"
     assert question["from"] == pointers.build_origin("B1", tip)
 
 
 def test_a_queue_members_finish_opens_it_with_its_files(rounds, repo, tmp_path):
-    _path, tree = build(rounds, repo, files=("page.html", "work.txt"))
+    path, tree = build(rounds, repo, files=("page.html", "work.txt"))
+    # The target moves before the lander's merge, with a web file the merge of
+    # it into the build's branch brings into the build's tip: the merge base of
+    # the tip and the target before the lander's merge is that moved target,
+    # not the base.
+    _target_brings(repo, tree, "theirs.css")
+    ready(path, ROUND, "B1", tree)
     repo.git("merge", "--no-ff", "-m", "Merge a member", tree.rev())
 
     done = finishing.finish_member(ROUND, "B1", tip=tree.rev(), by="lander",
@@ -355,6 +368,7 @@ def test_a_queue_members_finish_opens_it_with_its_files(rounds, repo, tmp_path):
 
     (question,) = asked(tmp_path)
     assert "which changed page.html (pages:" in question["text"]
+    assert "theirs.css" not in question["text"]
     assert question["asked_by"] == "lander"
     assert done.owed == "opened proj-a:P1" and done.event["type"] == "finish.done"
 
