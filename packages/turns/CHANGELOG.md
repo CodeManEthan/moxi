@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- A reporting child's stamp takes `group_by_topic`, read only with `stream_findings`.
+  The child then names two or three topics first with `moxi turns report --topics
+  "A, B"`, sends each finding with `--topic A`, and closes a finished topic with one
+  `--topic A --done` line. Each is posted as a finding: `Topics: A, B`, the finding
+  under `Topic A:`, and `Topic A is done`. A finding before the topics are named, with
+  no topic or an unnamed one, or on a done topic, a second done line and any count of
+  topics but two or three are refused, each naming the step it misses.
+- A listed `moxi turns report` command now admits its finding words in a tool-listed
+  session: `--finding`, `--done`, and `--topic` or `--topics` with a quoted argument or
+  a plain name. `moxi turns report --finding "..."` was refused there before.
 - The OpenCode host offers `stop-handler`: at each main-loop idle it asks the stop
   handler and posts a non-empty answer into the idle session as one prompt of the
   same turn. It asks the `prompt` listeners before each delivery and puts their

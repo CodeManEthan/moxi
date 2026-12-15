@@ -1,11 +1,11 @@
 """A read-and-search helper child composed from the feed, reply, parent-refusal,
 instructions and report keys together: its preset checks clean, and a launch that turns
 it on tells the parent how to ask it, fires it at the person's prompt with a report duty
-that streams findings and takes the report as it stands at the limit, feeds it later
-prompts, asks and replies instead of starting another, refuses the parent's recall
-calls while the fork runs its own, and has the parent's turns endpoint keep each finding
-and the report hidden for the parent's next tool result. The README's example of the
-same helper checks clean and fires the same way."""
+that streams findings by topic and takes the report as it stands at the limit, feeds it
+later prompts, asks and replies instead of starting another, refuses the parent's recall
+calls while the fork runs its own, and has the parent's turns endpoint keep each finding,
+headed by its topic, and the report hidden for the parent's next tool result. The
+README's example of the same helper checks clean and fires the same way."""
 
 from __future__ import annotations
 
@@ -63,6 +63,7 @@ references = ["path"]
 nothing_found = "NOTHING"
 deliver_nothing_found = false
 stream_findings = true
+group_by_topic = true
 at_limit = "as-is"
 checklist = ["assumptions", "claims"]
 
@@ -206,7 +207,8 @@ def test_the_readme_example_checks_clean_and_fires_with_the_prompt(headless_here
     assert [(p.where, p.code, p.problem) for p in presets.check(available=every)] == []
     helper = resolved_helper()
     assert (helper["delivery"], helper["late_report"], helper["hold"],
-            helper["report"]["stream_findings"]) == ("with-prompt", "wake", "none", True)
+            helper["report"]["stream_findings"], helper["report"]["group_by_topic"]) == (
+        "with-prompt", "wake", "none", True, True)
 
 
 def test_the_launch_records_every_composed_key(helper):
@@ -216,8 +218,8 @@ def test_the_launch_records_every_composed_key(helper):
     assert helper["parent_refuse"] == RECALL and ASK in helper["parent_instructions"]
     assert helper["rows"]["run_limit_s"] == 180 and helper["rows"]["run_limit_calls"] == 0
     report = helper["report"]
-    assert (report["stream_findings"], report["at_limit"], report["checklist"]) == (
-        True, "as-is", ["assumptions", "claims"])
+    assert (report["stream_findings"], report["group_by_topic"], report["at_limit"],
+            report["checklist"]) == (True, True, "as-is", ["assumptions", "claims"])
 
 
 def test_the_parent_is_told_how_to_ask_at_its_start(launched, fired):
@@ -236,10 +238,9 @@ def test_a_prompt_fires_the_helper_unheld_with_its_life_bound(launched, fired):
     assert fired["feeders"] == []
 
 
-def test_the_fork_gets_a_streaming_as_is_checklist_duty_that_waits_for_the_reply(
-        launched, fired):
-    listen_children.prompt(prompt("Why did the deploy fail?"))
-    [job] = fired["jobs"]
+def launch_fork(job):
+    """The fork's launch for `job`, its start recorded in place of a process: the
+    parent it forks and the launch's keywords."""
     started = []
 
     def start(session_id, **kw):
@@ -250,12 +251,20 @@ def test_the_fork_gets_a_streaming_as_is_checklist_duty_that_waits_for_the_reply
     comms = SimpleNamespace(grant_sender=lambda *_args, **_kw: "g-1",
                             revoke_grant=lambda _grant: None)
     firing.launch_child(job, "the brief", turns=turns, comms=comms, start=start)
-    [(of, kw)] = started
+    [launch] = started
+    return launch
+
+
+def test_the_fork_gets_a_streaming_as_is_checklist_duty_that_waits_for_the_reply(
+        launched, fired):
+    listen_children.prompt(prompt("Why did the deploy fail?"))
+    [job] = fired["jobs"]
+    of, kw = launch_fork(job)
     assert of == PARENT_SID and kw["target"] == "headless"
     mark = kw["child"]
     duty = json.loads(mark.stamps[turns.REPORT_ENV])
-    assert (duty["stream_findings"], duty["at_limit"], duty["checklist"]) == (
-        True, "as-is", ["assumptions", "claims"])
+    assert (duty["stream_findings"], duty["group_by_topic"], duty["at_limit"],
+            duty["checklist"]) == (True, True, "as-is", ["assumptions", "claims"])
     assert duty["await_by"] == feed.BY[feed.REPLY]
     assert mark.rows[tool_limit.LIMIT] == "listed"
     assert mark.rows[tool_limit.LIST] == [
@@ -331,6 +340,55 @@ def endpoint(launched, fired):
     ep.prepare()
     yield ep, harness
     ep.stop("the test ended")
+
+
+def test_the_forks_tool_list_admits_its_topic_lines_and_findings(launched, fired):
+    tool_list = pytest.importorskip("moxi_turns.tool_list")
+    listen_children.prompt(prompt("Why did the deploy fail?"))
+    [job] = fired["jobs"]
+    _, kw = launch_fork(job)
+    entries = kw["child"].rows[tool_limit.LIST]
+    for command in ('moxi turns report --topics "Deploy, Config"',
+                    'moxi turns report --finding "the deploy timed out" --topic "Deploy"',
+                    'moxi turns report --topic Deploy --done',
+                    "moxi turns report 'the report'"):
+        assert tool_list.shell_admits({"command": command}, entries), command
+    assert not tool_list.shell_admits(
+        {"command": 'moxi turns report --topic Deploy --done; rm x'}, entries)
+
+
+def test_the_forks_topic_lines_reach_the_parent_headed_by_their_topic(endpoint, fired):
+    """The fork's own duty, read from its stamp, drives turns' reporter; each line it
+    posts is placed in the parent's endpoint as the report route places a finding."""
+    ep, harness = endpoint
+    report = pytest.importorskip("moxi_turns.report")
+    ep.prompt("Why did the deploy fail?", "composer")
+    [job] = fired["jobs"]
+    _, kw = launch_fork(job)
+    duty = report.read_duty(kw["child"].stamps)
+    ep.turn_started("turn-1")
+
+    class Route:
+        def claim(self, grant):
+            return f"cred-{grant}"
+
+        def finding(self, _claim, invocation, text):
+            ep.place_report(invocation, text, kind="steer", report_kind="finding")
+
+    fork = report.Reporter(duty, cwd="/work", session=lambda: "child-sid",
+                           route_obj=Route(), known={})
+    with pytest.raises(ValueError, match="name your two or three topics first"):
+        fork.finding("too early", topic="Deploy")
+    fork.name_topics("Deploy, Config")
+    assert ep.after_tool("Read") == "Finding from helper:\nTopics: Deploy, Config"
+    fork.finding("the deploy timed out", topic="deploy")
+    assert ep.after_tool("Read") == "Finding from helper:\nTopic Deploy:\nthe deploy timed out"
+    fork.topic_done("Deploy")
+    assert ep.after_tool("Read") == "Finding from helper:\nTopic Deploy is done"
+    with pytest.raises(ValueError, match="topic Deploy is done"):
+        fork.finding("more", topic="Deploy")
+    assert ep.invocations.state(job.invocation)["state"] == "open"
+    assert harness.appended == [] and harness.submitted == []
 
 
 def test_the_helpers_findings_and_report_stay_hidden_for_the_parents_next_tool(

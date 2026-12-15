@@ -51,10 +51,12 @@ background), and every command of the pipeline is admitted by an entry: `read` a
 leading words are those words. A call that asks to run in the background or with a
 timeout of its own (`run_in_background`, `timeout`) is not admitted, nor one whose
 command is not text. One narrow exception lets the listed `moxi turns report` command
-take exactly one quoted argument. A single-quoted argument keeps the old form. A
-double-quoted argument may hold apostrophes and uses a backslash before a backslash,
-dollar sign, backtick or double quote so the shell treats it as report text. No other
-command or argument may follow it.
+take quoted arguments and its finding words. A single-quoted argument keeps the old
+form. A double-quoted argument may hold apostrophes and uses a backslash before a
+backslash, dollar sign, backtick or double quote so the shell treats it as report text.
+Its only other words are `--finding`, `--done`, and `--topic` or `--topics` followed by a
+quoted argument or a plain name (letters, digits, `_`, `.` and `-`, not starting with
+`-`). No other command or argument may follow it.
 
 **Paths.** `edit` admits a write call only when every file it touches (`touched_files`,
 and a `NotebookEdit`'s `notebook_path`) resolves, against the call's directory, inside
@@ -125,7 +127,8 @@ REFUSED_CHARS = frozenset(";&<>(){}`$\\!")
 REFUSAL = "not in this session's tool list: {tool}"
 REPORT_REFUSAL = ("a report's text goes in one quoted argument: single quotes, or double "
                   "quotes with each backslash, dollar sign, backtick and double quote "
-                  "backslash-escaped")
+                  "backslash-escaped; the only other words are --finding, --done, and "
+                  "--topic or --topics with a quoted or plain name")
 BAD_STAMP = "this session's tool list does not read, so every call is refused"
 BAD_REFUSE_STAMP = "this session's parent refusal list does not read, so every call is refused"
 NO_GUARD = ("turns' tool-list guard didn't load, so this session's tool list can't be "
@@ -138,10 +141,14 @@ NOT_YET = "not-yet"
 #: The marks of turns' shell reader a plain pipeline may hold: a glob and a tilde, which the
 #: shell expands to names only. A lone `|` is the one operator.
 _PLAIN_MARKS = frozenset({"glob", "tilde"})
-#: A listed report command with one literal single-quoted argument, or one double-quoted
-#: argument whose shell-active characters are backslash-escaped.
+#: A literal single-quoted argument, or a double-quoted one whose shell-active characters
+#: are backslash-escaped.
+_QUOTED = r'''(?:'[^']*'|"(?:[^"\\$`]|\\["\\$`])*")'''
+#: A listed report command whose words are each a quoted argument, `--finding`, `--done`,
+#: or `--topic`/`--topics` with a quoted argument or a plain name.
 _REPORT_COMMAND_RE = re.compile(
-    r'''^[ \t]*moxi[ \t]+turns[ \t]+report[ \t]+(?:'[^']*'|"(?:[^"\\$`]|\\["\\$`])*")[ \t]*\Z''')
+    r"^[ \t]*moxi[ \t]+turns[ \t]+report(?:[ \t]+(?:--finding|--done|--topics?[ \t]+(?:"
+    + _QUOTED + r"|[A-Za-z0-9_][A-Za-z0-9_.-]*)|" + _QUOTED + r"))+[ \t]*\Z")
 
 
 @dataclass(frozen=True)

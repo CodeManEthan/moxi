@@ -275,9 +275,10 @@ example `moxi config set turns guards.removal true`:
   `|`) whose every command an entry admits: `read` admits `cat`, `head`, `tail`, `wc` and
   `cut`, `search` admits `grep` and `ls`, and `command:<words>` a command starting with
   those words. Every other call is refused with `not in this session's tool list:
-  <tool>`. A listed `moxi turns report` command also admits one single-quoted argument,
-  or one double-quoted argument with its shell-active characters backslash-escaped; the
-  second form carries apostrophes. No command may follow it. Claude Code exposes this
+  <tool>`. A listed `moxi turns report` command also admits single-quoted arguments,
+  or double-quoted ones with their shell-active characters backslash-escaped (the second
+  form carries apostrophes), and its finding words: `--finding`, `--done`, and `--topic`
+  or `--topics` with a quoted argument or a plain name. No command may follow it. Claude Code exposes this
   shell call as Bash, including Git Bash on Windows; a Windows host with no Bash refuses
   command entries at launch. A refused shell call also names the plain-pipeline rule and
   every admitted shell form, or says that there are none. It fails closed: a broken
@@ -539,6 +540,9 @@ and sends the report itself:
     moxi turns report "Found: ..."
     moxi turns report --file report.md
     moxi turns report --finding "Found so far: ..."
+    moxi turns report --topics "Deploy history, Config"
+    moxi turns report --finding "Found so far: ..." --topic "Config"
+    moxi turns report --topic "Config" --done
 
 The command hands the text to the session's own endpoint, which holds it for the check
 and answers `report held: the check runs when you stop. Stop now.`; nothing is sent yet.
@@ -546,7 +550,15 @@ A Claude Code fork is told `End with one word.` in place of `Stop now.`, so its 
 reply is as short as it can be.
 With `stream_findings` in the stamp, `--finding` posts one unchecked finding at once
 without changing the held final report, its tries or the invocation's state. A report
-route without a finding post refuses it.
+route without a finding post refuses it. With `group_by_topic` in the stamp as well, the
+child names two or three topics first with `--topics` (names separated by commas,
+posted as `Topics: A, B`), each finding names one of them with `--topic` and is posted
+under the line `Topic A:`, and a finished topic gets one done line with `--topic A
+--done`, posted as `Topic A is done`. A finding before the topics are named, with no
+topic or one not named, or on a done topic is refused, as are a second done line for a
+topic, a second naming and any count but two or three; each refusal names the step it
+misses. Topic names match with case ignored. Without `stream_findings`,
+`group_by_topic` is not read.
 At each Stop the endpoint checks it: the fields it must hold (lines starting `<field>:`)
 and the references that must point to something real (`path`: a backticked path, relative
 to the child's folder; a module can register more kinds in `moxi.turns.reference_kinds`).

@@ -163,6 +163,7 @@ def _duty(turns: Any, child: children.Child, invocation: str,
                       nothing_found=str(report.get("nothing_found") or ""),
                       deliver_nothing_found=bool(report.get("deliver_nothing_found")),
                       stream_findings=bool(report.get("stream_findings")),
+                      group_by_topic=bool(report.get("group_by_topic")),
                       at_limit=str(report.get("at_limit") or "checked"))
     return {str(turns.REPORT_ENV): duty.stamp()}
 

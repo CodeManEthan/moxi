@@ -98,13 +98,14 @@ def test_a_callers_report_duty_takes_the_new_report_fields():
     write(RECALL.replace(
         'nothing_found = "NOTHING"',
         'nothing_found = "NOTHING"\nchecklist = ["claims"]\n'
-        'stream_findings = true\nat_limit = "as-is"'))
+        'stream_findings = true\ngroup_by_topic = true\nat_limit = "as-is"'))
     got, launched = launch()
     [request] = launched.requests
     duty = json.loads(request.child.stamps[REPORT_ENV])
     assert got.end is None
     assert duty["checklist"] == ["claims"]
     assert duty["stream_findings"] is True and duty["at_limit"] == "as-is"
+    assert duty["group_by_topic"] is True
 
 
 def test_defaults_change_a_callers_child_and_turn_it_on_for_no_launch():

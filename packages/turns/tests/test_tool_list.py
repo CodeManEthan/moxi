@@ -137,7 +137,27 @@ def test_a_copied_list_with_the_report_form_admits_the_report_command():
 
 
 @pytest.mark.parametrize("command", [
+    'moxi turns report --finding "Found: the child\'s result"',
+    "moxi turns report --finding 'Found: one' --topic 'Deploy history'",
+    'moxi turns report --topic Deploy --finding "Found: one"',
+    'moxi turns report --topics "Deploy history, Config"',
+    "moxi turns report --topic config.v2 --done",
+])
+def test_the_report_command_admits_its_finding_and_topic_words(command):
+    entries = ["command:moxi turns report"]
+    assert tl.shell_admits({"command": command}, entries)
+    assert denied(call("Bash", {"command": command}, entries=entries)) is None
+
+
+@pytest.mark.parametrize("command", [
     'moxi turns report "$(touch x)"',
+    'moxi turns report --finding "$(touch x)"',
+    "moxi turns report --topic $(touch x) --done",
+    "moxi turns report --topic -x --done",
+    "moxi turns report --topic A --done; rm x",
+    "moxi turns report --topic A --done extra",
+    "moxi turns report --file notes.md",
+    "moxi turns report --finding'x'",
     'moxi turns report "`touch x`"',
     "moxi turns report 'ok'; rm x",
     'moxi turns report "child\'s result"; rm x',
