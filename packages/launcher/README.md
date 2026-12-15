@@ -967,6 +967,10 @@ or streamed finding hidden during the parent's turn and asks the parent to look 
 that turn has ended.
 The preset is refused `not-yet` when the parent harness cannot add hidden context to a
 tool result. The other late-report values remain `at-once`, `next-prompt`, and `log`.
+`late_report` applies only to a child with `delivery = "with-prompt"`. A
+`while-running` child's report and findings reach the parent in plain view as
+deliveries of their own, whatever `late_report` says, and `presets check` warns when
+such a child sets `late_report`, or `stream_findings` with its report to the parent.
 
 These keys compose. A helper fork that reads and searches while the parent answers
 fast, and does the parent's recall for it, is one preset:
@@ -978,6 +982,7 @@ target = ["slot", "headless"]
 trigger = "prompt-submit"
 trigger_prompts = "own"          # your own prompts fire it
 hold = "none"                    # the parent answers at once
+delivery = "with-prompt"         # its findings and report go where late_report says
 lifetime = "until-report"        # it ends on its report
 refire = "feed"                  # later prompts and asks reach the running fork
 parent_replies = "feed-and-wait" # the parent's reply reaches it; its report waits for one

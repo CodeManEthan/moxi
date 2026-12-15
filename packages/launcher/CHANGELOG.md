@@ -5,6 +5,9 @@
 - The README's child presets section shows the feed, reply, parent-refusal,
   instructions and report keys composed into one read-and-search helper fork, and a
   test checks that preset clean and fires, feeds, refuses and delivers as it says.
+- `presets check` and a launch warn when a `while-running` child sets `late_report`,
+  which turns reads only for a `with-prompt` child, or streams findings to its parent,
+  which then reach the parent in plain view.
 - Every launch now resolves to one account and records it on its launch row:
   `moxi launcher run --account ID` wins over a preset, then a preset's new
   `account` key or its `profile_dir`, a rotation entry's `usage_account`, and

@@ -2,14 +2,18 @@
 instructions and report keys together: its preset checks clean, and a launch that turns
 it on tells the parent how to ask it, fires it at the person's prompt with a report duty
 that streams findings and takes the report as it stands at the limit, feeds it later
-prompts, asks and replies instead of starting another, and refuses the parent's recall
-calls while the fork runs its own."""
+prompts, asks and replies instead of starting another, refuses the parent's recall
+calls while the fork runs its own, and has the parent's turns endpoint keep each finding
+and the report hidden for the parent's next tool result. The README's example of the
+same helper checks clean and fires the same way."""
 
 from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -24,6 +28,7 @@ turns = first.turns_api(quiet=True)
 if turns is None:
     pytest.skip("turns is not installed", allow_module_level=True)
 
+README = Path(__file__).resolve().parents[1] / "README.md"
 PARENT_SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
 RECALL = ["command:moxi memory search", "command:moxi sessions read"]
 ASK = 'moxi launcher child helper "<what>"'
@@ -100,16 +105,35 @@ def headless_here(monkeypatch):
                         lambda given: list(given) if given is not None else [])
 
 
-@pytest.fixture
-def helper(headless_here):
-    """The helper as the planner seat's launch resolves it and its row records it."""
+def readme_helper() -> str:
+    """The README's composed helper, as its TOML block shows it, with the seat given the
+    comms name a reporting child needs."""
+    text = README.read_text(encoding="utf-8")
+    after = text[text.index("These keys compose."):]
+    block = re.search(r"```toml\n(.*?)```", after, re.S).group(1)
+    return block.replace("[seat.planner.child.helper]",
+                         '[seat.planner]\nidentity = "planner"\n\n'
+                         "[seat.planner.child.helper]")
+
+
+def write_presets(text: str) -> None:
     file = presets.path()
     file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(PRESETS, encoding="utf-8")
+    file.write_text(text, encoding="utf-8")
+
+
+def resolved_helper() -> dict:
     got = presets.resolve(Request(seat="planner", cwd="/work"), presets=presets.read(),
                           available=every)
     (child,) = got.children
     return child.as_json()
+
+
+@pytest.fixture
+def helper(headless_here):
+    """The helper as the planner seat's launch resolves it and its row records it."""
+    write_presets(PRESETS)
+    return resolved_helper()
 
 
 @pytest.fixture
@@ -173,16 +197,22 @@ def judged(env, command):
 
 
 def test_the_composed_preset_checks_clean(headless_here):
-    file = presets.path()
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(PRESETS, encoding="utf-8")
+    write_presets(PRESETS)
     assert [(p.where, p.code, p.problem) for p in presets.check(available=every)] == []
+
+
+def test_the_readme_example_checks_clean_and_fires_with_the_prompt(headless_here):
+    write_presets(readme_helper())
+    assert [(p.where, p.code, p.problem) for p in presets.check(available=every)] == []
+    helper = resolved_helper()
+    assert (helper["delivery"], helper["late_report"], helper["hold"],
+            helper["report"]["stream_findings"]) == ("with-prompt", "wake", "none", True)
 
 
 def test_the_launch_records_every_composed_key(helper):
     assert (helper["refire"], helper["parent_replies"], helper["hold"],
-            helper["late_report"], helper["report_grace_s"]) == (
-        "feed", "feed-and-wait", "none", "wake", 60)
+            helper["delivery"], helper["late_report"], helper["report_grace_s"]) == (
+        "feed", "feed-and-wait", "none", "with-prompt", "wake", 60)
     assert helper["parent_refuse"] == RECALL and ASK in helper["parent_instructions"]
     assert helper["rows"]["run_limit_s"] == 180 and helper["rows"]["run_limit_calls"] == 0
     report = helper["report"]
@@ -199,8 +229,8 @@ def test_a_prompt_fires_the_helper_unheld_with_its_life_bound(launched, fired):
     out = listen_children.prompt(prompt("Why did the deploy fail?"))
     assert len(out) == 1 and isinstance(out[0], turns.Fired)
     got = out[0]
-    assert (got.child, got.hold, got.wait_s, got.late_report, got.life_s) == (
-        "helper", "none", 0.0, "wake", 240)
+    assert (got.child, got.hold, got.wait_s, got.delivery, got.late_report,
+            got.life_s) == ("helper", "none", 0.0, "with-prompt", "wake", 240)
     [job] = fired["jobs"]
     assert (job.source, job.prompt) == (feed.PROMPT, "Why did the deploy fail?")
     assert fired["feeders"] == []
@@ -263,3 +293,57 @@ def test_the_parents_recall_is_refused_while_the_fork_runs_its_own(launched):
                                 is_windows=False)
     assert turns.REFUSE_ENV not in fork_env
     assert judged(fork_env, "moxi memory search deploy") is None
+
+
+def parent_harness():
+    """The parent session's harness as its turns endpoint sees it: its steers and
+    deliveries recorded, never handed on."""
+    base = pytest.importorskip("moxi_turns.harness").Harness
+
+    class Parent(base):
+        name = "claude"
+        can = frozenset({"deliver", "steer"})
+        cwd = "/work"
+
+        def __init__(self):
+            self.submitted, self.appended = [], []
+
+        def submit(self, delivery) -> None:
+            self.submitted.append(delivery)
+
+        def append(self, delivery) -> None:
+            self.appended.append(delivery)
+
+    return Parent()
+
+
+@pytest.fixture
+def endpoint(launched, fired):
+    """The planner's turns endpoint, in this process, its prompt row the launcher's own
+    child row: the person's prompt reaches it as it reaches a session's."""
+    endpoint_mod = pytest.importorskip("moxi_turns.endpoint")
+    turns_listeners = pytest.importorskip("moxi_turns.listeners")
+    row = turns_listeners.Listener("launcher", frozenset({"prompt"}),
+                                   "moxi_launcher.listen_children:prompt")
+    harness = parent_harness()
+    ep = endpoint_mod.Endpoint(harness, registry=turns_listeners.Registry(listeners=(row,)),
+                               session_id=PARENT_SID, env=session_env())
+    ep.prepare()
+    yield ep, harness
+    ep.stop("the test ended")
+
+
+def test_the_helpers_findings_and_report_stay_hidden_for_the_parents_next_tool(
+        endpoint, fired):
+    ep, harness = endpoint
+    ep.prompt("Why did the deploy fail?", "composer")
+    [job] = fired["jobs"]
+    ep.turn_started("turn-1")
+    ep.place_report(job.invocation, "the deploy timed out", kind="steer",
+                    report_kind="finding")
+    assert ep.after_tool("Read") == "Finding from helper:\nthe deploy timed out"
+    ep.invocations.accepted(job.invocation)
+    ep.place_report(job.invocation, "the report", kind="steer")
+    assert ep.after_tool("Read") == "Report from helper:\nthe report"
+    assert ep.invocations.state(job.invocation)["end"] == "passed"
+    assert harness.appended == [] and harness.submitted == []
