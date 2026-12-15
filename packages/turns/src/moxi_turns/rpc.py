@@ -414,16 +414,36 @@ class Rpc:
                                             session_id=_opt_str(params, "session_id"))
 
     async def _report(self, conn, params: dict) -> dict:
+        """A report, a finding (with its `topic`), the named `topics`, or a topic's
+        done line (`topic` with `done`); the last two take no `text`."""
+        topics = _opt_str(params, "topics")
+        topic = _opt_str(params, "topic")
+        finding, done = _bool(params, "finding"), _bool(params, "done")
         text = params.get("text")
-        if not isinstance(text, str) or not text.strip() or len(text) > report.TEXT_MAX:
-            raise invalid(f"text is a non-empty report of at most {report.TEXT_MAX} "
-                          "characters")
+        if topics is not None or done:
+            if text is not None or finding or (topics is not None) == done \
+                    or (topic is None) == done:
+                raise invalid("topics takes no text, topic or finding, and done takes "
+                              "a topic alone")
+        else:
+            if not isinstance(text, str) or not text.strip() \
+                    or len(text) > report.TEXT_MAX:
+                raise invalid(f"text is a non-empty report of at most {report.TEXT_MAX} "
+                              "characters")
+            if topic is not None and not finding:
+                raise invalid("topic names a finding's topic, so it needs finding")
         reporter = self.ep.reporter
         if reporter is None:
             return {"held": False, "reason": report.NO_REPORT_OWED, "invocation": None}
-        finding = _bool(params, "finding")
         try:
-            answer = reporter.finding(text) if finding else reporter.hold(text)
+            if topics is not None:
+                answer = reporter.name_topics(topics)
+            elif done:
+                answer = reporter.topic_done(topic)
+            elif finding:
+                answer = reporter.finding(text, topic=topic)
+            else:
+                answer = reporter.hold(text)
         except report.NoReportOwed:
             return {"held": False, "reason": report.NO_REPORT_OWED,
                     "invocation": reporter.duty.invocation}

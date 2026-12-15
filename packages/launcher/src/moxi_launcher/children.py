@@ -218,6 +218,11 @@ REPORT_KEYS: Mapping[str, KeySpec] = MappingProxyType({
     "stream_findings": KeySpec(_BOOL, default=False,
                                doc="Send unchecked findings before the final report.",
                                group="Report"),
+    "group_by_topic": KeySpec(_BOOL, default=False,
+                              doc="With stream_findings, the child names two or three "
+                              "topics first, tags each finding with one and sends one "
+                              "done line per finished topic.",
+                              group="Report"),
     "at_limit": KeySpec(_ENUM, "checked", ("checked", "as-is"),
                         doc="How the final report is accepted at the run limit.",
                         group="Report", label="At run limit"),

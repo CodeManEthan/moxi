@@ -345,6 +345,8 @@ def test_the_catalog_sends_the_keys_a_child_takes_whatever_harness_runs_no_child
     assert "assumptions and claims" in reports["checklist"]["doc"]
     assert "parent replies are fed" in reports["checklist"]["doc"]
     assert reports["stream_findings"]["default"] == "false"
+    assert reports["group_by_topic"]["default"] == "false"
+    assert "stream_findings" in reports["group_by_topic"]["doc"]
     assert reports["at_limit"]["values"] == ["checked", "as-is"]
 
 

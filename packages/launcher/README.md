@@ -868,6 +868,10 @@ and a preset that sets a checklist needs turns installed. A child with
 to `[]`. Writing `checklist = []`
 explicitly turns the check off, including when a preset inherits a reply feed.
 `stream_findings = true` lets the child send unchecked findings before its final report.
+With it, `group_by_topic = true` has the child name two or three topics first, tag each
+finding with one of them and send one done line when a topic is finished; turns refuses
+every step out of that order, and the parent reads each finding under its topic and
+`Topic NAME is done` for a finished one. Without `stream_findings` it has no effect.
 `at_limit` is `checked` by default; `as-is` makes turns ask for and accept the report as
 it stands once the child's seconds run limit is reached.
 
@@ -990,7 +994,7 @@ late_report = "wake"             # findings hidden mid-turn, one wake line after
 parent_refuse = ["command:moxi memory search", "command:moxi sessions read"]
 parent_instructions = """Answer at once from what you know. To recall anything from \
 memory or past sessions, ask: moxi launcher child helper "<what>". Tell the person \
-what its findings add."""
+what its findings add. You may act on a topic once it is done."""
 brief = "Recall and connect what this session needs. Read and search only."
 tool_limit = "listed"
 tool_limit_list = ["read", "search", "command:moxi memory search",
@@ -1001,6 +1005,7 @@ report_grace_s = 60
 [child.helper.report]
 to = "parent"
 stream_findings = true           # findings reach the parent before the report
+group_by_topic = true            # under two or three topics, each closed by a done line
 at_limit = "as-is"               # at 180 s it is asked for its report and that stands
 checklist = ["assumptions", "claims"]
 
@@ -1013,9 +1018,11 @@ its turn; one that comes once it is ending, or after it has ended, starts the ne
 The parent's visible reply is fed in as it appears, and the fork's final report waits
 for the first one. The parent's own memory search and sessions read are refused while
 the child is on, so it asks the fork. Code and file search stay its own, and the fork
-runs both recall commands itself. Each finding the fork sends with `moxi turns report
---finding` reaches the parent hidden during its turn, or wakes it with one line after
-the turn. The fork's report is refused until it marks every assumption in the parent's
+runs both recall commands itself. The fork names its two or three topics first, sends
+each finding under one with `moxi turns report --finding "<text>" --topic "<name>"` and
+closes a topic with `--topic "<name>" --done`. Each finding reaches the parent hidden
+during its turn, or wakes it with one line after the turn, headed by its topic; once a
+topic is done the parent may act on it. The fork's report is refused until it marks every assumption in the parent's
 reply and every claim in your prompt, unless its 180 seconds pass: then it is asked for
 its report, which is taken as it stands, and a fork that sends nothing within the 60
 seconds of grace is ended. A `brief_from` builder can stand in for `brief`. Change a key
