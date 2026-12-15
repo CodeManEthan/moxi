@@ -480,6 +480,31 @@ def test_preset_check_warns_when_parent_replies_have_no_feed_queue():
     assert warnings[0].hint == 'set refire = "feed", or parent_replies = "none"'
 
 
+def child_warnings(text: str) -> list:
+    path = presets.path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    found = presets.check(available=lambda _name: True)
+    return [problem for problem in found if problem.code == "child-warning"]
+
+
+def test_preset_check_warns_that_late_report_needs_a_with_prompt_child():
+    [warning] = child_warnings('[child.probe]\nlate_report = "wake"\n')
+    assert warning.problem.startswith("late_report has no effect with delivery = "
+                                      '"while-running"')
+    assert warning.hint == 'set delivery = "with-prompt", or leave late_report out'
+    assert child_warnings('[child.probe]\ndelivery = "with-prompt"\n'
+                          'late_report = "wake"\n') == []
+
+
+def test_preset_check_warns_that_a_while_running_childs_findings_show():
+    report = '\n[child.probe.report]\nto = "parent"\nstream_findings = true\n'
+    [warning] = child_warnings('[child.probe]\n' + report)
+    assert warning.problem.startswith('stream_findings with delivery = "while-running"')
+    assert warning.hint == 'set delivery = "with-prompt", or stream_findings = false'
+    assert child_warnings('[child.probe]\ndelivery = "with-prompt"\n' + report) == []
+
+
 def test_child_command_says_when_an_ask_was_queued(monkeypatch, capsys):
     monkeypatch.setattr(firing, "fire_one", lambda *_args, **_kwargs: None)
     assert cli.main(["child", CHILD, "find it"]) == 0

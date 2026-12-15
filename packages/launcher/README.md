@@ -967,6 +967,59 @@ or streamed finding hidden during the parent's turn and asks the parent to look 
 that turn has ended.
 The preset is refused `not-yet` when the parent harness cannot add hidden context to a
 tool result. The other late-report values remain `at-once`, `next-prompt`, and `log`.
+`late_report` applies only to a child with `delivery = "with-prompt"`. A
+`while-running` child's report and findings reach the parent in plain view as
+deliveries of their own, whatever `late_report` says, and `presets check` warns when
+such a child sets `late_report`, or `stream_findings` with its report to the parent.
+
+These keys compose. A helper fork that reads and searches while the parent answers
+fast, and does the parent's recall for it, is one preset:
+
+```toml
+[child.helper]
+start = "fork"
+target = ["slot", "headless"]
+trigger = "prompt-submit"
+trigger_prompts = "own"          # your own prompts fire it
+hold = "none"                    # the parent answers at once
+delivery = "with-prompt"         # its findings and report go where late_report says
+lifetime = "until-report"        # it ends on its report
+refire = "feed"                  # later prompts and asks reach the running fork
+parent_replies = "feed-and-wait" # the parent's reply reaches it; its report waits for one
+late_report = "wake"             # findings hidden mid-turn, one wake line after
+parent_refuse = ["command:moxi memory search", "command:moxi sessions read"]
+parent_instructions = """Answer at once from what you know. To recall anything from \
+memory or past sessions, ask: moxi launcher child helper "<what>". Tell the person \
+what its findings add."""
+brief = "Recall and connect what this session needs. Read and search only."
+tool_limit = "listed"
+tool_limit_list = ["read", "search", "command:moxi memory search",
+                   "command:moxi sessions read"]
+run_limit_s = 180
+report_grace_s = 60
+
+[child.helper.report]
+to = "parent"
+stream_findings = true           # findings reach the parent before the report
+at_limit = "as-is"               # at 180 s it is asked for its report and that stands
+checklist = ["assumptions", "claims"]
+
+[seat.planner.child.helper]      # on for every launch of the planner seat
+```
+
+Each prompt you type fires the fork at once, unheld, while the parent answers. A prompt
+or a `moxi launcher child helper "<what>"` ask that comes while it runs is steered into
+its turn; one that comes once it is ending, or after it has ended, starts the next fork.
+The parent's visible reply is fed in as it appears, and the fork's final report waits
+for the first one. The parent's own memory search and sessions read are refused while
+the child is on, so it asks the fork. Code and file search stay its own, and the fork
+runs both recall commands itself. Each finding the fork sends with `moxi turns report
+--finding` reaches the parent hidden during its turn, or wakes it with one line after
+the turn. The fork's report is refused until it marks every assumption in the parent's
+reply and every claim in your prompt, unless its 180 seconds pass: then it is asked for
+its report, which is taken as it stands, and a fork that sends nothing within the 60
+seconds of grace is ended. A `brief_from` builder can stand in for `brief`. Change a key
+to change one part; `moxi launcher presets check` checks the whole.
 
 An `until-report` child ends when its first turn ends, when its invocation ends, and
 when its parent's session ends; every child ends with its parent. A caller's child with

@@ -1191,7 +1191,9 @@ def with_fire_text(brief: str, text: str, settings: Mapping[str, object], *,
 def warnings(child: Child) -> tuple[str, ...]:
     """Warnings for one resolved child. `refire` has no effect on a child that already
     takes each firing as its next turn (`lifetime = "with-parent"`). Parent replies use
-    the feed queue and have no effect without `refire = "feed"`."""
+    the feed queue and have no effect without `refire = "feed"`. turns reads
+    `late_report` only for a `with-prompt` firing, and hands a `while-running` child's
+    findings to its parent in plain view."""
     found = []
     if child.settings.get("lifetime") == "with-parent" \
             and child.settings.get("refire") != "replace":
@@ -1201,13 +1203,26 @@ def warnings(child: Child) -> tuple[str, ...]:
             and child.settings.get("refire") != "feed":
         found.append("parent_replies has no effect without refire = \"feed\"; no feed "
                      "queue exists to receive the replies")
+    while_running = child.settings.get("delivery", "while-running") == "while-running"
+    report = child.settings.get("report") or {}
+    if while_running and child.settings.get("late_report", "at-once") != "at-once":
+        found.append("late_report has no effect with delivery = \"while-running\"; only "
+                     "a with-prompt firing's report or finding goes where it says")
+    if while_running and report.get("to") == "parent" and report.get("stream_findings"):
+        found.append("stream_findings with delivery = \"while-running\" hands each "
+                     "finding to the parent in plain view; only a with-prompt firing's "
+                     "findings go where late_report says")
     return tuple(found)
 
 
 def warning_hint(problem: str) -> str:
     """The setting change that resolves one of `warnings`' problems."""
+    if problem.startswith("late_report"):
+        return "set delivery = \"with-prompt\", or leave late_report out"
     if problem.startswith("parent_replies"):
         return "set refire = \"feed\", or parent_replies = \"none\""
+    if problem.startswith("stream_findings"):
+        return "set delivery = \"with-prompt\", or stream_findings = false"
     return "set refire = \"replace\", or lifetime = \"until-report\""
 
 
