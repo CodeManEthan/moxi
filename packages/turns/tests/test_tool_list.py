@@ -4,9 +4,11 @@ and the stand-in a stamped session gets when its table lacks the guard."""
 from __future__ import annotations
 
 import os
+import shlex
 
 import pytest
 
+from moxi_turns import cli
 from moxi_turns import tool_list as tl
 from moxi_turns import guards
 from moxi_turns.guards import GUARDS, Deny, Found, Loaded, On, ToolCall
@@ -168,6 +170,60 @@ def test_the_report_command_admits_its_finding_and_topic_words(command):
 def test_any_other_report_command_form_is_refused_with_its_form(command):
     assert denied(call("Bash", {"command": command},
                        entries=["command:moxi turns report"])) == tl.REPORT_REFUSAL
+
+
+#: Report commands the guard admits: one text argument at most, and no quoted argument
+#: that argparse could read as an option.
+REPORT_ADMITTED = [
+    "moxi turns report 'Found: one'",
+    "moxi turns report '- a dash and a space stay text'",
+    "moxi turns report '-1'",
+    "moxi turns report --finding '- one bullet'",
+    "moxi turns report --topic '- a b' --finding 'x'",
+    "moxi turns report --finding 'x' --topic Deploy",
+    'moxi turns report --topics "Deploy, Config"',
+    "moxi turns report --topic config.v2 --done",
+]
+
+#: Report commands the guard refuses: a quoted flag, flag prefix or `--flag=` form in any
+#: position, and a second text argument.
+REPORT_REFUSED = [
+    "moxi turns report '--file' 'notes.md'",
+    'moxi turns report "--file" "notes.md"',
+    "moxi turns report '--fil' 'notes.md'",
+    "moxi turns report '--fi' 'notes.md'",
+    "moxi turns report '--file=notes.md'",
+    "moxi turns report '--file=a b.md'",
+    "moxi turns report '--fil=a b.md'",
+    'moxi turns report "--file=notes.md"',
+    "moxi turns report --finding '--file' 'notes.md'",
+    "moxi turns report 'x' '--file' 'notes.md'",
+    "moxi turns report '--finding' '--file' 'notes.md'",
+    "moxi turns report --topic '--file' 'notes.md'",
+    "moxi turns report --topics '--file=notes.md'",
+    "moxi turns report '-h'",
+    "moxi turns report '-h x'",
+    "moxi turns report '--' 'x'",
+    "moxi turns report 'a' 'b'",
+    "moxi turns report --finding 'a' 'b'",
+    "moxi turns report",
+    "moxi turns report   ",
+]
+
+
+@pytest.mark.parametrize("command", REPORT_ADMITTED)
+def test_an_admitted_report_command_reads_no_option_from_a_quoted_word(command):
+    entries = ["command:moxi turns report"]
+    assert tl.shell_admits({"command": command}, entries)
+    args = cli._parser("moxi turns").parse_args(shlex.split(command)[2:])
+    assert args.file is None
+
+
+@pytest.mark.parametrize("command", REPORT_REFUSED)
+def test_a_quoted_flag_or_a_second_text_in_the_report_command_is_refused(command):
+    entries = ["command:moxi turns report"]
+    assert not tl.shell_admits({"command": command}, entries)
+    assert denied(call("Bash", {"command": command}, entries=entries)) == tl.REPORT_REFUSAL
 
 
 @pytest.mark.parametrize("command", [

@@ -275,10 +275,12 @@ example `moxi config set turns guards.removal true`:
   `|`) whose every command an entry admits: `read` admits `cat`, `head`, `tail`, `wc` and
   `cut`, `search` admits `grep` and `ls`, and `command:<words>` a command starting with
   those words. Every other call is refused with `not in this session's tool list:
-  <tool>`. A listed `moxi turns report` command also admits single-quoted arguments,
-  or double-quoted ones with their shell-active characters backslash-escaped (the second
-  form carries apostrophes), and its finding words: `--finding`, `--done`, and `--topic`
-  or `--topics` with a quoted argument or a plain name. No command may follow it. Claude Code exposes this
+  <tool>`. A listed `moxi turns report` command also admits one text argument,
+  single-quoted or double-quoted with its shell-active characters backslash-escaped (the
+  second form carries apostrophes), and its finding words: `--finding`, `--done`, and
+  `--topic` or `--topics` with a quoted argument or a plain name. A quoted argument may
+  not start with a dash, unless a space follows it or it is a negative number, so a
+  quoted `--file` or a prefix of it is refused like a plain one. No command may follow it. Claude Code exposes this
   shell call as Bash, including Git Bash on Windows; a Windows host with no Bash refuses
   command entries at launch. A refused shell call also names the plain-pipeline rule and
   every admitted shell form, or says that there are none. It fails closed: a broken

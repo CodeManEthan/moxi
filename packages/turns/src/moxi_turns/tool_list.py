@@ -51,12 +51,15 @@ background), and every command of the pipeline is admitted by an entry: `read` a
 leading words are those words. A call that asks to run in the background or with a
 timeout of its own (`run_in_background`, `timeout`) is not admitted, nor one whose
 command is not text. One narrow exception lets the listed `moxi turns report` command
-take quoted arguments and its finding words. A single-quoted argument keeps the old
-form. A double-quoted argument may hold apostrophes and uses a backslash before a
-backslash, dollar sign, backtick or double quote so the shell treats it as report text.
-Its only other words are `--finding`, `--done`, and `--topic` or `--topics` followed by a
-quoted argument or a plain name (letters, digits, `_`, `.` and `-`, not starting with
-`-`). No other command or argument may follow it.
+take one quoted argument, its text, and its finding words. A single-quoted argument
+keeps the old form. A double-quoted argument may hold apostrophes and uses a backslash
+before a backslash, dollar sign, backtick or double quote so the shell treats it as
+report text. Its only other words are `--finding`, `--done`, and `--topic` or `--topics`
+followed by a quoted argument or a plain name (letters, digits, `_`, `.` and `-`, not
+starting with `-`). A quoted argument that starts with `-` is refused, unless a space
+follows the dash or it is a negative number, so a quoted `--file`, a prefix of it or
+`--file=PATH` never reaches the command as an option. No other command or argument may
+follow it.
 
 **Paths.** `edit` admits a write call only when every file it touches (`touched_files`,
 and a `NotebookEdit`'s `notebook_path`) resolves, against the call's directory, inside
@@ -128,7 +131,8 @@ REFUSAL = "not in this session's tool list: {tool}"
 REPORT_REFUSAL = ("a report's text goes in one quoted argument: single quotes, or double "
                   "quotes with each backslash, dollar sign, backtick and double quote "
                   "backslash-escaped; the only other words are --finding, --done, and "
-                  "--topic or --topics with a quoted or plain name")
+                  "--topic or --topics with a quoted or plain name; a quoted argument "
+                  "may not start with a dash")
 BAD_STAMP = "this session's tool list does not read, so every call is refused"
 BAD_REFUSE_STAMP = "this session's parent refusal list does not read, so every call is refused"
 NO_GUARD = ("turns' tool-list guard didn't load, so this session's tool list can't be "
@@ -144,11 +148,15 @@ _PLAIN_MARKS = frozenset({"glob", "tilde"})
 #: A literal single-quoted argument, or a double-quoted one whose shell-active characters
 #: are backslash-escaped.
 _QUOTED = r'''(?:'[^']*'|"(?:[^"\\$`]|\\["\\$`])*")'''
-#: A listed report command whose words are each a quoted argument, `--finding`, `--done`,
-#: or `--topic`/`--topics` with a quoted argument or a plain name.
-_REPORT_COMMAND_RE = re.compile(
-    r"^[ \t]*moxi[ \t]+turns[ \t]+report(?:[ \t]+(?:--finding|--done|--topics?[ \t]+(?:"
-    + _QUOTED + r"|[A-Za-z0-9_][A-Za-z0-9_.-]*)|" + _QUOTED + r"))+[ \t]*\Z")
+#: The listed report command's leading words.
+_REPORT_HEAD_RE = re.compile(r"[ \t]*moxi[ \t]+turns[ \t]+report")
+#: One word of the report command: `--finding`, `--done`, `--topic`/`--topics` with a
+#: quoted argument or a plain name, or a quoted argument, the report's text.
+_REPORT_WORD_RE = re.compile(
+    r"[ \t]+(?:--finding|--done|--topics?[ \t]+(?:(?P<value>" + _QUOTED
+    + r")|[A-Za-z0-9_][A-Za-z0-9_.-]*)|(?P<text>" + _QUOTED + r"))(?=[ \t]|\Z)")
+#: A negative number, which argparse reads as an argument, not an option.
+_NEGATIVE_RE = re.compile(r"-\d+|-\d*\.\d+")
 
 
 @dataclass(frozen=True)
@@ -447,13 +455,36 @@ def _command_admitted(argv: list[str], entries: Iterable[str]) -> bool:
 
 
 def _report_admitted(command: object, entries: Iterable[str]) -> bool:
-    """Whether `command` is the report command with its one safe quoted text argument."""
+    """Whether `command` is the report command with at most one safe quoted text argument
+    and its finding words, no quoted argument reading as an option."""
     if not isinstance(command, str):
         return False
     report = ("moxi", "turns", "report")
     if not any(tuple(command_words(entry)) == report for entry in entries):
         return False
-    return _REPORT_COMMAND_RE.fullmatch(command) is not None
+    end = len(command.rstrip(" \t"))
+    head = _REPORT_HEAD_RE.match(command, 0, end)
+    if head is None:
+        return False
+    at, words, texts = head.end(), 0, 0
+    while at < end:
+        word = _REPORT_WORD_RE.match(command, at, end)
+        if word is None:
+            return False
+        quoted = word.group("value") or word.group("text")
+        if quoted is not None and _reads_as_option(quoted[1:-1]):
+            return False
+        texts += word.group("text") is not None
+        at, words = word.end(), words + 1
+    return words > 0 and texts <= 1
+
+
+def _reads_as_option(argument: str) -> bool:
+    """Whether argparse could read the quoted `argument` as an option, such as `--file`,
+    a prefix of one, or `--file=PATH`. A dash followed by a space, or a negative number,
+    stays an argument."""
+    return (argument.startswith("-") and not argument.startswith("- ")
+            and _NEGATIVE_RE.fullmatch(argument) is None)
 
 
 def report_attempt(command: object, entries: Iterable[str]) -> bool:

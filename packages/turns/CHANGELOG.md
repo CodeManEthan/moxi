@@ -11,7 +11,9 @@
   topics but two or three are refused, each naming the step it misses.
 - A listed `moxi turns report` command now admits its finding words in a tool-listed
   session: `--finding`, `--done`, and `--topic` or `--topics` with a quoted argument or
-  a plain name. `moxi turns report --finding "..."` was refused there before.
+  a plain name. `moxi turns report --finding "..."` was refused there before. One
+  quoted text argument stays the limit, and a quoted argument may not start with a
+  dash, so `--file` is refused quoted as well as plain.
 - The OpenCode host offers `stop-handler`: at each main-loop idle it asks the stop
   handler and posts a non-empty answer into the idle session as one prompt of the
   same turn. It asks the `prompt` listeners before each delivery and puts their
