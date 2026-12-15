@@ -462,6 +462,63 @@ def test_only_the_source_session_whose_end_moved_is_copied_again(tmp_path, monke
         conn.close()
 
 
+def held_tokens(root, session):
+    """The `(key, output)` of the tokens held for one Muse source session."""
+    run_id = jobs._source_run_id("muse", accounts.normalize(root), session)
+    conn = readings.open_store()
+    try:
+        return {(int(row[0]), row[1]) for row in conn.execute(
+            "SELECT source_request_key, output FROM usage_job_tokens WHERE run_id = ?",
+            (run_id,))}
+    finally:
+        conn.close()
+
+
+def test_a_request_indexed_late_inside_a_complete_session_is_copied(tmp_path):
+    root = configured(tmp_path, "muse", plan=False)
+    add_file(root, "s", [request(1, 100), request(2, 200)], harness="muse")
+    jobs.ingest_source_sessions()
+    # a second file of the session, read later, holds a request between its ends
+    add_file(root, "s", [request(3, 150)], harness="muse", path=root / "s-more.jsonl")
+    jobs.ingest_source_sessions()
+    assert held_tokens(root, "s") == {(1, 30), (2, 30), (3, 30)}
+
+
+def test_a_request_rewritten_inside_a_complete_session_is_copied_again(tmp_path):
+    root = configured(tmp_path, "muse", plan=False)
+    path = root / "s.jsonl"
+    add_file(root, "s", [request(1, 100), request(2, 200)], harness="muse", path=path)
+    jobs.ingest_source_sessions()
+    add_file(root, "s", [request(1, 100), request(2, 200, output=90)], harness="muse",
+             path=path)
+    jobs.ingest_source_sessions()
+    assert held_tokens(root, "s") == {(1, 30), (2, 90)}
+
+
+def test_a_claim_won_by_another_session_leaves_the_complete_one(tmp_path):
+    root = configured(tmp_path, "muse", plan=False)
+    add_file(root, "s", [request(1, 100), request(2, 200)], harness="muse")
+    jobs.ingest_source_sessions()
+    # t copies key 1 from an earlier start, so its file wins the claim
+    add_file(root, "t", [request(1, 100)], harness="muse", first_ts=50)
+    jobs.ingest_source_sessions()
+    assert held_tokens(root, "s") == {(2, 30)}
+    assert held_tokens(root, "t") == {(1, 30)}
+
+
+def test_a_complete_session_whose_claims_did_not_change_is_left_alone(
+        tmp_path, monkeypatch):
+    root = configured(tmp_path, "muse", plan=False)
+    add_file(root, "s", [request(1, 100), request(2, 200)], harness="muse")
+    # another session's file changes between the passes
+    add_file(root, "u", [request(7, 120)], harness="muse")
+    jobs.ingest_source_sessions()
+    made = count_copies(monkeypatch)
+    add_file(root, "u", [request(7, 120), request(8, 130)], harness="muse")
+    jobs.ingest_source_sessions()
+    assert made["tokens"] == [jobs._source_run_id("muse", accounts.normalize(root), "u")]
+
+
 def test_a_pending_source_session_is_copied_again(tmp_path, monkeypatch):
     root = configured(tmp_path, "muse", plan=False)
     add_file(root, "broken", [request(1, 100)], harness="muse")

@@ -153,10 +153,14 @@ def ingest_source_sessions(*, lanes: Iterable[str] | None = None,
     ``lanes`` keeps the sessions of those index lanes, the ones a pass just read; None
     takes every lane.
 
-    A session whose observation is already complete for the same start and end is left
-    alone: its tokens are not copied again, and its windows are worked out again only
-    while one of them has a before reading and waits for its after reading.  So a pass
-    copies only new sessions and sessions whose end moved.
+    A session whose observation is already complete for the same start, end and claimed
+    requests is left alone: its tokens are not copied again, and its windows are worked
+    out again only while one of them has a before reading and waits for its after
+    reading.  The claimed requests are matched by the mark the copy keeps (see
+    `_CLAIM_LINE`), read from the index's settled claims, so a request indexed late,
+    one rewritten, or a claim won or lost brings the copy again although neither end
+    moves.  So a pass copies only new sessions and sessions whose claimed requests
+    changed.
     """
     from . import store
     from .settings import current
@@ -171,23 +175,29 @@ def ingest_source_sessions(*, lanes: Iterable[str] | None = None,
     try:
         in_lanes = ("" if wanted is None
                     else f"AND f.lane IN ({','.join('?' * len(wanted))}) ")
-        rows = index_conn.execute(
-            "SELECT f.harness, f.source_root, f.usage_account_id, f.session_id, "
-            "min(r.ts), max(r.ts) "
-            "FROM files f JOIN requests r ON r.file_id = f.id "
-            "WHERE f.harness IN ('muse', 'grok', 'antigravity') "
-            "AND f.source_root IS NOT NULL AND f.usage_account_id IS NOT NULL "
-            "AND f.session_id IS NOT NULL AND f.excluded IS NULL " + in_lanes +
-            "GROUP BY f.harness, f.source_root, f.usage_account_id, f.session_id",
-            wanted or ()).fetchall()
+        # The inner order is the order each session's claim lines are joined in: an
+        # order that changed between passes would only bring one more copy.
+        rows = [(*row[:6], _claim_mark(row[6])) for row in index_conn.execute(
+            "SELECT harness, source_root, usage_account_id, session_id, min(ts), max(ts), "
+            "group_concat(line, ';') FROM ("
+            " SELECT f.harness, f.source_root, f.usage_account_id, f.session_id, r.ts,"
+            f" CASE WHEN r.won = 1 AND r.ts IS NOT NULL THEN {_CLAIM_LINE} END AS line"
+            " FROM files f JOIN requests r ON r.file_id = f.id"
+            " WHERE f.harness IN ('muse', 'grok', 'antigravity')"
+            " AND f.source_root IS NOT NULL AND f.usage_account_id IS NOT NULL"
+            " AND f.session_id IS NOT NULL AND f.excluded IS NULL " + in_lanes +
+            " ORDER BY f.harness, f.source_root, f.usage_account_id, f.session_id,"
+            " r.file_id, r.key) "
+            "GROUP BY harness, source_root, usage_account_id, session_id",
+            wanted or ())]
         done = {row["run_id"]: row for row in readings_conn.execute(
-            "SELECT run_id, started_at, ended_at, indexed_at FROM usage_jobs "
+            "SELECT run_id, started_at, ended_at, indexed_at, source_mark FROM usage_jobs "
             "WHERE kind = 'source-session' AND telemetry_state != 'pending'")}
         waiting = {row[0] for row in readings_conn.execute(
             "SELECT DISTINCT w.run_id FROM usage_job_windows w "
             "JOIN usage_jobs j ON j.run_id = w.run_id WHERE j.kind = 'source-session' "
             "AND w.before_reading_id IS NOT NULL AND w.after_reading_id IS NULL")}
-        for harness, source_root, account_id, session_id, started, ended in rows:
+        for harness, source_root, account_id, session_id, started, ended, mark in rows:
             if started is None or ended is None:
                 continue
             account = accounts.resolve(harness, source_root, settings, env=env)
@@ -205,7 +215,8 @@ def ingest_source_sessions(*, lanes: Iterable[str] | None = None,
             held = done.get(run_id)
             if (held is not None and held["ended_at"] == source_end
                     and held["indexed_at"] == source_end
-                    and held["started_at"] <= float(started)):
+                    and held["started_at"] <= float(started)
+                    and held["source_mark"] == mark):
                 if run_id in waiting:
                     _finish_windows(readings_conn, index_conn, run_id, account,
                                     held["started_at"], source_end, session_id)
@@ -218,7 +229,7 @@ def ingest_source_sessions(*, lanes: Iterable[str] | None = None,
             _finish_windows(readings_conn, index_conn, run_id, account,
                             float(started), source_end, session_id)
             _mark_complete(readings_conn, run_id, source_end,
-                           telemetry=state if count else "empty")
+                           telemetry=state if count else "empty", source_mark=mark)
     finally:
         index_conn.close()
         readings_conn.close()
@@ -561,14 +572,14 @@ def _active_epoch(conn: Any, account: Any, observed_at: float) -> int | None:
 
 
 def _mark_complete(conn: Any, run_id: str, indexed_at: float, *,
-                   telemetry: str = "complete") -> None:
+                   telemetry: str = "complete", source_mark: str | None = None) -> None:
     import moxi.store
 
     with moxi.store.transaction(conn):
         conn.execute(
             "UPDATE usage_jobs SET session_state = 'matched', telemetry_state = ?, "
-            "error = NULL, indexed_at = ? WHERE run_id = ?",
-            (telemetry, indexed_at, run_id))
+            "error = NULL, indexed_at = ?, source_mark = ? WHERE run_id = ?",
+            (telemetry, indexed_at, source_mark, run_id))
 
 
 def _set_failure(run_id: str, session_state: str, telemetry_state: str, error: str,
@@ -624,6 +635,20 @@ def _precision(value: Any) -> float | None:
         return None
     text = format(float(value), ".12f").rstrip("0").rstrip(".")
     return 1.0 if "." not in text else 10.0 ** -len(text.rsplit(".", 1)[1])
+
+
+#: One claimed request as the source-session mark sees it: every column the token copy
+#: reads, its file's among them (the generation). `quote` keeps NULL apart from text.
+_CLAIM_LINE = " || ' ' || ".join(f"quote({column})" for column in (
+    "r.file_id", "r.key", "r.ts", "r.model", "r.service_tier", "r.speed", "r.input",
+    "r.cache_read", "r.cache_write", "r.cache_write_1h", "r.output", "r.reasoning",
+    "r.harness_cost", "f.dev", "f.ino", "f.cursor"))
+
+
+def _claim_mark(lines: str | None) -> str:
+    """The mark of a source session's claimed requests: a digest of their claim lines,
+    so any request claimed, dropped or changed gives another mark."""
+    return hashlib.sha256((lines or "").encode()).hexdigest()
 
 
 def _generation(row: Any) -> str:

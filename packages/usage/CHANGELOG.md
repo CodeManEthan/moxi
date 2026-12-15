@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The index pass's sweep of Muse, Grok and Antigravity source sessions reads only the
+  claims of the sessions it copies, not every claim in the index, so it takes well under
+  a second where it took minutes on a large index. A reap's pass sweeps only the
+  sessions of the lane it read; a whole pass (the connector's child, a report or the CLI)
+  still sweeps every lane. A session already copied is left alone until its claimed
+  requests change: one is indexed late, rewritten or claimed by another file, or the
+  session's end moves. The readings store gains `usage_jobs.source_mark` for this, so an
+  older usage refuses the store once a newer one has opened it, and every source session
+  is copied once more on the first pass after the upgrade.
 - Usage takes accounts from the core accounts list. Once that list has a row for a
   harness, an optional `[[usage_account]]` row adds only its `id` and `plan`; usage
   ignores the account fields the core owns and the doctor names them as removable.
