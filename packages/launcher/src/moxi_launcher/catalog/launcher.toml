@@ -45,6 +45,15 @@ fork = "copy"
 label = "Inbox folder"
 carry = false
 
+[account]
+type = "string"
+default = ""
+doc = "The core account id this launch runs under."
+fork = "copy"
+group = "config"
+sub = "Roots"
+label = "Account"
+
 [profile_dir]
 type = "path"
 default = ""

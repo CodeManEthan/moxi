@@ -1738,6 +1738,7 @@ launcher	packages/launcher/tests/test_compose_env.py	-	name	test_the_childs_envi
 launcher	packages/launcher/tests/test_compose_env.py	-	name	test_the_scrub_leaves_the_callers_environment_alone	test_the_scrub_leaves_the_callers_env_alone
 launcher	packages/launcher/tests/test_doctor.py	-	name	test_a_system_that_cannot_read_an_environment_is_off	test_a_system_that_cannot_read_an_env_is_off
 launcher	packages/launcher/tests/test_doctor.py	cache.ask	name	environ	env
+launcher	packages/launcher/tests/test_doctor.py	monkeypatch.setenv("HOME", str(tmp_path))	keep	HOME	HOME
 launcher	packages/launcher/tests/test_exits.py	conn	name	connection	conn
 launcher	packages/launcher/tests/test_exits.py	facts	kwonly	draft	draft
 launcher	packages/launcher/tests/test_exits.py	facts	kwonly	stale	stale
@@ -1925,6 +1926,9 @@ launcher	packages/launcher/tests/test_resume.py	conn	name	connection	conn
 launcher	packages/launcher/tests/test_resume.py	rig	name	directory	slots_dir
 launcher	packages/launcher/tests/test_resume.py	store.insert(conn, request_id="r2", actor="alice", harness="claude", target="slot",	use	actor=	by=
 launcher	packages/launcher/tests/test_resume.py	test_two_resumes_of_one_session_at_once_launch_it_once.one	name	error	exc
+launcher	packages/launcher/tests/test_rotation.py	assert cli.main(["presets", "set", "rotation", "codex", "preset=project.codex-queue",	keep	set	set
+launcher	packages/launcher/tests/test_rotation.py	assert cli.main(["presets", "set", "rotation", "codex", "target=slot", "--unset",	keep	set	set
+launcher	packages/launcher/tests/test_rotation.py	assert cli.main(["presets", "set", "rotation", "codex", "max_running=40"]) != 0	keep	set	set
 launcher	packages/launcher/tests/test_resume_store.py	-	name	test_the_base_environment_is_recorded_and_holds_no_credential	test_the_base_env_is_recorded_and_holds_no_credential
 launcher	packages/launcher/tests/test_resume_store.py	assert base == {"HOME": "/h", "PATH": "/bin", "LC_ALL": "C",	keep	HOME	HOME
 launcher	packages/launcher/tests/test_resume_store.py	child = {"HOME": "/h", "PATH": "/bin", "LC_ALL": "C", "XDG_RUNTIME_DIR": "/run/u",	keep	HOME	HOME

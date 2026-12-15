@@ -16,6 +16,11 @@
   record is `done`, and the notices timer does that on each pass. `mark N<n> --done`
   on an install step refuses while the record does not carry the landing, and names
   the record's commit. `--record PTR` marks a landing installed elsewhere.
+- A Questions row on Home: the new `questions` component (`home_as: "row"`, `order` 150)
+  reports how many questions wait on the operator, with `needs` 20, the figure `open
+  questions` and one item that names the first two questions and their rounds, each
+  round by its slug, or as `<project>/<slug>` once the open rounds and the questions'
+  holders are of more than one project. It reports nothing when no question is open, and nothing on the phone.
 - `moxi rounds render [ROUND B<n>] [--max-pages N] [--at base] [--no-wait]` runs a
   project's new `projects.<key>.render.command` at a build's tip, in its worktree, under
   the machine's check lock and `render.timeout_s`, to take the screenshots the render

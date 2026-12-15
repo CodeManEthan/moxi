@@ -217,6 +217,7 @@ from moxi import modules as moxi_modules
 from moxi import store as core_store
 
 # keep-sorted start
+from . import accounts
 from . import caller
 from . import catalog
 from . import compose
@@ -232,6 +233,7 @@ from . import signin as signin_mod
 from . import slots
 from . import store
 from . import targets
+from . import usage_client
 from . import waiter
 from .compose import Composition
 from .compose import common
@@ -494,6 +496,17 @@ class LaunchRequest:
     #: A launch for a round's step: `{round, stage, step, role}`, recorded on its row as
     #: `round_step`; None for every other launch.
     round_step: Mapping[str, object] | None = None
+    #: A queue rotation entry's legacy account pin. Preset resolution remains below the
+    #: command and above this pin; it is not a public request row.
+    rotation_account: str | None = None
+    #: The legacy usage selection already read for ``rotation_account``.
+    selected_account: usage_client.Selected | None = None
+    #: The queue's resolved account. Once present, launch composition uses this exact
+    #: choice instead of reading a changed preset, list default or rotation pin again.
+    account_choice: accounts.Choice | None = None
+    #: The queue process environment before its account choice was applied, used only to
+    #: name an inherited harness folder that lost.
+    account_caller_env: Mapping[str, str] | None = None
     #: A queued round job's scratch folders, set only by the queue: a plain composer
     #: adds them to its catalog's `reach` row after the hand-off folder. Empty for
     #: every other launch.
@@ -969,10 +982,16 @@ def _with_remote(values: Mapping[str, object], remote: Remote | None
 # -- the parts ----------------------------------------------------------------------------
 
 
-def _resolve(request, env: Mapping[str, str] | None = None):
+def _resolve(request, env: Mapping[str, str] | None = None, *,
+             draw_name: bool = True):
     if getattr(request, "replay", False):
         return _replayed(request)
-    resolved = presets.resolve(request, env=env)
+    resolved = accounts.apply(
+        presets.resolve(request, env=env, draw_name=draw_name), env,
+        choice=getattr(request, "account_choice", None),
+        caller_env=getattr(request, "account_caller_env", None),
+        rotation_account=getattr(request, "rotation_account", None),
+        selected=getattr(request, "selected_account", None))
     appended = tuple(getattr(request, "append_flags", ()) or ())
     if not appended:
         return resolved
@@ -1059,13 +1078,16 @@ def reuse_mismatch(request: LaunchRequest, parent_request_id: str, *,
 
 
 def compared_rows(request: LaunchRequest, *,
-                  env: Mapping[str, str] | None = None) -> dict[str, object]:
+                  env: Mapping[str, str] | None = None,
+                  draw_name: bool = True) -> dict[str, object]:
     """The rows `reuse_mismatch` compares, as `request` resolves fresh: every row of the
     launcher's and its harness's catalogs but the job-owned and per-launch ones, an absent
     row as its unset value, each as `compared_value` gives it (a drawn identity as its
     sequence), and `target` and `stable_prefix` beside them. Two requests with equal
-    answers pass the comparison against each other's launch."""
-    resolved = _resolve(request, env)
+    answers pass the comparison against each other's launch. With `draw_name` False the
+    resolution draws no name: a probe's rows still compare a sequence identity as its
+    sequence."""
+    resolved = _resolve(request, env, draw_name=draw_name)
     rows = {**catalog.launcher().rows, **catalog.load(resolved.harness).rows}
     out: dict[str, object] = {
         "harness": resolved.harness, "target": resolved.target,
@@ -1984,7 +2006,8 @@ def _result(composition: Composition, request_id: str, session_id: str | None,
         state=started.state, exit_code=started.exit_code, session_id=session_id,
         mode=composition.mode, reason=started.reason, pid=started.pid,
         argv=composition.argv, warnings=warnings,
-        line=started.line or f"launch {request_id} {started.state}",
+        line=(started.line or f"launch {request_id} {started.state}")
+             + _account_note(composition.values, composition.harness),
         outcome=started.outcome, slot=started.slot, base=base, finding=started.finding,
         slot_made=started.slot_made)
 
@@ -1997,7 +2020,21 @@ def _stored(row: store.LaunchRow) -> LaunchResult:
         mode=row.values.get("mode"), reason=row.reason, pid=row.pid, duplicate=True,
         argv=tuple(row.argv), slot=row.slot,
         line=f"launch {row.request_id} was already made; it is {row.state}{reason}, and "
-             "nothing was started again")
+             "nothing was started again" + _account_note(row.values, row.harness))
+
+
+def _account_note(values: Mapping[str, object], harness: str) -> str:
+    """The printed note when an inherited harness folder lost to account resolution."""
+    inherited = values.get(accounts.INHERITED_PROFILE_DIR)
+    if not inherited:
+        return ""
+    account = values.get(accounts.ACCOUNT) or accounts.UNLISTED
+    source = values.get(accounts.ACCOUNT_SOURCE) or "account resolution"
+    facts = harness_table.built_in().get(harness) or harness_table.known().get(harness)
+    variable = facts.own_dir_env if facts is not None and facts.own_dir_env \
+        else "CLAUDE_CONFIG_DIR"
+    return (f"; inherited {variable} {inherited} not used; account {account} "
+            f"from {source}")
 
 
 __all__ = [

@@ -546,17 +546,28 @@ class Session:
         `TurnsError`."""
         return self._invocation_call("invocation", {"invocation": invocation})
 
-    def report(self, text: str, *, finding: bool = False) -> dict[str, Any]:
+    def report(self, text: str | None, *, finding: bool = False,
+               topic: str | None = None, topics: str | None = None,
+               done: bool = False) -> dict[str, Any]:
         """Hand this session's report to its endpoint, which keeps it for the check at
         the session's Stop. Answers `{held, reason, invocation}`: `held` true with
         `reason` the held answer (`report.HELD`, or `report.HELD_ONE_WORD` in a Claude
         Code fork), or, with `finding`, the sent answer; false with a refusal. A finding
-        is unchecked and changes no candidate, tries or invocation state. Raises
-        `TurnsError`."""
-        if not isinstance(finding, bool):
-            raise ValueError("finding is true or false")
-        raw = self._read(self._short, "report", READ_S,
-                         {"text": text, "finding": finding})
+        is unchecked and changes no candidate, tries or invocation state; it names its
+        `topic` when the duty groups findings by topic. With no `text`, `topics` names
+        the duty's topics (names separated by commas), and `topic` with `done` sends
+        that topic's done line. Raises `TurnsError`."""
+        if not isinstance(finding, bool) or not isinstance(done, bool):
+            raise ValueError("finding and done are true or false")
+        params: dict[str, Any] = {"finding": finding}
+        if text is not None:
+            params["text"] = text
+        for key, value in (("topic", topic), ("topics", topics)):
+            if value is not None:
+                params[key] = value
+        if done:
+            params["done"] = True
+        raw = self._read(self._short, "report", READ_S, params)
         if not isinstance(raw, dict) or not isinstance(raw.get("held"), bool):
             raise TurnsError(f"the endpoint at {self.address} answered report with "
                              f"{raw!r}", why="unreadable")

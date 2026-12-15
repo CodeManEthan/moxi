@@ -51,16 +51,20 @@ A record is fresh when its `seen_at` is no older than its own `stale_after`.
 from __future__ import annotations
 
 import os
+import plistlib
+import shlex
 import sqlite3
+import subprocess
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
-from moxi import harnesses as harness_table, modules
+from moxi import harnesses as harness_table, modules, units
 from moxi.doctor import Row
 from moxi.store import StoreError
 
 # keep-sorted start
+from . import accounts
 from . import cachetimers
 from . import catalog
 from . import firing
@@ -69,6 +73,7 @@ from . import live
 from . import notices
 from . import presets
 from . import rotation
+from . import settings
 from . import store
 from . import usage_client
 # keep-sorted end
@@ -96,6 +101,11 @@ def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
     yield queue_path_row()
     yield relaunch_fallback_row()
     yield usage_store_row()
+    yield from account_conflict_rows()
+    if (service_row := account_service_row()) is not None:
+        yield service_row
+    if (pass_env_row := account_pass_env_row()) is not None:
+        yield pass_env_row
     cache = joiner.cache_api()
     if cache is not None:
         yield keep_warm_row(cache)
@@ -117,6 +127,176 @@ def usage_store_row() -> Row:
                    f"usage resolves {current}, but the queue last observed {recorded}",
                    "remove MOXI_USAGE_STATE_HOME from launcher service and relaunch env")
     return Row(MODULE, "usage.store", "ok", f"usage and the queue resolve {current}")
+
+
+def account_conflict_rows(*, env: Mapping[str, str] | None = None) -> Iterator[Row]:
+    """Pins that still use pre-list resolution, especially disagreeing pairs."""
+    try:
+        found = presets.read(env=env)
+    except Exception:  # noqa: BLE001 -- the presets doctor/check names the unreadable file
+        return
+    base = str(found.defaults.get("harness") or catalog.launcher()["harness"].default)
+    defaults_harness = base
+    if not accounts.configured(defaults_harness, env):
+        default_pair = accounts.raw_conflict(found.defaults, defaults_harness, env)
+        if default_pair is not None:
+            yield Row(
+                MODULE, "account.defaults", "warn",
+                f"defaults: {default_pair[0]}; account keeps this resolution until the "
+                "core accounts list is configured",
+                "add this harness's accounts to moxi.accounts, then make the pins agree")
+        elif found.defaults.get(accounts.ACCOUNT):
+            yield Row(
+                MODULE, "account.defaults", "warn",
+                f"defaults: account {found.defaults[accounts.ACCOUNT]} still resolves "
+                "through usage until the core accounts list is configured",
+                "add this harness's accounts to moxi.accounts")
+        elif found.defaults.get("profile_dir"):
+            pin = accounts.pin_id(found.defaults, defaults_harness, env)
+            yield Row(
+                MODULE, "account.defaults", "warn",
+                f"defaults: profile_dir resolves to account {pin}; it keeps today's "
+                "profile selection until the core accounts list is configured",
+                "add this harness's accounts to moxi.accounts")
+    for preset in found.all():
+        harness = str(preset.harness or base)
+        if accounts.configured(harness, env):
+            continue
+        effective = {**found.defaults, **preset.values}
+        pair = accounts.raw_conflict(effective, harness, env)
+        pin = accounts.pin_id(effective, harness, env)
+        names_account = accounts.ACCOUNT in preset.values
+        names_profile = "profile_dir" in preset.values
+        if not (names_account or names_profile):
+            continue
+        if pair is not None:
+            detail = (f"{preset.where}: {pair[0]}; account keeps this resolution until "
+                      "the core accounts list is configured")
+        elif names_account:
+            detail = (f"{preset.where}: account {pin} still resolves through usage until "
+                      "the core accounts list is configured")
+        else:
+            detail = (f"{preset.where}: profile_dir resolves to account {pin}; it keeps "
+                      "today's profile selection until the core accounts list is "
+                      "configured")
+        yield Row(MODULE, f"account.{preset.where}", "warn", detail,
+                  "add this harness's accounts to moxi.accounts, then make the pins agree")
+    for item in rotation.entries(found):
+        if not item.usage_account or accounts.configured(item.harness, env):
+            continue
+        held = None
+        if item.preset:
+            kind, _, name = item.preset.partition(".")
+            held = found.table(kind).get(name) if kind in presets.KINDS else None
+        pin = (accounts.pin_id({**found.defaults, **held.values}, item.harness, env)
+               if held is not None else None)
+        if pin is not None and pin != item.usage_account:
+            words = (f"rotation.{item.name} usage_account names {item.usage_account}, but "
+                     f"preset {item.preset} pins {pin}; the preset keeps today's launch "
+                     "resolution until the core accounts list is configured")
+        elif pin is not None:
+            words = (f"rotation.{item.name} usage_account and preset {item.preset} both "
+                     f"name {pin}; it still resolves through usage until the core "
+                     "accounts list is configured")
+        else:
+            words = (f"rotation.{item.name} usage_account {item.usage_account} still "
+                     "resolves through usage until the core accounts list is configured")
+        yield Row(MODULE, f"account.rotation.{item.name}", "warn", words,
+                  "add this harness's accounts to moxi.accounts, then make the pins agree")
+
+
+def _service_profile_dirs() -> list[tuple[str, str]]:
+    """Launcher or queue services whose own environment pins Claude's folder.
+
+    systemd reads the service's effective environment from the user manager;
+    launchd reads the `EnvironmentVariables` of the unit's plist, the file
+    `moxi.units` writes for it. Task Scheduler tasks carry no service
+    environment at all: a task's XML holds only its action's command,
+    arguments and working directory, and its writer passes a unit's
+    variables only as the gate's `--home` argument, so this says nothing
+    on that backend.
+    """
+    backend = units.backend()
+    if backend == "systemd":
+        return _systemd_profile_dirs()
+    if backend == "launchd":
+        return _launchd_profile_dirs()
+    return []
+
+
+def _systemd_profile_dirs() -> list[tuple[str, str]]:
+    found: list[tuple[str, str]] = []
+    for unit in units.ids(MODULE, "queue", "timer"):
+        if not unit.endswith(".service"):
+            continue
+        try:
+            ran = subprocess.run(
+                ["systemctl", "--user", "show", unit, "--property=Environment", "--value"],
+                capture_output=True, text=True, timeout=5, check=False)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if ran.returncode != 0:
+            continue
+        for word in shlex.split(ran.stdout):
+            name, equal, value = word.partition("=")
+            if equal and name == "CLAUDE_CONFIG_DIR" and value:
+                found.append((unit, value))
+    return found
+
+
+def _launchd_profile_dirs() -> list[tuple[str, str]]:
+    # launchd's unit files are the plists in ~/Library/LaunchAgents, one per
+    # label `moxi.units` gives in `units.ids`.
+    from pathlib import Path
+
+    agents = Path(os.path.expanduser("~")) / "Library" / "LaunchAgents"
+    found: list[tuple[str, str]] = []
+    for label in units.ids(MODULE, "queue", "timer"):
+        try:
+            body = plistlib.loads((agents / f"{label}.plist").read_bytes())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(body, dict):
+            continue
+        variables = body.get("EnvironmentVariables")
+        if not isinstance(variables, dict):
+            continue
+        value = variables.get("CLAUDE_CONFIG_DIR")
+        if isinstance(value, str) and value:
+            found.append((str(body.get("Label") or label), value))
+    return found
+
+
+def account_pass_env_row() -> Row | None:
+    """Warn when a relaunch pass list names a harness home variable, which the
+    recorded account's environment is applied after, so it is removable."""
+    from moxi.config import ConfigError
+
+    try:
+        current = settings.current()
+    except (ConfigError, OSError):
+        return None
+    found = [key for key in ("relaunch.pass_env", "relaunch.director_pass_env")
+             if "CLAUDE_CONFIG_DIR" in current[key]]
+    if not found:
+        return None
+    detail = (f"{', '.join(found)} lists CLAUDE_CONFIG_DIR; a relaunch, repair or "
+              "resume applies its row's recorded account after the pass list, so "
+              "the entry does not change the account")
+    return Row(MODULE, "account.relaunch-pass-env", "warn", detail,
+               "remove CLAUDE_CONFIG_DIR from relaunch.pass_env and "
+               "relaunch.director_pass_env")
+
+
+def account_service_row() -> Row | None:
+    """Warn when a launcher service would hand every launch one inherited profile."""
+    found = _service_profile_dirs()
+    if not found:
+        return None
+    detail = "; ".join(f"{name} carries CLAUDE_CONFIG_DIR={value}" for name, value in found)
+    return Row(MODULE, "account.service-env", "warn", detail,
+               "remove CLAUDE_CONFIG_DIR from the launcher or queue service environment, "
+               "then reinstall or restart that service")
 
 
 def child_rows() -> Iterator[Row]:

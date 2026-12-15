@@ -532,6 +532,7 @@ def _duty(turns: Any, job: Job, grant: str | None) -> dict[str, str]:
                       deliver_nothing_found=bool(report.get("deliver_nothing_found")),
                       await_by=await_by,
                       stream_findings=bool(report.get("stream_findings")),
+                      group_by_topic=bool(report.get("group_by_topic")),
                       at_limit=str(report.get("at_limit") or "checked"))
     return {str(turns.REPORT_ENV): duty.stamp()}
 
