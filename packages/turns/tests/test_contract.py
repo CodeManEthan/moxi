@@ -59,15 +59,15 @@ def test_every_public_name_loads_on_first_use():
 #: alone; a delivery's writes all three.
 VALUES = {
     "facts": ("session_id", "turn_number", "turn_open", "turn", "agents", "draft", "at",
-              "stale", "ready", "ended_at", "box", "live_error"),
+              "stale", "ready", "ended_at", "box", "live_error", "interactions"),
     "agents": ("entries", "complete", "at", "judged"),
     "started": ("delivery", "ref", "turn_id", "agent_id"),
     "refused": ("delivery", "ref", "reason"),
     "lost": ("delivery", "ref", "reason"),
     "ended": ("delivery", "ref", "turn_id", "outcome", "answer", "error"),
-    "ran": ("new_session_id", "shells"),
+    "ran": ("new_session_id", "shells", "warning"),
     "failed": ("reason",),
-    "passed": (),
+    "passed": ("warning",),
     "stop": ("turn_id", "session_id", "stop_hook_active", "task_types", "crons"),
 }
 
@@ -92,6 +92,8 @@ NOTIFICATIONS = {
     "turn.ended": ("turn_id", "session_id", "turn_number", "outcome", "deliveries",
                    "command", "error", "stop_reason"),
     "session.gone": ("reason",),
+    "interaction.opened": ("interaction",),
+    "interaction.closed": ("interaction",),
 }
 
 #: The error codes a caller can meet: JSON-RPC's and the hello's from `moxi.ipc`, then
@@ -113,7 +115,7 @@ CAPABILITIES = {
     "deliver": (True, True, True),
     "only-if-idle": (True, True, True),
     "steer": (True, True, False),
-    "stop-handler": (True, True, False),
+    "stop-handler": (True, True, True),
     "clear": (True, False, False),
     "exit": (True, False, False),
     "compact": (True, True, True),
@@ -164,6 +166,8 @@ METHODS = {
     "invocation": (None, {"state", "end"}),
     "invocation.register": (None, {"state", "end"}),
     "report": (None, {"held", "reason", "invocation"}),
+    "interactions": ("interactions", {"interactions"}),
+    "interaction.answer": ("interactions", {"taken"}),
 }
 
 #: The fields of the `session` answer that may be absent.
@@ -191,6 +195,8 @@ SAMPLES = [
     results.Ran(None, results.Shells((), (), complete=True)),
     results.Failed("expired: no word"),
     results.Passed(),
+    results.Passed("background work may stop"),
+    results.Ran(None, warning="background work may stop"),
     results.StopFacts("t", "s", stop_hook_active=True, task_types=("shell",), crons=2),
     results.StopFacts(),
     results.Started(None, "d1", "r1", agent_id="a1"),
@@ -293,12 +299,12 @@ ACP_CAPABILITIES = {
     "fork": ("no",) * 7,
     "keep": ("yes",) * 7,
     "stale-agents": ("no",) * 7,
-    "interactions": ("no",) * 7,
+    "interactions": ("profile",) * 7,
     "chat": ("no",) * 7,
     "options": ("no",) * 7,
     "cancel": ("no",) * 7,
     "turn-end": ("no",) * 7,
-    "interaction-guards": ("no",) * 7,
+    "interaction-guards": ("profile",) * 7,
 }
 
 
@@ -385,7 +391,8 @@ def test_the_nested_shapes_on_the_wire():
     assert SAMPLES[12].to_wire()["shells"] == {
         "stopped": ["b1"], "left": [{"id": "b2", "why": "timeout"},
                                     {"id": None, "why": "unlisted"}], "complete": False}
-    assert results.Ran("s2").to_wire() == {"kind": "ran", "new_session_id": "s2", "shells": None}
+    assert results.Ran("s2").to_wire() == {"kind": "ran", "new_session_id": "s2",
+                                           "shells": None, "warning": None}
     assert results.Refused("rate").to_wire() == {"kind": "refused", "reason": "rate"}
 
 

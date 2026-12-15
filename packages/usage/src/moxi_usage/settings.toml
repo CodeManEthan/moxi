@@ -13,10 +13,10 @@ common = true
 [usage_account]
 type = "list"
 default = []
-doc = "Usage accounts, each a [[usage_account]] row with a stable id, display name, harness, home (default or a harness home), optional default, and optional plan table. Source roots for one harness may not overlap."
+doc = "Optional plan facts for accounts in the core accounts list. Once the core list has a row of a harness, each [[usage_account]] row for it reads only id and plan; harness defaults to claude, and name, home, default and harness are ignored. Before then, a row gives stable id, display name, harness, home, optional default and optional plan."
 read = "use"
 label = "Usage accounts"
-line = "A source root, not the process or store, decides which account owns usage."
+line = "Add an id and plan here; add and name accounts in the core accounts list."
 common = true
 
 [model]

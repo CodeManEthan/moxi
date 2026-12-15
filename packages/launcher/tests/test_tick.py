@@ -17,6 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from moxi import config
 from moxi import exit as codes, modules
 from moxi_dev.testing import time_settings
 
@@ -39,8 +40,10 @@ class Usage:
         self.at_limit: set[str] = set()
         self.why: dict[str, str] = {}
         self.asked: list[str] = []
+        self.asked_accounts: list[str | None] = []
 
-    def room(self, harness, rule):
+    def room(self, harness, rule, *, usage_account=None):
+        self.asked_accounts.append(usage_account)
         if any(m.get("percent") == 100 for m in rule.get("marks", [])):
             return {"reason": "at-mark" if harness in self.at_limit else "below"}
         self.asked.append(harness)
@@ -1271,6 +1274,129 @@ def test_a_queue_run_is_stamped_home_selected_and_bracketed(brief, tmp_path):
     assert usage.finished[0][2]
 
 
+def test_the_queue_rooms_and_launches_on_the_core_default_without_a_usage_row(
+        brief, tmp_path):
+    main = tmp_path / "accounts" / "main"
+    backup = tmp_path / "accounts" / "backup"
+    config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": str(main)},
+        {"id": "backup", "harness": "claude", "name": "Backup",
+         "home": str(backup), "default": True},
+    ], by="test")
+    usage = Usage()
+    write_rotation(("a1", HARNESS_A, 1))
+    add(brief, tmp_path, "--id", "j")
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    job = find("j")
+    assert job.state == "running"
+    assert job.last_run["usage_account"] == "backup"
+    assert job.last_run["account_env"] == {"CLAUDE_CONFIG_DIR": str(backup)}
+    assert usage.asked_accounts == ["backup"]
+    assert launcher.requests[0].account_choice.id == "backup"
+    assert launcher.requests[0].stamps == {}
+
+
+def test_the_room_check_asks_accountless_when_no_core_row_is_configured(
+        brief, tmp_path):
+    class StrictUsage(Usage):
+        def room(self, harness, rule, *, usage_account=None):
+            if usage_account not in (None, "ultra", "max"):
+                raise ValueError(f"unknown usage account {usage_account!r}")
+            return super().room(harness, rule, usage_account=usage_account)
+
+    usage = StrictUsage()
+    write_rotation(("a1", HARNESS_A, 1))
+    add(brief, tmp_path, "--id", "j")
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    job = find("j")
+    assert job.state == "running"
+    assert usage.asked_accounts == [None]
+
+
+def test_the_room_check_asks_with_the_rotation_usage_account_when_no_core_row(
+        brief, tmp_path):
+    class StrictUsage(Usage):
+        ACCOUNT_ENV = "MOXI_USAGE_ACCOUNT"
+
+        def account_home(self, harness, account, *, env=None):
+            if account != "max":
+                raise ValueError(f"unknown usage account {account!r}")
+            return SimpleNamespace(usage_account_id="max", harness=harness,
+                                   variable="CLAUDE_CONFIG_DIR", value="/accounts/max",
+                                   source_root="/accounts/max/projects")
+
+        def room(self, harness, rule, *, usage_account=None):
+            if usage_account not in (None, "ultra", "max"):
+                raise ValueError(f"unknown usage account {usage_account!r}")
+            self.asked_accounts.append(usage_account)
+            return {"has_room": False, "wrap": False, "reason": "at-mark",
+                    "why": "5h at 93%", "room_at": "14:20"}
+
+    usage = StrictUsage()
+    write_rotation(("a1", HARNESS_A, 1))
+    rotation.save("a1", {"usage_account": "max"},
+                  check_account=lambda harness, account: [])
+    add(brief, tmp_path, "--id", "j")
+    run_tick(usage, Launcher())
+    job = find("j")
+    assert job.state != "running"
+    assert usage.asked_accounts == ["max"]
+    assert "usage-error" not in (job.reason or "")
+
+
+def test_an_unlisted_queue_launch_applies_the_rule_over_no_readings(brief, tmp_path):
+    main = tmp_path / "accounts" / "main"
+    outside = tmp_path / "outside"
+    config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": str(main)},
+    ], by="test")
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(
+        f'[seat.outside]\nprofile_dir = {catalog.toml_literal(outside)}\n'
+        '[rotation.a1]\nharness = "claude"\npreset = "seat.outside"\n'
+        '[rotation.a1.limit]\n'
+        'marks = [{ window = "5h", percent = 90 }]\nwhen_unknown = "go"\n')
+    usage = Usage()
+    add(brief, tmp_path, "--id", "j")
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    job = find("j")
+    assert job.state == "running" and job.last_run["usage_account"] == "unlisted"
+    assert job.last_run["account_env"] == {"CLAUDE_CONFIG_DIR": str(outside)}
+    assert usage.asked == []
+
+
+def test_a_wrap_check_keeps_the_running_rows_recorded_account(brief, tmp_path):
+    main = tmp_path / "accounts" / "main"
+    backup = tmp_path / "accounts" / "backup"
+    rows = [
+        {"id": "main", "harness": "claude", "name": "Main", "home": str(main)},
+        {"id": "backup", "harness": "claude", "name": "Backup",
+         "home": str(backup), "default": True},
+    ]
+    config.set_value("moxi", "accounts", rows, by="test")
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(
+        '[rotation.a1]\nharness = "claude"\n'
+        '[rotation.a1.limit]\nmarks = [{ window = "5h", percent = 90 }]\n'
+        'wrap_marks = [{ window = "5h", percent = 95 }]\n')
+    usage = Usage()
+    add(brief, tmp_path, "--id", "j")
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    assert find("j").last_run["usage_account"] == "backup"
+    rows[0]["default"] = True
+    rows[1].pop("default")
+    config.set_value("moxi", "accounts", rows, by="test")
+    run_tick(usage, launcher)
+    assert len(usage.asked_accounts) >= 2
+    assert set(usage.asked_accounts) == {"backup"}
+
+
 def test_an_accountless_run_keeps_its_harness_home_and_skips_usage(
         brief, tmp_path, monkeypatch):
     real_usage = modules.load("usage", interface=12).api
@@ -1308,9 +1434,11 @@ def test_an_accountless_run_keeps_its_harness_home_and_skips_usage(
     run_tick(usage, launcher)
 
     job = find("j")
-    assert job.state == "running" and "usage_account" not in job.runs[0]
+    assert job.state == "running" and job.runs[0]["usage_account"] == "claude"
+    assert job.runs[0]["account_env"] == {"CLAUDE_CONFIG_DIR": str(backup)}
     assert usage.accounts == []
     assert launcher.requests[0].stamps == {}
+    assert launcher.requests[0].account_choice.id == "claude"
     assert launcher.envs == [None]
     assert os.environ["CLAUDE_CONFIG_DIR"] == str(backup)
 
@@ -1393,6 +1521,8 @@ def test_a_failure_after_usage_begin_closes_the_observation(
         tick, "clear_handoff",
         lambda *args, **kwargs: (_ for _ in ()).throw(OSError("read only")))
     write_rotation(("a1", HARNESS_A, 1), rules=False)
+    rotation.save("a1", {"usage_account": "max"},
+                  check_account=lambda harness, account: [])
     add(brief, tmp_path, "--id", "j")
     launcher = Launcher()
     run_tick(usage, launcher)
@@ -3445,8 +3575,8 @@ def test_room_expected_is_printed_as_a_time_and_told_on_a_limit_cut_off(usage, b
     assert room.expected("14:20") == "14:20"
 
     class Epoch(Usage):
-        def room(self, harness, rule):
-            found = super().room(harness, rule)
+        def room(self, harness, rule, *, usage_account=None):
+            found = super().room(harness, rule, usage_account=usage_account)
             if "room_at" in found or found.get("reason") == "at-mark":
                 found["room_at"] = at.timestamp()
             return found

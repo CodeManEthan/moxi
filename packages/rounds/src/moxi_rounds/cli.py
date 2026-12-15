@@ -1057,6 +1057,36 @@ def _switch(args, out) -> int:
     return codes.OK
 
 
+# -- installed ---------------------------------------------------------------------------
+
+def _declare_installed(verbs) -> None:
+    said = ("Close the install steps this environment carries. Reads this "
+            "environment's source record and, when that record's state is done, "
+            "marks done each open install switch of every open round whose prefix "
+            "and host are this environment's and whose landing the record carries. "
+            "A record that is missing, unreadable or not done closes nothing. "
+            "Prints each step it closed.")
+    parser = verbs.add_parser("installed", help=said, description=said)
+    _writes(parser)
+
+
+def _installed(args, out) -> int:
+    """`installed`: mark done the install steps this environment carries."""
+    from . import install_steps
+
+    result = install_steps.installed(by=_actor(args))
+    for one in result.marked:
+        stage = f" {one.stage}" if one.stage else ""
+        print(f"closed {one.name} {one.switch_id}{stage}: the install at "
+              f"{one.prefix} on {one.host} is at {one.commit[:12]}", file=out)
+    for line in result.skipped:
+        print(f"not closed: {line}", file=out)
+    if not result.marked:
+        detail = f": {result.pending}" if result.pending else ""
+        print(f"nothing closed{detail}", file=out)
+    return codes.OK
+
+
 # -- mark --------------------------------------------------------------------------------
 
 def _declare_mark(verbs) -> None:
@@ -1132,8 +1162,10 @@ def _declare_mark(verbs) -> None:
                            "the id of a commit the build's repo holds; or a "
                            "switch's step is done: a keyed switch is read on this "
                            "machine with moxi config MODULE show --json and needs "
-                           "--record only when the read can't show it, a keyless "
-                           "one needs --record")
+                           "--record only when the read can't show it; an install "
+                           "switch is read from this environment's source record "
+                           "and refused while that record does not carry its "
+                           "landing; a keyless one needs --record")
     form.add_argument("--misfiled", action="store_true",
                       help="the lead's repair of a waiting item, B<n>.W<k>, that is "
                            "agents' work filed as the operator's: it stays open and "
@@ -1226,8 +1258,9 @@ def _declare_mark(verbs) -> None:
                              "gets a re-check of its diff")
     parser.add_argument("--record", metavar="PTR",
                         help="with --done, a pointer to the report, commit or "
-                             "message that shows the waiting item done, or to "
-                             "where a switch was turned on or off; "
+                             "message that shows the waiting item done, to where "
+                             "a switch was turned on or off, or to where an "
+                             "install step's landing was installed elsewhere; "
                              "with --misfiled, a pointer to where the lead wrote why; "
                              "with --close or --accept-risk, a pointer to where the "
                              "lead wrote why, one token: comms:<digits>, "
@@ -1469,8 +1502,14 @@ def _mark_switch(args, out) -> int:
         print(f"{done.name} {one.id}: {one.state}   the core reads {one.key} answered "
               f"{event['chose']} on {event['host']}, the operator's later word", file=out)
     else:
-        shown = (f"read {one.key} = {event['value']!r} on {event['host']}"
-                 if event.get("read") else f"record: {event['record']}")
+        if event.get("read") and one.kind == switches.INSTALL:
+            commit = event.get("value")
+            short = commit[:12] if isinstance(commit, str) else commit
+            shown = f"read the install at {short} on {event['host']}"
+        elif event.get("read"):
+            shown = f"read {one.key} = {event['value']!r} on {event['host']}"
+        else:
+            shown = f"record: {event['record']}"
         print(f"{done.name} {one.id}: {one.state}   turned {event['turn']}   {shown}",
               file=out)
     _warn_of(done.failed, args.prog, args.verb)
@@ -2586,6 +2625,8 @@ def _finish(args, out) -> int:
                   f"{one.kept.line()}", file=out)
     print(f"finished {done.stage}" if done.event is not None
           else f"{done.stage} was already recorded as finished", file=out)
+    if done.install is not None:
+        print(done.install, file=out)
     _cleanup_lines(done.removed, done.kept, out, done.unscanned)
     if done.branch is not None:
         print(f"branch: {done.branch}", file=out)
@@ -3519,6 +3560,7 @@ _DECLARE: tuple[Callable, ...] = (
     _declare_ask,
     _declare_rule,
     _declare_switch,
+    _declare_installed,
     _declare_mark,
     _declare_drop,
     _declare_next,
@@ -3543,6 +3585,7 @@ _VERBS: dict[str, Callable] = {
     "drop": _drop,
     "finish": _finish,
     "fold": _fold,
+    "installed": _installed,
     "land": _land,
     "line": _line,
     "list": _list,

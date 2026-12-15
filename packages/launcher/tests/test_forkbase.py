@@ -130,7 +130,7 @@ def reads(kind: str | None, age_s: float | None = None):
 
 
 class Room:
-    def room(self, harness, rule):
+    def room(self, harness, rule, *, usage_account=None):
         return {"has_room": True, "wrap": False, "reason": "room", "why": "room"}
 
     def check_rule(self, harness, rule):
@@ -567,7 +567,7 @@ def test_a_base_job_never_continues(world):
 def test_a_wrap_mark_does_not_put_a_base_build_in_the_failure_wait_or_latch(
         world, monkeypatch):
     class WrapRoom(Room):
-        def room(self, harness, rule):
+        def room(self, harness, rule, *, usage_account=None):
             return {"has_room": True, "wrap": True, "reason": "room",
                     "why": "5h at 85%"}
 
@@ -1173,7 +1173,7 @@ def test_one_free_lane_makes_only_one_of_two_demanded_bases(world):
 
 
 class NoRoom(Room):
-    def room(self, harness, rule):
+    def room(self, harness, rule, *, usage_account=None):
         return {"has_room": False, "wrap": False, "reason": "at-mark", "why": "at mark"}
 
 

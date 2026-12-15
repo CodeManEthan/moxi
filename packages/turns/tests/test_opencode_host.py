@@ -180,7 +180,7 @@ def test_the_host_is_an_endpoint_that_can_start_and_compact(host):
     s, h, world = host()
     assert s.harness == "opencode"
     assert s.capabilities == frozenset({"deliver", "only-if-idle", "compact", "agents",
-                                        "environ", "keep"})
+                                        "environ", "keep", "stop-handler"})
     assert s.session_id == h.session_id and h.session_id.startswith("ses_")
     for call, lacking in ((lambda: s.steer("x"), "steer"),
                           (lambda: s.command("clear"), "clear"),
@@ -779,6 +779,405 @@ def test_a_dead_hosts_dir_is_swept_with_its_instructions(turns_env):
     (dead / opencode.INSTRUCTIONS_FILE).write_text("layer one")
     assert moxi_turns.sessions() == []
     assert not dead.exists()
+
+
+# -- the stop handler, the prompt context and following /new -------------------------------
+
+def test_a_stop_answer_holds_the_turn_once_and_the_next_idle_is_asked_again(host):
+    s, h, world = host()
+    seen = []
+
+    def on_stop(facts):
+        seen.append(facts)
+        return "hold text" if len(seen) == 1 else None
+
+    handler = s.handle_stops(on_stop)
+    try:
+        d = s.deliver("hello", only_if_idle=True)
+        assert d.wait_ended(5).outcome == "answer"
+    finally:
+        handler.close()
+    assert [f.stop_hook_active for f in seen] == [False, True]
+    assert all(f.turn_id == d.wait_started(1).turn_id for f in seen)
+    assert all(f.task_types is None and f.crons is None for f in seen)
+    assert [p["parts"][0]["text"] for p in world.posts()] == ["hello", "hold text"]
+    assert s.facts().turn_number == 1 and not s.facts().turn_open
+
+
+def test_two_answers_for_one_idle_are_one_post(host, monkeypatch):
+    # A stand-in for a second answer beside the stop handler's (a later build's
+    # stop event) joins the handler's answer in one post, in list order.
+    s, h, world = host(auto=False)
+    handler = s.handle_stops(lambda facts: "second")
+    try:
+        answers = iter([["first", "second"], []])
+        monkeypatch.setattr(
+            h, "_hold_answers",
+            lambda turn_id, sid, *, held_before: next(answers))
+        world.fake.type(h.session_id)
+        assert until(lambda: s.facts().turn_open)
+        world.fake.finish(h.session_id)
+        assert until(lambda: len(world.posts()) == 1)
+        assert [p["parts"][0]["text"] for p in world.posts()] == ["first\n\nsecond"]
+        world.fake.finish(h.session_id)
+        assert until(lambda: not s.facts().turn_open)
+    finally:
+        handler.close()
+
+
+@pytest.mark.parametrize("answer", [None, "hold text"])
+@pytest.mark.parametrize("idle_kind", ["session.idle", "session.status"])
+def test_the_stop_walk_by_answer_and_idle_kind(host, answer, idle_kind):
+    s, h, world = host(auto=False)
+    seen = []
+
+    def on_stop(facts):
+        seen.append(facts)
+        return answer if len(seen) == 1 else None
+
+    handler = s.handle_stops(on_stop)
+    try:
+        world.fake.type(h.session_id)
+        assert until(lambda: s.facts().turn_open)
+
+        def idle(owner):
+            if idle_kind == "session.idle":
+                h.on_event({"type": "session.idle", "properties": {"sessionID": owner}})
+            else:
+                h.on_event({"type": "session.status", "properties": {
+                    "sessionID": owner, "status": {"type": "idle"}}})
+
+        idle(h.session_id)
+        if answer is None:
+            assert until(lambda: not s.facts().turn_open)
+            assert world.posts() == []
+        else:
+            assert until(lambda: len(world.posts()) == 1)
+            assert s.facts().turn_open and s.facts().turn_number == 1
+            world.fake.finish(h.session_id)
+            idle(h.session_id)
+            assert until(lambda: not s.facts().turn_open)
+        assert [f.stop_hook_active for f in seen] == (
+            [False] if answer is None else [False, True])
+    finally:
+        handler.close()
+
+
+def test_a_held_post_left_idle_by_a_204_is_not_ended_by_a_reconcile(host):
+    s, h, world = host(auto=False)
+    seen = []
+
+    def on_stop(facts):
+        seen.append(facts)
+        return "hold text" if len(seen) == 1 else None
+
+    handler = s.handle_stops(on_stop)
+    try:
+        world.fake.type(h.session_id)
+        assert until(lambda: s.facts().turn_open)
+        # A 204 the server answers before its loop resumes: no user message yet,
+        # and its status still reads idle.
+        world.fake.post_answers.append((204, {}))
+        world.fake.finish(h.session_id)
+        assert until(lambda: len(world.posts()) == 1 and len(seen) == 1)
+        h.reconcile()
+        assert s.facts().turn_open and s.facts().turn_number == 1
+        assert len(seen) == 1
+        held_mid = world.posts()[0]["messageID"]
+        world.fake.prompt(h.session_id, held_mid, text="hold text")
+        world.fake.finish(h.session_id)
+        assert until(lambda: not s.facts().turn_open)
+    finally:
+        handler.close()
+    assert [f.stop_hook_active for f in seen] == [False, True]
+    assert s.facts().turn_number == 1
+
+
+def test_a_held_post_with_no_answer_that_the_server_took_stays_one_turn(host):
+    from fake_opencode import DROP_ADMITTED
+
+    s, h, world = host(auto=False)
+    seen = []
+
+    def on_stop(facts):
+        seen.append(facts)
+        return "hold text" if len(seen) == 1 else None
+
+    handler = s.handle_stops(on_stop)
+    try:
+        d = s.deliver("hello", only_if_idle=True)
+        assert isinstance(d.wait_started(5), Started)
+        world.fake.post_answers.append(DROP_ADMITTED)
+        world.fake.finish(h.session_id)
+        assert until(lambda: len(world.posts()) == 2 and len(seen) == 1)
+        time.sleep(0.3)
+        assert s.facts().turn_open and s.facts().turn_number == 1
+        world.fake.finish(h.session_id)
+        assert until(lambda: not s.facts().turn_open)
+    finally:
+        handler.close()
+    assert [f.stop_hook_active for f in seen] == [False, True]
+    assert [p["parts"][0]["text"] for p in world.posts()] == ["hello", "hold text"]
+    assert s.facts().turn_number == 1
+
+
+def test_a_held_post_with_no_answer_the_server_never_took_ends_at_a_reconcile(
+        host, monkeypatch):
+    s, h, world = host(auto=False)
+    reconcile = h.reconcile
+    monkeypatch.setattr(h, "reconcile", lambda: None)   # the supervisor's own waits
+    seen = []
+    handler = s.handle_stops(
+        lambda facts: seen.append(facts) or "hold text")
+    try:
+        d = s.deliver("hello", only_if_idle=True)
+        assert isinstance(d.wait_started(5), Started)
+        world.fake.post_answers.append(DROP_UNADMITTED)
+        world.fake.finish(h.session_id)
+        assert until(lambda: len(world.posts()) == 2 and h._hold_uncertain)
+        assert s.facts().turn_open
+        reconcile()
+        assert not s.facts().turn_open and s.facts().turn_number == 1
+        assert len(seen) == 1
+    finally:
+        handler.close()
+
+
+def _stalling_hold(world, seen):
+    """A stop handler that holds once, and cuts the stream's events from the
+    held post on, as a stream that drops after the post does."""
+    def on_stop(facts):
+        seen.append(facts)
+        if len(seen) > 1:
+            return None
+        with world.fake.lock:
+            world.fake.stalled = True
+        return "hold text"
+    return on_stop
+
+
+@pytest.mark.parametrize("finished", [False, True],
+                         ids=["busy-at-the-reconnect", "idle-at-the-reconnect"])
+def test_a_204_held_post_the_cut_stream_missed_is_asked_again_at_its_idle(
+        host, finished):
+    s, h, world = host(auto=False)
+    seen = []
+    handler = s.handle_stops(_stalling_hold(world, seen))
+    try:
+        world.fake.type(h.session_id)
+        assert until(lambda: s.facts().turn_open)
+        world.fake.finish(h.session_id)
+        # The held post is answered 204 and its loop runs unseen.
+        assert until(lambda: len(world.posts()) == 1 and len(seen) == 1)
+        if finished:
+            world.fake.finish(h.session_id)
+        old = h.stream
+        with world.fake.lock:
+            world.fake.stalled = False
+        world.fake.close_streams()
+        assert until(lambda: h.stream is not old and h._ready)
+        if not finished:
+            assert s.facts().turn_open
+            world.fake.finish(h.session_id)
+        assert until(lambda: not s.facts().turn_open)
+    finally:
+        handler.close()
+    assert [f.stop_hook_active for f in seen] == [False, True]
+    assert s.facts().turn_number == 1
+
+
+@pytest.mark.parametrize("road", ["stream", "reconcile"])
+def test_a_prompt_typed_after_a_held_post_the_server_never_took_is_asked_at_its_idle(
+        host, monkeypatch, road):
+    s, h, world = host(auto=False)
+    reconcile = h.reconcile
+    monkeypatch.setattr(h, "reconcile", lambda: None)   # the supervisor's own waits
+    seen = []
+
+    def on_stop(facts):
+        seen.append(facts)
+        return "hold text" if len(seen) == 1 else None
+
+    handler = s.handle_stops(on_stop)
+    try:
+        world.fake.type(h.session_id)
+        assert until(lambda: s.facts().turn_open)
+        world.fake.post_answers.append(DROP_UNADMITTED)
+        world.fake.finish(h.session_id)
+        assert until(lambda: len(world.posts()) == 1 and h._hold_uncertain)
+        if road == "reconcile":
+            # The stream misses the typed prompt; a reconcile reads it busy.
+            with world.fake.lock:
+                world.fake.stalled = True
+            world.fake.type(h.session_id)
+            reconcile()
+            with world.fake.lock:
+                world.fake.stalled = False
+        else:
+            world.fake.type(h.session_id)
+            assert until(lambda: h._hold_mid is None)
+        assert s.facts().turn_open
+        world.fake.finish(h.session_id)
+        assert until(lambda: not s.facts().turn_open)
+    finally:
+        handler.close()
+    assert [f.stop_hook_active for f in seen] == [False, True]
+    assert s.facts().turn_number == 1
+
+
+def test_one_idle_is_asked_once_when_an_idle_and_a_reconcile_meet(host):
+    import threading
+
+    s, h, world = host(auto=False)
+    seen = []
+    release = threading.Event()
+
+    def on_stop(facts):
+        seen.append(facts)
+        release.wait(5)
+        return None
+
+    handler = s.handle_stops(on_stop)
+    try:
+        world.fake.type(h.session_id)
+        assert until(lambda: s.facts().turn_open)
+        world.fake.finish(h.session_id)
+        assert until(lambda: len(seen) == 1)
+        reconciling = threading.Thread(target=h.reconcile, daemon=True)
+        reconciling.start()
+        time.sleep(0.3)
+        release.set()
+        reconciling.join(timeout=5)
+        assert until(lambda: not s.facts().turn_open)
+        time.sleep(0.3)
+        assert len(seen) == 1
+    finally:
+        release.set()
+        handler.close()
+
+
+def test_a_held_post_that_fails_ends_the_turn(host, caplog):
+    s, h, world = host(auto=False)
+    handler = s.handle_stops(lambda facts: "hold text")
+    try:
+        world.fake.type(h.session_id)
+        assert until(lambda: s.facts().turn_open)
+        world.fake.post_answers.append((400, {"name": "BadRequest"}))
+        with caplog.at_level(logging.WARNING, logger="moxi.turns.opencode"):
+            world.fake.finish(h.session_id)
+            assert until(lambda: not s.facts().turn_open)
+        assert "the held post" in caplog.text and "400" in caplog.text
+    finally:
+        handler.close()
+
+
+def test_a_child_sessions_idle_asks_no_stop_handler(host):
+    s, h, world = host()
+    seen = []
+    handler = s.handle_stops(lambda facts: seen.append(facts) or "hold text")
+    try:
+        child = world.fake.create_session(parent=h.session_id)["id"]
+        h.on_event({"type": "session.idle", "properties": {"sessionID": child}})
+        h.on_event({"type": "session.status",
+                    "properties": {"sessionID": child, "status": {"type": "idle"}}})
+        time.sleep(0.2)
+        assert seen == []
+    finally:
+        handler.close()
+
+
+def test_every_delivery_carries_the_prompt_context_first(host, monkeypatch):
+    from moxi_turns.endpoint import Endpoint
+    monkeypatch.setattr(Endpoint, "prompt", lambda self, *a, **k: "ctx")
+    s, h, world = host()
+    assert s.deliver("hello", only_if_idle=True).wait_ended(5).outcome == "answer"
+    assert [p["parts"][0]["text"] for p in world.posts()] == ["ctx\n\nhello"]
+
+
+def test_a_deliverys_prompt_has_no_origin_and_keeps_its_by_for_the_listeners(
+        host, monkeypatch):
+    from moxi_turns.endpoint import Endpoint
+    calls = []
+    prompt = Endpoint.prompt
+
+    def recording(self, text=None, origin=None, **kw):
+        calls.append((text, origin, kw.get("delivery_id")))
+        return prompt(self, text, origin, **kw)
+
+    monkeypatch.setattr(Endpoint, "prompt", recording)
+    s, h, world = host()
+    d = s.deliver("hello", only_if_idle=True, by="comms")
+    assert d.wait_ended(5).outcome == "answer"
+    assert calls == [("hello", None, d.id)]
+
+
+def test_following_a_windows_new_session_moves_the_host(host):
+    s, h, world = host()
+    h.window = object()
+    events = watching(s)
+    new_id = world.fake.window_new()["id"]
+    assert until(lambda: h.session_id == new_id)
+    ready = events.get(timeout=5)
+    assert (ready.source, ready.session_id) == ("clear", new_id)
+    assert s.facts().session_id == new_id
+    assert s.deliver("hello", only_if_idle=True).wait_ended(5).outcome == "answer"
+    msgs = world.fake.control("sessions", {})["sessions"][new_id]["messages"]
+    assert [m["role"] for m in msgs] == ["user", "assistant"]
+
+
+def test_a_new_session_without_a_window_is_not_followed(host):
+    s, h, world = host()
+    old = h.session_id
+    world.fake.window_new()
+    time.sleep(0.3)
+    assert h.session_id == old
+
+
+def test_following_new_ends_the_open_turn_aborted_and_loses_an_untied_delivery(host):
+    s, h, world = host(auto=False)
+    h.window = object()
+    world.fake.reply_to_prompts = False
+    events = watching(s)
+    d = s.deliver("x")
+    assert until(lambda: s.facts().turn_open)
+    new_id = world.fake.window_new()["id"]
+    lost = d.wait_started(5)
+    assert isinstance(lost, Lost) and lost.reason == "moved"
+    assert until(lambda: h.session_id == new_id)
+    while not isinstance(events.get(timeout=5), TurnEnded):
+        pass
+
+
+def test_following_new_clears_the_old_sessions_context(host):
+    s, h, world = host()
+    h.window = object()
+    _assistant(world, h.session_id, {"input": 300, "output": 50, "reasoning": 0,
+                                     "cache": {"read": 200, "write": 0}})
+    assert until(lambda: h.context_tokens() == 500)
+    new_id = world.fake.window_new()["id"]
+    assert until(lambda: h.session_id == new_id)
+    assert h.context_tokens() is None
+
+
+def test_the_session_tree_is_rooted_at_the_new_session_after_a_follow(host):
+    s, h, world = host()
+    h.window = object()
+    h.endpoint.floors.rows["row"] = object()
+    old = h.session_id
+    old_child = world.fake.create_session(parent=old)["id"]
+    new_id = world.fake.window_new()["id"]
+    assert until(lambda: h.session_id == new_id)
+    new_child = world.fake.create_session(parent=new_id)["id"]
+    time.sleep(0.2)
+
+    def part(owner, call):
+        return {"type": "tool", "state": {"status": "completed"},
+                "sessionID": owner, "callID": call, "tool": "bash"}
+
+    assert h._tool_part(part(new_id, "c-new"), new_id) is not None
+    assert h._tool_part(part(new_child, "c-child"), new_id) is not None
+    assert h._tool_part(part(old, "c-old"), new_id) is None
+    assert h._tool_part(part(old_child, "c-oldchild"), new_id) is None
 
 
 # -- a real child --------------------------------------------------------------------------

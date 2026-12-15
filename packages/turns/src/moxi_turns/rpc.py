@@ -107,6 +107,8 @@ class Rpc:
             "invocation": self._invocation_state,
             "invocation.register": self._invocation_register,
             "report": self._report,
+            "interaction.answer": self._interaction_answer,
+            "interactions": self._interactions,
         }
 
     async def __call__(self, conn: ipc.Connection, method: str, params: object) -> Any:
@@ -129,6 +131,21 @@ class Rpc:
 
     async def _session(self, conn, params: dict) -> dict:
         return self.ep.session()
+
+    async def _interactions(self, conn, params: dict) -> dict:
+        self._needs("interactions")
+        return {"interactions": self.ep.interactions()}
+
+    async def _interaction_answer(self, conn, params: dict) -> dict:
+        self._needs("interactions")
+        interaction = params.get("interaction")
+        if not isinstance(interaction, str) or not interaction:
+            raise invalid("interaction is an interaction id, a non-empty string")
+        answer: dict[str, Any] = {}
+        for key in ("option", "action", "content"):
+            if key in params:
+                answer[key] = params[key]
+        return {"taken": self.ep.answer_interaction(interaction, answer)}
 
     async def _facts(self, conn, params: dict) -> dict:
         facts = await self.ep.facts_async()

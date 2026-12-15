@@ -226,6 +226,10 @@ class Live:
     #: read (it could not be, or the harness has no box to read). Last, so a positional
     #: `Live(agents, draft, shells)` keeps its meaning.
     box: str | None = None
+    #: Work the profile declares unreported: it never keeps the session busy.
+    unreported: int = 0
+    #: Of `unreported`, the background shells: left out once, not twice.
+    unreported_shells: int = 0
 
     @classmethod
     def of(cls, agents: Agents, *, draft: bool = False) -> Live:
@@ -244,7 +248,10 @@ class Live:
         command with `stop_shells` reads it."""
         if self.agents is None:
             return include_shells or self.without_shells is None or self.without_shells > 0
-        return self.agents - (0 if include_shells else max(0, self.shells)) > 0
+        counted = self.agents - max(0, self.unreported)
+        if not include_shells:
+            counted -= max(0, self.shells - max(0, self.unreported_shells))
+        return counted > 0
 
 
 @dataclass(frozen=True)

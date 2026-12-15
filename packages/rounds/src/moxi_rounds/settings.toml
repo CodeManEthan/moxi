@@ -140,10 +140,10 @@ choices = { merged = "its tip merged with the target", tip = "its tip alone" }
 [defaults.director]
 type = "string"
 default = ""
-doc = "The comms name of the project's director, told about a queue project's queue as a whole and about a red main whose owner has no running session. Empty names nobody."
+doc = "The comms name of the project's director, told about a queue project's queue as a whole and about a red main whose owner has no running session. An open install step is owed by this name, or by the round's lead when the name is empty. Empty names nobody for those notices."
 read = "use"
 label = "The project's director"
-line = "A comms name, told about the queue and a red main nobody else can take. Empty: nobody."
+line = "A comms name, told about the queue and a red main nobody else can take. Empty tells nobody there. Owes an open install step, or the round's lead when empty."
 
 [defaults.landed_to]
 type = "list"

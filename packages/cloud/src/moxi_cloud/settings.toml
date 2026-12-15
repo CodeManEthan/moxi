@@ -62,6 +62,15 @@ label = "Longest start --cli run"
 line = "How long claude --cloud may run on cloud's private terminal."
 unit = "seconds"
 
+[tasks]
+type = "table"
+items = "str"
+default = {}
+doc = "The scheduled tasks you made on claude.ai that moxi_cloud.api.fire may start, each by a name of yours: { check = \"https://api.anthropic.com/v1/claude_code/routines/<id>/fire\" }, the Fire URL of the task's API trigger. Each task's token goes alone in the file <name>.token in the tasks folder of cloud's state folder, never here."
+read = "use"
+label = "Tasks to fire"
+line = "Name to Fire URL of a scheduled task's API trigger; its token stays in cloud's state folder."
+
 [triggers_guard.round]
 type = "bool"
 default = false

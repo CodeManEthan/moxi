@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- `show` and a round's note read a finished stage with an open install step as
+  `landed, not installed yet: N3 (how: update this environment from /opt/app)`, with
+  the step's id and how, until the step closes. A finished stage with any other open
+  switch still reads `landed, still off`. `show --json` lists the open install steps
+  of a stage as `install_steps`, each with `id` and `how`, and `still_off` still lists
+  every open switch's id. The project's `director` owes an open install step, or the
+  round's lead when that name is empty.
+- A finish that lands a change under a path this environment's source record names
+  records an install step with the finish. The finish completes when the record or
+  the diff cannot be checked. `moxi rounds installed` marks done each open
+  install step of every open round that this environment carries once its source
+  record is `done`, and the notices timer does that on each pass. `mark N<n> --done`
+  on an install step refuses while the record does not carry the landing, and names
+  the record's commit. `--record PTR` marks a landing installed elsewhere.
+- A Questions row on Home: the new `questions` component (`home_as: "row"`, `order` 150)
+  reports how many questions wait on the operator, with `needs` 20, the figure `open
+  questions` and one item that names the first two questions and their rounds, each
+  round by its slug, or as `<project>/<slug>` once the open rounds and the questions'
+  holders are of more than one project. It reports nothing when no question is open, and nothing on the phone.
 - `moxi rounds render [ROUND B<n>] [--max-pages N] [--at base] [--no-wait]` runs a
   project's new `projects.<key>.render.command` at a build's tip, in its worktree, under
   the machine's check lock and `render.timeout_s`, to take the screenshots the render
@@ -35,6 +54,12 @@
   `dark_widths`, `pages`, `max_pages` and `timeout_s`, each also settable in
   `[projects.<key>.render]` with `command` and `brief`; a `[[stage]]`'s `render_pages`;
   and `commission --render-page`.
+- A render of a round's note reads each repo's branch heads once, in one `git
+  for-each-ref`, in place of one `git rev-parse` per branch for each open build, and
+  writes a generated file (the note, the numbers, the register, the questions) only when
+  its text differs from the file on disk: an unchanged file keeps its time and inode.
+  The listing of open builds reads each repo's heads once per read the same way. The
+  text of every file, and when it is made, are as before.
 - A stage that names target systems is now proved on them before it finishes. The
   `ci` table takes `systems`, the full run's jobs that test each of macOS and Windows,
   and `systems_reference`, the branch of the target's reference run. Once `moxi rounds

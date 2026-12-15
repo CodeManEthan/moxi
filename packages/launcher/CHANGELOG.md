@@ -5,9 +5,35 @@
 - The README's child presets section shows the feed, reply, parent-refusal,
   instructions and report keys composed into one read-and-search helper fork, and a
   test checks that preset clean and fires, feeds, refuses and delivers as it says.
+- Every launch now resolves to one account and records it on its launch row:
+  `moxi launcher run --account ID` wins over a preset, then a preset's new
+  `account` key or its `profile_dir`, a rotation entry's `usage_account`, and
+  the core accounts list's default. With no list configured, ids keep
+  resolving through usage and the implicit account is the launching process's
+  own folder. A preset whose `profile_dir` and `account` name different
+  accounts, a rotation entry that disagrees with its preset's pin, and an id
+  that names no listed account are refused once the list is configured;
+  before that, the pair keeps its old resolution and `moxi doctor` names it
+  as a warning. When a launch names no account, the list's default wins over
+  an inherited `CLAUDE_CONFIG_DIR`; the printed line names an inherited folder
+  that lost, under the harness's own home variable, and the launch row
+  records it. A relaunch, repair or resume keeps its recorded account and
+  environment, which is applied after `relaunch.pass_env` and
+  `relaunch.director_pass_env`; `moxi doctor` names a `CLAUDE_CONFIG_DIR`
+  entry in either list as removable. The queue's room check asks about the
+  account the job will launch on, by a configured account's id and, with no
+  configured row of the harness, accountless or with the entry's own
+  `usage_account`, holding `unlisted` launches under the entry's limit rule
+  over no readings.
+  `moxi doctor` also warns when a launcher or queue service's own environment
+  carries `CLAUDE_CONFIG_DIR`, read from the systemd service's effective
+  environment or the launchd plist's `EnvironmentVariables`; a Task
+  Scheduler task carries no service environment, so it says nothing there.
 - A queued round job on Antigravity adds its round stage's scratch folder to agy's
   workspace through `--add-dir`, after its hand-off folder, when the job runs in the
   open build's worktree. When no folder is passed, the launch's reach line says why.
+- `moxi_launcher.api.stuck(session_id)` reads whether a launched session's current
+  request-free stretch carries a stuck mark, so another module can hold work for it.
 - A queued Antigravity run adds its own hand-off folder to agy's workspace through
   `--add-dir`. The plain-harness catalog's `reach` field names that path-list row; the
   launch records and previews the folder, while harnesses without `reach` are unchanged.
@@ -400,22 +426,28 @@
   `watch.enabled`.
 - Two unanswered inputs after the newest model request of a session or its subagents now
   mark the session stuck, keep only a secrets-redacted pane capture, and stop later expiry
-  clears. `relaunch.stuck` ships `off`; `tell` also tells awake directors and the operator.
-  Relaunch notices exclude the old live session they describe, try `relaunch.fallback`,
-  and use the operator copy when no agent remains. Cold-lead alerts follow the same route
-  and tell whoever can relaunch the lead. Doctor warns about a live launch with no awake
-  agent route, and `moxi launcher show` lists each operator copy and ring result.
+  clears. `relaunch.stuck` ships `off`; `tell` also tells awake directors and the
+  operator, and `restart` also starts an outside relaunch. Relaunch notices exclude the
+  old live session they describe, try `relaunch.fallback`, and use the operator copy when
+  no agent remains. Cold-lead alerts follow the same route and tell whoever can relaunch
+  the lead. Doctor warns about a live launch with no awake agent route, and `moxi launcher
+  show` lists each operator copy and ring result.
 - The launcher now has an outside relaunch job for a stuck Claude slot session. On Linux
   and macOS it checks the recorded process, turns, subagents, recent model requests and
   person use of the pane first. The close gives the root process 10 seconds to end,
   watches for new descendants during that grace, and ends each remaining descendant by
   pid and start time before it replays the launch. Windows holds the run without closing
-  anything.
+  anything. A held safety check is told once and retried at most every 5 minutes while the
+  session remains stuck. A job that is gone or open past 15 minutes is ended and told by
+  the watch even when `watch.enabled` is off.
 - An outside relaunch carries `relaunch.pass_env` names from the old process, or from the
   launch's recorded base environment when that process cannot be read. It chooses the
   newest valid self-relaunch handoff, then the seat's waiting handoff, and otherwise
   writes a private pointer handoff. The replacement's first turn says why the launcher
-  closed it and points to `moxi sessions read` when sessions is installed.
+  closed it and points to `moxi sessions read` when sessions is installed. When the old
+  session was closed but the replacement did not come up, the launcher tells once and
+  starts nothing else in that launch chain until a later model request; the ended run can
+  still be repaired with `moxi launcher relaunch --from-record`.
 - Automatic context compaction is off by default for launches. Claude gets
   `DISABLE_AUTO_COMPACT=1` plus per-run `autoCompactEnabled: false` and
   `idleCompaction: false` settings. Codex has no true off switch, so each launch uses

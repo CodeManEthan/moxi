@@ -93,7 +93,7 @@ from typing import Any
 from moxi import modules, times
 from moxi.config import ConfigError
 
-from . import api, catalog, presets, queue_store, rotation, store
+from . import api, catalog, presets, queue_store, rotation, store, usage_client
 
 #: How long a git read of a repository's identity may take, in seconds.
 GIT_WAIT_S = 10.0
@@ -397,14 +397,26 @@ class Bases:
             settings=base_settings(item, table), runs=(), entry=None, request_id=None,
             place=None, updated_at=now, ended_at=None)
 
+    def _selected(self, item: rotation.Entry):
+        """The entry's usage selection, as a launch reads it; None when it can't be
+        read here (a configured core list then resolves the account itself)."""
+        if not item.usage_account:
+            return None
+        try:
+            return usage_client.select(item.harness, item.usage_account,
+                                       api=self.tick.usage_api, env=self.env)
+        except (LookupError, ValueError):
+            return None
+
     def _rows(self, job: queue_store.Job, item: rotation.Entry
               ) -> Mapping[str, object] | None:
         from . import tick
 
         request = tick.launch_request(job, item, f"probe-{uuid.uuid4()}",
-                                      first=not job.runs, run_n=len(job.runs) + 1)
+                                      first=not job.runs, run_n=len(job.runs) + 1,
+                                      selected=self._selected(item))
         try:
-            return compared_rows(request, item, env=self.env)
+            return compared_rows(request, item, env=self.env, draw_name=False)
         except (catalog.Refused, ConfigError, ValueError):
             return None
 
@@ -420,10 +432,11 @@ class Bases:
         from . import tick
 
         request = tick.launch_request(job, item, f"probe-{uuid.uuid4()}",
-                                      first=not job.runs, run_n=len(job.runs) + 1)
+                                      first=not job.runs, run_n=len(job.runs) + 1,
+                                      selected=self._selected(item))
         try:
-            resolved = presets.resolve(request, env=self.env)
-            rows = compared_rows(request, item, env=self.env)
+            resolved = presets.resolve(request, env=self.env, draw_name=False)
+            rows = compared_rows(request, item, env=self.env, draw_name=False)
         except (catalog.Refused, ConfigError, ValueError):
             return None
         cwd = str(resolved.values.get("cwd") or job.cwd)
@@ -679,10 +692,12 @@ class Bases:
 
 
 def compared_rows(request: api.LaunchRequest, item: rotation.Entry, *,
-                  env: Mapping[str, str] | None = None) -> dict[str, object]:
+                  env: Mapping[str, str] | None = None,
+                  draw_name: bool = True) -> dict[str, object]:
     """The rows a job and a base compare on `item`: `api.compared_rows` and the entry's
     usage account."""
-    return {**api.compared_rows(request, env=env), USAGE_ACCOUNT_ROW: item.usage_account}
+    return {**api.compared_rows(request, env=env, draw_name=draw_name),
+            USAGE_ACCOUNT_ROW: item.usage_account}
 
 
 def base_settings(item: rotation.Entry, table: rotation.ForkBase) -> dict[str, Any]:

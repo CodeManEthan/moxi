@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The OpenCode host offers `stop-handler`: at each main-loop idle it asks the stop
+  handler and posts a non-empty answer into the idle session as one prompt of the
+  same turn. It asks the `prompt` listeners before each delivery and puts their
+  context before the delivery's text in the same post, and with a window it follows
+  the window's new session, rooted there from then on. `opencode_host_available()`
+  now decides by the `opencode` binary alone, so the host starts on Windows, and
+  `turns.opencode.launch_config` is public.
+
 - A Claude launch now uses turns' placed plugin copy when this environment owns it. If
   the copy is behind, the owner's launch tries the core lock once, places it again and
   refreshes `endpoint.json` before loading it. A held lock, failed refresh or copy owned

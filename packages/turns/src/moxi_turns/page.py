@@ -82,6 +82,7 @@ FACTS = lb.Out("table", nullable=True, items={
     "at": _WHEN,
     "ended_at": _MAYBE_WHEN,
     "live_error": _MAYBE,
+    "interactions": lb.Out("int", nullable=True),
 })
 
 #: One subagent, teammate or background shell, as `agents()` gives it.
