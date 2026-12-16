@@ -33,7 +33,6 @@ from __future__ import annotations
 
 import base64
 import binascii
-import hashlib
 import json
 import os
 from collections import deque
@@ -41,6 +40,8 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, BinaryIO
+
+from moxi import files
 
 from . import antigravity, claude, codex, cowork, grok, muse, pi
 from .errors import Unreadable
@@ -54,8 +55,8 @@ from .source import Header, Source, file_header, opencode_header, sessions_root_
 CURSOR_VERSION = 1
 
 #: How many bytes from a file's start the cursor's fingerprint covers (fewer while the
-#: file is shorter).
-FINGERPRINT_BYTES = 4096
+#: file is shorter): the core reader's head.
+FINGERPRINT_BYTES = files.HEAD_BYTES
 
 #: The backward read's block and byte limit, and `window`'s limit.
 BLOCK = 65536
@@ -1119,10 +1120,12 @@ def records_since(source: Any, cursor: str | None = None, *,
 
     A file: a batch never hands back a line an earlier batch read, and an append never
     reads as a rewrite. A file smaller than the size the cursor saw, another file at the
-    path (its `dev` and `ino`), or other bytes at its start (a hash over up to its first
-    4 KiB) is a rewrite: the read starts over with `reset` true. An unterminated last line
-    is left for a later call. `max_bytes` bounds one call, but a call always reads at
-    least one complete line. With nothing new, the call is one stat and one 4 KiB read.
+    path (its `dev` and `ino`; an `ino` that reads 0 on either side is unknown and leaves
+    it to the other checks), or other bytes at its start (a hash over up to its first
+    4 KiB) is a rewrite: the read starts over with `reset` true. The file is read through
+    the core's `files.open_onward`. An unterminated last line is left for a later call.
+    `max_bytes` bounds one call, but a call always reads at least one complete line. With
+    nothing new, the call is one stat and one 4 KiB read.
 
     A Claude request no later line has ended comes with `final` false; if a later batch
     reads more lines of it, that batch hands it on again, and if a later batch sees it
@@ -1163,68 +1166,61 @@ def records_since(source: Any, cursor: str | None = None, *,
         # A cursor read without loads holds none of the load state (skill list, fork
         # flags, open calls). Start at the beginning when a caller first adds the kind.
         fields, reset = None, True
-    handle, st, end = _open(src, bound)
-    with handle:
-        try:
-            return _file_since(src, handle, st, end, fields, reset=reset, cursor=cursor, wanted=wanted,
-                               max_bytes=max_bytes, keep_raw=keep_raw)
-        except OSError as exc:
-            if isinstance(exc, Unreadable):
-                raise
-            raise _cannot(src, exc) from exc
+    _refuse_compressed(src)
+    mark = None if fields is None else files.Mark(
+        fields["dev"], fields["ino"], fields["size"], fields["offset"], fields["fp_len"],
+        fields["fp"], 0, "")
+    try:
+        with files.open_onward(src.path, mark, bound=bound) as onward:
+            return _file_since(src, onward, fields, reset=reset, cursor=cursor,
+                               wanted=wanted, max_bytes=max_bytes, keep_raw=keep_raw)
+    except OSError as exc:
+        if isinstance(exc, Unreadable):
+            raise
+        raise _cannot(src, exc) from exc
 
 
-def _file_since(src: Source, handle: BinaryIO, st: os.stat_result, end: int,
-                fields: dict | None, *, reset: bool, cursor: str | None,
-                wanted: frozenset[str] | None, max_bytes: int | None,
+def _file_since(src: Source, onward: files.Onward, fields: dict | None, *, reset: bool,
+                cursor: str | None, wanted: frozenset[str] | None, max_bytes: int | None,
                 keep_raw: bool) -> Batch:
-    head = handle.read(min(FINGERPRINT_BYTES, end))
-    if fields is not None:
-        same = ((st.st_dev, st.st_ino) == (fields["dev"], fields["ino"])
-                and end >= fields["size"]
-                and hashlib.sha256(head[:fields["fp_len"]]).hexdigest() == fields["fp"])
-        if not same:
-            fields, reset = None, True
+    """The batch read onward from the cursor's `fields`, through the core's forward
+    reader. The reader checks the file is the one the cursor was read from (its `dev` and
+    `ino`, where neither reads 0; its size; the hash of its head) and otherwise reads it
+    from the start, with `reset` true."""
+    st, end = onward.stat, onward.end
+    if fields is not None and not onward.same:
+        fields, reset = None, True
     if fields is not None and end == fields["size"] and fields["complete"]:
         return Batch(records=(), cursor=cursor, reset=False, complete=True, closed=(),
                      gone=None, header=None)
 
     if fields is None:
-        offset, number = 0, 0
+        number = 0
         mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted)
     elif src.harness == CLAUDE:
-        offset, number = fields["offset"], fields["line"]
+        number = fields["line"]
         mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted, prompt_id=fields.get("prompt_id"),
                          open_key=fields.get("open_key"), loads=fields["loads"])
     elif src.harness == CODEX:
-        offset, number = fields["offset"], fields["line"]
+        number = fields["line"]
         mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted, state=fields["state"])
     else:
-        offset, number = fields["offset"], fields["line"]
+        number = fields["line"]
         mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted)
 
     out: list[Record] = []
-    taken = 0
-    complete = True
-    handle.seek(offset)
     # The loop is the whole cost of a long read, so the per-line steps are bound once.
-    readline, feed = handle.readline, mapper.feed
+    # The reader yields complete lines only, leaving one still being written for later.
+    feed = mapper.feed
     skip = _skipper(src, mapper, wanted)
-    while offset < end:
-        data = readline(end - offset)
-        if not data or not data.endswith(b"\n"):
-            break                                  # a line still being written
-        if max_bytes is not None and taken and taken + len(data) > max_bytes:
-            complete = False
-            break
+    for start, data in onward.lines(max_bytes=max_bytes):
         number += 1
-        start, offset = offset, offset + len(data)
-        taken += len(data)
         if skip is not None and skip(data):
             continue
         got = feed(data, line=number, offset=start)
         if got:
             out.extend(got if wanted is None else [r for r in got if r.kind in wanted])
+    offset, complete = onward.position, onward.complete
     if src.harness == GROK and mapper.held:
         offset = mapper.held_offset
         number = mapper.held_line - 1
@@ -1234,10 +1230,11 @@ def _file_since(src: Source, handle: BinaryIO, st: os.stat_result, end: int,
 
     yielded = {r.request_id for r in out if r.kind == "request"}
     closed = tuple(key for key in mapper.closed if key not in yielded)
+    mark = onward.mark(position=offset)
     new: dict[str, Any] = {
-        "v": CURSOR_VERSION, "harness": src.harness, "dev": st.st_dev, "ino": st.st_ino,
-        "size": end, "offset": offset, "line": number, "complete": complete,
-        "fp_len": len(head), "fp": hashlib.sha256(head).hexdigest(),
+        "v": CURSOR_VERSION, "harness": src.harness, "dev": mark.dev, "ino": mark.ino,
+        "size": mark.end, "offset": mark.position, "line": number, "complete": complete,
+        "fp_len": mark.head_bytes, "fp": mark.head,
     }
     prompt_ids: tuple[str, ...] = ()
     if src.harness == CLAUDE:

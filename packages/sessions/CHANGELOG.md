@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `records_since` reads a transcript file through the core's forward reader
+  (`moxi.files.open_onward`), which now owns the checks that a cursor's file is still the
+  same one. Cursors read as before: one stored by an earlier sessions resumes at its
+  offset, and the cursor a read hands back is the one it handed back before. A file
+  whose `ino` reads 0 on one side (some FAT volumes and network shares) is now checked
+  by its size and the hash of its first 4 KiB, where before it always read from the
+  start with `reset` true.
 - The API offers interface 9: `turn_end` and `TurnEnd` say whether an Antigravity
   session's last turn has ended, read from its own transcript. A turn counts as ended
   only when its last record is a final model answer and no background command it
