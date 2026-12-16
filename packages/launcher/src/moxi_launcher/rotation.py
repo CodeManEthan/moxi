@@ -10,6 +10,7 @@ the seats, the project presets and `[defaults]`:
     accepts = ["build", "check", "recheck", "draft", "bookkeeping", "trial", "command"]
 
     [rotation.codex.limit]           # the limit rule: its keys and shape are usage's
+    plan = "codex"                    # optional: read another harness's plan
     marks = [{ window = "5h", percent = 90 }, { window = "7d", percent = 97 }]
     wrap_marks = [{ window = "5h", percent = 92 }]
 
@@ -82,7 +83,12 @@ REF_WAIT_S = 10.0
 #: read now.
 UNREADABLE = "fork-base-unreadable"
 #: The keys of a limit rule the launcher writes; their meaning and checks are usage's.
-LIMIT_KEYS = ("marks", "wrap_marks", "when_unknown")
+LIMIT_KEYS = (
+    "marks",
+    "plan",
+    "when_unknown",
+    "wrap_marks",
+)
 #: The targets a queued run may take.
 TARGETS = ("headless", "slot")
 MAX_RUNNING = (1, 20)
@@ -357,6 +363,16 @@ def check_entry(item: Entry, found: presets.Presets, *,
                 if key not in LIMIT_KEYS:
                     bad(f"limit.{key}", f"limit.{key} is not a limit rule's key",
                         f"a rule's keys are {', '.join(LIMIT_KEYS)}", "unknown-key")
+            plan = limit.get("plan")
+            if isinstance(plan, str) and harness is not None and plan != harness:
+                shown = catalog.load(harness).display_name
+                bad("limit.plan",
+                    f"limit.plan reads {plan}'s plan for {shown}; this is correct only "
+                    f"when {shown} spends the same account's plan, and Moxi cannot "
+                    f"inspect {shown}'s sign-in",
+                    f"sign {shown} in to the account whose {plan} plan this rule reads; "
+                    "another account, an API key or another provider spends a different "
+                    "limit", "plan-account-unchecked", WARNING)
             if check_rule is not None and harness is not None and item.has_rule:
                 try:
                     found_problems = check_rule(harness, dict(limit))

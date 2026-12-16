@@ -1159,7 +1159,8 @@ class _Tick:
     def _room(self, item: rotation.Entry, job: queue_store.Job) -> room.Answer:
         """Room for the account this job would launch on: a configured core account
         by its id, and otherwise as before the list, accountless or with the entry's
-        own `usage_account`."""
+        own `usage_account`. A cross-harness plan reads that plan harness's compatible
+        account because the launch account id belongs to the entry harness."""
         selected = None
         recorded = (_run_account_choice(job.last_run, item.harness)
                     if job.state in ("launching", "running") else None)
@@ -1193,13 +1194,16 @@ class _Tick:
             return answer
         key = f"{item.name}:{account_id}"
         if key not in self.answers:
-            if account_id == accounts.UNLISTED:
+            plan = item.limit.get("plan") if item.limit is not None else None
+            cross_plan = isinstance(plan, str) and plan != item.harness
+            if account_id == accounts.UNLISTED and not cross_plan:
                 self.answers[key] = room.no_readings(item.harness, item.limit,
                                                      account=accounts.UNLISTED)
             else:
                 configured_ids = {row.id for row in
                                   accounts.configured(item.harness, self.env)}
-                ask_account = (account_id if account_id in configured_ids
+                ask_account = (None if cross_plan else
+                               account_id if account_id in configured_ids
                                else item.usage_account)
                 self.answers[key] = room.ask(
                     item.harness, item.limit, usage_account=ask_account,
