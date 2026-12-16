@@ -19,6 +19,8 @@ def result(request_id, value) -> None:
 
 pending_prompt = None
 pending_client = None
+pending_interaction = None
+pending_session = None
 
 for line in sys.stdin:
     frame = json.loads(line)
@@ -32,6 +34,17 @@ for line in sys.stdin:
         if pending_client is not None:
             result(pending_client, {"client_answer": frame.get("result")})
             pending_client = None
+        continue
+    if method is None and request_id in ("perm-1", "elic-1"):
+        if pending_prompt is not None:
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": pending_session,
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {
+                    "type": "text", "text": f"interaction:{json.dumps(frame.get('result'), sort_keys=True)}"}},
+            }})
+            result(pending_prompt, {"stopReason": "end_turn"})
+            pending_prompt = None
+            pending_interaction = None
         continue
     if method == "initialize":
         bad = os.environ.get("FAKE_ACP_BAD")
@@ -66,6 +79,45 @@ for line in sys.stdin:
         text = "".join(part.get("text", "") for part in params.get("prompt", []))
         if "hold-me" in text:
             pending_prompt = request_id
+            continue
+        if text in ("ask-permission", "ask-permission-child",
+                    "ask-permission-fallback", "ask-permission-cancel"):
+            pending_prompt = request_id
+            pending_session = params["sessionId"]
+            pending_interaction = "perm-1"
+            options = [
+                {"option": "once", "name": "Allow once", "kind": "allow_once"},
+                {"option": "always", "name": "Always allow", "kind": "allow_always"},
+                {"option": "no", "name": "Reject", "kind": "reject_once"},
+            ]
+            if text == "ask-permission-fallback":
+                options = [
+                    {"option": "once", "name": "Allow once", "kind": "allow_once"},
+                    {"option": "cancel", "name": "Cancel", "kind": "reject_always"},
+                ]
+            send({"jsonrpc": "2.0", "id": "perm-1",
+                  "method": "session/request_permission", "params": {
+                      "sessionId": "child-9" if text == "ask-permission-child"
+                      else params["sessionId"],
+                      "toolCall": {"toolCallId": "call-1", "title": "Run a command",
+                                   "kind": "execute", "rawInput": {"command": "ls"}},
+                      "options": options}})
+            if text == "ask-permission-cancel":
+                send({"jsonrpc": "2.0", "method": "$/cancel_request",
+                      "params": {"requestId": "perm-1"}})
+                result(request_id, {"stopReason": "end_turn"})
+                pending_prompt = None
+                pending_interaction = None
+            continue
+        if text == "ask-question":
+            pending_prompt = request_id
+            pending_session = params["sessionId"]
+            pending_interaction = "elic-1"
+            send({"jsonrpc": "2.0", "id": "elic-1",
+                  "method": "elicitation/create", "params": {
+                      "mode": "form", "message": "Which colour?",
+                      "requestedSchema": {"type": "object", "properties": {
+                          "colour": {"type": "string"}}}}})
             continue
         if text == "exit-agent":
             sys.stdout.flush()

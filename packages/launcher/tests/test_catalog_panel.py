@@ -64,7 +64,7 @@ ASSIGNED = {
         "profile",
         "settings",
     },
-    ("config", "Roots"): {"profile_dir", "usage_state_home"},
+    ("config", "Roots"): {"account", "profile_dir", "usage_state_home"},
     ("config", "Pass-through"): {"extra_flags"},
     ("config", None): {"scratch"},
 }
@@ -75,6 +75,7 @@ NOT_CARRIED = {"cwd", "project", "scratch", "inbox", "brief", "brief_file", "han
                "target", "slot", "name"}
 LABELS = {
     # keep-sorted start
+    "account": "Account",
     "add_dir": "Extra folders",
     "agent": "Agent role",
     "allowed_tools": "Allowed tools",

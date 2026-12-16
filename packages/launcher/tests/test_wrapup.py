@@ -44,7 +44,7 @@ class Usage:
     def __init__(self) -> None:
         self.wrap = False
 
-    def room(self, harness, rule):
+    def room(self, harness, rule, *, usage_account=None):
         return {"has_room": True, "wrap": self.wrap, "reason": "room",
                 "why": "5h at 85%" if self.wrap else "room"}
 
