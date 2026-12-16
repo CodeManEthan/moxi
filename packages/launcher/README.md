@@ -2641,8 +2641,10 @@ waiter's line says the same, each with `moxi launcher queue remove --end <job>` 
 it now. For an `unconfirmed` ask the waiter reads the same delivery again every 30
 seconds, until turns says it started, was refused or was lost, or the run ends (or, for
 a switch-off ask, the switch is on again); a late start writes a second `wrap` event,
-outcome `started`, detail `late`, and the warning goes from `queue list`. A run asked
-that writes `state: left` continues with its hand-off and never counts toward
+outcome `started`, detail `late`, and the warning goes from `queue list`. A headless
+Claude run (`claude -p`) takes the steer at its next turn, not mid-turn: turns delivers
+and starts it, but Claude Code finishes the turn it is in first, so a long turn can still
+run to its end or its wall clock. A run asked that writes `state: left` continues with its hand-off and never counts toward
 `hand-off-loop`. With `finish` the switch-off asks
 nothing and running jobs run to their end. Either way the switch-off launches nothing
 more, and a wrapped-up job continues once the switch is on again.
