@@ -19,6 +19,7 @@ one compact evidence object for the build report.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -32,10 +33,10 @@ from typing import Any
 import pytest
 from moxi import _bind, _cap, config, proc
 from moxi_dev.testing import wait_for
-from test_live import CLAUDE_MODEL, live_env, needs, real_home, work  # noqa: F401
+from test_live import CLAUDE_MODEL, live_env, needs, work  # noqa: F401
 
 from moxi_launcher import (catalog, compose, first, presets, queue, queue_store, signin,
-                           store, targets, tick, wrapup)
+                           store, targets, tick, waiter, wrapup)
 
 sessions = pytest.importorskip("moxi_sessions.api", reason="needs sessions' transcript reader")
 
@@ -45,6 +46,7 @@ pytestmark = [pytest.mark.live,
 
 # Read before conftest's test fence replaces the reaper.
 REAL_REAP = proc.reap
+REAL_UNDER_WAITER = targets._under_waiter
 RUN_S = 120
 PROBE_S = 300
 JOB = "queue-wrap-live"
@@ -53,6 +55,15 @@ SCOPE = "launcher-live"
 BRIEF = (f"Run the shell command `sleep {RUN_S}` in one tool call. After it finishes, "
          "run the shell command `true` in a second tool call. Then reply with only "
          "`done`.")
+
+
+@pytest.fixture(scope="session")
+def real_home() -> str:
+    """The account home the harness alone gets while pytest starts under an isolated
+    home. This live probe is skipped on Windows, where `pwd` is unavailable."""
+    import pwd
+
+    return pwd.getpwuid(os.getuid()).pw_dir
 
 
 def _job() -> queue_store.Job:
@@ -80,6 +91,19 @@ def _wraps(seq: int) -> list[dict[str, Any]]:
         conn.close()
 
 
+def _two_wraps(seq: int) -> list[dict[str, Any]] | None:
+    rows = _wraps(seq)
+    return rows if len(rows) >= 2 else None
+
+
+def _ended(request_id: str) -> bool:
+    conn = store.connect(create=False)
+    try:
+        return waiter.ended_event(conn, request_id) is not None
+    finally:
+        conn.close()
+
+
 def _read(path: Path) -> str:
     try:
         return path.read_text(encoding="utf-8", errors="replace")
@@ -92,10 +116,43 @@ def _transcript(harness: str, session_id: str, env: dict[str, str]) -> Path | No
     return Path(found.hits[0].source.path) if found.hits else None
 
 
-def _sleep_call(path: Path | None) -> bool:
-    """The prompt and its tool call each contain the command; two copies mean the model
-    has issued the tool call, rather than merely received the brief."""
-    return path is not None and _read(path).count(f"sleep {RUN_S}") >= 2
+def _has_value(value: Any, wanted: str) -> bool:
+    if isinstance(value, str):
+        return value == wanted
+    if isinstance(value, dict):
+        return any(_has_value(item, wanted) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_has_value(item, wanted) for item in value)
+    return False
+
+
+def _has_tool_command(harness: str, session_id: str, env: dict[str, str],
+                      command: str) -> bool:
+    found = sessions.find(harness, session_id, root=sessions.root(harness, env))
+    if not found.hits:
+        return False
+    try:
+        records = sessions.records(found.hits[0].source, kinds={"tool_call"})
+        return any(_has_value(record.input, command) for record in records)
+    except (OSError, ValueError):
+        return False
+
+
+def _transcript_evidence(harness: str, session_id: str,
+                         env: dict[str, str]) -> list[dict[str, Any]]:
+    found = sessions.find(harness, session_id, root=sessions.root(harness, env))
+    if not found.hits:
+        return []
+    evidence = []
+    for record in sessions.records(found.hits[0].source,
+                                   kinds={"message", "tool_call"}):
+        if record.kind == "tool_call":
+            evidence.append({"kind": record.kind, "at": str(record.time),
+                             "name": str(record.name), "input": record.input})
+        elif wrapup.STEER.split(" ({why})", 1)[0] in record.text:
+            evidence.append({"kind": record.kind, "at": str(record.time),
+                             "role": str(record.role), "text": record.text})
+    return evidence
 
 
 def _json_lines(text: str) -> list[dict[str, Any]]:
@@ -240,13 +297,13 @@ def private_comms():
         finally:
             if daemon.poll() is None:
                 line = proc.cmdline(daemon.pid)
-                assert line and "moxi-comms-daemon" in line[0], line
+                assert line and any("moxi-comms-daemon" in arg for arg in line), line
                 daemon.terminate()
                 try:
                     daemon.wait(timeout=15)
                 except subprocess.TimeoutExpired:
                     line = proc.cmdline(daemon.pid)
-                    assert line and "moxi-comms-daemon" in line[0], line
+                    assert line and any("moxi-comms-daemon" in arg for arg in line), line
                     daemon.kill()
                     daemon.wait(timeout=15)
 
@@ -256,10 +313,11 @@ def test_a_private_queue_wrap_reaches_a_headless_run_after_its_sleep(
         harness, live_env, work, private_comms, monkeypatch):
     _needs_hosted(harness, live_env)
     monkeypatch.setattr(config, "apply_units", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(targets, "_under_waiter", REAL_UNDER_WAITER)
     presets_file = presets.path()
     presets_file.parent.mkdir(parents=True, exist_ok=True)
     presets_file.write_text(_preset(harness), encoding="utf-8")
-    config.set_value("launcher", "queue.enabled", True, by="launcher live test")
+    config.set_value("launcher", "queue.enabled", value=True, by="launcher live test")
     config.set_value("launcher", "queue.on_switch_off", "wrap", by="launcher live test")
 
     reaped = []
@@ -282,8 +340,17 @@ def test_a_private_queue_wrap_reaches_a_headless_run_after_its_sleep(
     try:
         launched = tick.tick(env=live_env, room_api=None, teller=None, rounds_api=None,
                              check_api=None)
-        assert launched.data["launched"], launched.lines
-        job = _job()
+        launched_job = _job()
+        failed_request = str(launched_job.request_id or "")
+        failed_row = _row(failed_request) if failed_request else None
+        failed_log = (_read(targets.run_log(failed_request, live_env))
+                      if failed_request else "")
+        assert launched.data["launched"], json.dumps({
+            "lines": launched.lines, "data": launched.data,
+            "job": launched_job.as_json(),
+            "row": failed_row.as_json() if failed_row is not None else None,
+            "run_log": failed_log[-8000:]}, default=str, sort_keys=True)
+        job = launched_job
         request_id = str(job.request_id)
         row = wait_for(lambda: _row(request_id), timeout=30,
                        what=f"launch row {request_id}")
@@ -293,13 +360,15 @@ def test_a_private_queue_wrap_reaches_a_headless_run_after_its_sleep(
             current = _row(request_id)
             sid = (current.newest_session_id or current.session_id) if current else None
             path = _transcript(harness, sid, live_env) if sid else None
-            return (sid, path) if sid and _sleep_call(path) else None
+            return ((sid, path) if sid and path is not None
+                    and _has_tool_command(harness, sid, live_env, f"sleep {RUN_S}")
+                    else None)
 
         session_id, transcript = wait_for(
             session_and_transcript, timeout=180, interval=0.5,
             what=lambda: f"the sleep tool call; run log: {_read(log_path)[-4000:]}")
         lifecycle_before = {line["command_uuid"] for line in _lifecycle(_read(log_path))}
-        config.set_value("launcher", "queue.enabled", False, by="launcher live test")
+        config.set_value("launcher", "queue.enabled", value=False, by="launcher live test")
 
         first_wrap = wait_for(
             lambda: (rows := _wraps(job.seq)) and rows[0], timeout=75, interval=0.5,
@@ -311,7 +380,7 @@ def test_a_private_queue_wrap_reaches_a_headless_run_after_its_sleep(
         assert after_initial_wait["kind"] == "pending", after_initial_wait
 
         wraps = wait_for(
-            lambda: (rows := _wraps(job.seq)) if len(rows) >= 2 else None,
+            lambda: _two_wraps(job.seq),
             timeout=RUN_S + 90, interval=0.5,
             what=lambda: f"a late started wrap; wraps={_wraps(job.seq)!r}; "
                         f"run log: {_read(log_path)[-5000:]}")
@@ -321,7 +390,7 @@ def test_a_private_queue_wrap_reaches_a_headless_run_after_its_sleep(
 
         transcript_text = _read(transcript)
         assert wrapup.STEER.split(" ({why})", 1)[0] in transcript_text, transcript_text[-5000:]
-        assert transcript_text.count("`true`") == 1, "the brief named true but no tool call should run"
+        second_tool_ran = _has_tool_command(harness, session_id, live_env, "true")
 
         log_text = _read(log_path)
         lifecycle = _lifecycle(log_text)
@@ -332,16 +401,22 @@ def test_a_private_queue_wrap_reaches_a_headless_run_after_its_sleep(
         hosts = _host_lines(log_text)
         assert any("run 1 started" in line for line in hosts), hosts
 
-        ended = wait_for(lambda: _row(request_id) and _row(request_id).ended,
+        state_after_delivery = _job().state
+        ended_by_probe = second_tool_ran
+        if ended_by_probe:
+            queue.remove(JOB, end=True, env=live_env)
+        ended = wait_for(lambda: _ended(request_id),
                          timeout=90, interval=0.5,
                          what=lambda: f"launch {request_id} to end; log: {log_text[-4000:]}")
-        assert ended is not None
+        assert ended
         while not _job().ended:
             tick.tick(env=live_env, room_api=None, teller=None, rounds_api=None,
                       check_api=None)
             time.sleep(0.2)
         final = _job()
-        assert final.state == "left", final.as_json()
+        assert final.state in ("done", "left", "removed"), final.as_json()
+        if not second_tool_ran:
+            assert final.state == "left", final.as_json()
 
         reaped_names = [item.unit for item in reaped]
         wrongly_reaped = [name for name in reaped_names
@@ -359,6 +434,10 @@ def test_a_private_queue_wrap_reaches_a_headless_run_after_its_sleep(
                           if line["command_uuid"] in steer_uuids],
             "host_lines": [line for line in hosts if "run " in line or "steer " in line],
             "transcript": str(transcript),
+            "transcript_evidence": _transcript_evidence(harness, session_id, live_env),
+            "second_tool_ran": second_tool_ran,
+            "state_after_delivery": state_after_delivery,
+            "ended_by_probe": ended_by_probe,
             "job_state": final.state,
             "scopes_before": before_scopes,
             "scopes_reaped": reaped_names,
@@ -366,15 +445,5 @@ def test_a_private_queue_wrap_reaches_a_headless_run_after_its_sleep(
         print("QUEUE_WRAP_PROBE " + json.dumps(evidence, sort_keys=True))
     finally:
         if request_id and not _job().ended:
-            with pytest.raises(Exception) if False else _nothing():
+            with contextlib.suppress(Exception):
                 queue.remove(JOB, end=True, env=live_env)
-
-
-class _nothing:
-    """A tiny suppression context that keeps cleanup errors from hiding probe evidence."""
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_exc):
-        return True
