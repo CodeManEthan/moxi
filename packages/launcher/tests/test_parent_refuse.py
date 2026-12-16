@@ -85,7 +85,7 @@ def test_refusals_need_turns_guard(monkeypatch):
 #: one whose traits say turns reaches no session is refused `not-yet` first, whatever
 #: its guard column. Every other harness, a new one included, is refused `not-yet`
 #: until its guard column is live.
-JUDGED = frozenset({"claude"})
+JUDGED = frozenset({"claude", "pi"})
 
 
 def refusals_on(harness, entries):

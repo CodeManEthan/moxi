@@ -394,6 +394,24 @@ def test_every_site_gives_today_s_answers_for_claude_codex_and_each_plain_harnes
         assert answer(site, harness, monkeypatch) == plain, harness
 
 
+def test_pi_declares_the_traits_its_launch_has():
+    assert traits_of("pi") == Traits(cache=True, resume=True, turns="session-id")
+
+
+#: The sites that judge, enforce or watch a reached harness's sessions, each of which
+#: Pi's own composer reaches: Pi takes the reached answer, not a plain harness's.
+PI_REACHED_SITES = ("parent_refuse.unreachable", "run_limit.unreachable",
+                    "rotation.steer_unreachable", "tick.wrap_marks_note",
+                    "watch.cold_leads", "wrapup._steer", "wrapup.first_turn_ended")
+
+
+@pytest.mark.parametrize("site", PI_REACHED_SITES)
+def test_each_reach_site_still_reaches_pi(site, monkeypatch):
+    reached, _, plain = SITES[site][2]
+    assert reached != plain, site
+    assert answer(site, "pi", monkeypatch) == reached, site
+
+
 @pytest.mark.parametrize("site", SITES)
 @pytest.mark.parametrize("like", ["claude", "codex"])
 def test_a_harness_of_another_name_with_shipped_traits_gets_that_harness_s_answer(
