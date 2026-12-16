@@ -415,6 +415,8 @@ class OpenCodeHarness(Harness):
         self._foreign: set[str] = set()      # sessions whose hooks were logged as not ours
         #: The listeners' context at `Ready(startup)`, until the first delivery takes it.
         self._start_context: str | None = None
+        #: True once `Ready(startup)`'s listeners returned and their context was stored.
+        self._ready_listeners_done = False
         #: Whether someone attends the session (a window); a guard's judge that doesn't
         #: answer then asks no one.
         self.watched = watched
@@ -498,6 +500,9 @@ class OpenCodeHarness(Harness):
         # listeners it asks may take a while.
         self.started.set()
         self._ready_event("startup", self.session_id)
+        with self._lock:
+            self._ready_listeners_done = True
+            self._changed.notify_all()
         self._supervisor = threading.Thread(target=self._supervise, daemon=True,
                                             name="turns-opencode-supervisor")
         self._supervisor.start()
@@ -1382,8 +1387,17 @@ class OpenCodeHarness(Harness):
         """Post `d` once the host is ready and the session idle; settle it on every
         road (the adapter's duty, `harness.py`). The first delivery posted carries the
         start context; one that ends unposted leaves it for the next."""
-        with self._lock:
-            start, self._start_context = self._start_context, None
+        while True:
+            if self._stop.is_set():
+                self.endpoint.on_refused(d.id, "gone")
+                return
+            if not self.endpoint.is_waiting(d.id):
+                return
+            with self._lock:
+                if self._ready_listeners_done:
+                    start, self._start_context = self._start_context, None
+                    break
+                self._changed.wait(WAIT_STEP)
         posted = False
         try:
             posted = self._submit_text(d, self._prompted(d, start))

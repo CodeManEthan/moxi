@@ -487,6 +487,52 @@ def test_a_start_context_whose_delivery_is_refused_waits_for_the_next(host, monk
     assert [p["parts"][0]["text"] for p in world.posts()] == ["ctx-startup\n\ny"]
 
 
+def test_a_delivery_handed_during_startup_ready_waits_for_its_context(
+        turns_env, tmp_path, monkeypatch):
+    import queue
+    import threading
+
+    from moxi_turns.endpoint import Endpoint
+
+    ready = Endpoint.ready
+    in_ready, release = queue.Queue(), queue.Queue()
+
+    def held_ready(self, source, *args, **kwargs):
+        context = ready(self, source, *args, **kwargs)
+        if source == "startup":
+            in_ready.put(None)
+            release.get(timeout=PROC_WAIT_S)
+            return "ctx-startup"
+        return context
+
+    monkeypatch.setattr(Endpoint, "ready", held_ready)
+    world = World(tmp_path)
+    h = opencode.OpenCodeHarness(tmp_path, binary="/x/opencode",
+                                 server_factory=world.factory,
+                                 backoff_factory=lambda: itertools.repeat(0.05))
+    endpoint = Endpoint(h, env=h.env).open()
+    starter = threading.Thread(target=h.start, daemon=True)
+    try:
+        starter.start()
+        in_ready.get(timeout=PROC_WAIT_S)
+        session = opencode.turns_client.find(session_id=h.session_id)
+        assert session is not None
+        delivery = session.deliver("hello")
+        with pytest.raises(TimeoutError):
+            delivery.wait_started(0.2)
+        assert world.posts() == []
+        release.put(None)
+        starter.join(PROC_WAIT_S)
+        assert not starter.is_alive()
+        assert isinstance(delivery.wait_ended(PROC_WAIT_S), Ended)
+        assert [p["parts"][0]["text"] for p in world.posts()] == [
+            "ctx-startup\n\nhello"]
+    finally:
+        release.put(None)
+        starter.join(PROC_WAIT_S)
+        end_endpoint(endpoint)
+
+
 def test_running_child_sessions_are_subagents(host):
     s, h, world = host()
     child = world.fake.create_session(parent=h.session_id)["id"]
