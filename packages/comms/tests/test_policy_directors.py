@@ -360,6 +360,25 @@ def test_the_layer_one_codexs_start_writes_keys_on_launch_declared_only(
 @pytest.mark.parametrize("held, policy, present", [
     (["fleet-lead"], ["fleet-lead"], False),
     (["lead", "fleet-lead"], ["fleet-lead"], True)])
+def test_opencodes_instructions_key_on_launch_declared_only(held, policy, present):
+    from types import SimpleNamespace
+
+    from moxi_comms.adapters import opencode_wrapper
+    from moxi_comms.context import CONTEXT_BLOCK, DIRECTOR_LINE
+
+    written = []
+    launch = SimpleNamespace(
+        agent=SimpleNamespace(directors=held, policy_directors=policy),
+        caller_instructions=None,
+        comms_path="comms",
+        comms_path_class=None,
+        write_instructions=written.append,
+    )
+    opencode_wrapper._write_instructions(launch, {}, roster={})
+    assert written[0].startswith(CONTEXT_BLOCK)
+    assert (DIRECTOR_LINE in written[0]) is present
+
+
 def roster_rows_for(table, body):
     write_config(None, textwrap.dedent(body).replace("[agents.", f"[{table}.agents."))
 
