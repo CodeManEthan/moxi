@@ -246,7 +246,8 @@ had in 10 s, or the server isn't answering yet.
   `CLAUDE_BYPASS_WARNING`, `CLAUDE_EXIT_DIALOG`, `CLAUDE_THEME_PICKER`, `CLAUDE_WELCOME`
   and `CLAUDE_CHROME_DIALOG` the run pane shows. `AGY_TRUST_DIR` reads Antigravity CLI's
   folder-trust screen in panes 80 columns and wider; a phrase wrapped over two rows does
-  not match. `AGY_QUOTA` reads its quota card before `AGY_FILE_ACCESS` and the general
+  not match. `AGY_QUOTA` reads a quota card at the transcript's foot before
+  `AGY_FILE_ACCESS` and the general
   `AGY_CARD` shape, which reads any question-and-numbered-options card. All three are
   read only.
   `answer_screen(slot, screen, wait_s)` answers one of the four Claude screens, and is

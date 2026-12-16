@@ -243,11 +243,30 @@ def test_agy_file_access_wins_before_the_general_card():
     assert held.screen is AGY_FILE_ACCESS
 
 
-def test_agy_quota_matches_the_captured_card_and_wins_before_the_general_card():
+LIVE_CARD = (
+    "⚠ Individual quota reached. Please upgrade your subscription to increase your",
+    "limits. Resets in 41h26m2s.",
+    "Error ID: 6a288fe5-1e76-43d7-b7bb-6988c58f2000-1",
+)
+
+
+def foot_pane(block, *, width: int = 80, head=(), with_input_box: bool = True) -> str:
+    rule = "─" * width
+    lines = [*head, *block, ""]
+    if with_input_box:
+        lines += [rule,
+                  "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+                  rule, "? for shortcuts"]
+    else:
+        lines += [rule, "? for shortcuts"]
+    return "\n".join(lines) + "\n"
+
+
+def test_agy_quota_does_not_match_the_1_5_30_cards_without_an_input_box():
     text = (Path(__file__).parent / "fixtures" / "agy-1.5.30-quota-card.txt").read_text()
     held = match(AGY_QUOTA, text, 80)
-    assert held.present and held.full, held.why
-    assert find(SCREENS, text, 80).screen is AGY_QUOTA
+    assert not held.present and not held.full
+    assert held.why == "no quota card at the transcript's foot"
     assert text.count("Individual quota reached") == 2
     assert text.count("Error ID:") == 2
 
@@ -257,8 +276,68 @@ def test_agy_quota_matches_the_live_card_above_the_input_box():
     held = match(AGY_QUOTA, text, 80)
     assert held.present and held.full, held.why
     assert find(SCREENS, text, 80).screen is AGY_QUOTA
+    assert held.rows == LIVE_CARD
     assert "limits. Resets in 41h26m2s." in held.rows
-    assert held.rows[-1].startswith("? for shortcuts")
+    assert held.rows[-1].startswith("Error ID:")
+
+
+def test_agy_quota_matches_the_2026_12_13_words_laid_out_as_the_live_pane():
+    block = (
+        "⚠ Individual quota reached. Please upgrade your subscription to increase your",
+        "limits. Resets in 104h43m",
+        "Error ID: quota-2026-12-13-a",
+    )
+    text = foot_pane(block, head=["working", "─" * 60, ""])
+    held = match(AGY_QUOTA, text, 80)
+    assert held.present and held.full, held.why
+    assert held.rows == block
+    assert find(SCREENS, text, 80).screen is AGY_QUOTA
+
+
+def test_agy_quota_reads_no_card_quoted_in_the_transcript():
+    text = foot_pane(
+        ["ready"],
+        head=['He said "Individual quota reached" and "Resets in 104h43m" yesterday.'])
+    held = match(AGY_QUOTA, text, 80)
+    assert not held.present and not held.full
+    assert held.why == "no quota card at the transcript's foot"
+
+
+def test_agy_quota_reads_no_card_in_an_echoed_brief():
+    text = foot_pane(
+        ["ready"],
+        head=["> Brief: fix a card that says Individual quota reached, Resets in 104h43m."])
+    held = match(AGY_QUOTA, text, 80)
+    assert not held.present and not held.full
+    assert held.why == "no quota card at the transcript's foot"
+
+
+def test_agy_quota_reads_no_older_card_above_later_output():
+    text = foot_pane(["later output", "still working"], head=[*LIVE_CARD, ""])
+    held = match(AGY_QUOTA, text, 80)
+    assert not held.present and not held.full
+    assert held.why == "no quota card at the transcript's foot"
+
+
+def test_agy_quota_reads_no_card_on_a_pane_with_no_input_box():
+    text = foot_pane(LIVE_CARD, with_input_box=False)
+    held = match(AGY_QUOTA, text, 80)
+    assert not held.present and not held.full
+    assert held.why == "no quota card at the transcript's foot"
+
+
+def test_agy_quota_reads_no_card_with_no_error_id_row():
+    block = (LIVE_CARD[0], LIVE_CARD[1], "some other last row")
+    held = match(AGY_QUOTA, foot_pane(block), 80)
+    assert not held.present and not held.full
+    assert held.why == "no quota card at the transcript's foot"
+
+
+def test_agy_quota_reads_no_card_whose_reset_wraps_away_from_resets_in():
+    block = (LIVE_CARD[0], "limits. Resets in", "41h26m2s.", LIVE_CARD[2])
+    held = match(AGY_QUOTA, foot_pane(block), 80)
+    assert not held.present and not held.full
+    assert held.why == "no quota card at the transcript's foot"
 
 
 def test_agy_card_counts_markers_only_on_numbered_option_rows():
@@ -722,6 +801,7 @@ def test_the_screen_shapes():
     assert not AGY_FILE_ACCESS.answerable
     assert AGY_QUOTA.move is False and AGY_QUOTA.then == "gone"
     assert AGY_QUOTA.marker == ">" and not AGY_QUOTA.ruled
+    assert AGY_QUOTA.foot and not AGY_CARD.foot and not AGY_FILE_ACCESS.foot
     assert not AGY_QUOTA.answerable and AGY_QUOTA.option is None
     assert AGY_CARD.move and AGY_CARD.then == "gone"
     assert AGY_CARD.marker == ">" and AGY_CARD.ruled and AGY_CARD.card
@@ -751,6 +831,8 @@ def test_a_screen_checks_its_then():
         Screen("X", (), "b", move=False, then="gone")
     with pytest.raises(ValueError, match="card screen is read, never answered"):
         Screen("X", ("a",), "b", move=False, then="gone", card=True)
+    with pytest.raises(ValueError, match="foot screen is read, never answered"):
+        Screen("X", ("a",), "b", move=False, then="gone", foot=True)
 
 
 def test_the_first_present_screen_is_returned():

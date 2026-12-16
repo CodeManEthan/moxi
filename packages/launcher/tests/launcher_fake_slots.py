@@ -226,6 +226,7 @@ class Screen:
     ruled: bool = True
     answerable: bool = True
     card: bool = False
+    foot: bool = False
 
 
 @dataclass(frozen=True)
@@ -299,7 +300,7 @@ AGY_QUOTA = Screen(
     name="AGY_QUOTA",
     phrases=("Individual quota reached", "Resets in"),
     option=None, move=False, then="gone", marker=">", ruled=False,
-    answerable=False)
+    answerable=False, foot=True)
 AGY_CARD = Screen(
     name="AGY_CARD",
     phrases=("↑/↓ Navigate", "esc to cancel"),

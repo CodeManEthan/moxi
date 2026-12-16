@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `AGY_QUOTA` recognizes Antigravity CLI's quota card from its quota and reset rows.
+- `AGY_QUOTA` recognizes Antigravity CLI's quota card at the transcript's foot.
   `read_screen` can report it, while `answer_screen` refuses it because the card is read
   only.
 - The exit dialog's background-work table is read when Claude Code pads it and wraps it
