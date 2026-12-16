@@ -168,7 +168,7 @@ class OpenCodeWindow:
         self.fd = terminal_fd() if fd is None else fd
         if self.fd is None:
             raise RuntimeError("an OpenCode window needs a controlling terminal")
-        self.terminal = Terminal(self.fd) if os.name != "nt" else None
+        self.terminal = Terminal(self.fd)
         self.proc: subprocess.Popen | None = None
         self.opened = 0
         self._stop = threading.Event()
@@ -182,9 +182,6 @@ class OpenCodeWindow:
 
     def stop(self) -> None:
         self._stop.set()
-        proc = self.proc
-        if proc is not None:
-            self._end(proc)
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
             from .procs import TERM_GRACE
@@ -210,9 +207,10 @@ class OpenCodeWindow:
                     self._end(proc)
                     break
                 self._stop.wait(WINDOW_POLL)
-            self._take_back()
             if self._stop.is_set():
                 self._end(proc)
+            self._take_back()
+            if self._stop.is_set():
                 return
             if self._replaced(url) or not self._answers(url):
                 log.info("the window on %s exited as its server went; it opens again "
@@ -259,11 +257,11 @@ class OpenCodeWindow:
         if binary is None:
             raise OSError("no opencode binary resolves for the window")
         argv = window_argv(binary, url, harness.session_id)
+        self.terminal.save()
         out = None
-        if self.terminal is not None:
+        if os.name != "nt":
             from .procs import with_stdin
 
-            self.terminal.save()
             out = self.fd
             if self.fd != 0:
                 # The window inherits the host's stdin, which is not this terminal.
@@ -294,8 +292,7 @@ class OpenCodeWindow:
         _wait_exit(proc, TERM_GRACE + moxi_proc.KILL_GRACE)
 
     def _take_back(self) -> None:
-        if self.terminal is not None:
-            self.terminal.take_back()
+        self.terminal.take_back()
 
 
 def _exited(proc: subprocess.Popen) -> bool:
