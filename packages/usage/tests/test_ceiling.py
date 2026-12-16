@@ -105,7 +105,7 @@ def test_the_guard_is_declared_as_turns_reads_it():
     assert isinstance(g, turns.Guard)
     assert (g.name, g.who, g.judge, g.switch, g.on_error) == (
         "ceiling", "agents", "moxi_usage.ceiling:judge", "ceiling.enabled", "allow")
-    assert g.calls == {"claude": ("*",), "codex": ("*",)}
+    assert g.calls == {"claude": ("*",), "codex": ("*",), "opencode": ("*",)}
     assert g.problems() == []
 
 
@@ -865,3 +865,36 @@ def test_the_judge_below_the_warning_band_takes_under_two_milliseconds(timed_rea
     per_call = (time.perf_counter() - t0) / 50 * 1000
     timed_reading(per_call, 2.0, "ms")
     assert per_call < 2.0 * timed_slack(), f"{per_call:.3f} ms per call"
+
+
+def test_an_opencode_child_session_past_the_ceiling_hands_off_by_opencodes_tools(tmp_path):
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    write_config(THRESHOLDS + f'handoff_roots = [{toml_string(notes)}]\n')
+    root = Path(sessions.root("opencode"))
+    db = sessions.testing.OpenCodeDb(root.parent, name=root.name)
+    main = db.session(model=("anthropic", MODEL))
+    kid = main.child(title="look")
+
+    def context(tokens):
+        kid.user("look", model=("anthropic", MODEL))
+        reply = kid.assistant(model=("anthropic", MODEL))
+        reply.step(input_tokens=tokens - 10, cache_read=10, output=10)
+        reply.complete()
+        db.write()
+
+    def call(tool, tool_input):
+        return SimpleNamespace(harness="opencode", session_id=main.id, agent_id=kid.id,
+                               tool=tool, tool_use_id="call_1", input=tool_input,
+                               cwd=str(tmp_path), record_path=None, env={}, prompts=())
+
+    context(20_000)
+    context(20_000 + HARD)
+    for field in ("filePath", "path"):
+        assert ceiling.judge(call("write", {field: str(notes / "r.md"), "content": "x"})) \
+            is None
+    assert ceiling.judge(call("bash", {"command": "git status --short"})) is None
+    got = ceiling.judge(call("bash", {"command": "pytest -q"}))
+    assert isinstance(got, turns.Deny) and "pytest is not a wrap-up command" in got.reason
+    got = ceiling.judge(call("write", {"filePath": str(tmp_path / "r.md"), "content": "x"}))
+    assert isinstance(got, turns.Deny)
