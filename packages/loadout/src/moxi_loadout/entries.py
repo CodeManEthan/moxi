@@ -201,8 +201,9 @@ def wanted(manifest, loadout_dir, rows: dict, run: Run, records=()) -> tuple[lis
                     continue
                 try:
                     out += _build(kind, name, table, h, loadout_dir, run)
-                except _Carry as exc:
-                    carried.add((item, h))
+                except (_Carry, _Reject) as exc:
+                    if isinstance(exc, _Carry):
+                        carried.add((item, h))
                     run.rows.append(Row(USER, kind, name, h, "blocked", str(exc), None,
                                         REFUSED))
     rules = [e for e in out if e.kind == "rule-line"]
@@ -233,6 +234,10 @@ def wanted(manifest, loadout_dir, rows: dict, run: Run, records=()) -> tuple[lis
 
 class _Carry(Exception):
     pass
+
+
+class _Reject(Exception):
+    """A refused wanted entry whose loadout-written record is no longer wanted."""
 
 
 def _build(kind, name, table, h, loadout_dir, run) -> list[Entry]:
@@ -319,8 +324,8 @@ def _mcp(item, name, table, h, loadout_dir, run: Run) -> Entry:
         if run.pi_mcp_names is None:
             run.pi_mcp_names = _pi_mcp_names()
         if (module := run.pi_mcp_names.get(name)) is not None:
-            raise _Carry(f"mcp {name}: Pi server {name!r} belongs to module {module!r} "
-                         "through turns; choose another name")
+            raise _Reject(f"mcp {name}: Pi server {name!r} belongs to module {module!r} "
+                          "through turns; choose another name")
         value = ({"url": url} | ({"headers": headers} if headers else {})
                  if url else {"command": table["command"], "args": args, "env": env})
         return Entry(item, h, str(hz.settings_file("pi")), "pi-mcp",

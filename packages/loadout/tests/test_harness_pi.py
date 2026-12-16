@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 
 import loadout_kit as kit
+from moxi import modules
 from moxi_dev.testing import toml_string
 
 from moxi_loadout import harness, install
@@ -142,6 +143,43 @@ harnesses = ["pi"]
     assert json.loads((agent_dir / "mcp.json").read_text(encoding="utf-8")) == {
         "mcpServers": {"comms": {"url": "https://example.invalid/mcp"}},
     }
+
+
+def test_pi_removes_its_entry_when_the_mcp_name_becomes_registered(
+        loadout_dir, tmp_path, monkeypatch, site):
+    loadout_dir = _configure(loadout_dir)
+    agent_dir = tmp_path / "pi-agent"
+    mcp_file = agent_dir / "mcp.json"
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(agent_dir))
+    kit.manifest(loadout_dir, '''[user]
+mcp = ["comms"]
+[mcp.comms]
+url = "https://example.invalid/mcp"
+harnesses = ["pi"]
+''')
+    assert install.install().code == 0
+    data = json.loads(mcp_file.read_text(encoding="utf-8"))
+    data["mcpServers"]["mine"] = {"url": "https://mine.example.invalid/mcp"}
+    mcp_file.write_text(json.dumps(data), encoding="utf-8")
+    site.module(
+        "turns",
+        API="'moxi_turns.api'",
+        files={
+            "api.py": '''
+def mcp_server_names(harness, *, cwd, env):
+    return {"comms": "comms"}
+''',
+        },
+    )
+    modules.reset()
+
+    outcome = install.install()
+
+    assert outcome.code == 3
+    assert json.loads(mcp_file.read_text(encoding="utf-8")) == {
+        "mcpServers": {"mine": {"url": "https://mine.example.invalid/mcp"}},
+    }
+    assert _states(outcome)[("mcp", "comms", "pi", "user")] == "blocked"
 
 
 def test_pi_agent_dir_uses_the_cores_file_url_reader(

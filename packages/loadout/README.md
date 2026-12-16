@@ -277,11 +277,12 @@ moxi install loadout
 The first line installs `moxi`, Moxi's core, which provides the `moxi` command; the
 second adds loadout beside it, runs its setup and offers its optional extras: `projects`
 (project sections by key), `repo` (reinstall on commit; with secrets, the push),
-`secrets` (with repo, the push's scan) and `ui` (the page). The
-`turns` extra protects Pi's `mcp.json` from names a Moxi launch registers; without
-turns, no such launch server is registered, so Pi's MCP entries are written normally.
-repository's README, at [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), covers
-the `moxi` command and lists the other modules.
+`secrets` (with repo, the push's scan), `turns` (Pi launch-server name protection), and
+`ui` (the page). The repository's README, at
+[CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), covers the `moxi` command and
+lists the other modules. The `turns` extra protects Pi's `mcp.json` from names a Moxi
+launch registers; without turns, no such launch server is registered, so Pi's MCP
+entries are written normally.
 
 The loadout folder is the `source` setting (`moxi config set loadout source DIR`); empty,
 it is a folder in loadout's data directory (`moxi paths loadout`). Setup writes an example
