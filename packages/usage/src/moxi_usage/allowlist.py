@@ -705,9 +705,19 @@ def _bash(command: object, cwd: object, work_roots: object, commands: object,
     _git_form(args, repo)
 
 
-__all__ = ["allowed", "lex", "patch_files", "Refused", "AND", "GIT_FORMS",
-           "HANDOFF_SUFFIX", "HANDOFF_WORD", "NAME_WORD", "READ_LIMIT_MAX",
-           "WORK_PATHS_WORD",
-           "OPENCODE_FILE_TOOLS",
-           "OPENCODE_PATH_FIELDS",
-           "view"]
+__all__ = [
+    "AND",
+    "GIT_FORMS",
+    "HANDOFF_SUFFIX",
+    "HANDOFF_WORD",
+    "NAME_WORD",
+    "OPENCODE_FILE_TOOLS",
+    "OPENCODE_PATH_FIELDS",
+    "READ_LIMIT_MAX",
+    "Refused",
+    "WORK_PATHS_WORD",
+    "allowed",
+    "lex",
+    "patch_files",
+    "view",
+]

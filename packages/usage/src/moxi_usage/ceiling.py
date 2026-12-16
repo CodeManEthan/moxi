@@ -652,6 +652,8 @@ def _agent_source(sessions, call, harness: str, session_id: str, agent_id: str):
         main, _held_by, _why = find_session(sessions, session_id, harness)
         if main is None:
             return None
+    if harness == "opencode" and getattr(main, "agent_id", None) == agent_id:
+        return main
     entry, _why = find_agent(sessions, main, agent_id)
     return entry.source if entry is not None else None
 

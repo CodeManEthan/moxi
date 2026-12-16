@@ -488,15 +488,17 @@ def decide(call, *, env=None) -> str | None:
 
     session_env = getattr(call, "env", None)
     session_env = session_env if isinstance(session_env, Mapping) else {}
-    if tool == SKILL_TOOL:
-        why = skill_refusal(getattr(call, "input", None), getattr(call, "cwd", None),
-                            session_env)
-        return None if why is None else f"{stop_text(session_env, env)} ({why})"
-    if isinstance(tool, str) and (tool.startswith(COMMS_TOOL_PREFIX)
-                                  or tool in WRAP_UP_TOOLS):
-        return None
-    if harness == OPENCODE and tool in OPENCODE_COMMS_TOOLS:
-        return None
+    if harness == OPENCODE:
+        if tool in OPENCODE_COMMS_TOOLS:
+            return None
+    else:
+        if tool == SKILL_TOOL:
+            why = skill_refusal(getattr(call, "input", None), getattr(call, "cwd", None),
+                                session_env)
+            return None if why is None else f"{stop_text(session_env, env)} ({why})"
+        if isinstance(tool, str) and (tool.startswith(COMMS_TOOL_PREFIX)
+                                      or tool in WRAP_UP_TOOLS):
+            return None
     home = session_env.get("HOME")
     from .allowlist import allowed, view
 
@@ -1087,8 +1089,6 @@ def call_view(harness: str, name, tool_input, server=None) -> tuple[str, object]
 
     if not isinstance(name, str):
         return None
-    if name.startswith(COMMS_TOOL_PREFIX) or server == "comms":
-        return "comms", None
     if harness == OPENCODE:
         if name in OPENCODE_COMMS_TOOLS:
             return "comms", None
@@ -1096,6 +1096,8 @@ def call_view(harness: str, name, tool_input, server=None) -> tuple[str, object]
 
         tool, viewed = view(harness, name, tool_input)
         return (tool, viewed) if tool in KNOWN_TOOLS else None
+    if name.startswith(COMMS_TOOL_PREFIX) or server == "comms":
+        return "comms", None
     if harness == "codex":
         if name == "apply_patch":
             text = tool_input.get("input") if isinstance(tool_input, Mapping) else tool_input

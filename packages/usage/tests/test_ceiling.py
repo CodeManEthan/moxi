@@ -884,7 +884,7 @@ def test_an_opencode_child_session_past_the_ceiling_hands_off_by_opencodes_tools
         db.write()
 
     def call(tool, tool_input):
-        return SimpleNamespace(harness="opencode", session_id=main.id, agent_id=kid.id,
+        return SimpleNamespace(harness="opencode", session_id=kid.id, agent_id=kid.id,
                                tool=tool, tool_use_id="call_1", input=tool_input,
                                cwd=str(tmp_path), record_path=None, env={}, prompts=())
 

@@ -1563,17 +1563,26 @@ def test_a_latched_opencode_session_may_still_wrap_up(where, tool, tool_input):
     ("apply_patch", {"patchText": patch("{work}/notes.md")}, "outside the hand-off roots"),
     ("task", {"prompt": "go"}, "task is not a wrap-up operation"),
     ("comms_extra_send", {}, "comms_extra_send is not a wrap-up operation"),
-    ("mcp__comms__send", {}, None),
+    ("Skill", {"skill": "handoff"}, "Skill is not a wrap-up operation"),
+    ("ToolSearch", {"query": "select:mcp__comms__send"},
+     "ToolSearch is not a wrap-up operation"),
+    ("mcp__comms__send", {}, "mcp__comms__send is not a wrap-up operation"),
 ])
 def test_a_latched_opencode_session_is_refused_the_rest(where, tool, tool_input, why):
     oc_latch()
     filled = {k: v.format(handoffs=where.handoffs, work=where.work)
               for k, v in tool_input.items()}
     reason = stop.decide(oc_call(where, tool, filled))
-    if why is None:          # Claude's spelling is comms' on any harness, as before
-        assert reason is None
-        return
     assert reason.startswith(f"{stopped(where)} (") and why in reason
+
+
+@pytest.mark.parametrize("name,server", [
+    ("Skill", None),
+    ("ToolSearch", None),
+    ("mcp__comms__send", "comms"),
+])
+def test_opencode_claude_spelled_names_are_not_hand_in_calls(name, server):
+    assert stop.call_view("opencode", name, {}, server=server) is None
 
 
 def oc_marked(*, compact=False, request_at=None, summary_step=None):
@@ -1684,5 +1693,4 @@ def test_an_opencode_run_whose_messages_name_nowhere_to_run_reads_as_cant_see(wh
     got = stop.hand_in(s.id, harness="opencode", stamps=stamps(where),
                        record_path=str(db.write()))
     assert got.seen is False and got.reason == "the record names no folder a call runs in"
-
 
