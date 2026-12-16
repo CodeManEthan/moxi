@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A child with `refire = "feed"` and `lifetime = "until-report"` that starts a new
+  launch no longer waits for a slow brief. Its `brief_from` builder is called with
+  `later_ok` set and may return the brief's first text with a function that builds the
+  rest; the child starts on the first text, and the firing steers the rest into its turn
+  under "The rest of your brief:" through the feed, as a new `brief` entry bound to that
+  firing. A rest that fails, overruns the brief bound or gives nothing sends one line
+  saying so. A builder that returns text alone, and every other child, waits for the
+  whole brief as before.
 - OpenCode launches now compose with OpenCode's own composer instead of the
   general plain one. In a terminal or a slot a launch starts as
   `opencode <folder>` with its first turn on `--prompt`; headless it runs
