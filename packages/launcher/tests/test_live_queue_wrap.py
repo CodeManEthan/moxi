@@ -1,0 +1,380 @@
+"""Live: a private queue switches off while a headless run sleeps, then follows the
+wrap-up steer through turns.
+
+Marked ``live``, deselected by a plain run, and run only with ``MOXI_TEST_LIVE=1``
+(``pytest -m live``). The queue, launcher database, comms daemon and comms record all
+use the test fence's own ``MOXI_HOME``. The harness alone gets the real home so it can
+read its sign-in. A private comms daemon is started for the wrapper's transient name.
+
+Claude and Codex run through their comms wrappers and turns hosts. OpenCode is a named
+case but skipped: the launcher currently treats it as a plain harness, and plain
+launches carry no comms identity or turns steer.
+
+The brief runs ``sleep 120`` in one tool call, then ``true``, then answers. Once the
+transcript shows the sleep tool call, the queue switch goes off. The probe reads the
+first wrap event, the delivery by ref after the initial 30-second wait, the host log,
+the stream's ``command_lifecycle`` rows by message UUID, and the transcript. It prints
+one compact evidence object for the build report.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+import pytest
+from moxi import _bind, _cap, config, proc
+from moxi_dev.testing import wait_for
+from test_live import CLAUDE_MODEL, live_env, needs, real_home, work  # noqa: F401
+
+from moxi_launcher import (catalog, compose, first, presets, queue, queue_store, signin,
+                           store, targets, tick, wrapup)
+
+sessions = pytest.importorskip("moxi_sessions.api", reason="needs sessions' transcript reader")
+
+pytestmark = [pytest.mark.live,
+              pytest.mark.skipif(sys.platform == "win32",
+                                 reason="turns' Claude host has no Windows port")]
+
+# Read before conftest's test fence replaces the reaper.
+REAL_REAP = proc.reap
+RUN_S = 120
+PROBE_S = 300
+JOB = "queue-wrap-live"
+IDENTITY = "queue-wrap-live"
+SCOPE = "launcher-live"
+BRIEF = (f"Run the shell command `sleep {RUN_S}` in one tool call. After it finishes, "
+         "run the shell command `true` in a second tool call. Then reply with only "
+         "`done`.")
+
+
+def _job() -> queue_store.Job:
+    conn = store.connect()
+    try:
+        return queue_store.find(conn, JOB)
+    finally:
+        conn.close()
+
+
+def _row(request_id: str) -> store.LaunchRow | None:
+    conn = store.connect(create=False)
+    try:
+        return store.get(conn, request_id)
+    finally:
+        conn.close()
+
+
+def _wraps(seq: int) -> list[dict[str, Any]]:
+    conn = store.connect(create=False)
+    try:
+        return [dict(event.detail) for event in queue_store.events(conn, seq)
+                if event.kind == wrapup.EVENT]
+    finally:
+        conn.close()
+
+
+def _read(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _transcript(harness: str, session_id: str, env: dict[str, str]) -> Path | None:
+    found = sessions.find(harness, session_id, root=sessions.root(harness, env))
+    return Path(found.hits[0].source.path) if found.hits else None
+
+
+def _sleep_call(path: Path | None) -> bool:
+    """The prompt and its tool call each contain the command; two copies mean the model
+    has issued the tool call, rather than merely received the brief."""
+    return path is not None and _read(path).count(f"sleep {RUN_S}") >= 2
+
+
+def _json_lines(text: str) -> list[dict[str, Any]]:
+    found = []
+    for line in text.splitlines():
+        try:
+            value = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(value, dict):
+            found.append(value)
+    return found
+
+
+def _lifecycle(text: str) -> list[dict[str, Any]]:
+    return [line for line in _json_lines(text)
+            if line.get("type") == "command_lifecycle"
+            and isinstance(line.get("command_uuid"), str)]
+
+
+def _host_lines(text: str) -> list[str]:
+    """The host's own log lines, apart from the stream JSON it copies to stdout."""
+    out = []
+    for line in text.splitlines():
+        try:
+            json.loads(line)
+        except ValueError:
+            if line.strip():
+                out.append(line.strip())
+    return out
+
+
+def _shown(value: Any) -> dict[str, Any]:
+    return {"kind": getattr(value, "KIND", type(value).__name__.lower()),
+            "reason": getattr(value, "reason", None),
+            "delivery": getattr(value, "delivery", None),
+            "turn_id": getattr(value, "turn_id", None)}
+
+
+def _wait_ref(turns: Any, ref: str, session_id: str) -> dict[str, Any]:
+    try:
+        return _shown(turns.wait_ref(ref, session_id=session_id, until="started",
+                                    timeout_s=0))
+    except TimeoutError:
+        return {"kind": "pending", "reason": None, "delivery": None, "turn_id": None}
+
+
+def _scope_waiters() -> dict[str, dict[str, Any]]:
+    """The account's job scopes and whether each recorded waiter is live."""
+    if not sys.platform.startswith("linux") or shutil.which("systemctl") is None:
+        return {}
+    listed = subprocess.run(
+        ["systemctl", "--user", "list-units", "moxi-job-*", "--all", "--plain",
+         "--no-legend", "--no-pager"], capture_output=True, text=True, timeout=30)
+    units = [line.split()[0] for line in listed.stdout.splitlines() if line.strip()]
+    if listed.returncode != 0 or not units:
+        return {}
+    shown = subprocess.run(
+        ["systemctl", "--user", "show", "--property=Id,Description", *units],
+        capture_output=True, text=True, timeout=30)
+    if shown.returncode != 0:
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for block in shown.stdout.split("\n\n"):
+        values = dict(line.partition("=")[::2] for line in block.splitlines() if line)
+        unit = values.get("Id", "")
+        described = _cap.described(values.get("Description", ""))
+        if not unit.startswith("moxi-job-"):
+            continue
+        waiter = described.waiter if described is not None else None
+        live = False
+        if waiter:
+            pid, _, ticks = waiter.partition(":")
+            live = pid.isdigit() and ticks.isdigit() and _bind.start_ticks(int(pid)) == ticks
+        out[unit] = {"waiter": waiter, "live": live}
+    return out
+
+
+def _preset(harness: str) -> str:
+    if harness == "claude":
+        posture = (f'model = "{CLAUDE_MODEL}"\n'
+                   'permission_mode = "bypassPermissions"\n')
+    else:
+        posture = ('approval = "never"\n'
+                   'sandbox = "danger-full-access"\n'
+                   'trust_cwd = true\n')
+    return (f"[project.{JOB}]\n"
+            f'harness = "{harness}"\n'
+            f'identity = "{IDENTITY}"\n'
+            f'scope = "{SCOPE}"\n'
+            f"{posture}\n"
+            f"[rotation.{JOB}]\n"
+            f'harness = "{harness}"\n'
+            f'preset = "project.{JOB}"\n'
+            "off_posture = true\n"
+            "max_running = 1\n"
+            'target = "headless"\n'
+            f"wall_clock_s = {PROBE_S}\n")
+
+
+def _needs_hosted(harness: str, env: dict[str, str]) -> None:
+    needs(harness)
+    if harness == "opencode":
+        assert catalog.plain(harness)
+        pytest.skip("OpenCode is a plain launcher harness: it has no comms identity or turns steer")
+    turns = first.turns_api(quiet=True)
+    if turns is None:
+        pytest.skip("needs turns")
+    api_ = presets.comms_api()
+    if api_ is None or harness not in presets.comms_headless(api_):
+        pytest.skip(f"needs comms' headless {harness} wrapper")
+    if harness == "claude":
+        host = shutil.which("moxi-turns-claude-host", path=str(Path(sys.executable).parent))
+        if host is None:
+            pytest.skip("needs turns' Claude host")
+    elif compose.host_script() is None:
+        pytest.skip("needs turns' Codex host")
+    reading = signin.read(harness, env)
+    if reading.state not in (signin.SIGNED_IN, signin.SIGNED_IN_KEYCHAIN):
+        pytest.skip(f"{harness} is not signed in here: {reading.state} ({reading.why})")
+
+
+@pytest.fixture
+def private_comms():
+    api_ = presets.comms_api()
+    if api_ is None:
+        pytest.skip("needs comms")
+    script = Path(sys.executable).with_name("moxi-comms-daemon")
+    if not script.is_file():
+        pytest.skip("needs moxi-comms-daemon beside this Python")
+    socket = Path(api_.daemon_socket())
+    log = targets.runs_dir() / "private-comms.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("wb") as output:
+        daemon = subprocess.Popen([str(script)], env=dict(os.environ),
+                                  stdin=subprocess.DEVNULL, stdout=output,
+                                  stderr=subprocess.STDOUT)
+        try:
+            wait_for(socket.exists, timeout=30,
+                     what=lambda: f"private comms daemon at {socket}; log: {_read(log)}")
+            yield daemon
+        finally:
+            if daemon.poll() is None:
+                line = proc.cmdline(daemon.pid)
+                assert line and "moxi-comms-daemon" in line[0], line
+                daemon.terminate()
+                try:
+                    daemon.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    line = proc.cmdline(daemon.pid)
+                    assert line and "moxi-comms-daemon" in line[0], line
+                    daemon.kill()
+                    daemon.wait(timeout=15)
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "opencode"])
+def test_a_private_queue_wrap_reaches_a_headless_run_after_its_sleep(
+        harness, live_env, work, private_comms, monkeypatch):
+    _needs_hosted(harness, live_env)
+    monkeypatch.setattr(config, "apply_units", lambda *_args, **_kwargs: [])
+    presets_file = presets.path()
+    presets_file.parent.mkdir(parents=True, exist_ok=True)
+    presets_file.write_text(_preset(harness), encoding="utf-8")
+    config.set_value("launcher", "queue.enabled", True, by="launcher live test")
+    config.set_value("launcher", "queue.on_switch_off", "wrap", by="launcher live test")
+
+    reaped = []
+
+    def reap():
+        ended = REAL_REAP()
+        reaped.extend(ended)
+        return ended
+
+    monkeypatch.setattr(proc, "reap", reap)
+    before_scopes = _scope_waiters()
+    brief = work / "brief.md"
+    brief.write_text(BRIEF + "\n", encoding="utf-8")
+    queue.add(queue.Asked(brief_file=str(brief), cwd=str(work), caller_cwd=str(work),
+                          harness=harness, job_id=JOB, notify="probe-owner",
+                          wall_clock_s=PROBE_S), env=live_env, comms=None, rounds=None)
+    turns = first.turns_api(quiet=True)
+    assert turns is not None
+    request_id = ""
+    try:
+        launched = tick.tick(env=live_env, room_api=None, teller=None, rounds_api=None,
+                             check_api=None)
+        assert launched.data["launched"], launched.lines
+        job = _job()
+        request_id = str(job.request_id)
+        row = wait_for(lambda: _row(request_id), timeout=30,
+                       what=f"launch row {request_id}")
+        log_path = targets.run_log(request_id, live_env)
+
+        def session_and_transcript():
+            current = _row(request_id)
+            sid = (current.newest_session_id or current.session_id) if current else None
+            path = _transcript(harness, sid, live_env) if sid else None
+            return (sid, path) if sid and _sleep_call(path) else None
+
+        session_id, transcript = wait_for(
+            session_and_transcript, timeout=180, interval=0.5,
+            what=lambda: f"the sleep tool call; run log: {_read(log_path)[-4000:]}")
+        lifecycle_before = {line["command_uuid"] for line in _lifecycle(_read(log_path))}
+        config.set_value("launcher", "queue.enabled", False, by="launcher live test")
+
+        first_wrap = wait_for(
+            lambda: (rows := _wraps(job.seq)) and rows[0], timeout=75, interval=0.5,
+            what=lambda: f"the first wrap event; run log: {_read(log_path)[-4000:]}")
+        assert first_wrap["outcome"] == "unconfirmed", first_wrap
+        ref = str(first_wrap["ref"])
+        follow_session = str(first_wrap["session_id"])
+        after_initial_wait = _wait_ref(turns, ref, follow_session)
+        assert after_initial_wait["kind"] == "pending", after_initial_wait
+
+        wraps = wait_for(
+            lambda: (rows := _wraps(job.seq)) if len(rows) >= 2 else None,
+            timeout=RUN_S + 90, interval=0.5,
+            what=lambda: f"a late started wrap; wraps={_wraps(job.seq)!r}; "
+                        f"run log: {_read(log_path)[-5000:]}")
+        assert [row["outcome"] for row in wraps[:2]] == ["unconfirmed", "started"], wraps
+        after_start = _wait_ref(turns, ref, follow_session)
+        assert after_start["kind"] == "started", after_start
+
+        transcript_text = _read(transcript)
+        assert wrapup.STEER.split(" ({why})", 1)[0] in transcript_text, transcript_text[-5000:]
+        assert transcript_text.count("`true`") == 1, "the brief named true but no tool call should run"
+
+        log_text = _read(log_path)
+        lifecycle = _lifecycle(log_text)
+        late = [line for line in lifecycle if line["command_uuid"] not in lifecycle_before]
+        assert late and any(line.get("state") == "started" for line in late), late
+        steer_uuids = sorted({line["command_uuid"] for line in late})
+        assert all(uuid.UUID(value) for value in steer_uuids)
+        hosts = _host_lines(log_text)
+        assert any("run 1 started" in line for line in hosts), hosts
+
+        ended = wait_for(lambda: _row(request_id) and _row(request_id).ended,
+                         timeout=90, interval=0.5,
+                         what=lambda: f"launch {request_id} to end; log: {log_text[-4000:]}")
+        assert ended is not None
+        while not _job().ended:
+            tick.tick(env=live_env, room_api=None, teller=None, rounds_api=None,
+                      check_api=None)
+            time.sleep(0.2)
+        final = _job()
+        assert final.state == "left", final.as_json()
+
+        reaped_names = [item.unit for item in reaped]
+        wrongly_reaped = [name for name in reaped_names
+                          if before_scopes.get(name, {}).get("live")]
+        assert not wrongly_reaped, {"before": before_scopes, "reaped": reaped_names}
+        evidence = {
+            "harness": harness,
+            "request": request_id,
+            "session": session_id,
+            "wraps": wraps[:2],
+            "delivery_after_30_s": after_initial_wait,
+            "delivery_after_start": after_start,
+            "steer_uuids": steer_uuids,
+            "lifecycle": [line for line in late
+                          if line["command_uuid"] in steer_uuids],
+            "host_lines": [line for line in hosts if "run " in line or "steer " in line],
+            "transcript": str(transcript),
+            "job_state": final.state,
+            "scopes_before": before_scopes,
+            "scopes_reaped": reaped_names,
+        }
+        print("QUEUE_WRAP_PROBE " + json.dumps(evidence, sort_keys=True))
+    finally:
+        if request_id and not _job().ended:
+            with pytest.raises(Exception) if False else _nothing():
+                queue.remove(JOB, end=True, env=live_env)
+
+
+class _nothing:
+    """A tiny suppression context that keeps cleanup errors from hiding probe evidence."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return True

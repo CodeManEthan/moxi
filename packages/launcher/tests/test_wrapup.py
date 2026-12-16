@@ -473,8 +473,10 @@ def test_a_refused_or_lost_wrap_is_read_no_more(tmp_path, kind):
     assert "not confirmed" in running_line()
 
 
-def test_the_switch_back_on_stops_the_re_reads(tmp_path):
+def test_a_wrap_that_starts_as_the_switch_returns_on_is_recorded_then_read_no_more(
+        tmp_path):
     turns = Turns()
+    turns.follow_answers.append(SimpleNamespace(KIND="started", turn_id="t2"))
     found = {"queue.enabled": False}
     job, conn, watch, clock = unconfirmed_watch(tmp_path, turns, found=found)
     found["queue.enabled"] = True
@@ -484,7 +486,10 @@ def test_the_switch_back_on_stops_the_re_reads(tmp_path):
             watch(store.get(conn, job.request_id))
     finally:
         conn.close()
-    assert turns.waited_refs == []
+    assert turns.waited_refs == [
+        (f"queue-wrap:{job.request_id}", "s1", "started", 0)]
+    assert [e.detail["outcome"] for e in events(job, "wrap")] == [
+        "unconfirmed", "started"]
     assert watch.lines.count("switch on: the unconfirmed wrap-up is read no more") == 1
 
 

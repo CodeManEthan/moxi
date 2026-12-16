@@ -35,9 +35,10 @@ again, and a claim whose outcome can't be written stands as asked.
   naming the error, once for each distinct error, and reads again at the next poll.
 - an unconfirmed wrap-up, whether the switch or the tick asked it: every `SWITCH_POLL_S`
   it reads the same turns delivery again by its ref, until turns says it started, was
-  refused or was lost, the run ends, or, for a switch-off ask, the switch reads on. A
-  late start writes a second `wrap` event, outcome `started`, detail `late`, which
-  clears the warning `queue list` shows.
+  refused or was lost, or the run ends. For a switch-off ask, a clean read that the
+  switch is on makes one last delivery read and then stops. A late start writes a second
+  `wrap` event, outcome `started`, detail `late`, which clears the warning `queue list`
+  shows.
 - a slot run's first turn: unless the job set `--keep-open`, once the first turn was sent
   and has ended (turns reads a turn started and none open), it exits the session with the
   launcher's `exit-session`, which reads the session quiet first; a held exit is tried
@@ -429,7 +430,8 @@ class Watch:
 
     def _follow_wrap(self) -> None:
         """Read an `unconfirmed` wrap-up's delivery again by its ref, and record a late
-        start. Stops at the run's end, and for a switch-off ask once the switch is on."""
+        start. Stops at the run's end; for a switch-off ask, reads once when the switch
+        is back on and then stops."""
         if self.wrap_due is None or self.clock() < self.wrap_due:
             return
         self.wrap_due = self.clock() + SWITCH_POLL_S
@@ -443,10 +445,10 @@ class Watch:
         ref, session_id = record.get("ref"), record.get("session_id")
         if not isinstance(ref, str) or not isinstance(session_id, str):
             return
-        if record.get("why") == SWITCH_OFF and self._switch_reads_on():
+        stop_after_read = record.get("why") == SWITCH_OFF and self._switch_reads_on()
+        if stop_after_read:
             self.wrap_due = None
             self._say("switch on: the unconfirmed wrap-up is read no more")
-            return
         turns = self.turns if self.turns is not None else _turns()
         if turns is None:
             return
