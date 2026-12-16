@@ -326,8 +326,8 @@ def _expiry(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: An
     if isinstance(row, Verdict):
         return row
     if not catalog.traits(row.harness).cache:
-        refused = catalog.not_reached(row.harness, "recycle")
-        return Verdict(None, refused.code, refused.problem)
+        unreached = catalog.not_reached(row.harness, "recycle")
+        return Verdict(None, unreached.code, unreached.problem)
     command = row.values.get("recycle_on_expiry")
     if command not in EXPIRY:
         return Verdict(None, "off", f"launch {row.request_id} does not recycle on expiry")
