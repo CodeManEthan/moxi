@@ -216,6 +216,7 @@ def test_the_look_ignores_an_ancestor_session_until_the_claude_endpoint_appears(
         bare_adapter):
     ancestor = FakeSession("ancestor")
     own = FakeSession(SESSION)
+    own.harness = "claude"
     own.dir = "own-endpoint"
     calls = []
 
@@ -1155,8 +1156,8 @@ def test_a_steer_the_harness_takes_past_the_read_bound_is_acked_once(
 class _Endpoint:
     """An endpoint as the look reads it: its harness pid, its answer, its close."""
 
-    def __init__(self, pid, session_id, earlier=()):
-        self.pid = pid
+    def __init__(self, pid, session_id, earlier=(), harness="claude"):
+        self.pid, self.harness = pid, harness
         self.info = {"session_id": session_id, "earlier": list(earlier)}
         self.closed = False
 
@@ -1241,3 +1242,47 @@ def test_an_unnamed_resume_whose_claude_runs_under_the_root_is_never_taken(
     assert below.closed
     assert notes == [claude_adapter.UNPLACED]
     assert "resume it by id" in claude_adapter.UNPLACED
+
+
+def test_an_endpoint_of_another_harness_is_never_the_launchs(unstarted, harness):
+    """A harness name comms has no note for is no Claude endpoint, whichever proof
+    would name it: at the kept pid, by the named id under the launched process, or
+    below the root. Each is closed, and an endpoint below that is not Claude's says
+    nothing to the note."""
+    kept = _Endpoint(os.getpid(), SESSION, harness="copilot")
+    by_id = _Endpoint(harness, SESSION, harness="copilot")
+    turns = _Turns(live=[by_id], kept=kept)
+    assert unstarted(turns)._find() is None
+    assert kept.closed and by_id.closed
+    assert turns.calls == [{"harness_pid": os.getpid()}, "sessions"]
+
+    below = _Endpoint(harness, SESSION, harness="copilot")
+    notes = []
+    a = unstarted(_Turns(below=below), stated=None, unplaced=notes.append)
+    assert a._find() is None
+    assert below.closed and notes == []
+
+
+def test_the_claude_endpoint_is_taken_past_another_harness_of_the_same_id(
+        unstarted, harness):
+    other = _Endpoint(harness, SESSION, harness="grok")
+    own = _Endpoint(harness, SESSION)
+    turns = _Turns(live=[other, own])
+    launched = os.getpid()
+    a = unstarted(turns, root=launched + 100000, launched=lambda: launched)
+    assert a._find() is own
+    assert other.closed and not own.closed
+
+
+def test_a_session_without_a_stop_handler_is_bound_and_takes_mail_at_its_boundaries(
+        rig, adapter, endpoints):
+    """The stop handler is a capability: a session that doesn't offer it is bound all the
+    same, with no stop handler asked for, and its mail goes when it is idle."""
+    ep = endpoints(capabilities=CLAUDE - {"stop-handler"})
+    a = adapter()
+    assert wait_until(lambda: a.session is not None and bool(ep.watchers))
+    assert ep.stop_handler is None and ep.handlers == 0
+    code, out = send(rig, "no stop handler")
+    assert code == 0, out
+    assert wait_until(lambda: len(ep.texts) == 1)
+    assert ep.calls[0][0] == "deliver"

@@ -33,7 +33,8 @@ def test_a_command_writes_a_taken_line_then_a_settled_line_with_its_result(tmp_p
          "stop_shells": False, "session": "s-1"},
         {"at": NOW, "line": "settled", "request": "n-c1", "command": "clear",
          "stop_shells": False, "session": "s-1",
-         "result": {"kind": "ran", "new_session_id": "s-2", "shells": None}},
+         "result": {"kind": "ran", "new_session_id": "s-2", "shells": None,
+                    "warning": None}},
     ]
 
 
@@ -44,7 +45,8 @@ def test_each_result_is_kept_in_its_wire_form(tmp_path):
         log.taken(request, "s-1")
         log.settled(request, result)
     settled = [x["result"] for x in lines(tmp_path / "s-1.jsonl") if x["line"] == "settled"]
-    assert settled == [{"kind": "passed"}, {"kind": "failed", "reason": "expired: x"},
+    assert settled == [{"kind": "passed", "warning": None},
+                       {"kind": "failed", "reason": "expired: x"},
                        {"kind": "refused", "reason": "draft"}]
 
 

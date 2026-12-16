@@ -141,6 +141,11 @@ takes mail into it. Claude Code's headless host is that
    transaction. A digest whose turn can't be identified is reported unhandled and
    replays. Replay is the safe direction; a cursor that moved too far is not. No adapter
    writes comms state of its own but its thread or session ids.
+   An adapter binds only a turns endpoint of its own harness (`claude` for Claude
+   Code's, `codex` for Codex's): an endpoint of any other name, one comms has no note
+   for included, is closed and never taken, and its mail waits. What the adapter does
+   with the session follows the session's capabilities: it takes the stop handler only
+   where the session offers `stop-handler`, and steers only where it offers `steer`.
 8. **A recorded session is resumed, never replaced.** Where an adapter resumes a session
    (Codex and OpenCode), the session or thread id lives in STATE, written by
    the adapter. A resume that fails is said out loud and retried; the

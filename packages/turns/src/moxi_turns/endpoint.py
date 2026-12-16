@@ -106,6 +106,7 @@ from .results import HOLDS, Fired
 from .results import (COMMANDS, DELIVERY_REFUSALS, FAILED_TIMEOUT, LOST_DENIED, LOST_GONE,
                       LOST_UNKNOWN, OUTCOMES, SHELL_UNLISTED, Agents, DeliveryRef, Ended, Facts, Failed, Gone,
                       LeftShell, Lost, OpenTurn, Passed, Ran, Ready, REFUSED_GONE, Refused,
+                      InteractionClosed, InteractionOpened,
                       SessionEvent, Shells, Started, StopFacts, TurnEnded, TurnStarted,
                       TurnSteered, from_wire)
 
@@ -432,6 +433,8 @@ class Endpoint:
         #: directory is gone (not on Windows).
         self._life: contextlib.ExitStack | None = None
         self._holder: _Holder | None = None
+        #: The session's interactions by id, open and closed.
+        self._interactions: dict[str, dict[str, Any]] = {}
         self._asks = itertools.count(1)
         self._gone: str | None = None
         self._closed = threading.Event()
@@ -1997,6 +2000,45 @@ class Endpoint:
         """The session ended."""
         self.stop(reason)
 
+    # -- interactions ---------------------------------------------------------------
+
+    def interaction_opened(self, record: dict[str, Any]) -> None:
+        """Record one opened interaction, tell watchers and listeners."""
+        with self._lock:
+            self._interactions[str(record["interaction"])] = dict(record)
+            self._emit(InteractionOpened(dict(record)))
+            event = self._event("interaction", interaction=dict(record))
+        self._ask(event)
+
+    def interaction_closed(self, record: dict[str, Any]) -> None:
+        """Record one closed interaction and tell watchers."""
+        with self._lock:
+            self._interactions[str(record["interaction"])] = dict(record)
+            self._emit(InteractionClosed(dict(record)))
+
+    def interactions(self) -> list[dict[str, Any]]:
+        """The open interactions, in the order they opened."""
+        with self._lock:
+            return [dict(r) for r in self._interactions.values()
+                    if r.get("closed_at") is None]
+
+    def interaction_count(self) -> int:
+        with self._lock:
+            return sum(1 for r in self._interactions.values()
+                       if r.get("closed_at") is None)
+
+    def answer_interaction(self, interaction: str, answer: dict[str, Any]) -> bool:
+        """Answer one open interaction through the harness; True when taken. The
+        author is `socket`: this path is the socket's, never a caller's field."""
+        with self._lock:
+            record = self._interactions.get(interaction)
+            if record is None or record.get("closed_at") is not None:
+                return False
+        handler = getattr(self.harness, "answer_interaction", None)
+        if handler is None:
+            return False
+        return bool(handler(interaction, answer, by="socket"))
+
     # -- the caller's side -------------------------------------------------------------
 
     def facts(self) -> Facts:
@@ -2054,7 +2096,9 @@ class Endpoint:
                      at=time.time(), stale=first.version != second.version,
                      ready=self._ready, ended_at=second.ended_at,
                      box=live.box if live else None,
-                     live_error=None if live else (live_error or "failed"))
+                     live_error=None if live else (live_error or "failed"),
+                     interactions=self.interaction_count()
+                     if "interactions" in self.harness.can else None)
 
     def agents(self) -> Agents:
         """The session's subagents as the harness records them, within the harness's live

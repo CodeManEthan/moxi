@@ -97,6 +97,7 @@ FIELDS: Mapping[str, tuple[tuple[str, str], ...]] = {
     "hook": (("event", STRING), ("label", STRING), ("outcome", STRING)),
     "malformed": (("why", STRING), ("unterminated", BOOL)),
     "other": (("recognised", BOOL),),
+    "unmapped": (("linked", STRING),),
 }
 
 #: A marker's own fields the row carries, by the marker's name: (field, row key, type).
@@ -282,6 +283,9 @@ def view_row(record: Record, *, redact: Redact | None = None,
             put(row, unknown, key, value, typed)
     elif kind == "limits":
         row["windows"] = _windows(record.windows)
+    elif kind == "unmapped":
+        row["keys"] = list(record.keys)
+        row["meta"] = dict(record.meta)
     elif outputs is not None and kind == "tool_call":
         outputs.note(record)
     elif outputs is not None and kind == "tool_result":
