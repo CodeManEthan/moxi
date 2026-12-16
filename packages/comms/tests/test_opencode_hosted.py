@@ -168,9 +168,10 @@ def test_mail_reaches_the_hosted_session_and_settles_at_its_turns_end(
     assert wait_until(lambda: IDENTITY not in rig.daemon.bindings, LIVE_S)
 
 
+@pytest.mark.parametrize("operator_name", ["operator", "chief"], indirect=True)
 @pytest.mark.parametrize("backend", ["local"], indirect=True)
 def test_an_owing_turn_is_reminded_once_and_a_reply_settles_it(
-        rig, backend, tmp_path, monkeypatch, spawn):  # noqa: ARG001, F811
+        rig, backend, operator_name, tmp_path, monkeypatch, spawn):  # noqa: ARG001, F811
     clock_reads_warm(monkeypatch, "opencode")
     monkeypatch.setenv("FAKE_OPENCODE_AUTO", "0")
     name, scope = IDENTITY.split("@")
@@ -196,7 +197,9 @@ def test_an_owing_turn_is_reminded_once_and_a_reply_settles_it(
         assert posts and "Please answer this message." in posts[0]
         assert f"moxi comms reply {message_id}" in posts[1]
         assert cursor_of(IDENTITY) == cursor
-        assert [row["message_id"] for row in claim_mail(rig)["owed"]] == [message_id]
+        owed = claim_mail(rig)["owed"]
+        assert [row["message_id"] for row in owed] == [message_id]
+        assert [row["author"] for row in owed] == [operator_name]
 
         replied = control(records, "comms-reply", message_id=message_id,
                           text="Answered from the hosted identity.")
@@ -204,6 +207,7 @@ def test_an_owing_turn_is_reminded_once_and_a_reply_settles_it(
         control(records, "finish", session=session)
         assert wait_until(lambda: claim_mail(rig)["owed"] == [], LIVE_S)
         assert wait_until(lambda: cursor_of(IDENTITY) == message_id, LIVE_S)
+        assert (IDENTITY, message_id) not in rig.daemon.unanswered
         assert user_posts(records, session) == posts, "a second reminder was posted"
     finally:
         output = stop(proc)
