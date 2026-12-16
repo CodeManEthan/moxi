@@ -6,6 +6,7 @@ site that decided by the harness's name, or by `catalog.plain`, fails here."""
 from __future__ import annotations
 
 import ast
+import contextlib
 import dataclasses
 import json
 import re
@@ -17,8 +18,9 @@ from types import SimpleNamespace
 import launcher_plain_kit as kit
 import pytest
 
-from moxi_launcher import (catalog, exits, first, fork, park, presets, relaunch, resume,
-                           rotation, store, target, targets, tick, waits, wrapup)
+from moxi_launcher import (catalog, exits, first, fork, parent_refuse, park, presets,
+                           relaunch, resume, rotation, run_limit, store, target, targets,
+                           tick, waits, watch, wrapup)
 from moxi_launcher.catalog import CatalogError, Traits
 
 SRC = Path(catalog.__file__).resolve().parent
@@ -211,7 +213,8 @@ def unnamed(said: str | None, harness: str) -> str | None:
 
 
 def queued_entry(harness: str) -> rotation.Entry:
-    return rotation.Entry(name="e", harness=harness, in_rotation=True, preset=None,
+    return rotation.Entry(name="e", harness=harness, usage_account=None,
+                          in_rotation=True, preset=None,
                           off_posture=False, max_running=1, accepts=None, target="slot",
                           limit={"wrap_marks": [{"window": "5h", "percent": 92}]},
                           values={})
@@ -255,6 +258,55 @@ def probe_session_of(harness, monkeypatch):
     return wrapup.session_of(launch_row(harness, pid=4242), turns)
 
 
+def probe_parent_refuse(harness, monkeypatch):
+    """A parent's refusals: unjudged at once when turns reaches no session, else judged
+    by a live tool-list column."""
+    stub = SimpleNamespace(tool_map=lambda _h: SimpleNamespace(live=True))
+    with monkeypatch.context() as patch:
+        patch.setattr(parent_refuse, "_api", lambda: stub)
+        why = parent_refuse.unreachable(harness)
+    if why is None:
+        return None
+    return NO_SESSION if "does not reach" in why else why
+
+
+def probe_run_limit(harness, monkeypatch):
+    """A run limit: unenforced at once when turns reaches no session, else enforced
+    under turns' host mode."""
+    stub = SimpleNamespace(run_limit_stamp=lambda *a, **k: "stamp",
+                           run_limit_covers=lambda _h: True)
+    with monkeypatch.context() as patch:
+        patch.setattr(run_limit, "_turns", lambda: stub)
+        patch.setattr(presets, "mode_of", lambda *a, **k: ("host", True, None))
+        why = run_limit.unreachable(harness, {})
+    if why is None:
+        return None
+    return NO_SESSION if "does not reach" in why else why
+
+
+def probe_cold_leads(harness, monkeypatch):
+    """The watch's cold leads: a launch turns reaches no session of is skipped, else
+    read as a cold lead."""
+    @contextlib.contextmanager
+    def reading(*a, **k):
+        yield object()
+
+    item = SimpleNamespace(identity="ann", session_id=SID, request_id="r1")
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "reading", reading)
+        patch.setattr(store, "get",
+                      lambda conn, rid: launch_row(harness, identity="ann"))
+        patch.setattr(watch, "is_lead", lambda identity, scope, leads: "ann")
+        patch.setattr(watch, "read_cold",
+                      lambda *a, **k: watch.ColdLead(
+                          lead="ann", request_id="r1", session_id=SID,
+                          last_request=1.0, cold_at=2.0))
+        found = watch.cold_leads({"ann"}, cache=None, turns=None, comms=None, env={},
+                                 now=3.0, cold_s=1.0, running=lambda: [item],
+                                 say=lambda _said: None)
+    return len(found)
+
+
 NO_SESSION = "turns reaches no <harness> session"
 
 #: Each site: the traits it reads, its probe, and today's answers for Claude, Codex and
@@ -290,6 +342,10 @@ SITES = {
     "wrapup.first_turn_ended": (("turns",), probe_turn_ended, ("turns", "turns", False)),
     "wrapup.session_of": (("turns",), probe_session_of,
                           (("session_id",), ("harness_pid",), ("session_id",))),
+    "parent_refuse.unreachable": (("turns",), probe_parent_refuse,
+                                  (None, None, NO_SESSION)),
+    "run_limit.unreachable": (("turns",), probe_run_limit, (None, None, NO_SESSION)),
+    "watch.cold_leads": (("turns",), probe_cold_leads, (1, 1, 0)),
 }
 
 #: The sites that decide what they do with a launch's prompt cache, or its comms name,
@@ -306,8 +362,9 @@ PLAIN_SITES = {
     "recycle.cache_read": "cache",
 }
 #: The composer's sites: what composes a harness's launch, which `catalog.plain` names.
-COMPOSER_SITES = ("cli._catalog", "compose.compose", "presets.mode_of",
-                  "tick.launch_request")
+COMPOSER_SITES = ("cli._catalog", "compose.compose", "compose.context",
+                  "presets._not_carried_problem", "presets.mode_of",
+                  "tick.launch_request", "wrapup._first_turn_exit")
 
 
 def same(answer):
