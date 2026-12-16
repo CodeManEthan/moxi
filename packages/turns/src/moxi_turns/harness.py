@@ -343,7 +343,9 @@ class Harness:
     def tool_points() -> dict[str, bool]:
         """Where this harness lets turns act at a tool call and put text the model reads:
         `pre`, before the call runs (where guards run), and `after`, once it ran. The
-        base has neither. A static method, so the doctor can read it off the class."""
+        base has neither. A static method, so the doctor can read it off the class. A
+        harness whose points depend on a file placed for the account reads it for the
+        process's own environment."""
         return {"pre": False, "after": False}
 
     def after_tool_point(self) -> str | None:
