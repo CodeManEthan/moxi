@@ -100,27 +100,14 @@ def for_request(conn: sqlite3.Connection, request_id: str) \
     return None
 
 
-def for_entry(conn: sqlite3.Connection, entry: str, harness: str, *,
-              at: datetime | None = None) -> Hold | None:
-    """The active hold for an entry's recorded account, from its latest quota card."""
-    for event in queue_store.events_log(conn, kinds=(EVENT,)):
-        if event.detail.get("entry") != entry or event.detail.get("harness") != harness:
-            continue
-        account = event.detail.get("usage_account")
-        account = str(account) if account is not None else None
-        return hold(conn, harness, account, at=at)
-    return None
-
-
 def detail(*, harness: str, usage_account: str | None, entry: str, room_at: float,
-           seen_at: str, slot: str | int, request_id: str, card_text: str,
-           parsed: bool) -> dict[str, Any]:
+           seen_at: str, slot: str | int, request_id: str,
+           card_text: str) -> dict[str, Any]:
     """The stored detail of one quota-card event."""
     return {
         "card": card_text,
         "entry": entry,
         "harness": harness,
-        "parsed": parsed,
         "request_id": request_id,
         "room_at": room_at,
         "seen_at": seen_at,
@@ -130,4 +117,4 @@ def detail(*, harness: str, usage_account: str | None, entry: str, room_at: floa
 
 
 __all__ = ["CLEARED_EVENT", "EVENT", "FALLBACK_HOURS", "REASON", "Card", "Hold",
-           "card", "detail", "for_entry", "for_request", "hold"]
+           "card", "detail", "for_request", "hold"]

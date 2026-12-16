@@ -2265,7 +2265,12 @@ turns can't reach. Its wall-clock bound ends it either way, and a kept-open run 
 file-access card or any other question card) is marked held in `queue list` and told to
 its notify name once per showing. A general agy card's notice quotes its question; the
 file-access card keeps its screen-name notice. The waiter presses nothing and ends
-nothing.
+nothing. Agy's quota card is different: the waiter reads its `Resets in` duration,
+records that the run's harness and account have no room until then, sends one notice and
+ends the run. A duration it cannot parse holds room for 24 hours and says so in the
+notice. The tick applies that hold to every rotation entry for the same harness and
+account before it asks usage, and `queue list` prints when room is expected. No agy
+usage command runs.
 
 Every queued run gets its own hand-off destination under the launcher's state directory,
 `queue/<job>/<run>.md`, and reads only what that run wrote there: the tick clears the
@@ -2707,7 +2712,9 @@ line, or `none written`) and its events; `--json` gives them as `handoffs`. A co
 no hand-off and instead shows its whole quoted argv, folder, exit status and run log.
 Launching, running and ended jobs have no position.
 `queue hold JOB [--reason TEXT]` holds a waiting job by hand, and `queue release JOB` lets
-it go. `queue remove JOB` takes out a job with no run going; a running one is refused
+it go. `queue release --room ENTRY` clears an active quota-card hold for that rotation
+entry's harness and account, for example after an upgrade or an early reset. `queue
+remove JOB` takes out a job with no run going; a running one is refused
 (`running`) unless `--end` is given, which ends its run first (the launcher's exit for a
 slot, the tree ender for a headless run). When the run still runs after that, the job
 stays `running` (ended by hand), holding its folder, and is removed at the run's end. `moxi launcher log --table queue` lists the

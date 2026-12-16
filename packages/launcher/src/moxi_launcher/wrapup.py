@@ -514,15 +514,16 @@ class Watch:
         detail = quota.detail(
             harness=row.harness, usage_account=usage_account, entry=entry,
             room_at=read.room_at, seen_at=seen_at, slot=row.slot,
-            request_id=self.request_id, card_text=read.text, parsed=read.parsed)
+            request_id=self.request_id, card_text=read.text)
         from . import room, tick
 
         expected = room.expected(read.room_at)
+        reset_words = "agy's own reset" if read.parsed else "the 24 h fallback"
         parse_words = ("" if read.parsed else
                        " Its reset did not parse, so the lane holds 24 h.")
         text = (f'{job.job_id} stopped at agy\'s quota card in slot {row.slot}: '
                 f'"{read.text}". {entry} has no room until {expected} '
-                f"(agy's own reset). Jobs for {row.harness} on this account wait for "
+                f"({reset_words}). Jobs for {row.harness} on this account wait for "
                 f"it.{parse_words} {tick._held_behind_words(self.conn, job)}")
 
         def write() -> bool:
@@ -544,7 +545,7 @@ class Watch:
             wrote = _locked(self.lock, LOCK_WAIT_S, write)
         except files.LockTimeout:
             return
-        if wrote or quota.for_request(self.conn, self.request_id) is not None:
+        if wrote:
             self._exit_once(line=f"quota card: ended for {entry} until {expected}")
 
 

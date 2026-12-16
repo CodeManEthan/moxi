@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A queued Antigravity slot run now reads the quota card's reset, records no room for
+  that harness and account, tells the run's notify name and ends the run. The tick and
+  `queue list` hold every matching rotation entry until that reset. An unread reset
+  holds for 24 hours and says so in the notice. `moxi launcher queue release --room
+  ENTRY` clears the hold early. The launcher never runs `agy usage` for this check.
 - A queued slot run's waiter no longer tries its first-turn exit while turns counts an
   agent the session started still running (a subagent, or on Codex a background
   terminal) or can't read the count; before, the exit was tried and held every 30

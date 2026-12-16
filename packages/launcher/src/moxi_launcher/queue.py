@@ -109,7 +109,7 @@ from typing import Any
 from moxi import exit as codes
 from moxi import proc, times
 
-from . import catalog, queue_store, quota, rotation, round_step, run_limit, store
+from . import accounts, catalog, queue_store, quota, rotation, round_step, run_limit, store
 
 #: The settings key holding the round step key `(round, stage, step, brief_sha256)` of a
 #: job the tick's pull made (`moxi_launcher.round_pull`); a copy by `--again` drops it.
@@ -1196,6 +1196,8 @@ def release(job_id: str, *, env: Mapping[str, str] | None = None) -> Said:
 
 def release_room(entry: str, *, env: Mapping[str, str] | None = None) -> Said:
     """Clear the active quota-card hold recorded for rotation `entry`."""
+    from moxi import accounts as core_accounts
+
     from . import presets
 
     found = presets.read(env=env)
@@ -1203,9 +1205,20 @@ def release_room(entry: str, *, env: Mapping[str, str] | None = None) -> Said:
     if item is None:
         raise QueueRefused("no-entry", f"no rotation entry is named {entry}",
                            "moxi launcher queue list")
+    effective = dict(found.defaults)
+    if item.preset:
+        kind, _, name = item.preset.partition(".")
+        held_preset = (found.table(kind).get(name)
+                       if kind in presets.KINDS and name else None)
+        if held_preset is not None:
+            effective.update(held_preset.values)
+    account_id = accounts.pin_id(effective, item.harness, env) or item.usage_account
+    if account_id is None:
+        default = core_accounts.default(item.harness, env)
+        account_id = default.id if default is not None else accounts.UNLISTED
     conn = store.connect(env=env)
     try:
-        held = quota.for_entry(conn, entry, item.harness)
+        held = quota.hold(conn, item.harness, account_id)
         if held is None or held.event.job_seq is None:
             raise QueueRefused(
                 "no-quota-card", f"{entry} has no active quota-card hold",
