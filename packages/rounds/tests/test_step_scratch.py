@@ -12,7 +12,10 @@ from pathlib import Path
 
 import pytest
 
-from moxi_rounds import (api, claiming, log, opening, places, step_scratch, sweeping)
+from moxi import files, owned
+
+from moxi_rounds import (api, claiming, log, opening, paths, places, removal,
+                         step_scratch, sweeping)
 from moxi_rounds import settings as own
 from moxi_rounds.cli import main
 
@@ -254,6 +257,67 @@ def test_two_step_scratches_removed_in_one_run_get_two_trash_entries(
     removed = [one for one in swept.leftovers if one.candidate.kind == "step"]
     assert {one.fate for one in removed} == {"removed"} and len(removed) == 2
     assert not place("verify-design").exists() and not place("retro").exists()
+
+
+def test_the_step_place_is_under_the_cache_dir_the_env_gives(tmp_path):
+    env = {paths.HOME_ENV: str(tmp_path / "home"),
+           paths.CACHE_HOME_ENV: str(tmp_path / "cache-own")}
+
+    assert places.step_scratch_root(env) == tmp_path / "cache-own" / "rounds" / "step-scratch"
+    assert places.step_scratch_root(env) == paths.cache_dir(env) / "step-scratch"
+    assert places.step_scratch_place("proj/a", "a%round", "verify/design", env) == (
+        tmp_path / "cache-own" / "rounds" / "step-scratch" / "proj%2Fa" / "a%25round"
+        / "verify%2Fdesign")
+    other = {paths.HOME_ENV: str(tmp_path / "home"),
+             paths.CACHE_HOME_ENV: str(tmp_path / "cache-other")}
+    assert places.step_scratch_place("proj-a", "a-round", "verify-design", other) == (
+        tmp_path / "cache-other" / "rounds" / "step-scratch" / "proj-a" / "a-round"
+        / "verify-design")
+
+
+def test_two_trash_entries_from_one_run_are_each_retried_as_their_own_step(
+        opened, monkeypatch, write_config):
+    for step in ("verify-design", "retro"):
+        api.make_step_scratch(ROUND, step)
+    _end_round(opened)
+    write_config("[sweep]\narmed = true\n")
+    monkeypatch.setattr(sweeping, "_now", lambda: time.time() + 3 * 3600)
+    real_log = sweeping._log  # noqa: SLF001 -- the stopped run's log is the setup
+
+    def log_without_delete(act, place, names, **more):  # noqa: SLF001 -- see above
+        if act != sweeping.DELETED:
+            real_log(act, place, names, **more)
+
+    monkeypatch.setattr(sweeping, "_log", log_without_delete)
+    real_delete = owned.delete
+    monkeypatch.setattr(owned, "delete", lambda _place: None)
+
+    first = sweeping.run(remove=True)
+
+    assert {one.fate for one in first.leftovers
+            if one.candidate.kind == "step"} == {"removed"}
+    assert not place("verify-design").exists() and not place("retro").exists()
+    renamed = [one for one in files.read_records(sweeping.log_file())
+               if one["act"] == "renamed"]
+    assert len(renamed) == 2 and len({one["entry"] for one in renamed}) == 2
+    by_entry = {one["entry"]: one for one in renamed}
+    assert {one["step"] for one in renamed} == {"verify-design", "retro"}
+    assert all(one["round"] == ROUND and one["kind"] == "step" for one in renamed)
+    assert sorted(os.listdir(removal.trash_dir())) == sorted(by_entry)
+
+    monkeypatch.setattr(sweeping, "_log", real_log)
+    monkeypatch.setattr(owned, "delete", real_delete)
+    second = sweeping.run(remove=True)
+
+    assert {one.name: one.fate for one in second.trash} == {
+        entry: "deleted" for entry in by_entry}
+    assert os.listdir(removal.trash_dir()) == []
+    deleted = [one for one in files.read_records(sweeping.log_file())
+               if one["act"] == "deleted"]
+    assert len(deleted) == 2
+    for one in deleted:
+        assert one["round"] == ROUND and one["kind"] == "step" and one["gone"] is True
+        assert one["step"] == by_entry[one["entry"]]["step"]
 
 
 def test_a_dry_run_names_a_step_scratch_and_removes_nothing(

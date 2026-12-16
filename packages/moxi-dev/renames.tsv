@@ -9101,3 +9101,5 @@ rounds	packages/rounds/tests/test_step_scratch.py	assert step_left[0].candidate.
 rounds	packages/rounds/src/moxi_rounds/places.py	_STEP_FIELDS = ("round", "step", "host", "at")	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/places.py	"""What a step marker names: the `round`, its `step`, the `host` it was made on and	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/removal.py	return Kept(place, "A4", f"its marker names {marker.round} {marker.step}, "	keep	round	round
+rounds	packages/rounds/tests/test_step_scratch.py	assert all(one["round"] == ROUND and one["kind"] == "step" for one in renamed)	keep	round	round
+rounds	packages/rounds/tests/test_step_scratch.py	assert one["round"] == ROUND and one["kind"] == "step" and one["gone"] is True	keep	round	round
