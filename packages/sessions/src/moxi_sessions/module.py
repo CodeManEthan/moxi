@@ -1,6 +1,6 @@
 """The announcement of Moxi's sessions module, which moxi.modules reads.
 
-It offers interfaces 2 to 9, the read API in `moxi_sessions.api` (interface 3 is 2
+It offers interfaces 2 to 10, the read API in `moxi_sessions.api` (interface 3 is 2
 plus `retention()`; interface 4 is 3 plus the list of sessions, `sessions_list`;
 interface 5 is 4 plus `session_facts`, which names sessions asked for by key; interface 6
 is 5 plus the archive folders, `corpus` and `find`'s `include_archives`; interface 7 is 6
@@ -9,7 +9,7 @@ the local-path cut; interface 8 is 7 plus the ordered harness roots `roots()`,
 `HarnessRoot`, `cowork_dirs()`, `session_of()`, `held_in` on listings and rows,
 reading a root handed in by its kind, Grok Build's reader and test builder, and
 `SkillLoad` and `SKILL_LOAD_VERSION`; interface 9 is 8 plus `turn_end` and
-`TurnEnd`), the verb
+`TurnEnd`; interface 10 is 9 plus the `unmapped` record kind, `Unmapped`), the verb
 `moxi sessions`, a setup that prints how long each harness keeps its transcripts, and,
 with the `ui` extra, a page in the browser UI shell that lists the sessions and shows one
 session's last turns, and a block other pages may place for that view. With the
@@ -21,7 +21,7 @@ page. With the `connector` extra, the public MCP host serves `list_sessions` and
 `read_session` to the Claude apps, every text through secrets' chat redaction.
 """
 
-INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8, 9})
+INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10})
 API = "moxi_sessions.api"
 CLI = "moxi_sessions.cli:main"
 SUMMARY = ("Read each harness's own session records in one shape: find a session and its "

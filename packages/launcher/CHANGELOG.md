@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A queued slot run's waiter no longer tries its first-turn exit while turns counts an
+  agent the session started still running (a subagent, or on Codex a background
+  terminal) or can't read the count; before, the exit was tried and held every 30
+  seconds until the subagents ended.
 - Child reports take `group_by_topic`, passed to turns' report duty: with
   `stream_findings`, the child names two or three topics first, tags each finding with
   one and sends one done line per finished topic. The README's composed helper fork
