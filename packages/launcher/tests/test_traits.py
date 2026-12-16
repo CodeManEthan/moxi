@@ -474,6 +474,14 @@ def test_every_site_gives_today_s_answers_for_claude_codex_and_each_plain_harnes
         assert answer(site, harness, monkeypatch) == plain, harness
 
 
+@pytest.mark.parametrize("site", SITES)
+def test_opencode_with_its_own_composer_and_no_traits_gets_the_plain_answer(
+        site, fake, monkeypatch):
+    del fake
+    plain = SITES[site][2][2]
+    assert same(answer(site, "opencode", monkeypatch)) == plain, site
+
+
 def test_pi_declares_the_traits_its_launch_has():
     assert traits_of("pi") == Traits(cache=True, resume=True, turns="session-id")
 
