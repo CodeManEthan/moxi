@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- comms' API advertises OpenCode's hosted wrapper in `WRAPPERS`, `HEADLESS` and
+  `ENDS_ON_BIND_TIMEOUT`; `BIND_WAIT` includes its wait. A named OpenCode launch can
+  now run headless with the same exit rule as Claude Code and Codex.
+
 - `moxi comms opencode` runs on turns' OpenCode host, as `moxi comms codex` runs on
   turns' Codex host: a `--name` form taking the host's flags (`--model`, `--agent`,
   `--options-file`, `--instructions-file`, joined after layer one, `--auto-approve`,
