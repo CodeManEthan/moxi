@@ -2115,7 +2115,7 @@ loadout	packages/loadout/src/moxi_loadout/planner.py	folder (`moxi_loadout.copyb
 loadout	packages/loadout/src/moxi_loadout/planner.py	#: (copy-back copied the edit into the source, or both were edited alike): `stale`,	keep	stale	stale
 loadout	packages/loadout/src/moxi_loadout/planner.py	return ("stale", f"{step.target} was edited, and holds what its source holds; "	keep	stale	stale
 loadout	packages/loadout/src/moxi_loadout/planner.py	#: The `project_folders` setting as `settings` reads it: per harness, `{skills,	keep	project_folders	project_folders
-loadout	packages/loadout/src/moxi_loadout/planner.py	harnesses=list(rows), project_dirs=dict(machine.project_dirs))	keep	project_dirs	project_dirs
+loadout	packages/loadout/src/moxi_loadout/planner.py	harnesses=every, project_dirs=dict(machine.project_dirs))	keep	project_dirs	project_dirs
 loadout	packages/loadout/src/moxi_loadout/repo_link.py	"""Register the pieces in the work tree holding `folder` while `on`, or remove them	use	folder	loadout_dir
 loadout	packages/loadout/src/moxi_loadout/repo_link.py	"""Whether `folder` is an existing folder inside a git work tree: it, or a folder	use	`folder`	`loadout_dir`
 loadout	packages/loadout/src/moxi_loadout/repo_link.py	"""loadout's pieces registered in the repo holding `folder`, by id, each as repo's	use	folder	loadout_dir

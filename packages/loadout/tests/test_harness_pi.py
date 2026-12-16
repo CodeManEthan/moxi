@@ -157,4 +157,3 @@ def test_pi_agent_dir_uses_the_cores_file_url_reader(
     assert harness.pi_home() == agent_dir
     assert kit.placed(agent_dir / "skills" / "review",
                       loadout_dir / "skills" / "review")
-
