@@ -405,6 +405,59 @@ def test_a_parent_refusal_stamp_that_does_not_read_fails_closed():
         assert denied(parent_call("Read", refuse_stamp=value)) == tl.BAD_REFUSE_STAMP
 
 
+# -- whether a command is refused --------------------------------------------------------
+
+REFUSING = {tl.REFUSE_ENV: tl.refuse_stamp([
+    ("recall", ["tool:mcp__memory__search", "command:moxi memory"]),
+    ("history", ["command:moxi sessions read"]),
+])}
+
+
+def test_refused_command_is_exported_from_turns():
+    import moxi_turns
+
+    assert moxi_turns.refused_command is tl.refused_command
+    assert "refused_command" in moxi_turns.__all__
+
+
+@pytest.mark.parametrize("env", [None, {}, {tl.REFUSE_ENV: ""}, {tl.REFUSE_ENV: "  "}])
+def test_a_session_with_no_refuse_stamp_is_refused_nothing(env):
+    assert tl.refused_command(env, "moxi memory search") is None
+
+
+@pytest.mark.parametrize("value", ["not json", "[]", '{"children":[]}',
+                                   '{"children":[{"name":"recall","list":[]}]}',
+                                   '{"children":[{"name":"recall","list":["read"]}]}'])
+def test_a_refuse_stamp_that_does_not_read_refuses_nothing(value):
+    assert tl.refused_command({tl.REFUSE_ENV: value}, "moxi memory search") is None
+
+
+@pytest.mark.parametrize("words", ["moxi memory search", ("moxi", "memory", "search"),
+                                   ["moxi", "memory", "search", "--project", "shop"],
+                                   "moxi memory"])
+def test_an_entry_covers_a_command_it_starts(words):
+    assert tl.refused_command(REFUSING, words) == "recall"
+
+
+def test_an_entry_covers_the_exact_command():
+    assert tl.refused_command(REFUSING, "moxi sessions read") == "history"
+    assert tl.refused_command(REFUSING, "  moxi  sessions\tread  ") == "history"
+
+
+@pytest.mark.parametrize("words", ["moxi sessions", "moxi sessions list", "moxi", "",
+                                   (), "moxi memorys search", "memory search",
+                                   "mcp__memory__search", "uv run moxi memory search"])
+def test_other_words_are_not_refused(words):
+    assert tl.refused_command(REFUSING, words) is None
+
+
+def test_the_first_child_whose_entry_covers_the_command_is_named():
+    env = {tl.REFUSE_ENV: tl.refuse_stamp([("one", ["command:moxi memory search"]),
+                                           ("two", ["command:moxi memory"])])}
+    assert tl.refused_command(env, "moxi memory search") == "one"
+    assert tl.refused_command(env, "moxi memory status") == "two"
+
+
 # -- the guard and its stand-in ----------------------------------------------------------
 
 GUARD = {g.name: g for g in GUARDS}["tool-list"]
