@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from moxi import config
 from moxi import exit as codes
 from moxi import harnesses as harness_table
 from moxi import modules
@@ -1427,6 +1428,43 @@ def test_check_and_save_validate_agent_roles_against_defaults_profile_dir(
         presets.save("seat", "saved_caller_only", {"agent": "reviewer"},
                      env=claude_home, available=NONE)
     assert caught.value.code == "no-role"
+
+
+def test_account_pins_are_checked_once_the_core_lists_the_harness(tmp_path):
+    main = tmp_path / "accounts" / "main"
+    backup = tmp_path / "accounts" / "backup"
+    config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": str(main)},
+        {"id": "backup", "harness": "claude", "name": "Backup",
+         "home": str(backup), "default": True},
+    ], by="test")
+    text = (
+        f'[seat.same]\naccount = "main"\nprofile_dir = {toml_string(main)}\n'
+        f'[seat.different]\naccount = "main"\nprofile_dir = {toml_string(backup)}\n'
+        '[seat.unknown]\naccount = "missing"\n')
+    found = errors(text)
+    assert [(problem.where, problem.code) for problem in found] == [
+        ("seat.different", "account-conflict"),
+        ("seat.unknown", "account-conflict"),
+    ]
+    assert "backup" in found[0].problem and "main" in found[0].problem
+    assert "missing" in found[1].problem
+
+
+def test_a_defaults_account_is_checked_even_without_a_preset(tmp_path):
+    home = tmp_path / "accounts" / "main"
+    config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": str(home)},
+    ], by="test")
+    found = errors('[defaults]\naccount = "missing"\n')
+    assert [(problem.where, problem.key, problem.code) for problem in found] == [
+        ("defaults", "account", "account-conflict")]
+
+
+def test_pre_list_account_and_profile_pins_keep_loading(tmp_path):
+    profile = tmp_path / "outside" / "profile"
+    assert errors(
+        f'[seat.old]\naccount = "legacy"\nprofile_dir = {toml_string(profile)}\n') == []
 
 
 def test_roles_reads_the_core_harness_tables_dir(tmp_path):

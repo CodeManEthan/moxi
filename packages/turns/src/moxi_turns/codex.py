@@ -282,6 +282,7 @@ class CodexHarness(Harness):
     name = "codex"
     can = frozenset({"deliver", "only-if-idle", "steer", "stop-handler", "compact",
                      "agents", "shells", "stop-shells", "guards", "after-tool", "usage",
+                     "reply-text",
                      "mcp-token", "environ", "keep"})
     mod_version = None
 

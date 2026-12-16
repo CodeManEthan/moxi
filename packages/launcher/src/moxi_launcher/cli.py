@@ -85,9 +85,10 @@ records a handoff as picked, this session's waiting one when no FILE is named, s
 next start no longer points to it; `handoffs` lists a key's handoffs and which still wait
 for their seat, a `--key` in the folder of that key's newest launch. `deliver` is internal:
 the detached process that sends a terminal launch's
-first turn. `fire` and `end-child` are internal too: the detached process that launches a
-child a prompt fired, and the one that ends a child. `wait` is internal too: a headless
-launch's waiter, which runs its harness and writes its end. `serve` is internal too: the
+first turn. `fire`, `feed-child` and `end-child` are internal too: the detached processes
+that launch a child a prompt fired, feed its running turn, and end it. `wait` is internal
+too: a headless launch's waiter, which runs its harness and writes its end. `serve` is
+internal too: the
 far side of a launch or a read another machine's launcher asks over ssh, reading one JSON
 request on stdin.
 
@@ -1059,6 +1060,12 @@ def _fire(args: argparse.Namespace, prog: str) -> int:
     return firing.fire(args.invocation)
 
 
+def _feed_child(args: argparse.Namespace, prog: str) -> int:
+    from . import feed
+
+    return feed.run(args.parent, args.child)
+
+
 def _child(args: argparse.Namespace, prog: str) -> int:
     from . import firing
 
@@ -1076,7 +1083,10 @@ def _child(args: argparse.Namespace, prog: str) -> int:
     except ValueError as exc:
         print(f"{prog} child: {exc}", file=sys.stderr)
         return codes.ERROR
-    print(f"child {args.name} fired: {invocation}")
+    if invocation is None:
+        print(f"child {args.name} queued for its running fork")
+    else:
+        print(f"child {args.name} fired: {invocation}")
     return codes.OK
 
 
@@ -1428,6 +1438,7 @@ VERBS: dict[str, Callable[[argparse.Namespace, str], int]] = {
     "end-child": _end_child,
     "exit-session": _exit_session,
     "exits": _exits,
+    "feed-child": _feed_child,
     "fire": _fire,
     "fork": _fork,
     "handoff": _handoff,
@@ -1632,6 +1643,13 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
                             description="Internal: launch the child of one firing and tell "
                                         "its parent how it went.")
     fire.add_argument("invocation", metavar="INVOCATION", help="the firing's invocation id")
+    feed_child = verbs.add_parser(
+        "feed-child", help="internal: feed a reporting child's running turn",
+        description="Internal: steer queued prompts, asks and replies into a running "
+                    "child, or fire queued work after it ends.")
+    feed_child.add_argument("parent", metavar="PARENT_SESSION",
+                            help="the parent session's id")
+    feed_child.add_argument("child", metavar="CHILD", help="the child's running name")
     child = verbs.add_parser("child", help="fire one of this session's children",
                              description="Fire the child preset NAME, turned on for this "
                                          "session, now: it launches as its preset says and "

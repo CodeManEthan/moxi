@@ -19,7 +19,7 @@ standing name), bound as the adapter kind `connector`, on a connection of its ow
 
 Reads (`agents`, `replies_to`) go on short connections of their own,
 so a slow read never costs the binding its connection. The binding's own connection
-carries only the bind and the digest's two methods.
+carries the bind, its binding-owned `unread` read and the digest methods.
 
 The link never binds the operator's name: the identity is checked against it when the
 config loads, and again here.
@@ -41,6 +41,8 @@ from ..scoping import GLOBAL
 
 #: The daemon capability that offers the `replies_to` read.
 CAPABILITY = "connector"
+#: The daemon capability that offers the binding-owned `unread` read.
+UNREAD_CAPABILITY = "unread"
 
 log = logging.getLogger("comms.connector.link")
 
@@ -279,6 +281,24 @@ class Link:
             for mid in ids:
                 self.buffer.pop(str(mid), None)
         return answer
+
+    def unread(self, params: dict | None = None) -> dict:
+        """Read this binding's handed and owed mail without changing it.
+
+        A daemon from before the binding-owned read raises the same method refusal it
+        gives any unsupported call. Callers can use `has_unread` to keep the older
+        connector behavior during an update whose daemon has not restarted yet.
+        """
+        return self._require().call("unread", params or {})
+
+    @property
+    def has_unread(self) -> bool:
+        """Whether the live binding negotiated the binding-owned unread read."""
+        return UNREAD_CAPABILITY in self._require().capabilities
+
+    def release_held(self) -> None:
+        """Send this binding's empty turn end, the release point for flagged mail."""
+        self._require().call("turn_ended", {"turn_id": "connector-call"})
 
     def settle(self, digest, *, handled: bool) -> None:
         """`turn_ended` for one digest: `handled` deletes its rows and moves the name's

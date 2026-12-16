@@ -194,10 +194,13 @@ class Entry:
     _match: Mapping[str, re.Pattern] = field(default_factory=dict, repr=False, compare=False)
     #: `call` or `ask`: the step it runs at.
     step: str = "call"
+    #: Its `calls.acp` patterns, matched per call when no harness name was read.
+    acp_calls: tuple[str, ...] = ()
+    _acp_names: tuple[re.Pattern, ...] = field(default=(), repr=False, compare=False)
 
     @classmethod
     def of(cls, guard_id: str, data: Mapping[str, Any], *, found: Found | None = None,
-           by: tuple[str, ...] = ()) -> "Entry":
+           by: tuple[str, ...] = (), acp_calls: tuple[str, ...] = ()) -> "Entry":
         """An entry from its leg form (`to_leg`'s keys, `id` given apart). Raises
         `re.error` when a `match` regex does not compile."""
         calls = tuple(data.get("calls") or ())
@@ -210,7 +213,8 @@ class Entry:
                    int(data.get("deadline_ms") or 1), tuple(by), found,
                    tuple(glob_regex(p) for p in calls),
                    {k: re.compile(v, rx) for k, v in (match or {}).items()},
-                   data.get("step") or "call")
+                   data.get("step") or "call", tuple(acp_calls),
+                   tuple(glob_regex(p) for p in acp_calls))
 
     def to_leg(self) -> dict[str, Any]:
         """The entry as the leg carries it: plain JSON."""
@@ -220,9 +224,14 @@ class Entry:
                 "wants": list(self.wants), "on_error": self.on_error,
                 "deadline_ms": self.deadline_ms, "step": self.step}
 
-    def covers(self, tool: str, agent_id: str | None, tool_input: Mapping[str, Any]) -> bool:
-        """Whether this guard covers the call (the module's docstring has the rule)."""
-        if not any(p.fullmatch(tool) for p in self._names):
+    def covers(self, tool: str, agent_id: str | None, tool_input: Mapping[str, Any],
+               *, fallback_tool: str | None = None) -> bool:
+        """Whether this guard covers the call (the module's docstring has the rule).
+        With `fallback_tool`, only its `calls.acp` patterns are matched, against it."""
+        if fallback_tool is not None:
+            if not any(p.fullmatch(fallback_tool) for p in self._acp_names):
+                return False
+        elif not any(p.fullmatch(tool) for p in self._names):
             return False
         if self.who == "main" and agent_id:
             return False
@@ -239,19 +248,23 @@ class Entry:
         return True
 
 
-def entry_for(on, harness: str, max_wait_ms: int) -> Entry | None:
+def entry_for(on, harness: str, max_wait_ms: int, *, reads_name: bool = False,
+              acp_match: bool = False) -> Entry | None:
     """`on`'s row in `harness`'s table, or None when it names no pattern there. Raises
     `re.error` when a `match` regex does not compile."""
     g = on.guard
-    patterns = g.patterns(harness)
-    if not patterns:
+    patterns = g.patterns_for(harness, reads_name=reads_name) \
+        if acp_match and hasattr(g, "patterns_for") else g.patterns(harness)
+    acp_calls = tuple(g.calls.get("acp", ())) \
+        if acp_match and isinstance(getattr(g, "calls", None), Mapping) else ()
+    if not patterns and not acp_calls:
         return None
     compile_match(g)                     # the loader checked; this raises if it lied
     return Entry.of(on.id, {
         "calls": patterns, "who": g.who, "match": g.match, "match_flags": g.match_flags,
         "judge": g.judge is not None, "deny": g.deny, "wants": g.wants,
         "on_error": g.on_error, "deadline_ms": g.deadline(max_wait_ms), "step": g.step},
-        found=on.found, by=on.by)
+        found=on.found, by=on.by, acp_calls=acp_calls)
 
 
 @dataclass(frozen=True)
@@ -270,9 +283,12 @@ class Decision:
 
 
 def decide(entries: Iterable[Entry], tool: str, agent_id: str | None,
-           tool_input: Mapping[str, Any], step: str = "call") -> Decision:
-    """The decision for one call against a table, by the entries of `step`."""
-    covering = [e for e in entries if e.step == step and e.covers(tool, agent_id, tool_input)]
+           tool_input: Mapping[str, Any], step: str = "call",
+           *, fallback_tool: str | None = None) -> Decision:
+    """The decision for one call against a table, by the entries of `step`. With
+    `fallback_tool`, each entry is matched by its `calls.acp` patterns alone."""
+    covering = [e for e in entries if e.step == step
+                and e.covers(tool, agent_id, tool_input, fallback_tool=fallback_tool)]
     ids = tuple(e.id for e in covering)
     for e in covering:
         if not e.judge:
@@ -301,6 +317,8 @@ class Answer:
     lines: tuple[str, ...] = ()
     broken: tuple[str, ...] = ()
     breaks: tuple[Break, ...] = ()
+    #: At the interaction point only: a judge answered `Allow`.
+    allowed: bool = False
 
     def to_leg(self) -> dict[str, Any]:
         out: dict[str, Any] = {"lines": list(self.lines), "broken": list(self.broken)}
@@ -383,8 +401,11 @@ class GuardRunner:
                  load: Callable[[list[str]], Loaded] | None = None,
                  settings: Settings | None = None, record: Record | None = None,
                  clear: Clear | None = None, clock: Callable[[], float] = time.monotonic,
-                 watched: bool = True, seen_path=None):
+                 watched: bool = True, seen_path=None, reads_name: bool = False,
+                 acp_match: bool = False):
         self.harness = harness
+        self.reads_name = reads_name
+        self.acp_match = acp_match
         self.watched = watched
         self.seen_path = seen_path
         #: The record's three facts as of the last `reload`; all true before the first.
@@ -468,7 +489,8 @@ class GuardRunner:
             if not self.watched and o.id == QUESTION_MODE_ID:
                 continue
             try:
-                e = entry_for(o, self.harness, max_wait)
+                e = entry_for(o, self.harness, max_wait, reads_name=self.reads_name,
+                              acp_match=self.acp_match)
             except re.error as exc:
                 self._note(o.id, f"its match does not compile: {exc}",
                            refused=o.id in seen.FACT_IDS.values())
@@ -639,7 +661,8 @@ class GuardRunner:
 
     # -- asking ------------------------------------------------------------------------
 
-    def ask(self, call: ToolCall, ids: Iterable[str], step: str = "call") -> Answer:
+    def ask(self, call: ToolCall, ids: Iterable[str], step: str = "call", *,
+            interaction: bool = False) -> Answer:
         """Judge `call` by the guards `ids` names, each bounded by its deadline from now.
         An id not on the table (it changed at a `ready`), or of another step, is skipped.
         Never raises."""
@@ -722,7 +745,8 @@ class GuardRunner:
             except concurrent.futures.TimeoutError:
                 outcomes[gid] = _Outcome(
                     why=f"it took longer than {by_id[gid].deadline_ms} ms", clean=False)
-        return self._answer(call, chosen, outcomes, step, prior_deny=fork_deny)
+        return self._answer(call, chosen, outcomes, step, prior_deny=fork_deny,
+                            interaction=interaction)
 
     def _start(self, lane: _Lane, e: Entry, call: ToolCall,
                deadline: float) -> concurrent.futures.Future:
@@ -773,11 +797,12 @@ class GuardRunner:
 
     def _answer(self, call: ToolCall, chosen: list[Entry],
                 outcomes: dict[str, _Outcome], step: str = "call",
-                *, prior_deny: str | None = None) -> Answer:
+                *, prior_deny: str | None = None, interaction: bool = False) -> Answer:
         deny = prior_deny
         lines: list[str] = []
         broken: list[str] = []
         breaks: list[Break] = []
+        allowed = False
         for e in chosen:
             o = outcomes.get(e.id)
             if o is None:
@@ -796,7 +821,9 @@ class GuardRunner:
             if o.deny is not None and deny is None:
                 deny = o.deny
             elif o.allow is not None or o.allowed:
-                if step == "ask":
+                if step == "ask" and interaction:
+                    allowed = True
+                elif step == "ask":
                     self._allow_at_ask(e.id)
                 elif o.allow:
                     lines.append(o.allow)
@@ -812,7 +839,7 @@ class GuardRunner:
                 elif isinstance(limit, Allow) and limit.line:
                     lines.append(limit.line)
         if step == "ask":
-            return Answer(deny, (), (), tuple(breaks))
+            return Answer(deny, (), (), tuple(breaks), allowed=allowed)
         return Answer(deny, tuple(lines), tuple(broken), tuple(breaks))
 
     def _allow_at_ask(self, guard_id: str) -> None:

@@ -106,6 +106,7 @@ from .results import HOLDS, Fired
 from .results import (COMMANDS, DELIVERY_REFUSALS, FAILED_TIMEOUT, LOST_DENIED, LOST_GONE,
                       LOST_UNKNOWN, OUTCOMES, SHELL_UNLISTED, Agents, DeliveryRef, Ended, Facts, Failed, Gone,
                       LeftShell, Lost, OpenTurn, Passed, Ran, Ready, REFUSED_GONE, Refused,
+                      InteractionClosed, InteractionOpened,
                       SessionEvent, Shells, Started, StopFacts, TurnEnded, TurnStarted,
                       TurnSteered, from_wire)
 
@@ -432,6 +433,8 @@ class Endpoint:
         #: directory is gone (not on Windows).
         self._life: contextlib.ExitStack | None = None
         self._holder: _Holder | None = None
+        #: The session's interactions by id, open and closed.
+        self._interactions: dict[str, dict[str, Any]] = {}
         self._asks = itertools.count(1)
         self._gone: str | None = None
         self._closed = threading.Event()
@@ -674,11 +677,11 @@ class Endpoint:
         self._ask(self._event("gone", reason=reason), wait=True)
         self._after_tool.close()
         closed = self._close_server()
+        with contextlib.suppress(Exception):
+            self.harness.close()
         self._remove_files()
         if closed:
             protocol.remove_lock(self.address)
-        with contextlib.suppress(Exception):
-            self.harness.close()
         self._end_life()
         self._closed.set()
         log.info("endpoint %s ended: %s", self.nonce, reason)
@@ -722,6 +725,9 @@ class Endpoint:
                 "endpoint_version": self.version,
                 "mod_version": self.harness.mod_version,
             }
+            transport = getattr(self.harness, "transport", None)
+            if transport:
+                answer["transport"] = transport
             trouble = getattr(self.harness, "trouble", None)
             if trouble:
                 answer["trouble"] = trouble
@@ -1512,11 +1518,13 @@ class Endpoint:
 
     def turn_ended(self, turn_id: str | None, outcome: str, *,
                    answer: str | None = None, error: str | None = None,
-                   reply_text: str | None = None) -> None:
+                   reply_text: str | None = None,
+                   stop_reason: str | None = None) -> None:
         """The open main-loop turn ended with `outcome` (one of `results.OUTCOMES`).
         `answer` is the turn's final text where the harness gives it, `reply_text` its
         full visible assistant text where the harness already holds it, and `error` its
-        one-line error where it gives one; every delivery the turn took ends with it."""
+        one-line error where it gives one. `stop_reason` is the ACP reason where that
+        transport gives one. Every delivery the turn took ends with it."""
         if outcome not in OUTCOMES:
             log.warning("turn %s ended with outcome %r, not one of %s; it counts as "
                         "error", turn_id, outcome, ", ".join(OUTCOMES))
@@ -1534,10 +1542,16 @@ class Endpoint:
                 return
             turn = self.ledger.ended(outcome)
             if turn is None:
-                log.warning("turn %s ended while no turn was open; ignored", turn_id)
+                # Its start went to another load of the harness's plugin, or the endpoint
+                # ended a carried turn first: the end still reaches every watcher.
+                log.warning("turn %s ended while no turn was open; it ends with no "
+                            "deliveries", turn_id)
+                self._emit(TurnEnded(turn_id, self.ledger.session_id, self.ledger.turn_number,
+                                     outcome, (), None, error))
                 return
             turn.answer = answer
             turn.error = error
+            turn.stop_reason = stop_reason
             turn.reply_text = resolved_reply
             turn.reply_text_askers = turn_askers
             if turn_id is not None and turn.turn_id is not None and turn_id != turn.turn_id:
@@ -1546,6 +1560,36 @@ class Endpoint:
             self._turn_closed(turn)
             self._cond.notify_all()
         self._pump()
+
+    def turn_carried(self, turn_id: str) -> bool:
+        """A main-loop turn a load of the harness's plugin took over from an earlier load
+        (on Claude Code, a runner loaded again while the turn ran) is open. With no turn
+        open, the ledger opens it with no delivery, marked `carried`, and its `TurnStarted`
+        goes out; with one open, nothing changes. True when it opened the turn."""
+        with self._lock:
+            if self._gone is not None or self.ledger.open is not None:
+                return False
+            _, turn = self.ledger.started(turn_id, None)
+            turn.carried = True
+            self._emit(self._turn_started(turn))
+            self._cond.notify_all()
+        return True
+
+    def end_carried(self, turn_id: str | None, why: str) -> bool:
+        """End the open turn as `error` when it is a carried turn (`turn_carried`) and,
+        when `turn_id` is given, the turn of that id; any other open turn stays. `why` goes
+        in the log line. True when it ended the turn."""
+        with self._lock:
+            turn = self.ledger.open
+            if (self._gone is not None or turn is None or not turn.carried
+                    or (turn_id is not None and turn.turn_id != turn_id)):
+                return False
+            log.warning("the carried turn %s ends as error: %s", turn.turn_id, why)
+            self.ledger.ended("error")
+            self._turn_closed(turn)
+            self._cond.notify_all()
+        self._pump()
+        return True
 
     def turn_ending(self, turn_id: str | None) -> None:
         """The harness was told the open turn may end (on Codex, an unblocked Stop
@@ -1956,6 +2000,45 @@ class Endpoint:
         """The session ended."""
         self.stop(reason)
 
+    # -- interactions ---------------------------------------------------------------
+
+    def interaction_opened(self, record: dict[str, Any]) -> None:
+        """Record one opened interaction, tell watchers and listeners."""
+        with self._lock:
+            self._interactions[str(record["interaction"])] = dict(record)
+            self._emit(InteractionOpened(dict(record)))
+            event = self._event("interaction", interaction=dict(record))
+        self._ask(event)
+
+    def interaction_closed(self, record: dict[str, Any]) -> None:
+        """Record one closed interaction and tell watchers."""
+        with self._lock:
+            self._interactions[str(record["interaction"])] = dict(record)
+            self._emit(InteractionClosed(dict(record)))
+
+    def interactions(self) -> list[dict[str, Any]]:
+        """The open interactions, in the order they opened."""
+        with self._lock:
+            return [dict(r) for r in self._interactions.values()
+                    if r.get("closed_at") is None]
+
+    def interaction_count(self) -> int:
+        with self._lock:
+            return sum(1 for r in self._interactions.values()
+                       if r.get("closed_at") is None)
+
+    def answer_interaction(self, interaction: str, answer: dict[str, Any]) -> bool:
+        """Answer one open interaction through the harness; True when taken. The
+        author is `socket`: this path is the socket's, never a caller's field."""
+        with self._lock:
+            record = self._interactions.get(interaction)
+            if record is None or record.get("closed_at") is not None:
+                return False
+        handler = getattr(self.harness, "answer_interaction", None)
+        if handler is None:
+            return False
+        return bool(handler(interaction, answer, by="socket"))
+
     # -- the caller's side -------------------------------------------------------------
 
     def facts(self) -> Facts:
@@ -2013,7 +2096,9 @@ class Endpoint:
                      at=time.time(), stale=first.version != second.version,
                      ready=self._ready, ended_at=second.ended_at,
                      box=live.box if live else None,
-                     live_error=None if live else (live_error or "failed"))
+                     live_error=None if live else (live_error or "failed"),
+                     interactions=self.interaction_count()
+                     if "interactions" in self.harness.can else None)
 
     def agents(self) -> Agents:
         """The session's subagents as the harness records them, within the harness's live
@@ -3017,7 +3102,8 @@ class Endpoint:
                 self._settle(d, ended=ended)
         self._last_closed = turn
         self._emit(TurnEnded(turn.turn_id, turn.session_id, turn.turn_number, outcome,
-                             self._turn_deliveries(turn), turn.command, turn.error))
+                             self._turn_deliveries(turn), turn.command, turn.error,
+                             turn.stop_reason))
         reply = turn.reply_text if turn.reply_text_askers else None
         self._ask(self._event("turn", turn_id=turn.turn_id, outcome=outcome,
                               own=turn.own, reply_text=reply),

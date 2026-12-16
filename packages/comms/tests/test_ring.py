@@ -49,6 +49,7 @@ class FakeLink:
 
     identity = ME
     bound = True
+    has_unread = False
 
     def __init__(self):
         self.buffer: OrderedDict[str, dict] = OrderedDict()
@@ -57,6 +58,7 @@ class FakeLink:
         self.drop: set[str] = set()
         self.fail_open = False
         self.fail_settle = False
+        self.unread_calls: list[dict] = []
 
     def push(self, *payloads):
         for p in payloads:
@@ -64,6 +66,13 @@ class FakeLink:
 
     def pending(self):
         return sorted(self.buffer.values(), key=lambda p: int(p["message_id"]))
+
+    def unread(self, params):
+        self.unread_calls.append(params)
+        skipped = {str(mid) for mid in params.get("skip_replies_to") or ()}
+        messages = [p for p in reversed(self.pending())
+                    if p.get("front") and str(p.get("reply_to") or "") not in skipped]
+        return {"messages": messages}
 
     def open_digest(self, ids):
         if self.fail_open:
@@ -127,7 +136,7 @@ class Clock:
 def make(*answers, carries_text=True, redaction=lambda: (redactor, None), clock=None):
     link = FakeLink()
     tools = SimpleNamespace(link=link, waiting=0, _opening=asyncio.Lock(),
-                            consumed=OrderedDict())
+                            awaited=set())
     runner = Runner(*answers)
     ringer = Ringer(tools, identity=ME, carries_text=carries_text, clock=clock or Clock(),
                     run=runner, redaction=redaction, resolver=lambda s: CLAUDE)
@@ -189,9 +198,45 @@ def test_three_messages_ride_one_ring_and_nothing_rings_when_nothing_is_ringable
     assert session == A
     assert text.splitlines()[0] == ring.opening_line(ME, 3, 0)
     assert text.count("[comms] end · msg") == 3
-    assert r.link.settled == [("d1", True)] and set(r.tools.consumed) == {"1", "2", "3"}
+    assert r.link.settled == [("d1", True)]
     r.clock.t += 600
     assert once(r) is None and len(r.run.calls) == 1
+
+
+def test_front_mail_rings_before_the_buffer_and_an_awaited_reply_does_not_ring(r):
+    r.link.has_unread = True
+    r.tools.awaited.add("ask-1")
+    r.link.push(msg(1), msg(2, front="reply", reply_to="ask-1"),
+                msg(3, front="urgent"))
+
+    once(r)
+    assert ends(r.run.calls[0][2]) == ["3"]
+    assert r.link.unread_calls == [{"order": "newest", "front": "only",
+                                    "skip_replies_to": ["ask-1"]}]
+    assert set(r.link.buffer) == {"1", "2"}
+
+    r.clock.t += 600
+    once(r)
+    assert ends(r.run.calls[1][2]) == ["1"]
+    assert set(r.link.buffer) == {"2"}
+
+
+def test_a_front_read_failure_logs_one_line_without_a_loop_traceback(r, caplog):
+    r.link.has_unread = True
+
+    def down(_params):
+        raise DaemonOffline("binding reconnecting")
+
+    r.link.unread = down
+    caplog.set_level("WARNING", logger="comms.connector.ringer")
+
+    assert once(r) is None
+
+    records = [record for record in caplog.records
+               if record.name == "comms.connector.ringer"]
+    assert [record.getMessage() for record in records] == [
+        "the ring couldn't read front mail: binding reconnecting"]
+    assert records[0].exc_info is None
 
 
 def test_a_message_check_messages_took_before_the_ring_is_not_covered(r):
@@ -882,7 +927,7 @@ def test_a_stop_while_claude_runs_then_ok_writes_the_outcome(r):
     d = doc()
     assert states() == {"1": ("done", 0)}
     assert (d["attempt"], d["fails"], d["last_at"]) == (None, 0, address.stamp(T0))
-    assert r.link.settled == [("d1", True)] and list(r.tools.consumed) == ["1"]
+    assert r.link.settled == [("d1", True)]
     later = make(clock=Clock(T0 + 600))            # a restart never rings them again
     later.link.push(msg(1))
     assert once(later) is None and later.run.calls == []
@@ -901,7 +946,6 @@ def test_a_late_outcome_writes_nothing_and_settles_its_digest_unread(r, connecto
     assert doc() == ring.view(closed)              # nothing more written
     assert states() == {"1": ("done", 0)}
     assert r.link.settled == [("d1", False)] and "1" in r.link.buffer
-    assert not r.tools.consumed                    # check_messages returns it once
     assert "ring attempt 1: its outcome (accepted) came after it was closed" in (
         connector_log())
     assert r.ringer.last.late and r.ringer.last.cls == "accepted"

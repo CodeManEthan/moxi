@@ -52,6 +52,7 @@ run log.
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import sys
 import time
@@ -88,6 +89,8 @@ ASKING = "asking"
 #: What `ask` says when it could not claim the ask, so nothing was steered.
 LOCK_BUSY = "not-asked: the queue's lock stayed busy"
 
+_CARD_OPTION = re.compile(r"1\.\s+")
+
 
 def _turns() -> Any | None:
     return first.turns_api(quiet=True)
@@ -101,6 +104,34 @@ def session_of(row: store.LaunchRow, turns: Any) -> Any | None:
         return turns.find(**first.host_where(int(row.pid))) if row.pid else None
     name = row.newest_session_id or row.session_id
     return turns.find(session_id=name) if name else None
+
+
+def _card_question(seen: Any) -> str | None:
+    """The agy card question anchored immediately before its first option row."""
+    rows = tuple(getattr(seen, "rows", ()))
+    screen = getattr(seen, "screen", None)
+    phrases = tuple(getattr(screen, "phrases", ()))
+    marker = str(getattr(screen, "marker", ">"))
+    if not rows or not phrases:
+        return None
+    navigation = next((i for i, row in enumerate(rows) if phrases[0] in row), None)
+    if navigation is None:
+        return None
+    option = None
+    for i in range(navigation - 1, -1, -1):
+        text = rows[i].strip()
+        if text.startswith(marker):
+            text = text[len(marker):].strip()
+        if _CARD_OPTION.match(text):
+            option = i
+            break
+    if option is None:
+        return None
+    question = option - 1
+    while question >= 0 and not rows[question].strip():
+        question -= 1
+    text = rows[question].strip() if question >= 0 else ""
+    return text if text.endswith("?") else None
 
 
 def ask(conn: sqlite3.Connection, request_id: str, why: str, *, lock: Path | None,
@@ -408,12 +439,15 @@ class Watch:
                 return
             screen = seen.screen
             name = str(getattr(screen, "name", screen))
+            question = _card_question(seen) if name == "AGY_CARD" else None
             count = 1 + sum(1 for e in held_events
                             if e.kind == HELD_EVENT and e.detail.get("screen") == name)
             at = store.now()
             from . import tick
 
-            text = (f"{job.job_id} is held at {row.harness}'s {name} in slot "
+            held_screen = (f'agy\'s card "{question}"' if question is not None
+                           else f"{row.harness}'s {name}")
+            text = (f"{job.job_id} is held at {held_screen} in slot "
                     f"{row.slot} since {times.moment(at, show_seconds=True)}, and "
                     "nobody answers it there: attach to the slot and answer it, or "
                     f"end the job with moxi launcher queue remove --end {job.job_id}. "
@@ -429,10 +463,11 @@ class Watch:
                               and e.detail.get("request_id") == self.request_id]
                 if now_events and now_events[-1].kind == HELD_EVENT:
                     return False
-                if not queue_store.add_event(
-                        self.conn, fresh, HELD_EVENT,
-                        {"screen": name, "slot": row.slot,
-                         "request_id": self.request_id, "at": at}):
+                detail = {"screen": name, "slot": row.slot,
+                          "request_id": self.request_id, "at": at}
+                if question is not None:
+                    detail["question"] = question
+                if not queue_store.add_event(self.conn, fresh, HELD_EVENT, detail):
                     return False
                 for event in tick.notices(self.conn, fresh, text, key, behind=True):
                     queue_store.add_event(self.conn, fresh, event.kind,

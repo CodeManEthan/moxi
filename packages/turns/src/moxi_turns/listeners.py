@@ -173,6 +173,7 @@ EVENTS = (
     "after-tool",
     "codex_limits",
     "gone",
+    "interaction",
     "invocation",
     "load",
     "prompt",

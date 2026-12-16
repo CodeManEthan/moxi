@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Rounds' Windows and macOS jobs run three legs (`first`, `second`, `rest`): the old
+  first leg's files are split between the first two by hosted-scaled time, so each leg
+  stays well inside its hour on a hosted runner; `rest` still runs every other file.
 - The contract check counts `words` among the core modules another module may import.
 - The core's table of modules another module may import (`CORE_MODULES`) holds
   `owned`.

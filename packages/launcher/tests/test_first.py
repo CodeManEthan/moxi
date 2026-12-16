@@ -307,6 +307,21 @@ def test_a_repair_of_a_directors_relaunch_names_the_old_session_too(turns, conn,
                                              "boss relaunched it.")
 
 
+@pytest.mark.parametrize("installed", [True, False])
+def test_an_outside_relaunch_says_the_launcher_closed_the_old_session(
+        turns, conn, tmp_path, monkeypatch, installed):
+    sessions_installed(monkeypatch, installed=installed)
+    path = relaunched_by(conn, tmp_path, mode="outside")
+    assert send(conn).outcome == "sent"
+    [given] = turns.calls("deliver")
+    line = (f"Your last session, {OLD_ID}, stopped taking input, and the launcher closed "
+            "it and relaunched it.")
+    if installed:
+        line += f" `moxi sessions read {OLD_ID}` shows how it ended."
+    assert given["text"] == (f"Handoff from launcher, relaunched by ada: {path}\n"
+                             f"{line}\n\nDone: the store.")
+
+
 @pytest.mark.parametrize("mode, stamped", [("self", True), ("director", False)])
 def test_a_self_relaunch_or_an_unstamped_one_adds_no_line(turns, conn, tmp_path, mode,
                                                           stamped):

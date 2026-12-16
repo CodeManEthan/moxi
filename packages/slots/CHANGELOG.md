@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `AGY_CARD` recognizes any Antigravity CLI card by its question, numbered options,
+  navigation row and cancel footer. `read_screen` can report it, while `answer_screen`
+  refuses it because only a person answers the card.
 - `capture(slot)` gives a slot's run pane's visible rows as plain text, a `Capture`
   (`text`, `rows`, `dead`, `pane_id`, `why`), through the backend's read that
   `read_screen` uses: tmux `capture-pane -p`, or WezTerm `get-text` on native Windows.

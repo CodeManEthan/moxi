@@ -59,15 +59,15 @@ def test_every_public_name_loads_on_first_use():
 #: alone; a delivery's writes all three.
 VALUES = {
     "facts": ("session_id", "turn_number", "turn_open", "turn", "agents", "draft", "at",
-              "stale", "ready", "ended_at", "box", "live_error"),
+              "stale", "ready", "ended_at", "box", "live_error", "interactions"),
     "agents": ("entries", "complete", "at", "judged"),
     "started": ("delivery", "ref", "turn_id", "agent_id"),
     "refused": ("delivery", "ref", "reason"),
     "lost": ("delivery", "ref", "reason"),
     "ended": ("delivery", "ref", "turn_id", "outcome", "answer", "error"),
-    "ran": ("new_session_id", "shells"),
+    "ran": ("new_session_id", "shells", "warning"),
     "failed": ("reason",),
-    "passed": (),
+    "passed": ("warning",),
     "stop": ("turn_id", "session_id", "stop_hook_active", "task_types", "crons"),
 }
 
@@ -90,8 +90,10 @@ NOTIFICATIONS = {
     "turn.started": ("turn_id", "session_id", "turn_number", "deliveries", "command"),
     "turn.steered": ("turn_id", "session_id", "delivery"),
     "turn.ended": ("turn_id", "session_id", "turn_number", "outcome", "deliveries",
-                   "command", "error"),
+                   "command", "error", "stop_reason"),
     "session.gone": ("reason",),
+    "interaction.opened": ("interaction",),
+    "interaction.closed": ("interaction",),
 }
 
 #: The error codes a caller can meet: JSON-RPC's and the hello's from `moxi.ipc`, then
@@ -113,7 +115,7 @@ CAPABILITIES = {
     "deliver": (True, True, True),
     "only-if-idle": (True, True, True),
     "steer": (True, True, False),
-    "stop-handler": (True, True, False),
+    "stop-handler": (True, True, True),
     "clear": (True, False, False),
     "exit": (True, False, False),
     "compact": (True, True, True),
@@ -123,11 +125,18 @@ CAPABILITIES = {
     "guards": (True, True, False),
     "after-tool": (True, True, False),
     "usage": (True, True, False),
+    "reply-text": (True, True, False),
     "mcp-token": (False, True, False),
     "environ": (True, True, True),
     "fork": (True, False, False),
     "keep": (True, True, True),
     "stale-agents": (True, False, False),
+    "interactions": (False, False, False),
+    "chat": (False, False, False),
+    "options": (False, False, False),
+    "cancel": (False, False, False),
+    "turn-end": (False, False, False),
+    "interaction-guards": (False, False, False),
 }
 
 #: Each method, the capability it needs (None: always there), and its result's keys
@@ -157,10 +166,12 @@ METHODS = {
     "invocation": (None, {"state", "end"}),
     "invocation.register": (None, {"state", "end"}),
     "report": (None, {"held", "reason", "invocation"}),
+    "interactions": ("interactions", {"interactions"}),
+    "interaction.answer": ("interactions", {"taken"}),
 }
 
 #: The fields of the `session` answer that may be absent.
-SESSION_OPTIONAL = {"trouble"}
+SESSION_OPTIONAL = {"transport", "trouble"}
 
 #: One sample of every value, nested values filled in.
 SAMPLES = [
@@ -184,6 +195,8 @@ SAMPLES = [
     results.Ran(None, results.Shells((), (), complete=True)),
     results.Failed("expired: no word"),
     results.Passed(),
+    results.Passed("background work may stop"),
+    results.Ran(None, warning="background work may stop"),
     results.StopFacts("t", "s", stop_hook_active=True, task_types=("shell",), crons=2),
     results.StopFacts(),
     results.Started(None, "d1", "r1", agent_id="a1"),
@@ -197,7 +210,8 @@ NOTE_SAMPLES = [
     results.TurnSteered("t", "s", results.DeliveryRef("d2", "r2")),
     results.TurnEnded("t", "s", 1, "answer", (results.DeliveryRef("d1", "r1", "opened"),
                                         results.DeliveryRef("d2", None, "steered"))),
-    results.TurnEnded("t", "s", 2, "error", error="429 Too Many Requests"),
+    results.TurnEnded("t", "s", 2, "error", error="429 Too Many Requests",
+                      stop_reason="max_tokens"),
     results.Gone("the session ended"),
 ]
 
@@ -263,6 +277,45 @@ def test_each_adapter_offers_its_column_of_the_capability_table():
         assert set(adapter.can) == offered, adapter.__name__
 
 
+#: Each capability's ACP columns, in document order: ACP Claude, ACP Codex,
+#: ACP OpenCode, Copilot, Muse, Antigravity and Grok. `profile` is the document's word.
+ACP_CAPABILITIES = {
+    "deliver": ("yes",) * 7,
+    "only-if-idle": ("yes",) * 7,
+    "steer": ("yes", "yes", "no", "no", "no", "yes", "yes"),
+    "stop-handler": ("yes",) * 7,
+    "clear": ("yes",) * 7,
+    "exit": ("yes",) * 7,
+    "compact": ("profile",) * 7,
+    "agents": ("yes",) * 7,
+    "shells": ("no",) * 7,
+    "stop-shells": ("profile",) * 7,
+    "guards": ("profile",) * 7,
+    "after-tool": ("profile",) * 7,
+    "usage": ("profile",) * 7,
+    "reply-text": ("no",) * 7,
+    "mcp-token": ("no",) * 7,
+    "environ": ("yes",) * 7,
+    "fork": ("no",) * 7,
+    "keep": ("yes",) * 7,
+    "stale-agents": ("no",) * 7,
+    "interactions": ("profile",) * 7,
+    "chat": ("no",) * 7,
+    "options": ("no",) * 7,
+    "cancel": ("no",) * 7,
+    "turn-end": ("no",) * 7,
+    "interaction-guards": ("profile",) * 7,
+}
+
+
+def test_adapter_capabilities_reads_the_adapters_declaration():
+    from moxi_turns import adapter_capabilities
+    from moxi_turns.pi_endpoint import PiHarness
+
+    assert adapter_capabilities("pi") == PiHarness.can
+    assert adapter_capabilities("unknown") == frozenset()
+
+
 def test_the_table_and_the_document_agree():
     values = {row[0].strip("`"): _fields(row[1]) for row in _doc_table("kind", "fields")}
     assert values == {kind: set(fields) for kind, fields in VALUES.items()}
@@ -272,10 +325,13 @@ def test_the_table_and_the_document_agree():
     errors = {int(code): name.strip("`") for row in _doc_table("code", "name", "when")
               for code, name in [row[:2]]}
     assert errors == ERRORS
-    caps = {row[0].strip("`"): tuple(cell == "yes" for cell in row[1:4])
-            for row in _doc_table("capability", "Claude Code", "Codex", "OpenCode",
-                                  "what it offers")}
+    rows = _doc_table("capability", "Claude Code", "Codex", "OpenCode",
+                      "ACP Claude", "ACP Codex", "ACP OpenCode", "Copilot",
+                      "Muse", "Antigravity", "Grok", "what it offers")
+    caps = {row[0].strip("`"): tuple(cell == "yes" for cell in row[1:4]) for row in rows}
     assert caps == CAPABILITIES
+    acp_caps = {row[0].strip("`"): tuple(row[4:11]) for row in rows}
+    assert acp_caps == ACP_CAPABILITIES
     methods = [row[0].strip("`") for row in _doc_table("method", "params", "result")]
     assert methods == list(METHODS)
     headings = [line for line in DOC.splitlines() if line.startswith("### ")]
@@ -335,7 +391,8 @@ def test_the_nested_shapes_on_the_wire():
     assert SAMPLES[12].to_wire()["shells"] == {
         "stopped": ["b1"], "left": [{"id": "b2", "why": "timeout"},
                                     {"id": None, "why": "unlisted"}], "complete": False}
-    assert results.Ran("s2").to_wire() == {"kind": "ran", "new_session_id": "s2", "shells": None}
+    assert results.Ran("s2").to_wire() == {"kind": "ran", "new_session_id": "s2",
+                                           "shells": None, "warning": None}
     assert results.Refused("rate").to_wire() == {"kind": "refused", "reason": "rate"}
 
 

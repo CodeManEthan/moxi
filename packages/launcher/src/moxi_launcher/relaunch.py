@@ -339,6 +339,57 @@ def director_handoff(handoff: str | None, conn: sqlite3.Connection, row: store.L
                   hint)
 
 
+def prepare_outside_handoff(conn: sqlite3.Connection, row: store.LaunchRow,
+                            session_id: str, *, stopped_at: str | None = None,
+                            sessions: Any = LOOK,
+                            env: Mapping[str, str] | None = None) -> Path | None:
+    """Choose the handoff an outside relaunch carries.
+
+    The first valid choice is the newest self run's handoff for ``session_id``, then
+    the seat's waiting handoff written since the session began.  With neither, write a
+    pointer handoff in the launch's handoff folder.  ``None`` means the launch has no
+    handoff folder or no seat key; the outside job records ``no-handoff-folder`` before
+    it acts.  Every returned path has passed :func:`check_handoff` against the old
+    session and launch.
+    """
+    try:
+        handoff_dir = handoffs.handoff_dir_of_row(row, env=env, create=True)
+    except handoffs.NoNotesDir:
+        return None
+    key = handoffs.key_of_row(row)
+    if key is None:
+        return None
+
+    newest_self = next((run for run in store.runs(conn, session_id=session_id)
+                        if run.mode == "self"), None)
+    if newest_self is not None and newest_self.handoff_path:
+        try:
+            return check_handoff(newest_self.handoff_path, conn, row, session_id,
+                                 sessions=sessions, env=env, by_director=True)
+        except Refused:
+            pass
+
+    waiting = handoffs.waiting(conn, handoff_dir, key)
+    if waiting is not None:
+        try:
+            return check_handoff(str(waiting.path), conn, row, session_id,
+                                 sessions=sessions, env=env, by_director=True)
+        except Refused:
+            pass
+
+    began_at = began(conn, row, session_id, sessions=sessions, env=env)
+    path = handoffs.write_pointer_handoff(
+        handoff_dir,
+        key,
+        session_id,
+        began_at=began_at,
+        stopped_at=stopped_at or store.now(),
+        sessions_installed=modules.available("sessions"),
+    )
+    return check_handoff(str(path), conn, row, session_id, sessions=sessions, env=env,
+                         by_director=True)
+
+
 def _waiting_handoff(conn: sqlite3.Connection, row: store.LaunchRow) -> Any | None:
     """The seat's newest waiting handoff, or None when the launch has no key or its
     folder holds none. Refused `handoff` when notes gives the launch no notes directory."""
@@ -707,6 +758,14 @@ def run_next(run: store.Run) -> str | None:
         return None
     if run.outcome == "not-exited":
         return RUN_NOT_EXITED_NEXT
+    if run.mode == "outside" and run.word == "answered":
+        return None
+    if run.mode == "outside" and run.word == "person":
+        return HELD_NEXT["person"]
+    if run.mode == "outside" and run.word == "subagents":
+        return HELD_NEXT["subagents"]
+    if run.mode == "outside" and run.word == "subagents-unread":
+        return f"run moxi doctor, then {OWNER_DOCTOR}"
     return RUN_NEXT.get(run.word or "", RUN_HELD_NEXT)
 
 
@@ -858,11 +917,13 @@ def stop_run(run_id: str, *, conn: sqlite3.Connection | None = None,
 
 
 def run_line(run: store.Run, ended: Mapping[str, Any] | None = None) -> str:
-    """One line for a run: what it is, and where it stands or how it ended. A director's
-    run that relaunched its session, with its `ended` event's detail, says what came
-    back: the identity, the slot, the new session, the posture, the model and whether
-    comms has bound the name or could not be read."""
-    if run.mode == "director" and run.outcome == "relaunched" and ended:
+    """One line for a run: what it is, and where it stands or how it ended.
+
+    A director or outside run that relaunched its session, with its `ended` event's
+    detail, says what came back: the identity, the slot, the new session, the posture,
+    the model and whether comms has bound the name or could not be read.
+    """
+    if run.mode in ("director", "outside") and run.outcome == "relaunched" and ended:
         return _came_back_line(run, ended)
     what = f"run {run.run_id}: {run.kind} ({run.mode}) of session {run.session_id}"
     if run.slot:
@@ -1222,9 +1283,35 @@ def _span(seconds: float) -> str:
     return f"{seconds:g} seconds"
 
 
-__all__ = ["ARMED", "HANDOFF_CAP", "JOB_SCRIPT", "LOOK", "REACHABLE",
-           "SELF_RECYCLE_HINT", "STALE_AGENTS", "UNREADABLE", "Refused", "Result", "arm_self",
-           "began", "call_director", "check_handoff", "director_handoff", "follow_run",
-           "from_record", "is_director", "job_argv",
-           "may_recycle", "model_words", "not_warm", "offered",
-           "outcome_result", "run_line", "start_job", "status", "stop_run", "subagents_next"]
+__all__ = [
+    "ARMED",
+    "HANDOFF_CAP",
+    "JOB_SCRIPT",
+    "LOOK",
+    "REACHABLE",
+    "Refused",
+    "Result",
+    "SELF_RECYCLE_HINT",
+    "STALE_AGENTS",
+    "UNREADABLE",
+    "arm_self",
+    "began",
+    "call_director",
+    "check_handoff",
+    "director_handoff",
+    "follow_run",
+    "from_record",
+    "is_director",
+    "job_argv",
+    "may_recycle",
+    "model_words",
+    "not_warm",
+    "offered",
+    "outcome_result",
+    "prepare_outside_handoff",
+    "run_line",
+    "start_job",
+    "status",
+    "stop_run",
+    "subagents_next",
+]

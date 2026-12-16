@@ -36,7 +36,7 @@ CODEX_ROWS = {"model", "sandbox", "approval", "profile", "search", "add_dir", "c
               "update_check", "skip_git_check", "trust_cwd"}
 PI_ROWS = {"model", "thinking", "tools", "exclude_tools", "context_files", "skill_discovery",
            "prompt_templates", "mcp", "session_dir", "session_id"}
-LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "profile_dir",
+LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "account", "profile_dir",
                  "usage_state_home", "identity", "scope",
                  "director", "takes_policy_directors",
                  "instructions", "instructions_file", "brief", "brief_file", "handoff",
@@ -199,12 +199,15 @@ def test_usage_state_home_is_not_offered_without_usage_interface_7(monkeypatch):
     assert "usage_state_home" not in catalog.offered("claude", everything)
 
 
-def test_the_two_root_flags_are_optional_absolute_paths(tmp_path):
+def test_the_account_and_two_root_flags_are_optional(tmp_path):
     usage_dir = tmp_path / "usage"
-    parsed = catalog.parse(["--profile-dir", "~/private", "--usage-state-home", str(usage_dir)],
+    parsed = catalog.parse(["--account", "work", "--profile-dir", "~/private",
+                            "--usage-state-home", str(usage_dir)],
                            "claude", available=everything)
-    assert parsed.values == {"profile_dir": str(Path("~/private").expanduser()),
+    assert parsed.values == {"account": "work",
+                             "profile_dir": str(Path("~/private").expanduser()),
                              "usage_state_home": str(usage_dir)}
+    assert catalog.launcher()["account"].default == ""
     for name in ("profile_dir", "usage_state_home"):
         row = catalog.launcher()[name]
         assert row.default == "" and row.fork == "copy"

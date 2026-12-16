@@ -27,7 +27,6 @@ import asyncio
 import logging
 import os
 import time
-from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from types import SimpleNamespace
 from typing import Any
@@ -54,8 +53,10 @@ LIMIT_DEFAULT = 10
 WAITERS = 4
 #: How often, in seconds, a wait reads the record for its reply.
 RECORD_EVERY = 1.0
-#: How many ids a wait shows from the record before their push arrives, at most.
-SHOWN_MAX = 256
+#: Front messages one answer carries, and clear ids one digest frame carries.
+FRONT_MAX = 5
+CLEAR_BATCH = 200
+ORDERS = ("newest", "oldest")
 #: Seconds every daemon call of one send may take.
 DEADLINE = 30.0
 POSTURES = ("none", "optional", "once", "open")
@@ -65,11 +66,12 @@ OFFLINE_TEXT = ("comms isn't reachable from the connector right now; try again i
                 "moment. Nothing was sent or read.")
 HELD_TEXT = ("comms' tools can't send or read: {detail}. Nothing was sent or read.")
 #: A reply that will come later.
-LATER = "Its reply will show in check_messages."
+LATER = "Its reply comes first on your next send or check_messages."
 
 DESCRIPTIONS = {
-    "agents": ("List the agents you can message by name, and whether each one's session is "
-               "running now. A running agent's tier is ephemeral, chosen or standing. "
+    "agents": ("List the agents you can message by name, whether each one's session is "
+               "running now, and how much late-reply or urgent mail waits for you. A "
+               "running agent's tier is ephemeral, chosen or standing. "
                + UNTRUSTED),
     "send": ("Send a message to one or more agents by name. posture says what you want "
              "back: none, optional, once (one answer) or open (a back-and-forth). Set "
@@ -78,13 +80,16 @@ DESCRIPTIONS = {
              "delivered now, held for the agent's next turn, or is waiting for the name. "
              "Single-reply asks an agent is still waiting on you to answer don't stop "
              "the send; the answer lists them. " + UNTRUSTED),
-    "check_messages": ("Read the new messages agents sent you, oldest first, and mark them "
-                       "read. It returns at most limit messages and says how many more "
-                       "wait. " + UNTRUSTED),
+    "check_messages": ("Read unread messages agents sent you and mark them read after the "
+                       "answer is written. Late replies and urgent mail come first; the "
+                       "remaining page is newest first unless order is oldest. It returns "
+                       "at most limit ordinary messages and says how many more wait. Set "
+                       "clear_upto only when the user asks to clear older mail, using the "
+                       "exact bound the last written check_messages answer gave. " + UNTRUSTED),
     "send_and_wait": ("Send one agent a message that asks for one reply, and wait up to "
                       "wait_s seconds for it. If the agent can't read it now, or no reply "
-                      "comes in time, the answer says so and the reply shows in "
-                      "check_messages later. Like send, it goes even while the agent "
+                      "comes in time, the answer says so and the reply comes first on "
+                      "your next send or check_messages. Like send, it goes even while the agent "
                       "waits on single-reply asks from you, and the answer lists them. "
                       + UNTRUSTED),
 }
@@ -112,6 +117,10 @@ def inputs() -> dict[str, dict]:
         "check_messages": {"type": "object", "properties": {
             "limit": {"type": "integer", "minimum": LIMIT[0], "maximum": LIMIT[1],
                       "default": LIMIT_DEFAULT},
+            "order": {"type": "string", "enum": list(ORDERS), "default": "newest"},
+            "clear_upto": {"type": "string", "description": "the exact id bound from "
+                           "the last written check_messages answer; set it only when the "
+                           "user asks to clear older mail"},
         }, "additionalProperties": False},
         "send_and_wait": {"type": "object", "properties": {
             "to": {"type": "string", "minLength": 1, "description": "one agent's name"},
@@ -137,7 +146,9 @@ _AUTHOR = _object({"name": _STR, "tier": _NULL_STR, "attribution": _NULL_STR})
 _MESSAGE = _object({"id": _STR, "from": _AUTHOR, "at": _NULL_STR,
                     "age_s": {"type": ["number", "null"]}, "posture": _STR,
                     "reply_to": _NULL_STR, "text": _STR,
-                    "already_shown": {"type": "boolean"}})
+                    "may_repeat": {"type": "boolean"}})
+_FRONT_MESSAGE = _object({**_MESSAGE["properties"], "why": _STR,
+                          "reply_to_age_s": {"type": ["number", "null"]}})
 _RECIPIENTS = {"type": "array", "items": _object({
     "name": _STR, "delivery": {"type": "string", "enum": list(sending.DELIVERIES)},
     "reason": _NULL_STR})}
@@ -146,17 +157,33 @@ _RECIPIENTS = {"type": "array", "items": _object({
 OUTPUTS: dict[str, dict] = {
     "agents": _object({"agents": {"type": "array", "items": _object({
         "name": _STR, "running": {"type": "boolean"}, "tier": _NULL_STR,
-        "harness": _NULL_STR})}}),
+        "harness": _NULL_STR})}, "front": {"type": "integer"},
+        "late_replies": {"type": "integer"}, "urgent": {"type": "integer"}}),
     "send": _object({"outcome": _STR, "message_id": _NULL_STR, "recipients": _RECIPIENTS,
-                     "notes": {"type": "array", "items": _STR}}),
+                     "notes": {"type": "array", "items": _STR},
+                     "front": {"type": "array", "items": _FRONT_MESSAGE},
+                     "front_more": {"type": "integer"}}),
     "check_messages": _object({"messages": {"type": "array", "items": _MESSAGE},
-                               "more_waiting": {"type": "integer"}}),
+                               "front": {"type": "array", "items": _FRONT_MESSAGE},
+                               "front_more": {"type": "integer"},
+                               "more_waiting": {"type": "integer"},
+                               "count_is_lower_bound": {"type": "boolean"},
+                               "order": {"type": "string", "enum": list(ORDERS)},
+                               "newest_age_s": {"type": ["number", "null"]},
+                               "oldest_age_s": {"type": ["number", "null"]},
+                               "oldest_waiting_age_s": {"type": ["number", "null"]},
+                               "clear_upto": _NULL_STR,
+                               "cleared": {"type": "integer"},
+                               "cleared_by": {"type": "object"},
+                               "kept": {"type": "integer"}}),
     "send_and_wait": _object({
         "outcome": {"type": "string", "enum": ["replied", "not-delivered", "no-reply"]},
         "message_id": _NULL_STR, "recipients": _RECIPIENTS,
         "reply": {"anyOf": [_MESSAGE, {"type": "null"}]},
-        "other_new": {"type": "integer"}, "wait_s": {"type": ["integer", "null"]},
-        "notes": {"type": "array", "items": _STR}}),
+        "other_unread": {"type": "integer"}, "wait_s": {"type": ["integer", "null"]},
+        "notes": {"type": "array", "items": _STR},
+        "front": {"type": "array", "items": _FRONT_MESSAGE},
+        "front_more": {"type": "integer"}}),
 }
 
 #: Each tool's MCP hints, as true as a hint can be: `check_messages` consumes mail (a
@@ -201,24 +228,66 @@ def render_agents(value: Mapping[str, Any]) -> str:
             lines.append(f"{row['name']:<24} {tier:<10} adapter {harness}")
         else:
             lines.append(f"{row['name']:<24} not running")
+    if value.get("front"):
+        parts = []
+        if value.get("late_replies"):
+            count = value["late_replies"]
+            parts.append(f"{count} late repl{'y' if count == 1 else 'ies'}")
+        if value.get("urgent"):
+            count = value["urgent"]
+            parts.append(f"{count} urgent message{'' if count == 1 else 's'}")
+        other = max(0, int(value["front"]) - int(value.get("late_replies") or 0)
+                    - int(value.get("urgent") or 0))
+        if other:
+            parts.append(f"{other} late repl{'y' if other == 1 else 'ies'} or urgent "
+                         f"message{'' if other == 1 else 's'}")
+        lines.append(f"{' and '.join(parts)} wait for you; your next send or "
+                     "check_messages returns them first.")
     return "\n".join(lines) if lines else NO_BINDINGS
 
 
 def render_send(value: Mapping[str, Any]) -> str:
     """`send` text rendered only from its structured value."""
-    return _with_notes(_render_sent(value), value["notes"])
+    return _with_front(_with_notes(_render_sent(value), value["notes"]), value)
 
 
 def render_check_messages(value: Mapping[str, Any]) -> str:
     """`check_messages` text rendered only from its structured value."""
+    if value["cleared"]:
+        senders = sorted(value["cleared_by"].items(), key=lambda item: (-item[1], item[0]))
+        named = [f"{count} from {name}" for name, count in senders[:3]]
+        if len(senders) > 3:
+            named.append(f"{sum(count for _, count in senders[3:])} from "
+                         f"{len(senders) - 3} others")
+        text = (f"Cleared {value['cleared']} messages up to msg {value['clear_upto']}, "
+                f"still in comms history" + (f": {', '.join(named)}." if named else "."))
+        if value["kept"]:
+            text += (f" Kept {value['kept']} urgent messages or replies to your asks; "
+                     "check_messages reads them.")
+        return _with_front(text, value)
     messages = value["messages"]
     count = len(messages)
-    lines = [f"{count} new message{'' if count == 1 else 's'}." if count
-             else "No new messages."]
+    order = value["order"]
+    if count:
+        span = _age_span(value["newest_age_s"], value["oldest_age_s"])
+        line = (f"{count} unread message{'' if count == 1 else 's'} for you, "
+                f"{order} first, {span}")
+        if value["more_waiting"]:
+            qualifier = "at least " if value["count_is_lower_bound"] else ""
+            line += f"; {qualifier}{value['more_waiting']} more wait"
+            waiting_age = value.get("oldest_waiting_age_s")
+            if waiting_age is not None:
+                line += f", the oldest {_with_old(_spoken_old(waiting_age))}"
+        lines = [line + "."]
+    else:
+        lines = ["No unread messages."]
     lines.extend(_render_message(message) for message in messages)
-    if value["more_waiting"]:
-        lines.append(f"{value['more_waiting']} more waiting.")
-    return "\n".join(lines)
+    if value["more_waiting"] and not count:
+        qualifier = "at least " if value["count_is_lower_bound"] else ""
+        lines.append(f"{qualifier}{value['more_waiting']} more wait.")
+    if value["clear_upto"]:
+        lines.append(f"To clear the older mail, clear up to msg {value['clear_upto']}.")
+    return _with_front("\n".join(lines), value)
 
 
 def render_send_and_wait(value: Mapping[str, Any]) -> str:
@@ -226,16 +295,20 @@ def render_send_and_wait(value: Mapping[str, Any]) -> str:
     if value["outcome"] == "not-delivered":
         text = _render_sent(value)
     elif value["outcome"] == "no-reply":
+        sent = f"The message was sent, msg {value['message_id']}."
         wait_s = value["wait_s"]
-        text = (f"No reply within {wait_s} second{'' if wait_s == 1 else 's'}. The "
-                f"message was sent, msg {value['message_id']}.")
+        if wait_s is None:
+            text = sent
+        else:
+            text = (f"No reply within {wait_s} second{'' if wait_s == 1 else 's'}. "
+                    f"{sent}")
     else:
         reply = value["reply"]
         text = f"Reply from {reply['from']['name']}:\n{_render_message(reply)}"
-        if value["other_new"]:
-            count = value["other_new"]
-            text += f"\n{count} other new message{'' if count == 1 else 's'}."
-    return _with_notes(text, value["notes"])
+        if value["other_unread"]:
+            count = value["other_unread"]
+            text += f"\n{count} other unread message{'' if count == 1 else 's'}."
+    return _with_front(_with_notes(text, value["notes"]), value)
 
 
 #: Each tool's structured-value render, for the connector contract's provider tests.
@@ -265,10 +338,10 @@ class Tools:
         self.waiting = 0
         #: Held from a call's look at the buffer until its digest is open.
         self._opening = asyncio.Lock()
-        #: Ids a wait showed from the record before their push came.
-        self.shown: OrderedDict[str, None] = OrderedDict()
-        #: Ids settled `handled`: no longer in the identity's queue.
-        self.consumed: OrderedDict[str, None] = OrderedDict()
+        #: Sent ids whose own waits should get their replies before another call.
+        self.awaited: set[str] = set()
+        #: The clear bound from the last check_messages answer confirmed written.
+        self.clear_bound: str | None = None
         #: The ringer (`ringer.Ringer`) while ringing is on, else None.
         self.ringer = None
 
@@ -286,8 +359,10 @@ class Tools:
 
     # ---------------------------------------------------------------- agents
     async def agents(self, args: Mapping[str, Any], ctx) -> Any:
+        _tracks(ctx)
         try:
             info = await asyncio.to_thread(self.link.read, "agents")
+            front = await self._peek_front()
         except (DaemonError, DaemonOffline) as exc:
             return self._read_refused(exc)
         info = dict(info)
@@ -306,27 +381,70 @@ class Tools:
             seen.add(s["qualified"])
             rows.append({"name": s["qualified"], "running": False, "tier": None,
                          "harness": None})
-        value = {"agents": rows}
+        messages = front.get("messages") or ()
+        value = {"agents": rows, "front": int(front.get("front_total") or 0),
+                 "late_replies": sum(m.get("kind") == "reply" for m in messages),
+                 "urgent": sum(m.get("kind") == "urgent" for m in messages)}
         return self.result(render_agents(value), value)
 
     # ---------------------------------------------------------------- send
     async def send(self, args: Mapping[str, Any], ctx) -> Any:
+        _tracks(ctx)
         unbound = self._unbound()
         if unbound is not None:
             return unbound
         to = args["to"]
         names = [to] if isinstance(to, str) else list(to)
         tags = [t.strip() for n in names for t in str(n).split(",") if t.strip()]
-        result = await self._send(tags, str(args["text"]),
-                                  posture=args.get("posture") or "optional",
-                                  reply_to=args.get("reply_to"),
-                                  new_name=bool(args.get("new_name")))
+        posture = args.get("posture") or "optional"
+        result = await self._send_tracked(
+            tags, str(args["text"]), ctx, posture=posture,
+            reply_to=args.get("reply_to"), new_name=bool(args.get("new_name")))
         ctx.log(outcome=result.outcome, message_id=result.message_id,
                 recipients=[r.qualified for r in result.recipients])
         if result.outcome != sending.OUTCOME_SENT:
             return self._send_refused(result)
-        value = self._sent_fields(result)
+        front, front_more = await self._best_effort_front(ctx)
+        value = {**self._sent_fields(result), "front": front, "front_more": front_more}
         return self.result(render_send(value), value)
+
+    async def _send_tracked(self, tags, text, ctx, *, posture, reply_to=None,
+                            new_name=False):
+        """Run a send past cancellation and record a restart-safe effect line.
+
+        A cut that finishes without a message id replaces the cautious line, except
+        when the outcome is unknown or failed: the message may have gone out.
+        """
+        job = asyncio.ensure_future(self._send(tags, text, posture=posture,
+                                               reply_to=reply_to, new_name=new_name))
+        try:
+            result = await asyncio.shield(job)
+        except asyncio.CancelledError:
+            _did(ctx, f"A send to {', '.join(tags)} had started and may have gone out; "
+                 "don't send it again without checking with the user", key="send")
+            try:
+                result = await job
+            except Exception:
+                raise
+            if result.outcome == sending.OUTCOME_SENT and result.message_id is not None:
+                self._did_send(ctx, result, tags, posture)
+            elif result.outcome not in (sending.OUTCOME_FAILED, sending.OUTCOME_UNKNOWN):
+                _did(ctx, "The send was refused; nothing went out.", key="send")
+            raise
+        self._did_send(ctx, result, tags, posture)
+        return result
+
+    def _did_send(self, ctx, result, tags, posture) -> None:
+        if result.outcome != sending.OUTCOME_SENT or result.message_id is None:
+            return
+        target = ", ".join(r.qualified for r in result.recipients) or ", ".join(tags)
+        if posture == machine_line.POSTURE_ONCE:
+            text = (f"msg {result.message_id} was sent to {target}. Don't send it again: "
+                    "its reply comes first on your next send or check_messages.")
+        else:
+            text = (f"msg {result.message_id} was sent to {target}. Don't send it again; "
+                    "a reply shows in check_messages.")
+        _did(ctx, text, key="send")
 
     async def _send(self, tags, text, *, posture, reply_to=None, new_name=False):
         link = self.link
@@ -363,6 +481,7 @@ class Tools:
 
     # ---------------------------------------------------------------- check_messages
     async def check_messages(self, args: Mapping[str, Any], ctx) -> Any:
+        _tracks(ctx)
         unbound = self._unbound()
         if unbound is not None:
             return unbound
@@ -370,17 +489,175 @@ class Tools:
         if not LIMIT[0] <= limit <= LIMIT[1]:
             return self.on_refused("limit-shape", f"limit {limit} is outside "
                                 f"{LIMIT[0]} to {LIMIT[1]}. Nothing was read.")
+        order = str(args.get("order") or "newest")
+        if order not in ORDERS:
+            return self.on_refused("order-shape", f"order must be newest or oldest. "
+                                   "Nothing was read.")
+        clear_upto = args.get("clear_upto")
         try:
-            # The count first: once the digest is open, no read may fail and turn the
-            # answer into an error, which the connector would still settle as written.
-            waiting = await self._waiting()
+            if self.link.has_unread:
+                if clear_upto is not None:
+                    return await self._clear(str(clear_upto), ctx)
+                return await self._check_unread(limit, order, ctx)
+            waiting = await self._waiting_old()
             shown, _ = await self._take(ctx, lambda pending: pending[:limit])
         except (DaemonError, DaemonOffline) as exc:
             return self._read_refused(exc)
         more = max(0, waiting - len(shown))
         ctx.log(returned=len(shown), more_waiting=more)
-        value = {"messages": shown, "more_waiting": more}
+        ages = [m["age_s"] for m in shown if m["age_s"] is not None]
+        value = {"messages": shown, "front": [], "front_more": 0,
+                 "more_waiting": more, "count_is_lower_bound": True,
+                 "order": "oldest",
+                 "newest_age_s": min(ages) if ages else None,
+                 "oldest_age_s": max(ages) if ages else None,
+                 "oldest_waiting_age_s": None, "clear_upto": None,
+                 "cleared": 0, "cleared_by": {}, "kept": 0}
         return self.result(render_check_messages(value), value)
+
+    async def _check_unread(self, limit: int, order: str, ctx):
+        async with self._opening:
+            await asyncio.to_thread(self.link.release_held)
+            front_read = await asyncio.to_thread(
+                self.link.unread, {"order": "newest", "limit": FRONT_MAX,
+                                   "front": "only",
+                                   "skip_replies_to": sorted(self.awaited)})
+            front = await self._open_read(ctx, front_read.get("messages") or ())
+            backlog_read = await asyncio.to_thread(
+                self.link.unread, {"order": order, "limit": limit, "front": "exclude"})
+            messages = await self._open_read(ctx, backlog_read.get("messages") or ())
+        total = int(backlog_read.get("total") or 0)
+        more = max(0, total - len(front) - len(messages))
+        front_more = max(0, int(front_read.get("front_total") or 0) - len(front))
+        ages = [m["age_s"] for m in messages if m["age_s"] is not None]
+        clear_bound = backlog_read.get("backlog_upto")
+        self._remember_clear(ctx, clear_bound)
+        ctx.log(returned=len(front) + len(messages), more_waiting=more)
+        # `oldest_at` is the oldest of the whole read. An oldest-first page already
+        # holds it, so it is not how old the messages still waiting are.
+        waiting_age = (None if order == "oldest"
+                       else self._age_at(backlog_read.get("oldest_at")))
+        value = {"messages": messages, "front": front, "front_more": front_more,
+                 "more_waiting": more, "count_is_lower_bound": False,
+                 "order": order,
+                 "newest_age_s": min(ages) if ages else None,
+                 "oldest_age_s": max(ages) if ages else None,
+                 "oldest_waiting_age_s": waiting_age,
+                 "clear_upto": None if clear_bound is None else str(clear_bound),
+                 "cleared": 0, "cleared_by": {}, "kept": 0}
+        return self.result(render_check_messages(value), value)
+
+    async def _clear(self, bound: str, ctx):
+        if self.clear_bound != bound:
+            return self.on_refused(
+                "clear-bound", "That isn't the bound your last check_messages gave; "
+                "check_messages again for a fresh count. Nothing was read.")
+        self.clear_bound = None
+        async with self._opening:
+            await asyncio.to_thread(self.link.release_held)
+            front_read = await asyncio.to_thread(
+                self.link.unread, {"order": "newest", "limit": FRONT_MAX,
+                                   "front": "only",
+                                   "skip_replies_to": sorted(self.awaited)})
+            front = await self._open_read(ctx, front_read.get("messages") or ())
+            clear_read = await asyncio.to_thread(
+                self.link.unread, {"order": "oldest", "front": "any", "upto": bound,
+                                   "brief": True})
+            ordinary = [m for m in clear_read.get("messages") or () if not m.get("kind")]
+            kept = len(clear_read.get("messages") or ()) - len(ordinary)
+            opened = await self._open_read(ctx, ordinary, brief=True, chunked=True)
+        by: dict[str, int] = {}
+        for message in opened:
+            name = str((message.get("from") or {}).get("name") or "unknown")
+            by[name] = by.get(name, 0) + 1
+        front_more = max(0, int(front_read.get("front_total") or 0) - len(front))
+        value = {"messages": [], "front": front, "front_more": front_more,
+                 "more_waiting": max(0, int(clear_read.get("total") or 0)
+                                     - len(front) - len(opened)),
+                 "count_is_lower_bound": False, "order": "newest",
+                 "newest_age_s": None, "oldest_age_s": None,
+                 "oldest_waiting_age_s": None,
+                 "clear_upto": bound, "cleared": len(opened), "cleared_by": by,
+                 "kept": kept}
+        ctx.log(cleared=len(opened), clear_upto=bound)
+        return self.result(render_check_messages(value), value)
+
+    async def _peek_front(self) -> dict:
+        try:
+            has_unread = self.link.has_unread
+        except (DaemonError, DaemonOffline) as exc:
+            log.warning("front mail couldn't be counted for agents: %s", exc)
+            return {"messages": [], "front_total": 0}
+        if not has_unread:
+            return {"messages": [], "front_total": 0}
+        try:
+            return await asyncio.to_thread(
+                self.link.unread, {"order": "newest", "front": "only",
+                                   "skip_replies_to": sorted(self.awaited), "brief": True})
+        except (DaemonError, DaemonOffline) as exc:
+            log.warning("front mail couldn't be counted for agents: %s", exc)
+            return {"messages": [], "front_total": 0}
+
+    async def _best_effort_front(
+            self, ctx, *, exclude_count: int = 0) -> tuple[list[dict], int]:
+        """Read front mail after a send without turning that send into a failure."""
+        try:
+            return await self._front(ctx, exclude_count=exclude_count)
+        except (DaemonError, DaemonOffline) as exc:
+            log.warning("front mail couldn't be read after the send: %s", exc)
+            return [], 0
+
+    async def _front(self, ctx, *, exclude_count: int = 0) -> tuple[list[dict], int]:
+        if not self.link.has_unread:
+            return [], 0
+        async with self._opening:
+            await asyncio.to_thread(self.link.release_held)
+            read = await asyncio.to_thread(
+                self.link.unread, {"order": "newest", "limit": FRONT_MAX,
+                                   "front": "only",
+                                   "skip_replies_to": sorted(self.awaited)})
+            messages = await self._open_read(ctx, read.get("messages") or ())
+        return messages, max(0, int(read.get("front_total") or 0)
+                             - len(messages) - exclude_count)
+
+    async def _open_read(self, ctx, payloads, *, brief: bool = False,
+                         chunked: bool = False) -> list[dict]:
+        """Open digests for already-read payloads while `_opening` is held."""
+        payloads = list(payloads)
+        if not payloads:
+            return []
+        step = CLEAR_BATCH if chunked else len(payloads)
+        kept: set[str] = set()
+        for start in range(0, len(payloads), step):
+            ids = [str(p["message_id"]) for p in payloads[start:start + step]]
+            job = asyncio.ensure_future(asyncio.to_thread(self.link.open_digest, ids))
+            try:
+                answer = await asyncio.shield(job)
+            except asyncio.CancelledError:
+                job.add_done_callback(self._on_abandoned_digest)
+                raise
+            accepted = sorted(str(i) for i in answer.get("ids") or ())
+            digest = answer.get("digest")
+            if digest is not None:
+                ctx.after_answer(self._settler(digest, accepted))
+            kept.update(accepted)
+        return [self._message(p, brief=brief) for p in payloads
+                if str(p["message_id"]) in kept]
+
+    def _on_abandoned_digest(self, job: asyncio.Future) -> None:
+        """Release a digest whose opening call was cancelled before it returned."""
+        if job.cancelled() or job.exception() is not None:
+            return
+        digest = job.result().get("digest")
+        if digest is not None:
+            asyncio.get_running_loop().run_in_executor(None, self._release, digest)
+
+    def _remember_clear(self, ctx, bound) -> None:
+        async def remember(written: bool) -> None:  # noqa: FBT001 -- connector callback protocol
+            if written:
+                self.clear_bound = None if bound is None else str(bound)
+
+        ctx.after_answer(remember)
 
     async def _take(self, ctx, pick: Callable[[list], list]) -> tuple[list[dict], set[str]]:
         """Open one digest for the pushes `pick` chooses from the buffer, register its
@@ -425,8 +702,7 @@ class Tools:
             mid = str(p["message_id"])
             if mid not in kept:
                 continue
-            out.append(self._message(p, already=mid in self.shown))
-            self.shown.pop(mid, None)
+            out.append(self._message(p))
         return out, {str(d.get("id")) for d in answer.get("dropped") or ()}
 
     def _on_abandoned(self, job: asyncio.Future) -> None:
@@ -462,11 +738,6 @@ class Tools:
                     # carry them.
                     await self._shown_outside_a_ring(ids)
                 return
-            if written:
-                for mid in ids:
-                    self.consumed[mid] = None
-                while len(self.consumed) > SHOWN_MAX:
-                    self.consumed.popitem(last=False)
         return settle
 
     async def _shown_outside_a_ring(self, ids) -> None:
@@ -477,7 +748,7 @@ class Tools:
 
             await asyncio.to_thread(write_done, list(ids), self.ringer.env)
 
-    async def _waiting(self) -> int:
+    async def _waiting_old(self) -> int:
         """The daemon's count of the identity's unread mail: the rows its queue holds for
         the name (`waiting`), plus the ids it handed the binding and has not had acked
         (`handed`: pushed, in its overflow, or in a digest not yet settled)."""
@@ -485,10 +756,11 @@ class Tools:
         row = (info.get("waiting") or {}).get(self.link.identity) or {}
         handed = next((b.get("handed") or 0 for b in info.get("bindings") or ()
                        if b.get("qualified") == self.link.identity), 0)
-        return int(row.get("count") or 0) + int(handed)
+        return max(int(row.get("count") or 0), int(handed))
 
     # ---------------------------------------------------------------- send_and_wait
     async def send_and_wait(self, args: Mapping[str, Any], ctx) -> Any:
+        _tracks(ctx)
         unbound = self._unbound()
         if unbound is not None:
             return unbound
@@ -513,7 +785,7 @@ class Tools:
                 self.ringer.kick()
 
     async def _send_and_wait(self, to: str, text: str, wait: int, ctx) -> Any:
-        result = await self._send([to], text, posture=machine_line.POSTURE_ONCE)
+        result = await self._send_tracked([to], text, ctx, posture=machine_line.POSTURE_ONCE)
         ctx.log(outcome=result.outcome, message_id=result.message_id,
                 recipients=[r.qualified for r in result.recipients])
         if result.outcome != sending.OUTCOME_SENT:
@@ -523,54 +795,119 @@ class Tools:
         recipient = result.recipients[0] if result.recipients else None
         if recipient is None or recipient.delivery not in DELIVERED:
             fields["notes"].append(LATER)
+            front, front_more = await self._best_effort_front(ctx)
             value = {**fields, "outcome": "not-delivered", "reply": None,
-                     "other_new": 0, "wait_s": None}
+                     "other_unread": await self._best_effort_other_unread(len(front)),
+                     "wait_s": None, "front": front, "front_more": front_more}
             return self.result(render_send_and_wait(value), value)
         sent = str(result.message_id)
         deadline = time.monotonic() + wait
-        # Replies the daemon dropped at the open (withdrawn or expired): never shown.
-        dropped: set[str] = set()
-        while True:
-            found = await self._wait_for_reply(sent, recipient.qualified, deadline, dropped)
-            if found is None:
+        self.awaited.add(sent)
+        try:
+            if self.link.has_unread:
+                message = await self._wait_for_unread_reply(
+                    sent, recipient.qualified, deadline, ctx)
+            else:
+                message = await self._wait_for_old_reply(
+                    sent, recipient.qualified, deadline, ctx)
+            front, front_more = await self._best_effort_front(
+                ctx, exclude_count=1 if message is not None else 0)
+            if message is None:
                 ctx.log(waited=wait, replied=False)
                 fields["notes"].append(LATER)
                 value = {**fields, "outcome": "no-reply", "reply": None,
-                         "other_new": 0, "wait_s": wait}
+                         "other_unread": await self._best_effort_other_unread(len(front)),
+                         "wait_s": wait, "front": front, "front_more": front_more}
                 return self.result(render_send_and_wait(value), value)
+            others = await self._best_effort_other_unread(len(front) + 1)
+            ctx.log(waited=wait, replied=True, other_unread=others)
+            value = {**fields, "outcome": "replied", "reply": message,
+                     "other_unread": others, "wait_s": wait,
+                     "front": front, "front_more": front_more}
+            return self.result(render_send_and_wait(value), value)
+        except (DaemonError, DaemonOffline) as exc:
+            log.warning("the reply couldn't be read after msg %s was sent: %s", sent, exc)
+            fields["notes"].append("comms couldn't check for the reply after the send; "
+                                   "use check_messages.")
+            # The read failed, so the answer does not claim the wait ran out.
+            value = {**fields, "outcome": "no-reply", "reply": None,
+                     "other_unread": 0, "wait_s": None, "front": [], "front_more": 0}
+            return self.result(render_send_and_wait(value), value)
+        finally:
+            self.awaited.discard(sent)
+
+    async def _other_unread(self, carried: int) -> int:
+        if self.link.has_unread:
+            read = await asyncio.to_thread(self.link.unread, {"limit": 0})
+            return max(0, int(read.get("total") or 0) - carried)
+        return max(0, await self._waiting_old() - carried)
+
+    async def _best_effort_other_unread(self, carried: int) -> int:
+        """Count other mail after a send without hiding the send on a read failure."""
+        try:
+            return await self._other_unread(carried)
+        except (DaemonError, DaemonOffline) as exc:
+            log.warning("other mail couldn't be counted after the send: %s", exc)
+            return 0
+
+    async def _wait_for_unread_reply(self, sent: str, author: str, deadline: float,
+                                     ctx):
+        while True:
+            event = self.link.waiter()
+            try:
+                async with self._opening:
+                    read = await asyncio.to_thread(
+                        self.link.unread, {"reply_to": sent, "author": author})
+                    state = read.get("reply_state")
+                    if state == "handed" and read.get("messages"):
+                        taken = await self._open_read(ctx, read["messages"])
+                        if taken:
+                            return taken[0]
+                    elif state == "waiting":
+                        await asyncio.to_thread(self.link.release_held)
+                    elif state in ("held", "shown"):
+                        raw = await asyncio.to_thread(self._in_record, sent, author)
+                        if raw is not None:
+                            return self._message(raw, may_repeat=True)
+                    # A withdrawn first reply can make reply_state absent while a later
+                    # reply is already handed. The general front read still lists the
+                    # live later reply, so the wait does not get stuck behind history.
+                    if state in ("handed", "absent"):
+                        front = await asyncio.to_thread(
+                            self.link.unread, {"order": "oldest", "front": "only"})
+                        candidates = [m for m in front.get("messages") or ()
+                                      if str(m.get("reply_to") or "") == sent
+                                      and (m.get("author") or {}).get("name") == author]
+                        taken = await self._open_read(ctx, candidates[:1])
+                        if taken:
+                            return taken[0]
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return None
+                try:
+                    await asyncio.wait_for(event.wait(), timeout=min(left, RECORD_EVERY))
+                except TimeoutError:
+                    pass
+            finally:
+                self.link.forget(event)
+
+    async def _wait_for_old_reply(self, sent: str, author: str, deadline: float, ctx):
+        dropped: set[str] = set()
+        while True:
+            found = await self._wait_for_reply(sent, author, deadline, dropped)
+            if found is None:
+                return None
             reply, pushed = found
             mid = str(reply["message_id"])
-            try:
-                waiting = await self._waiting()             # before the digest opens
-                if pushed:
-                    taken, gone = await self._take(ctx, lambda pending, mid=mid: [
-                        p for p in pending if str(p["message_id"]) == mid])
-            except (DaemonError, DaemonOffline) as exc:
-                return self._read_refused(exc)
             if not pushed:
-                message = self._message(reply, already=False)
-                self.shown[mid] = None
-                while len(self.shown) > SHOWN_MAX:
-                    self.shown.popitem(last=False)
-                # Shown before its push: it is still unread and will be pushed, so no
-                # ring may carry it.
-                await self._shown_outside_a_ring([mid])
-                break
+                return self._message(reply, may_repeat=True)
+            taken, gone = await self._take(
+                ctx, lambda pending, mid=mid: [
+                    p for p in pending if str(p["message_id"]) == mid])
             if mid in gone:
-                # Withdrawn or expired by the open, comms' last check: not a reply to
-                # show. The wait goes on for another.
                 dropped.add(mid)
                 continue
-            # Not kept and not dropped: another call took it from the buffer first, and
-            # its settle decides whether it is read.
-            message = taken[0] if taken else self._message(reply, already=False)
-            break
-        in_queue = str(reply["message_id"]) not in self.consumed
-        others = max(0, waiting - (1 if in_queue else 0))
-        ctx.log(waited=wait, replied=True, other_new=others)
-        value = {**fields, "outcome": "replied", "reply": message,
-                 "other_new": others, "wait_s": wait}
-        return self.result(render_send_and_wait(value), value)
+            return taken[0] if taken else self._message(reply, may_repeat=True)
 
     async def _wait_for_reply(self, sent: str, author: str, deadline: float,
                               skip: set[str] = frozenset()):
@@ -636,19 +973,40 @@ class Tools:
         return None
 
     # ---------------------------------------------------------------- rendering
-    def _message(self, p: Mapping[str, Any], *, already: bool) -> dict:
+    def _message(self, p: Mapping[str, Any], *, may_repeat: bool | None = None,
+                 brief: bool = False) -> dict:
         at = p.get("timestamp")
         epoch = parse_timestamp(at)
         author = p.get("author") or {}
-        return {"id": str(p["message_id"]),
-                "from": {"name": str(author.get("name") or "unknown"),
-                         "tier": author.get("tier"),
-                         "attribution": author.get("attribution")},
-                "at": at, "age_s": None if epoch is None
-                else max(0.0, self.clock() - epoch),
-                "posture": p.get("posture") or machine_line.POSTURE_OPEN,
-                "reply_to": None if p.get("reply_to") is None else str(p["reply_to"]),
-                "text": _clean(p.get("text") or ""), "already_shown": already}
+        message = {"id": str(p["message_id"]),
+                   "from": {"name": str(author.get("name") or "unknown"),
+                            "tier": author.get("tier"),
+                            "attribution": author.get("attribution")},
+                   "at": at, "age_s": None if epoch is None
+                   else max(0.0, self.clock() - epoch),
+                   "posture": p.get("posture") or machine_line.POSTURE_OPEN,
+                   "reply_to": None if p.get("reply_to") is None else str(p["reply_to"]),
+                   "text": "" if brief else _clean(p.get("text") or ""),
+                   "may_repeat": (bool(p.get("may_repeat")) if may_repeat is None
+                                  else may_repeat)}
+        if p.get("front") is not None:
+            message["why"] = str(p["front"])
+            message["reply_to_age_s"] = self._reply_to_age(p.get("reply_to"))
+        return message
+
+    def _age_at(self, at) -> float | None:
+        epoch = parse_timestamp(at)
+        return None if epoch is None else max(0.0, self.clock() - epoch)
+
+    def _reply_to_age(self, reply_to) -> float | None:
+        if reply_to is None or self.record is None:
+            return None
+        try:
+            referent = self.record.get_message(str(reply_to))
+        except Exception:  # noqa: BLE001 - an unavailable age never hides the reply
+            return None
+        epoch = parse_timestamp(getattr(referent, "timestamp", None))
+        return None if epoch is None else max(0.0, self.clock() - epoch)
 
     def _read_refused(self, e: Exception):
         if isinstance(e, DaemonOffline):
@@ -666,6 +1024,38 @@ _ASKS = {machine_line.POSTURE_ONCE: "asks for one reply",
 def _clean(text: str) -> str:
     """A body as returned: each line scrubbed of control and format characters."""
     return "\n".join(scrub(line.rstrip("\r")) for line in str(text).split("\n"))
+
+
+def _spoken_old(age_s) -> str:
+    """One end of an age range: `under a minute`, `5 minutes`, `2 hours`, or
+    `of unknown age` when the time is missing.
+
+    A unit phrase takes one shared trailing `old`. `of unknown age` stands alone.
+    """
+    if age_s is None:
+        return "of unknown age"
+    ago = sending.spoken_ago(max(0.0, float(age_s)))
+    if ago == "just now":
+        return "under a minute"
+    return ago.removesuffix(" ago")
+
+
+def _with_old(phrase: str) -> str:
+    """`phrase` followed by `old`, unless the phrase already stands alone."""
+    if phrase == "of unknown age":
+        return phrase
+    return f"{phrase} old"
+
+
+def _age_span(newest_s, oldest_s) -> str:
+    """The page's ages as one phrase, the newer end first."""
+    left = _spoken_old(newest_s)
+    right = _spoken_old(oldest_s)
+    if left == right:
+        return _with_old(left)
+    if right == "of unknown age":
+        return f"{_with_old(left)} to an unknown age"
+    return f"{left} to {_with_old(right)}"
 
 
 def _render_sent(value: Mapping[str, Any]) -> str:
@@ -687,14 +1077,50 @@ def _render_message(message: Mapping[str, Any]) -> str:
     ask = _ASKS.get(message["posture"])
     if ask:
         bits.append(ask)
-    if message["already_shown"]:
-        bits.append("already shown in a wait")
+    if message["may_repeat"]:
+        bits.append("may repeat")
     return ", ".join(bits) + ":\n" + message["text"]
+
+
+def _render_front(message: Mapping[str, Any]) -> str:
+    """One front message, labelled with why it came first."""
+    who = message["from"]["name"] + frame_marks(message["from"])
+    age = sending.spoken_ago(message["age_s"])
+    if message["why"] == "reply":
+        asked = sending.spoken_ago(message["reply_to_age_s"])
+        head = (f"Late reply from {who} to your msg {message['reply_to']} "
+                f"(you asked {asked}), {age}")
+    else:
+        head = f"Urgent from {who}, {age}"
+    if message["may_repeat"]:
+        head += ", may repeat"
+    return head + ":\n" + message["text"]
+
+
+def _with_front(text: str, value: Mapping[str, Any]) -> str:
+    """Put front mail before a tool's own answer."""
+    lines = [_render_front(message) for message in value.get("front") or ()]
+    if value.get("front_more"):
+        lines.append(f"{value['front_more']} more late replies or urgent messages wait.")
+    lines.append(text)
+    return "\n".join(lines)
 
 
 def _with_notes(text: str, notes) -> str:
     """An answer's text with its structured notes after it, one per line."""
     return "\n".join([text, *notes])
+
+
+def _tracks(ctx) -> None:
+    tracks = getattr(ctx, "tracks", None)
+    if callable(tracks):
+        tracks()
+
+
+def _did(ctx, text: str, *, key) -> None:
+    did = getattr(ctx, "did", None)
+    if callable(did):
+        did(text, key=key)
 
 
 __all__ = ["ANNOTATIONS", "DESCRIPTIONS", "LIMIT", "NAMES", "OUTPUTS", "RENDERS",

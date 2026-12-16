@@ -141,8 +141,9 @@ def unread(rig) -> set[str]:
     return set() if b is None else {str(i) for i in b.delivered - b.handled}
 
 
-def post(rig, text, *, author="planner@proj-a"):
-    return str(rig.post_as(author, [ME], text).id)
+def post(rig, text, *, author="planner@proj-a", interrupt=False):
+    body = comms("machine_line").compose([ME], text, interrupt=interrupt)
+    return str(rig.record.post_as_identity(author, rig.names_channel, body).id)
 
 
 @pytest.fixture
@@ -429,12 +430,12 @@ def test_the_full_sign_in_then_comms_tools_reach_the_daemon(running, walk, regis
         wait_for(lambda: unread(rig) == set(ids))
         got = validate_result(mcp_over(d.port, access, call("check_messages", rid=5)),
                               schemas, "check_messages")
-        assert [m["id"] for m in got["structuredContent"]["messages"]] == ids
+        assert [m["id"] for m in got["structuredContent"]["messages"]] == ids[::-1]
         wait_for(lambda: not unread(rig))
         got = validate_result(mcp_over(d.port, access, call("check_messages", rid=6)),
                               schemas, "check_messages")
         assert got["structuredContent"]["messages"] == []
-        assert got["content"][0]["text"] == "No new messages."
+        assert got["content"][0]["text"] == "No unread messages."
     calls = [r for r in d.host.calllog.rows if r.get("kind") == "request"
              and r.get("route") == "mcp" and r.get("tool")]
     assert {r["tool"] for r in calls} == {"agents", "send", "check_messages"}
@@ -461,7 +462,7 @@ def test_a_failed_write_leaves_comms_messages_unread(door, registry, rig):
             await asyncio.sleep(0.01)
         got = await request(d.front, "POST", "/mcp", call("check_messages"), headers=access)
         result = validate_result(got.json()["result"], schemas, "check_messages")
-        assert [m["id"] for m in result["structuredContent"]["messages"]] == ids
+        assert [m["id"] for m in result["structuredContent"]["messages"]] == ids[::-1]
         await d.close()
 
     asyncio.run(main())
@@ -505,7 +506,7 @@ def test_a_caller_that_hangs_up_mid_wait_frees_the_slot_and_the_late_reply_stays
         wait_for(lambda: late in pending())
         got = validate_result(mcp_over(d.port, access, call("check_messages", rid=9)),
                               schemas, "check_messages")
-        shown = [m["id"] for m in got["structuredContent"]["messages"]]
+        shown = [m["id"] for m in got["structuredContent"]["front"]]
         assert late in shown
         wait_for(lambda: not unread(rig))
     [row] = tool_rows(d, "send_and_wait")
@@ -514,15 +515,20 @@ def test_a_caller_that_hangs_up_mid_wait_frees_the_slot_and_the_late_reply_stays
 
 @pytest.fixture
 def slow_link(monkeypatch):
-    """`slow_link(method)`: comms' link answers `method` 1.5 s late, from then on, and
-    the returned event is set when a late call has begun."""
+    """`slow_link(method, after=0)`: after `after` immediate calls, comms' link answers
+    `method` 1.5 s late from then on; the event is set when a late call has begun."""
     link = comms("connector").COMMS.link
 
-    def make(method: str) -> threading.Event:
+    def make(method: str, *, after: int = 0) -> threading.Event:
         began = threading.Event()
         real = getattr(link, method)
+        calls = 0
 
         def late(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls <= after:
+                return real(*args, **kwargs)
             began.set()
             time.sleep(1.5)
             return real(*args, **kwargs)
@@ -533,8 +539,8 @@ def slow_link(monkeypatch):
     return make
 
 
-def hang_up_on_check_messages(d, access, rig, began):
-    ids = [post(rig, f"m{i}") for i in range(2)]
+def hang_up_on_check_messages(d, access, rig, began, *, interrupt=False):
+    ids = [post(rig, f"m{i}", interrupt=interrupt) for i in range(2)]
     wait_for(lambda: pending() == ids)
     hang_up(d.port, call("check_messages", rid=8), token=access, until=began.is_set)
     wait_for(lambda: tool_rows(d, "check_messages"))
@@ -543,22 +549,22 @@ def hang_up_on_check_messages(d, access, rig, began):
 
 def test_a_caller_that_hangs_up_on_check_messages_leaves_its_messages_unread(
         running, walk, registry, rig, slow_link):
-    """The hang-up lands after comms opened the digest and registered its settle (while
-    it reads the count): the host settles False, and the messages wait again."""
+    """The hang-up lands after comms opened the front digest and registered its settle
+    while it reads the backlog: the host settles False, and the messages wait again."""
     bound(registry)
     walk("outside")
     with running as d:
         access = sign_in_over(d.port)
         schemas = schemas_over(d.port, access)
-        began = slow_link("read")
-        ids = hang_up_on_check_messages(d, access, rig, began)
+        began = slow_link("unread", after=1)
+        ids = hang_up_on_check_messages(d, access, rig, began, interrupt=True)
         [row] = tool_rows(d, "check_messages")
         assert row["dropped"] is True
         assert unread(rig) == set(ids)
         wait_for(lambda: pending() == ids)
         got = validate_result(mcp_over(d.port, access, call("check_messages", rid=9)),
                               schemas, "check_messages")
-        assert [m["id"] for m in got["structuredContent"]["messages"]] == ids
+        assert [m["id"] for m in got["structuredContent"]["front"]] == ids[::-1]
         wait_for(lambda: not unread(rig))
 
 
@@ -574,36 +580,39 @@ def test_a_caller_that_hangs_up_while_comms_opens_the_digest_leaves_its_messages
         time.sleep(2)                                   # the digest's open has landed
         got = validate_result(mcp_over(d.port, access, call("check_messages", rid=9)),
                               schemas, "check_messages")
-        assert [m["id"] for m in got["structuredContent"]["messages"]] == ids
+        assert [m["id"] for m in got["structuredContent"]["messages"]] == ids[::-1]
 
 
 def test_an_error_answer_after_comms_opened_the_digest_leaves_its_messages_unread(
         door, registry, rig, monkeypatch):
-    """comms opens the digest, registers its settle, then its count read fails and it
-    answers "Nothing was sent or read." The answer is written, and it is an error: the
-    host settles False, so the messages wait again."""
+    """comms opens the front digest and registers its settle, then its backlog read
+    fails and it answers "Nothing was sent or read." The answer is written, and it is
+    an error: the host settles False, so the messages wait again."""
     bound(registry)
-    ids = [post(rig, f"m{i}") for i in range(2)]
+    ids = [post(rig, f"m{i}", interrupt=True) for i in range(2)]
     wait_for(lambda: pending() == ids)
     link = comms("connector").COMMS.link
-    real = link.read
+    real = link.unread
+    reads = 0
 
-    def failing(method, *args, **kwargs):
-        if method == "agents":
+    def failing(*args, **kwargs):
+        nonlocal reads
+        reads += 1
+        if reads == 2:
             raise comms("client").DaemonOffline("the daemon went away")
-        return real(method, *args, **kwargs)
+        return real(*args, **kwargs)
 
     async def main():
         d = await door()
         _, tokens = await d.page_sign_in()
         access = [("authorization", f"Bearer {tokens['access_token']}")]
         schemas = await schemas_through(d, access)
-        monkeypatch.setattr(link, "read", failing)
+        monkeypatch.setattr(link, "unread", failing)
         got = await request(d.front, "POST", "/mcp", call("check_messages"), headers=access)
         result = validate_result(got.json()["result"], schemas, "check_messages")
         assert result["isError"] and "Nothing was sent or read." in \
             result["content"][0]["text"]
-        monkeypatch.setattr(link, "read", real)
+        monkeypatch.setattr(link, "unread", real)
         assert unread(rig) == set(ids)
         deadline = time.monotonic() + PROC_WAIT_S
         while pending() != ids:
@@ -611,7 +620,7 @@ def test_an_error_answer_after_comms_opened_the_digest_leaves_its_messages_unrea
             await asyncio.sleep(0.01)
         got = await request(d.front, "POST", "/mcp", call("check_messages"), headers=access)
         result = validate_result(got.json()["result"], schemas, "check_messages")
-        assert [m["id"] for m in result["structuredContent"]["messages"]] == ids
+        assert [m["id"] for m in result["structuredContent"]["front"]] == ids[::-1]
         await d.close()
 
     asyncio.run(main())

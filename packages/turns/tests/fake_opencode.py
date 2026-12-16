@@ -467,11 +467,17 @@ class FakeOpenCode:
         """A prompt of the person's own (a window's)."""
         self.prompt(sid, mint("msg"), text=text)
 
+    def window_new(self, title=None) -> dict:
+        """A top-level session a window's `/new` starts: no parent, on the stream."""
+        return self.create_session(title)
+
     # ------------------------------------------------------------- control
     def control(self, op: str, body: dict) -> dict:
         sid = body.get("session")
         if op == "finish":
             self.finish(sid, finish=body.get("finish", "stop"))
+        elif op == "new":
+            return self.window_new(body.get("title"))
         elif op == "type":
             self.type(sid, body.get("text", "typed"))
         elif op == "ask":

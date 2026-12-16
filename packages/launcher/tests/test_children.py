@@ -759,6 +759,104 @@ def test_the_built_child_values_are_accepted():
     assert subagent.settings["route"] == "subagent"
 
 
+def test_a_reply_feed_defaults_the_report_checklist_and_an_empty_list_turns_it_off(
+        monkeypatch):
+    monkeypatch.setattr(children, "_adapter_capabilities",
+                        lambda _harness: frozenset({"reply-text", "steer"}))
+    values = {**RUNS, "refire": "feed", "parent_replies": "feed",
+              "report": {"to": "parent"}}
+    assert check(values).settings["report"]["checklist"] == ["assumptions", "claims"]
+    off = check({**values, "report": {"to": "parent", "checklist": []}})
+    assert off.settings["report"]["checklist"] == []
+    assert check(RUNS).settings["report"]["checklist"] == []
+
+    cat = children.Catalogue.of({
+        "base": values,
+        "inherited": {"from": "base"},
+        "off": {"from": "base", "report": {"checklist": []}},
+    }, entries=())
+    inherited = check(cat.resolved("inherited").values)
+    disabled = check(cat.resolved("off").values)
+    assert inherited.settings["report"]["checklist"] == ["assumptions", "claims"]
+    assert disabled.settings["report"]["checklist"] == []
+
+
+def test_a_checklist_entry_turns_refuses_is_refused_at_preset_check():
+    for entry in ("assumption", "Claims each claim", ""):
+        got = refused({**RUNS, "report": {"to": "parent", "checklist": [entry]}})
+        assert got.code == "child-key", got
+        assert repr(entry) in got.problem and "assumptions, claims" in got.problem
+        assert "Heading: what to check" in got.problem
+    ok = check({**RUNS, "report": {"to": "parent",
+                                   "checklist": ["assumptions",
+                                                 "Claims: check each claim"]}})
+    assert ok.settings["report"]["checklist"] == ["assumptions",
+                                                  "Claims: check each claim"]
+
+
+def test_a_checklist_without_turns_is_refused_naming_turns(monkeypatch):
+    monkeypatch.setattr(children.modules, "load",
+                        lambda _name, **_kwargs: SimpleNamespace(ok=False, api=None))
+    got = refused({**RUNS, "report": {"to": "parent", "checklist": ["claims"]}})
+    assert got.code == "child-needs" and "turns" in got.problem
+
+
+def test_a_fork_inherits_its_parents_run_limit_for_the_report_life_bound():
+    got = check(RUNS)
+    assert children.report_life_s(got.settings) is None
+    assert children.report_life_s(got.settings, {"run_limit_s": 180}) == 240
+    assert children.report_life_s(got.settings,
+                                  {"values": {"run_limit_s": 180}}) == 240
+    fresh = check({**RUNS, "start": "fresh", "context": "none"})
+    assert children.report_life_s(fresh.settings, {"run_limit_s": 180}) is None
+    own = check({**RUNS, "run_limit_s": 30})
+    assert children.report_life_s(own.settings, {"run_limit_s": 180}) == 90
+    zero = check({**RUNS, "run_limit_s": 0})
+    assert children.report_life_s(zero.settings, {"run_limit_s": 180}) is None
+
+
+def test_the_new_report_and_lifetime_values_are_accepted(monkeypatch):
+    monkeypatch.setattr(children, "_adapter_capabilities",
+                        lambda _harness: frozenset({"after-tool"}))
+    got = check({**RUNS, "run_limit_s": 180, "report_grace_s": 60,
+                 "late_report": "wake",
+                 "report": {"to": "parent", "checklist": ["Claims: check each claim"],
+                            "stream_findings": True, "at_limit": "as-is"}})
+    assert got.settings["report_grace_s"] == 60
+    assert got.settings["late_report"] == "wake"
+    assert got.settings["report"]["checklist"] == ["Claims: check each claim"]
+    assert got.settings["report"]["stream_findings"] is True
+    assert got.settings["report"]["at_limit"] == "as-is"
+    assert children.report_life_s(got.settings) == 240
+    assert children.report_life_s(check(RUNS).settings) is None
+    no_report = {**got.settings, "report": {**got.settings["report"], "to": "none"}}
+    assert children.report_life_s(no_report) is None
+
+
+def test_wake_reports_follow_the_parent_adapters_declared_capabilities(monkeypatch):
+    asked = []
+
+    class Turns:
+        @staticmethod
+        def adapter_capabilities(harness):
+            asked.append(harness)
+            return frozenset({"after-tool"}) if harness == "claude" else frozenset()
+
+    loaded = SimpleNamespace(ok=True, api=Turns())
+    monkeypatch.setattr(children.modules, "load", lambda _name, **_kwargs: loaded)
+    problems = children.check_child_problems(
+        "probe", {**RUNS, "late_report": "wake"}, "opencode",
+        available=lambda _name: True, conditions=lambda _name: True,
+        briefs=lambda _name: True)
+    assert any(problem.code == "not-yet" and "tool result" in problem.problem
+               for problem in problems)
+    assert not [problem for problem in children.check_child_problems(
+        "probe", {**RUNS, "late_report": "wake"}, "claude",
+        available=lambda _name: True, conditions=lambda _name: True,
+        briefs=lambda _name: True) if problem.code == "not-yet"]
+    assert asked == ["opencode", "claude"]
+
+
 def test_a_subagent_that_would_live_with_its_parent_is_refused_not_yet():
     no_lifetime = {k: v for k, v in RUNS.items() if k != "lifetime"}
     for values in ({**RUNS, "route": "subagent", "lifetime": "with-parent"},

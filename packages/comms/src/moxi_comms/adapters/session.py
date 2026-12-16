@@ -111,10 +111,12 @@ from ..constants import (CLAIM_SOCKET_ENV, COMMAND_ENV, GLOBAL_ENV, NAME_ENV,
                          PATH_CLASS_ENV, PROJECT_ENV, SCOPE_ENV, SHIM_SOCKET_ENV)
 from ..context import POSIX, comms_command, own_script
 from ..mcp import additions as mcp_additions
-from ..paths import claim_socket, log_dir, runtime_root
+from ..paths import claim_socket, log_dir
 from ..scoping import GLOBAL, NAME_RE, project_key, qualify
 from . import headless as headless_mod
+from . import hosted_wrapper
 from .cmdline import batch_refusal
+from .hosted_wrapper import _open_log
 from .word import BOUND, FAILED, STARTING, await_word, exit_of, teller
 
 #: The old wrapper stamp, scrubbed from a child's environment so a nested session
@@ -173,7 +175,7 @@ def sessions_dir(env=None) -> Path:
     holding its roster memory. Its claim socket is beside it in RUNTIME/comms
     (`paths.claim_socket(<session id>)`), where the core's short path takes over when
     the session directory would make a socket path too long."""
-    return runtime_root(env) / "comms-sessions"
+    return hosted_wrapper.sessions_dir(env)
 
 
 # Every variable comms sets on a session. A child's comms identity is composed ONLY of
@@ -909,62 +911,16 @@ def launch(session: Session, binary: str, cmd: list[str], env: dict, *,
     the adapter keeps (close-on-exec, so nothing it starts holds it) and whose read end
     the host gets (`moxi.proc.exec_env`). The host ends when the adapter does, by any
     death."""
-    from moxi import proc as moxi_proc
-
-    from .claude_adapter import watch_root
-
     if session.headless:
         session.write_brief()
-    if sys.platform == "win32":
-        return spawn_and_wait(session, binary, cmd, env, prog=prog, ready_wait=ready_wait)
-    harness_pid = os.getpid()
-    root = moxi_proc.identity(harness_pid)
-    r, w = os.pipe()
-    life_r, life_w = os.pipe() if session.headless else (None, None)
-    child = os.fork()
-    if child == 0:                                         # pragma: no cover - forked
-        code = 70
-        try:
-            os.close(r)
-            if life_r is not None:
-                os.close(life_r)
-            os.setsid()
-            if os.fork() == 0:
-                code = 70
-                try:
-                    handle = watch_root(root, w)
-                    if handle is not None:
-                        code = _adapter_process(session, env, harness_pid, handle, w)
-                finally:
-                    os._exit(code)
-            code = 0
-        finally:
-            os._exit(code)
-    os.close(w)
-    if life_w is not None:
-        os.close(life_w)
-    os.waitpid(child, 0)
     who = qualify(session.name, session.scope) if session.name else "the session"
-    word = await_word(r, ready_wait, notice=lambda: print(
-        f"{prog}: waiting for the comms daemon to bind {who} (up to {ready_wait:g}s)",
-        file=sys.stderr, flush=True))
-    os.close(r)
-    if (word is None or word[0] != BOUND) and life_r is not None:
-        os.close(life_r)
-    if word is None:
-        print(f"{prog}: {who} was not launched: the comms daemon did not answer in "
-              f"{ready_wait:g}s; try again, or run moxi comms doctor (its log: "
-              f"{session.log_path()})", file=sys.stderr)
-        return moxi_exit.TEMPFAIL
-    if word[0] != BOUND:
-        code, why = word
-        print(f"{prog}: {who} was not launched: "
-              f"{why or 'the adapter ended before it bound'} (its log: "
-              f"{session.log_path()})", file=sys.stderr)
-        return exit_of(code)
-    if life_r is not None:
-        env = moxi_proc.exec_env(life_r, env)
-    return exec_(binary, cmd, env)
+    return hosted_wrapper.launch(
+        session, binary, cmd, env,
+        adapter_process=lambda harness_pid, handle, ready_fd: _adapter_process(
+            session, env, harness_pid, handle, ready_fd),
+        who=who, prog=prog, ready_wait=ready_wait, exec_=exec_,
+        spawn_and_wait=lambda: spawn_and_wait(
+            session, binary, cmd, env, prog=prog, ready_wait=ready_wait))
 
 
 def _adapter_process(session: Session, env: dict, harness_pid: int, handle,
@@ -985,22 +941,8 @@ def _adapter_process(session: Session, env: dict, harness_pid: int, handle,
     With `stdin_lifeline` fd 0 is the wrapper's lifeline and is left as it is."""
     import logging
 
-    os.environ.clear()
-    os.environ.update(env)
     log_path = session.log_path()
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    out = _open_log(log_path)
-    if not stdin_lifeline:
-        null = os.open(os.devnull, os.O_RDONLY)
-        os.dup2(null, 0)
-        os.close(null)
-    os.dup2(out, 1)
-    os.dup2(out, 2)
-    os.close(out)
-    sys.stdout = os.fdopen(1, "w", buffering=1)
-    sys.stderr = os.fdopen(2, "w", buffering=1)
-    logging.basicConfig(level="INFO", stream=sys.stderr, force=True,
-                        format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    hosted_wrapper.adapter_stdio(env, log_path, stdin_lifeline=stdin_lifeline)
 
     from . import claude_adapter
     from .respawn import write_note
@@ -1043,15 +985,6 @@ ADAPTER_CODE = ("from moxi_comms.adapters.session import adapter_main; "
 def _quiet(*_args) -> None:
     """A console signal handler that does nothing: Ctrl-C and Ctrl-Break are the
     program's, never the wrapper's."""
-
-
-def _open_log(path) -> int:
-    """A descriptor on an adapter's log `path`, opened to append and created 0600. The
-    adapter's standard streams go to it, and so do its wrapper's own lines; on Windows it
-    is also the adapter's stderr from its start. A log a person reads, written by a
-    child's streams, is not a record `moxi.files` writes, so the Claude and Codex
-    adapters open theirs here alone."""
-    return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
 
 
 def spawn_and_wait(session: Session, binary: str, cmd: list[str], env: dict, *,

@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- A reporting child's stamp takes `group_by_topic`, read only with `stream_findings`.
+  The child then names two or three topics first with `moxi turns report --topics
+  "A, B"`, sends each finding with `--topic A`, and closes a finished topic with one
+  `--topic A --done` line. Each is posted as a finding: `Topics: A, B`, the finding
+  under `Topic A:`, and `Topic A is done`. A finding before the topics are named, with
+  no topic or an unnamed one, or on a done topic, a second done line and any count of
+  topics but two or three are refused, each naming the step it misses.
+- A listed `moxi turns report` command now admits its finding words in a tool-listed
+  session: `--finding`, `--done`, and `--topic` or `--topics` with a quoted argument or
+  a plain name. `moxi turns report --finding "..."` was refused there before. One
+  quoted text argument stays the limit, and a quoted argument may not start with a
+  dash, so `--file` is refused quoted as well as plain.
+- The OpenCode host offers `stop-handler`: at each main-loop idle it asks the stop
+  handler and posts a non-empty answer into the idle session as one prompt of the
+  same turn. It asks the `prompt` listeners before each delivery and puts their
+  context before the delivery's text in the same post, and with a window it follows
+  the window's new session, rooted there from then on. `opencode_host_available()`
+  now decides by the `opencode` binary alone, so the host starts on Windows, and
+  `turns.opencode.launch_config` is public.
+
+- A Claude launch now uses turns' placed plugin copy when this environment owns it. If
+  the copy is behind, the owner's launch tries the core lock once, places it again and
+  refreshes `endpoint.json` before loading it. A held lock, failed refresh or copy owned
+  by another environment produces one warning and a fallback to this install's package
+  folder without changing the shared copy. This keeps a package reinstall from
+  rewriting the plugin folder of an already running session.
 - A reporting child's stamp takes `stream_findings`; `moxi turns report --finding`
   posts one unchecked finding without changing its candidate, tries or invocation
   state. `late_report = "wake"` keeps findings and final reports hidden: they ride the
@@ -14,6 +40,20 @@
   puts back any it had taken.
   A firing may carry `life_s`, counted from `launched`; it caps only an open invocation,
   while an accepted report keeps the flight bound.
+- `moxi_turns.adapter_capabilities(harness)` reads the capabilities declared by turns'
+  adapter for a harness, or an empty set when turns has no adapter for it. Adapters that
+  can put the main loop's visible assistant text on listener events now declare the
+  `reply-text` capability.
+- A turn open while Claude's runner is loaded again is carried to the new endpoint, so a
+  reload no longer reads the session idle mid-turn. The runner keeps the open turn's id in
+  its session record (`turn_id`, written at `turn.start` alongside its report and cleared
+  first at `turn.complete`) and names it on the `session` report; the endpoint opens it
+  with no delivery before the session id is known. The new `turn.uncarried` report drops
+  it when the record no longer holds it 2 s on. The endpoint also ends a carried turn as
+  `error` when the transcript's last record ends the turn and nothing has moved for 5 s,
+  or after 600 s with no report or ask from the runner and no transcript write. A turn
+  end with no turn open now goes out as `turn.ended` with no deliveries, on every
+  harness, in place of being dropped. The runner is 0.3.17.
 - A reporting child's stamp takes a `checklist` (built-in items `assumptions` and
   `claims`, or `Heading: what to check`, each item marked true, false, no record or not
   applicable), `await_by` (the stop waits for a steer from that sender) and `at_limit`

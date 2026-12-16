@@ -77,8 +77,25 @@ one (`--resume SESSION`) or forks one (`--fork SESSION`), and shows it in
 `opencode attach` in its terminal unless it runs with `--no-window`. With no window it
 answers every permission ask of its session and its subagents' at once, `reject`
 (`once` with `--auto-approve`), as `opencode run` does, so a run nobody watches never
-waits on one; with a window the person answers them. It needs Unix sockets, which some
-Windows Pythons lack; `moxi_turns.opencode_host_available()` says whether it can start.
+waits on one; with a window the person answers them. `moxi_turns.opencode_host_available()`
+says whether it can start: an `opencode` binary resolves. At each main-loop idle it
+asks the stop handler and posts a non-empty answer into the idle session as one
+prompt of the same turn, it puts the `prompt` listeners' context before each
+delivery it posts, and with a window it follows the window's new session.
+`moxi_turns.opencode.launch_config(options, instructions_path)` gives the config
+object the host lays into its server.
+
+ACP sessions run under `moxi-turns-acp-host`. The host starts one agent process per
+session, speaks newline-framed JSON-RPC over its standard input and output, and serves the
+same turns endpoint as the other adapters. This path runs on Linux, macOS and Windows and
+does not need a terminal or Unix socket. The Claude Code plugins and Pi extension still
+have the platform limits described below. Every ACP harness starts on protocol v1.
+`acp.v2_harnesses` requests v2 once turns ships that layer; naming one before then refuses
+its launch. `acp.commands` replaces a profile's command with exact command words, and
+`acp.bundled_cli` names adapters that should use their bundled vendor CLI instead of your
+installed one. `moxi doctor turns` checks each registered ACP profile's command and tested
+version, shows the selected protocol of a live host, and warns when an agent is still
+running after its host has gone. The doctor never stops that process.
 
 Pi sessions are reached through a Pi extension. It runs inside the Pi process and spawns the session's endpoint,
 `moxi-turns-endpoint --harness pi`, which speaks the Claude runner's own leg: the
@@ -127,6 +144,8 @@ session, `pid` walks up from a process to the nearest harness, and `harness_pid`
 only the endpoint whose harness process has that pid. `descendant_of_pid` walks down to
 the nearest harness strictly below a launcher process. `wait_ready` then waits for that
 session's ready event up to `timeout_s`.
+`moxi_turns.adapter_capabilities(harness)` reads the capability set declared by turns'
+adapter for that harness, or an empty set when turns has no adapter for it.
 
 ## Install
 
@@ -151,8 +170,12 @@ Only a user-scope install reads `endpoint.json`. A launcher can instead load the
 for one launch with `--plugin-dir`: the argv `moxi_turns.launch_additions("claude", ...)`
 returns carries both, and its environment names the endpoint command in
 `MOXI_TURNS_ENDPOINT`. It names the copy's folders when the copy is current, and the
-package's own otherwise. Such a launch writes nothing, so it works from a read-only
-install with no setup run, and many can start at once.
+package's own when no copy was placed. The copy belongs to the environment that placed
+it. When it is behind, a launch from that environment tries the core lock once, places
+the copy again and writes its endpoint file before using it. If the lock is held or a
+different environment owns the shared copy, the launch warns once and uses its package
+folders without changing the copy. A read-only install with no setup run still works,
+and endpoint writes are atomic.
 
 A Pi launch loads turns' extension the same way: the argv
 `moxi_turns.launch_additions("pi", ...)` returns starts with `-e` and the absolute path
@@ -252,9 +275,12 @@ example `moxi config set turns guards.removal true`:
   `|`) whose every command an entry admits: `read` admits `cat`, `head`, `tail`, `wc` and
   `cut`, `search` admits `grep` and `ls`, and `command:<words>` a command starting with
   those words. Every other call is refused with `not in this session's tool list:
-  <tool>`. A listed `moxi turns report` command also admits one single-quoted argument,
-  or one double-quoted argument with its shell-active characters backslash-escaped; the
-  second form carries apostrophes. No command may follow it. Claude Code exposes this
+  <tool>`. A listed `moxi turns report` command also admits one text argument,
+  single-quoted or double-quoted with its shell-active characters backslash-escaped (the
+  second form carries apostrophes), and its finding words: `--finding`, `--done`, and
+  `--topic` or `--topics` with a quoted argument or a plain name. A quoted argument may
+  not start with a dash, unless a space follows it or it is a negative number, so a
+  quoted `--file` or a prefix of it is refused like a plain one. No command may follow it. Claude Code exposes this
   shell call as Bash, including Git Bash on Windows; a Windows host with no Bash refuses
   command entries at launch. A refused shell call also names the plain-pipeline rule and
   every admitted shell form, or says that there are none. It fails closed: a broken
@@ -516,6 +542,9 @@ and sends the report itself:
     moxi turns report "Found: ..."
     moxi turns report --file report.md
     moxi turns report --finding "Found so far: ..."
+    moxi turns report --topics "Deploy history, Config"
+    moxi turns report --finding "Found so far: ..." --topic "Config"
+    moxi turns report --topic "Config" --done
 
 The command hands the text to the session's own endpoint, which holds it for the check
 and answers `report held: the check runs when you stop. Stop now.`; nothing is sent yet.
@@ -523,7 +552,15 @@ A Claude Code fork is told `End with one word.` in place of `Stop now.`, so its 
 reply is as short as it can be.
 With `stream_findings` in the stamp, `--finding` posts one unchecked finding at once
 without changing the held final report, its tries or the invocation's state. A report
-route without a finding post refuses it.
+route without a finding post refuses it. With `group_by_topic` in the stamp as well, the
+child names two or three topics first with `--topics` (names separated by commas,
+posted as `Topics: A, B`), each finding names one of them with `--topic` and is posted
+under the line `Topic A:`, and a finished topic gets one done line with `--topic A
+--done`, posted as `Topic A is done`. A finding before the topics are named, with no
+topic or one not named, or on a done topic is refused, as are a second done line for a
+topic, a second naming and any count but two or three; each refusal names the step it
+misses. Topic names match with case ignored. Without `stream_findings`,
+`group_by_topic` is not read.
 At each Stop the endpoint checks it: the fields it must hold (lines starting `<field>:`)
 and the references that must point to something real (`path`: a backticked path, relative
 to the child's folder; a module can register more kinds in `moxi.turns.reference_kinds`).

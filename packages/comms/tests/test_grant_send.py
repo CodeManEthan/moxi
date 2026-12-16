@@ -123,17 +123,22 @@ class Turns:
 
 
 class Box:
-    """A hand-in whose waits answer at once."""
+    """A hand-in whose waits answer at once, or after `delay_s`."""
 
     id = "d1"
 
-    def __init__(self, value):
+    def __init__(self, value, *, delay_s: float = 0.0):
         self._value = value
+        self._delay_s = delay_s
 
     def wait_started(self, timeout):
+        if self._delay_s:
+            time.sleep(self._delay_s)
         return self._value
 
     def wait_ended(self, timeout):
+        if self._delay_s:
+            time.sleep(self._delay_s)
         return self._value
 
 
@@ -474,15 +479,17 @@ def test_the_claude_hand_in_omits_the_invocation_when_the_session_has_no_paramet
 
 def test_the_codex_hand_in_repeats_a_findings_invocation_and_kind_on_the_fallback():
     seen = []
+    wait_threads = []
 
     class Session:
         def steer(self, text, *, ref=None, by=None, senders=(), report=None,
                   report_kind=None):
             seen.append(("steer", report, report_kind))
-            return Box(Refused("idle"))
+            return Box(Refused("idle"), delay_s=0.05)
 
         def deliver(self, text, *, ref=None, by=None, senders=(), report=None,
                     report_kind=None):
+            wait_threads.append(threading.current_thread().name)
             seen.append(("deliver", report, report_kind))
             return Box(Refused("busy"))
 
@@ -496,7 +503,8 @@ def test_the_codex_hand_in_repeats_a_findings_invocation_and_kind_on_the_fallbac
     host._on_result = lambda hand, value: None
     CodexAdapter._hand_in(host, "hello", 4, ("4",), steer=True, senders=(NAME,),
                           report="inv-9", report_kind="finding")
-    join_named("comms-codex-wait")
+    join_named("comms-hosted-wait")
+    assert wait_threads == ["comms-hosted-wait"]
     assert seen == [("steer", "inv-9", "finding"),
                     ("deliver", "inv-9", "finding")]
     assert host.hands["4"].report == "inv-9"

@@ -6,6 +6,7 @@ import datetime
 import json
 import os
 import random
+import signal
 import string
 import subprocess
 import types
@@ -334,6 +335,8 @@ def test_settling_waits_for_stillness_or_the_first_seen_bound(monkeypatch):
         os.path.realpath(item.path)}
 
 
+@pytest.mark.skipif(not hasattr(signal, "setitimer"),
+                    reason="setitimer is not available on this system")
 def test_shutdown_pass_uses_the_thirty_second_bound(monkeypatch):
     calls = []
     monkeypatch.setattr(watch.signal, "signal",
@@ -345,6 +348,23 @@ def test_shutdown_pass_uses_the_thirty_second_bound(monkeypatch):
     assert ("timer", watch.signal.ITIMER_REAL, watch.STOP_PASS_TIMEOUT_S) in calls
     assert ("timer", watch.signal.ITIMER_REAL, 0) in calls
     assert ("pass",) in calls
+
+
+def test_shutdown_pass_without_an_alarm_runs_once_and_swallows_a_fault(monkeypatch):
+    calls = []
+    monkeypatch.delattr(watch.signal, "SIGALRM", raising=False)
+    monkeypatch.delattr(watch.signal, "setitimer", raising=False)
+    monkeypatch.setattr(
+        watch.signal, "signal",
+        lambda *args: pytest.fail("set a signal handler without an alarm"))
+
+    def fail(*args, **kwargs):
+        calls.append((args, kwargs))
+        raise RuntimeError("broken")
+
+    monkeypatch.setattr(watch, "one_pass", fail)
+    watch._stop_pass({}, "test")
+    assert calls == [(({},), {"starter": "test"})]
 
 
 def test_a_discovery_fault_is_recorded_and_the_loop_reaches_shutdown(monkeypatch,
@@ -360,6 +380,29 @@ def test_a_discovery_fault_is_recorded_and_the_loop_reaches_shutdown(monkeypatch
                         lambda seconds: handlers[watch.signal.SIGTERM]())
     assert watch.run_loop(env, starter="test") == 0
     assert watch.read_state(env)["last_error"] == "RuntimeError: broken"
+
+
+def test_the_watcher_uses_only_posix_names_the_system_has(monkeypatch, tmp_path):
+    clone = tmp_path / "clone"
+    clone.mkdir()
+    monkeypatch.delattr(watch.os, "getuid", raising=False)
+    assert watch._owned_by_watcher(str(clone))
+
+    monkeypatch.delattr(watch.signal, "SIGHUP", raising=False)
+    env = {session.REMOTE_ENV: "true", "MOXI_HOME": str(tmp_path / "moxi")}
+    handlers = {}
+    stopped = []
+    monkeypatch.setattr(watch.signal, "signal",
+                        lambda sig, fn: handlers.setdefault(sig, fn))
+    monkeypatch.setattr(watch, "discover",
+                        lambda env=None: (_ for _ in ()).throw(RuntimeError("broken")))
+    monkeypatch.setattr(watch, "_stop_pass",
+                        lambda env, starter: stopped.append(starter))
+    monkeypatch.setattr(watch.time, "sleep",
+                        lambda seconds: handlers[watch.signal.SIGTERM]())
+    assert watch.run_loop(env, starter="test") == 0
+    assert set(handlers) == {watch.signal.SIGTERM, watch.signal.SIGINT}
+    assert stopped == ["test"]
 
 
 def test_only_the_loop_pid_identity_can_be_stopped(monkeypatch):

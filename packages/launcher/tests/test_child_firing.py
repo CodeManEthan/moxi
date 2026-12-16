@@ -151,19 +151,64 @@ def test_wait_ms_is_none_for_no_launch_or_no_child(conn):
 
 
 def test_an_own_prompt_fires_each_child_with_an_invocation(conn, started):
-    parent(conn, kids=[child("sub"), child("quiet", trigger="none")])
+    parent(conn, kids=[child("sub", report_grace_s=60, rows={"run_limit_s": 180}),
+                       child("quiet", trigger="none")])
     out = listen_children.prompt(prompt())
     assert len(out) == 1 and isinstance(out[0], turns.Fired)
     fired = out[0]
     assert (fired.child, fired.hold, fired.wait_s, fired.lifetime) \
         == ("sub", "until-report", 120.0, "until-report")
     assert fired.launch_s >= 120 + 10
+    assert fired.life_s == 240
     [job] = started["jobs"]
     assert job.invocation == fired.invocation and job.parent == PARENT_SID
     assert (job.parent_request, job.prompt, job.name, job.failed) \
         == ("p1", "fix the bug", "sub", None)
     second = listen_children.prompt(prompt())
     assert second[0].invocation != fired.invocation
+
+
+def test_a_prompt_child_inheriting_the_parents_run_limit_gets_a_life_bound(
+        conn, started):
+    store.insert(conn, request_id="p1", by="someone", harness="claude",
+                 target="slot", cwd="/work",
+                 values={"mode": "interactive", "run_limit_s": 180,
+                         "children": [child("sub", report_grace_s=60)]},
+                 argv=["claude"], env={listeners.REQUEST_ENV: "p1"},
+                 posture="operator", session_id=PARENT_SID, identity="builder@acme")
+    out = listen_children.prompt(prompt())
+    assert len(out) == 1 and out[0].life_s == 240
+
+
+def test_a_named_ask_registers_the_reporting_childs_life_bound(
+        conn, started, monkeypatch):
+    parent(conn, kids=[child("sub", report_grace_s=60,
+                             rows={"run_limit_s": 180})])
+    registered = []
+
+    class Session:
+        session_id = PARENT_SID
+
+        def register_invocation(self, invocation, child_name, **facts):
+            registered.append((invocation, child_name, facts))
+
+        def close(self):
+            pass
+
+    fake_turns = SimpleNamespace(
+        find=lambda **_kwargs: Session(),
+        report_flight_s=lambda _env: 10,
+    )
+    monkeypatch.setattr(firing, "_turns", lambda _given: fake_turns)
+    monkeypatch.setattr(firing, "note_fired", lambda *_args, **_kwargs: None)
+    invocation = firing.fire_one(
+        "sub", prompt="look deeper", env={listeners.REQUEST_ENV: "p1"})
+
+    assert invocation is not None and started["jobs"][0].source == "ask"
+    assert registered == [(invocation, "sub", {
+        "hold": "none", "lifetime": "until-report", "delivery": "while-running",
+        "late_report": "at-once", "launch_s": 100.0, "life_s": 240.0,
+    })]
 
 
 def test_an_own_prompt_fires_a_child_recorded_by_a_real_launch(
@@ -819,7 +864,10 @@ def named_parent(conn):
 def test_a_child_is_granted_its_sender_then_forked_into_a_slot_with_its_duty(conn):
     named_parent(conn)
     comms, start = FakeComms(), Started()
-    the_job = job(child=child("sub", report={"fields": ["Found"], "tries": 2},
+    the_job = job(child=child("sub", report={"fields": ["Found"], "tries": 2,
+                                             "checklist": ["assumptions", "claims"],
+                                             "stream_findings": True,
+                                             "at_limit": "as-is"},
                               rows={"tool_limit": "read-only"}))
     got = firing.launch_child(the_job, "the brief", turns=FakeTurns(), comms=comms,
                               start=start)
@@ -836,6 +884,8 @@ def test_a_child_is_granted_its_sender_then_forked_into_a_slot_with_its_duty(con
     assert (duty["invocation"], duty["grant"], duty["child"], duty["parent"]) == (
         "inv-9", "g-new", "sub", PARENT_SID)
     assert (duty["fields"], duty["tries"], duty["target"]) == (["Found"], 2, "parent")
+    assert duty["checklist"] == ["assumptions", "claims"]
+    assert duty["stream_findings"] is True and duty["at_limit"] == "as-is"
 
 
 def _limited_parent(conn, values):

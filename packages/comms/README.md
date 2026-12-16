@@ -154,6 +154,19 @@ name starts. A name that has never had a session needs `--new-name` on the
 send; without it the send is refused. `moxi comms help <term>` explains any word a session
 meets.
 
+If a hand to a running session comes back unhandled without a turn, the daemon keeps
+the message queued and schedules another hand when its 5-second wait ends, even if the
+session stays idle. The wait doubles after each unhandled hand, up to 10 minutes,
+separately for each name and message. An answered turn or a binding to a new session id
+clears the wait; reconnecting an adapter to the same session does not. When launcher is
+installed, comms also hands no queued rows to a session launcher marks stuck. If
+launcher is absent, cannot be read, or the binding has no session id, only the retry
+wait applies. These holds apply at every
+`relaunch.stuck` setting, including `off`, and neither drops the queued rows. Both
+govern only comms handing mail to a session: a session that reads its own mail through
+the connector's `check_messages` gets every unread message whatever its wait or stuck
+mark, and that read clears the message's wait.
+
 ## Features
 
 | | status |
@@ -697,6 +710,19 @@ That installs `moxi-comms[connector]`, which brings the host, comms' own `secret
 (secrets with its personal-data set) and python-stdnum, the validators that set runs
 with.
 
+`send`, `send_and_wait` and `check_messages` put up to five unread late replies or
+urgent messages first in their answers. Each says why it came first, how old it is and
+whether it may repeat because an earlier answer was cut before the connector wrote it.
+`agents` takes no mail, but says how many late replies and urgent messages wait.
+
+`check_messages` reads the remaining unread mail newest first by default. Set `order` to
+`oldest` for the earlier order. Its answer gives each message's age, the page's age
+range, the total still waiting and an exact `clear_upto` message id. Set `clear_upto`
+only when you ask the app to clear older mail, and only to the bound from its last
+written `check_messages` answer. A clear marks ordinary mail at or below that id read
+after the clear answer is written. It keeps urgent mail and replies to the name's asks,
+and every cleared message remains in `moxi comms history`.
+
 comms also gives the connector's `startup` tool, which a new chat calls first, its
 `mail` section, titled `Mail for you`: one line naming that name, how many messages wait
 for it, how old the oldest is and who sent them (`You are claude-app in comms. 2 messages
@@ -741,6 +767,8 @@ next `check_messages`. A ring is one run of the `claude` command on this machine
   (`1 more waits for check_messages`) and left for `check_messages`. When nothing can be
   carried, or the chat sets can't run, the ring is one fixed notice line instead, with
   the count and up to three senders' names (none while redaction can't run).
+  A ring chooses unread late replies and urgent mail before the older pushed buffer. It
+  never takes a reply while that chat's `send_and_wait` is waiting for it.
 - **How it is read.** A ring the CLI accepted marks the messages it carried read, and
   `check_messages` doesn't return them. Every other end leaves them unread, and
   `check_messages` returns them: a refused ring; one whose outcome is unknown (a

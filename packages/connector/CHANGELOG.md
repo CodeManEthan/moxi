@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The test environment installs every module connector's tests reach (the cache, the
+  secrets engines, and the notes, projects, rounds, launcher and usage providers), so a
+  scoped run matches CI.
 - Chat apps other than Claude. The callbacks the connector allows are now one list per
   app, `callbacks.claude`, `callbacks.chatgpt`, `callbacks.gemini` and `callbacks.grok`,
   plus `redirect_uris` for any other app, whose default is now empty and whose doc says

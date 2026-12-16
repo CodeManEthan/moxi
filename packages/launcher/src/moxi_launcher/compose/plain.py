@@ -28,10 +28,12 @@ pass on (`passthrough`) and the environment names taken out of the child's
    adds the catalog's read rules. Quiet values are added unless the row set them. The
    flag and object follow the first turn and precede every row; the user's settings row
    is not also passed.
-5. **Reach.** A launch with `handoff_to` whose catalog names a `reach` row adds the
-   hand-off file's folder to that path-list row, after its own entries and once only.
-   The launch record keeps the folder and a line for `preview`. A mode that does not take
-   the row adds nothing and records why.
+5. **Reach.** A launch whose catalog names a `reach` row adds the hand-off file's
+   folder (with `handoff_to`) and a queued round job's scratch folders (`queue_dirs`)
+   to that path-list row, after its own entries, the hand-off folder first and each
+   folder once only. The launch record keeps the folders and a line for `preview`.
+   When no scratch folder was passed, `queue_dirs_line` is that line. A mode that
+   does not take the row adds nothing and records why.
 6. **Rows.** The harness's rows in file order, through the modes rule (`catalog.fit`),
    then the flags passed on, which `catalog.refuse_passthrough` checks first. A `config`
    row's items (Muse's `-c key=value`) are checked as a passed-on override is: a held key
@@ -303,23 +305,33 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     fit = catalog.fit(harness, mode.name, {**values, "cwd": cwd}, ctx.chosen)
     applied = dict(fit.applied)
     reach_record = None
-    if cat.reach is not None and (handoff_to := values.get("handoff_to")):
-        handoff_dir = str(Path(str(handoff_to)).parent)
-        reach_row = cat[cat.reach]
-        if mode.name not in reach_row.modes:
-            reach_record = {
-                "dirs": [],
-                "line": f"{cat.reach} is not taken by {mode.words}",
-            }
-        else:
-            reached = list(applied.get(cat.reach) or ())
-            if handoff_dir not in reached:
-                reached.append(handoff_dir)
-            applied[cat.reach] = reached
-            reach_record = {
-                "dirs": [handoff_dir],
-                "line": f"adds {handoff_dir} to {cat.reach} for this launch",
-            }
+    if cat.reach is not None:
+        handoff_to = values.get("handoff_to")
+        wanted: list[str] = []
+        if handoff_to:
+            wanted.append(str(Path(str(handoff_to)).parent))
+        for given_dir in ctx.queue_dirs:
+            if str(given_dir) not in wanted:
+                wanted.append(str(given_dir))
+        if wanted or ctx.queue_dirs_line:
+            reach_row = cat[cat.reach]
+            if mode.name not in reach_row.modes:
+                reach_record = {
+                    "dirs": [],
+                    "line": f"{cat.reach} is not taken by {mode.words}",
+                }
+            elif wanted:
+                reached = list(applied.get(cat.reach) or ())
+                for wanted_dir in wanted:
+                    if wanted_dir not in reached:
+                        reached.append(wanted_dir)
+                applied[cat.reach] = reached
+                line = f"adds {', '.join(wanted)} to {cat.reach} for this launch"
+                if ctx.queue_dirs_line and not ctx.queue_dirs:
+                    line += f"; {ctx.queue_dirs_line}"
+                reach_record = {"dirs": wanted, "line": line}
+            else:
+                reach_record = {"dirs": [], "line": str(ctx.queue_dirs_line)}
     config = applied.get(CONFIG) or ()
     catalog.refuse_held_keys(harness, config)
     catalog.refuse_posture_keys(harness, config, mode.name)

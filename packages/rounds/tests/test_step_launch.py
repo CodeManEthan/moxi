@@ -4,6 +4,9 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import shlex
+import sys
 from pathlib import Path
 
 import pytest
@@ -16,7 +19,7 @@ from moxi_rounds import (api, check_line, checking, commissioning, dropping, fre
 from moxi_rounds.errors import BadArgument, NoRound, Refused
 
 ROUND = "proj-a/a-round"
-CHECK_OK = ["python3", "-c", "pass"]
+CHECK_OK = [sys.executable, "-c", "pass"]
 
 
 @pytest.fixture
@@ -35,7 +38,7 @@ def project_env(git_repo, tmp_path, write_config, capsys):
         'second = { claude = "claude-second", codex = "codex-second" }\n'
         'third = "model-three"\n'
         '[projects.proj-a]\n'
-        'check = { command = "python3 -c pass" }\n'
+        f'check = {{ command = {json.dumps(shlex.join(CHECK_OK))} }}\n'
     )
     capsys.readouterr()
     return git_repo, notes_dir

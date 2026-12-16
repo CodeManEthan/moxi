@@ -211,7 +211,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
 from moxi import exit as codes
@@ -220,18 +220,17 @@ from moxi import modules
 from moxi import store as core_store
 from moxi.config import ConfigError
 
-from . import (catalog, jobcap, live, presets, queue, queue_store, queued_check, room,
+from . import (accounts, catalog, jobcap, live, presets, queue, queue_store, queued_check, room,
                rotation, round_pull, round_step, store, targets, usage_client, waiter)
-from .tick_stamp import STAMP_NAME, read_stamp, stamp_path, state_dir
+from .tick_stamp import LOCK_NAME, STAMP_NAME, read_stamp, stamp_path, state_dir
 
 #: The warning an entry gets whose own preset's run limit its wall-clock bound would cut
 #: short.
 UNDER_RUN_LIMIT = "wall-clock-under-run-limit"
 #: The warning an entry gets whose wrap marks no steer can reach its runs with.
 WRAP_UNREACHABLE = "wrap-unreachable"
-#: The queue's lock file and the file holding each entry's last room answer, beside the
-#: launch log.
-LOCK_NAME = "queue.lock"
+#: The file holding each entry's last room answer, beside the launch log (the queue's
+#: lock file, `LOCK_NAME`, is named in `tick_stamp`, which the watch reads).
 ROOM_NAME = "queue-room.json"
 #: How long a queued run's waiter waits for the lock before it leaves its end to a tick.
 SETTLE_WAIT_S = 60.0
@@ -546,7 +545,7 @@ class _Tick:
             usage_client.record_state_home(self.usage_api, env=self.env)
         for item in self.entries:
             problems = rotation.check_entry(item, self.found, check_rule=checker,
-                                            check_account=account_checker)
+                                            check_account=account_checker, env=self.env)
             self.refused[item.name] = [p.problem for p in problems
                                        if p.level == presets.ERROR]
             for problem in problems:
@@ -813,7 +812,7 @@ class _Tick:
         request = launch_request(job, item, f"probe-{uuid.uuid4()}", first=not job.runs,
                                  run_n=len(job.runs) + 1)
         try:
-            resolved = presets.resolve(request, env=self.env)
+            resolved = presets.resolve(request, env=self.env, draw_name=False)
         except (catalog.Refused, ConfigError, ValueError):
             return None
         return held_place(str(resolved.values.get("cwd") or job.cwd),
@@ -948,7 +947,7 @@ class _Tick:
             if item is None or not (item.limit or {}).get("wrap_marks") \
                     or self.refused.get(item.name):
                 continue
-            answer = self._room(item)
+            answer = self._room(item, job)
             if not answer.wrap:
                 continue
             why = f"{item.name}'s wrap mark is over: {answer.why or answer.reason}"
@@ -964,7 +963,9 @@ class _Tick:
             running[item.name] = running.get(item.name, 0) + 1
             if started.place:
                 held_places[started.place] = started.job_id
-            self.answers.pop(item.name, None)
+            for key in tuple(self.answers):
+                if key == item.name or key.startswith(item.name + ":"):
+                    self.answers.pop(key, None)
 
     def _holds(self, job: queue_store.Job, held_places: Mapping[str, str]) -> list[str]:
         out: list[str] = []
@@ -1114,7 +1115,7 @@ class _Tick:
                 if running.get(item.name, 0) >= item.max_running:
                     reasons.append(f"full {item.name}")
                     continue
-                answer = self._room(item)
+                answer = self._room(item, job)
                 if not answer.has_room:
                     why = answer.why or answer.reason or "no room"
                     expected = (f" (room expected {room.expected(answer.room_at)})"
@@ -1147,13 +1148,56 @@ class _Tick:
                                                round_step.ROUND_TIER: tier})
         return changed or job
 
-    def _room(self, item: rotation.Entry) -> room.Answer:
-        if item.name not in self.answers:
-            self.answers[item.name] = room.ask(item.harness, item.limit,
-                                               usage_account=item.usage_account,
-                                               api=self.usage_api)
-            self.shown[item.name] = self.answers[item.name]
-        return self.answers[item.name]
+    def _room(self, item: rotation.Entry, job: queue_store.Job) -> room.Answer:
+        """Room for the account this job would launch on: a configured core account
+        by its id, and otherwise as before the list, accountless or with the entry's
+        own `usage_account`."""
+        selected = None
+        recorded = (_run_account_choice(job.last_run, item.harness)
+                    if job.state in ("launching", "running") else None)
+        if recorded is None and item.usage_account:
+            try:
+                selected = usage_client.select(item.harness, item.usage_account,
+                                               api=self.usage_api, env=self.env)
+            except (LookupError, ValueError):
+                if not accounts.configured(item.harness, self.env):
+                    answer = room.Answer(
+                        has_room=False, wrap=False, reason=room.USAGE_ERROR,
+                        why=f"account {item.usage_account} cannot be resolved")
+                    self.shown[item.name] = answer
+                    return answer
+        request = launch_request(job, item, "room-check", first=not job.runs,
+                                 selected=selected)
+        selected_env = usage_client.launch_env(selected, self.env)
+        try:
+            base = presets.resolve(request, env=selected_env, draw_name=False)
+            choice = recorded or accounts.choose(
+                base, selected_env,
+                rotation_account=item.usage_account, selected=selected,
+                usage_api=self.usage_api)
+            resolved = accounts.apply(base, selected_env, choice=choice,
+                                      caller_env=self.env)
+            account_id = str(resolved.values.get(accounts.ACCOUNT) or accounts.UNLISTED)
+        except (catalog.Refused, ConfigError, LookupError, ValueError) as exc:
+            answer = room.Answer(has_room=False, wrap=False, reason=room.USAGE_ERROR,
+                                 why=str(exc))
+            self.shown[item.name] = answer
+            return answer
+        key = f"{item.name}:{account_id}"
+        if key not in self.answers:
+            if account_id == accounts.UNLISTED:
+                self.answers[key] = room.no_readings(item.harness, item.limit,
+                                                     account=accounts.UNLISTED)
+            else:
+                configured_ids = {row.id for row in
+                                  accounts.configured(item.harness, self.env)}
+                ask_account = (account_id if account_id in configured_ids
+                               else item.usage_account)
+                self.answers[key] = room.ask(
+                    item.harness, item.limit, usage_account=ask_account,
+                    api=self.usage_api)
+            self.shown[item.name] = self.answers[key]
+        return self.answers[key]
 
     def _waits(self, job: queue_store.Job, reasons: list[str]) -> queue_store.Job:
         """Keep why `job` waits: its reason, one event when the reasons' cause changed,
@@ -1361,26 +1405,54 @@ class _Tick:
         request_id = request_id or str(uuid.uuid4())
         runs = [dict(r) for r in job.runs]
         first = not runs or (again and len(runs) == 1)
-        selected_id = ((job.last_run or {}).get("usage_account")
-                       if again else item.usage_account)
+        last_run = job.last_run or {}
+        selected_id = last_run.get("usage_account") if again else item.usage_account
+        recorded_choice = (_run_account_choice(last_run, item.harness)
+                           if again else None)
         try:
-            selected = usage_client.select(item.harness, selected_id,
-                                           api=self.usage_api, env=self.env)
+            selected_seed = usage_client.select(item.harness, selected_id,
+                                                api=self.usage_api, env=self.env)
         except (LookupError, ValueError) as exc:
-            self._fail(job, "usage-account", _words(exc), expect=(job.state,))
-            return None
+            if recorded_choice is None and not accounts.configured(item.harness, self.env):
+                self._fail(job, "usage-account", _words(exc), expect=(job.state,))
+                return None
+            selected_seed = None
+        if recorded_choice is not None and selected_seed is not None:
+            recorded_choice = (_run_account_choice(last_run, item.harness,
+                                                   selected=selected_seed)
+                               or recorded_choice)
         request = launch_request(job, item, request_id, first=first,
                                  run_n=len(runs) if again else len(runs) + 1,
-                                 selected=selected)
+                                 selected=selected_seed, choice=recorded_choice)
         planned = ({"session_id": fork.session_id, "request_id": fork.request_id,
                     "base": fork.id} if fork is not None and fork.session_id
                    and fork.request_id else None)
         if again and runs and runs[-1].get("fork_base"):
             planned = dict(runs[-1]["fork_base"])
         fresh_why = [str(w) for w in fresh_because]
+        try:
+            selected_env = usage_client.launch_env(selected_seed, self.env)
+            base = presets.resolve(request, env=selected_env)
+            choice = recorded_choice or accounts.choose(
+                base, selected_env,
+                rotation_account=item.usage_account, selected=selected_seed,
+                usage_api=self.usage_api)
+            resolved = accounts.apply(base, selected_env, choice=choice,
+                                      caller_env=self.env)
+            selected = self._usage_selection(choice, selected_seed)
+            request = _account_request(request, choice, selected_seed, selected,
+                                       env=self.env)
+            cwd = str(resolved.values.get("cwd") or job.cwd)
+        except (catalog.Refused, ConfigError) as exc:
+            self._fail(job, getattr(exc, "code", "refused"), _words(exc),
+                       expect=(job.state,))
+            return None
         if planned is not None:
+            drawn = (resolved.identity
+                     if resolved.sources.get("identity") == presets.FILLED else None)
             forked = dataclasses.replace(
-                request, reuse=api.Reuse(str(planned["session_id"]), "fork"))
+                request, reuse=api.Reuse(str(planned["session_id"]), "fork"),
+                sequence_identity=drawn)
             try:
                 mismatch = api.reuse_mismatch(forked, str(planned["request_id"]),
                                               env=self.env)
@@ -1390,13 +1462,6 @@ class _Tick:
                 fresh_why, planned = list(mismatch), None
             else:
                 request, fresh_why = forked, []
-        try:
-            resolved = presets.resolve(request, env=self.env)
-            cwd = str(resolved.values.get("cwd") or job.cwd)
-        except (catalog.Refused, ConfigError) as exc:
-            self._fail(job, getattr(exc, "code", "refused"), _words(exc),
-                       expect=(job.state,))
-            return None
         if not again:
             place = held_place(cwd, job.settings.get("one_per") or "repo")
             busy = _busy(place, job, self.held_places)
@@ -1416,8 +1481,10 @@ class _Tick:
             runs.append({"n": len(runs) + 1, "request_id": request_id, "entry": item.name,
                          "harness": item.harness, "cwd": cwd, "bound_s": bound_s,
                          "bound_from": bound_from,
-                         **({"usage_account": selected.id,
-                             "usage_started_at": time.time()} if selected else {}),
+                         "usage_account": resolved.values.get(accounts.ACCOUNT),
+                         "account_env": dict(choice.env),
+                         "account_source": choice.source,
+                         **({"usage_started_at": time.time()} if selected else {}),
                          **git_at(cwd), **baseline, **_reuse_marks(planned, fresh_why),
                          **mark_choice(job, item).as_run()})
             stored = queue_store.update(
@@ -1543,6 +1610,24 @@ class _Tick:
             start_slot_waiter(request_id, env=self.env, conn=self.conn)
         return new
 
+    def _usage_selection(self, choice: accounts.Choice,
+                         selected: usage_client.Selected | None
+                         ) -> usage_client.Selected | None:
+        """Usage's optional observation account for the resolved launch choice."""
+        if choice.id == accounts.UNLISTED:
+            return None
+        if choice.selected is not None:
+            return choice.selected
+        if selected is not None and selected.id == choice.id:
+            return selected
+        if not accounts.configured(choice.harness, self.env):
+            return None
+        try:
+            return usage_client.select(choice.harness, choice.id, api=self.usage_api,
+                                       env=self.env)
+        except (ConfigError, LookupError, OSError, ValueError):
+            return None
+
     def _finish_usage(self, job: queue_store.Job, outcome: str, *,
                       session_id: str | None = None) -> None:
         """Close a passive observation for a launch that failed before settlement."""
@@ -1575,7 +1660,8 @@ class _Tick:
 
 def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, *,
                    first: bool, run_n: int | None = None,
-                   selected: usage_client.Selected | None = None):
+                   selected: usage_client.Selected | None = None,
+                   choice: accounts.Choice | None = None):
     """The one `LaunchRequest` a job's run on `item` is: the job's preset, else the
     entry's; the job's rows typed; its brief with posture `go` where the harness carries a
     start posture (a plain harness carries none); off-posture only through the entry's
@@ -1587,7 +1673,10 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
     an unmarked one carries none of them. Every headless run, marked or not, carries its
     job id (`queue_job`), which stamps its session for the queue-foreground guard. A
     round step job with no model of its own runs on its tier's model for the entry's
-    harness, and its row records its mark."""
+    harness, and its row records its mark. A round job on a harness whose catalog
+    names a `reach` row also carries its stage's scratch folder (`queue_dirs`), or
+    why none was passed (`queue_dirs_line`); a harness with no `reach` row is not
+    read for it."""
     from . import api
     from .compose import plain
 
@@ -1627,6 +1716,7 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
     stamps = ({selected.stamp: selected.id} if selected is not None else {})
     if marked:
         stamps.update(_round_stop_stamp(job))
+    queue_dirs, queue_dirs_line = _queue_dirs(job, item, found)
     return api.LaunchRequest(
         seat=name if kind == "seat" else None,
         project_preset=name if kind == "project" else None, typed=typed,
@@ -1640,7 +1730,127 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
         queue_stop=str(typed["handoff_to"]) if marked else None,
         queue_job=job.job_id if typed["target"] == "headless" else None,
         stamps=stamps,
-        round_step=found.get(round_step.ROUND_STEP))
+        round_step=found.get(round_step.ROUND_STEP),
+        rotation_account=item.usage_account, selected_account=selected,
+        account_choice=choice,
+        queue_dirs=queue_dirs, queue_dirs_line=queue_dirs_line)
+
+
+def _run_account_choice(run: Mapping[str, object] | None, harness: str, *,
+                        selected: usage_client.Selected | None = None
+                        ) -> accounts.Choice | None:
+    """The exact account choice persisted before a queue launch was attempted."""
+    if not isinstance(run, Mapping):
+        return None
+    account_id = run.get("usage_account")
+    raw_env = run.get("account_env")
+    if not isinstance(account_id, str) or not account_id:
+        return None
+    if isinstance(raw_env, Mapping) and all(
+            isinstance(name, str) and (value is None or isinstance(value, str))
+            for name, value in raw_env.items()):
+        account_env = dict(raw_env)
+    elif selected is not None and selected.id == account_id:
+        account_env = ({} if selected.variable is None
+                       else {selected.variable: selected.value})
+    else:
+        return None
+    source = str(run.get("account_source") or "the queue run's recorded account")
+    return accounts.Choice(account_id, harness, MappingProxyType(account_env), source,
+                           selected.value if selected is not None else None, selected)
+
+
+def _account_request(request, choice: accounts.Choice,
+                     before: usage_client.Selected | None,
+                     selected: usage_client.Selected | None, *,
+                     env: Mapping[str, str] | None):
+    """Put the final account choice and its usage stamp on a queue request."""
+    stamps = dict(request.stamps or {})
+    if before is not None:
+        stamps.pop(before.stamp, None)
+    if selected is not None:
+        stamps[selected.stamp] = selected.id
+    caller_env = MappingProxyType(dict(os.environ if env is None else env))
+    return dataclasses.replace(request, account_choice=choice,
+                               account_caller_env=caller_env,
+                               selected_account=selected, stamps=stamps)
+
+
+def _canonical_dir(raw: str) -> Path:
+    path = Path(raw).expanduser()
+    try:
+        return path.resolve()
+    except (OSError, ValueError):
+        return path
+
+
+def _queue_dirs(job: queue_store.Job, item: rotation.Entry,
+                found: Mapping[str, Any]) -> tuple[tuple[str, ...], str | None]:
+    """A round job's scratch folder for its launch, and why none was passed.
+
+    Only a harness whose catalog names a `reach` row is read for one, and only a
+    job whose settings carry `round_step` or whose brief carries rounds' fixed
+    line counts as a round job. The folder is passed only when the stage's build
+    is open (`building` or `empty`), the job's resolved folder (`found`'s `cwd`,
+    not `job.cwd` with its caller fallback) is the build's worktree, compared
+    canonically, and the scratch folder exists. Any rounds error counts as no
+    folder; it never refuses the launch.
+    """
+    try:
+        reach = catalog.load(item.harness).reach
+    except Exception:  # noqa: BLE001 -- an unreadable catalog takes no scratch folder
+        return (), None
+    if reach is None:
+        return (), None
+    kept = found.get(round_step.ROUND_STEP)
+    if isinstance(kept, Mapping):
+        round_name, stage = kept.get("round"), kept.get("stage")
+    else:
+        fixed = round_step.brief_round(job.brief or "")
+        if fixed is None:
+            return (), None
+        round_name, stage = fixed.round, fixed.stage
+    if not isinstance(round_name, str) or not round_name:
+        return (), None
+    if stage is None:
+        return (), (f"no scratch folder for {round_name}: "
+                    "a round's own step has no stage")
+    if not isinstance(stage, str) or not stage:
+        return (), f"no scratch folder for {round_name}: it names no stage"
+    label = f"{round_name} {stage}"
+    rounds = round_step.stage_build_api()
+    if rounds is None:
+        return (), (f"no scratch folder for {label}: rounds with interface "
+                    f"{round_step.STAGE_BUILD_INTERFACE} is not available")
+    try:
+        built = rounds.stage_build(round_name, stage)
+    except Exception:  # noqa: BLE001 -- any rounds error counts as no folder
+        return (), f"no scratch folder for {label}: rounds could not read its build"
+    if not isinstance(built, Mapping):
+        return (), f"no scratch folder for {label}: rounds could not read its build"
+    if built.get("state") not in ("building", "empty"):
+        return (), (f"no scratch folder for {label}: "
+                    f"its build is {built.get('state') or 'unreadable'}")
+    worktree, scratch = built.get("worktree"), built.get("scratch")
+    if (not isinstance(worktree, str) or not worktree
+            or not isinstance(scratch, str) or not scratch):
+        return (), (f"no scratch folder for {label}: "
+                    "rounds names no worktree or scratch folder for its build")
+    resolved = found.get("cwd")
+    if not isinstance(resolved, str) or not resolved:
+        return (), (f"no scratch folder for {label}: "
+                    "the job names no folder to compare with its worktree")
+    if _canonical_dir(resolved) != _canonical_dir(worktree):
+        return (), (f"no scratch folder for {label}: the job runs in {resolved}, "
+                    f"not the build's worktree {worktree}")
+    scratch_dir = Path(scratch).expanduser()
+    try:
+        exists = scratch_dir.is_dir()
+    except (OSError, ValueError):
+        exists = False
+    if not exists:
+        return (), f"no scratch folder for {label}: {scratch} is not a folder"
+    return (str(scratch_dir),), None
 
 
 def _round_stop_stamp(job: queue_store.Job) -> dict[str, str]:
@@ -2356,10 +2566,15 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     return new
 
 
+#: The events a lane's retry hold and streak read: only these are fetched, so the read
+#: doesn't grow with the store's other events.
+LANE_KINDS = ("brief-completed", "lane-backoff", "retry")
+
+
 def lane_retry_streak(conn, entry: str) -> int:
     """The rate-limited attempts on `entry` since its latest completed brief."""
     attempts: set[str] = set()
-    for event in queue_store.events_log(conn):
+    for event in queue_store.events_log(conn, kinds=LANE_KINDS):
         if event.detail.get("entry") != entry:
             continue
         if event.kind == "brief-completed":
@@ -2373,7 +2588,7 @@ def lane_retry_streak(conn, entry: str) -> int:
 def lane_backoff(conn, entry: str, *, at: datetime | None = None) -> datetime | None:
     """The future retry hold on `entry`, or None when it is reset or elapsed."""
     moment = at or datetime.now(timezone.utc)
-    for event in queue_store.events_log(conn):
+    for event in queue_store.events_log(conn, kinds=LANE_KINDS):
         if event.detail.get("entry") != entry \
                 or event.kind not in ("brief-completed", "lane-backoff", "retry"):
             continue
@@ -2653,7 +2868,8 @@ def handoff_result(job: queue_store.Job, run: Mapping[str, Any],
 def _held_behind(conn, job: queue_store.Job) -> list[queue_store.Job]:
     """The jobs not ended held behind `job` through any number of `after` links, in the
     order added."""
-    waiting = [j for j in queue_store.jobs(conn) if not j.ended and j.seq != job.seq]
+    open_states = [state for state in queue_store.STATES if state not in queue_store.ENDED]
+    waiting = [j for j in queue_store.jobs(conn, open_states) if j.seq != job.seq]
     behind: list[queue_store.Job] = []
     seqs = {job.seq}
     grew = True

@@ -1183,6 +1183,7 @@ _HANDLERS: dict[str, Callable[[State, dict], None]] = {
     "precheck.ran": _kept,
     "render.ran": _kept,
     "precheck.started": _kept,
+    "systems.read": _kept,
     "finding.marked": _kept,
     "wait.marked": _kept,
     "wait.misfiled": _kept,

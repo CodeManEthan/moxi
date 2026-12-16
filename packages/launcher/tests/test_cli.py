@@ -170,6 +170,7 @@ def test_every_verb_has_a_handler():
         "end-child",
         "exit-session",
         "exits",
+        "feed-child",
         "fire",
         "fork",
         "handoff",
