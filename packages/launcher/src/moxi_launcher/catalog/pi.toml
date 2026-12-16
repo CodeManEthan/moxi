@@ -126,6 +126,14 @@ modes = ["interactive", "print"]
 harness = "pi"
 checked = "1.9.0"
 
+# What the launcher does with a Pi launch's session: turns finds it by the session id
+# the launcher mints; the launcher resumes it and reads its prompt cache and
+# transcript.
+[catalog.traits]
+cache = true
+resume = true
+turns = "session-id"
+
 [catalog.modes.interactive]
 words = "pi"
 
