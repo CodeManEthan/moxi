@@ -29,6 +29,14 @@ def test_trust_cwd_on_approves_without_reading_the_file(tmp_path):
     assert (got.case, got.level) == (codex_trust.ON, codex_trust.APPROVED)
 
 
+@pytest.mark.parametrize("bad", ["trusted", 1])
+def test_one_bad_value_makes_the_whole_file_no_decision(tmp_path, bad):
+    save(tmp_path, {str(tmp_path.resolve()): True, "/elsewhere": bad})
+    got = codex_trust.settle_pi(str(tmp_path), env_for(tmp_path), trust_cwd=False)
+    assert (got.case, got.level) == (codex_trust.NO_ENTRY, codex_trust.APPROVED)
+    assert "written nowhere" in got.line
+
+
 @pytest.mark.parametrize("decision", [True, False])
 def test_a_saved_decision_for_the_launch_dir_or_a_parent_passes_nothing(tmp_path, decision):
     work = tmp_path / "repo" / "sub"

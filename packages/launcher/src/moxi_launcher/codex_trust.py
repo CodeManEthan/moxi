@@ -27,8 +27,8 @@ off and a saved decision for the folder in Pi's `trust.json` (in Pi's agent fold
 paths to `true`, `false` or `null`, and the decision is the nearest `true` or `false`
 found walking up from the launch folder's canonical path, each folder matched to a key as
 Pi matches paths (case-insensitively on Windows); `null` decides nothing. A file that
-can't be read or isn't such an object counts as no decision, and the line says so. The
-launcher reads `trust.json` and never writes it.
+can't be read, isn't such an object, or holds any other value counts as no decision, and
+the line says so. The launcher reads `trust.json` and never writes it.
 """
 
 from __future__ import annotations
@@ -175,7 +175,8 @@ def pi_decision(saved: Mapping[str, object], cwd: str, *,
     split = ntpath.split if windows else os.path.split
     while True:
         for key in saved:
-            if _same_path(key, here, windows=windows) and saved[key] in (True, False):
+            if _same_path(key, here, windows=windows) and (
+                    saved[key] is True or saved[key] is False):
                 return bool(saved[key]), key
         parent = split(here)[0]
         if parent == here or not parent:
@@ -210,6 +211,10 @@ def settle_pi(cwd: str, env: Mapping[str, str], *, trust_cwd: bool) -> Trust:
         why = f"{path} has no decision for it"
     if not isinstance(saved, dict):
         saved, why = {}, f"{path} can't be read: it is not an object of folders"
+    elif any(value is not True and value is not False and value is not None
+             for value in saved.values()):
+        saved, why = {}, (f"{path} can't be read: it is not an object of folders to "
+                          "true, false or null")
     decision, key = pi_decision(saved, cwd)
     if decision is not None:
         said = "trusted" if decision else "not trusted"
