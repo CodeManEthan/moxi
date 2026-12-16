@@ -252,6 +252,15 @@ def test_agy_quota_matches_the_captured_card_and_wins_before_the_general_card():
     assert text.count("Error ID:") == 2
 
 
+def test_agy_quota_matches_the_live_card_above_the_input_box():
+    text = (Path(__file__).parent / "fixtures" / "agy-1.5.32-quota-card.txt").read_text()
+    held = match(AGY_QUOTA, text, 80)
+    assert held.present and held.full, held.why
+    assert find(SCREENS, text, 80).screen is AGY_QUOTA
+    assert "limits. Resets in 41h26m2s." in held.rows
+    assert held.rows[-1].startswith("? for shortcuts")
+
+
 def test_agy_card_counts_markers_only_on_numbered_option_rows():
     held = match(AGY_CARD, agy_card_capture("command-200"), 200)
     assert held.full, held.why
@@ -712,7 +721,7 @@ def test_the_screen_shapes():
     assert AGY_FILE_ACCESS.marker == ">" and AGY_FILE_ACCESS.ruled
     assert not AGY_FILE_ACCESS.answerable
     assert AGY_QUOTA.move is False and AGY_QUOTA.then == "gone"
-    assert AGY_QUOTA.marker == ">" and AGY_QUOTA.ruled
+    assert AGY_QUOTA.marker == ">" and not AGY_QUOTA.ruled
     assert not AGY_QUOTA.answerable and AGY_QUOTA.option is None
     assert AGY_CARD.move and AGY_CARD.then == "gone"
     assert AGY_CARD.marker == ">" and AGY_CARD.ruled and AGY_CARD.card

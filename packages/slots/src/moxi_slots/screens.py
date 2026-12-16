@@ -196,12 +196,13 @@ AGY_FILE_ACCESS = Screen(
     option="Yes, allow access", move=True, then=GONE, marker=">", ruled=True,
     answerable=False)
 
-#: Antigravity CLI's quota card, drawn mid-run below a full-width rule when the account
-#: has no quota left. slots reads it by its two phrases and never answers it.
+#: Antigravity CLI's quota card, drawn in the transcript above the input box when the
+#: account has no quota left. slots reads the whole pane for its two phrases and never
+#: answers it.
 AGY_QUOTA = Screen(
     name="AGY_QUOTA",
     phrases=("Individual quota reached", "Resets in"),
-    option=None, move=False, then=GONE, marker=">", ruled=True,
+    option=None, move=False, then=GONE, marker=">", ruled=False,
     answerable=False)
 
 #: Any Antigravity CLI permission card, recognized by the question, numbered options

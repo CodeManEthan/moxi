@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
 from moxi_launcher import queue_store, quota, store
 
 NOW = datetime(2026, 12, 13, 20, 25, tzinfo=timezone.utc)
+QUOTA_CAPTURE = Path(__file__).parent / "fixtures" / "agy-1.5.32-quota-card.txt"
 
 
 @pytest.fixture
@@ -57,7 +59,10 @@ def quota_detail(
     ("duration", "seconds"),
     [
         ("104h43m", 104 * 3600 + 43 * 60),
+        ("104h43m.", 104 * 3600 + 43 * 60),
         ("3d4h", 3 * 86400 + 4 * 3600),
+        ("3d4h,", 3 * 86400 + 4 * 3600),
+        ("41h26m2s.", 41 * 3600 + 26 * 60 + 2),
         ("45m", 45 * 60),
         ("30s", 30),
     ],
@@ -69,6 +74,16 @@ def test_card_parses_each_duration_part(duration, seconds):
     assert found.parsed
     assert found.text == "Individual quota reached"
     assert found.room_at == (NOW + timedelta(seconds=seconds)).timestamp()
+
+
+def test_card_reads_the_live_wrapped_1_5_32_capture():
+    found = quota.card(QUOTA_CAPTURE.read_text().splitlines(), seen_at=NOW)
+    assert found.parsed
+    assert found.text == (
+        "⚠ Individual quota reached. Please upgrade your subscription to increase your "
+        "limits."
+    )
+    assert found.room_at == (NOW + timedelta(hours=41, minutes=26, seconds=2)).timestamp()
 
 
 @pytest.mark.parametrize("reset", ["Resets tomorrow", "Resets in 3hours", ""])

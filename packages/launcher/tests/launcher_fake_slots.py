@@ -298,7 +298,7 @@ AGY_FILE_ACCESS = Screen(
 AGY_QUOTA = Screen(
     name="AGY_QUOTA",
     phrases=("Individual quota reached", "Resets in"),
-    option=None, move=False, then="gone", marker=">", ruled=True,
+    option=None, move=False, then="gone", marker=">", ruled=False,
     answerable=False)
 AGY_CARD = Screen(
     name="AGY_CARD",

@@ -30,6 +30,7 @@ HARNESS = "claude"
 TICK_SETTINGS = tick._settings
 WRAP_RULE = ('\n[rotation.a1.limit]\nmarks = [{ window = "5h", percent = 90 }]\n'
              'wrap_marks = [{ window = "5h", percent = 80 }]\n')
+QUOTA_CAPTURE = Path(__file__).parent / "fixtures" / "agy-1.5.32-quota-card.txt"
 
 
 @pytest.fixture(autouse=True)
@@ -594,7 +595,7 @@ def test_an_agy_quota_card_records_tells_and_exits_once(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "now", lambda: seen_at)
     api = HeldApi(
         name="AGY_QUOTA",
-        rows=("Individual quota reached", "Resets in 104h43m"),
+        rows=QUOTA_CAPTURE.read_text().splitlines(),
     )
     clock = Clock()
     exits = []
@@ -621,11 +622,14 @@ def test_an_agy_quota_card_records_tells_and_exits_once(tmp_path, monkeypatch):
 
     [event] = events(job, "quota-card")
     assert event.detail == {
-        "card": "Individual quota reached",
+        "card": (
+            "⚠ Individual quota reached. Please upgrade your subscription to increase "
+            "your limits."
+        ),
         "entry": "a1",
         "harness": "antigravity",
         "request_id": job.request_id,
-        "room_at": datetime(2026, 12, 18, 5, 8, tzinfo=timezone.utc).timestamp(),
+        "room_at": datetime(2026, 12, 15, 13, 51, 2, tzinfo=timezone.utc).timestamp(),
         "seen_at": seen_at,
         "slot": "3",
         "usage_account": "neon",

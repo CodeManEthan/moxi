@@ -15,14 +15,14 @@ CLEARED_EVENT = "quota-card-cleared"
 REASON = "quota-card"
 FALLBACK_HOURS = 24
 
-_RESET_ROW = re.compile(r"\bResets in\s+([^\s]+)")
+_RESET_ROW = re.compile(r"\bResets in\s+((?:\d+[dhms])+)\b")
 _DURATION = re.compile(r"(\d+)([dhms])")
 _SECONDS = {"d": 86400, "h": 3600, "m": 60, "s": 1}
 
 
 @dataclass(frozen=True)
 class Card:
-    """One quota card's first row, reset time and whether its duration parsed."""
+    """One quota card's text, reset time and whether its duration parsed."""
 
     text: str
     room_at: float
@@ -45,13 +45,32 @@ def _duration_s(text: str) -> int | None:
     return sum(int(part.group(1)) * _SECONDS[part.group(2)] for part in parts)
 
 
+def _card_text(rows: Sequence[str]) -> str:
+    parts = []
+    started = False
+    for row in rows:
+        text = row.strip()
+        if not started:
+            if "Individual quota reached" not in text:
+                continue
+            started = True
+        if not text or text.startswith("Error ID:"):
+            break
+        reset = re.search(r"\bResets in\b", text)
+        before_reset = text[:reset.start()].rstrip() if reset is not None else text
+        if before_reset:
+            parts.append(before_reset)
+        if reset is not None:
+            break
+    return " ".join(parts) or "Individual quota reached"
+
+
 def card(rows: Sequence[str], *, seen_at: datetime | None = None) -> Card:
     """The quota card in pane `rows`; an unread duration holds for 24 hours."""
     moment = seen_at or datetime.now(timezone.utc)
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=timezone.utc)
-    first = next((row.strip() for row in rows if "Individual quota reached" in row),
-                 "Individual quota reached")
+    text = _card_text(rows)
     reset = None
     for row in rows:
         found = _RESET_ROW.search(row)
@@ -60,7 +79,7 @@ def card(rows: Sequence[str], *, seen_at: datetime | None = None) -> Card:
     duration_s = _duration_s(reset) if reset is not None else None
     parsed = duration_s is not None
     duration_s = duration_s if duration_s is not None else FALLBACK_HOURS * 3600
-    return Card(first, (moment + timedelta(seconds=duration_s)).timestamp(), parsed)
+    return Card(text, (moment + timedelta(seconds=duration_s)).timestamp(), parsed)
 
 
 def _same(event: queue_store.QueueEvent, harness: str,
