@@ -130,11 +130,12 @@ compaction default. While compaction is off, a launch cannot set
 compaction on.
 
 **Sessions that stop taking input.** The launcher counts an expiry clear that came back
-unconfirmed, a relaunch exit that found no dialog and did not exit, and a self-relaunch
-note that was lost or unconfirmed. Two such inputs after the session's or any subagent's
-newest model request mark the session stuck. From then on expiry asks end quietly as
-`stuck` and send no more clears. The mark keeps the slot pane's last 60 visible rows only
-when secrets can redact them; otherwise it records why the pane was not kept.
+unconfirmed, a relaunch exit that found no dialog, or a dialog it could not answer, and
+did not exit (`no-dialog` or `dialog-unmatched`), and a self-relaunch note that was lost
+or unconfirmed. Two such inputs after the session's or any subagent's newest model
+request mark the session stuck. From then on expiry asks end quietly as `stuck` and send
+no more clears. The mark keeps the slot pane's last 60 visible rows only when secrets
+can redact them; otherwise it records why the pane was not kept.
 
 `relaunch.stuck = "off"`, the shipped default, records the mark and stops the clears.
 `"tell"` also tells the launch's awake directors and the operator. Notices are not sent
