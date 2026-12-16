@@ -196,6 +196,11 @@ that names its own takes none from the defaults. Every other key, `directors` an
 `takes_policy_directors` included, is set on each row: each is one recipient's grant. The key lists are in `adapters/codex_roster.py` and
 `adapters/opencode_roster.py`.
 
+An OpenCode row cannot name `binary`, and the wrapper has no `--opencode` flag. Moxi
+turns finds `opencode` on PATH and then in OpenCode's installer directory. To pin a
+version, put it first on PATH. The OpenCode wrapper's bind wait is fixed; it has no
+`--ready-wait-s` flag.
+
 ## Other variables
 
 | variable | | what it does |

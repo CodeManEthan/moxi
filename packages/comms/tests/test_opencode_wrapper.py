@@ -12,7 +12,6 @@ import moxi_turns
 import pytest
 
 from moxi import exit as moxi_exit
-from moxi_comms.adapters import headless as headless_mod
 from moxi_comms.adapters import hosted_wrapper, opencode_roster
 from moxi_comms.adapters import opencode_wrapper as ow
 from moxi_comms.config import ConfigError
@@ -226,13 +225,7 @@ def test_a_model_listing_that_fails_ends_the_launch(tmp_path, monkeypatch):
 
 # --------------------------------------------------------------------------- headless
 
-def test_headless_is_refused_until_headless_names_opencode(tmp_path):
-    with pytest.raises(ow.Refused):
-        plan("--name", "probe", "--headless", "--brief", "go", cwd=tmp_path)
-
-
-def test_a_headless_launch_runs_no_window_with_its_brief(tmp_path, monkeypatch):
-    monkeypatch.setattr(headless_mod, "HEADLESS", headless_mod.HEADLESS | {"opencode"})
+def test_a_headless_launch_runs_no_window_with_its_brief(tmp_path):
     launch = plan("--name", "probe", "--headless", "--brief", "go", "--exit", "done",
                   cwd=tmp_path)
     assert launch.headless and launch.brief == "go" and launch.window is False
