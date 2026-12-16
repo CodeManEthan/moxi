@@ -29,8 +29,8 @@ conversation id, when the stem is 1 to 64 characters of ASCII letters, digits, `
 `linked` naming the file relative to the conversation's folder and its `meta` holding
 the child's id as `childConversationId`. An entry that isn't a link (a symlink, a
 folder or other non-file named `*.json`, a stem that isn't id-shaped, or a regular
-file whose name holds `.json` but doesn't end in it, such as an atomic-write temp) is
-one such record with its name and no id. Any other entry is ignored. At most
+`*.json.*` atomic-write temp) is one such record with its name and no id. Any other
+entry is ignored. At most
 `TRACKING_FILES_MAX` of these records are given, in order; a record of type
 `TRACKING_SKIPPED` counts the rest (`meta` `files`), and that cap is only on what
 this read gives, never on `tracking_links` itself. When the folder is missing or
@@ -214,7 +214,7 @@ def tracking_links(session_dir: Path) -> Tracking:
             stem = name[:-len(".json")]
             child_id = stem if _ID_SHAPED.fullmatch(stem) else None
             entries.append(TrackingLink(name, linked, child_id))
-        elif ".json" in low:
+        elif ".json." in low:
             if not item.is_symlink() and item.is_file():
                 entries.append(TrackingLink(name, linked, None))
     return Tracking(entries)

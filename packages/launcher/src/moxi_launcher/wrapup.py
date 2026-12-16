@@ -38,7 +38,8 @@ be written stands as asked.
   its wall-clock bound does. For a plain harness, the first turn went on its argv, so
   the watch reads the harness's own record through sessions instead, and exits only
   when two reads `EXIT_POLL_S` apart both say its last turn ended with the same last
-  record; a plain run whose record can't be read that way runs to its wall clock.
+  record and tracking links; a plain run whose record can't be read that way runs to
+  its wall clock.
 - a slot run's held screens: every `SWITCH_POLL_S` on its own due time, it reads the
   pane for its harness's held screens and, on a full match, writes a `held-screen`
   event and tells the job's notify name and those behind it once per showing; the next
@@ -296,10 +297,11 @@ class Watch:
         self.lines: list[str] = []
         #: The settings read errors already said, each said once.
         self.read_errors: set[str] = set()
-        #: A plain run's record session, once one is found, and the last record of
-        #: its previous ended read.
+        #: A plain run's record session, once one is found, and the last record and
+        #: tracking links of its previous ended read.
         self.plain_session: str | None = None
         self.plain_last: Any = None
+        self.plain_links: frozenset[tuple[str, str]] | None = None
         #: The plain turn-end whys already said, each said once.
         self.plain_whys: set[str] = set()
 
@@ -394,10 +396,14 @@ class Watch:
             self.plain_session = str(found.session)
         if not found.ended:
             self.plain_last = None
+            self.plain_links = None
             self._plain_say(str(found.why))
             return
-        if self.plain_last is None or found.last != self.plain_last:
+        links = frozenset(getattr(found, "links", ()))
+        if (self.plain_last is None or found.last != self.plain_last
+                or links != self.plain_links):
             self.plain_last = found.last
+            self.plain_links = links
             return
         at = found.last[1] if found.last else None
         when = times.moment(at, show_seconds=True) if at is not None else "an unknown time"

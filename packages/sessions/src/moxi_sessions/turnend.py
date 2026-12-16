@@ -34,12 +34,14 @@ ANTIGRAVITY = "antigravity"
 class TurnEnd:
     """One turn-end read: the session it found, whether its last turn has ended, the
     last record as `(line, created_at)` in epoch seconds (None for either when the
-    record has none), and why."""
+    record has none), why, and the set of `(parent, child)` tracking links read in an
+    ended conversation tree."""
 
     session: str | None
     ended: bool
     last: tuple[int, float | None] | None
     why: str
+    links: frozenset[tuple[str, str]] = frozenset()
 
 
 def _root_paths(root: Any) -> list[Path]:
@@ -152,6 +154,8 @@ def _assess(session: str, path: Path, seen: set[str]) -> TurnEnd:
                        why=(f"a subagent tracking entry can't be read as a link: "
                             f"{found.holds[0].name}"))
     still = 0
+    links = frozenset((session, link.child_id) for link in found.links
+                      if link.child_id is not None)
     brain_dir = session_dir.parent
     for link in found.links:
         child_id = link.child_id
@@ -167,6 +171,7 @@ def _assess(session: str, path: Path, seen: set[str]) -> TurnEnd:
                            why="a subagent's record can't be read")
         child = _assess(child_id, child_path, seen | {child_id})
         if child.ended:
+            links |= child.links
             if child.last is None or child.last[1] is None or child.last[1] > last[1]:
                 still += 1
             continue
@@ -185,7 +190,7 @@ def _assess(session: str, path: Path, seen: set[str]) -> TurnEnd:
     if still:
         return TurnEnd(session, ended=False, last=last,
                        why=f"{still} subagents still to come back")
-    return TurnEnd(session, ended=True, last=last, why="turn ended")
+    return TurnEnd(session, ended=True, last=last, why="turn ended", links=links)
 
 
 def turn_end(harness: str, *, opening: str, since: float | None,

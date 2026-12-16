@@ -169,6 +169,7 @@ def test_subagents_whose_last_record_is_not_a_final_answer_hold_the_turn(tmp_pat
         _write(tmp_path, child, [_system(), _final(at=AT)])
     found = turn_end("antigravity", opening=OPENING, since=SINCE, root=tmp_path)
     assert found.ended is True
+    assert found.links == frozenset({("s1", "child-1"), ("s1", "child-2")})
 
 
 def test_a_child_that_ends_after_the_parents_last_record_holds_the_turn(tmp_path):
@@ -179,16 +180,20 @@ def test_a_child_that_ends_after_the_parents_last_record_holds_the_turn(tmp_path
     assert found.ended is False and "still to come back" in found.why
 
 
-def test_a_child_whose_record_cant_be_read_or_doesnt_parse_holds_the_turn(tmp_path):
+def test_a_child_whose_record_cant_be_read_holds_the_turn(tmp_path):
     _write(tmp_path, "s1", [_user(), _final()])
-    _link(tmp_path, "s1", "child-1.json", "ghost-1.json")
-    _write(tmp_path, "child-1", [_system(), _final(at=AT)])
+    _link(tmp_path, "s1", "ghost-1.json")
     found = turn_end("antigravity", opening=OPENING, since=SINCE, root=tmp_path)
     assert found.ended is False and found.why == "a subagent's record can't be read"
+
+
+def test_a_child_whose_record_doesnt_parse_holds_the_turn(tmp_path):
+    _write(tmp_path, "s1", [_user(), _final()])
+    _link(tmp_path, "s1", "child-1.json")
+    _write(tmp_path, "child-1", [_system(), _final(at=AT)])
     path = _write(tmp_path, "child-1", [_system(), _final(at=AT)])
     path.write_text(path.read_text(encoding="utf-8") + "not json\n", encoding="utf-8")
     os.utime(path, (SINCE + 10, SINCE + 10))
-    _link(tmp_path, "s1")
     found = turn_end("antigravity", opening=OPENING, since=SINCE, root=tmp_path)
     assert found.ended is False and found.why == "a subagent's record can't be read"
 
@@ -230,7 +235,8 @@ def test_a_link_that_names_the_parent_or_loops_holds_the_turn(tmp_path):
 
 def test_a_tracking_entry_that_isnt_a_link_holds_and_another_name_is_ignored(tmp_path):
     _write(tmp_path, "s1", [_user(), _final()])
-    subagents_dir = _link(tmp_path, "s1", ".DS_Store")
+    subagents_dir = _link(tmp_path, "s1", ".DS_Store", "notes.json-old", "x.json5",
+                          "x.jsonl", "x.json~")
     found = turn_end("antigravity", opening=OPENING, since=SINCE, root=tmp_path)
     assert found.ended is True
     (subagents_dir / "child-1.json.tmp").write_text("", encoding="utf-8")

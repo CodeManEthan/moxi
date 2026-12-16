@@ -88,8 +88,8 @@ Every harness's lines and rows map into the same eleven kinds of record:
   and whose `meta` holds the child's conversation id as `childConversationId`, when
   its stem is 1 to 64 ASCII letters, digits, `-` or `_`; an entry that isn't such a
   link (a symlink or non-file named `*.json`, a stem outside that form, or a
-  regular file whose name holds `.json` but doesn't end in it) is one record with
-  its name and no id, and any other name is ignored. At most 64 of these records are
+  regular `*.json.*` atomic-write temp) is one record with its name and no id, and
+  any other name is ignored. At most 64 of these records are
   given (a record of type `subagent_tracking_skipped` counts the rest, a cap on
   this read only); with none, one record of type `subagent_tracking_none` says so.
   A reverse read, a window and `records_since` read no tracking file.
@@ -1302,7 +1302,9 @@ has ended from its own transcript; a turn counts as ended only when its last rec
 is a final answer, no background command it started is still to come back, and every
 subagent its tracking files name (the listing above, read fresh with no cap, each
 child under the same `brain` folder and read by this same rule) has ended its own
-last turn no later than the parent's last record. A tracking entry that isn't a
+last turn no later than the parent's last record. `TurnEnd.links` gives the set of
+parent-child tracking links read in an ended tree, so a caller can require two reads
+to agree on it as well as the last record. A tracking entry that isn't a
 link, a child whose record can't be read, a link that names a record already read
 and a last record with no time on either side each hold the turn; a module that
 calls it loads sessions with `interface=9`. Interface 10 is interface 9 plus the `unmapped` kind (`Unmapped`): an

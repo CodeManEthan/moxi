@@ -11,15 +11,17 @@
   still running, one that ends after the parent's last record, one whose record
   can't be read, a tracking entry that isn't a link (a symlink or non-file named
   `*.json`, a stem that isn't 1 to 64 ASCII letters, digits, `-` or `_`, or a
-  regular file whose name holds `.json` but doesn't end in it; any other name is
-  ignored), a link that names a record already read, and a last record with no
+  regular `*.json.*` atomic-write temp; any other name is ignored), a link that
+  names a record already read, and a last record with no
   time on either side each hold the turn. A whole forward read gives each link
   as one `unmapped` record naming the file with the child's id, and each entry
   that isn't a link as one with its name and no id; the read's cap of 64 such
   records counts the rest as `subagent_tracking_skipped` and is only on what
   the read gives. This replaces the first tracking rule, which read the lines
   of `.jsonl` files in the conversation's folder or one folder below whose name
-  held `subagent`.
+  held `subagent`. `TurnEnd.links` gives the parent-child links read in an ended
+  tree, so the launcher's two reads must agree on the links as well as the last
+  record.
 - `records_since` reads a transcript file through the core's forward reader
   (`moxi.files.open_onward`), which now owns the checks that a cursor's file is still the
   same one. Cursors read as before: one stored by an earlier sessions resumes at its

@@ -885,8 +885,9 @@ def plain_row(*, state="started", pid_started=1_700_000_000.0, harness="antigrav
                            pid_started=pid_started)
 
 
-def ended_read(last=(5, 1_700_000_060.0)):
-    return SimpleNamespace(session="s1", ended=True, last=last, why="turn ended")
+def ended_read(last=(5, 1_700_000_060.0), *, links=()):
+    return SimpleNamespace(session="s1", ended=True, last=last, why="turn ended",
+                           links=frozenset(links))
 
 
 def plain_watch(job, sessions, *, exits=None, clock=None, keep_open=False):
@@ -945,6 +946,22 @@ def test_a_plain_run_with_a_changed_last_record_waits_for_agreement(tmp_path):
     sessions = PlainSessions(ended_read(last=(5, 1_700_000_060.0)),
                              ended_read(last=(6, 1_700_000_090.0)),
                              ended_read(last=(6, 1_700_000_090.0)))
+    clock = Clock()
+    conn, watch, exits = plain_watch(job, sessions, clock=clock)
+    try:
+        poll(watch, plain_row(), clock, times=2)
+        assert exits == []
+        poll(watch, plain_row(), clock)
+        assert exits == [job.request_id]
+    finally:
+        conn.close()
+
+
+def test_a_plain_run_with_changed_tracking_links_waits_for_agreement(tmp_path):
+    job = running(tmp_path, rule="")
+    child = (("s1", "child-1"),)
+    sessions = PlainSessions(ended_read(), ended_read(links=child),
+                             ended_read(links=child))
     clock = Clock()
     conn, watch, exits = plain_watch(job, sessions, clock=clock)
     try:
