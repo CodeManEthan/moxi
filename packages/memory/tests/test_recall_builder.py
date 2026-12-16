@@ -195,3 +195,41 @@ def test_memory_declares_the_recall_brief_builder():
         (Path(__file__).parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
     declared = pyproject["project"]["entry-points"]["moxi.launcher.briefs"]
     assert declared["memory.recall"] == "moxi_memory.recall_brief:recall"
+
+
+def test_a_firing_that_can_take_a_later_part_gets_the_brief_before_the_search(
+        monkeypatch):
+    monkeypatch.setattr("moxi_memory.labels.project_label", lambda cwd: "shop")
+    search = FakeSearch({"shop": [hit("other-1")], None: [hit("wide-1", project="farm")]})
+    facts = Facts("why did the ingest stall", session="sess-parent", cwd="/work")
+    whole = recall_brief.recall(facts, search=search, places=no_notes)
+    search.asked.clear()
+    facts.later_ok = True
+    first, later = recall_brief.recall(facts, search=search, places=no_notes)
+    assert search.asked == []
+    assert recall_brief.FIRST_SEARCH_LATER in first
+    assert "already run for you" not in first
+    assert "- session other-1" not in first
+    block = later()
+    assert search.asked
+    assert block.startswith("A first search of past sessions and notes, already run for "
+                            "you:\n<<<\nIn this project, shop:\n")
+    assert block.endswith("\n>>>")
+    assert "- session other-1" in block and "- session wide-1" in block
+    assert first.replace(recall_brief.FIRST_SEARCH_LATER, block) == whole
+
+
+def test_a_firing_with_nothing_to_search_gets_the_whole_brief_alone():
+    facts = Facts("ok go", session="sess-1")
+    facts.later_ok = True
+    text = recall_brief.recall(facts, search=FakeSearch({}), places=no_notes)
+    assert isinstance(text, str)
+    assert recall_brief.NO_KEYWORD in text
+
+
+def test_later_ok_must_be_true_itself():
+    facts = Facts("ingest lock stall", session="sess-1")
+    facts.later_ok = "yes"
+    text = recall_brief.recall(facts, search=FakeSearch({None: [hit("other-1")]}),
+                               places=no_notes)
+    assert isinstance(text, str) and "- session other-1" in text
