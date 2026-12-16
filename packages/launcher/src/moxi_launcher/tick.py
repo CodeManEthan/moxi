@@ -1674,9 +1674,9 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
     job id (`queue_job`), which stamps its session for the queue-foreground guard. A
     round step job with no model of its own runs on its tier's model for the entry's
     harness, and its row records its mark. A round job on a harness whose catalog
-    names a `reach` row also carries its stage's scratch folder (`queue_dirs`), or
-    why none was passed (`queue_dirs_line`); a harness with no `reach` row is not
-    read for it."""
+    names a `reach` row also carries its scratch folder (`queue_dirs`): its stage's
+    for a staged job, its step's for a round's own step, or why none was passed
+    (`queue_dirs_line`); a harness with no `reach` row is not read for it."""
     from . import api
     from .compose import plain
 
@@ -1790,11 +1790,12 @@ def _queue_dirs(job: queue_store.Job, item: rotation.Entry,
 
     Only a harness whose catalog names a `reach` row is read for one, and only a
     job whose settings carry `round_step` or whose brief carries rounds' fixed
-    line counts as a round job. The folder is passed only when the stage's build
-    is open (`building` or `empty`), the job's resolved folder (`found`'s `cwd`,
-    not `job.cwd` with its caller fallback) is the build's worktree, compared
-    canonically, and the scratch folder exists. Any rounds error counts as no
-    folder; it never refuses the launch.
+    line counts as a round job. For a staged job the folder is passed only when
+    the stage's build is open (`building` or `empty`), the job's resolved folder
+    (`found`'s `cwd`, not `job.cwd` with its caller fallback) is the build's
+    worktree, compared canonically, and the scratch folder exists. A mark that
+    names no stage is a round's own step, read by `_step_dirs`. Any rounds error
+    counts as no folder; it never refuses the launch.
     """
     try:
         reach = catalog.load(item.harness).reach
@@ -1812,9 +1813,8 @@ def _queue_dirs(job: queue_store.Job, item: rotation.Entry,
         round_name, stage = fixed.round, fixed.stage
     if not isinstance(round_name, str) or not round_name:
         return (), None
-    if stage is None:
-        return (), (f"no scratch folder for {round_name}: "
-                    "a round's own step has no stage")
+    if stage is None and isinstance(kept, Mapping):
+        return _step_dirs(round_name, kept.get("step"), found)
     if not isinstance(stage, str) or not stage:
         return (), f"no scratch folder for {round_name}: it names no stage"
     label = f"{round_name} {stage}"
@@ -1843,6 +1843,55 @@ def _queue_dirs(job: queue_store.Job, item: rotation.Entry,
     if _canonical_dir(resolved) != _canonical_dir(worktree):
         return (), (f"no scratch folder for {label}: the job runs in {resolved}, "
                     f"not the build's worktree {worktree}")
+    scratch_dir = Path(scratch).expanduser()
+    try:
+        exists = scratch_dir.is_dir()
+    except (OSError, ValueError):
+        exists = False
+    if not exists:
+        return (), f"no scratch folder for {label}: {scratch} is not a folder"
+    return (str(scratch_dir),), None
+
+
+def _step_dirs(round_name: str, step: object,
+               found: Mapping[str, Any]) -> tuple[tuple[str, ...], str | None]:
+    """A round's own step's scratch folder for its launch, and why none was passed.
+
+    rounds makes the folder where it is missing (`make_step_scratch`). It is passed
+    only when rounds reads it `open`, the job's resolved folder (`found`'s `cwd`) is
+    the round's folder rounds names, compared canonically, and the folder exists.
+    Any rounds error counts as no folder; it never refuses the launch.
+    """
+    if not isinstance(step, str) or not step:
+        return (), f"no scratch folder for {round_name}: its mark names no step"
+    label = f"{round_name} {step}"
+    rounds = round_step.step_scratch_api()
+    if rounds is None:
+        return (), (f"no scratch folder for {label}: rounds with interface "
+                    f"{round_step.STEP_SCRATCH_INTERFACE} is not available")
+    try:
+        made = rounds.make_step_scratch(round_name, step)
+    except Exception:  # noqa: BLE001 -- any rounds error counts as no folder
+        return (), f"no scratch folder for {label}: rounds could not make its folder"
+    if not isinstance(made, Mapping):
+        return (), f"no scratch folder for {label}: rounds could not make its folder"
+    state = made.get("state")
+    if state != "open":
+        why = made.get("why")
+        return (), (f"no scratch folder for {label}: rounds reads it "
+                    f"{state or 'unreadable'}" + (f": {why}" if why else ""))
+    round_dir, scratch = made.get("round_dir"), made.get("scratch")
+    if (not isinstance(round_dir, str) or not round_dir
+            or not isinstance(scratch, str) or not scratch):
+        return (), (f"no scratch folder for {label}: "
+                    "rounds names no round folder or scratch folder for it")
+    resolved = found.get("cwd")
+    if not isinstance(resolved, str) or not resolved:
+        return (), (f"no scratch folder for {label}: "
+                    "the job names no folder to compare with its round's folder")
+    if _canonical_dir(resolved) != _canonical_dir(round_dir):
+        return (), (f"no scratch folder for {label}: the job runs in {resolved}, "
+                    f"not the round's folder {round_dir}")
     scratch_dir = Path(scratch).expanduser()
     try:
         exists = scratch_dir.is_dir()

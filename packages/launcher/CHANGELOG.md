@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A queued round job for a round's own step (`--round` and `--step` with no `--stage`,
+  such as a design re-check or a retro) on Antigravity now adds its step's scratch
+  folder to agy's reach, after the hand-off folder, as a staged job adds its stage's.
+  The launcher asks rounds' interface 8 to make the folder, and passes it only when the
+  job runs in the round's folder and the folder is there; otherwise the `reach` line
+  says why. Before, such a job got no folder and the line read "a round's own step has
+  no stage".
 - A queued slot run's waiter no longer tries its first-turn exit while turns counts an
   agent the session started still running (a subagent, or on Codex a background
   terminal) or can't read the count; before, the exit was tried and held every 30

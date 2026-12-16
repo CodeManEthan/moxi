@@ -303,8 +303,14 @@ card. No other harness catalog names a `reach` row, so their launches are unchan
 
 For a queued round job on such a harness, the launcher also adds the round stage's
 scratch folder, after the hand-off folder and once only, when rounds names an open
-build whose worktree the job runs in and the folder exists. When it passes none, the
-launch's `reach` line says why, and the launch goes on as before.
+build whose worktree the job runs in and the folder exists. A round's own step, queued
+with `--round` and `--step` and no `--stage` (a design re-check or a retro), gets its
+step's scratch folder the same way: the launcher asks rounds (interface 8,
+`make_step_scratch`) to make it where it is missing, and adds it when rounds reads it
+open, the job runs in the round's folder rounds names, and the folder exists. When it
+passes none, the launch's `reach` line says why, and the launch goes on as before. A
+harness with no `reach` row is not asked, so a Claude or Codex run's folder is made by
+its own `moxi rounds claim`.
 
 **Where it runs.** `--target terminal` (the default) becomes the harness in this terminal:
 on Linux and macOS the launcher execs it, on Windows it starts the harness and waits for it.
