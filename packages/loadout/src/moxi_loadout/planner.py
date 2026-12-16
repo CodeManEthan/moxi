@@ -546,7 +546,12 @@ def _module_want(plan: Plan, want: Want, user_skills) -> Want:
         fields = {}
     description = fields.get("description")
     want.description = description if isinstance(description, str) else None
-    want.item = Item(want.source, want.harness, skill)
+    dest = None
+    if want.harness == "pi":
+        from moxi.paths import pi_agent_dir
+
+        dest = pi_agent_dir() / "skills" / skill
+    want.item = Item(want.source, want.harness, skill, dest=dest)
     return want
 
 
