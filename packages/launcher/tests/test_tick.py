@@ -1045,17 +1045,99 @@ def test_a_harness_without_reach_is_not_read_for_a_scratch_dir(
     assert calls == []
 
 
-def test_a_rounds_own_step_is_not_read_for_a_scratch_dir(
+def _step_job(job, cwd, *, step="verify-design"):
+    settings = {**job.settings, "cwd": str(cwd),
+                round_step.ROUND_STEP: {"round": "p/r", "stage": None, "step": step,
+                                        "role": None}}
+    return dataclasses.replace(job, settings=settings)
+
+
+def _step_api(monkeypatch, made, calls):
+    def make_step_scratch(round_name, step):
+        calls.append((round_name, step))
+        if isinstance(made, BaseException):
+            raise made
+        return made
+
+    monkeypatch.setattr(round_step, "step_scratch_api",
+                        lambda: SimpleNamespace(make_step_scratch=make_step_scratch))
+
+
+def test_a_rounds_own_step_in_its_round_dir_passes_its_scratch_dir(
         usage, brief, tmp_path, monkeypatch):
     write_rotation(("agy", "antigravity", 1))
-    job = _round_job(add(brief, tmp_path, "--id", "j"), tmp_path, stage=None)
+    round_dir = tmp_path / "round"
+    step_dir = tmp_path / "step-scratch"
+    round_dir.mkdir()
+    step_dir.mkdir()
+    job = _step_job(add(brief, tmp_path, "--id", "j"), round_dir)
+    calls, built = [], []
+    _step_api(monkeypatch, {"round": "p/r", "step": "verify-design", "state": "open",
+                            "why": "made", "round_dir": str(round_dir),
+                            "scratch": str(step_dir)}, calls)
+    _stage_api(monkeypatch, RuntimeError("not asked"), built)
+    request = tick.launch_request(
+        job, rotation.entry("agy", {"harness": "antigravity"}), "r", first=True)
+    assert request.queue_dirs == (str(step_dir),)
+    assert request.queue_dirs_line is None
+    assert calls == [("p/r", "verify-design")]
+    assert built == []
+
+
+@pytest.mark.parametrize("case,words", [
+    ("no-rounds", "p/r verify-design: rounds with interface 8 is not available"),
+    ("raises", "p/r verify-design: rounds could not make its folder"),
+    ("ended", "p/r verify-design: rounds reads it round ended: p/r has ended"),
+    ("foreign", "p/r verify-design: rounds reads it foreign"),
+    ("elsewhere", "not the round's folder"),
+    ("missing", "is not a folder"),
+    ("no-step", "no scratch folder for p/r: its mark names no step"),
+])
+def test_a_rounds_own_step_passes_no_scratch_dir_with_its_line(
+        case, words, usage, brief, tmp_path, monkeypatch):
+    write_rotation(("agy", "antigravity", 1))
+    round_dir = tmp_path / "round"
+    step_dir = tmp_path / "step-scratch"
+    round_dir.mkdir()
+    if case != "missing":
+        step_dir.mkdir()
+    cwd = round_dir
+    if case == "elsewhere":
+        cwd = tmp_path / "elsewhere"
+        cwd.mkdir()
+    job = _step_job(add(brief, tmp_path, "--id", "j"), cwd,
+                    step=None if case == "no-step" else "verify-design")
+    made = {"round": "p/r", "step": "verify-design", "state": "open", "why": "made",
+            "round_dir": str(round_dir), "scratch": str(step_dir)}
+    if case == "ended":
+        made = {**made, "state": "round ended", "why": "p/r has ended",
+                "scratch": None}
+    if case == "foreign":
+        made = {**made, "state": "foreign", "why": None, "scratch": None}
     calls = []
-    monkeypatch.setattr(round_step, "stage_build_api",
-                        lambda: calls.append(1) or None)
+    if case == "no-rounds":
+        monkeypatch.setattr(round_step, "step_scratch_api", lambda: None)
+    else:
+        _step_api(monkeypatch, RuntimeError("boom") if case == "raises" else made,
+                  calls)
     request = tick.launch_request(
         job, rotation.entry("agy", {"harness": "antigravity"}), "r", first=True)
     assert request.queue_dirs == ()
-    assert "a round's own step has no stage" in request.queue_dirs_line
+    assert request.queue_dirs_line is not None and words in request.queue_dirs_line
+    if case == "no-step":
+        assert calls == []
+
+
+def test_a_harness_without_reach_is_not_asked_for_a_steps_scratch_dir(
+        usage, brief, tmp_path, monkeypatch):
+    write_rotation(("a1", HARNESS_A, 1))
+    job = _step_job(add(brief, tmp_path, "--id", "j"), tmp_path)
+    calls = []
+    monkeypatch.setattr(round_step, "step_scratch_api",
+                        lambda: calls.append(1) or None)
+    request = tick.launch_request(
+        job, rotation.entry("a1", {"harness": HARNESS_A}), "r", first=True)
+    assert request.queue_dirs == () and request.queue_dirs_line is None
     assert calls == []
 
 
