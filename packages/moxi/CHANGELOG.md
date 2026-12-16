@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- New `files.open_onward`, with `Onward`, `Mark` and `HEAD_BYTES`: a forward read of one
+  file from a kept position, yielding raw complete lines with their starts and resuming
+  only after checks of the file's identity, size, head and optional tail.
+
 - New `moxi.units.definition(ref, *, runner=None)` and its record `moxi.units.Definition`:
   what runs and when for one unit, as its supervisor holds it, read only. On systemd it is
   the loaded timer's schedule and its services' commands, working directory and

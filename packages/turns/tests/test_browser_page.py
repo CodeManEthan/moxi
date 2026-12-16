@@ -243,6 +243,31 @@ def test_a_trouble_row_and_an_unread_one_are_problems_that_keep_their_state(
     ui_times.check(root)
 
 
+def test_a_session_with_an_open_interaction_waits_between_problem_and_idle(
+        panel, make_endpoint, ui_contexts, ui_times):
+    trouble, _ = make_endpoint(harness("/srv/work/trouble", trouble="the host is loading"),
+                               session_id=SID)
+    waiting_fake = harness("/srv/work/waiting")
+    waiting_fake.can = frozenset({*waiting_fake.can, "interactions"})
+    waiting, _ = make_endpoint(waiting_fake, session_id=SID2)
+    waiting.interaction_opened({
+        "interaction": "i1", "session_id": SID2, "kind": "permission",
+        "title": "Run a command", "detail": {}, "turn_id": None,
+        "opened_at": 1.0, "closed_at": None, "how": None, "by": None,
+        "options": []})
+    idle, _ = make_endpoint(harness("/srv/work/idle"), session_id=SID3)
+    data = panel.listed({key_of(trouble), key_of(waiting), key_of(idle)})
+    listed = {entry["key"]: entry for entry in data["sessions"]}
+    assert listed[key_of(waiting)]["facts"]["interactions"] == 1
+    _, root = open_panel(panel, ui_contexts, times=ui_times,
+                         launches=None if panel.is_small else [])
+    expect(root.locator("section.grp")).to_have_count(3)
+    assert root.locator("section.grp").evaluate_all(
+        "(gs) => gs.map((g) => g.dataset.group)") == ["problem", "waiting", "idle"]
+    expect(group(root, "waiting").locator('[data-line="label"]')).to_have_text("1 waiting")
+    expect(row(root, key_of(waiting))).to_have_count(1)
+
+
 def test_a_session_that_does_not_answer_in_time_says_so(panel, make_endpoint, ui_contexts, ui_times):
     # The live part answers a second late, past its bound.
     late, _ = make_endpoint(harness("/srv/work/late", name="claude", live_delay_s=1.0,

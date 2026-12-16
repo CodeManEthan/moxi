@@ -5,8 +5,9 @@ A launcher that starts a session as a child of another, or for a caller, stamps 
 target (`parent` or `caller`), the parent's session id (a `caller` target's is optional),
 the first invocation's id (`invocations`), the grant id of its granted sender, the
 report's format (`fields`, `references`, `checklist`), `tries`, the nothing-found text and
-switch, whether it streams findings (`stream_findings`), what its time limit does
-(`at_limit`) and the sender whose steer its stop awaits (`await_by`).
+switch, whether it streams findings (`stream_findings`) and groups them by topic
+(`group_by_topic`), what its time limit does (`at_limit`) and the sender whose steer its
+stop awaits (`await_by`).
 The child's endpoint then owes its target one report for that invocation, and is the one
 place it is accepted:
 
@@ -17,6 +18,13 @@ place it is accepted:
   yet. With no invocation open the command is refused `no-report-owed`.
 - With `stream_findings` true, `moxi turns report --finding` posts one unchecked finding
   through the route's `finding` call. It changes no candidate, try or invocation state.
+- With `group_by_topic` true as well, the child first names two or three topics
+  (`--topics "A, B"`, posted as `Topics: A, B`); each finding then names one of them
+  (`--topic A`) and is posted under the line `Topic A:`, and a finished topic gets one
+  done line (`--topic A --done`, posted as `Topic A is done`). A finding before the
+  topics, with no topic or an unnamed one, or on a done topic, a second done line and a
+  second naming are refused, each naming the step it misses. `group_by_topic` is read
+  only with `stream_findings` true.
 - At each Stop of the main loop, before the `stop` listeners and the session's stop
   handler, the endpoint checks the candidate (`check`). While refusals are left (`tries`)
   a failing candidate refuses the stop with the reason, on a second try too. One that
@@ -123,6 +131,13 @@ HELD = "report held: the check runs when you stop. Stop now."
 HELD_ONE_WORD = "report held: the check runs when you stop. End with one word."
 #: The answer after a finding was posted.
 FINDING_SENT = "finding sent"
+#: The fewest and most topics a child grouping findings by topic names.
+TOPICS_MIN, TOPICS_MAX = 2, 3
+#: The most a topic's name may hold, in characters.
+TOPIC_NAME_MAX_CHARS = 80
+#: The answers after the topics were named and after a topic's done line was posted.
+TOPICS_NAMED = "topics named"
+TOPIC_DONE = "topic done"
 NO_REPORT_OWED = "no-report-owed"
 #: The refusal of a stop with no candidate.
 NOT_SENT = "no report sent: run moxi turns report"
@@ -181,15 +196,24 @@ class Duty:
     at_limit: str = "checked"
     await_by: str | None = None
     stream_findings: bool = False
+    group_by_topic: bool = False
+
+    @property
+    def by_topic(self) -> bool:
+        """Whether findings are grouped by topic: `group_by_topic` is read only with
+        `stream_findings` on."""
+        return self.stream_findings and self.group_by_topic
 
     def stamp(self) -> str:
         """The value of `MOXI_TURNS_REPORT` for this duty. `checklist`,
-        `stream_findings`, `at_limit` and `await_by` are left out at their defaults."""
+        `stream_findings`, `group_by_topic`, `at_limit` and `await_by` are left out at
+        their defaults."""
         raw = asdict(self)
         raw["fields"], raw["references"] = list(self.fields), list(self.references)
         raw["checklist"] = list(self.checklist)
         for key, default in (("checklist", []), ("stream_findings", False),
-                             ("at_limit", "checked"), ("await_by", None)):
+                             ("group_by_topic", False), ("at_limit", "checked"),
+                             ("await_by", None)):
             if raw[key] == default:
                 del raw[key]
         return json.dumps(raw, separators=(",", ":"))
@@ -250,11 +274,15 @@ def read_duty(env: Mapping[str, str]) -> Duty | None:
     stream_findings = data.get("stream_findings", False)
     if not isinstance(stream_findings, bool):
         raise DutyError(f"{REPORT_ENV}: stream_findings is true or false")
+    group_by_topic = data.get("group_by_topic", False)
+    if not isinstance(group_by_topic, bool):
+        raise DutyError(f"{REPORT_ENV}: group_by_topic is true or false")
     return Duty(child=text("child"), parent=parent, invocation=invocation,
                 target=target, grant=text("grant", optional=True), fields=names("fields"),
                 references=names("references"), tries=tries, nothing_found=nothing,
                 deliver_nothing_found=deliver, checklist=checklist,
-                stream_findings=stream_findings, at_limit=at_limit,
+                stream_findings=stream_findings, group_by_topic=group_by_topic,
+                at_limit=at_limit,
                 await_by=text("await_by", optional=True))
 
 
@@ -290,6 +318,15 @@ def duty_text(duty: Duty) -> str:
     if duty.stream_findings:
         parts.append("Send each finding as you get it with `moxi turns report --finding "
                      "\"<text>\"`; findings are sent at once and are not checked.")
+    if duty.by_topic:
+        parts.append("Group your findings by topic. First name your two or three topics "
+                     "with `moxi turns report --topics \"A, B, C\"`. Then send each "
+                     "finding under one of them with `moxi turns report --finding "
+                     "\"<text>\" --topic \"A\"`, and when a topic is finished send its "
+                     "one done line with `moxi turns report --topic \"A\" --done`; the "
+                     "main agent may act on a topic once it is done. A finding before "
+                     "the topics are named, with no topic or an unnamed one, or on a "
+                     "done topic is refused.")
     if duty.await_by:
         parts.append("Your stop is refused until the main agent's reply has reached you.")
     if duty.at_limit == "as-is":
@@ -526,6 +563,9 @@ class _State:
     awaited: bool = False
     #: Past the limit with no candidate, the stop was refused once (`SEND_NOW`).
     asked_now: bool = False
+    #: The topics named for this invocation, as named, and those with a done line.
+    topics: tuple[str, ...] = ()
+    done: set[str] = field(default_factory=set)
 
 
 class Reporter:
@@ -586,25 +626,116 @@ class Reporter:
                  self.duty.invocation, len(text))
         return HELD_ONE_WORD if self._one_word else HELD
 
-    def finding(self, text: str) -> str:
+    def finding(self, text: str, *, topic: str | None = None) -> str:
         """Post one unchecked finding while this invocation is open. It changes no
-        candidate, refusal count or invocation state. Raises `NoReportOwed` or
-        `ValueError` when findings are not available."""
+        candidate, refusal count or invocation state. With findings grouped by topic it
+        names one of the named topics not yet done, and is posted under `Topic NAME:`.
+        Raises `NoReportOwed` or `ValueError` when findings are not available."""
         if not isinstance(text, str) or not text.strip():
             raise ValueError("a finding is non-empty text")
         if len(text) > TEXT_MAX:
             raise ValueError(f"a finding is at most {TEXT_MAX} characters")
-        if not self.duty.stream_findings:
-            raise ValueError("this report duty does not stream findings")
-        with self._s.lock:
-            if self._s.state != "open":
-                raise NoReportOwed(NO_REPORT_OWED)
+        self._streams()
+        if topic is not None and not self.duty.by_topic:
+            raise ValueError("this report duty does not group findings by topic; send "
+                             "the finding without --topic")
+        if self.duty.by_topic:
+            with self._s.lock:
+                self._owed()
+                name = self._open_topic(topic)
+            text = f"Topic {name}:\n{text}"
+        else:
+            with self._s.lock:
+                self._owed()
         reason = self._post(text, finding=True)
         if reason is not None:
             raise ValueError(reason)
         log.info("report.finding session=%s invocation=%s chars=%d", self._session(),
                  self.duty.invocation, len(text))
         return FINDING_SENT
+
+    def name_topics(self, names: str) -> str:
+        """Name this invocation's two or three topics, from `names` separated by
+        commas, and post them as one finding, `Topics: A, B`. Only once, and only with
+        findings grouped by topic. Raises `NoReportOwed` or `ValueError`."""
+        self._streams()
+        if not self.duty.by_topic:
+            raise ValueError("this report duty does not group findings by topic")
+        if not isinstance(names, str):
+            raise ValueError("topics are names separated by commas")
+        named = [n.strip() for n in names.split(",")]
+        if any(not n for n in named):
+            raise ValueError("a topic's name is non-empty text; separate the names with "
+                             "commas")
+        for n in named:
+            if len(n) > TOPIC_NAME_MAX_CHARS or any(not c.isprintable() for c in n):
+                raise ValueError(f"a topic's name is one line of at most "
+                                 f"{TOPIC_NAME_MAX_CHARS} characters: {n[:40]!r}")
+        if len({n.casefold() for n in named}) != len(named):
+            raise ValueError("each topic is named once: " + ", ".join(named))
+        if not TOPICS_MIN <= len(named) <= TOPICS_MAX:
+            raise ValueError(f"name two or three topics; you named {len(named)}")
+        with self._s.lock:
+            self._owed()
+            if self._s.topics:
+                raise ValueError("the topics are named already: "
+                                 + ", ".join(self._s.topics))
+            self._s.topics = tuple(named)
+        reason = self._post("Topics: " + ", ".join(named), finding=True)
+        if reason is not None:
+            with self._s.lock:
+                self._s.topics = ()
+            raise ValueError(reason)
+        log.info("report.topics session=%s invocation=%s count=%d", self._session(),
+                 self.duty.invocation, len(named))
+        return f"{TOPICS_NAMED}: " + ", ".join(named)
+
+    def topic_done(self, topic: str) -> str:
+        """Post the one done line of a named topic, `Topic NAME is done`. A second
+        done line for it is refused. Raises `NoReportOwed` or `ValueError`."""
+        self._streams()
+        if not self.duty.by_topic:
+            raise ValueError("this report duty does not group findings by topic")
+        with self._s.lock:
+            self._owed()
+            name = self._open_topic(topic, done_line=True)
+            self._s.done.add(name.casefold())
+        reason = self._post(f"Topic {name} is done", finding=True)
+        if reason is not None:
+            with self._s.lock:
+                self._s.done.discard(name.casefold())
+            raise ValueError(reason)
+        log.info("report.topic-done session=%s invocation=%s", self._session(),
+                 self.duty.invocation)
+        return f"{TOPIC_DONE}: {name}"
+
+    def _streams(self) -> None:
+        if not self.duty.stream_findings:
+            raise ValueError("this report duty does not stream findings")
+
+    def _owed(self) -> None:
+        """Under the state lock: refuse when this invocation is no longer open."""
+        if self._s.state != "open":
+            raise NoReportOwed(NO_REPORT_OWED)
+
+    def _open_topic(self, topic: str | None, *, done_line: bool = False) -> str:
+        """Under the state lock: the named topic `topic` stands for, as named, when it
+        is not done yet. Raises `ValueError` naming the step it misses."""
+        topics = self._s.topics
+        if not topics:
+            raise ValueError("name your two or three topics first with `moxi turns "
+                             "report --topics \"A, B, C\"`")
+        if topic is None or not topic.strip():
+            raise ValueError("a finding names its topic with --topic, one of: "
+                             + ", ".join(topics))
+        name = next((t for t in topics if t.casefold() == topic.strip().casefold()), None)
+        if name is None:
+            raise ValueError(f"{topic.strip()!r} is not one of your topics: "
+                             + ", ".join(topics))
+        if name.casefold() in self._s.done:
+            raise ValueError(f"topic {name} has its done line already" if done_line
+                             else f"topic {name} is done; a finding on it is refused")
+        return name
 
     def move(self, invocation: str) -> None:
         """A later invocation's turn starts (a child that lives with its parent takes each
@@ -910,6 +1041,11 @@ __all__ = [
     "SEND_NOW",
     "SESSION_ROUTE",
     "TARGETS",
+    "TOPICS_MAX",
+    "TOPICS_MIN",
+    "TOPICS_NAMED",
+    "TOPIC_DONE",
+    "TOPIC_NAME_MAX_CHARS",
     "Verdict",
     "check",
     "checklist_item",

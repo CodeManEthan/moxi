@@ -65,6 +65,7 @@ from moxi.config import load as load_config
 from moxi.paths import Layout
 
 # keep-sorted start
+from . import accounts
 from . import catalog
 from . import children
 from . import slots
@@ -473,7 +474,7 @@ def _all_problems(found: Presets, env: Mapping[str, str] | None, avail, *,
     of only the first, which is the set a write compares before and after."""
     defaults, problems = _check_defaults(found.defaults, avail)
     left_out = frozenset(p.key for p in problems if p.code == RETIRED)
-    problems += _bare_launch(defaults, avail)
+    problems += _bare_launch(defaults, avail, env=env)
     # An empty harness is unset, as `resolve` reads it: the shipped default.
     base_harness = defaults.get("harness") or catalog.launcher()["harness"].default
     for preset in found.all():
@@ -775,6 +776,7 @@ def _no_way_out(harness: str, effective: Mapping[str, object],
 
 
 def defaults_problems(table: Mapping[str, object], *,
+                      env: Mapping[str, str] | None = None,
                       available: Callable[[str], bool] | None = None) -> list[Problem]:
     """What `[defaults]` (`table`) meets, each at `where = "defaults"`: each key's own
     check, as a launch reads the table (`layered`), then the rule between its place rows;
@@ -782,7 +784,7 @@ def defaults_problems(table: Mapping[str, object], *,
     from the values that pass (`_bare_launch`)."""
     avail = _avail(available)
     values, problems = _check_defaults(table, avail)
-    return problems + _bare_launch(values, avail)
+    return problems + _bare_launch(values, avail, env=env)
 
 
 def _article(word: str) -> str:
@@ -790,7 +792,8 @@ def _article(word: str) -> str:
     return "an" if word[:1].casefold() in ("a", "e", "i", "o", "u") else "a"
 
 
-def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
+def _bare_launch(defaults: Mapping[str, object], avail, *,
+                 env: Mapping[str, str] | None = None) -> list[Problem]:
     """Warnings at `defaults` of what a launch of each harness with no preset and nothing
     typed meets from `defaults` (checked values): a Muse-only config fence that leaves
     the default out, a `REFUSED_UNCARRIED` row a plain harness can't carry, which every
@@ -806,7 +809,13 @@ def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
     from . import selfrecycle
 
     met: dict[tuple, list[str]] = {}
+    account_problems: dict[tuple[str, str], Problem] = {}
     for harness in catalog.HARNESSES:
+        if refused := accounts.conflict(defaults, harness, env):
+            account_problems.setdefault(
+                refused,
+                Problem("defaults", "account", refused[0], refused[1],
+                        "account-conflict"))
         launch_defaults = defaults
         left_out = _contextual_default_problem(defaults, harness)
         if left_out is not None:
@@ -860,7 +869,7 @@ def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
         else:
             words = f"recycle_at_limit relaunch does nothing on {who}: it {problem}"
         out.append(Problem("defaults", key, words, hint, code, WARNING))
-    return out
+    return [*account_problems.values(), *out]
 
 
 def _check_defaults(table: Mapping[str, object], avail) -> tuple[dict, list[Problem]]:
@@ -1157,7 +1166,7 @@ def _effective_roots(harness: str, values: Mapping[str, object],
     `defaults`, following the same layering and offered-row rules as `layered`."""
     rows = catalog.offered(harness, avail)
     effective: dict[str, object] = {"harness": harness}
-    for key in ("profile_dir", "usage_state_home"):
+    for key in ("account", "profile_dir", "usage_state_home"):
         if key not in rows:
             continue
         value = rows[key].default
@@ -1177,6 +1186,10 @@ def _check_deep(preset: Preset, values: Mapping[str, object],
     where = preset.where
     problems: list[Problem] = []
     harness = values.get("harness") or base_harness
+    roots = _effective_roots(str(harness), values, defaults, avail)
+    if refused := accounts.conflict(roots, str(harness), env):
+        problems.append(Problem(where, "account", refused[0], refused[1],
+                                "account-conflict"))
     root = None
     key = _project_key_of(values)
     if key is not None:
@@ -1206,8 +1219,7 @@ def _check_deep(preset: Preset, values: Mapping[str, object],
 
         caller_env = os.environ if env is None else env
         try:
-            role_env = common.launch_env(
-                _effective_roots(harness, values, defaults, avail), caller_env)
+            role_env = common.launch_env(roots, caller_env)
         except Refused as exc:
             problems.append(Problem.of(where, exc.row, exc))
             role_env = None
@@ -2703,7 +2715,8 @@ def _left_out(names: Sequence[str], typed: Mapping[str, object]) -> frozenset[st
 
 def resolve(request, *, presets: Presets | None = None,
             env: Mapping[str, str] | None = None,
-            available: Callable[[str], bool] | None = None) -> Resolved:
+            available: Callable[[str], bool] | None = None,
+            draw_name: bool = True) -> Resolved:
     """Resolve one launch's values: shipped defaults, then `[defaults]`, then the one
     preset named, then the flags typed (`layered`), each row the request leaves out
     holding its shipped default, except that a seat or Codex launch that sets no
@@ -2712,7 +2725,13 @@ def resolve(request, *, presets: Presets | None = None,
     from `[defaults]`; typed or set by the preset, the pair is refused
     (`catalog.ScratchRecycle`). A queued request's `sequence_identity` is the name it
     already drew from its project preset's sequence; resolution uses that name without
-    drawing another. Then `_settle_recycle`: a relaunch set for a launch that
+    drawing another. With `draw_name` False, resolution draws none: a probe that reads a
+    launch's rows (its place, its account or its compared rows) leaves the one draw to
+    the launch itself, and still records the sequence's key. It resolves as that launch
+    will all the same: with no `sequence_identity` it fills no name, but every decision
+    that turns on a comms name (the mode, the posture brief, the headless rows, the
+    children's parent name, the links) sees one (`_STAND_IN`).
+    Then `_settle_recycle`: a relaunch set for a launch that
     can't act on it is warned of; and `_settle_stop`: a `stop_at` on a launch that can't
     relaunch itself is refused, or left out when it came from `[defaults]`, unless it is
     a queued run's own stop (the request's `queue_stop`). Reads
@@ -2766,38 +2785,41 @@ def resolve(request, *, presets: Presets | None = None,
         identity = scope = None
         values["identity"], values["scope"] = "", ""
 
-    mode, turns, more, name_sequence = _settle_identity_and_mode(
+    mode, turns, more, name_sequence, stand_in = _settle_identity_and_mode(
         harness, target, identity, preset=preset, project=project, values=values,
         sources=sources, warnings=warnings, env=env, available=avail,
-        sequence_identity=getattr(request, "sequence_identity", None))
+        sequence_identity=getattr(request, "sequence_identity", None),
+        draw_name=draw_name)
     warnings += more
     identity = values.get("identity") or None
+    # The name every decision below sees; the stand-in is never recorded or launched.
+    named = identity or (_STAND_IN if stand_in else None)
 
     if posture:
-        binds = bool(identity) and avail("comms")
+        binds = bool(named) and avail("comms")
         _check_posture_brief(posture, values, binds=binds,
                              tail=tuple(getattr(request, "tail", None) or ()))
 
-    if identity is None:
+    if named is None:
         # Only comms' wrapper takes these, and it runs only for a launch with an identity.
         for name in ("director", "scope"):
             if name in chosen and catalog.is_set(values.get(name)):
                 warnings.append(f"{name} is ignored: the launch has no identity, and only "
                                 "comms' wrapper takes it")
 
-    _headless_rows(harness, target, identity, values, chosen, warnings)
-    catalog.refuse_wrapper_flags(harness, identity, values.get(catalog.EXTRA) or ())
+    _headless_rows(harness, target, named, values, chosen, warnings)
+    catalog.refuse_wrapper_flags(harness, named, values.get(catalog.EXTRA) or ())
 
     from . import tool_limit
 
     tool_limit.refuse(harness, values,
                       typed=frozenset(n for n, s in sources.items() if s == TYPED), env=env)
     kids = _children_on(request, found=presets, preset=preset, harness=harness,
-                        identity=identity, available=avail, env=env)
+                        identity=named, available=avail, env=env)
     warnings += [f"child.{kid.preset}: {warning}" for kid in kids
                  for warning in children.warnings(kid)]
     links = {name for name, on in (
-        ("turns", turns), ("comms", identity is not None or posture.startswith(WITH)),
+        ("turns", turns), ("comms", named is not None or posture.startswith(WITH)),
         ("projects", project is not None), ("slots", target == "slot"),
         ("notes", catalog.is_set(values.get("notes_dir")) or catalog.is_set(values.get(INBOX))),
         ("usage", catalog.is_set(values.get(WARN_AT)))) if on}
@@ -2838,11 +2860,15 @@ def _settle_identity_and_mode(
         project: object | None, values: dict, sources: dict, warnings: list[str],
         env: Mapping[str, str] | None, available: Callable[[str], bool],
         sequence_identity: str | None = None,
-) -> tuple[str, bool, list[str], str | None]:
+        draw_name: bool = True,
+) -> tuple[str, bool, list[str], str | None, bool]:
     """Fill a comms name for a fresh project preset launch that sets none: the request's
     already-drawn `sequence_identity`, else the next free name, checked in the scope the
     launch binds it in; then compute `mode_of`. With it, return the key of the sequence
     the name was drawn from (`agent_names.sequence_key`), or None when no name was filled.
+    With `draw_name` False and no `sequence_identity` no name is drawn or filled: the
+    mode is computed, and the key returned, as for the name the launch will draw, and
+    the last value, True only then, tells the caller to decide as for a named launch.
     A plain harness (`catalog.plain`) takes no name: its launches carry no comms name.
     When `mode_of` refuses a launch under that sequence name
     (Codex without comms' Codex wrapper or turns' host; headless for a harness comms'
@@ -2862,20 +2888,31 @@ def _settle_identity_and_mode(
         if key and own is None:
             own = agent_names.named_project(preset, available)
         candidate = sequence_identity
-        if candidate is None:
+        if candidate is None and draw_name:
             candidate, _ = agent_names.next_name(preset, project=own, env=env,
                                                  available=available, scope=scope)
-        if candidate is not None:
+        if candidate is not None or not draw_name:
             try:
-                mode, turns, more = mode_of(harness, target, identity=candidate,
+                mode, turns, more = mode_of(harness, target, identity=candidate or _STAND_IN,
                                             available=available)
             except NotYet as exc:
-                warnings.append(f"agent name {candidate} is not filled: {exc.problem}")
-                return (*mode_of(harness, target, identity=None, available=available), None)
+                said = candidate or "drawn at launch"
+                warnings.append(f"agent name {said} is not filled: {exc.problem}")
+                return (*mode_of(harness, target, identity=None, available=available),
+                        None, False)
+            key = agent_names.sequence_key(preset, own)
+            if candidate is None:
+                return mode, turns, more, key, True
             values["identity"] = candidate
             sources["identity"] = FILLED
-            return mode, turns, more, agent_names.sequence_key(preset, own)
-    return (*mode_of(harness, target, identity=identity, available=available), None)
+            return mode, turns, more, key, False
+    return (*mode_of(harness, target, identity=identity, available=available), None, False)
+
+
+#: The comms name a probe (`resolve` with `draw_name` False) decides under in place of
+#: the one its launch will draw. Only ever passed to the checks that ask whether a launch
+#: holds a name; never filled, recorded, declared, shown or launched.
+_STAND_IN = "<drawn at launch>"
 
 
 def _settings_left_out() -> list[str]:
