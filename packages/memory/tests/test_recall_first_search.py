@@ -162,7 +162,7 @@ def shop(monkeypatch):
 
 
 @pytest.mark.parametrize("scope", [rb.PROJECT, rb.EVERYWHERE, rb.PROJECT_FIRST])
-def test_a_project_notes_directory_inside_the_root(tree, scope):
+def test_a_project_notes_dir_inside_the_root(tree, scope):
     found = check_same(tree, tree.inside, scope)
     assert found.notes
     shown = [path for path, _ in found.notes]
@@ -170,13 +170,13 @@ def test_a_project_notes_directory_inside_the_root(tree, scope):
 
 
 @pytest.mark.parametrize("scope", [rb.PROJECT, rb.EVERYWHERE, rb.PROJECT_FIRST])
-def test_a_project_notes_directory_outside_the_root(tree, scope):
+def test_a_project_notes_dir_outside_the_root(tree, scope):
     found = check_same(tree, tree.outside, scope)
     assert found.notes
 
 
 @pytest.mark.parametrize("scope", [rb.PROJECT, rb.EVERYWHERE, rb.PROJECT_FIRST])
-def test_a_project_notes_directory_under_a_dot_directory(tree, scope):
+def test_a_project_notes_dir_under_a_dot_name(tree, scope):
     hidden = tree.root / ".hidden"
     found = check_same(tree, hidden, scope)
     if scope != rb.EVERYWHERE:
@@ -184,7 +184,7 @@ def test_a_project_notes_directory_under_a_dot_directory(tree, scope):
 
 
 @pytest.mark.parametrize("scope", [rb.PROJECT, rb.EVERYWHERE, rb.PROJECT_FIRST])
-def test_a_project_notes_directory_reached_through_a_link(tree, scope):
+def test_a_project_notes_dir_reached_through_a_link(tree, scope):
     link = tree.root / "linked"
     try:
         link.symlink_to(tree.inside, target_is_directory=True)
@@ -203,11 +203,11 @@ def test_a_linked_notes_file_counts_once(tree, scope):
 
 
 @pytest.mark.parametrize("scope", [rb.PROJECT, rb.EVERYWHERE, rb.PROJECT_FIRST])
-def test_the_project_notes_directory_is_the_root(tree, scope):
+def test_the_project_notes_dir_is_the_root(tree, scope):
     check_same(tree, tree.root, scope)
 
 
-def test_no_project_directory_and_no_root(tree):
+def test_no_project_notes_dir_and_no_root(tree):
     check_same(tree, None, rb.PROJECT_FIRST)
     search = FakeSearch()
     found = rb.prefetch("ingest lock", session_id="parent", cwd="/work/shop",
@@ -220,6 +220,16 @@ def test_no_project_directory_and_no_root(tree):
 def test_a_keyword_outside_ascii_matches_with_case_ignored(tree):
     found = check_same(tree, tree.inside, rb.EVERYWHERE, prompt="CAFÉ")
     assert {Path(path).name for path, _ in found.notes} == {"cafe.md", "lock.md"}
+
+
+def test_a_keyword_that_folds_to_ascii_still_matches_its_own_spelling(tmp_path):
+    for name, text in (("a.md", "die Straße\n"), ("b.md", "STRASSE\n"),
+                       ("c.md", "strasse\n"), ("d.md", "STRAẞE\n")):
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    found, _ = rb._scan(rb._Words(["Straße"]), [str(tmp_path)])
+    assert [Path(note.path).name for note in found] == ["a.md", "b.md", "c.md", "d.md"]
+    assert reference_notes(["Straße"], [str(tmp_path)]) == rb._shown(
+        found, rb._Words(["Straße"]))[:rb.NOTES_SHOWN]
 
 
 def test_the_project_part_shows_its_own_paths_and_the_rest_skips_them(tree):

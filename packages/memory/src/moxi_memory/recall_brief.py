@@ -281,14 +281,16 @@ def _first_ask(limit: int) -> int:
 
 
 class _Words:
-    """The keywords as the notes scan looks for them: case-folded, the ASCII ones as
-    bytes and the others as case-ignoring patterns."""
+    """The keywords as the notes scan looks for them: the ASCII ones lowered, as bytes,
+    and the others as case-ignoring patterns of their lowered and case-folded forms."""
 
     def __init__(self, words: list[str]):
         self.folded = [w.casefold() for w in words]
-        self.ascii = [w.encode("ascii") for w in self.folded if w.isascii()]
-        self.other = [re.compile(re.escape(w), re.IGNORECASE)
-                      for w in self.folded if not w.isascii()]
+        self.ascii = [w.lower().encode("ascii") for w in words if w.isascii()]
+        self.other = [re.compile("|".join(re.escape(form) for form in
+                                          dict.fromkeys((w.lower(), w.casefold()))),
+                                 re.IGNORECASE)
+                      for w in words if not w.isascii()]
 
     def score(self, path: Path) -> int:
         """How many keywords notes file `path` holds; 0 when it holds none, is past
