@@ -712,7 +712,8 @@ def cache_read(cache: Any, row: store.LaunchRow, session_id: str,
             raise CacheUnloadable(f"cache's API could not be loaded: {why}")
         return None
     options = {} if now is None else {"now": now}
-    root_name = CACHE_ROOTS[row.harness]
+    root_name = (CACHE_ROOTS[row.harness] if row.harness in catalog.HARNESSES
+                 else "projects_root")
     if root_name == "cache_source":
         options[root_name] = codex_sessions(row, env)
     elif root_name == "projects_root":

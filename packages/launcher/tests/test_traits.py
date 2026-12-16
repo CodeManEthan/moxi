@@ -603,6 +603,24 @@ def test_a_session_of_no_shipped_harness_is_read_as_one_with_every_trait_on():
     assert waits._lists(SimpleNamespace(turn_open=False), None) is True
 
 
+def test_cache_details_of_a_row_only_harness_keep_the_unshipped_answers():
+    harness = store.ROW_ONLY_HARNESSES[0]
+    assert harness not in catalog.HARNESSES
+    row = launch_row(harness, env_json=json.dumps({"CLAUDE_CONFIG_DIR": "/cache"}))
+    reads = []
+    cache = SimpleNamespace(
+        read=lambda *args, **kwargs: reads.append((args, kwargs)) or object(),
+        projects_root=lambda env: "/cache/projects",
+    )
+
+    recycle.cache_read(cache, row, SID, {})
+    assert reads == [((harness, SID), {"projects_root": "/cache/projects"})]
+    assert joiner.transcripts_root(cache, row, {}) == "/cache/projects"
+    clock = SimpleNamespace(kind="warm", ttl_s=300.0, age_s=10.0,
+                            ttl_source="config", basis="measured")
+    assert joiner.cache_fact(harness, clock, 1_000.0)["estimated"] is True
+
+
 # -- the refusal ----------------------------------------------------------------------------
 
 

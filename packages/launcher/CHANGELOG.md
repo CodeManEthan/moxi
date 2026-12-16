@@ -17,6 +17,8 @@
   allow is refused `harness-not-reached`, or `plain-harness` as before for a plain
   harness.
   `catalog.refuse_plain` is removed: `catalog.not_reached` gives the refusal.
+- Home marks Pi's five-minute default cache lifetime as estimated, since no launch
+  request chose that lifetime.
 - A queued round job for a round's own step (`--round` and `--step` with no `--stage`,
   such as a design re-check or a retro) on Antigravity now adds its step's scratch
   folder to agy's reach, after the hand-off folder, as a staged job adds its stage's.

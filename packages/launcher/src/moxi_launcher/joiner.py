@@ -245,7 +245,8 @@ def cache_fact(harness: str, clock: Any, now: float,
     if clock.ttl_s is not None and clock.age_s is not None:
         raw = now - clock.age_s + clock.ttl_s
         until = kept if kept is not None and abs(raw - kept) <= UNTIL_SAME_S else round(raw)
-    field, value = CACHE_ESTIMATES[harness]
+    field, value = (CACHE_ESTIMATES[harness] if harness in catalog.HARNESSES
+                    else ("ttl_source", "config"))
     estimated = getattr(clock, field) == value
     return {"state": clock.kind, "until": None if until is None else _iso(until, whole=True),
             "estimated": estimated}
@@ -298,7 +299,8 @@ def transcripts_root(sessions: Any, row: store.LaunchRow,
     `catalog.traits` disable cache reads has no transcript root."""
     if not catalog.traits(row.harness).cache:
         return None
-    root_kind = TRANSCRIPT_ROOTS[row.harness]
+    root_kind = (TRANSCRIPT_ROOTS[row.harness] if row.harness in catalog.HARNESSES
+                 else "projects_root")
     if root_kind == "sessions":
         return recycle.codex_sessions(row, env)
     if root_kind == "projects_root":
