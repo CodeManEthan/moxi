@@ -752,6 +752,15 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   and has a silent entry shares its room evenly across the entries that answered, where
   before the entry right after the silent one got the extra; a session where every answer
   fits reads what it read before.
+  A module's start row may answer kept text (`moxi_turns.KeptText`), alone or in a list
+  beside plain text: each kept text takes its whole length, with the separator before
+  it, off the total first, in list order, and the rest is split over the plain answers
+  as above. An entry's kept text goes ahead of its plain text, and the separator between
+  them comes out of the plain share. Kept text is cut, in list order, only when the kept
+  texts together pass the total; then the other entries are cut or dropped by what is
+  left. `moxi_turns.start_plan(harness, kept_chars={entry: length})` reads the shares a
+  caller's kept lengths would leave, and `moxi_turns.SMALLEST_START_CHARS` is the
+  smallest total turns gives any harness.
 - `guards.run`: the guards that run besides those switched on: guard ids and paths to
   guard files. Default none.
 - `guards.removal`, `guards.no_nested_agents`, `guards.question_mode`: the switches of

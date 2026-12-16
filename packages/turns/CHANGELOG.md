@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A module's `start` row may answer kept text, `moxi_turns.KeptText`, alone or in a list
+  beside plain text. Kept text is accounted first, whole, in list order with the
+  separator before it, and the rest of the start total is shared over the plain answers
+  as before; it is cut only when the kept texts together pass the total. In the output
+  an entry's kept text goes ahead of its plain text. `start_plan` takes `kept_chars`, a
+  map of entry to kept length from its caller, and its `StartEntry` gains `kept_chars`;
+  `share` is then the plain text's room. `SMALLEST_START_CHARS` names the smallest start
+  total turns gives any harness.
 - The OpenCode host tells every stop handler that it has no background tasks or crons,
   so reply reminders can hold an owing turn.
 - On Windows, turns' OpenCode window now restores the console's input and output modes
