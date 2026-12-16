@@ -81,8 +81,10 @@ def test_refusals_need_turns_guard(monkeypatch):
     assert caught.value.code == "child-needs" and "parent refusals" in caught.value.problem
 
 
-#: The harnesses whose parent calls turns' tool-list guard judges. Every other harness,
-#: a new one included, is refused `not-yet` until its guard column is live.
+#: The harnesses whose parent calls turns' tool-list guard judges and turns reaches:
+#: one whose traits say turns reaches no session is refused `not-yet` first, whatever
+#: its guard column. Every other harness, a new one included, is refused `not-yet`
+#: until its guard column is live.
 JUDGED = frozenset({"claude", "pi"})
 
 

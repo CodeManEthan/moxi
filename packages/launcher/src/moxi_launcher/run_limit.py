@@ -67,7 +67,7 @@ def unreachable(harness: str, settings: Mapping[str, object]) -> str | None:
     turns = _turns()
     if turns is None or not callable(getattr(turns, "run_limit_stamp", None)):
         return "turns is not installed here, so nothing would count this launch's calls"
-    if catalog.plain(harness):
+    if catalog.traits(harness).turns == "none":
         return f"turns does not reach {harness} sessions"
     links = catalog.linked(harness)
     if links is not None and "turns" not in links:
