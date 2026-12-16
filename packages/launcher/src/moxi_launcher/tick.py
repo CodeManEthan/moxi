@@ -92,7 +92,9 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    entries out of rotation that would take its work, or that none would;
 9. asks each running job except a fork-base build to wrap up, once per run, when its
    entry's rule answers `wrap` (a wrap mark over): one steer through turns
-   (`wrapup.ask`), which a run turns can't reach doesn't get.
+   (`wrapup.ask`), which a run turns can't reach doesn't get. An ask that reads
+   `unconfirmed` or `unreachable` tells the job's notify name once, and `listing`'s
+   running row says the run may go on to its wall clock (`wrapup.warning`).
 
 A queued run's waiter settles its own job when its run ends (`on_run_end`), under the
 lock, waiting up to `SETTLE_WAIT_S` for it; it leaves the end to the next tick otherwise.
@@ -960,7 +962,9 @@ class _Tick:
                 continue
             why = f"{item.name}'s wrap mark is over: {answer.why or answer.reason}"
             said = wrapup.ask(self.conn, job.request_id, why, lock=None)
-            self.lines.append(f"{job.job_id}: asked to wrap up ({said})")
+            asked = queue_store.find(self.conn, job.job_id)
+            words = wrapup.warning(asked) if asked is not None else None
+            self.lines.append(f"{job.job_id}: " + (words or f"asked to wrap up ({said})"))
             self.data.setdefault("wrapped", []).append({"job": job.job_id,
                                                         "outcome": said})
 
@@ -3519,6 +3523,8 @@ def _running_facts(conn: Any, job: queue_store.Job) -> dict[str, Any]:
         and not isinstance(last_run.get("bound_s"), bool) else None,
         "bound_from": str(last_run["bound_from"]) if last_run.get("bound_from") else None,
         "ended_by_hand": bool(last_run.get("ended_by_hand")),
+        "wrap": (dict(last_run["wrap"])
+                 if isinstance(last_run.get("wrap"), Mapping) else None),
     }
 
 
@@ -3537,8 +3543,11 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> que
         presets_error = str(exc)
         lines.append(f"  presets.toml can't be read: {exc}")
     answers = read_room(env)
+    from . import wrapup
+
     checker = room.rule_checker(room_api)
     held_by_seq: dict[int, tuple[str, str]] = {}
+    wrap_by_seq: dict[int, str] = {}
     conn = None
     try:
         try:
@@ -3600,6 +3609,9 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> que
                 detail = relevant[-1].detail
                 held_by_seq[j.seq] = (str(detail.get("screen", "")),
                                       str(detail.get("at", "")))
+            words = wrapup.warning(j)
+            if words:
+                wrap_by_seq[j.seq] = words
     finally:
         if conn is not None:
             conn.close()
@@ -3621,6 +3633,7 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> que
               + (f", held at {held_by_seq[j.seq][0]} since "
                  f"{times.moment(held_by_seq[j.seq][1], show_seconds=True)}"
                  if j.seq in held_by_seq else "")
+              + (f", {wrap_by_seq[j.seq]}" if j.seq in wrap_by_seq else "")
               for j in running] or ["  none"]
     lines.append("waiting:")
     lines += [f"  {j.job_id}  {j.state}"

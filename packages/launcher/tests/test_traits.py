@@ -235,8 +235,8 @@ def probe_wrap_marks(harness, monkeypatch):
 
 def probe_steer(harness, monkeypatch):
     """A queued run's wrap-up steer: unreachable at once, or looked for through turns."""
-    outcome, detail = wrapup._steer(launch_row(harness, pid=4242), "why",
-                                    turns=SimpleNamespace(find=lambda **kw: None))
+    outcome, detail, _ = wrapup._steer(launch_row(harness, pid=4242), "why",
+                                       turns=SimpleNamespace(find=lambda **kw: None))
     return outcome, unnamed(detail, harness)
 
 

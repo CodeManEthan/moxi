@@ -2630,11 +2630,22 @@ after it picks), and when the switch is turned off with `queue.on_switch_off = "
 (the default; each run's waiter reads the switch every 30 seconds). The ask is one steer
 through turns into the turn now running: stop at a consistent point, commit what is done,
 write the hand-off to the run's file, and end the turn. Nothing is interrupted or ended.
-A run turns can't reach
-(a plain harness, a headless Codex run where turns' Codex host can't start) gets no steer
-and runs to its end or its wall-clock bound. Each ask is a `wrap` event on the job, with
-why and what came of it. A run asked that writes `state: left` continues with its
-hand-off and never counts toward `hand-off-loop`. With `finish` the switch-off asks
+A run turns can't reach (a plain harness, a headless Codex run where turns' Codex host
+can't start) gets no steer and runs to its end or its wall-clock bound. Each ask is a
+`wrap` event on the job, with why and what came of it. When turns can't say within 30
+seconds that the steer went in (`unconfirmed`), or the steer can't reach the run
+(`unreachable`), the queue says so: the job's notify name is told once, `queue list`'s
+running row adds `wrap-up asked <time>, not confirmed: it may run to its end (wall clock
+<time>)` or `wrap-up can't reach it: it runs to its end (wall clock <time>)`, and the
+waiter's line says the same, each with `moxi launcher queue remove --end <job>` to end
+it now. For an `unconfirmed` ask the waiter reads the same delivery again every 30
+seconds, until turns says it started, was refused or was lost, or the run ends (or, for
+a switch-off ask, the switch is on again); a late start writes a second `wrap` event,
+outcome `started`, detail `late`, and the warning goes from `queue list`. A headless
+Claude run (`claude -p`) takes the steer at its next turn, not mid-turn: turns delivers
+and starts it, but Claude Code finishes the turn it is in first, so a long turn can still
+run to its end or its wall clock. A run asked that writes `state: left` continues with its hand-off and never counts toward
+`hand-off-loop`. With `finish` the switch-off asks
 nothing and running jobs run to their end. Either way the switch-off launches nothing
 more, and a wrapped-up job continues once the switch is on again.
 
