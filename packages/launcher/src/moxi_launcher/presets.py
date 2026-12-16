@@ -2869,13 +2869,13 @@ def _settle_identity_and_mode(
     With `draw_name` False and no `sequence_identity` no name is drawn or filled: the
     mode is computed, and the key returned, as for the name the launch will draw, and
     the last value, True only then, tells the caller to decide as for a named launch.
-    A plain harness (`catalog.plain`) takes no name: its launches carry no comms name.
+    A harness whose `catalog.traits` identity is `none` takes no name.
     When `mode_of` refuses a launch under that sequence name
     (Codex without comms' Codex wrapper or turns' host; headless for a harness comms'
     headless wrapper doesn't take), no name is filled and a warning says why."""
     from . import agent_names
 
-    if (identity is None and not catalog.plain(harness) and preset is not None
+    if (identity is None and catalog.traits(harness).identity != "none" and preset is not None
             and agent_names.has_sequence(preset)
             and sources.get("identity") != LEFT_OUT and available("comms")):
         scope = str(values.get("scope") or "") or None

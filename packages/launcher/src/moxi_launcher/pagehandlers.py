@@ -2351,11 +2351,9 @@ def launches_of(conn: sqlite3.Connection | None, key: str, value: str, *,
 #: never as the newest launch's request gave them.
 IDENTITY_ROWS = ("identity", "scope")
 def default_harnesses() -> tuple[str, ...]:
-    """The harnesses a default identity is offered for: every one but Codex, Pi and the
-    plain harnesses (`catalog.plain`), whose launches carry no identity: a Pi launch with
-    a comms name is refused while comms has no Pi wrapper."""
-    return tuple(h for h in catalog.HARNESSES
-                 if h not in ("codex", "pi") and not catalog.plain(h))
+    """The harnesses a default identity is offered for: those whose `catalog.traits`
+    say the harness binds its own identity, rather than none or a wrapper."""
+    return tuple(h for h in catalog.HARNESSES if catalog.traits(h).identity == "own")
 #: The launch states of a launch that has not yet started, whose identity is not yet
 #: bound.
 NOT_STARTED = ("spawning", "failed")
