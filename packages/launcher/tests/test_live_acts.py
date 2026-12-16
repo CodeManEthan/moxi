@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import os
 import secrets
+import shlex
 import subprocess
 import sys
 import time
@@ -35,6 +36,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+import psutil
 from moxi import config, proc
 from moxi_dev.testing import wait_for
 from test_live import (ANSWER_S, CLAUDE_OWN, Terminal, flags, launch_row,  # noqa: F401
@@ -150,17 +152,99 @@ def run_events(run_id: str) -> list[store.RunEvent]:
 def processes_running(marker: str) -> list[int]:
     """The pids of the processes whose command line holds `marker`."""
     found = []
-    for entry in Path("/proc").iterdir():
-        if not entry.name.isdigit():
-            continue
+    for process in psutil.process_iter():
         try:
-            line = (entry / "cmdline").read_bytes().replace(b"\0", b" ").decode(
-                errors="replace")
-        except OSError:
+            line = process.cmdline()
+        except (psutil.AccessDenied, psutil.NoSuchProcess, psutil.ZombieProcess):
             continue
-        if marker in line:
-            found.append(int(entry.name))
+        if any(marker in arg for arg in line):
+            found.append(process.pid)
     return found
+
+
+def wait_command(duration_s: int, token: str) -> str:
+    """A Python sleep whose command line carries the run's unique `token`."""
+    code = f"import time; time.sleep({duration_s})  # {token}"
+    return shlex.join([sys.executable, "-c", code])
+
+
+def last_tool(records_api, source) -> str:
+    """The last tool call and result in `source`, for a readiness failure."""
+    call = None
+    result = None
+    try:
+        records = records_api.records(source, kinds={"tool_call", "tool_result"})
+        for record in records:
+            if record.kind == "tool_call":
+                call = {"name": str(record.name), "input": record.input}
+            else:
+                result = {"is_error": record.is_error, "output": record.output[-2000:]}
+    except (OSError, ValueError) as exc:
+        return f"last tool call: unreadable ({exc}); last tool result: unreadable ({exc})"
+    return f"last tool call: {call!r}; last tool result: {result!r}"
+
+
+def _subagent_source(records_api, row: store.LaunchRow, env: dict[str, str]):
+    session_id = row.newest_session_id or row.session_id
+    if not session_id:
+        return None
+    found = records_api.find("claude", session_id,
+                             root=records_api.root("claude", env))
+    if not found.hits:
+        return None
+    listed = records_api.subagents(found.hits[0].source)
+    entries = tuple(getattr(listed, "entries", ()) or ())
+    return entries[-1].source if entries else found.hits[0].source
+
+
+def _wait_failure(records_api, row: store.LaunchRow, env: dict[str, str], token: str,
+                  why: str) -> str:
+    source = _subagent_source(records_api, row, env)
+    evidence = (last_tool(records_api, source) if source is not None
+                else "last tool call: None; last tool result: None")
+    return f"wait process {token!r} {why}; {evidence}"
+
+
+def wait_for_subagent_process(row: store.LaunchRow, env: dict[str, str], token: str,
+                              *, timeout_s: float) -> list[int]:
+    """Wait for a subagent's tokened wait, failing when its run has ended."""
+    records_api = pytest.importorskip(
+        "moxi_sessions.api", reason="needs sessions' transcript reader")
+    turns = first.turns_api(quiet=True)
+    assert turns is not None
+    host_seen = False
+
+    def running() -> list[int] | None:
+        nonlocal host_seen
+        pids = processes_running(token)
+        if pids:
+            return pids
+        session_id = row.newest_session_id or row.session_id
+        try:
+            session = turns.find(session_id=session_id) if session_id else None
+        except Exception:  # noqa: BLE001 -- an unread host is not proof the run ended
+            session = None
+        if session is None and host_seen:
+            pytest.fail(_wait_failure(records_api, row, env, token,
+                                      "is absent and the host has no run"))
+        if session is None:
+            return None
+        host_seen = True
+        try:
+            agents = tuple(getattr(session.agents(), "entries", ()) or ())
+        finally:
+            session.close()
+        subagents = [agent for agent in agents
+                     if agent.kind in ("subagent", "teammate")]
+        if subagents and all(agent.final is True for agent in subagents):
+            pytest.fail(_wait_failure(records_api, row, env, token,
+                                      "is absent and the subagent run has ended"))
+        return None
+
+    return wait_for(
+        running, timeout=timeout_s, interval=0.5,
+        what=lambda: _wait_failure(records_api, row, env, token,
+                                   "to appear before the readiness timeout"))
 
 
 #: The person window these tests set (`relaunch.person_s`), short of the default two
@@ -566,11 +650,13 @@ def test_exit_session_ends_claude_through_the_exit_dialog_and_its_background_she
     needs_claude_with_turns(work, live_env)
     config.set_value("launcher", "relaunch.person_s", PERSON_S, by="launcher live test")
     seconds = 900 + secrets.randbelow(90000)
+    token = f"moxi-exit-session-{uuid.uuid4().hex}"
+    command = wait_command(seconds, token)
     ask, answer = words()
-    brief = (f"Start the shell command `sleep {seconds}` in the background with your Bash "
+    brief = (f"Start the shell command `{command}` in the background with your Bash "
              f"tool's background option, then: {ask}")
     result, row = claude_in_slot(work, live_env, brief, **BASH_ALLOWED)
-    marker = f"sleep {seconds}"
+    marker = token
     try:
         wait_for(lambda: answer in pane_text(own_slots, row.pane_id, live_env)
                  and processes_running(marker), timeout=ANSWER_S, interval=0.5,
@@ -611,12 +697,14 @@ def test_a_clear_and_a_compact_on_expiry(live_env, work, own_slots, command):
     needs_claude_with_turns(work, live_env)
     config.set_value("launcher", "relaunch.person_s", PERSON_S, by="launcher live test")
     seconds = 900 + secrets.randbelow(90000)
+    token = f"moxi-{command}-{uuid.uuid4().hex}"
+    wait = wait_command(seconds, token)
     ask, answer = words()
-    brief = (f"Start the shell command `sleep {seconds}` in the background with your Bash "
+    brief = (f"Start the shell command `{wait}` in the background with your Bash "
              f"tool's background option, then: {ask}")
     result, row = claude_in_slot(work, live_env, brief, recycle_on_expiry=command,
                                  **BASH_ALLOWED)
-    marker = f"sleep {seconds}"
+    marker = token
     try:
         assert result.state in ("started", "first-sent"), result.line
         wait_for(lambda: answer in pane_text(own_slots, row.pane_id, live_env)
@@ -657,19 +745,22 @@ def test_a_keep_warm_nudge_while_a_subagent_runs(live_env, work, own_slots):
     turns' facts and agents, and the delivery."""
     needs_claude_with_turns(work, live_env)
     ask, answer = words()
+    token = f"moxi-keep-warm-{uuid.uuid4().hex}"
+    command = wait_command(SUBAGENT_S, token)
     brief = (f"Use your Agent tool with run_in_background set to true to start one "
-             f"subagent whose only task is to run the shell command `sleep {SUBAGENT_S}` "
+             f"subagent whose only task is to run the shell command `{command}` "
              f"with its Bash tool and then reply done. Do not wait for it. As soon as it "
              f"has started: {ask}")
     result, row = claude_in_slot(work, live_env, brief, keep_warm="on",
                                  allowed_tools=["Bash", "Agent", "Task"])
-    marker = f"sleep {SUBAGENT_S}"
+    marker = token
     try:
         assert result.state in ("started", "first-sent"), result.line
         wait_for(lambda: answer in pane_text(own_slots, row.pane_id, live_env),
                  timeout=ANSWER_S, interval=0.5,
                  what=lambda: f"{answer} in pane {row.pane_id}; saw "
                               f"{pane_text(own_slots, row.pane_id, live_env)[-2000:]}")
+        wait_for_subagent_process(row, live_env, marker, timeout_s=ANSWER_S)
         seen = []
 
         def nudged() -> keepwarm.Verdict | None:
@@ -700,4 +791,3 @@ def test_a_compact_at_the_limit(live_env, work, own_slots):
     crossed `limit_at`."""
     pytest.skip("usage is not built: recycle_at_limit is not offered, and no crossing "
                 "comes")
-

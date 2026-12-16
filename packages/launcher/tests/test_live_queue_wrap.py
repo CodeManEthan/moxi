@@ -10,8 +10,8 @@ Claude and Codex run through their comms wrappers and turns hosts. OpenCode is a
 case but skipped: the launcher currently treats it as a plain harness, and plain
 launches carry no comms identity or turns steer.
 
-The brief runs ``sleep 120`` in one tool call, then ``true``, then answers. Once the
-transcript shows the sleep tool call, the queue switch goes off. The probe reads the
+The brief runs a tokened Python sleep in one tool call, then ``true``, then answers. Once
+the process table shows the sleep, the queue switch goes off. The probe reads the
 first wrap event, the delivery by ref after the initial 30-second wait, the host log,
 the stream's ``command_lifecycle`` rows by message UUID, and the transcript. It prints
 one compact evidence object for the build report.
@@ -34,6 +34,7 @@ import pytest
 from moxi import config, proc
 from moxi_dev.testing import wait_for
 from test_live import CLAUDE_MODEL, live_env, needs, work  # noqa: F401
+from test_live_acts import last_tool, processes_running, wait_command
 
 from moxi_launcher import (catalog, compose, first, presets, queue, queue_store, signin,
                            store, targets, tick, waiter, wrapup)
@@ -52,9 +53,6 @@ PROBE_S = 300
 JOB = "queue-wrap-live"
 IDENTITY = "queue-wrap-live"
 SCOPE = "launcher-live"
-BRIEF = (f"Run the shell command `sleep {RUN_S}` in one tool call. After it finishes, "
-         "run the shell command `true` in a second tool call. Then reply with only "
-         "`done`.")
 
 
 @pytest.fixture(scope="session")
@@ -150,14 +148,73 @@ def _transcript_evidence(harness: str, session_id: str,
         return []
     evidence = []
     for record in sessions.records(found.hits[0].source,
-                                   kinds={"message", "tool_call"}):
+                                   kinds={"message", "tool_call", "tool_result"}):
         if record.kind == "tool_call":
             evidence.append({"kind": record.kind, "at": str(record.time),
                              "name": str(record.name), "input": record.input})
+        elif record.kind == "tool_result":
+            evidence.append({"kind": record.kind, "at": str(record.time),
+                             "is_error": (record.is_error
+                                          if isinstance(record.is_error, bool) else None),
+                             "output": record.output[-2000:]})
         elif wrapup.STEER.split(" ({why})", 1)[0] in record.text:
             evidence.append({"kind": record.kind, "at": str(record.time),
                              "role": str(record.role), "text": record.text})
     return evidence
+
+
+def _last_tool(harness: str, session_id: str | None,
+               env: dict[str, str]) -> str:
+    if not session_id:
+        return "last tool call: None; last tool result: None"
+    found = sessions.find(harness, session_id, root=sessions.root(harness, env))
+    if not found.hits:
+        return "last tool call: None; last tool result: None"
+    return last_tool(sessions, found.hits[0].source)
+
+
+def _readiness_failure(harness: str, request_id: str, env: dict[str, str],
+                       token: str, why: str) -> str:
+    current = _row(request_id)
+    session_id = ((current.newest_session_id or current.session_id)
+                  if current is not None else None)
+    return (f"wait process {token!r} {why}; "
+            f"{_last_tool(harness, session_id, env)}")
+
+
+def _wait_process(harness: str, request_id: str, env: dict[str, str], token: str,
+                  turns: Any, *, timeout_s: float) -> list[int]:
+    """Wait only on the process table, failing when the run has already ended."""
+    host_seen = False
+
+    def running() -> list[int] | None:
+        nonlocal host_seen
+        pids = processes_running(token)
+        if pids:
+            return pids
+        current = _row(request_id)
+        session_id = ((current.newest_session_id or current.session_id)
+                      if current is not None else None)
+        if _ended(request_id) or (current is not None and current.state == "failed"):
+            pytest.fail(_readiness_failure(
+                harness, request_id, env, token, "is absent and the launch has ended"))
+        if session_id:
+            try:
+                session = turns.find(session_id=session_id)
+            except Exception:  # noqa: BLE001 -- an unread host is not proof the run ended
+                session = None
+            if session is None and host_seen:
+                pytest.fail(_readiness_failure(
+                    harness, request_id, env, token, "is absent and the host has no run"))
+            if session is not None:
+                host_seen = True
+                session.close()
+        return None
+
+    return wait_for(
+        running, timeout=timeout_s, interval=0.5,
+        what=lambda: _readiness_failure(
+            harness, request_id, env, token, "to appear before the readiness timeout"))
 
 
 def _json_lines(text: str) -> list[dict[str, Any]]:
@@ -342,8 +399,13 @@ def test_a_private_queue_wrap_reaches_a_headless_run_after_its_sleep(
 
     monkeypatch.setattr(proc, "reap", reap)
     before_scopes = _scope_waiters()
+    token = f"moxi-queue-wrap-{uuid.uuid4().hex}"
+    command = wait_command(RUN_S, token)
+    brief_text = (f"Run the shell command `{command}` in one tool call. After it finishes, "
+                  "run the shell command `true` in a second tool call. Then reply with "
+                  "only `done`.")
     brief = work / "brief.md"
-    brief.write_text(BRIEF + "\n", encoding="utf-8")
+    brief.write_text(brief_text + "\n", encoding="utf-8")
     queue.add(queue.Asked(brief_file=str(brief), cwd=str(work), caller_cwd=str(work),
                           harness=harness, job_id=JOB, notify="probe-owner",
                           wall_clock_s=PROBE_S), env=live_env, comms=None, rounds=None)
@@ -369,17 +431,17 @@ def test_a_private_queue_wrap_reaches_a_headless_run_after_its_sleep(
                        what=f"launch row {request_id}")
         log_path = targets.run_log(request_id, live_env)
 
+        _wait_process(harness, request_id, live_env, token, turns, timeout_s=180)
+
         def session_and_transcript():
             current = _row(request_id)
             sid = (current.newest_session_id or current.session_id) if current else None
             path = _transcript(harness, sid, live_env) if sid else None
-            return ((sid, path) if sid and path is not None
-                    and _has_tool_command(harness, sid, live_env, f"sleep {RUN_S}")
-                    else None)
+            return (sid, path) if sid and path is not None else None
 
         session_id, transcript = wait_for(
-            session_and_transcript, timeout=180, interval=0.5,
-            what=lambda: f"the sleep tool call; run log: {_read(log_path)[-4000:]}")
+            session_and_transcript, timeout=30, interval=0.5,
+            what=lambda: f"the wait's transcript; run log: {_read(log_path)[-4000:]}")
         lifecycle_before = {line["command_uuid"] for line in _lifecycle(_read(log_path))}
         config.set_value("launcher", "queue.enabled", value=False, by="launcher live test")
 
