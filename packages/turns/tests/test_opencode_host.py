@@ -851,6 +851,41 @@ def test_a_dead_hosts_dir_is_swept_with_its_instructions(turns_env):
 
 # -- the stop handler, the prompt context and following /new -------------------------------
 
+def test_a_stop_listener_holds_opencode_once_inside_the_same_turn(
+        host, monkeypatch):
+    import types
+
+    import listener_targets
+    from moxi_turns import listeners
+
+    class Row:
+        name = "sample"
+
+        def load(self):
+            return types.SimpleNamespace(
+                LISTENERS=[("stop", "listener_targets:comms")])
+
+    registry = listeners.load([Row()], order=(), limit=0)
+    monkeypatch.setattr(listeners, "load", lambda *a, **kw: registry)
+    listener_targets.CALLS.clear()
+
+    s, h, world = host()
+    d = s.deliver("hello", only_if_idle=True)
+    assert d.wait_ended(5).outcome == "answer"
+    turn_id = d.wait_started(1).turn_id
+
+    assert [p["parts"][0]["text"] for p in world.posts()] == [
+        "hello",
+        "comms at stop",
+    ]
+    assert listener_targets.CALLS == [
+        ("comms", "stop", h.session_id, None),
+        ("comms", "stop", h.session_id, None),
+    ]
+    assert s.facts().turn_number == 1 and not s.facts().turn_open
+    assert turn_id == d.wait_ended(1).turn_id
+
+
 def test_a_stop_answer_holds_the_turn_once_and_the_next_idle_is_asked_again(host):
     s, h, world = host()
     seen = []
