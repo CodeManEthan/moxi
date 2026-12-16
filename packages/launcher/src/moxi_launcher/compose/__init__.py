@@ -1,7 +1,7 @@
 """The composers: one launch's resolved values in, its argv and environment out.
 
 `compose(values, ctx)` is pure. It picks the harness's composer (`compose.claude`,
-`compose.codex`, `compose.pi`, or `compose.plain` for every plain harness, `catalog.plain`), which
+`compose.codex`, `compose.pi`, `compose.opencode`, or `compose.plain` for every plain harness, `catalog.plain`), which
 works out the launch's mode, applies the modes rule, spells every row the mode takes in
 its fixed order, places the opening prompt before every flag, stamps the environment and
 refuses what is past a size limit. `values` are the launch's
@@ -41,7 +41,7 @@ from moxi.paths import Layout
 
 from .. import (catalog, codex_trust, first, folder_trust, handoffs, identity, presets,
                 settings, skills, slots, store)
-from . import claude, codex, common, pi, plain
+from . import claude, codex, common, opencode, pi, plain
 from .common import (Additions, Composition, Context, NoBrief, NotYet, PromptFile,
                      SettingsFile, TooLong, TurnsAdditions, Unreadable, child_env, first_turn,
                      identity_block, scrub, stamps, write_prompt)
@@ -56,7 +56,7 @@ TURNS_INTERFACE = 2
 HOST = presets.CODEX_HOST
 #: The harnesses a launch asks turns' launch additions for, without comms.
 ADDITIONS = ("claude", "pi")
-COMPOSERS = {"claude": claude, "codex": codex, "pi": pi}
+COMPOSERS = {"claude": claude, "codex": codex, "opencode": opencode, "pi": pi}
 
 
 def compose(values: Mapping[str, object], ctx: Context) -> Composition:
