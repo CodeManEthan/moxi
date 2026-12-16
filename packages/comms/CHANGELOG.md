@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- OpenCode's hosted reply check posts its reminder once again and settles the debt after
+  the identity replies.
 - comms' API advertises OpenCode's hosted wrapper in `WRAPPERS`, `HEADLESS` and
   `ENDS_ON_BIND_TIMEOUT`; `BIND_WAIT` includes its wait. A named OpenCode launch can
   now run headless with the same exit rule as Claude Code and Codex.

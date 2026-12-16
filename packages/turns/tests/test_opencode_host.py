@@ -902,7 +902,7 @@ def test_a_stop_answer_holds_the_turn_once_and_the_next_idle_is_asked_again(host
         handler.close()
     assert [f.stop_hook_active for f in seen] == [False, True]
     assert all(f.turn_id == d.wait_started(1).turn_id for f in seen)
-    assert all(f.task_types is None and f.crons is None for f in seen)
+    assert all(f.task_types == () and f.crons == 0 for f in seen)
     assert [p["parts"][0]["text"] for p in world.posts()] == ["hello", "hold text"]
     assert s.facts().turn_number == 1 and not s.facts().turn_open
 
@@ -962,6 +962,8 @@ def test_the_stop_walk_by_answer_and_idle_kind(host, answer, idle_kind):
             assert until(lambda: not s.facts().turn_open)
         assert [f.stop_hook_active for f in seen] == (
             [False] if answer is None else [False, True])
+        assert [(f.task_types, f.crons) for f in seen] == (
+            [((), 0)] if answer is None else [((), 0), ((), 0)])
     finally:
         handler.close()
 

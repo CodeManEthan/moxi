@@ -10,11 +10,13 @@ import os
 import signal
 import subprocess
 import sys
+import urllib.request
 from pathlib import Path
 
 import pytest
 from conftest import LIVE_S, clock_reads_warm, cursor_of, wait_until
 
+from moxi_comms import claimfile, claimhold
 from moxi_comms.adapters import opencode_record, opencode_roster
 from moxi_dev.testing import toml_string
 from test_codex_turns_host import STOP_GRACE, spawn  # noqa: F401 -- the fixture
@@ -29,7 +31,7 @@ IDENTITY = "hosted@proj-a"
 FREE = {"input": 0, "output": 0, "cache": {"read": 0, "write": 0}}
 
 STAND_IN = r'''
-import json, os, runpy, sys
+import io, json, os, runpy, sys
 argv = sys.argv[1:]
 records = os.environ["FAKE_OPENCODE_DIR"]
 def note(kind):
@@ -50,8 +52,20 @@ if argv[:2] == ["models", "--verbose"]:
     print("opencode/glm-5.3-flash-free")
     print(json.dumps({"id": "glm-5.3-flash-free", "cost": FREE}))
     sys.exit(0)
+fake = runpy.run_path(TURNS_FAKE)
+control = fake["FakeOpenCode"].control
+def with_comms_reply(self, op, body):
+    if op != "comms-reply":
+        return control(self, op, body)
+    from moxi_comms import cli
+    out = io.StringIO()
+    ctx = cli.Context(backend="local", env=dict(os.environ), out=out)
+    code = cli.main(["reply", str(body["message_id"]), str(body["text"])], ctx=ctx)
+    ctx.close()
+    return {"code": code, "out": out.getvalue()}
+fake["FakeOpenCode"].control = with_comms_reply
 sys.argv[0] = TURNS_FAKE
-runpy.run_path(TURNS_FAKE, run_name="__main__")
+raise SystemExit(fake["main"](argv))
 '''
 
 
@@ -98,6 +112,31 @@ def stop(proc) -> str:
     return output or ""
 
 
+def control(records: Path, op: str, **body) -> dict:
+    serve = next(e for e in reversed(_events(records)) if e["event"] == "serve")
+    request = urllib.request.Request(
+        f'{serve["url"]}/__fake/{op}', data=json.dumps(body).encode(), method="POST",
+        headers={"content-type": "application/json"})
+    return json.loads(urllib.request.urlopen(request, timeout=5).read() or b"{}")
+
+
+def user_posts(records: Path, session: str) -> list[str]:
+    try:
+        sessions = json.loads((records / "sessions.json").read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return []
+    return ["".join(part.get("text", "") for part in message.get("parts", ()))
+            for message in sessions.get(session, {}).get("messages", ())
+            if message.get("info", {}).get("role") == "user"]
+
+
+def claim_mail(rig) -> dict:
+    binding = rig.daemon.bindings[IDENTITY]
+    record = claimfile.read(binding.claim_key)
+    assert record and record.get("socket")
+    return claimhold.call(record["socket"], "mail", timeout=5.0)
+
+
 def test_mail_reaches_the_hosted_session_and_settles_at_its_turns_end(
         rig, tmp_path, monkeypatch, spawn):  # noqa: F811
     clock_reads_warm(monkeypatch, "opencode")
@@ -127,6 +166,48 @@ def test_mail_reaches_the_hosted_session_and_settles_at_its_turns_end(
         output = stop(proc)
     assert proc.returncode == 0, output
     assert wait_until(lambda: IDENTITY not in rig.daemon.bindings, LIVE_S)
+
+
+@pytest.mark.parametrize("backend", ["local"], indirect=True)
+def test_an_owing_turn_is_reminded_once_and_a_reply_settles_it(
+        rig, backend, tmp_path, monkeypatch, spawn):  # noqa: ARG001, F811
+    clock_reads_warm(monkeypatch, "opencode")
+    monkeypatch.setenv("FAKE_OPENCODE_AUTO", "0")
+    name, scope = IDENTITY.split("@")
+    proc, records = run_wrapper(spawn, tmp_path, "--name", name, "--scope", scope,
+                                "--no-window")
+    try:
+        assert wait_until(lambda: IDENTITY in rig.daemon.bindings, LIVE_S), \
+            proc.stdout.read() if proc.poll() is not None else "no binding"
+        session = wait_until(lambda: rig.daemon.bindings[IDENTITY].session_id, LIVE_S)
+        assert session
+        cursor = cursor_of(IDENTITY)
+
+        code, out = rig.cli(
+            ["send", "--posture", "once", IDENTITY, "Please answer this message."],
+            env={"MOXI_COMMS_OPERATOR": rig.prov.operator_user_id})
+        assert code == 0, out
+        message_id = out.split()[1]
+        assert wait_until(lambda: len(user_posts(records, session)) == 1, LIVE_S)
+
+        control(records, "finish", session=session)
+        posts = wait_until(lambda: (found if len(found := user_posts(records, session)) == 2
+                                    else None), LIVE_S)
+        assert posts and "Please answer this message." in posts[0]
+        assert f"moxi comms reply {message_id}" in posts[1]
+        assert cursor_of(IDENTITY) == cursor
+        assert [row["message_id"] for row in claim_mail(rig)["owed"]] == [message_id]
+
+        replied = control(records, "comms-reply", message_id=message_id,
+                          text="Answered from the hosted identity.")
+        assert replied["code"] == 0, replied["out"]
+        control(records, "finish", session=session)
+        assert wait_until(lambda: claim_mail(rig)["owed"] == [], LIVE_S)
+        assert wait_until(lambda: cursor_of(IDENTITY) == message_id, LIVE_S)
+        assert user_posts(records, session) == posts, "a second reminder was posted"
+    finally:
+        output = stop(proc)
+    assert proc.returncode == 0, output
 
 
 def test_a_roster_launch_runs_on_the_model_it_chose(rig, tmp_path, spawn):  # noqa: F811

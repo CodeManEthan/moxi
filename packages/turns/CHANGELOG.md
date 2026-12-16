@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The OpenCode host tells every stop handler that it has no background tasks or crons,
+  so reply reminders can hold an owing turn.
 - turns' OpenCode host judges and tells its own session's tool calls. It serves a hook
   server, named in its server's environment (`MOXI_TURNS_OPENCODE_HOST`), and turns'
   OpenCode plugin then sends each call there through `moxi-turns-ping --harness opencode`

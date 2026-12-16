@@ -20,7 +20,9 @@ context before the delivery's text in the same post, separated by a blank line.
 `endpoint.on_stop` before it ends the turn. The endpoint checks a reporting child,
 asks the `stop` listeners, then asks the stop handler; a listener answer holds only
 the first idle, while the handler may answer a later one. `stop_hook_active` is true
-when this idle ends a turn the host already held once. A non-empty answer is posted
+when this idle ends a turn the host already held once. OpenCode has neither background
+tasks nor crons, so the host supplies an empty `task_types` and `crons` 0 at each ask.
+A non-empty answer is posted
 into the idle session as one prompt, under a message id the host mints and records as
 part of the same turn, and the turn stays open. Each idle is held at most once, by one
 post that carries every answer given for it. One idle is asked once, whichever thread
@@ -1121,7 +1123,7 @@ class OpenCodeHarness(Harness):
         """The endpoint's answer for one idle, after its report, listener and handler
         walk, as the held post's one entry."""
         facts = StopFacts(turn_id=turn_id, session_id=sid,
-                          stop_hook_active=held_before)
+                          stop_hook_active=held_before, task_types=(), crons=0)
         answer = self.endpoint.on_stop(facts)
         return [answer] if answer else []
 
