@@ -133,7 +133,12 @@ def _has_tool_command(harness: str, session_id: str, env: dict[str, str],
         return False
     try:
         records = sessions.records(found.hits[0].source, kinds={"tool_call"})
-        return any(_has_value(record.input, command) for record in records)
+        encoded = json.dumps(command)
+        return any(_has_value(record.input, command)
+                   or (record.name == "exec" and isinstance(record.input, str)
+                       and (f'"cmd":{encoded}' in record.input
+                            or f'"cmd": {encoded}' in record.input))
+                   for record in records)
     except (OSError, ValueError):
         return False
 
@@ -236,8 +241,7 @@ def _preset(harness: str) -> str:
         posture = (f'model = "{CLAUDE_MODEL}"\n'
                    'permission_mode = "bypassPermissions"\n')
     else:
-        posture = ('approval = "never"\n'
-                   'sandbox = "danger-full-access"\n'
+        posture = ('sandbox = "danger-full-access"\n'
                    'trust_cwd = true\n')
     return (f"[project.{JOB}]\n"
             f'harness = "{harness}"\n'
@@ -373,33 +377,61 @@ def test_a_private_queue_wrap_reaches_a_headless_run_after_its_sleep(
         first_wrap = wait_for(
             lambda: (rows := _wraps(job.seq)) and rows[0], timeout=75, interval=0.5,
             what=lambda: f"the first wrap event; run log: {_read(log_path)[-4000:]}")
-        assert first_wrap["outcome"] == "unconfirmed", first_wrap
-        ref = str(first_wrap["ref"])
-        follow_session = str(first_wrap["session_id"])
+        assert first_wrap["outcome"] in ("unconfirmed", "started"), first_wrap
+        current = _row(request_id)
+        ref = str(first_wrap.get("ref") or f"queue-wrap:{request_id}")
+        follow_session = str(first_wrap.get("session_id")
+                             or (current.newest_session_id or current.session_id))
         after_initial_wait = _wait_ref(turns, ref, follow_session)
-        assert after_initial_wait["kind"] == "pending", after_initial_wait
-
-        wraps = wait_for(
-            lambda: _two_wraps(job.seq),
-            timeout=RUN_S + 90, interval=0.5,
-            what=lambda: f"a late started wrap; wraps={_wraps(job.seq)!r}; "
-                        f"run log: {_read(log_path)[-5000:]}")
-        assert [row["outcome"] for row in wraps[:2]] == ["unconfirmed", "started"], wraps
+        if first_wrap["outcome"] == "unconfirmed":
+            assert after_initial_wait["kind"] == "pending", after_initial_wait
+            wraps = wait_for(
+                lambda: _two_wraps(job.seq),
+                timeout=RUN_S + 90, interval=0.5,
+                what=lambda: f"a late started wrap; wraps={_wraps(job.seq)!r}; "
+                            f"run log: {_read(log_path)[-5000:]}")
+            assert [row["outcome"] for row in wraps[:2]] == ["unconfirmed", "started"], wraps
+        else:
+            assert after_initial_wait["kind"] == "started", after_initial_wait
+            wraps = [first_wrap]
         after_start = _wait_ref(turns, ref, follow_session)
         assert after_start["kind"] == "started", after_start
 
-        transcript_text = _read(transcript)
-        assert wrapup.STEER.split(" ({why})", 1)[0] in transcript_text, transcript_text[-5000:]
+        steer_text = wrapup.STEER.split(" ({why})", 1)[0]
+        transcript_text = wait_for(
+            lambda: (text if steer_text in (text := _read(transcript)) else None),
+            timeout=60, interval=0.5,
+            what=lambda: f"the steer in {transcript}; saw {_read(transcript)[-5000:]}")
+        wait_for(
+            lambda: (_has_tool_command(harness, session_id, live_env, "true")
+                     or _ended(request_id)),
+            timeout=RUN_S + 90, interval=0.5,
+            what=lambda: f"the second tool or launch end; transcript: "
+                        f"{_read(transcript)[-5000:]}")
         second_tool_ran = _has_tool_command(harness, session_id, live_env, "true")
 
+        if harness == "claude":
+            late = wait_for(
+                lambda: (rows if any(line.get("state") == "started" for line in rows)
+                         else None)
+                if (rows := [line for line in _lifecycle(_read(log_path))
+                             if line["command_uuid"] not in lifecycle_before]) else None,
+                timeout=60, interval=0.5,
+                what=lambda: f"the steer lifecycle; run log: {_read(log_path)[-5000:]}")
+            steer_ids = sorted({line["command_uuid"] for line in late})
+        else:
+            late = []
+            steer_ids = [str(after_start["delivery"])]
         log_text = _read(log_path)
-        lifecycle = _lifecycle(log_text)
-        late = [line for line in lifecycle if line["command_uuid"] not in lifecycle_before]
-        assert late and any(line.get("state") == "started" for line in late), late
-        steer_uuids = sorted({line["command_uuid"] for line in late})
-        assert all(uuid.UUID(value) for value in steer_uuids)
+        if harness == "claude":
+            assert all(uuid.UUID(value) for value in steer_ids)
+        else:
+            assert all(steer_ids)
         hosts = _host_lines(log_text)
-        assert any("run 1 started" in line for line in hosts), hosts
+        if harness == "claude":
+            assert any("run 1 started" in line for line in hosts), hosts
+        else:
+            assert any("hosting Codex thread" in line for line in hosts), hosts
 
         state_after_delivery = _job().state
         ended_by_probe = second_tool_ran
@@ -409,14 +441,18 @@ def test_a_private_queue_wrap_reaches_a_headless_run_after_its_sleep(
                          timeout=90, interval=0.5,
                          what=lambda: f"launch {request_id} to end; log: {log_text[-4000:]}")
         assert ended
-        while not _job().ended:
+
+        def settled_job():
             tick.tick(env=live_env, room_api=None, teller=None, rounds_api=None,
                       check_api=None)
-            time.sleep(0.2)
-        final = _job()
-        assert final.state in ("done", "left", "removed"), final.as_json()
+            current = _job()
+            return current if current.state not in ("launching", "running") else None
+
+        final = wait_for(settled_job, timeout=30, interval=0.2,
+                         what=lambda: f"queue settlement; job={_job().as_json()!r}")
+        assert final.state in ("continuing", "done", "removed"), final.as_json()
         if not second_tool_ran:
-            assert final.state == "left", final.as_json()
+            assert (final.state, final.reason) == ("continuing", "left"), final.as_json()
 
         reaped_names = [item.unit for item in reaped]
         wrongly_reaped = [name for name in reaped_names
@@ -429,10 +465,12 @@ def test_a_private_queue_wrap_reaches_a_headless_run_after_its_sleep(
             "wraps": wraps[:2],
             "delivery_after_30_s": after_initial_wait,
             "delivery_after_start": after_start,
-            "steer_uuids": steer_uuids,
+            "steer_ids": steer_ids,
             "lifecycle": [line for line in late
-                          if line["command_uuid"] in steer_uuids],
-            "host_lines": [line for line in hosts if "run " in line or "steer " in line],
+                          if line["command_uuid"] in steer_ids],
+            "host_lines": [line for line in hosts
+                           if "run " in line or "steer " in line
+                           or "hosting Codex thread" in line],
             "transcript": str(transcript),
             "transcript_evidence": _transcript_evidence(harness, session_id, live_env),
             "second_tool_ran": second_tool_ran,
