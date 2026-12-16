@@ -182,6 +182,7 @@ mark, and that read clears the message's wait.
 | OpenCode adapter (`moxi-comms-opencode`) | experimental |
 | Cold-cache hold: a message to an agent whose prompt cache is cold waits for its next session start, /clear, compaction or turn, on any adapter and from any sender; a send comms cannot read the cache for is refused; checked on send and again by the daemon at delivery | experimental |
 | Windows: the daemon (started by hand) and the `moxi comms` commands, sending from your own terminal | supported |
+| Windows: delivery into Claude Code sessions | not yet |
 | Windows: the Codex and OpenCode wrappers | experimental |
 | macOS: the daemon, commands, and Codex and OpenCode wrappers | experimental |
 

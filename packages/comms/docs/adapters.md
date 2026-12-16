@@ -599,9 +599,9 @@ with how long ago the list was written. `--dry-run` runs no refresh and says tha
 launch will.
 
 **The status line.** While the window covers the terminal, the wrapper's status lines
-go to its log under `STATE/comms/opencode/` and to the identity's session file there.
-`moxi comms explain <identity>` prints the newest ones, and when the window closes the
-wrapper prints its model notes and any refusal again.
+go to the identity's session file under `STATE/comms/opencode/`, and its log is
+`STATE/comms/logs/opencode-<key>.log`. `moxi comms explain <identity>` prints the
+newest ones.
 
 **Not contained.** OpenCode runs shell commands with no sandbox, as your user. The
 launch config allows file tools outside the project (the shell reaches those files
