@@ -85,7 +85,6 @@ import random
 import secrets
 import string
 import sys
-import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
@@ -101,6 +100,13 @@ from ..context import (BARE_COMMS, MOXI_COMMS_PATH_LINE, comms_command, layer_on
 from . import opencode_roster
 from .harness import (REQUEUE, SOURCE_CLEAR, SOURCE_COMPACT, SOURCE_STARTUP, TURN_COMPLETED,
                       HarnessAdapter, TurnLedger, launch_stamp, plan_comms, plan_head)
+from .opencode_models import (FALLBACK_MODEL, MODELS_FETCH_FAILED,  # noqa: F401
+                              MODELS_REFRESH_ARGS, MODELS_REFRESH_TIMEOUT, MODELS_STALE,
+                              NO_FREE_MODEL, SHIPPED_DEFAULT, ZEN, age_words,
+                              choose_default, free_models, list_age, models_list_file)
+from .opencode_record import (BUILTIN_AGENTS, NONE, RECORDED, STATUS_KEEP,  # noqa: F401
+                              UNREADABLE, default_agent_model, read_outcome, read_record,
+                              status_lines, update_record, write_record)
 from .opencode_server import (EventStream, Http, NoAnswer, Server, Unreachable,
                               parse_stream_line)
 
@@ -116,33 +122,9 @@ FAILURE_STREAK = 5
 NOTICE_HOLD = 5.0
 #: How long a launch waits for its session to be ready before giving up.
 READY_WAIT = 120.0
-#: Status lines the session file keeps, newest last.
-STATUS_KEEP = 20
 #: The `error.name` of an assistant message whose turn was aborted (the window's Esc).
 ABORTED = "MessageAbortedError"
 
-#: The launch notices: the zero-retention default isn't offered.
-NO_FREE_MODEL = ("no free model offered: OpenCode will use its own default, which may be "
-                 "a paid model if your own credentials allow one")
-FALLBACK_MODEL = ("{wanted} is not offered: this session's default is {model}, another "
-                  "free model, which is not the zero-retention one and may keep or train "
-                  "on what the session sends it")
-#: The launch notice when a later entry of the shipped default list is chosen.
-SHIPPED_DEFAULT = ("{wanted} is not offered: this session's default is {model}, one of "
-                   "comms' shipped zero-retention defaults")
-#: The launch notice when OpenCode's model list could not be refreshed. `age` is
-#: "last written <age> ago", or "of unknown age".
-MODELS_STALE = ("OpenCode's model list could not be refreshed ({reason}); this launch "
-                "chose from the list as it stands, {age}")
-
-#: The refresh a launch runs before it starts its server: OpenCode fetches its model
-#: list and writes it at once. Measured on OpenCode 1.18.34: 1.2 to 1.5 s, one download
-#: of about 6 MB. It exits 0 and says "Models cache refreshed" when the fetch failed
-#: too; only the error line it logs tells (`MODELS_FETCH_FAILED`).
-MODELS_REFRESH_ARGS = ("models", "--refresh", "--pure", "--print-logs", "--log-level",
-                       "ERROR", "opencode")
-MODELS_REFRESH_TIMEOUT = 20.0
-MODELS_FETCH_FAILED = "Failed to fetch models.dev"
 #: A request on a model other than the launch default.
 OTHER_MODEL = ("a request in session {session} ran on {model} (small={small}), not on the "
                "launch default {default}")
@@ -168,130 +150,6 @@ class OpenCodeOffline(OSError):
     """The server, or the session, could not be reached."""
 
 
-# --------------------------------------------------------------------------- the record
-def read_record(path: Path) -> dict:
-    try:
-        record = json.loads(Path(path).read_text())
-    except (OSError, ValueError):
-        return {}
-    return record if isinstance(record, dict) else {}
-
-
-def write_record(path: Path, record: dict) -> None:
-    """Whole file, atomic replace, 0600 in a 0700 directory."""
-    path = Path(path)
-    moxi_files.private_dir(path.parent)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
-    try:
-        with os.fdopen(fd, "w") as fh:
-            json.dump(record, fh)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
-
-
-#: What one read of the session file found: no session, a session id, or a file that
-#: exists but could not be read as one. Only `NONE` is evidence that a session the
-#: wrapper then creates is new.
-NONE, RECORDED, UNREADABLE = "none", "recorded", "unreadable"
-
-
-def read_outcome(path: Path) -> tuple:
-    """(NONE | RECORDED | UNREADABLE, the session id or None). `read_record` folds an
-    unreadable file into an empty one; this read keeps them apart."""
-    try:
-        text = Path(path).read_text()
-    except FileNotFoundError:
-        return NONE, None
-    except OSError:
-        return UNREADABLE, None
-    try:
-        record = json.loads(text)
-    except ValueError:
-        return UNREADABLE, None
-    if not isinstance(record, dict):
-        return UNREADABLE, None
-    session_id = record.get("session_id")
-    if session_id is None or session_id == "":
-        return NONE, None
-    if not isinstance(session_id, str):
-        return UNREADABLE, None
-    return RECORDED, session_id
-
-
-#: OpenCode's built-in agents: whether each is a primary agent a prompt with no agent
-#: can run on (1.18.34, `agent/agent.ts`).
-BUILTIN_AGENTS = {"build": "primary", "plan": "primary", "general": "subagent",
-                  "explore": "subagent", "compaction": "hidden", "title": "hidden",
-                  "summary": "hidden"}
-
-
-def default_agent_model(config) -> dict | None:
-    """`{"agent": name, "model": "provider/model" or None}` for the agent OpenCode runs
-    a prompt that names none on, from the merged config `opencode debug config`
-    prints, or None when comms cannot name it from that config.
-
-    `default_agent` when the config sets it; else `build`, unless the config disables,
-    hides, renames or demotes it. In any other case OpenCode takes the first visible
-    primary agent of a list the config does not print, so this answers None."""
-    if not isinstance(config, dict):
-        return None
-    agents = config.get("agent") if isinstance(config.get("agent"), dict) else {}
-    modes = config.get("mode") if isinstance(config.get("mode"), dict) else {}
-
-    def entry(name):
-        a, m = agents.get(name, {}), modes.get(name)
-        if not isinstance(a, dict) or (m is not None and not isinstance(m, dict)):
-            return None
-        merged = dict(a)
-        if m is not None:
-            merged.update(m)
-            merged["mode"] = "primary"
-        return merged
-
-    def usable(name, merged) -> bool:
-        if merged is None:
-            return False
-        if merged.get("disable") is True or merged.get("hidden") is True:
-            return False
-        if merged.get("name") not in (None, name):
-            return False
-        mode = merged.get("mode")
-        if mode is None:
-            if name not in agents and name not in modes:
-                return BUILTIN_AGENTS.get(name) == "primary"
-            mode = {"primary": "primary"}.get(BUILTIN_AGENTS.get(name), "all")
-        return mode in ("primary", "all")
-
-    default = config.get("default_agent")
-    name = default if default is not None else "build"
-    if not isinstance(name, str) or not name:
-        return None
-    merged = entry(name)
-    if not usable(name, merged):
-        return None
-    model = merged.get("model")
-    if model is not None and (not isinstance(model, str) or "/" not in model):
-        return None
-    return {"agent": name, "model": model}
-
-
-def update_record(path: Path, **fields) -> dict:
-    record = read_record(path)
-    record.update(fields)
-    record["updated_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    write_record(path, record)
-    return record
-
-
-def status_lines(path: Path) -> list:
-    """The identity's status lines, oldest first: `[{"at": ..., "text": ...}]`."""
-    lines = read_record(path).get("status")
-    return lines if isinstance(lines, list) else []
-
-
 # --------------------------------------------------------------------------- the launch
 def mint_message_id(n: int = 1) -> str:
     """A message id in OpenCode's own `msg_` format: 12 hex digits of
@@ -299,84 +157,6 @@ def mint_message_id(n: int = 1) -> str:
     ms = int(time.time() * 1000)
     tail = "".join(random.choice(string.ascii_letters + string.digits) for _ in range(14))
     return f"msg_{(ms * 0x1000 + n) & 0xFFFFFFFFFFFF:012x}{tail}"
-
-
-def free_models(providers: dict | None) -> list:
-    """The models a `GET /config/providers` answer offers at no cost, as
-    `provider/model`, in the listing's order. A model is free when every price in its
-    `cost` is zero."""
-    found = []
-    for provider in (providers or {}).get("providers") or []:
-        for model_id, model in (provider.get("models") or {}).items():
-            cost = model.get("cost") if isinstance(model, dict) else None
-            if not isinstance(cost, dict):
-                continue
-            prices = [cost.get("input"), cost.get("output")]
-            cache = cost.get("cache") or {}
-            prices += [cache.get("read", 0), cache.get("write", 0)]
-            if all(isinstance(p, (int, float)) and p == 0 for p in prices):
-                found.append(f"{provider.get('id')}/{model_id}")
-    return found
-
-
-#: Where an automatic fallback comes from: OpenCode Zen, whose free models need no
-#: account. A model of any other provider is a fallback only when the roster names it.
-ZEN = "opencode/"
-
-
-def choose_default(wanted: list, offered_free: list) -> tuple:
-    """(the launch default or None, the notice to show or None).
-
-    The roster's first model when it is offered free; else the roster's next named
-    model that is; else the first free Zen model offered; else none at all. Only free
-    models are ever chosen. A model other than the first is said: as one of the
-    shipped zero-retention defaults when it is one, else as not the zero-retention
-    one."""
-    if wanted and wanted[0] in offered_free:
-        return wanted[0], None
-    first = wanted[0] if wanted else opencode_roster.DEFAULT_MODEL
-    for model in list(wanted[1:]) + [m for m in offered_free if m.startswith(ZEN)]:
-        if model in offered_free:
-            said = (SHIPPED_DEFAULT if model in opencode_roster.DEFAULT_MODELS
-                    else FALLBACK_MODEL)
-            return model, said.format(wanted=first, model=model)
-    return None, NO_FREE_MODEL
-
-
-def models_list_file(env) -> Path | None:
-    """The model list OpenCode 1.18.34 reads, `$XDG_CACHE_HOME/opencode/models.json`
-    (`~/.cache` by default), or None when `OPENCODE_MODELS_URL` or
-    `OPENCODE_MODELS_PATH` points it at another one."""
-    if env.get("OPENCODE_MODELS_URL") or env.get("OPENCODE_MODELS_PATH"):
-        return None
-    cache = env.get("XDG_CACHE_HOME") or os.path.join(
-        env.get("HOME") or os.path.expanduser("~"), ".cache")
-    return Path(cache) / "opencode" / "models.json"
-
-
-def age_words(seconds: float) -> str:
-    """An age in one unit, rounded down: "40 s", "12 min", "5 h", "3 d"."""
-    seconds = max(0, int(seconds))
-    if seconds < 90:
-        return f"{seconds} s"
-    if seconds < 90 * 60:
-        return f"{seconds // 60} min"
-    if seconds < 48 * 3600:
-        return f"{seconds // 3600} h"
-    return f"{seconds // 86400} d"
-
-
-def list_age(env, now=None) -> str:
-    """How old the model list is, for `MODELS_STALE`: "last written <age> ago", or "of
-    unknown age" when the file is missing or OpenCode is pointed at another one."""
-    path = models_list_file(env)
-    try:
-        written = path.stat().st_mtime if path is not None else None
-    except OSError:
-        written = None
-    if written is None:
-        return "of unknown age"
-    return f"last written {age_words((time.time() if now is None else now) - written)} ago"
 
 
 def launch_config(model: str | None, instructions: str | None) -> dict:

@@ -9,6 +9,20 @@
   unconfirmed steer again by its ref every 30 seconds while the run lives, and a late
   start writes a second `wrap` event (`started`, detail `late`) that clears the warning.
   `queue list --json` gives each running job's `wrap` record.
+- A harness's catalog says in `[catalog.traits]` what the launcher does with its launched
+  session: whether turns reads it and how it is found (`turns`), whether a directed wait
+  reads its agents list (`agents`), whether the launcher resumes, parks and relaunches
+  it (`resume`) and forks it (`fork`), whether it reads its prompt cache (`cache`),
+  whether its launches carry a comms name (`identity`), and whether its first turn may
+  ride a Windows batch file's command line (`batch_prompt`). Exit, the directed waits,
+  the first turn's sender, the screens loop, the batch-file check, resume, fork, park,
+  relaunch and a queued run's wrap-up (its steer, its first-turn check and its entry's
+  `wrap_marks` notes) read these traits (`catalog.traits`) in place of the harness's name or
+  its being plain; Claude's and Codex's files declare the answers they had, so neither
+  changes, and a plain harness's file takes no table. An act a harness's traits don't
+  allow is refused `harness-not-reached`, or `plain-harness` as before for a plain
+  harness.
+  `catalog.refuse_plain` is removed: `catalog.not_reached` gives the refusal.
 - A queued round job for a round's own step (`--round` and `--step` with no `--stage`,
   such as a design re-check or a retro) on Antigravity now adds its step's scratch
   folder to agy's reach, after the hand-off folder, as a staged job adds its stage's.

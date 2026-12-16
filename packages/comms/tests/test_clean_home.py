@@ -301,10 +301,20 @@ def test_audit_hook_processes_write_whole_lines(tmp_path):
 #: with the session's claim socket in its environment, so the `moxi comms send` it runs is
 #: inside that session and sends as the session's identity.
 STUB_TURN = r'''
-import os, subprocess, sys, threading
+import json, os, subprocess, sys, threading
 sys.dont_write_bytecode = True
 sys.path.insert(0, sys.argv.pop(1))
 import fake_opencode
+
+if sys.argv[1:3] == ["models", "--refresh"]:
+    raise SystemExit(0)
+if sys.argv[1:3] == ["models", "--verbose"]:
+    print("opencode/minimax-m3.1-flash-free")
+    print(json.dumps({"id": "minimax-m3.1-flash-free", "cost": {
+        "input": 0, "output": 0, "cache": {"read": 0, "write": 0}}}))
+    raise SystemExit(0)
+if sys.argv[1:2] == ["attach"] and "--session" in sys.argv:
+    sys.argv[sys.argv.index("--session")] = "-s"
 
 admit = fake_opencode.FakeOpenCode.prompt
 
@@ -703,7 +713,8 @@ def stranger_installs_and_two_agents_talk(installed, terminal):
                  + alice.text()[-2000:] + bob.text()[-2000:])
         for records in (alice_rec, bob_rec):
             wait_for(lambda: any(e["event"] == "window" for e in server_events(records)),
-                     what="the windows")
+                     what=lambda: "the windows: " + alice.text()[-2000:]
+                     + bob.text()[-2000:])
             stub_pids.extend(e["pid"] for e in server_events(records)
                              if e["event"] in ("serve", "window"))
         # A launch stamp alone is no live session holding a name: refused, nothing sent.
